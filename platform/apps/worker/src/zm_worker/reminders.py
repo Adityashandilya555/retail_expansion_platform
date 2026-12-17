@@ -61,7 +61,8 @@ _ACTIVE = "select u.id::text, u.email from app.users u {} and u.status = 'active
 
 async def recipients_for(ctx: ClientContext, target: Mapping[str, Any]) -> list[tuple[str, str]]:
     """(user id, email) of the active people a target names: `{user: id}`, `{department, level}`
-    (that level's members, `app.memberships`) or `{role: key}` (`app.role_holders`). The one
+    (that level's members, `app.memberships`), `{role: key}` (`app.role_holders`) or
+    `{client_admins: true}`. The one
     resolution reminders (#219) and notifications (#231) share."""
     if "user" in target:
         where, params = "where u.id::text = :a", {"a": target["user"]}
@@ -76,6 +77,8 @@ async def recipients_for(ctx: ClientContext, target: Mapping[str, Any]) -> list[
     elif "role" in target:
         join = "join app.role_holders h on h.user_id = u.id where h.role = :a"
         where, params = join, {"a": target["role"]}
+    elif target.get("client_admins"):  # #423: steps no one can take
+        where, params = "where u.is_client_admin and not u.is_system", {}
     else:
         return []
     async with ctx.db.connect() as conn:

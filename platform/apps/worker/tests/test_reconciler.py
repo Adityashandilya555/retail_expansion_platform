@@ -132,6 +132,10 @@ def notified(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return seen
 
 
+async def _quiet(ctx: SimpleNamespace) -> Counter[str]:
+    return Counter()
+
+
 @pytest.fixture(autouse=True)
 def tasks_moved(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Each client's open-task group moves left by a publish (#332, `org_moves.finish`; its own
@@ -143,6 +147,7 @@ def tasks_moved(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return Counter()
 
     monkeypatch.setattr(reconcile.org_moves, "finish", fake_finish)
+    monkeypatch.setattr(reconcile.unreachable, "announce", _quiet)  # #423: its own tests
     return seen
 
 

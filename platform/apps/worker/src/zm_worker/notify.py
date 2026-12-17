@@ -32,7 +32,7 @@ from uuid import UUID
 import httpx
 from sqlalchemy import text
 
-from zm_api import approvals, notifications, sandbox, tasks
+from zm_api import approvals, notifications, sandbox, tasks, unreachable
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import OperatonError, time_of
@@ -55,6 +55,8 @@ SOURCES = (
     "watch_fired",
 )
 BATCH = 500
+ATTENTION = "/app/admin/attention"
+"""Where a `nobody_can_take` notification opens (#423): the client admin's Needs attention."""
 WATCH_START = "conditionalStartEvent"
 """The history activity type of a watch's start event (Operaton's `ActivityTypes`)."""
 
@@ -443,7 +445,14 @@ def title(workflow: Mapping[str, Any], case: Mapping[str, Any], event: Mapping[s
         "mentioned": f"You were mentioned on {code}",
         "follow_up_due": f"Back on your list: {name} ({code})",
         "watch_fired": f"{code}: {_watch_words(workflow, case, event)}",
+        unreachable.KIND: _nobody(event["payload"] or {}),
     }.get(kind, f"{code}: {kind}")
+
+
+def _nobody(payload: Mapping[str, Any]) -> str:
+    """#423: "No one can take 3 steps: Audit · L1"."""
+    n = payload.get("steps", 1)
+    return f"No one can take {n} step{'' if n == 1 else 's'}: {payload.get('label', '')}"
 
 
 async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple[str, str]]:
@@ -498,6 +507,8 @@ async def _wanted(
     pairs: list[tuple[Any, str]]
     if kind in ("mentioned", "follow_up_due"):
         pairs = [({"user": payload["user"]}, "in_app"), ({"user": payload["user"]}, "email")]
+    elif kind == unreachable.KIND:  # #423: the client admins, whatever the flow's rules
+        pairs = [({"client_admins": True}, "in_app"), ({"client_admins": True}, "email")]
     elif kind == "watch_fired":  # whom the watch names, not the flow's rules (issue 249)
         then = _watch(flow, case["workflow"], payload.get("watch", "")).get("then") or {}
         pairs = [(n["to"], n["channel"]) for n in then.get("notify") or []]
@@ -566,7 +577,9 @@ async def fan_out(ctx: ClientContext, out: Counter[str]) -> None:
                         "channel": channel,
                         "case": case["id"],
                         "title": title(workflow, case, event),
-                        "link": f"/app/cases/{case['code']}",
+                        "link": ATTENTION
+                        if event["kind"] == unreachable.KIND
+                        else f"/app/cases/{case['code']}",
                     },
                 )
                 out[f"notified_{channel}"] += 1

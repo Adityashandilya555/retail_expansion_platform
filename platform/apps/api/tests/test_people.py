@@ -378,6 +378,14 @@ def test_non_admins_get_403_and_levels_outside_the_release_422(world: World) -> 
     priya, path = world.access[PRIYA], f"/app/admin/users/{world.ids[PRIYA]}"
     assert world.http.get("/app/admin/users", headers=priya).status_code == 403
     assert world.http.get("/app/admin/departments", headers=priya).status_code == 403
+    # #423: steps no one can take, and both actions on them
+    assert world.http.get("/app/admin/attention/unreachable", headers=priya).status_code == 403
+    for action, body in (
+        ("give", {"task_ids": ["t"], "user_id": str(uuid.uuid4()), "reason": "x"}),
+        ("offer", {"task_ids": ["t"], "department": "legal", "level": 1}),
+    ):
+        path = f"/app/admin/attention/unreachable/{action}"
+        assert world.http.post(path, json=body, headers=priya).status_code == 403
     invite = {"email": "x@people.test", "name": "X"}
     assert world.http.post("/app/admin/users", json=invite, headers=priya).status_code == 403
     assert world.http.patch(path, json={"status": "active"}, headers=priya).status_code == 403

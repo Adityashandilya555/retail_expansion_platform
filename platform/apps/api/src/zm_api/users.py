@@ -9,6 +9,7 @@ level that may act (`or_above`), so a user needs only their own level's group. S
 import logging
 import secrets as token_bytes
 from collections import Counter
+from collections.abc import Iterable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
@@ -73,6 +74,17 @@ async def mirror(
         await op.remove_member(group, uid)
 
 
+def groups_for(levels: Iterable[tuple[str, int, str | None]], roles: Iterable[str]) -> set[str]:
+    """The Operaton groups of an active person with these memberships (department, level,
+    region) and roles: what `sync_user` mirrors, and what Needs attention (#423) counts as held."""
+    levels = list(levels)
+    return (
+        {group_id(d, n) for d, n, _ in levels}
+        | {region_group(d, n, r) for d, n, r in levels if r}  # issue 256: opt-in regions
+        | {role_group(r) for r in roles}
+    )
+
+
 async def sync_user(ctx: ClientContext, user_id: UUID, conn: AsyncConnection | None = None) -> None:
     """Mirror one of `ctx`'s users into its Operaton; only an active user keeps groups. With
     `conn`, it mirrors what that open transaction holds, so a failure can roll the change back.
@@ -105,13 +117,7 @@ async def sync_user(ctx: ClientContext, user_id: UUID, conn: AsyncConnection | N
             .scalars()
             .all()
         )
-    groups = (
-        {group_id(d, n) for d, n, _ in levels}
-        | {region_group(d, n, r) for d, n, r in levels if r}  # issue 256: opt-in regions
-        | {role_group(r) for r in roles}
-        if user["status"] == "active"
-        else set()
-    )
+    groups = groups_for(levels, roles) if user["status"] == "active" else set()
     await mirror(ctx.operaton, user["id"], name=user["name"], email=user["email"], groups=groups)
     if user["unsynced_since"] is not None:
         async with ctx.db.begin() if conn is None else nullcontext(conn) as db:
