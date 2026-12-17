@@ -33,6 +33,7 @@ from zm_schema import flat_stages
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.conditions import engine_value
 from zm_schema.connectors import input_fields
+from zm_schema.models import after_words
 from zm_schema.semantics import BROADCAST_PREFIX, broadcast_message
 
 _log = logging.getLogger(__name__)
@@ -294,6 +295,7 @@ class _Case:
     ) -> None:
         self.engine, self.workflow, self.release, self.key = engine, workflow, release, key
         self.main_id, self.flow_key = main_id, flow_key
+        self.held = False  # by a script's `hold`: the only way a sandbox case is held
         self.done: list[Traced] = []
         self.timers: list[str] = []
         self.offset = timedelta()
@@ -342,7 +344,7 @@ class _Case:
                     await self.engine.execute_job(job["id"])
             await asyncio.sleep(0.05)
 
-    async def held_at(self, step: str) -> bool:
+    async def held_at(self, step: str | None = None) -> bool:
         """Whether the held case is at connector step `step`: its external task is there,
         suspended. The engine hands out no suspended external task, so `open_tasks` can't list
         it (`GET /external-task/count`, ExternalTaskQueryDto.java:104,148,187 at v2.2.2)."""
@@ -350,7 +352,9 @@ class _Case:
         if not found:
             return False
         ids = ",".join(i["id"] for i in found)
-        params = {"activityId": step, "processInstanceIdIn": ids, "suspended": "true"}
+        params = {"processInstanceIdIn": ids, "suspended": "true"}
+        if step is not None:  # None: at any connector step
+            params["activityId"] = step
         return await self.engine.count("external-task", **params) > 0
 
     async def open_tasks(self) -> list[Json]:
@@ -440,14 +444,17 @@ class _Case:
             if held:
                 return "the case is already on hold"
             await case_controls.suspend_case(self.engine, self.key, self.main_id, instances)
+            self.held = True
             return None
         if kind == "resume":
             if not held:
                 return "the case isn't on hold"
             await case_controls.activate_case(self.engine, self.main_id, instances)
+            self.held = False
             await self.advance(timedelta(), definitions)  # the time that passed meanwhile
             return None
         await case_controls.set_suspended(self.engine, instances, False)
+        self.held = False
         message = withdraw_message(self.release.process_keys[self.flow_key])
         values = case_controls.withdraw_values("Simulated", INITIATOR)
         if await self.engine.correlate(message, self.main_id, values):
@@ -556,14 +563,20 @@ async def simulate(
                 if step.advance:
                     await case.advance(_duration(step.advance), definitions)
                 elif step.auto:
+                    held, open_now = False, []
                     while moves < MAX_STEPS and (open_now := await case.open_tasks()):
                         case.check_budget()
-                        if open_now[0].get("suspended"):
-                            refused.append(Refused(step=n, why=HELD_WHY))
+                        if held := bool(open_now[0].get("suspended")):
                             break
                         await case.complete(open_now[0], {}, None)
                         moves += 1
                         await case.settle(definitions)
+                    # a held case's connector steps aren't handed out, so nothing looked open
+                    stopped = moves >= MAX_STEPS
+                    if held or (
+                        case.held and not open_now and not stopped and await case.held_at()
+                    ):
+                        refused.append(Refused(step=n, why=HELD_WHY))
                     continue
                 elif step.control:
                     if why := await case.control(step.control, flow, definitions):
@@ -992,8 +1005,9 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
             who = ", ".join(_who(p, fields, names) for p in control["who"])
             why = " with a reason" if control.get("reason_required") else ""
             lines.append(f"A case may be {verb} by {who}{why}.")
+    lines += _start_rules(flow, stages, fields, names, steps)
     for st in stages:
-        after = st.get("after") or []
+        after = [after_words(a) for a in st.get("after") or []]
         head = f"Stage {st['name']} ({names.get(st['department'], st['department'])})"
         head += f", after {', '.join(after)}" if after else ", from the start"
         if st.get("sla_days"):
@@ -1011,6 +1025,60 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
     for w in flow.get("watch") or []:
         lines += _watch(w, fields, names, "", steps, version)
     return "\n".join(lines)
+
+
+def _start_rules(
+    flow: Mapping[str, Any],
+    stages: Sequence[Json],
+    fields: Mapping[str, Any],
+    names: Mapping[str, str],
+    steps: Mapping[str, str],
+) -> list[str]:
+    """Issue 394: each start rule in words: what it opens, who may use it, when, and while
+    what is pending."""
+    rules = flow.get("start_rules") or []
+    if not rules:
+        return []
+    by_key = {st["key"]: st for st in stages}
+
+    def stage_name(key: str) -> str:
+        return (by_key.get(key) or {}).get("name") or key
+
+    def who(p: Mapping[str, Any]) -> str:  # a department entry admits that level or above
+        return _who({**p, "or_above": True} if "department" in p else p, fields, names)
+
+    out = ["Out of the normal order, on one case:"]
+    for r in rules:
+        opens = r.get("opens") or {}
+        if "stage" in opens:
+            st = by_key.get(opens["stage"]) or {}
+            before = [stage_name(a) if isinstance(a, str) else after_words(a)
+                      for a in st.get("after") or []]  # fmt: skip
+            end, it = ("ends", "it ends") if len(before) == 1 else ("end", "they end")
+            what = f"starts stage {stage_name(opens['stage'])} before {' and '.join(before)} {end}"
+            what += f" (once only: it doesn't start again when {it})"
+        else:
+            b = next(
+                (x for x in flow.get("broadcasts") or [] if x["key"] == opens.get("step")), None
+            )
+            if b is None:
+                what = f"opens the step {opens.get('step')}"
+            else:
+                where = ", ".join(stage_name(k) for k in b["stages"])
+                how = "in each of" if r.get("where") == "each" else "in the first running of"
+                what = f"opens the step {b['step'].get('name', b['key'])} {how} {where}"
+            n = r.get("max_open") or 1
+            what += f", at most {n} open at once"
+        by = " or ".join(who(p) for p in r.get("who") or [])
+        by += ", or a client admin" if r.get("admins", True) else " (not client admins)"
+        line = f"- {r['label']}: {what}; by {by}"
+        if r.get("when"):
+            line += f"; only if {rule_words(r['when'], fields, names, steps)}"
+        if r.get("while_pending"):
+            pending = " or ".join(steps.get(t, t) for t in r["while_pending"])
+            line += f"; only while {pending} is pending"
+        out.append(line + ".")
+    return out
 
 
 def _watch(

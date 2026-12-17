@@ -152,12 +152,12 @@ def test_a_finished_move_leaves_the_reopens_to_the_worker(
         "rechecks": {"MX-1": entry("reopen"), "MX-2": entry("keep"), "MX-3": entry("reopen")},
     }
     cases = [
-        SimpleNamespace(id=i, code=f"MX-{n}", process_instance_id=f"i{n}")
+        SimpleNamespace(id=i, code=f"MX-{n}", flow_key="store_launch", process_instance_id=f"i{n}")
         for n, i in enumerate(ids, 1)
     ]
 
     async def release_of(conn: Any, version: int) -> Any:
-        return SimpleNamespace(deployment_id="d2")
+        return SimpleNamespace(deployment_id="d2", workflow={}, version=version)
 
     async def reopen(*_: Any) -> str:
         raise AssertionError("a read must not reopen")

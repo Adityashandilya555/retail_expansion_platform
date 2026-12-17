@@ -4301,9 +4301,16 @@
         },
         "after": {
           "default": [],
-          "description": "Stage keys of the same flow that must finish first; several = parallel join.",
+          "description": "Stage keys of the same flow that must finish first; several = parallel join. A `StepRef`\n(#409) waits only for one step of that stage.",
           "items": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/StepRef"
+              }
+            ]
           },
           "type": "array"
         },
@@ -4744,6 +4751,38 @@
         "label"
       ],
       "title": "StatusDef",
+      "type": "object"
+    },
+    "StepRef": {
+      "additionalProperties": false,
+      "description": "A milestone (#409): a step of another stage of the flow, in a stage's `after`. The stage\nstarts once the step has gone its normal way on (its approval chain passed); with `outcome`,\nonly when that outcome was chosen. Or once the step's stage has ended or was skipped: a\nskipped, rejected or closed step doesn't hold the stage up for good.",
+      "properties": {
+        "stage": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "step": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "stage",
+        "step"
+      ],
+      "title": "StepRef",
       "type": "object"
     },
     "Subflow": {

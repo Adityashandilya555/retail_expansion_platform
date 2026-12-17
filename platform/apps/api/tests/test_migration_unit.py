@@ -603,3 +603,111 @@ def test_a_closing_case_isnt_moved() -> None:
     assert not found.moves
     assert "It is closing; it ends once its cleanup is done" in found.problems
     assert assess(DoneOperaton(set()), release(2, old), old_doc=old).moves
+
+
+# --- issue 410: a move to a release whose stage waits for a step -----------------------------
+
+MS = {"stage": "legal", "step": "sign_loi", "outcome": "signed"}
+
+
+def flow(fitout_after: list[Any]) -> dict[str, Any]:
+    legal_tasks = [{"id": "sign_loi", "name": "Sign LOI"}, {"id": "register", "name": "Register"}]
+    return {
+        "flows": [
+            {
+                "key": "f",
+                "stages": [
+                    {"key": "legal", "name": "Legal", "tasks": legal_tasks},
+                    {"key": "design", "name": "Design", "tasks": []},
+                    {"key": "fitout", "name": "Fit-out", "after": fitout_after, "tasks": []},
+                ],
+            }
+        ]
+    }
+
+
+def at_ids(*ids: str) -> dict[str, Any]:
+    return {"childActivityInstances": [{"activityId": i} for i in ids]}
+
+
+@pytest.mark.parametrize(
+    ("at", "marks", "opens"),
+    [
+        (("call_legal", "call_design"), {}, ["fitout"]),  # mid-Legal: no token at the gate
+        (("call_legal", "after_fitout"), {}, []),  # already waiting at it
+        (("call_fitout",), {}, []),  # Fit-out runs
+        ((), {"fitout": "done"}, []),  # past it
+    ],
+)
+def test_a_move_opens_only_a_gate_the_case_has_no_token_at_or_past(
+    at: tuple[str, ...], marks: dict[str, Any], opens: list[str]
+) -> None:
+    old, new = flow(["design", "legal"]), flow(["design", MS])
+    assert migration.to_open(old, new, "f", at_ids(*at), marks) == opens
+
+
+def test_a_gate_both_releases_have_is_left_to_the_move() -> None:
+    both = flow(["design", MS])
+    assert migration.to_open(both, both, "f", at_ids("call_legal"), {}) == []
+
+
+def test_the_preview_names_the_stages_it_opens_and_what_they_wait_for() -> None:
+    new = flow(["design", MS])
+    waiting = migration.Gates(["fitout"], {}, {"fitout": ["design", MS]})
+    assert migration.gate_notes(new, "f", waiting) == [
+        "Fit-out opens on the move: it starts once Design, Legal's Sign LOI (signed) are done"
+    ]
+    ready = migration.Gates(["fitout"], {"zm_ms_sign_loi__signed": "true"}, {"fitout": []})
+    assert migration.gate_notes(new, "f", ready) == ["Fit-out opens on the move: it starts at once"]
+
+
+class History:
+    """A case's Legal run: `acts` its user tasks, `outcome` Sign LOI's button."""
+
+    def __init__(
+        self, acts: list[dict[str, Any]], outcome: str | None = "signed", approval: str = "approve"
+    ) -> None:
+        self.acts, self.outcome, self.approval = acts, outcome, approval
+
+    async def history_instances(self, code):  # noqa: ANN001, ANN201
+        return [
+            {"id": "main", "processDefinitionKey": "k"},
+            {"id": "lg", "processDefinitionKey": "k__legal"},
+        ]  # noqa: E501
+
+    async def history_activities(self, instance_id, kind):  # noqa: ANN001, ANN201
+        return self.acts if instance_id == "lg" else []
+
+    async def history_variables(self, ids, names):  # noqa: ANN001, ANN201
+        said = {"sign_loi_outcome": self.outcome, "sign_loi__appr_1_outcome": self.approval}
+        return [{"name": n, "value": said[n]} for n in names]
+
+
+DONE = {"activityId": "sign_loi", "endTime": "t", "canceled": False}
+
+
+@pytest.mark.parametrize(
+    ("acts", "outcome", "earned"),
+    [
+        ([DONE], "signed", True),
+        ([DONE], "hold", False),  # the milestone names another outcome
+        ([{**DONE, "canceled": True}], "signed", False),  # skipped or cancelled
+        ([DONE, {"activityId": "sign_loi", "endTime": None}], "signed", False),  # sent back
+        ([DONE, {"activityId": "sign_loi__appr_1", "endTime": None}], "signed", False),
+        ([], "signed", False),
+    ],
+)
+def test_a_milestone_passed_before_the_move_is_marked(
+    acts: list[dict[str, Any]], outcome: str, earned: bool
+) -> None:
+    found = asyncio.run(migration.passed(History(acts, outcome), "T-1", "k", [MS]))  # type: ignore[arg-type]
+    assert found == ({"zm_ms_sign_loi__signed": "true"} if earned else {})
+
+
+@pytest.mark.parametrize(("approval", "earned"), [("approve", True), ("reject", False)])
+def test_a_milestone_needs_its_chain_to_have_approved(approval: str, earned: bool) -> None:
+    """Audit of issue 410: as #409's marker, only the step's way on past its chain earns it; a
+    rejected chain ended the stage, its steps all done, and earns none."""
+    chain = [DONE, {"activityId": "sign_loi__appr_1", "endTime": "t", "canceled": False}]
+    found = asyncio.run(migration.passed(History(chain, "signed", approval), "T-1", "k", [MS]))  # type: ignore[arg-type]
+    assert found == ({"zm_ms_sign_loi__signed": "true"} if earned else {})

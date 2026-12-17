@@ -50,7 +50,12 @@ git diff --name-status vX.Y.Z HEAD -- . ':!platform'
 gh pr create --repo Adityashandilya555/retail_expansion_platform --base main
 ```
 Merge the PR with a **merge commit**, never squash or rebase, or the next tag will not merge cleanly. `upstream/main` (the next minor line) is merged only when we move production to that minor line.
-After a sync, re-check that the disabled workflows are still disabled (new upstream workflows arrive enabled).
+After a sync, re-check that the disabled workflows are still disabled. New upstream workflows arrive enabled. A merge that rewrites a disabled workflow's file can also turn it back on: the `v2.2.2` merge (#369) re-enabled `update-nodejs.yml`, `code-cleanup.yml`, `reports-and-docs.yml` and `slack-link-check.yml`, which were disabled again on 2026-12-17. To check, list every workflow that is `active`, and disable each that is in the list above (`gh workflow disable <file> --repo Adityashandilya555/retail_expansion_platform`):
+
+```bash
+gh api repos/Adityashandilya555/retail_expansion_platform/actions/workflows --paginate \
+  --jq '.workflows[] | select(.state == "active") | .path'
+```
 
 **Selective sync (2026-12-16).** The fork branched from upstream `main` at `b14e632370` (2026-10-08), before `v2.2.0`, while production runs the `operaton/operaton:2.2.2` image (`platform/infra/operaton/Dockerfile`). Only these upstream commits were cherry-picked (`-x`, same patch as upstream). The runtime ones are all already in `v2.2.2`, and the last two are test-only, so nothing changes at runtime; the fork's source now matches the engine we run where it matters. The tag merge below took them as already applied.
 
