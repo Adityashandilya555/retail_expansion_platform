@@ -193,7 +193,7 @@ export function SampleSites({ clientId, workspaceCode }: { clientId: string; wor
           { key: "file_name", header: "Batch", render: (b) => b.file_name },
           { key: "imported", header: "Sites", render: (b) => `${b.imported} of ${b.total}${b.failed ? ` (${b.failed} failed)` : ""}` },
           { key: "status", header: "Status", render: (b) => (b.status === "undone" ? "Undone" : "Added") },
-          { key: "created_at", header: "Added", render: (b) => new Date(b.created_at).toLocaleString() },
+          { key: "created_at", header: "Created", render: (b) => new Date(b.created_at).toLocaleString() },
           {
             key: "undo",
             header: "Undo",

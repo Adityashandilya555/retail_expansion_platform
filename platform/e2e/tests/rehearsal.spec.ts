@@ -66,12 +66,14 @@ test("5 sample sites: one opens from its step's member's inbox, then Undo takes 
     const admin = members.find((m) => m.is_client_admin);
     if (!admin) throw new Error("the cast has no test client admin");
 
-    const since = Date.now() - 60_000; // the API's clock is this machine's
+    const since = Date.now() - 10_000; // the API's clock is this machine's; older runs' batches fall before it
     const count = page.getByLabel("How many");
     await count.fill(String(COUNT));
     const batch = await answer<Batch>(page, "POST", "/rehearsal/sites", () => page.getByRole("button", { name: new RegExp(`^Add ${COUNT} sample `) }).click());
     expect([batch.imported, batch.failed]).toEqual([COUNT, 0]);
-    const row = page.getByRole("table", { name: "Sample batches" }).getByRole("row").filter({ hasText: "Added" }).first();
+    const batches = page.getByRole("table", { name: "Sample batches" });
+    const status = (name: string) => batches.getByRole("row").filter({ has: page.getByRole("cell", { name, exact: true }) }).first();
+    const row = status("Added");
     await expect(row).toContainText(`${COUNT} of ${COUNT}`);
 
     // the test client admin sees the new sites in the client app
@@ -94,8 +96,12 @@ test("5 sample sites: one opens from its step's member's inbox, then Undo takes 
     await openTask(member, found.task.case_code, found.task.name);
 
     // Undo: the batch is undone, and the step is gone from that inbox
-    await page.getByRole("button", { name: `Undo ${batch.file_name}` }).first().click();
-    await expect(page.getByRole("table", { name: "Sample batches" }).getByRole("row").filter({ hasText: "Undone" }).first()).toBeVisible();
+    // the newest batch's Undo (older runs' batches have the same name); then wait for its answer
+    const undone = await answer<{ count: number }>(page, "POST", `/rehearsal/sites/${batch.id}/undo`, () =>
+      page.getByRole("button", { name: `Undo ${batch.file_name}` }).first().click(),
+    );
+    expect(undone.count).toBe(COUNT);
+    await expect(batches.getByRole("row").nth(1)).toContainText("Undone"); // newest first, under the header
     expect((await myWork(member)).filter((t) => codes.has(t.case_code))).toEqual([]);
   } finally {
     await people?.close();
