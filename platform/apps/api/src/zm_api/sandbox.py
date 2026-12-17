@@ -92,10 +92,26 @@ async def deployed(engine: OperatonClient, slug: str, release: Release) -> Async
     try:
         yield deployment
     finally:
+        await _delete(engine, deployment["id"])
+
+
+DELETE_TRIES = 3
+
+
+async def _delete(engine: Any, deployment_id: str) -> None:
+    """Delete a simulation's deployment, again when it fails: two simulations deploy one process
+    key, and the engine refuses a cascade delete while the other's is evicting that key's
+    definitions from its cache (a NullValueException, 500). Still failing, the next call's sweep
+    removes it; it holds no client data."""
+    for attempt in range(DELETE_TRIES):
         try:
-            await engine.delete_deployment(deployment["id"])
-        except ApiError:  # the next call's sweep removes it; it holds no client data
-            _log.warning("sandbox: couldn't delete deployment %s", deployment["id"])
+            await engine.delete_deployment(deployment_id)
+            return
+        except ApiError:
+            if attempt == DELETE_TRIES - 1:
+                _log.warning("sandbox: couldn't delete deployment %s", deployment_id)
+                return
+            await asyncio.sleep(0.2 * (attempt + 1))
 
 
 async def check_release(
