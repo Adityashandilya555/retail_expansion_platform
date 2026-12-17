@@ -294,6 +294,51 @@ def blocked(monkeypatch: pytest.MonkeyPatch, finished: set[str], fields: list[st
     return asyncio.run(md.refuse_if_missing(SimpleNamespace(db=Db()), case, WF))  # type: ignore[arg-type]
 
 
+def test_only_the_people_asked_see_the_request_in_their_inbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """AC1: Legal L1 sees "Missing details · Fire NOC number" for the site, and nobody else; one
+    given to a person is theirs alone, and a filled or waived one is in no inbox (`_rows` reads
+    only open ones)."""
+    case_id = uuid.uuid4()
+    row = SimpleNamespace(
+        id=uuid.uuid4(),
+        case_id=case_id,
+        flow="site",
+        step="legal_check",
+        fields=["fire_noc"],
+        release_version=2,
+        created_at=T0,
+        code="MX-1",
+        created_by=ASHA,
+        assignee=None,
+    )
+    seen: list[str] = []
+
+    async def rows(conn: Any, where: str, params: Any) -> list[Any]:
+        seen.append(where)
+        return [row]
+
+    async def active(conn: Any) -> Any:
+        return SimpleNamespace(workflow=WF)
+
+    monkeypatch.setattr(md, "_rows", rows)
+    monkeypatch.setattr(releases, "active_release", active)
+    monkeypatch.setattr(recheck, "records", records())
+    ctx: Any = SimpleNamespace(db=Db())
+
+    def inbox(groups: list[str], users: list[str]) -> list[str]:
+        found = asyncio.run(md.items(ctx, groups, users))
+        return [f"{i.kind} {i.case_code} {i.name}" for i in found]
+
+    assert inbox(["legal__L1"], [str(BOB)]) == ["missing_details MX-1 Fire NOC number"]
+    assert inbox(["bd__L1", "legal__L2"], [str(ASHA)]) == []  # not Legal L1, not asked by name
+    assert seen[0] == "d.status = 'open'"
+    row.assignee = BOB  # given to Bob: his alone
+    assert inbox(["legal__L1"], [str(ASHA)]) == []
+    assert inbox([], [str(BOB)]) == ["missing_details MX-1 Fire NOC number"]
+
+
 def test_a_request_a_rule_ahead_reads_holds_the_sites_other_submits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
