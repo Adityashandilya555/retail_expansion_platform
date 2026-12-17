@@ -7,7 +7,10 @@ passed, each step's outcome, the case's status). Ids:
 - `flow:<flow>:normal`: a case that completes;
 - `decision:<key>:<n>` (or `:otherwise`): a decision's branch;
 - `lane:<key>:<n>`: a parallel block's lane;
-- `wait:<id>`: a wait step;
+- `wait:<id>`: a wait step's timer fired (a date or duration wait, or an event wait's timeout);
+- `event:<id>`: an event wait step received its event (#391);
+- `watch:<key>`: a watch fired, a stage's or a flow's (#391);
+- `broadcast:<key>:<stage>`: a broadcast opened its step in that stage (#391);
 - `connector:<id>:done`, and `connector:<id>:refused` only for a step with `on_error` (the
   sandbox refuses `refused` otherwise);
 - `reject:<task>:<on_reject>`: an approval rejected (`close_case`, `end_stage` or the task the
@@ -28,8 +31,9 @@ from typing import Any
 
 from zm_schema.approvals import step_ids
 from zm_schema.errors import join
-from zm_schema.models import FieldDef, RuleTable
+from zm_schema.models import FieldDef, RuleTable, Stage, WorkflowV1
 from zm_schema.rules import table_problems
+from zm_schema.semantics import stage_fills, watch_start, watched_fields
 from zm_schema.versioning import SchemaVersionError, upgrade
 
 Doc = Mapping[str, Any]
@@ -45,6 +49,10 @@ class Run:
     outcomes: Collection[tuple[str, str | None]] = ()
     """Each step completed, as (task or step id, outcome); a connector's: None = it worked."""
     case_status: str | None = None
+    ended: Collection[str] = ()
+    """Wait events that ended, not cancelled: a timer that fired, a message received (#391)."""
+    broadcasts: Collection[str] = ()
+    """Each broadcast's step opened, as `<key>:<stage>` (#391)."""
 
 
 @dataclass(frozen=True)
@@ -92,10 +100,14 @@ def _str(v: Any) -> str | None:
 
 def _step(
     task: str | None = None, outcome: str | None = None, *, auto: bool = False,
-    advance: str | None = None,
+    advance: str | None = None, event: str | None = None, values: dict[str, Any] | None = None,
+    broadcast: str | None = None, stage: str | None = None,
 ) -> dict[str, Any]:  # fmt: skip
     """A script step with every key, as the tool's schema asks."""
-    return {"task": task, "values": {}, "outcome": outcome, "auto": auto, "advance": advance}
+    return {
+        "task": task, "values": dict(values or {}), "outcome": outcome, "auto": auto,
+        "advance": advance, "event": event, "broadcast": broadcast, "stage": stage,
+    }  # fmt: skip
 
 
 def _ids(items: Any) -> set[str]:
@@ -165,14 +177,90 @@ def paths(doc: Doc) -> list[PathDef]:
             )
         ]
         tables: list[str] = []
+        events = _event_fields(doc)
         for where, stage in _stages(doc, {**flow, "_index": fi}):
-            found += _items(key, f"{where}.tasks", stage.get("tasks"), auto, script)
+            found += _items(key, f"{where}.tasks", stage.get("tasks"), auto, script, events)
             tables += _rules_used(stage.get("tasks"))
+            for wi, w in enumerate(_list(stage.get("watch"))):
+                found += _watch(key, join(where, "watch", wi), _dict(w), script)
+        fired = _flow_watches(doc, key) if _list(flow.get("watch")) else set()
+        for wi, w in enumerate(_list(flow.get("watch"))):
+            if wi in fired:
+                found += _watch(key, join("flows", fi, "watch", wi), _dict(w), script)
+        for bi, b in enumerate(_list(flow.get("broadcasts"))):
+            found += _broadcast(key, join("flows", fi, "broadcasts", bi), _dict(b), script)
         for table in dict.fromkeys(tables):
             found += _rule_rows(doc, key, table)
         for p in found:
             seen.setdefault(p.id, p)
     return list(seen.values())
+
+
+def _event_fields(doc: Doc) -> dict[str, dict[str, Any]]:
+    """Each event's fields (its `sets`), to fill in (null)."""
+    return {
+        k: dict.fromkeys(f for s in _list(e.get("sets")) if (f := _str(_dict(s).get("field"))))
+        for e in map(_dict, _list(doc.get("events")))
+        if (k := _str(e.get("key"))) is not None
+    }
+
+
+def _flow_watches(doc: Doc, key: str) -> set[int]:
+    """The indexes of flow `key`'s watches some of its stages can fire, as the compiler places
+    them (a stage that fills a field the watch reads); none when the draft doesn't validate."""
+    try:
+        typed = WorkflowV1.model_validate(doc)
+    except (ValueError, TypeError):
+        return set()
+    flow = next((f for f in typed.flows if f.key == key), None)
+    if flow is None:
+        return set()
+    fills: set[str] = set()
+    for st in flow.stages:
+        if isinstance(st, Stage):
+            fills |= stage_fills(typed, st)
+    return {i for i, w in enumerate(flow.watch) if watched_fields(w) & fills}
+
+
+def _watch(
+    flow: str, at: str, w: Mapping[str, Any], script: Callable[..., dict[str, Any]]
+) -> list[PathDef]:
+    key = _str(w.get("key"))
+    if key is None:
+        return []
+    start = watch_start(key)
+    return [
+        PathDef(
+            f"watch:{key}",
+            flow,
+            at,
+            f"Submit a value that makes `when` hold in a stage that fills it: {w.get('when')}.",
+            script(_step(auto=True)),
+            lambda r, start=start: start in r.activities,
+        )
+    ]
+
+
+def _broadcast(
+    flow: str, at: str, b: Mapping[str, Any], script: Callable[..., dict[str, Any]]
+) -> list[PathDef]:
+    key = _str(b.get("key"))
+    if key is None:
+        return []
+    out: list[PathDef] = []
+    for stage in (s for s in _list(b.get("stages")) if isinstance(s, str)):
+        out.append(
+            PathDef(
+                f"broadcast:{key}:{stage}",
+                flow,
+                at,
+                f"Complete the steps before stage '{stage}' one by one, so the case is in it,"
+                " then send the broadcast.",
+                script(_step(broadcast=key, stage=stage), _step(auto=True)),
+                lambda r, key=key, stage=stage: f"{key}:{stage}" in set(r.broadcasts),
+            )
+        )
+    return out
 
 
 def _rules_used(items: Any) -> list[str]:
@@ -357,6 +445,7 @@ def _items(
     items: Any,
     auto: dict[str, Any],
     script: Callable[..., dict[str, Any]],
+    events: Mapping[str, dict[str, Any]],
 ) -> list[PathDef]:
     out: list[PathDef] = []
     for i, it in enumerate(_list(items)):
@@ -380,7 +469,7 @@ def _items(
                     )
                 )
                 out += _items(flow, join(at, "branches", bi, "steps"), branch.get("steps"),
-                              auto, script)  # fmt: skip
+                              auto, script, events)  # fmt: skip
             if _list(it.get("otherwise")):
                 inside = _ids(it.get("otherwise"))
                 out.append(
@@ -393,7 +482,9 @@ def _items(
                         lambda r, inside=inside: bool(inside & set(r.activities)),
                     )
                 )
-                out += _items(flow, join(at, "otherwise"), it.get("otherwise"), auto, script)
+                out += _items(
+                    flow, join(at, "otherwise"), it.get("otherwise"), auto, script, events
+                )
         elif "lanes" in it and key:  # a parallel block
             for li, lane in enumerate(_list(it.get("lanes"))):
                 inside = _ids(lane)
@@ -407,25 +498,11 @@ def _items(
                         lambda r, inside=inside: bool(inside & set(r.activities)),
                     )
                 )
-                out += _items(flow, join(at, "lanes", li), lane, auto, script)
+                out += _items(flow, join(at, "lanes", li), lane, auto, script, events)
         elif "for_each" in it:
-            out += _items(flow, join(at, "steps"), it.get("steps"), auto, script)
+            out += _items(flow, join(at, "steps"), it.get("steps"), auto, script, events)
         elif "wait" in it and sid:
-            after = _str(_dict(it.get("wait")).get("after")) or "P30D"
-            out.append(
-                PathDef(
-                    f"wait:{sid}",
-                    flow,
-                    at,
-                    "Let time pass past the wait (`advance`); an event's wait needs its timeout.",
-                    script(_step(auto=True), _step(advance=after), _step(auto=True)),
-                    # a wait with a timeout runs as `<id>__event` or `<id>__timeout` (an event
-                    # gateway, or a sub-process for `remind`), never as the bare id (#372 review)
-                    lambda r, sid=sid: bool(
-                        {sid, f"{sid}__event", f"{sid}__timeout"} & set(r.activities)
-                    ),
-                )
-            )
+            out += _wait(flow, at, sid, _dict(it.get("wait")), script, events)
         elif "integration" in it and sid:
             out.append(
                 PathDef(
@@ -450,6 +527,55 @@ def _items(
                 )
         elif sid and "performer" in it:  # a task
             out += _approval(flow, at, sid, _dict(it.get("approval")), auto, script)
+    return out
+
+
+def _wait(
+    flow: str,
+    at: str,
+    sid: str,
+    wait: Mapping[str, Any],
+    script: Callable[..., dict[str, Any]],
+    events: Mapping[str, dict[str, Any]],
+) -> list[PathDef]:
+    """#391: `event:<id>` once the event is received; `wait:<id>` once a timer fires: a date or
+    duration wait's own (`<id>`), an event wait's timeout (`<id>__timeout`, an event gateway's or
+    a `remind` sub-process's). Reaching a wait proves neither. An event wait without a timeout has
+    no `wait:` path."""
+    event = _str(wait.get("event"))
+    timeout = _str(wait.get("timeout"))
+    out: list[PathDef] = []
+    if event is not None:
+        got = {sid} if timeout is None else {f"{sid}__event"}
+        out.append(
+            PathDef(
+                f"event:{sid}",
+                flow,
+                at,
+                f"Reach the wait, send event '{event}' with the values it sets, then go on.",
+                script(
+                    _step(auto=True),
+                    _step(event=event, values=events.get(event, {})),
+                    _step(auto=True),
+                ),
+                lambda r, got=got: bool(got & set(r.ended)),
+            )
+        )
+        if timeout is None:
+            return out
+    fired = sid if event is None else f"{sid}__timeout"
+    after = timeout or _str(wait.get("after")) or "P30D"
+    out.append(
+        PathDef(
+            f"wait:{sid}",
+            flow,
+            at,
+            "Let time pass past the wait (`advance`)"
+            + (": its timeout fires, not the event." if event is not None else "."),
+            script(_step(auto=True), _step(advance=after), _step(auto=True)),
+            lambda r, fired=fired: fired in set(r.ended),
+        )
+    )
     return out
 
 

@@ -114,6 +114,7 @@ def test_a_run_proves_what_it_passed() -> None:
         activities={"ask", first, f"{second}_when", "small", "left", "right", "pause", "erp"},
         outcomes=[("ask", None), (first, "approve"), ("erp", None), ("mail", "refused")],
         case_status="completed",
+        ended={"pause"},  # #391: the wait's timer fired, not merely reached
     )
     assert taken(doc, run) == [
         "flow:buy:normal",
@@ -149,13 +150,16 @@ def test_each_path_has_a_skeleton_script_the_tool_takes() -> None:
         assert set(p.script) == {"start", "initiator_groups", "steps"}
         assert p.script["start"] == {"amount": None, "who": None}
         for step in p.script["steps"]:
-            assert set(step) == {"task", "values", "outcome", "auto", "advance"}
+            assert set(step) == {
+                "task", "values", "outcome", "auto", "advance", "event", "broadcast", "stage"
+            }  # fmt: skip
         assert p.hint
     by_id = {p.id: p for p in paths(draft())}
     assert by_id["wait:pause"].script["steps"][1]["advance"] == "P2D"
     assert by_id["connector:mail:refused"].script["steps"] == [
-        {"task": "mail", "values": {}, "outcome": "refused", "auto": False, "advance": None}
-    ]
+        {"task": "mail", "values": {}, "outcome": "refused", "auto": False, "advance": None,
+         "event": None, "broadcast": None, "stage": None}
+    ]  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -182,19 +186,64 @@ def test_a_malformed_draft_never_raises(doc: dict[str, Any]) -> None:
 # --- #372 review ---------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("ran", ["wait__event", "wait__timeout"])
-def test_a_wait_with_a_timeout_is_proved_by_its_event_or_its_timer(ran: str) -> None:
-    """The compiler names the event gateway (or the `remind` sub-process) after the step, and the
-    sandbox collects only its message catch `<id>__event` and timer `<id>__timeout`."""
+def test_an_event_wait_with_a_timeout_has_an_event_path_and_a_timer_path() -> None:
+    """#391: the compiler names the event gateway (or the `remind` sub-process) after the step;
+    its message catch `<id>__event` ending proves `event:`, its timer `<id>__timeout` firing
+    proves `wait:`. Reaching the wait proves neither (#372 review read it as reached)."""
     doc = draft()
-    stage = doc["flows"][0]["stages"][0]
-    stage["tasks"] = [
+    doc["events"] = [
+        {"key": "signed", "label": "Signed", "sets": [{"from": "$.on", "field": "amount"}]}
+    ]
+    doc["flows"][0]["stages"][0]["tasks"] = [
         {"id": "wait", "name": "Wait", "wait": {"event": "signed", "timeout": "P3D"}},
     ]
-    assert "wait:wait" in ids(doc)
-    run = Run(flow="buy", activities=[ran], outcomes=[], case_status="active")
-    assert "wait:wait" in taken(doc, run)
-    assert "wait:wait" not in taken(doc, Run("buy", ["other"], [], "active"))
+    assert {"event:wait", "wait:wait"} <= set(ids(doc))
+    reached = Run("buy", ["wait__event", "wait__timeout"], [], "active")
+    assert not {"event:wait", "wait:wait"} & set(taken(doc, reached))
+    got = Run("buy", ["wait__event"], [], "active", ended=["wait__event"])
+    assert {"event:wait", "wait:wait"} & set(taken(doc, got)) == {"event:wait"}
+    late = Run("buy", ["wait__timeout"], [], "active", ended=["wait__timeout"])
+    assert {"event:wait", "wait:wait"} & set(taken(doc, late)) == {"wait:wait"}
+    by_id = {p.id: p for p in paths(doc)}
+    assert by_id["event:wait"].script["steps"][1] | {"values": None} == {
+        "task": None, "values": None, "outcome": None, "auto": False, "advance": None,
+        "event": "signed", "broadcast": None, "stage": None,
+    }  # fmt: skip
+    assert by_id["event:wait"].script["steps"][1]["values"] == {"amount": None}
+    assert by_id["wait:wait"].script["steps"][1]["advance"] == "P3D"
+
+
+def test_an_event_wait_without_a_timeout_has_only_an_event_path() -> None:
+    doc = draft()
+    doc["flows"][0]["stages"][0]["tasks"] = [
+        {"id": "wait", "name": "Wait", "wait": {"event": "signed"}},
+    ]
+    found = [i for i in ids(doc) if i.endswith(":wait")]
+    assert found == ["event:wait"]
+    assert taken(doc, Run("buy", ["wait"], [], "active", ended=["wait"])) == ["event:wait"]
+    assert taken(doc, Run("buy", ["wait"], [], "active")) == []
+
+
+def test_a_stage_watch_a_flow_watch_and_a_broadcast_are_paths() -> None:
+    doc = draft()
+    flow = doc["flows"][0]
+    stage = flow["stages"][0]
+    stage["watch"] = [{"key": "big", "when": {"field": "amount", "op": "gt", "value": 5}}]
+    flow["watch"] = [
+        {"key": "seen", "when": {"field": "amount", "op": "gt", "value": 9}},  # the start fills it
+        {"key": "nowhere", "when": {"field": "who", "op": "is_set"}},
+    ]
+    flow["broadcasts"] = [{"key": "recheck", "label": "Re-check", "stages": ["s1"], "step": {}}]
+    found = ids(doc)
+    assert "watch:big" in found and "broadcast:recheck:s1" in found
+    assert "watch:nowhere" not in found  # no stage's form fills what it reads
+    run = Run("buy", ["watch__big-start"], [], "active", broadcasts=["recheck:s1"])
+    proved = taken(doc, run)
+    assert "watch:big" in proved and "broadcast:recheck:s1" in proved
+    bc = {p.id: p for p in paths(doc)}["broadcast:recheck:s1"]
+    assert (
+        bc.script["steps"][0]["broadcast"] == "recheck" and bc.script["steps"][0]["stage"] == "s1"
+    )
 
 
 def test_a_run_on_an_older_draft_proves_the_paths_its_upgrade_lists() -> None:
