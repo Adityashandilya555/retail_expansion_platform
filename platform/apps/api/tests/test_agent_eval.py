@@ -20,12 +20,12 @@ def case(cid: str) -> ev.Case:
 
 
 def test_the_cases_cover_the_areas_the_issue_names() -> None:
-    assert [int(c.id[:2]) for c in CASES] == list(range(1, 57))
+    assert [int(c.id[:2]) for c in CASES] == list(range(1, 58))
     counts = {a: sum(c.area == a for c in CASES) for a in ev.AREAS}
     assert counts == {
         "org": 5,
         "flow": 20,
-        "approvals": 9,
+        "approvals": 10,
         "forms": 7,
         "ui": 6,
         "templates": 4,
@@ -212,6 +212,12 @@ def test_an_unchanged_case_fails_on_any_change() -> None:
         ("{template: qsr}", "expect: [{path: 'a.b', absent: false}]", "only true"),
         ("{template: qsr}", "expect: [{path: 'org.departments[key]'}]", "bad filter"),
         ("{template: qsr}", "expect: [{path: 'org.departments[key=a&]'}]", "bad filter"),
+        # issue 390: `checked` takes a known kind, a regex and a min of at least 1
+        ("{template: qsr}", "expect: [{checked: {kind: nope, ids: x, min: 1}}]", "checked kind"),
+        ("{template: qsr}", "expect: [{checked: {kind: simulate, ids: '(', min: 1}}]", "regex"),
+        ("{template: qsr}", "expect: [{checked: {kind: rule_test, ids: x, min: 0}}]", "least 1"),
+        ("{template: qsr}", "expect: [{checked: {kind: rule_test, ids: x, min: true}}]", "least 1"),
+        ("{template: qsr}", "expect: [{checked: {kind: rule_test, ids: x}}]", "checked"),
     ],
 )
 def test_a_case_file_must_be_well_formed(tmp_path: Path, start: str, more: str, error: str) -> None:
@@ -221,6 +227,32 @@ def test_a_case_file_must_be_well_formed(tmp_path: Path, start: str, more: str, 
     )
     with pytest.raises((AssertionError, ValueError), match=error):
         ev.load_case(tmp_path / "x.yaml")
+
+
+def checked_case(tmp_path: Path) -> ev.Case:
+    (tmp_path / "x.yaml").write_text(
+        "id: x\narea: org\nmode: edit\nstart: {template: qsr}\nturns: [hi]\n"
+        "expect: [{checked: {kind: rule_test, ids: '^rule:capex:', min: 2}}]\n"
+    )
+    return ev.load_case(tmp_path / "x.yaml")
+
+
+def test_checked_counts_distinct_matching_paths_of_its_kind(tmp_path: Path) -> None:
+    """Issue 390: what the agent proved on the final draft, from its sandbox records."""
+    c = checked_case(tmp_path)
+    one = {"kind": "rule_test", "paths": ["rule:capex:1"]}
+    assert ev.checked(c, []) == ["checked rule_test ^rule:capex:: 0 paths proved, want at least 2"]
+    assert ev.checked(c, [one, one])  # the same row twice is one path
+    assert ev.checked(c, [one, {"kind": "simulate", "paths": ["rule:capex:2"]}])  # other kind
+    assert ev.checked(c, [one, {"kind": "rule_test", "paths": ["rule:other:2"]}])  # other table
+    assert ev.checked(c, [one, {"kind": "rule_test", "paths": ["rule:capex:2"]}]) == []
+    assert ev.checked(c, [{"kind": "rule_test", "paths": None}])  # a record that proved nothing
+
+
+def test_grade_leaves_checked_to_its_own_grader(tmp_path: Path) -> None:
+    c = checked_case(tmp_path)
+    start = ev.start_doc(c)
+    assert ev.grade(c, start, ev.Outcome(start, [], "")) == []
 
 
 def test_a_fixture_is_found_beside_its_case(tmp_path: Path) -> None:
@@ -272,6 +304,9 @@ class FakeVault:
     async def read(self, after: int) -> tuple[Doc, list[str]]:
         assert after == 41
         return self.after if self.after is not None else self.reset_to, self.used  # type: ignore[return-value]
+
+    async def checks(self) -> list[Doc]:
+        return []
 
 
 class FakeClaude:

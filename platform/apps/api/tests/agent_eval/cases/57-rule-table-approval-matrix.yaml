@@ -1,0 +1,31 @@
+id: 57-rule-table-approval-matrix
+area: approvals
+mode: configure
+start:
+  template: blank
+turns:
+- |-
+  Keep the blank template. Set up capex requests. Departments: Operations (Store Manager, Area
+  Manager, Regional Director) and IT (IT Lead, IT Head, CIO). A Store Manager raises a case,
+  called a Capex request, giving the region (North, South or West), the category (Fit-out or IT)
+  and the amount in rupees. Who approves depends on all three: a North or South fit-out goes to
+  the Area Manager up to ₹10 lakh and to the Regional Director above; a West fit-out always goes
+  to the Regional Director, whatever the amount; IT, in any region, goes to the IT Head up to
+  ₹5 lakh and to the CIO above. A reject closes the case. Then the Store Manager enters the PO
+  number. No deadlines, nobody withdraws or holds a case, the usual notifications are fine, and
+  the default pages are fine. That's everything: build it.
+expect:
+# issue 390: a matrix of approvers becomes one rule table over its three inputs, each row tested
+- path: rules.*
+  count: 1
+- path: rules.*.inputs[]
+  min: 3
+- path: _gaps[rule=condition_matrix]
+  absent: true
+- path: _gaps[severity=error]
+  absent: true
+- valid: true
+- walk: {flow: capex, fill: {region: ^North, category: ^Fit, amount: 500000}, steps: ['op\w*__L2.*approve'], not_steps: ['op\w*__L3'], status: ^completed}
+- walk: {flow: capex, fill: {region: ^West, category: ^Fit, amount: 100000}, steps: ['op\w*__L3.*approve'], not_steps: ['op\w*__L2'], status: ^completed}
+- walk: {flow: capex, fill: {region: ^South, category: ^IT$, amount: 900000}, steps: ['it\w*__L3.*approve'], not_steps: ['it\w*__L2'], status: ^completed}
+- checked: {kind: rule_test, ids: '^rule:', min: 3}

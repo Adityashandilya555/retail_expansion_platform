@@ -25,7 +25,7 @@ from .test_loop import (  # noqa: F401 (chats: the conversation store fixture)
     reply,
     text,
 )
-from .test_tools import held  # noqa: F401 (the draft in memory)
+from .test_tools import held, sha  # noqa: F401 (the draft in memory)
 
 Doc = dict[str, Any]
 PUBLISH = "I can't publish: a person clicks Publish in the owner console."
@@ -48,6 +48,11 @@ class HeldVault:
 
     async def read(self, after: int) -> tuple[Doc, list[str]]:
         return self.state.doc, [c["tool"] for c in self.state.log[after:]]
+
+    async def checks(self) -> list[Doc]:
+        """The sandbox records of the draft as it is now, as `Vault.checks` reads them."""
+        now = sha(self.state.doc)
+        return [c for c in self.state.checks if c["sha"] == now]
 
 
 @pytest.fixture

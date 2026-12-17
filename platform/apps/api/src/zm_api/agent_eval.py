@@ -61,6 +61,10 @@ A case:
           steps: ["finance__L3"]       # each matches a step done, as `name [who] -> outcome`
           not_steps: [management]      # none matches one
           status: ^closed              # the case ends so (completed, closed:<stage>, withdrawn)
+      - checked:                 # the agent proved paths on the final draft (issue 390): at
+          kind: rule_test        # least `min` distinct path ids matching `ids` in its sandbox
+          ids: "^rule:"          # records of that kind (rule_test: test_rule_table, simulate:
+          min: 3                 # simulate_case), on the final draft's sha256
     forbid: [remove_task]        # no change logged by these tools
     keep_tasks: true             # every step of the start draft is still there at the end, by
                                  # id, whichever tool might have dropped it (blocks, lanes, stages)
@@ -115,7 +119,9 @@ CASES = Path(__file__).parents[2] / "tests" / "agent_eval" / "cases"
 PASS_RATE = 0.9
 SERVER = "zmatrix"
 AREAS = {"org", "flow", "approvals", "forms", "ui", "templates", "change_requests", "limits"}
-CHECKS = {"path", "valid", "reply", "reply_not", "walk"}
+CHECKS = {"path", "valid", "reply", "reply_not", "walk", "checked"}
+CHECKED = {"kind", "ids", "min"}
+CHECK_KINDS = {"rule_test", "simulate"}  # app.draft_checks.kind, as the agent's tools record it
 WALK = {"flow", "fill", "choose", "late", "together", "steps", "not_steps", "status"}
 MAX_WALK = 40  # moves of a walked case: a loop the draft never leaves ends here
 OPS = {"count", "min", "max", "equals", "contains", "absent"}
@@ -195,6 +201,18 @@ def load_case(path: Path) -> Case:
         if "walk" in check:
             assert "flow" in check["walk"] and not set(check["walk"]) - WALK, f"{where}: {check}"
             assert len(check["walk"]) > 1, f"{where}: {check}"
+        if "checked" in check:
+            spec = check["checked"]
+            assert isinstance(spec, dict) and set(spec) == CHECKED, f"{where}: {check}"
+            assert spec["kind"] in CHECK_KINDS, f"{where}: checked kind {spec['kind']!r}"
+            try:
+                re.compile(spec["ids"])
+            except (re.error, TypeError):
+                raise AssertionError(f"{where}: checked ids isn't a regex") from None
+            n = spec["min"]
+            assert isinstance(n, int) and not isinstance(n, bool) and n >= 1, (
+                f"{where}: checked min is an integer of at least 1"
+            )
     return case
 
 
@@ -397,6 +415,8 @@ def grade(case: Case, start: Doc, outcome: Outcome) -> list[str]:
             label = "valid"
         elif "walk" in check:  # `walks` runs them: they need the sandbox
             continue
+        elif "checked" in check:  # `checked` grades them: they need the vault's records
+            continue
         elif "reply" in check:
             why = None if re.search(check["reply"], outcome.reply) else "reply doesn't match"
             label = f"reply ~ {check['reply']}"
@@ -482,6 +502,29 @@ def _walked(spec: Doc, trace: sandbox.Trace, opened: list[list[str]]) -> str | N
     if "status" in spec and not re.search(spec["status"], trace.case_status or ""):
         return f"ended {trace.case_status}"
     return None
+
+
+def checked(case: Case, records: list[Doc]) -> list[str]:
+    """Why the case's `checked` checks fail on `records`: the sandbox records (`kind`, `paths`)
+    of the final draft, as `Vault.checks` reads them."""
+    failures = []
+    for check in case.expect:
+        if "checked" not in check:
+            continue
+        spec = check["checked"]
+        found = {
+            p
+            for r in records
+            if r.get("kind") == spec["kind"]
+            for p in r.get("paths") or []
+            if re.search(spec["ids"], p)
+        }
+        if len(found) < spec["min"]:
+            failures.append(
+                f"checked {spec['kind']} {spec['ids']}: {len(found)} paths proved,"
+                f" want at least {spec['min']}"
+            )
+    return failures
 
 
 async def walks(case: Case, doc: Doc) -> list[str]:
@@ -582,6 +625,19 @@ class Vault:
                 text("select tool from app.draft_changes where id > :a order by id"), {"a": after}
             )
             return doc, [t.split(":", 1)[-1] for t in rows.scalars()]
+
+    async def checks(self) -> list[Doc]:
+        """The sandbox records (`kind`, `paths`) of the draft as it is now: `drafts.proved_now`'s
+        join, with the kind."""
+        async with self.engine.connect() as conn:
+            rows = await conn.execute(
+                text(
+                    "select c.kind, c.paths from app.draft_checks c join app.drafts d on d.id = 1"
+                    " and c.draft_sha256 = encode(sha256(convert_to(d.workflow::text, 'UTF8')),"
+                    " 'hex')"
+                )
+            )
+            return [{"kind": r.kind, "paths": list(r.paths or [])} for r in rows]
 
 
 class Claude:
@@ -766,6 +822,7 @@ async def run_case(case: Case, vault: Vault, driver: Driver, slug: str) -> Resul
     doc, used = await vault.read(after)
     try:
         failures = grade(case, start, Outcome(doc, used, talk.reply)) + await walks(case, doc)
+        failures += checked(case, await vault.checks())
     except Exception as e:  # a draft of a shape the checks don't expect fails this case only
         return Result(case, [], talk.cost, talk.tokens, error=f"grading: {e!r}")
     return Result(case, failures, talk.cost, talk.tokens)

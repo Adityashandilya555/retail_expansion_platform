@@ -24,3 +24,6 @@ expect:
 - walk: {flow: asset, fill: {cost: 100000}, steps: ['stor\w*__L2.*approve'], not_steps: ['fin\w*__L2'], status: ^completed}
 - walk: {flow: asset, fill: {cost: 1000000}, steps: ['stor\w*__L2.*approve', 'fin\w*__L2.*approve'], status: ^completed}
 - valid: true
+# issue 390: a lone threshold stays an approval step's `when`, not a rule table
+- path: rules.*
+  absent: true
