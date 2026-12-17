@@ -112,6 +112,7 @@ def test_a_reopen_it_cant_carry_out_is_refused_before_the_engine_moves_anything(
     monkeypatch.setattr(migration, "settle", idle)
     monkeypatch.setattr(migration, "impact", impact)
     monkeypatch.setattr(migration, "_release", release_of)
+    monkeypatch.setattr(migration.missing_details, "to_open", no_missing)  # #424: none
     ctx: Any = SimpleNamespace(
         db=Vault(None), client=SimpleNamespace(slug="pilot-local"), operaton=Untouched()
     )
@@ -152,7 +153,9 @@ def test_a_finished_move_leaves_the_reopens_to_the_worker(
         "rechecks": {"MX-1": entry("reopen"), "MX-2": entry("keep"), "MX-3": entry("reopen")},
     }
     cases = [
-        SimpleNamespace(id=i, code=f"MX-{n}", process_instance_id=f"i{n}")
+        SimpleNamespace(
+            id=i, code=f"MX-{n}", process_instance_id=f"i{n}", flow_key="f", started_version=1
+        )
         for n, i in enumerate(ids, 1)
     ]
 
@@ -174,6 +177,7 @@ def test_a_finished_move_leaves_the_reopens_to_the_worker(
             ]
 
     monkeypatch.setattr(migration, "_release", release_of)
+    monkeypatch.setattr(migration.missing_details, "to_open", no_missing)  # #424: none
     monkeypatch.setattr(migration, "reopen_stage", reopen)
     done = asyncio.run(
         migration.refresh(
@@ -358,3 +362,7 @@ def test_a_case_activity_records_each_settle_choice() -> None:
     for e in (kept, reopened):
         cases_routes.EventOut.model_validate(e, from_attributes=True)
     assert "settled" in cases.EventKind.__args__
+
+
+async def no_missing(*_: Any) -> list[Any]:
+    return []

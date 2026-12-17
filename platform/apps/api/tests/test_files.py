@@ -21,7 +21,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import cases, files, secrets, tasks
+from zm_api import cases, files, missing_details, secrets, tasks
 from zm_api import storage as storage_module
 from zm_api.context import Resolver, open_context
 from zm_api.errors import Conflict, FormInvalid, NotFound, UnprocessableContent
@@ -769,7 +769,7 @@ def test_an_upload_names_a_task_or_a_flow_and_fits_size_limits(rows: dict[str, C
         for slot in ({}, {"task_id": "t1", "flow": "store_launch"}):
             response = http.post("/app/files/upload", json={**base, **slot}, headers=user)
             assert response.status_code == 400
-            assert response.json()["detail"] == "Send either task_id, flow or case"
+            assert response.json()["detail"] == "Send either task_id, flow, case or missing_details"
         empty = {**base, "task_id": "t1", "size_bytes": 0}
         assert http.post("/app/files/upload", json=empty, headers=user).status_code == 422
 
@@ -956,6 +956,7 @@ def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
 
     monkeypatch.setattr(tasks, "_submission", no_prior)
     monkeypatch.setattr(tasks, "open_task", open_task)
+    monkeypatch.setattr(missing_details, "refuse_if_missing", no_prior)  # #424: none open
     monkeypatch.setattr(tasks, "_documents", documents)
     me = uuid.uuid4()
     ctx = SimpleNamespace(db=FakeDb())
@@ -1017,6 +1018,7 @@ def test_a_submit_whose_upload_the_cleanup_removed_after_validation_is_409(
 
     monkeypatch.setattr(tasks, "_submission", no_prior)
     monkeypatch.setattr(tasks, "open_task", open_task)
+    monkeypatch.setattr(missing_details, "refuse_if_missing", no_prior)  # #424: none open
     monkeypatch.setattr(tasks, "_documents", documents)
     monkeypatch.setattr(tasks, "people_for", nobody)
     db = FakeDb(FakeResult(), FakeResult(0))  # the lock; then the upload is gone

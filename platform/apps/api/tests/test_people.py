@@ -386,6 +386,14 @@ def test_non_admins_get_403_and_levels_outside_the_release_422(world: World) -> 
     ):
         act = f"/app/admin/attention/unreachable/{action}"
         assert world.http.post(act, json=body, headers=priya).status_code == 403
+    # #424: missing details, and the client admin's actions on them
+    assert world.http.get("/app/admin/attention/missing-details", headers=priya).status_code == 403
+    request = uuid.uuid4()
+    for action, body in (("waive", {"reason": "x"}), ("give", {"user_id": str(uuid.uuid4())})):
+        act = f"/app/missing-details/{request}/{action}"
+        assert world.http.post(act, json=body, headers=priya).status_code == 403
+    # a request that isn't asked of them (here: none at all) is 404, never 403
+    assert world.http.get(f"/app/missing-details/{request}", headers=priya).status_code == 404
     invite = {"email": "x@people.test", "name": "X"}
     assert world.http.post("/app/admin/users", json=invite, headers=priya).status_code == 403
     assert world.http.patch(path, json={"status": "active"}, headers=priya).status_code == 403

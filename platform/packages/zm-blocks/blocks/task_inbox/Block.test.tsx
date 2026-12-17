@@ -25,6 +25,7 @@ const task = (over: Partial<TaskItem> = {}): TaskItem => ({
   assignee: null,
   form_key: "zm:dd_checklist",
   priority: 50,
+  kind: "step",
   ...over,
 });
 
@@ -285,4 +286,18 @@ test("S3-40: an empty panel says you're all caught up, with its picture", async 
   tasksApi(() => json([]));
   draw({ view: "panel" });
   expect((await screen.findByText("You're all caught up")).previousElementSibling?.tagName).toBe("svg");
+});
+
+test("issue 424: missing details sit beside the steps, marked apart, and open the request's own page", async () => {
+  const request = task({ id: "md-1", name: "Fire NOC number", kind: "missing_details", release_version: 2, form_key: null, stage: "legal" });
+  tasksApi(() => json([task(), request]));
+  draw({ scope: "mine" });
+  await screen.findByText("Fire NOC number");
+  const site = screen.getByRole("table", { name: "My work" });
+  const rows = cells(site).map((r) => r.slice(0, 3));
+  expect(rows).toContainEqual(["MX-0001", "Missing detailsAsked by release v2Fire NOC number", "Legal"]);
+  expect(rows).toContainEqual(["MX-0001", "DD checklist", "Legal"]); // a step has no badge
+  await expectNoAxeViolations();
+  await userEvent.setup().click(within(site).getByText("Fire NOC number"));
+  expect(screen.getByTestId("location").textContent).toBe("/app/missing-details/md-1");
 });

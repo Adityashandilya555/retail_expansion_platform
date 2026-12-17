@@ -52,6 +52,7 @@ CASE_TABLES = (
     "task_reassignments",
     "files",
     "case_values",
+    "missing_details",  # #424: after the values that name them
     "submissions",
     "cases",
     "imports",

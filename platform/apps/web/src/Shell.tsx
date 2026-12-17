@@ -13,6 +13,7 @@ import { applyPreferences, savePreferences } from "./preferences";
 import { api, askPreview, brandLook, currentUser, forget, loadUi, previewAsked, signOut, type AppUi, type Me, type Workspace } from "./session";
 
 const PreviewBanner = lazy(() => import("./PreviewBanner"));
+const MissingDetailsPage = lazy(() => import("./MissingDetails")); // #424: a request asked of the user
 
 /** One of the client admin's pages: they share a chunk, loaded when one opens, since most people have none of them. */
 function adminPage<P extends object>(pick: (pages: typeof import("./admin")) => ComponentType<P>): ComponentType<P> {
@@ -332,6 +333,14 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
             <Routes>
               <Route index element={<PageRoute ui={release} pageKey={home} />} />
               <Route path="cases/:code" element={<CaseRoute ui={release} />} />
+              <Route
+                path="missing-details/:id"
+                element={
+                  <Suspense fallback={null}>
+                    <MissingDetailsPage />
+                  </Suspense>
+                }
+              />
               <Route path=":page" element={<PageRoute ui={release} pageKey={section} />} />
               <Route path="*" element={<NotFound />} />
             </Routes>

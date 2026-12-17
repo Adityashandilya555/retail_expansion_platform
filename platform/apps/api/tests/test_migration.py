@@ -11,6 +11,7 @@ it, Operaton's batches run, and the site's open step then shows v2's form.
 import asyncio
 import json
 import time
+import uuid
 from collections import Counter
 from collections.abc import Iterator
 from typing import Any
@@ -19,7 +20,7 @@ import pytest
 
 from zm_api import migration
 
-from .test_publish import vault_sql
+from .test_publish import engine_client, vault_sql
 from .test_publish_flow import V1_LABEL, V2_LABEL, Site, draft, env, site  # noqa: F401 (fixtures)
 from .test_tasks import Stack
 from .test_tasks_unit import matrix_retail
@@ -126,6 +127,8 @@ def test_a_running_site_moves_to_the_newest_release_after_the_owners_decisions(
     assert rows == [(2, 1)]
     form = site_details(s, old["code"])["form"]["schema"]
     assert form["properties"]["carpet_area"]["title"] == V2_LABEL
+    # #424: dd_notes is placed by a step still ahead of it, which asks for it: no missing details
+    assert vault_sql("pilot", "select count(*) from app.missing_details") == [(0,)]
     assert owner(s, "GET", "/migration").json()["releases"] == []
 
 
@@ -287,3 +290,92 @@ def test_the_oldest_release_moves_first_and_no_body_moves_nothing(moving: Site) 
     assert vault_sql("pilot", "select move_running from app.releases where version = 3") == [
         (False,)
     ]
+
+
+# --- #424: missing details --------------------------------------------------------------------
+
+
+def with_trade_licence(label: str) -> str:
+    """v2: a Trade licence number on the start form, and Legal runs only once it is set: a site
+    past its start form meets no form that asks for it."""
+    doc = json.loads(draft(label))
+    doc["fields"]["trade_licence_no"] = {
+        "type": "text",
+        "label": "Trade licence number",
+        "required": True,
+    }
+    doc["forms"]["start"]["sections"][0]["rows"].append([{"field": "trade_licence_no"}])
+    legal = next(st for st in doc["flows"][0]["stages"] if st["key"] == "legal")
+    legal["run_if"] = {"field": "trade_licence_no", "op": "is_set"}
+    return json.dumps(doc)
+
+
+def test_a_moved_site_is_asked_for_what_its_start_form_now_requires(moving: Site) -> None:
+    """AC1-AC3 on the stack: the move opens one request, asked of the initiator only; a submit
+    of the site's open step waits for it (a rule ahead reads it); filling it in writes the value
+    and sets it on the running case, and the request leaves the inbox."""
+    s = moving
+    assert s.publish()["version"] == 1
+    code = s.start()["code"]
+    s.shortlist(code)
+    vault_sql("pilot", "update app.drafts set workflow = %s::jsonb", with_trade_licence(V2_LABEL))
+    put = owner(
+        s, "PUT", "/draft/decisions/trade_licence_no/required", json={"choice": "running_cases"}
+    )
+    assert put.status_code == 200, put.text
+    assert s.publish()["version"] == 2
+    [group] = owner(s, "GET", "/migration").json()["releases"]
+    [case] = group["cases"]
+    assert case["notes"] == [
+        "Trade licence number is now required: asked as missing details after the move"
+    ]
+    started = owner(s, "POST", "/migration", json={"from_version": 1, "codes": [code]})
+    assert started.status_code == 201, started.text
+    wait_for_operaton(s)
+    worker_pass(s)  # records the move, and opens the request
+    [(md_id, step, fields, status)] = vault_sql(
+        "pilot", "select id, step, fields, status from app.missing_details"
+    )
+    assert (step, fields, status) == ("start", ["trade_licence_no"], "open")
+
+    def asked_of(user: str) -> list[dict[str, Any]]:
+        found = s.http.get("/app/tasks", params={"case": code}, headers=s.as_user(user))
+        assert found.status_code == 200, found.text
+        return [t for t in found.json() if t["kind"] == "missing_details"]
+
+    [item] = asked_of("bd1")
+    assert (item["id"], item["name"], item["release_version"]) == (
+        str(md_id),
+        "Trade licence number",
+        2,
+    )
+    assert asked_of("bd2") == []
+    assert s.http.get(f"/app/missing-details/{md_id}", headers=s.as_user("bd2")).status_code == 404
+
+    task = s.task("bd1", "bd_site_details", code)
+
+    def submit_step() -> Any:
+        headers = s.as_user("bd1", **{"Idempotency-Key": str(uuid.uuid4())})
+        return s.http.post(f"/app/tasks/{task['id']}/submit", json={}, headers=headers)
+
+    refused = submit_step()
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"] == (
+        "Fill in the missing details first: Trade licence number (asked of bd1)"
+    )
+
+    view = s.http.get(f"/app/missing-details/{md_id}", headers=s.as_user("bd1"))
+    assert view.status_code == 200, view.text
+    assert view.json()["form"]["schema"]["required"] == ["trade_licence_no"]
+    body = {"values": {"trade_licence_no": "TL-42"}}
+    filled = s.http.post(f"/app/missing-details/{md_id}", json=body, headers=s.as_user("bd1"))
+    assert filled.status_code == 204, filled.text
+    sql = "select field, value from app.case_values where missing_details_id = %s"
+    assert vault_sql("pilot", sql, md_id) == [("trade_licence_no", "TL-42")]
+    sql = "select process_instance_id from app.cases where code = %s"
+    [(instance,)] = vault_sql("pilot", sql, code)
+    with engine_client("pilot") as op:
+        found = op.get(f"process-instance/{instance}/variables/trade_licence_no")
+    assert found.json()["value"] == "TL-42", found.text
+    assert asked_of("bd1") == []
+    assert submit_step().status_code != 409  # its own form's checks now

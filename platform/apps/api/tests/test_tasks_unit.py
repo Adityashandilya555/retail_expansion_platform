@@ -17,7 +17,7 @@ import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from zm_api import errors, tasks
+from zm_api import errors, missing_details, tasks
 from zm_api.context import Resolver
 from zm_api.errors import FieldError, FormInvalid, NotFound
 from zm_api.main import create_app
@@ -1041,8 +1041,12 @@ def inbox(
     async def names_of(conn: Any, ids: Any) -> dict:
         return {}
 
+    async def no_requests(*_: Any) -> list:  # #424: no missing details open
+        return []
+
     monkeypatch.setattr(tasks, "person", person)
     monkeypatch.setattr(tasks, "names_of", names_of)
+    monkeypatch.setattr(missing_details, "items", no_requests)
     return SimpleNamespace(operaton=engine, db=_Db())
 
 

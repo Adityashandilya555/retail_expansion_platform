@@ -55,7 +55,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import cases, corrections, recheck, releases, repair, tasks
+from zm_api import cases, corrections, missing_details, recheck, releases, repair, tasks
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
@@ -374,10 +374,16 @@ async def _release(conn: AsyncConnection, version: int) -> ReleaseRow:
 
 
 def _required_notes(
-    old: Mapping[str, Any], new: Mapping[str, Any], started: int, has: set[str]
+    old: Mapping[str, Any],
+    new: Mapping[str, Any],
+    started: int,
+    has: set[str],
+    later: Iterable[str] = (),
 ) -> list[str]:
     """The fields the new release requires of this case that the old didn't, and it has no value
-    for: it is asked for them on the next form that places them."""
+    for: it is asked for them on the next form that places them, or, for those in `later` (no
+    step ahead places them), as missing details once it moved (#424)."""
+    later = set(later)
     out = []
     for key, f in new.items():
         if not f.get("required") or f.get("hidden") or key in has:
@@ -386,7 +392,12 @@ def _required_notes(
             continue
         if (old.get(key) or {}).get("required"):
             continue
-        out.append(f"{f.get('label', key)} is now required: it is asked on its next form")
+        how = (
+            "asked as missing details after the move"
+            if key in later
+            else "it is asked on its next form"
+        )
+        out.append(f"{f.get('label', key)} is now required: {how}")
     return out
 
 
@@ -586,8 +597,25 @@ async def _assess(
             replace(x, would_run=recheck.would_run(new.workflow, case.flow, x.stage, x.task, facts))
             for x in out.skipped
         ]
+    # #424: the fields no step ahead of it places are asked as missing details after the move
+    rec = rec or recheck.CaseRecords()
+    at_new = missing_details.places(
+        new.workflow, new.forms, case.flow, case.started_version, rec.values
+    )
+    behind = {s.task for s in out.skipped} | set(rec.done)
+    async with gate:
+        finished = {
+            st
+            for st in sorted(missing_details.to_read(at_new, behind))
+            if await operaton.variable(case.process_instance_id, f"m_{st}") == "done"
+        }
+    later = [f for fs in missing_details.wanted(at_new, behind, finished).values() for f in fs]
     out.notes = _required_notes(
-        old.workflow.get("fields", {}), new.workflow.get("fields", {}), case.started_version, has
+        old.workflow.get("fields", {}),
+        new.workflow.get("fields", {}),
+        case.started_version,
+        has,
+        later,
     )
     out.counts = dict(counts or {})
     fields = new.workflow.get("fields", {})
@@ -1109,8 +1137,9 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
         rows = (
             await conn.execute(
                 text(
-                    "select c.id, c.code, c.process_instance_id from app.cases c"
-                    " join app.case_migrations m on c.id = any(m.case_ids) where m.id = :id"
+                    "select c.id, c.code, c.process_instance_id, c.flow_key, c.started_version"
+                    " from app.cases c join app.case_migrations m on c.id = any(m.case_ids)"
+                    " where m.id = :id"
                 ),
                 {"id": move.id},
             )
@@ -1145,6 +1174,19 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
         | ({"outcome": "Not moved, so not reopened"} if s.get("choice") == "reopen" else {})
         for code, s in move.rechecks.items()
     }
+    # #424: what the new release requires of the moved cases still running that no step ahead asks
+    opening = await missing_details.to_open(
+        ctx,
+        new,
+        [
+            missing_details.Moved(
+                r.id, r.code, r.flow_key, r.started_version, r.process_instance_id
+            )
+            for r in rows
+            if r.process_instance_id in moved_instances and r.process_instance_id in running
+        ],
+        skipped,
+    )
     async with ctx.db.begin() as conn:
         if moved:
             await conn.execute(
@@ -1174,6 +1216,8 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
             .mappings()
             .one_or_none()
         )
+        if row is not None:  # opened once: by the read that records the move
+            await missing_details.open_requests(conn, new, opening)
     if row is None:  # another read finished it first
         return await _get(ctx, move.id)
     return _move(row)

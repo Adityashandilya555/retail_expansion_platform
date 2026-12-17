@@ -936,6 +936,7 @@ EventKind = Literal[
     "escalated",
     "broadcast",
     "settled",
+    "details",
 ]
 
 
@@ -1434,6 +1435,17 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 {"c": case.id},
             )
         ).all()
+        details = (  # #424: missing details filled in or waived
+            await conn.execute(
+                text(
+                    "select d.status, d.fields, d.step, d.reason, d.done_by, d.done_at,"
+                    " b.name as by_name from app.missing_details d"
+                    " left join app.users b on b.id = d.done_by"
+                    " where d.case_id = :c and d.status <> 'open' order by d.done_at, d.id"
+                ),
+                {"c": case.id},
+            )
+        ).all()
         broadcasts = (
             await conn.execute(
                 text(
@@ -1690,6 +1702,18 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 for r in repairs
             ]
             + settled_events(settled)
+            + [
+                Event(
+                    "details",
+                    d.done_at,
+                    by=d.done_by,
+                    by_name=d.by_name,
+                    action="filled" if d.status == "done" else "waived",
+                    label=", ".join(defs.get(f, {}).get("label", f) for f in d.fields),
+                    reason=d.reason,
+                )
+                for d in details
+            ]
             + [
                 # the old and new value only for a user who may see the field
                 Event(

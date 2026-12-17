@@ -2056,6 +2056,72 @@ test("#423: Offer to a team sends the chosen steps to a department and level", a
   expect(await Promise.all(posted.map((r) => r.json()))).toEqual([{ task_ids: ["t2"], department: "legal", level: 1 }]);
 });
 
+// --- missing details (#424) ------------------------------------------------------------------------
+
+const FIRE_NOC = {
+  id: "md-1",
+  case_code: "MX-0007",
+  flow: "store_launch",
+  step: "legal_dd",
+  step_name: "Fill DD checklist",
+  release_version: 2,
+  status: "open",
+  fields: [{ key: "fire_noc", label: "Fire NOC number" }],
+  asked: "Legal · L1",
+  form: {
+    schema: { type: "object", properties: { fire_noc: { type: "string", title: "Fire NOC number" } }, required: ["fire_noc"] },
+    layout: [{ key: "s", title: "Fire safety", rows: [[{ field: "fire_noc" }]] }],
+  },
+  reason: null,
+  since: "2026-12-01T09:00:00Z",
+};
+
+test("#424: the request's page asks only its fields, shows the API's field errors, and saves", async () => {
+  let tries = 0;
+  const calls = signedInApi(sampleUi, {
+    "GET /app/missing-details/md-1": () => json(FIRE_NOC),
+    "POST /app/missing-details/md-1": () =>
+      ++tries === 1
+        ? json({ type: "about:blank", title: "x", status: 422, detail: "x", request_id: "r", errors: [{ path: "/fire_noc", message: "Not a NOC number" }] }, 422)
+        : new Response(null, { status: 204 }),
+  });
+  renderAt("/app/missing-details/md-1");
+  expect(await screen.findByRole("heading", { name: "Missing details · MX-0007" })).toBeDefined();
+  expect(screen.getByText(/Release v2 needs Fire NOC number for this site/)).toBeDefined();
+  const user = userEvent.setup();
+  await user.type(screen.getByRole("textbox", { name: /Fire NOC number/ }), "N-1");
+  await user.click(screen.getByRole("button", { name: "Save details" }));
+  expect(await screen.findByText("Not a NOC number")).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Save details" }));
+  await waitFor(() => expect(calls.filter((c) => c === "POST /app/missing-details/md-1")).toHaveLength(2));
+});
+
+test("#424: Needs attention lists stuck missing details; Waive sends a reason", async () => {
+  let listed = [{ request: FIRE_NOC, why: "nobody", working_days: 3 }];
+  const seen = adminApi({
+    "GET /app/admin/attention": () => json([]),
+    "GET /app/admin/attention/unreachable": () => json([]),
+    "GET /app/admin/attention/missing-details": () => json(listed),
+    "POST /app/missing-details/md-1/waive": () => {
+      listed = [];
+      return new Response(null, { status: 204 });
+    },
+  });
+  renderAt("/app/admin/attention");
+  const list = within(await screen.findByRole("list", { name: "Missing details" }));
+  expect(list.getByText(/Nobody can fill them in · Fill DD checklist · asked of Legal · L1/)).toBeDefined();
+  expect(list.getByRole("link", { name: "Fill in: MX-0007" }).getAttribute("href")).toBe("/app/missing-details/md-1");
+  const user = userEvent.setup();
+  await user.click(list.getByRole("button", { name: "Waive for this site: MX-0007" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Waive for this site: MX-0007" }));
+  const waive = dialog.getByRole("button", { name: "Waive" });
+  expect((waive as HTMLButtonElement).disabled).toBe(true); // no reason yet
+  await user.type(dialog.getByRole("textbox", { name: /Reason/ }), "No NOC needed in this state");
+  await user.click(waive);
+  expect(await screen.findByText("No missing details are stuck.")).toBeDefined();
+  expect(await bodies(seen, "POST")).toEqual([{ reason: "No NOC needed in this state" }]);
+});
+
 // --- workflow canvas and the admin's own Claude ----------------------------------------------------
 
 const FLOW = {
