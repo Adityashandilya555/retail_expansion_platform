@@ -319,3 +319,15 @@ def test_a_malformed_rule_table_never_raises() -> None:
     paths(doc)
     doc["rules"] = {"approver": None}
     assert rows(doc) == {}
+
+
+@pytest.mark.parametrize(("op", "bound"), [("gt", 1e16), ("lt", -1e16), ("gt", 5), ("lt", 0.5)])
+def test_a_value_past_a_bound_matches_its_cell_even_where_adding_1_rounds_back(
+    op: str, bound: float
+) -> None:
+    """A float beyond 2**53 plus 1 is itself: the script value must still pass `gt` / `lt`."""
+    from zm_schema.paths import _candidates, _hits
+
+    cell = {"op": op, "value": bound}
+    found = _candidates(cell, "number", None, [cell])
+    assert found and all(_hits(cell, v) for v in found)

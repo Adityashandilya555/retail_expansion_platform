@@ -21,6 +21,7 @@ The engine names activities as the compiler does: a step by its id, an approval 
 coverage does."""
 
 import itertools
+import math
 from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -267,7 +268,7 @@ def _row_values(
     ]
     plain = [p[0] if p else None for p in picks]
     if not earlier:
-        return plain, True
+        return plain, _row_hits(rows[n], types, plain)
     for values in itertools.islice(itertools.product(*picks), COMBINATIONS):
         if not any(_row_hits(r, types, values) for r in earlier):
             return list(values), True
@@ -298,16 +299,23 @@ def _candidates(
         return [f"{next(iter(named))}-other"]
     plain = {
         "eq": x, "gte": x, "lte": x,
-        "gt": x + 1 if _number(x) else x, "lt": x - 1 if _number(x) else x,
+        "gt": _past(x, 1) if _number(x) else x, "lt": _past(x, -1) if _number(x) else x,
     }.get(op, x[0] if isinstance(x, list) and x else x)  # fmt: skip
     bounds: list[Any] = []
     for c in column:
         v = _dict(c).get("value")
         for b in v if isinstance(v, list) else [v]:
             if _number(b):
-                bounds += [b, b - 1, b + 1]
+                bounds += [b, _past(b, -1), _past(b, 1)]
     more = [b for b in dict.fromkeys(bounds) if b != plain and _hits(cell, b)]
-    return [plain, *more]
+    return [v for v in (plain, *more) if _hits(cell, v)] or [plain]
+
+
+def _past(x: float, step: int) -> float:
+    """A number past `x` (one more or less), even where adding 1 rounds back to `x` (a float
+    beyond 2**53): then the next representable float that way."""
+    y = x + step
+    return y if y != x else math.nextafter(x, math.inf * step)
 
 
 def _row_hits(row: list[Mapping[str, Any]], types: list[str], values: Any) -> bool:
