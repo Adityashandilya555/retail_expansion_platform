@@ -369,6 +369,16 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ["nso", "project"],
     ),
     (
+        "set_after",  # #409: a milestone, one step of another stage
+        {
+            "flow": "store_launch",
+            "stage": "launch",
+            "after": ["nso", {"stage": "project", "step": "prj_accept", "outcome": None}],
+        },
+        lambda d: stage(d, "launch")["after"],
+        ["nso", {"stage": "project", "step": "prj_accept"}],
+    ),
+    (
         "add_watch",
         {
             "flow": "store_launch",

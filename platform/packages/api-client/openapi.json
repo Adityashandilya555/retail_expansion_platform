@@ -10193,6 +10193,20 @@
             "title": "Key",
             "type": "string"
           },
+          "milestones": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Milestones"
+          },
           "name": {
             "title": "Name",
             "type": "string"

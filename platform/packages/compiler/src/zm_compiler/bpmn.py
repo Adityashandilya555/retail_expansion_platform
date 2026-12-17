@@ -66,6 +66,7 @@ class Proc:
         "sub": (120, 80),
         "timer": (36, 36),
         "until": (36, 36),
+        "throw": (36, 36),
         "withdraw": (120, 80),
         "evgw": (50, 50),
         "compensate": (36, 36),
@@ -383,6 +384,10 @@ class Proc:
                 f'<bpmn:intermediateCatchEvent id="{id_}"{name}>{ext}'
                 f'<bpmn:messageEventDefinition messageRef="{ref}" />'
                 "</bpmn:intermediateCatchEvent>"
+            )
+        if k == "throw":  # #409: a milestone, a none event its start listener marks
+            return (
+                f'<bpmn:intermediateThrowEvent id="{id_}"{name}>{ext}</bpmn:intermediateThrowEvent>'
             )
         if k == "until":  # #394: wait until a condition holds (state-based: at once if it does)
             return (

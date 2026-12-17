@@ -181,3 +181,41 @@ def cleaned() -> dict[str, Any]:
     }
     flow["stages"].append(design)
     return data
+
+
+def milestones(outcome: str | None = None) -> dict[str, Any]:
+    """#409: BD, then Legal (Sign LOI, approved by Legal L2 and skipped when `skip_loi`, then
+    Register); Design from the start beside them; Fit-out after Design and the LOI's signing."""
+    legal1 = {"department": "legal", "level": 1, "or_above": True}
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 6
+    data["fields"]["skip_loi"] = {"type": "yes_no", "label": "Skip the LOI"}
+    data["forms"]["start"]["sections"][0]["rows"].append([{"field": "skip_loi"}])
+    bd = data["flows"][0]["stages"][0]
+    sign: dict[str, Any] = {
+        "id": "sign_loi",
+        "name": "Sign LOI",
+        "performer": legal1,
+        "skip_if": {"field": "skip_loi", "op": "is_true"},
+    }
+    if outcome is None:
+        sign["approval"] = {
+            "chain": [{"approver": {"department": "legal", "level": 2}}],
+            "allow_self": True,
+            "on_reject": "end_stage",
+        }
+    else:
+        sign["outcomes"] = [{"id": "signed", "label": "Signed"}, {"id": "hold", "label": "Hold"}]
+    ref: dict[str, Any] = {"stage": "legal", "step": "sign_loi"}
+    if outcome is not None:
+        ref["outcome"] = outcome
+    data["flows"][0]["stages"] = [
+        bd,
+        {"key": "legal", "name": "Legal", "department": "legal", "after": ["bd"],
+         "tasks": [sign, {"id": "register", "name": "Register", "performer": legal1}]},
+        {"key": "design", "name": "Design", "department": "bd",
+         "tasks": [{"id": "design_task", "name": "Design", "performer": {"initiator": True}}]},
+        {"key": "fitout", "name": "Fit-out", "department": "legal", "after": ["design", ref],
+         "tasks": [{"id": "build", "name": "Build", "performer": legal1}]},
+    ]  # fmt: skip
+    return data

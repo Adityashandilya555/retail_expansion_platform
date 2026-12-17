@@ -84,6 +84,8 @@ from zm_schema.models import (
     RuleTable,
     StatusDef,
     Unit,
+    after_keys,
+    after_words,
 )
 from zm_schema.versioning import upgrade
 
@@ -754,12 +756,25 @@ class SubflowUseIn(_Edit):
     """Stages of the flow that must finish before the sub-flow starts; empty = none."""
 
 
+class AfterStep(_Args):
+    """A milestone (#409): one step of another stage of the flow."""
+
+    stage: str
+    step: str
+    """A task of that stage: this stage starts once it has gone its normal way on (approved)."""
+    outcome: str | None
+    """Only when this outcome of the step was chosen; null: any way on."""
+
+
 class StageAfter(_Edit):
     flow: str
     """Flow key, from get_overview."""
     stage: str
-    after: list[str]
-    """Stage keys that must all finish first (several = they run in parallel); empty = none."""
+    after: list[str | AfterStep]
+    """What must happen first, all of it (several = they run in parallel); empty = none. A stage
+    key: that stage has finished. A step: only that step of the stage, e.g. Fit-out once Legal's
+    LOI is signed, while the rest of Legal goes on; it starts at the latest when that stage ends
+    (the step skipped or rejected). The stage then can't read what that stage fills."""
 
 
 class TaskIn(_Edit):
@@ -2478,7 +2493,11 @@ def remove_subflow_use(doc: Doc, a: SubflowUseRef) -> Patch:
     si = _index(stages, a.key, "stage")
     if "use" not in stages[si]:
         raise UnprocessableContent(f"'{a.key}' is a stage, not a sub-flow use: use remove_stage")
-    blockers = [f"stage '{s['key']}' runs after it" for s in stages if a.key in s.get("after", [])]
+    blockers = [
+        f"stage '{s['key']}' runs after it"
+        for s in stages
+        if a.key in after_keys(s.get("after", []))
+    ]
     _must_be_unused(blockers, f"Sub-flow use '{a.key}'")
     if len(stages) == 1:
         raise Conflict(f"'{a.key}' is the only stage of flow '{a.flow}': a flow needs a stage")
@@ -2486,7 +2505,8 @@ def remove_subflow_use(doc: Doc, a: SubflowUseRef) -> Patch:
 
 
 def set_after(doc: Doc, a: StageAfter) -> Patch:
-    return [{"op": "add", "path": f"{_stage(doc, a.flow, a.stage)}/after", "value": a.after}]
+    value = [x if isinstance(x, str) else x.model_dump(exclude_none=True) for x in a.after]
+    return [{"op": "add", "path": f"{_stage(doc, a.flow, a.stage)}/after", "value": value}]
 
 
 def add_task(doc: Doc, a: TaskIn) -> Patch:
@@ -2864,7 +2884,9 @@ def remove_stage(doc: Doc, a: StageRef) -> Patch:
     stage = JsonPointer(at).resolve(doc)
     flow = doc["flows"][_flow(doc, a.flow)]
     blockers = [
-        f"stage '{s['key']}' runs after it" for s in flow["stages"] if a.stage in s.get("after", [])
+        f"stage '{s['key']}' runs after it"
+        for s in flow["stages"]
+        if a.stage in after_keys(s.get("after", []))
     ]
     mine = list(tasks_in(stage_steps(stage)))
     here = {t["id"] for t in mine}
@@ -4949,10 +4971,16 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "set_after": Tool(
-        "Set which stages must finish before a stage starts.",
+        "Set what must happen before a stage starts: whole stages, or one step of another stage.",
         StageAfter,
         edit=set_after,
-        summary=lambda a: f"{a.stage} starts after: {', '.join(a.after) or 'the start'}",
+        summary=lambda a: (
+            f"{a.stage} starts after: "
+            + (
+                ", ".join(after_words(x if isinstance(x, str) else x.model_dump()) for x in a.after)
+                or "the start"
+            )
+        ),
     ),
     "add_task": Tool(
         "Add a task to a stage.",

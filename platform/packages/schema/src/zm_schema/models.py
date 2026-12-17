@@ -7,6 +7,7 @@ shared fields and forms, the UI arrangement (`apps`) and KPIs. The exported JSON
 Cross-reference rules live in `semantics.py`; a constructed `WorkflowV1` has passed both.
 """
 
+from collections.abc import Iterable, Mapping
 from datetime import date
 from typing import Annotated, Any, Literal
 
@@ -1109,6 +1110,38 @@ StageIcon = Literal[
 """The Lucide icons a stage may show (S3-40): the case cards' stage strip draws them."""
 
 
+class StepRef(_Model):
+    """A milestone (#409): a step of another stage of the flow, in a stage's `after`. The stage
+    starts once the step has gone its normal way on (its approval chain passed); with `outcome`,
+    only when that outcome was chosen. Or once the step's stage has ended or was skipped: a
+    skipped, rejected or closed step doesn't hold the stage up for good."""
+
+    stage: Id
+    step: Id
+    outcome: Id | None = None
+
+
+def after_key(entry: "str | StepRef | Mapping[str, Any]") -> str:
+    """The stage an `after` entry waits on (a milestone's stage, for ordering): a stage key, a
+    `StepRef`, or a `StepRef` as JSON."""
+    if isinstance(entry, str):
+        return entry
+    return entry.stage if isinstance(entry, StepRef) else str(entry["stage"])
+
+
+def after_keys(entries: "Iterable[str | StepRef | Mapping[str, Any]]") -> list[str]:
+    """The stages an `after` waits on, a milestone as its stage (#409): for ordering only."""
+    return [after_key(e) for e in entries]
+
+
+def after_words(entry: "str | StepRef | Mapping[str, Any]") -> str:
+    """An `after` entry in words: the stage key, or a milestone's "legal's sign_loi (signed)"."""
+    if isinstance(entry, str):
+        return entry
+    ref = entry if isinstance(entry, StepRef) else StepRef.model_validate(entry)
+    return f"{ref.stage}'s {ref.step}" + (f" ({ref.outcome})" if ref.outcome else "")
+
+
 class Stage(_Model):
     key: Id
     name: Text
@@ -1117,8 +1150,9 @@ class Stage(_Model):
     icon: StageIcon | None = None
     """The stage's icon (S3-40), a Lucide name; null: a generic one."""
     department: str
-    after: list[str] = []
-    """Stage keys of the same flow that must finish first; several = parallel join."""
+    after: list[str | StepRef] = []
+    """Stage keys of the same flow that must finish first; several = parallel join. A `StepRef`
+    (#409) waits only for one step of that stage."""
     tasks: list[StageItem] = Field(min_length=1)
     sla_days: Annotated[int, Field(ge=1)] | None = None
     """Days a case may spend in this stage; longer shows it as overdue (S2-29)."""

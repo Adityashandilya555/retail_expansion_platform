@@ -7692,6 +7692,10 @@ export interface components {
             icon?: string | null;
             /** Key */
             key: string;
+            /** Milestones */
+            milestones?: {
+                [key: string]: string;
+            } | null;
             /** Name */
             name: string;
             /** Short */

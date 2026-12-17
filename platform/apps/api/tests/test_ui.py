@@ -108,6 +108,7 @@ def test_client_look_release_version_and_flows() -> None:
         "department": "bd",
         "sla_days": None,
         "after": [],
+        "milestones": None,
         "via": None,
         "via_name": None,
         "short": "Qualify",  # S3-43: the template names each stage's short name and icon
@@ -476,3 +477,30 @@ def test_stages_without_an_after_key_are_roots() -> None:
     plain["flows"][0]["stages"][0] |= {"short": "X1", "icon": "scale"}
     drawn = ui.ui_stages(plain, plain["flows"][0])[0]
     assert (drawn.short, drawn.icon) == ("X1", "scale")
+
+
+def test_a_stage_waiting_for_one_step_draws_an_arrow_named_for_it() -> None:
+    """#409: a milestone is an arrow from its stage, named for the step."""
+    sign = {"id": "sign_loi", "name": "Sign LOI"}
+    workflow = {
+        "flows": [
+            {
+                "key": "f",
+                "stages": [
+                    {"key": "legal", "name": "Legal", "department": "bd", "tasks": [sign]},
+                    {
+                        "key": "fit",
+                        "name": "Fit-out",
+                        "department": "bd",
+                        "after": [{"stage": "legal", "step": "sign_loi"}],
+                        "tasks": [{"id": "build", "name": "Build"}],
+                    },
+                ],
+            }
+        ],
+    }
+    found = ui.ui_stages(workflow, workflow["flows"][0])
+    assert [(s.key, s.after, s.milestones) for s in found] == [
+        ("legal", [], None),
+        ("fit", ["legal"], {"legal": "Sign LOI"}),
+    ]
