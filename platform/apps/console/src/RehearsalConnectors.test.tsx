@@ -52,3 +52,9 @@ test("no connector steps, no section", async () => {
   draw({ steps: [], runs: [] });
   await waitFor(() => expect(screen.queryByText("Connectors in the rehearsal")).toBeNull());
 });
+
+test("a letter step runs as usual in a rehearsal: no answer to pick", async () => {
+  draw({ steps: [{ ...STEP, step_id: "loi", name: "LOI", connector: "pdf_letter" }], runs: [] });
+  expect(await screen.findByText("Makes the file as usual")).toBeDefined();
+  expect(screen.queryByRole("combobox", { name: "Answer for LOI" })).toBeNull();
+});

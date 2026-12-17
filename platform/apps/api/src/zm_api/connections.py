@@ -24,7 +24,7 @@ from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, NotFound, UnprocessableContent
 from zm_schema import connectors
-from zm_schema.blocks import steps_in
+from zm_schema.blocks import stage_steps, steps_in
 
 DONE, REFUSED, BY_HAND = "done", "refused", "by_hand"
 """A connector submission's outcome: it ran; the other side refused the data (its comment says
@@ -232,6 +232,17 @@ async def rehearsal_answer(conn: AsyncConnection, flow_key: str, step_id: str) -
     return found.scalar_one_or_none() or "done"
 
 
+async def rehearsal_member(conn: AsyncConnection) -> UUID | None:
+    """The first active rehearsal person: who a stand-in names for a person output."""
+    found = await conn.execute(
+        text(
+            "select id from app.users where rehearsal and status = 'active'"
+            " order by created_at limit 1"
+        )
+    )
+    return found.scalar_one_or_none()
+
+
 class RehearsalStep(BaseModel):
     flow_key: str
     step_id: str
@@ -264,18 +275,20 @@ class AnswerIn(BaseModel):
 
 
 async def _connector_steps(conn: AsyncConnection) -> dict[tuple[str, str], dict[str, Any]]:
-    """(flow, step) -> the step, for every connector step of the draft and the live release."""
+    """(flow, step) -> the step, for every connector step of the draft, the live release and the
+    releases running cases sit on, watch and cleanup steps included."""
     rows = await conn.execute(
         text(
-            "select workflow from app.releases where active"
-            " union all select workflow from app.drafts where id = 1"
+            "select workflow from (select workflow, version as n from app.releases where active"
+            " or version in (select release_version from app.cases)"
+            " union all select workflow, 2147483647 from app.drafts where id = 1) w order by n"
         )
     )
     out: dict[tuple[str, str], dict[str, Any]] = {}
     for workflow in rows.scalars():  # the draft last: its names win
         for f in workflow.get("flows") or []:
             for stage in (tasks._flow(workflow, f["key"]) or {}).get("stages", []):
-                for step in steps_in(stage["tasks"]):
+                for step in steps_in(stage_steps(stage)):
                     if "integration" in step:
                         out[(f["key"], step["id"])] = step
     return out

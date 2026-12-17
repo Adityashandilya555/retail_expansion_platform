@@ -413,6 +413,7 @@ async def stand_in(step: Step) -> tuple[dict[str, Any], str]:
     a refusal (`refused`: `on_error`, else an incident) or an incident at once (`stop`)."""
     async with step.ctx.db.connect() as conn:
         answer = await connections.rehearsal_answer(conn, step.case.flow, step.id)
+        member = await connections.rehearsal_member(conn) or step.system
     said = connections.STAND_IN
     if answer == "stop":
         raise Refused(said + "set to stop at this step: do it by hand")
@@ -426,11 +427,13 @@ async def stand_in(step: Step) -> tuple[dict[str, Any], str]:
     rng = random.Random(step.task_id)  # the same sample on every try
     made = preview_mock.Context(preview_mock.place(rng), datetime.now(UTC))
     defs = step.workflow.get("fields", {})
-    out = {}
+    out: dict[str, Any] = {}
     for field in step.integration.get("outputs", {}).values():
-        value = preview_mock.value(defs[field], made, rng) if field in defs else None
-        if value is not None:  # a person or a table has no sample: left empty
-            out[field] = value
+        f = defs.get(field)
+        if f is not None and f["type"] == "user":  # a rule may read it: a rehearsal person
+            out[field] = [str(member)] if f.get("multiple") else str(member)
+        elif f is not None and (value := preview_mock.value(f, made, rng)) is not None:
+            out[field] = value  # shortcut: a table or checklist stays empty; sample it once a rule reads one
     return out, said
 
 

@@ -67,7 +67,12 @@ export function RehearsalConnectors({ clientId }: { clientId: string }) {
         columns={[
           { key: "name", header: "Step", render: (s) => s.name },
           { key: "connector", header: "Connector", render: (s) => s.connector },
-          { key: "answer", header: "Answer", render: (s) => <Pick clientId={clientId} step={s} /> },
+          {
+            key: "answer",
+            header: "Answer",
+            // a letter reaches no other system: it is made as usual, into the case's files
+            render: (s) => (s.connector === "pdf_letter" ? "Makes the file as usual" : <Pick clientId={clientId} step={s} />),
+          },
         ]}
       />
       {(found.data?.runs.length ?? 0) > 0 && (

@@ -88,10 +88,15 @@ class Answers:
         async def execute(stmt: Any, params: Any = None) -> Any:
             sql = str(stmt)
             if "app.drafts" in sql:
+                assert "select release_version from app.cases" in sql  # running cases' releases
+                old = flow(("Vendor", "erp"), ("Gone", "erp"))  # only a running case has `gone`
                 live = flow(("Vendor", "erp"))
+                live["flows"][0]["stages"][0]["cleanup"] = [  # a cleanup's step can be answered
+                    {"id": "undo", "name": "Undo", "integration": {"connector": "pdf_letter"}}
+                ]
                 draft = flow(("Vendor", "erp"), ("Invoice", "books"))
                 draft["flows"][0]["stages"][0]["tasks"][1]["integration"]["on_error"] = {"to": "x"}
-                return SimpleNamespace(scalars=lambda: iter([live, draft]))
+                return SimpleNamespace(scalars=lambda: iter([old, live, draft]))
             if "insert into" in sql:
                 self.rows[(params["f"], params["s"])] = params["a"]
                 return None
@@ -128,12 +133,14 @@ def test_the_owner_sets_how_each_connector_step_answers_in_a_rehearsal() -> None
 
     out = got()
     assert [(s.step_id, s.connector, s.on_error, s.answer) for s in out.steps] == [
+        ("gone", "http_post", False, "done"),
         ("invoice", "http_post", True, "done"),
+        ("undo", "pdf_letter", False, "done"),
         ("vendor", "http_post", False, "done"),
     ]
     assert [(r.case_code, r.connector) for r in out.runs] == [("MX-1", "http_post")]
     answer("vendor", "stop")
-    assert [s.answer for s in got().steps] == ["done", "stop"]
+    assert [s.answer for s in got().steps] == ["done", "done", "done", "stop"]
     with pytest.raises(NotFound):
         answer("nope", "refused")
     with pytest.raises(ValueError):

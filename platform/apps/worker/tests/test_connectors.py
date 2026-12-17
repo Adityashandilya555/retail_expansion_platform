@@ -444,6 +444,23 @@ def test_a_rehearsal_sends_nothing_and_completes_with_a_sample_answer(
     assert world.calls == [("complete", {"vendor_code": values["vendor_code"]})]
 
 
+def test_a_rehearsal_names_a_rehearsal_member_for_a_person_a_rule_may_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person output has no sample: a rehearsal member, so a route on it has a value."""
+    answering(monkeypatch, "done")
+    member = uuid.uuid4()
+
+    async def first(conn: Any) -> uuid.UUID:
+        return member
+
+    monkeypatch.setattr(connections, "rehearsal_member", first)
+    outputs = {"vendor.code": "vendor_code", "vendor.owner": "owner"}
+    world = World(monkeypatch, {**POST, "outputs": outputs}, stage="rehearsal")
+    assert world.run() == "stood_in"
+    assert world.saved[0].values["owner"] == str(member)
+
+
 @respx.mock(assert_all_mocked=True)
 def test_a_rehearsal_refusal_takes_on_error_else_it_is_an_incident_never_an_error(
     monkeypatch: pytest.MonkeyPatch,
