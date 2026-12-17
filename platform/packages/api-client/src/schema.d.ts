@@ -3066,6 +3066,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/rehearsal/outbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Rehearsal Outbox
+         * @description The newest suppressed mail first (at most 200): recipient, subject and when.
+         */
+        get: operations["rehearsal_outbox_owner_clients__client_id__rehearsal_outbox_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/rehearsal/password": {
         parameters: {
             query?: never;
@@ -5969,6 +5989,20 @@ export interface components {
             level: number;
             /** Name */
             name: string;
+        };
+        /** OutboxMail */
+        OutboxMail: {
+            /** Id */
+            id: number;
+            /** Subject */
+            subject: string;
+            /**
+             * Suppressed At
+             * Format: date-time
+             */
+            suppressed_at: string;
+            /** To */
+            to: string;
         };
         /** OwnerLoginIn */
         OwnerLoginIn: {
@@ -13010,6 +13044,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rehearsal_outbox_owner_clients__client_id__rehearsal_outbox_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboxMail"][];
                 };
             };
             /** @description Problem details (RFC 9457) */

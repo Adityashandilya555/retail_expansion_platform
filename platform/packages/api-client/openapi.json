@@ -6442,6 +6442,35 @@
         "title": "OrgPlaceOut",
         "type": "object"
       },
+      "OutboxMail": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          },
+          "suppressed_at": {
+            "format": "date-time",
+            "title": "Suppressed At",
+            "type": "string"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "to",
+          "subject",
+          "suppressed_at"
+        ],
+        "title": "OutboxMail",
+        "type": "object"
+      },
       "OwnerLoginIn": {
         "properties": {
           "email": {
@@ -18989,6 +19018,54 @@
           }
         },
         "summary": "Add Member",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/rehearsal/outbox": {
+      "get": {
+        "description": "The newest suppressed mail first (at most 200): recipient, subject and when.",
+        "operationId": "rehearsal_outbox_owner_clients__client_id__rehearsal_outbox_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OutboxMail"
+                  },
+                  "title": "Response Rehearsal Outbox Owner Clients  Client Id  Rehearsal Outbox Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Rehearsal Outbox",
         "tags": [
           "owner"
         ]

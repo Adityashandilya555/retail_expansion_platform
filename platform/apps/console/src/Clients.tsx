@@ -612,6 +612,8 @@ export function ClientPage() {
 
             {/* #364: how each connector step answers while nothing may reach another system */}
 
+            {/* mail held back while rehearsing (#361); moves into the Rehearsal tab (#359) */}
+
             <Lifecycle client={c} />
           </Stack>
         </Tabs.Panel>

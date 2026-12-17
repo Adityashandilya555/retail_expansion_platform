@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { DataTable, notifyError } from "@zm/ui";
 import { useState, type FormEvent } from "react";
+import { Outbox } from "./Outbox";
 import { onWeb } from "./Preview";
 import { RehearsalConnectors } from "./RehearsalConnectors";
 import { api, must } from "./session";
@@ -24,7 +25,8 @@ export function RehearsalTab({ clientId, workspaceCode }: { clientId: string; wo
     <Stack gap="xl">
       <Members clientId={clientId} workspaceCode={workspaceCode} />
       <RehearsalConnectors clientId={clientId} />
-      {/* #361 rehearsal outbox and #362 versions and log: one self-contained section each, here */}
+      <Outbox clientId={clientId} />
+      {/* #362 versions and log: one self-contained section, here */}
     </Stack>
   );
 }

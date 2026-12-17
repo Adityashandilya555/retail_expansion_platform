@@ -1,0 +1,179 @@
+"""Rehearsal outbox (#361) on the local stack: `pytest -m integration` after scripts/dev-up.sh.
+
+A client on the qsr vault (pg-iso + operaton-iso: needs no Supabase CLI) in rehearsal: a test
+user is added (no invite is sealed, so the invite sender has nothing to send), a notification mail
+is due, and the worker's pass calls Resend for none of it but settles the row as suppressed; the
+owner reads it in the outbox. Back to live, the same pass mails it."""
+
+import argparse
+import asyncio
+import json
+import uuid
+from collections import Counter
+from collections.abc import Iterator
+from typing import Any
+
+import httpx
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+
+from zm_api import people, secrets
+from zm_api.main import create_app
+from zm_api.users import create_owner
+from zm_worker import invites, notify
+
+from .conftest import bearer, token
+from .test_publish import INI, platform_sql, register, vault_sql
+from .test_tasks import Stack, env_vars
+
+pytestmark = pytest.mark.integration
+
+EMAIL = "tester@outbox.test"
+VAULT = "qsr"
+VERSION = 9361  # a release row only for the case the notification points at
+
+
+def clear() -> None:
+    vault_sql(VAULT, "delete from app.cases where code like %s", "OUTBOX-%")
+    vault_sql(VAULT, "delete from app.releases where version = %s", VERSION)
+    vault_sql(VAULT, "delete from app.users where email like %s", "%@outbox.test")
+
+
+@pytest.fixture
+def pilot(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[uuid.UUID, str]]:
+    for k, v in {
+        **env_vars(),
+        "EMAIL_FROM": "Z-Matrix <noreply@outbox.test>",
+        "CLIENT_APP_BASE_URL": "https://app.outbox.test",
+    }.items():
+        monkeypatch.setenv(k, v)
+    cfg = Config(str(INI))
+    cfg.cmd_opts = argparse.Namespace(x=["db=platform"])
+    command.upgrade(cfg, "head")
+    clear()
+    client_id, slug = asyncio.run(register(VAULT, VAULT))
+    box = asyncio.run(
+        platform_sql("select secrets from platform.clients where id = :id", id=client_id)
+    )
+    sealed = secrets.seal({**secrets.unseal(box[0]["secrets"]), people.TEST_PASSWORD: "x" * 16})
+    asyncio.run(
+        platform_sql(
+            "update platform.clients set stage = 'rehearsal', secrets = :s where id = :id",
+            s=sealed,
+            id=client_id,
+        )
+    )
+    try:
+        yield client_id, slug
+    finally:
+        asyncio.run(platform_sql("delete from platform.clients where id = :id", id=client_id))
+        clear()
+
+
+def mail_pass(slug: str, sent: list[dict[str, Any]]) -> tuple[Counter[str], Counter[str]]:
+    """One worker pass of invite mail and notification mail for pilot, on a mock Resend."""
+
+    def resend(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": str(uuid.uuid4())})
+
+    async def go() -> tuple[Counter[str], Counter[str]]:
+        async with (
+            Stack() as stack,
+            httpx.AsyncClient(transport=httpx.MockTransport(resend)) as mail,
+        ):
+            ctx = await stack.ctx(slug)
+            out: Counter[str] = Counter()
+            await notify.mail_out(ctx, mail, out)
+            return await invites.send(ctx, mail), out
+
+    return asyncio.run(go())
+
+
+def test_a_rehearsal_mails_nothing_and_the_owner_reads_the_outbox(
+    pilot: tuple[uuid.UUID, str],
+) -> None:
+    client_id, slug = pilot
+
+    async def setup() -> uuid.UUID:
+        async with Stack() as stack:
+            ctx = await stack.ctx(slug)
+            assert ctx.client.stage == "rehearsal"
+            user = await people.invite(ctx, people.UserIn(email=EMAIL, name="Tester"))
+            assert (user.status, user.invite_path) == ("active", None)
+            return await create_owner(stack.registry, f"owner+{slug}@outbox.test", "O", "x" * 16)
+
+    owner = asyncio.run(setup())
+    user_id = vault_sql(VAULT, "select id from app.users where email = %s", EMAIL)[0][0]
+    vault_sql(
+        VAULT,
+        "insert into app.releases (version, deployment_id, workflow, forms, ui, routing_vars,"
+        " process_keys, sha256) values (%s, %s, '{}', '{}', '{}', '{}', '{}', 'x')",
+        VERSION,
+        f"outbox-{uuid.uuid4()}",
+    )
+    case = vault_sql(
+        VAULT,
+        "insert into app.cases (flow_key, code, release_version, process_instance_id, created_by)"
+        " values ('f', 'OUTBOX-1', %s, %s, %s) returning id",
+        VERSION,
+        f"outbox-{uuid.uuid4()}",
+        user_id,
+    )[0][0]
+    event = vault_sql(
+        VAULT,
+        "insert into app.events (kind, case_id, dedupe) values ('approved', %s, %s) returning id",
+        case,
+        f"outbox:{uuid.uuid4()}",
+    )[0][0]
+    vault_sql(
+        VAULT,
+        "insert into app.notifications (event_id, user_id, channel, case_id, title, link)"
+        " values (%s, %s, 'email', %s, 'OUTBOX-1 approved', '/app/cases/OUTBOX-1'),"
+        " (%s, %s, 'in_app', %s, 'OUTBOX-1 approved', '/app/cases/OUTBOX-1')",
+        event,
+        user_id,
+        case,
+        event,
+        user_id,
+        case,
+    )
+    try:
+        sent: list[dict[str, Any]] = []
+        invited, mailed = mail_pass(slug, sent)
+        assert sent == []  # no Resend call: no invite was sealed, the mail was suppressed
+        assert (invited["sent"], mailed["email_suppressed"], mailed["emailed"]) == (0, 1, 0)
+        rows = vault_sql(
+            VAULT,
+            "select channel, sent_at is not null, suppressed_at is not null"
+            " from app.notifications where case_id = %s order by channel",
+            case,
+        )
+        assert rows == [("email", True, True), ("in_app", False, False)]  # the bell still shows
+
+        with TestClient(create_app()) as http:
+            got = http.get(
+                f"/owner/clients/{client_id}/rehearsal/outbox",
+                headers=bearer(token("owner", client=None, sub=str(owner))),
+            )
+        assert got.status_code == 200, got.text
+        [mail] = got.json()
+        assert (mail["to"], mail["subject"]) == (EMAIL, "OUTBOX-1 approved")
+        assert mail["suppressed_at"]
+
+        # live: the next due mail goes out as before
+        asyncio.run(
+            platform_sql("update platform.clients set stage = 'live' where id = :id", id=client_id)
+        )
+        vault_sql(
+            VAULT,
+            "update app.notifications set sent_at = null, suppressed_at = null"
+            " where case_id = %s and channel = 'email'",
+            case,
+        )
+        _, mailed = mail_pass(slug, sent)
+        assert mailed["emailed"] == 1 and [m["to"] for m in sent] == [[EMAIL]]
+    finally:
+        asyncio.run(platform_sql("delete from platform.owners where id = :id", id=owner))
