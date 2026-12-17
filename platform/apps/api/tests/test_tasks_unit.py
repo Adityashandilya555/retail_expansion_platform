@@ -66,6 +66,28 @@ def test_show_labels_come_from_the_releases_fields() -> None:
     assert labels == {"dd_notes": "Notes", "dd_title_doc": "Title document clear", "gone": "gone"}
 
 
+def test_show_types_come_from_the_releases_fields() -> None:
+    """The `show` panel reads each value by its field's type (a currency with ₹, #338); a field
+    the release doesn't have has none."""
+    doc = {"fields": {"rent": {"type": "currency", "label": "Rent"}, "notes": {"type": "textarea"}}}
+    types = tasks.field_types(doc, ["rent", "notes", "gone"])
+    assert types == {"rent": "currency", "notes": "textarea"}
+
+
+def test_show_units_come_from_the_releases_fields() -> None:
+    """Issue 339: a measured value reads with its unit ("1,200 sq ft"); a field without one, or
+    one the release doesn't have, has none."""
+    doc = {
+        "fields": {
+            "carpet_area": {"type": "number", "label": "Carpet area", "unit": "sq_ft"},
+            "lease": {"type": "computed", "label": "Lease", "unit": "years"},
+            "staff": {"type": "number", "label": "Staff"},
+        }
+    }
+    units = tasks.field_units(doc, ["carpet_area", "lease", "staff", "gone"])
+    assert units == {"carpet_area": "sq_ft", "lease": "years"}
+
+
 def test_a_section_hidden_below_l2_is_left_out_for_l1() -> None:
     full = form(with_hidden_section(matrix_retail()), "legal_dd_checklist")
     l1 = tasks.visible_form(full, {"legal": 1})

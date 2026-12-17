@@ -13,6 +13,8 @@ from zm_api import (
     bulk,
     cases_routes,
     change_requests,
+    client_mcp,
+    client_tokens,
     clients,
     connections,
     cr_assistant,
@@ -22,6 +24,7 @@ from zm_api import (
     errors,
     escalate,
     files,
+    flow_requests,
     holidays,
     hooks,
     imports,
@@ -33,6 +36,7 @@ from zm_api import (
     mcp_oauth,
     migration,
     notifications_routes,
+    org_moves,
     owner_tokens,
     people,
     preview,
@@ -52,7 +56,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         settings.mcp_oauth_issuer()  # a bad MCP_OAUTH_ISSUER stops the start, not a later /mcp call
-        async with mcp.run():
+        async with mcp.run(), client_side_mcp.run():
             yield
         await app.state.resolver.aclose()
         await app.state.platform.aclose()
@@ -63,6 +67,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
     app.state.workspace_limit = auth.RateLimit(10, 60.0)  # POST /auth/workspace: 10/min/IP
     # POST /app/admin/change-requests/draft: 20 Claude calls an hour per client admin
     app.state.draft_limit = auth.RateLimit(20, 3600.0)
+    # /app/admin/workflow/ask: one message can take a dozen calls
+    app.state.flow_limit = auth.RateLimit(90, 3600.0)
     app.state.hook_limit = auth.RateLimit(*hooks.RATE)  # POST /hooks/{client}/…, per client and IP
     app.state.oauth = mcp_oauth.SqlStore(app.state.platform)  # MCP sign-in (S3-06)
     app.state.oauth_limit = mcp_oauth.limit()
@@ -78,6 +84,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         brand.public,
         publish.routes,
         decisions.routes,
+        org_moves.routes,
         migration.routes,
         preview.routes,
         tasks_routes.routes,
@@ -108,6 +115,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         change_requests.routes,
         cr_assistant.routes,
         cr_review.routes,
+        flow_requests.routes,
+        client_tokens.routes,
         loop.routes,
     ):
         app.include_router(router)
@@ -115,6 +124,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
     # JSON needs no GET stream or DELETE of a session, so their SDK paths stay closed (405)
     mcp = mcp_endpoint.Endpoint()
     app.router.routes.append(Route(mcp_endpoint.PATH, mcp, methods=["POST"]))
+    client_side_mcp = client_mcp.ClientEndpoint()
+    app.router.routes.append(Route(client_mcp.PATH, client_side_mcp, methods=["POST"]))
     # Outermost last: CORS → RequestLog → CrashGuard → routes. CORS headers reach every response,
     # a crash's 500 too, so the browser can read it. CORS answers preflights itself, so those
     # aren't logged; every request that reaches the app gets one log line and an X-Request-Id.

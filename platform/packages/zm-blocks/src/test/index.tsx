@@ -231,6 +231,7 @@ export const sampleMe: components["schemas"]["Me"] = {
   email: "legal.l1@matrix-retail.demo",
   is_client_admin: false,
   preview: false,
+  access_pending: false,
   client: { name: "Matrix Retail", slug: "matrix-retail" },
   memberships: [{ department: "legal", level: 1, scope: "own" }],
   preferences: {},
@@ -261,6 +262,8 @@ export const sampleTask: TaskDetail = {
   form: { schema: sampleDdChecklist, layout: sampleDdChecklist["x-zm-layout"] ?? [] },
   show: { loi_file: { name: "loi-mx-0001.pdf" } },
   show_labels: { loi_file: "Signed LOI" },
+  show_types: { loi_file: "document" },
+  show_units: {},
   prefill: {},
 };
 

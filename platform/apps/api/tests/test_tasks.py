@@ -34,7 +34,7 @@ from zm_api.releases import cache_clear, seed_draft
 from zm_api.users import seed_users
 from zm_worker.reconcile import reconcile_all
 
-from .conftest import JWT_SECRET, bearer, eventually, token
+from .conftest import JWT_SECRET, bearer, eventually, token, with_flow_pages
 from .test_publish import (
     INI,
     PLATFORM_URL,
@@ -363,7 +363,7 @@ def workflow() -> dict[str, Any]:
             ],
         }
     )
-    return doc
+    return with_flow_pages(doc)  # #350: Publish needs each flow's pages
 
 
 def clear_vaults() -> None:
@@ -682,6 +682,7 @@ def test_submit_completes_in_operaton_and_commits_long_text_only_here(
     assert detail["editable"] is True
     assert detail["show"]["dd_notes"] == notes and detail["show"]["dd_title_doc"] is True
     assert detail["show_labels"]["dd_title_doc"] == "Title document clear"  # from the release
+    assert detail["show_types"]["dd_title_doc"] == "yes_no"  # how the panel reads it (#338)
 
 
 def test_a_crash_after_completing_is_finished_by_the_reconciler(

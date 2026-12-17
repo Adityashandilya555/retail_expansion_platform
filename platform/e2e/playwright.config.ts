@@ -39,6 +39,8 @@ export default defineConfig({
     { name: "qsr", testMatch: "qsr.spec.ts" },
     // the design pass on live pages, light and dark (#59): the client app and the owner console
     { name: "look", testMatch: "look.spec.ts" },
+    // the client admin's Import wizard (#356, #357), light and dark: last, as it adds sites
+    { name: "import", testMatch: "import.spec.ts" },
   ],
   webServer: [
     {

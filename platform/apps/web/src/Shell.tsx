@@ -2,9 +2,9 @@
 // pages, already filtered to this user's departments by the API.
 import { ActionIcon, Alert, Anchor, Box, Button, Center, Group, Indicator, Loader, Menu, Popover, Stack, Switch, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BlocksApi, PageRenderer, defaultCasePage, tasksQuery } from "@zm/blocks";
+import { BlocksApi, PageRenderer, casePageFor, tasksQuery } from "@zm/blocks";
 import { AppFrame, ZmProvider } from "@zm/ui";
-import { Bell, CalendarOff, CircleAlert, FilePen, Layers, ListTree, LogOut, UsersRound, Users } from "lucide-react";
+import { Bell, Bot, CalendarOff, CircleAlert, FilePen, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
 import { Team } from "./Team";
@@ -25,6 +25,7 @@ function adminPage<P extends object>(pick: (pages: typeof import("./admin")) => 
     );
   };
 }
+const Assistants = adminPage((pages) => pages.Assistants);
 const Attention = adminPage((pages) => pages.Attention);
 const Bulk = adminPage((pages) => pages.Bulk);
 const ChangeRequests = adminPage((pages) => pages.ChangeRequests);
@@ -32,11 +33,14 @@ const Holidays = adminPage((pages) => pages.Holidays);
 const Import = adminPage((pages) => pages.Import);
 const Lists = adminPage((pages) => pages.Lists);
 const People = adminPage((pages) => pages.People);
+const Workflow = adminPage((pages) => pages.Workflow);
 
 // the client admin's pages (S2-23, S2-24a), whatever the release holds
 const ATTENTION = "admin/attention";
 const PEOPLE = "admin/people";
+const WORKFLOW = "admin/workflow";
 const CHANGES = "admin/change-requests";
+const ASSISTANTS = "admin/assistants";
 const LISTS = "admin/lists";
 const HOLIDAYS = "admin/holidays";
 const BULK = "admin/bulk";
@@ -51,7 +55,9 @@ const ADMIN_NAV = [
   { key: HOLIDAYS, label: "Holidays", icon: CalendarOff },
   { key: BULK, label: "Bulk actions", icon: Layers },
   { key: IMPORT, label: "Import", icon: ListTree },
+  { key: WORKFLOW, label: "Workflow", icon: FlowIcon },
   { key: CHANGES, label: "Change requests", icon: FilePen },
+  { key: ASSISTANTS, label: "AI assistants", icon: Bot },
 ];
 
 function NotFound() {
@@ -79,13 +85,13 @@ function codePattern(pattern: string): RegExp {
   return new RegExp(`^${source.join("")}$`);
 }
 
-/** `/app/cases/:code`: the release's `case` page for the case's flow, or the built-in one. */
+/** `/app/cases/:code`: the release's `case` page for the case's flow, or the built-in one (`casePageFor`). */
 function CaseRoute({ ui }: { ui: AppUi }) {
   const { code = "" } = useParams();
   // ponytail: first flow whose pattern matches; read the flow from GET /app/cases/{code} (#91) if two flows share a pattern
   const flow = ui.flows.find((f) => codePattern(f.case_code).test(code));
   if (!flow) return <NotFound />;
-  const page = ui.pages.find((p) => p.layout === "case" && p.flow === flow.key) ?? defaultCasePage(flow.key);
+  const page = casePageFor(ui.pages, flow.key);
   return <PageRenderer key={code} page={page} ui={ui} />;
 }
 
@@ -116,19 +122,20 @@ function NotificationsBell({ me }: { me: Me }) {
   const emailOn = me.preferences.email_notifications !== "off";
   return (
     <Popover opened={opened} onChange={setOpened} position="bottom-end" width={360} shadow="md" withArrow>
-      <Popover.Target>
-        <ActionIcon
-          variant="subtle"
-          color="gray"
-          size="lg"
-          aria-label={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
-          onClick={() => setOpened((o) => !o)} // a controlled popover doesn't toggle itself
-        >
-          <Indicator label={unread > 99 ? "99+" : unread} disabled={unread === 0} size={16} offset={2}>
+      {/* around the button, which would cut the count off at its edge */}
+      <Indicator label={unread > 99 ? "99+" : unread} disabled={unread === 0} size={16} offset={5}>
+        <Popover.Target>
+          <ActionIcon
+            variant="subtle"
+            color="gray"
+            size="lg"
+            aria-label={unread > 0 ? `Notifications, ${unread} unread` : "Notifications"}
+            onClick={() => setOpened((o) => !o)} // a controlled popover doesn't toggle itself
+          >
             <Bell size={18} strokeWidth={1.5} aria-hidden />
-          </Indicator>
-        </ActionIcon>
-      </Popover.Target>
+          </ActionIcon>
+        </Popover.Target>
+      </Indicator>
       <Popover.Dropdown>
         <Stack gap="xs">
           <Group justify="space-between">
@@ -300,8 +307,18 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
           <Bulk ui={release} />
         ) : admin && path === IMPORT ? (
           <Import ui={release ?? null} />
+        ) : admin && path === WORKFLOW ? (
+          <Workflow />
         ) : admin && path === CHANGES ? (
           <ChangeRequests />
+        ) : admin && path === ASSISTANTS ? (
+          <Assistants client={me.data.client.slug} />
+        ) : me.data.access_pending && !admin && !me.data.preview ? (
+          // #332: a release moved their department away; signing in still works
+          <Alert title="Your access is being set up, ask your admin">
+            Your department or level changed in the latest release. Your admin gives you your new
+            place on People, and your pages and tasks appear here.
+          </Alert>
         ) : ui.isError ? (
           <Alert color="red" title="Couldn't load this workspace.">
             <Button mt="sm" variant="default" onClick={() => void ui.refetch()}>

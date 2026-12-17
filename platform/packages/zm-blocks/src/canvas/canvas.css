@@ -1,0 +1,139 @@
+/* Colours are Mantine tokens only (packages/zm-ui/src/theme.ts holds the literals). */
+.zc {
+  --zc-line: var(--mantine-color-gray-5);
+  --zc-dot: var(--mantine-color-gray-7);
+  --zc-tile: var(--mantine-color-white);
+  --zc-edge: var(--mantine-color-gray-4);
+  --zc-flow: var(--mantine-color-indigo-5);
+  --zc-flow-ink: var(--mantine-color-indigo-7);
+  --zc-ground: var(--mantine-color-gray-0);
+  --zc-ends: var(--mantine-color-red-6);
+  --zc-frame: var(--mantine-color-gray-1);
+  --zc-lane-edge: var(--mantine-color-gray-3);
+  --zc-lane: color-mix(in srgb, var(--mantine-color-white) 60%, transparent);
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--zc-ground);
+}
+/* Not light-dark(): the production build rewrites it and loses the colours. */
+[data-mantine-color-scheme="dark"] .zc {
+  --zc-line: var(--mantine-color-dark-2);
+  --zc-dot: var(--mantine-color-dark-0);
+  --zc-tile: var(--mantine-color-dark-6);
+  --zc-edge: var(--mantine-color-dark-3);
+  --zc-flow: var(--mantine-color-indigo-3);
+  --zc-flow-ink: var(--zc-flow);
+  --zc-ground: var(--mantine-color-dark-8);
+  --zc-ends: var(--mantine-color-red-5);
+  --zc-frame: var(--mantine-color-dark-7);
+  --zc-lane-edge: var(--mantine-color-dark-5);
+  --zc-lane: color-mix(in srgb, var(--mantine-color-dark-7) 55%, transparent);
+}
+[data-mantine-color-scheme="light"] .zc-ink { color: var(--zc-l); }
+[data-mantine-color-scheme="dark"] .zc-ink { color: var(--zc-d); }
+.zc .react-flow, .zc .react-flow__background { background: transparent; }
+
+/* Light drifting over the dots: two soft fades slide across the grid, which stays still; where both
+   are clear the dots show fully. Each slides by exactly one of its tiles, so the loop has no seam.
+   Only the dots are masked (not covered), so the ground keeps one flat colour. `steps` repaints
+   about 15 times a second instead of 60: each step moves a soft edge under 2px. */
+.zc-dots {
+  --faint: color-mix(in srgb, currentColor 28%, transparent);
+  mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, currentColor 8%, var(--faint) 88%), radial-gradient(ellipse 50% 50% at 50% 50%, currentColor 12%, var(--faint) 90%);
+  mask-size: 720px 560px, 620px 760px;
+  mask-composite: intersect;
+  animation: zc-drift 26s steps(390) infinite;
+}
+@keyframes zc-drift {
+  from { mask-position: 0 0, 300px 200px; }
+  to { mask-position: 720px 560px, -320px -560px; }
+}
+@media (prefers-reduced-motion: reduce) { .zc-dots { animation: none; } }
+.zc-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.zc-tile { position: relative; width: 100%; height: 100%; transition: opacity 150ms; cursor: pointer; }
+.zc-face {
+  position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; gap: 14px;
+  background: var(--zc-tile); border: 2px solid var(--zc-edge); border-radius: 12px; transition: border-color 120ms, box-shadow 120ms;
+}
+.zc-tile[data-wide] .zc-face { justify-content: flex-start; padding: 0 18px; }
+.zc-tile[data-kind="trigger"] .zc-face { border-radius: 40px 12px 12px 40px; }
+.zc-tile:hover .zc-face { border-color: var(--mantine-color-dimmed); }
+.zc-tile[data-selected] .zc-face { border-color: var(--mantine-color-anchor); box-shadow: 0 0 0 5px var(--mantine-primary-color-light); }
+.zc-tile[data-change] .zc-face { border-color: var(--zc-change); background: linear-gradient(var(--zc-change-bg), var(--zc-change-bg)), var(--zc-tile); }
+.zc-tile[data-change="removed"] .zc-face { border-style: dashed; }
+.zc-tile[data-change="removed"] .zc-title { text-decoration: line-through; }
+.zc-bolt { position: absolute; right: calc(100% + 12px); top: calc(50% - 9px); color: var(--zc-flow); }
+.zc-ends { position: absolute; right: 6px; bottom: 6px; display: flex; color: var(--zc-ends); }
+
+.zc-words { display: flex; flex-direction: column; min-width: 0; line-height: 1.25; }
+.zc-words[data-under] .zc-sub { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.zc-words[data-under] { position: absolute; top: calc(100% + 8px); left: 50%; transform: translateX(-50%); width: 172px; align-items: center; text-align: center; pointer-events: none; }
+.zc-words[data-under] > * { pointer-events: auto; } /* the name picks its step too, not the empty space beside it */
+.zc-title { font-size: calc(14px * var(--zc-k, 1)); font-weight: 600; color: var(--mantine-color-text); display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.zc-sub { font-size: calc(12px * var(--zc-k, 1)); color: var(--mantine-color-dimmed); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.zc-mark {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; width: 20px; height: 20px; border-radius: 6px;
+  font-size: 11px; font-weight: 700; color: var(--mantine-color-white);
+}
+.zc-tile > .zc-mark { position: absolute; top: -10px; left: calc(50% - 10px); z-index: 1; }
+
+.zc-part {
+  position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; border-radius: 50%;
+  background: var(--zc-tile); border: 2px solid var(--zc-edge); color: var(--mantine-color-dimmed);
+}
+.zc-part .zc-words[data-under] { width: 104px; top: calc(100% + 5px); }
+.zc-part .zc-title { font-size: calc(12px * var(--zc-k, 1)); font-weight: 500; }
+.zc-part .zc-sub { font-size: calc(11px * var(--zc-k, 1)); }
+
+.zc-frame { width: 100%; height: 100%; border-radius: 16px; border: 1.5px solid var(--zc-edge); background: var(--zc-frame); cursor: pointer; }
+.zc-frame[data-selected] { border-color: var(--mantine-color-anchor); }
+.zc-bar { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 10px 0 14px; font-size: 14px; color: var(--mantine-color-text); }
+.zc-bar .zc-sub { font-size: 12.5px; }
+.zc-fold { margin-left: auto; display: inline-flex; gap: 5px; align-items: center; border: 0; background: none; color: var(--mantine-color-dimmed); font: inherit; font-size: 12.5px; cursor: pointer; padding: 4px 8px; border-radius: 8px; }
+.zc-fold:hover { background: var(--mantine-color-default-hover); color: var(--mantine-color-text); }
+
+.zc-lane { width: 100%; height: 100%; border-radius: 22px; border: 1.5px solid var(--zc-lane-edge); background: var(--zc-lane); }
+.zc-lane-title { display: flex; align-items: baseline; gap: 12px; padding: 16px 22px; font-size: calc(17px * var(--zc-k, 1)); color: var(--mantine-color-text); white-space: nowrap; }
+.zc-lane-title .zc-sub { font-size: calc(13px * var(--zc-k, 1)); }
+
+.zc .react-flow__handle { width: 12px; height: 12px; min-width: 0; min-height: 0; border: 2px solid var(--zc-tile); background: var(--zc-line); border-radius: 50%; }
+.zc .react-flow__handle[data-handleid="in"].react-flow__handle-left { width: 8px; height: 18px; border-radius: 3px; }
+.zc .react-flow__handle.zc-hidden { opacity: 0; pointer-events: none; }
+.zc .react-flow__handle.zc-diamond { width: 11px; height: 11px; border-radius: 2px; transform: translate(-50%, -50%) rotate(45deg); }
+/* unseen, so not grabbed either: a drag there pans instead of drawing a line from nowhere */
+.zc .zc-tile[data-kind="trigger"] .react-flow__handle[data-handleid="in"], .zc .zc-frame .react-flow__handle, .zc .zc-tile[data-kind="flow"] .react-flow__handle.zc-hidden { opacity: 0; pointer-events: none; }
+.zc .react-flow__handle.connectable { cursor: crosshair; }
+.zc .react-flow__handle.connectable:hover { background: var(--mantine-color-anchor); }
+
+.zc-label {
+  position: absolute; z-index: 4; padding: 1px 7px; border-radius: 6px; font-size: calc(12px * var(--zc-k, 1)); white-space: nowrap; pointer-events: none;
+  background: var(--zc-ground); color: var(--mantine-color-dimmed);
+}
+.zc-label[data-kind="flow"] { color: var(--zc-flow-ink); font-weight: 600; border: 1.5px solid var(--zc-flow); padding: 3px 11px; border-radius: 999px; background: var(--zc-tile); }
+
+.zc-panel { position: absolute; top: 60px; right: 14px; bottom: auto; max-height: calc(100% - 76px); width: 330px; z-index: 6; display: flex; flex-direction: column; }
+.zc-rows { margin: 0; display: grid; gap: 14px; padding-bottom: 12px; }
+.zc-rows dt { font-size: 12px; color: var(--mantine-color-dimmed); margin-bottom: 2px; }
+.zc-rows dd { margin: 0; font-size: 14px; white-space: pre-line; line-height: 1.45; }
+.zc-rows dd.zc-was, .zc-rows dd[data-gone] { text-decoration: line-through; color: var(--mantine-color-dimmed); }
+.zc-rows dd.zc-now { background: var(--mantine-color-orange-light); border-radius: 6px; padding: 3px 8px; margin-top: 3px; }
+.zc-link { display: block; border: 0; background: none; padding: 2px 0; font: inherit; color: var(--mantine-color-anchor); cursor: pointer; text-align: left; }
+.zc-link:hover { text-decoration: underline; }
+
+.zc-changes { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.zc-changes button { width: 100%; display: flex; align-items: center; gap: 9px; border: 0; background: none; font: inherit; font-size: 14px; color: var(--mantine-color-text); padding: 7px 8px; border-radius: 8px; cursor: pointer; text-align: left; }
+.zc-changes button:hover, .zc-changes button[data-active] { background: var(--mantine-color-default-hover); }
+.zc-change-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.zc-changes .zc-sub { font-size: 12px; max-width: 40%; }
+.zc :focus-visible, .zc-changes :focus-visible { outline: 2px solid var(--mantine-color-anchor); outline-offset: 2px; }
+.zc .react-flow__node:focus-visible { outline-offset: 4px; border-radius: 12px; }
+.zc .react-flow__attribution { background: transparent; color: var(--mantine-color-dimmed); font-size: 10px; }
+.zc .react-flow__attribution a { color: inherit; text-decoration: none; }
+
+/* a phone has no room for both switches side by side: the page's own go under the canvas's */
+@media (max-width: 48em) {
+  .zc .react-flow__panel.top.right { top: 52px; right: auto; left: 0; }
+}

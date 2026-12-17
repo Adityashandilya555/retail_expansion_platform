@@ -5,7 +5,7 @@ import { Alert, Anchor, Badge, Button, Group, Skeleton, Stack, Text, VisuallyHid
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { typedText, type FieldSchema } from "@zm/forms";
-import { TONE_COLORS, type Stage, type StatusTone } from "@zm/ui";
+import { StatusPill, TONE_COLORS, type Stage, type StatusTone } from "@zm/ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router";
 import { useBlocksApi } from "./api";
@@ -72,10 +72,22 @@ export function display(value: unknown): string {
   return String(value);
 }
 
-/** The field's schema: `property` when the caller has it (a step form's field), else the start form's, else just
- * its workflow `type` (a value from a release before the API sent properties). */
-const propertyOf = (flow: Flow | undefined, key: string, property?: FieldSchema | null, type?: string | null): FieldSchema | undefined =>
-  property ?? (flow?.start_form?.schema as { properties?: Record<string, FieldSchema> } | undefined)?.properties?.[key] ?? (type ? { "x-zm-type": type } : undefined);
+/** A start field as the flow lists it: its type, options and unit, which every viewer gets (issue 346); the start
+ * form itself only comes to those who may start the flow. */
+function startFieldOf(flow: Flow | undefined, key: string): FieldSchema | undefined {
+  const f = flow?.start_fields.find((x) => x.key === key);
+  if (!f) return undefined;
+  return { "x-zm-type": f.type, ...(f.options && { "x-zm-options": f.options }), ...(f.unit && { "x-zm-unit": f.unit }) };
+}
+
+/** The field's schema: `property` when the caller has it (a step form's field), else the start form's, else the flow's
+ * start field (a viewer who may not start the flow, issue 346), else just its workflow `type` and `unit` (a value
+ * from a release before the API sent properties, a computed field: issue 339). */
+const propertyOf = (flow: Flow | undefined, key: string, property?: FieldSchema | null, type?: string | null, unit?: string | null): FieldSchema | undefined =>
+  property ??
+  (flow?.start_form?.schema as { properties?: Record<string, FieldSchema> } | undefined)?.properties?.[key] ??
+  startFieldOf(flow, key) ??
+  (type ? { "x-zm-type": type, ...(unit && { "x-zm-unit": unit }) } : undefined);
 
 /** A start field's value as people read it: a select's option label (the start form's
  * `x-zm-options`), not its id, and a multi-select's labels joined (design QA, S2-19); a percent,
@@ -141,8 +153,8 @@ export function LookupValue({ field, value, caseCode }: { field: string; value: 
 
 /** A start field's value as `startFieldText` reads it, a multi-select's choices as chips (S3-55), a lookup's pick with
  * its current values when the case holding it is named (`caseCode`, S3-56). */
-export function FieldValue({ flow, field, value, property, type, caseCode }: { flow: Flow | undefined; field: string; value: unknown; property?: FieldSchema | null; type?: string | null; caseCode?: string }) {
-  const schema = propertyOf(flow, field, property, type);
+export function FieldValue({ flow, field, value, property, type, unit, caseCode }: { flow: Flow | undefined; field: string; value: unknown; property?: FieldSchema | null; type?: string | null; unit?: string | null; caseCode?: string }) {
+  const schema = propertyOf(flow, field, property, type, unit);
   if (schema?.["x-zm-type"] === "lookup" && isPick(value)) return <LookupValue field={field} value={value} caseCode={caseCode} />;
   if (schema?.["x-zm-type"] === "multi_select" && Array.isArray(value) && value.length > 0) {
     const label = (id: unknown) => schema["x-zm-options"]?.find((o) => o.id === id)?.label ?? String(id);
@@ -189,6 +201,19 @@ export function overdueStage(c: CaseRow, flow: Flow, stage?: string): StageOut |
 
 /** The stage case_table's "Days in stage" counts: the overdue one if any, else the current one. */
 export const ageStage = (c: CaseRow, flow: Flow): StageOut | undefined => overdueStage(c, flow) ?? currentStage(c.stages);
+
+/** What a stage is called where room is short (a pill, a tab, a metric card). */
+export const shortName = (flow: Flow, key: string): string => {
+  const s = flow.stages.find((x) => x.key === key);
+  return s?.short ?? s?.name ?? key;
+};
+
+/** A case's status, or the stage it is late in (which says it's open too). */
+export function CaseStatus({ c, flow }: { c: CaseRow; flow: Flow }) {
+  const late = overdueStage(c, flow);
+  if (!late) return <StatusPill tone={STATUS[c.status][0]}>{STATUS[c.status][1]}</StatusPill>;
+  return <StatusPill tone="warning">{`Overdue in ${shortName(flow, late.key)}`}</StatusPill>;
+}
 
 /** A case_table's `stages` scope: cases whose current stage is one of them (all without one). */
 export const inTableScope = (c: CaseRow, stages: readonly string[] | undefined): boolean =>

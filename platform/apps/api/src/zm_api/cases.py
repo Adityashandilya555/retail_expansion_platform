@@ -935,6 +935,7 @@ EventKind = Literal[
     "resumed",
     "escalated",
     "broadcast",
+    "settled",
 ]
 
 
@@ -970,6 +971,26 @@ class Event:
     why) or `by_hand`."""
     # issue 248: `escalated` names its target in `to_name`, its step in `task`, and its reason;
     # `broadcast` names the broadcast in `label` and the stage it opened in
+    # #367: `settled`, the owner's choice for a case moved with changed decisions: `action` keep or
+    # reopen, `label` the release it moved to, `stage` the one reopened, `reason` how that went
+
+
+def settled_events(moves: Iterable[Any]) -> list[Event]:
+    """#367 review: each finished move that settled this case's changed decisions, as the owner
+    chose (`app.case_migrations.rechecks`), so a Keep is on record as a Reopen is."""
+    return [
+        Event(
+            "settled",
+            m.at,
+            stage=m.settled.get("stage"),
+            by=m.started_by,
+            by_name="Owner",
+            action=m.settled.get("choice"),
+            label=f"v{m.to_version}",
+            reason=m.settled.get("outcome"),
+        )
+        for m in moves
+    ]
 
 
 def events(
@@ -1260,7 +1281,7 @@ def sections(
             "value": values.get(f),
             "since": None if f in known else d.get("since"),
             "property": _property(properties, f),
-        }
+        } | ({"unit": d["unit"]} if d.get("unit") else {})  # issue 339
 
     out = []
     for s in form["layout"]:
@@ -1428,6 +1449,20 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     " where r.case_id = :c order by r.at, r.id"
                 ),
                 {"c": case.id},
+            )
+        ).all()
+        settled = (
+            await conn.execute(
+                text(
+                    "select to_version, finished_at as at, started_by,"
+                    " rechecks -> cast(:k as text) as settled"
+                    # a failed move moved some cases: those not moved are marked (`moved` false)
+                    " from app.case_migrations where status in ('done', 'failed')"
+                    " and rechecks -> cast(:k as text) is not null"
+                    " and rechecks -> cast(:k as text) ->> 'moved' is distinct from 'false'"
+                    " order by finished_at"
+                ),
+                {"k": case.code},
             )
         ).all()
     workflow, forms = release.workflow, release.forms
@@ -1646,6 +1681,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 )
                 for r in repairs
             ]
+            + settled_events(settled)
             + [
                 # the old and new value only for a user who may see the field
                 Event(

@@ -627,6 +627,97 @@
       "title": "Breach",
       "type": "object"
     },
+    "Brief": {
+      "additionalProperties": false,
+      "description": "What the client told us about its process, as data the agent keeps (#352). The compiler\nignores it.",
+      "properties": {
+        "items": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BriefItem"
+          },
+          "type": "array"
+        }
+      },
+      "title": "Brief",
+      "type": "object"
+    },
+    "BriefItem": {
+      "additionalProperties": false,
+      "description": "One thing the agent must know before it builds (#352): what it asked, and the answer.",
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "part": {
+          "description": "Which part of the process the question is about.",
+          "enum": [
+            "objects",
+            "actors",
+            "lifecycle",
+            "steps",
+            "approvals",
+            "conditions",
+            "repeats",
+            "time",
+            "automation",
+            "exits",
+            "telling",
+            "views",
+            "data"
+          ],
+          "type": "string"
+        },
+        "ask": {
+          "description": "The question, as the agent asked it.",
+          "maxLength": 1000,
+          "minLength": 1,
+          "type": "string"
+        },
+        "state": {
+          "default": "open",
+          "description": "`open` until the owner answers (`answered`), accepts the agent's default (`default`) or\nsays it doesn't apply (`not_needed`). An open item stops Publish.",
+          "enum": [
+            "open",
+            "answered",
+            "default",
+            "not_needed"
+          ],
+          "type": "string"
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "maxLength": 4000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The owner's words, or the default they accepted."
+        },
+        "refs": {
+          "default": [],
+          "description": "Paths in this document the answer became, e.g. `flows[0].stages[2]`.",
+          "items": {
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "part",
+        "ask"
+      ],
+      "title": "BriefItem",
+      "type": "object"
+    },
     "Broadcast": {
       "additionalProperties": false,
       "description": "A step sent to many running cases at once (issue 248), e.g. \"Re-check FSSAI\" on every open\ndue diligence. Compiled as a non-interrupting message event subprocess of each listed stage's\nprocess; the step opens in each case that is in one of those stages when it is sent.",
@@ -1579,6 +1670,32 @@
           ],
           "default": null,
           "description": "select, multi_select: options from a list's active rows instead of `options` (S3-56)."
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "enum": [
+                "sq_ft",
+                "sq_m",
+                "acre",
+                "ft",
+                "m",
+                "km",
+                "kg",
+                "litre",
+                "days",
+                "months",
+                "years",
+                "people"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "number, computed: what the value measures, shown after it (\"1,200 sq ft\", \"3 years\"),\nissue 339. Display only: the value stays a plain number and is never converted."
         }
       },
       "required": [
@@ -2899,12 +3016,67 @@
           ],
           "default": null,
           "description": "Issue 257; unset: Asia/Kolkata, Sunday off."
+        },
+        "moves": {
+          "default": [],
+          "description": "Issue 332: people (and their open tasks) to move when this draft is published; a\ndepartment or level that goes needs one while people are in it.",
+          "items": {
+            "$ref": "#/$defs/OrgMove"
+          },
+          "type": "array"
         }
       },
       "required": [
         "departments"
       ],
       "title": "Org",
+      "type": "object"
+    },
+    "OrgMove": {
+      "additionalProperties": false,
+      "description": "Issue 332: where the people of a department (or one level of it) go when a release changes\nthe org. `from` names the live release's org, `to` the draft's. Publish moves their\nmemberships and rewrites their open tasks' candidate groups; the release carries the moves\nit was published with, and the next draft starts with none. The agent writes them\n(`renumber_levels`, `move_department`), never the owner by hand.",
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/OrgPlace"
+        },
+        "to": {
+          "$ref": "#/$defs/OrgPlace"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "title": "OrgMove",
+      "type": "object"
+    },
+    "OrgPlace": {
+      "additionalProperties": false,
+      "description": "A department, or one of its levels, in an org move (#332).",
+      "properties": {
+        "department": {
+          "maxLength": 40,
+          "minLength": 1,
+          "type": "string"
+        },
+        "level": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Unset: every level, each to the same number."
+        }
+      },
+      "required": [
+        "department"
+      ],
+      "title": "OrgPlace",
       "type": "object"
     },
     "Outcome": {
@@ -4931,10 +5103,10 @@
     }
   },
   "additionalProperties": false,
-  "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v2).",
+  "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v6).",
   "properties": {
     "schema_version": {
-      "const": 4,
+      "const": 6,
       "type": "integer"
     },
     "org": {
@@ -5041,6 +5213,13 @@
         "$ref": "#/$defs/EventDef"
       },
       "type": "array"
+    },
+    "brief": {
+      "$ref": "#/$defs/Brief",
+      "default": {
+        "items": []
+      },
+      "description": "What the agent asked the owner and the answers (#352): data, never compiled."
     }
   },
   "required": [

@@ -21,7 +21,7 @@ from zm_worker import notify
 NOW = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
 ANA, BEN, CFO, EXEC = (str(uuid.uuid4()) for _ in range(4))
 RAW = {
-    "schema_version": 4,
+    "schema_version": 6,
     "org": {
         "departments": [
             {
@@ -409,6 +409,15 @@ def test_task_assigned_dedupes_across_overlapping_watermarks() -> None:
     assert db.kinds() == ["task_assigned"] and db.events[0]["dedupe"] == "task_assigned:t1"
     assert [(n["user"], n["channel"]) for n in db.notifications] == [(BEN, "in_app")]
     assert db.cursors["task_assigned"] == NOW + timedelta(minutes=1)
+
+
+def test_a_task_outside_any_process_is_skipped() -> None:
+    db = Db()
+    engine = Engine()
+    standalone = hist_task("s1", assignee=BEN, rootProcessInstanceId=None, processInstanceId=None)
+    engine.tasks = [standalone, hist_task(assignee=BEN)]
+    cycle(db, engine)
+    assert db.kinds() == ["task_assigned"] and db.events[0]["dedupe"] == "task_assigned:t1"
 
 
 def test_in_app_due_soon_notifies_without_mail() -> None:

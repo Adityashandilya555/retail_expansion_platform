@@ -103,6 +103,20 @@ test("an optional list left as its template rows isn't sent; a required one stop
   expect(screen.getByLabelText<HTMLInputElement>("Capex with GST").value).toBe(""); // GST not given yet
 });
 
+test("issue 338: a line item's amount takes 25 L shorthand, shows it in words, and the total follows", async () => {
+  const { user, onSubmit } = render({ values: { capex: [{ label: "Civil" }] } });
+  await user.type(screen.getByLabelText("Amount 1"), "3L");
+  expect(screen.getByLabelText<HTMLInputElement>("Amount 1").value).toBe("₹ 3,00,000");
+  expect(screen.getByText("₹ 3,00,000", { selector: "th" })).toBeDefined(); // the total
+  expect(screen.getByText("₹3 lakh")).toBeDefined();
+  await user.click(screen.getByLabelText("Amount 1"));
+  await user.paste("about 2 lakh");
+  expect(screen.getByText("Enter an amount, like 25,00,000 or 25 L")).toBeDefined();
+  for (const item of ["Power connected", "Water connected"]) await user.click(within(screen.getByRole("radiogroup", { name: item })).getByRole("radio", { name: "Yes" }));
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ readiness: { power: "yes", water: "yes" }, capex: [{ label: "Civil", amount: 300000 }] }));
+});
+
 test("read-only: the answers and rows show, nothing can be changed", () => {
   render({ readOnly: true, values: { readiness: { power: "yes" }, capex: [{ label: "Civil", amount: 10 }] } });
   expect(screen.queryByRole("button", { name: "Add item" })).toBeNull();

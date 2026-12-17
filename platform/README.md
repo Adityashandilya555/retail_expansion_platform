@@ -89,7 +89,9 @@ pnpm --filter @zm/web dev       # previews: components at http://localhost:5173/
   - **Detail:** `GET /owner/change-requests/{id}` adds the versioning-impact dry run (`impact`) and `linked_changes`.
     - The dry run applies the request to a copy of the client's draft and checks it the way publish does (schema, then S2-25's versioning rules), with a note on what it does to running and new sites.
     - `linked_changes` counts the edits in the draft linked to the request; undone ones don't count.
-  - **Apply with agent:** the console opens the client's dock, and `POST …/agent/conversations {mode, change_request_id}` starts a conversation for the request. The request goes `in_review`.
+    - `before` and `after` are the workflow without and with the request, which the console draws on the canvas.
+  - **Put in the draft:** `POST …/apply`, for a changed flow only (see "Changed flows"): its patch becomes one logged, undoable edit linked to the request, and the request goes `in_review`. 409 when the draft changed in the same place since the release it was drawn on; the assistant applies it then.
+  - **Edit with assistant:** the console opens the client's dock, and `POST …/agent/conversations {mode, change_request_id}` starts a conversation for the request. The request goes `in_review`.
     - The conversation keeps a snapshot of the request (vault migration `0010`), and every turn's draft-state system message repeats it to the agent.
     - Each edit the agent makes is logged with `change_request_id`. Nothing is applied without the agent's tools and the owner's turn.
   - **Decide:**
@@ -209,6 +211,17 @@ export ZM_EVAL_TOKEN=$(uv run zm-api owners token --email owner@local.demo --nam
 uv run zm-agent-eval --driver claude-code
 ```
 
+## Changed flows: the client's Workflow page and `/app/mcp`
+A client admin draws a change to their flow and sends it as a `change_flow` change request (`zm_api.flow_requests`). Nothing they do touches the client's draft or engine.
+- **Private copy:** `platform.flow_copies` (Alembic `0008`) keeps each admin's unsent edits as JSON patches on the release they were made on. When a newer release goes live they move onto it (`zm_api.rebase`: safe only if every list on the way kept its order and what is replaced is unchanged); otherwise the admin starts over.
+- **Routes** (client admins only, closed to previews): `GET /app/admin/workflow` (the live workflow, and `changed` when there are unsent edits), `POST …/ask` (our assistant edits the copy: at most 12 rounds or 90 seconds, 90 calls to Claude an hour per admin), `POST …/send {note?}`, `DELETE …/changes`, and `GET /app/admin/change-requests/{id}/workflow` to draw one that was sent.
+- **Tools:** `flow_requests.TOOLS`, an allow-list of `agent.tools` (flows, stages, steps, approvals, forms, fields, rules, dates). A tool outside it is refused, inside `apply_batch` too. A new agent tool is closed to clients until it is added there; add only tools that read nothing but `ctx.working`.
+- **The admin's own Claude:** `/app/mcp`, with a token from the client app's AI assistants page (`Authorization: Bearer zmcat_…`; `platform.client_tokens`, sha256 only, at most 10 each). The token fixes the client and the person: no tool takes a client id. It gets the tools above plus `check_changes`, `undo_last_change`, `start_over`, `send_request` and `list_requests`. Owner tokens don't work there and these don't work on `/mcp`; a person who is no longer an active client admin gets 401. No OAuth, so claude.ai in the browser can't connect yet.
+
+```bash
+claude mcp add --transport http matrix-retail http://localhost:8000/app/mcp --header "Authorization: Bearer zmcat_…"
+```
+
 ## MCP (#179)
 `/mcp` gives an outside assistant (Claude Code, Claude Desktop, the MCP Inspector) the agent's draft tools: MCP Streamable HTTP (official `mcp` SDK, stateless, JSON answers), `zm_api.mcp_endpoint`. Platform owners only, with a personal access token: `Authorization: Bearer zmpat_…`. Only its sha256 is stored (`platform.owner_tokens`, Alembic `0004`); a revoked token, an inactive owner and any other bearer (a client or owner sign-in JWT) are 401 before any tool runs.
 - **Tools:** `list_clients`, then every tool in `agent.tools` (see "Agent tools") with one more required argument, `client_id`, then `preview_link` (the client's owner-console page, `CONSOLE_BASE_URL`, where a person previews and publishes). There is no publish tool. A call runs through `tools.call` as the dock's do, with the same validation, refusals (`is_error`, with the same problems) and undo; each token may send 120 requests a minute (then 429), `/mcp` answers POST only, and a token's last use is recorded at most once a minute; its change log row's `tool` is `mcp:<tool>`, its author the owner. A client that isn't ready or doesn't exist is a tool error.
@@ -322,6 +335,10 @@ Steps 6–8 start its Operaton on Railway:
 Each step is idempotent, and every generated secret is sealed into `clients.secrets` before it is used. A failing step is retried with backoff (0 s, 10 s, 30 s, 70 s, 150 s), and after 5 failures it is `failed` with `last_error`. A step left `running` by a killed worker is picked up again after a 2-minute lease. A worker whose lease ran out can't overwrite the new owner's result. On shutdown, a waiting step is handed back without using an attempt. Secret values are redacted from `last_error` and the logs. `needs_human` keeps the click path in `last_error`, and the step re-checks every minute. Provisioning stays off until `SUPABASE_ACCESS_TOKEN`, `SUPABASE_ORG_ID` (the org slug) and `SUPABASE_PROJECT_PREFIX` are set too. The prefix has no default, so a test or dev worker can't reach production's `zm-` projects. Steps 6–8 also need `RAILWAY_API_TOKEN` and `OPERATON_IMAGE`; Railway provides the project and environment ids.
 
 For test clients only, `zm-worker deprovision <slug> --yes` deletes `operaton-<slug>` and the Supabase project, marks the client `suspended`, and takes its unfinished steps out of the queue; the worker never claims a suspended client's steps. Nothing calls it automatically.
+
+From the owner console, a client page's **Access** section has:
+- **Revoke** (`POST /owner/clients/{id}/revoke`, e.g. an unpaid bill): the client turns `revoked`. Sign-in and every request of an open session answer 403 "This workspace is paused" (within the resolver's 60 s row cache on other API processes), its assistant tokens stop working and the worker's jobs skip it. Nothing is deleted, and its vault still gets migrations. **Resume** (`/resume`) turns it back to `ready` as it was.
+- **Delete client** (`/delete`, the slug typed to confirm; refused while a provisioning step runs): the client turns `deleting` and its steps are replaced by one `delete` step. The worker removes `operaton-<slug>` and the Supabase project (the same guards as `deprovision`, including the project prefix), then the registry row, which cascades to its releases, change requests, tokens and history. A failed delete stays `deleting`; Retry runs it again. Then remove the client's pair from the ops console's `OPS_ENGINES` ([docs/OPS_CONSOLE.md](docs/OPS_CONSOLE.md)).
 
 Security (#58): `zm-worker rotate-service-account <slug> | --all` rotates a client's Operaton service account, `zm-worker check-exposure` re-runs `data_api_off`'s probes for every ready cloud client (an exposed one's step turns `failed`), and `zm-worker reseal` moves the registry to a new `SECRETS_ENCRYPTION_KEY`. Where every secret lives and the runbooks: [docs/SECURITY.md](docs/SECURITY.md).
 
@@ -438,7 +455,7 @@ Every step is done by the person whose role it is, signed in through the landing
 
 A third project, `look`, is the live half of the design QA (#59). In light and dark it checks My work, a list, a case with its task open, the owner console's agent dock (as the suite's own owner, `owner@e2e.test`) and the preview the dock opens. It uses axe in the browser and fails on any serious finding.
 
-**Design QA of the dev previews** (`pnpm --filter @zm/e2e design`, CI web job) needs no stack. It runs `/dev/ui` and `/dev/layouts` in every preset × light/dark × accent: axe's WCAG AA rules, colour contrast included, and no sideways scroll on a phone. The sign-off and its findings are in `docs/design-qa.md`.
+**Design QA of the dev previews** (`pnpm --filter @zm/e2e design`, CI job `design-qa` in four shards, `--shard=n/4`) needs no stack. It runs `/dev/ui` and `/dev/layouts` in every preset × light/dark × accent: axe's WCAG AA rules, colour contrast included, and no sideways scroll on a phone. The sign-off and its findings are in `docs/design-qa.md`.
 
 Each run starts new cases. The pilot's site stops in Design and stays open, so local databases collect one open `E2E Indiranagar` per run; they only show in the e2e users' and admins' lists. Playwright then starts the API on this host (`E2E_API_PORT`, default 8010), the client app's dev server (`E2E_WEB_PORT`, default 5190) and the owner console's (`E2E_CONSOLE_PORT`, default 5191), apart from `local-run.sh`'s ports. Its arguments pass through: `scripts/e2e.sh --project qsr`, `--headed`, `--debug`. Engines moved off 8080/8081 are named as for dev-up: `OPERATON_PILOT_PORT=8090 OPERATON_ISO_PORT=8091 scripts/e2e.sh`. Once per machine, install Chromium: `pnpm --filter @zm/e2e exec playwright install chromium`.
 

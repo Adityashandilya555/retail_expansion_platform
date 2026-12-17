@@ -1,9 +1,9 @@
 // Needs attention (#245, #261) on the client page: the client's cases a failed step holds up, with the engine's own
 // message (a client admin doesn't see that one), and Retry once the cause is fixed. Nothing shows while nothing is stuck.
-import { Button, Stack, Text, Title } from "@mantine/core";
+import { Button, Code, Stack, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { DataTable, Notice, notifyError, notifyInfo } from "@zm/ui";
+import { DataTable, Notice, notifyError, notifyInfo, timeText } from "@zm/ui";
 import { useState } from "react";
 import { api, must } from "./session";
 
@@ -64,7 +64,7 @@ export function Attention({ clientId }: { clientId: string }) {
         rowKey={(i) => i.id}
         emptyText="Nothing is stuck"
         columns={[
-          { key: "case_code", header: "Case", render: (i) => i.case_code },
+          { key: "case_code", header: "Case", render: (i) => <Code>{i.case_code}</Code> },
           { key: "stage", header: "Stage", render: (i) => i.stage ?? "" },
           {
             key: "step",
@@ -78,7 +78,7 @@ export function Attention({ clientId }: { clientId: string }) {
               </>
             ),
           },
-          { key: "since", header: "Since", render: (i) => new Date(i.since).toLocaleString() },
+          { key: "since", header: "Since", render: (i) => timeText(i.since) },
           { key: "retry", header: "Action", render: (i) => <Retry clientId={clientId} item={i} /> },
         ]}
       />

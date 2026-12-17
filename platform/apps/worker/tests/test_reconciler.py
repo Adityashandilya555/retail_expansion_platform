@@ -132,6 +132,48 @@ def notified(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return seen
 
 
+@pytest.fixture(autouse=True)
+def tasks_moved(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each client's open-task group moves left by a publish (#332, `org_moves.finish`; its own
+    tests), instead of a database and an engine."""
+    seen: list[str] = []
+
+    async def fake_finish(ctx: SimpleNamespace) -> Counter[str]:
+        seen.append(ctx.slug)
+        return Counter()
+
+    monkeypatch.setattr(reconcile.org_moves, "finish", fake_finish)
+    return seen
+
+
+@pytest.fixture(autouse=True)
+def auto_moved(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each client's move of running sites on publish (issue 333, `migration.auto_move`; its own
+    tests), instead of a database and an engine."""
+    seen: list[str] = []
+
+    async def fake_auto_move(ctx: SimpleNamespace) -> Counter[str]:
+        seen.append(ctx.slug)
+        return Counter()
+
+    monkeypatch.setattr(reconcile.migration, "auto_move", fake_auto_move)
+    return seen
+
+
+@pytest.fixture(autouse=True)
+def reopened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each client's stages reopened on a finished move (#367, `migration.finish_reopens`; its own
+    tests), instead of a database and an engine."""
+    seen: list[str] = []
+
+    async def fake_finish_reopens(ctx: SimpleNamespace) -> Counter[str]:
+        seen.append(ctx.slug)
+        return Counter()
+
+    monkeypatch.setattr(reconcile.migration, "finish_reopens", fake_finish_reopens)
+    return seen
+
+
 @pytest.fixture
 def settled(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Each client's running case move, recorded once Operaton finished it (#66), instead of a
@@ -151,6 +193,7 @@ def test_one_clients_failure_doesnt_stop_the_others(
     resynced: list[tuple[str, float]],
     settled: list[str],
     notified: list[str],
+    tasks_moved: list[str],
 ) -> None:
     rows = [
         SimpleNamespace(slug="broken"),
@@ -180,6 +223,7 @@ def test_one_clients_failure_doesnt_stop_the_others(
     assert seen == resynced == [("pilot", 0), ("qsr", 0)]
     assert settled == ["pilot", "qsr"]  # a finished move is recorded with the console closed
     assert notified == ["pilot", "qsr"]  # the bell fills even where mail isn't configured
+    assert tasks_moved == ["pilot", "qsr"]  # a publish's task moves are retried (#332)
     assert FakeResolver.closed
 
 
@@ -232,3 +276,36 @@ def test_an_unconfigured_reconciler_is_reported_once(
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert warnings == ["reconciler off: set SECRETS_ENCRYPTION_KEY"]
     assert ticks == []
+
+
+def test_running_sites_move_on_publish_only_once_no_move_is_running(
+    monkeypatch: pytest.MonkeyPatch, auto_moved: list[str], reopened: list[str]
+) -> None:
+    """Issue 333: `auto_move` runs right after `settle`, and only where no move is running. The
+    reopens of #367 run for every client, a move running or not."""
+
+    async def fake_ready(conn: object) -> list[SimpleNamespace]:
+        return [SimpleNamespace(slug="pilot"), SimpleNamespace(slug="qsr")]
+
+    async def nothing(ctx: SimpleNamespace, older_than: float) -> Counter[str]:
+        return Counter()
+
+    async def fake_settle(ctx: SimpleNamespace) -> bool:
+        return ctx.slug == "qsr"  # qsr's move still runs
+
+    async def fake_auto_move(ctx: SimpleNamespace) -> Counter[str]:
+        auto_moved.append(ctx.slug)
+        return Counter(auto_moving=2)
+
+    monkeypatch.setattr(reconcile, "PlatformRegistry", lambda: SimpleNamespace(engine=FakeEngine))
+    monkeypatch.setattr(reconcile, "Resolver", FakeResolver)
+    monkeypatch.setattr(reconcile, "ready_clients", fake_ready)
+    monkeypatch.setattr(reconcile.tasks, "reconcile", nothing)
+    monkeypatch.setattr(reconcile.users, "resync", nothing)
+    monkeypatch.setattr(reconcile.migration, "settle", fake_settle)
+    monkeypatch.setattr(reconcile.migration, "auto_move", fake_auto_move)
+
+    out = asyncio.run(reconcile.reconcile_all())
+    assert auto_moved == ["pilot"]
+    assert reopened == ["pilot", "qsr"]
+    assert out == {"pilot": Counter(auto_moving=2), "qsr": Counter()}

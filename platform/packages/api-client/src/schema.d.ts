@@ -25,6 +25,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/assistant-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Tokens
+         * @description The calling admin's tokens that aren't revoked, newest first.
+         */
+        get: operations["list_tokens_app_admin_assistant_tokens_get"];
+        put?: never;
+        /**
+         * Create Token
+         * @description A new token for `/app/mcp`; `token` is in this answer only. 409 once the admin holds 10.
+         */
+        post: operations["create_token_app_admin_assistant_tokens_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/assistant-tokens/{token_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke Token
+         * @description Revoke one of the calling admin's tokens; `/app/mcp` refuses it from now on. 404 for
+         *     anyone else's, or one already revoked.
+         */
+        delete: operations["revoke_token_app_admin_assistant_tokens__token_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/attention": {
         parameters: {
             query?: never;
@@ -275,6 +320,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/change-requests/{change_request_id}/workflow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Requested
+         * @description A sent changed flow, drawn: the release it was made on and that release with the changes.
+         *     404 for another client's request, or one of another kind.
+         */
+        get: operations["requested_app_admin_change_requests__change_request_id__workflow_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/departments": {
         parameters: {
             query?: never;
@@ -342,7 +408,7 @@ export interface paths {
         };
         /**
          * List Imports
-         * @description The 50 latest imports.
+         * @description The 50 latest imports, with who ran each: the Import page lists them with Undo.
          */
         get: operations["list_imports_app_admin_imports_get"];
         put?: never;
@@ -352,6 +418,27 @@ export interface paths {
          *     is the one saved for this kind and target, or one suggested from the headers.
          */
         post: operations["upload_app_admin_imports_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/imports/template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Template
+         * @description An empty sheet for a flow's sites (`?flow=`) or a list's rows (`?list=`) that maps itself
+         *     on upload, with a drop-down on each column with options (issue 355).
+         */
+        get: operations["template_app_admin_imports_template_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -396,6 +483,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/imports/{import_id}/problems.xlsx": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Problems Xlsx
+         * @description The uploaded sheet with a Problem column, by the last dry run's mapping (issue 355).
+         */
+        get: operations["problems_xlsx_app_admin_imports__import_id__problems_xlsx_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/imports/{import_id}/run": {
         parameters: {
             query?: never;
@@ -428,9 +535,33 @@ export interface paths {
         put?: never;
         /**
          * Undo Import
-         * @description Remove what the import made, while nothing has been done on it since.
+         * @description Remove what the import made, while nothing has been done on it since; who undid it and
+         *     when are kept on the import. Refused while a batch of it is importing; the next batch then
+         *     finds it undone and stops.
          */
         post: operations["undo_import_app_admin_imports__import_id__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/imports/{import_id}/values": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Values
+         * @description The mapped select columns' distinct values (people: department and level), each with
+         *     its rows and the option it most likely is, for the admin to confirm (issue 355). A POST
+         *     because it reads the columns as mapped so far; it writes nothing.
+         */
+        post: operations["values_app_admin_imports__import_id__values_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -598,6 +729,88 @@ export interface paths {
          *     is kept, and the reconciler finishes the mirror (`users.resync`), as does sending it again.
          */
         patch: operations["update_user_app_admin_users__user_id__patch"];
+        trace?: never;
+    };
+    "/app/admin/workflow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Workflow
+         * @description The whole published workflow, and this admin's unsent changes; 409 before the first
+         *     publish.
+         */
+        get: operations["get_workflow_app_admin_workflow_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/workflow/ask": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ask
+         * @description Our assistant draws what the admin describes on their working copy. Nothing is sent: the
+         *     admin looks at it and sends it, or throws it away. 503 when Claude can't answer.
+         */
+        post: operations["ask_app_admin_workflow_ask_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/workflow/changes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Discard
+         * @description Throw the unsent changes away.
+         */
+        delete: operations["discard_app_admin_workflow_changes_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/workflow/send": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send
+         * @description The changes as a change request for review; the live workflow stays as it is.
+         */
+        post: operations["send_app_admin_workflow_send_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/app/cases": {
@@ -1802,6 +2015,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/change-requests/{change_request_id}/apply": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Apply
+         * @description Put a changed flow in the client's draft, as one edit linked to the request, and the request
+         *     `in_review`. 409 when it is another kind (the agent applies those), already in the draft or
+         *     decided, or the draft changed in the same place; 422 when the draft would be invalid.
+         */
+        post: operations["apply_owner_change_requests__change_request_id__apply_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/change-requests/{change_request_id}/approve": {
         parameters: {
             query?: never;
@@ -2217,6 +2452,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Delete Client
+         * @description Queue the client's deletion: access off at once, then the worker's `delete` step removes its
+         *     Railway service and Supabase project (vault, files, users) and last its registry row, which
+         *     cascades to everything the platform keeps about it. Refused while a provisioning step runs,
+         *     so nothing is created after the delete has passed it.
+         */
+        post: operations["delete_client_owner_clients__client_id__delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/draft": {
         parameters: {
             query?: never;
@@ -2403,6 +2661,47 @@ export interface paths {
         patch: operations["set_kpi_scope_owner_clients__client_id__draft_kpi_scope_patch"];
         trace?: never;
     };
+    "/owner/clients/{client_id}/draft/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Live
+         * @description The active release's `workflow.json`, which the console's canvas marks the draft's changes
+         *     against; null before the first publish.
+         */
+        get: operations["get_live_owner_clients__client_id__draft_live_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/draft/moves": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Draft Moves
+         * @description Who and what the draft's org moves take where when it is published (issue 332).
+         */
+        get: operations["draft_moves_owner_clients__client_id__draft_moves_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/draft/theme": {
         parameters: {
             query?: never;
@@ -2564,7 +2863,7 @@ export interface paths {
         /**
          * Post Move
          * @description Move the cases to the active release (a person confirms, never the agent): 409 when one
-         *     can't move any more or another move is running.
+         *     can't move any more, has changed decisions not settled, or another move is running.
          */
         post: operations["post_move_owner_clients__client_id__migration_post"];
         delete?: never;
@@ -2615,6 +2914,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/preview/personas": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Personas
+         * @description Whom the draft can be previewed as, by `X-Preview-As` or the client app's `?as=` (S3-42);
+         *     422 when the draft can't be published yet.
+         */
+        get: operations["preview_personas_owner_clients__client_id__preview_personas_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/provisioning/retry": {
         parameters: {
             query?: never;
@@ -2649,8 +2969,51 @@ export interface paths {
         /**
          * Publish Client
          * @description Publish the client's draft as its next release (a person clicks Publish, never the agent).
+         *     With `move_running`, running sites follow it (issue 333).
          */
         post: operations["publish_client_owner_clients__client_id__publish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Client
+         * @description Access back on for a revoked client, exactly as it was.
+         */
+        post: operations["resume_client_owner_clients__client_id__resume_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Revoke Client
+         * @description Access off, data kept: nobody signs in, open sessions and assistant tokens are refused, the
+         *     worker's jobs (reminders, notifications, connectors) skip it. Its vault and engine keep
+         *     running and keep everything; `resume` turns it back on as it was.
+         */
+        post: operations["revoke_client_owner_clients__client_id__revoke_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2938,6 +3301,35 @@ export interface components {
         ApproveIn: {
             /** Note */
             note?: string | null;
+        };
+        /** AskIn */
+        AskIn: {
+            /**
+             * Messages
+             * @description The conversation so far, the new message last: the page keeps it, we don't.
+             */
+            messages: components["schemas"]["Said-Input"][];
+        };
+        /** AskOut */
+        AskOut: {
+            /** @description What this admin is changing and hasn't sent, drawn here or by their own Claude. */
+            changed: components["schemas"]["ChangedFlow"] | null;
+            /**
+             * Published At
+             * Format: date-time
+             */
+            published_at: string;
+            /** Reply */
+            reply: string;
+            /** Version */
+            version: number;
+            /**
+             * Workflow
+             * @description What runs today.
+             */
+            workflow: {
+                [key: string]: unknown;
+            };
         };
         /** Asked */
         Asked: {
@@ -3630,12 +4022,13 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option";
+            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option" | "change_flow";
             /** Note */
             note: string | null;
             /**
              * Payload
-             * @description The `Payload` as sent, `kind` included.
+             * @description The `Payload` as sent, `kind` included; a `change_flow`'s is `zm_api.flow_requests`' (its
+             *     patch is left out: GET …/{id}/workflow draws it).
              */
             payload: {
                 [key: string]: unknown;
@@ -3667,6 +4060,26 @@ export interface components {
             field_types: ("text" | "textarea" | "number" | "currency" | "percent" | "date" | "date_range" | "select" | "multi_select" | "yes_no" | "rating" | "user" | "address" | "checklist" | "line_items" | "computed" | "document" | "info" | "lookup")[];
             /** Forms */
             forms: components["schemas"]["TargetForm"][];
+        };
+        /** ChangedFlow */
+        ChangedFlow: {
+            /**
+             * Changes
+             * @description Each edit in words, oldest first.
+             */
+            changes: string[];
+            /**
+             * Problems
+             * @description Why it can't be sent as it is; empty when it can.
+             */
+            problems: components["schemas"]["FieldError"][];
+            /**
+             * Workflow
+             * @description The live workflow with the changes.
+             */
+            workflow: {
+                [key: string]: unknown;
+            };
         };
         /** Chip */
         Chip: {
@@ -3705,7 +4118,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "new" | "provisioning" | "ready" | "failed" | "suspended";
+            status: "new" | "provisioning" | "ready" | "failed" | "suspended" | "revoked" | "deleting";
             /** Steps */
             steps: components["schemas"]["StepOut"][];
             /** Template Key */
@@ -3753,7 +4166,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "new" | "provisioning" | "ready" | "failed" | "suspended";
+            status: "new" | "provisioning" | "ready" | "failed" | "suspended" | "revoked" | "deleting";
             /** Template Key */
             template_key: string;
             /** Workspace Code */
@@ -3782,8 +4195,33 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "new" | "provisioning" | "ready" | "failed" | "suspended";
+            status: "new" | "provisioning" | "ready" | "failed" | "suspended" | "revoked" | "deleting";
             users: components["schemas"]["UserCounts"] | null;
+        };
+        /** ClientTokenIn */
+        ClientTokenIn: {
+            /**
+             * Name
+             * @description What it's for, e.g. "Claude on my laptop".
+             */
+            name: string;
+        };
+        /** ClientTokenOut */
+        ClientTokenOut: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Name */
+            name: string;
         };
         /** ColumnOut */
         ColumnOut: {
@@ -3889,7 +4327,7 @@ export interface components {
         ConversationIn: {
             /**
              * Change Request Id
-             * @description Apply with agent (#46): the client's open change request this conversation applies; it
+             * @description Edit with assistant (#46): the client's open change request this conversation applies; it
              *     goes `in_review`, and the conversation's edits are linked to it.
              */
             change_request_id?: string | null;
@@ -4042,6 +4480,11 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
+        /** DeleteIn */
+        DeleteIn: {
+            /** Confirm */
+            confirm: string;
+        };
         /** DeliveryOut */
         DeliveryOut: {
             /** Case Code */
@@ -4102,6 +4545,8 @@ export interface components {
              * @description Keys of pages whose blocks changed, added and removed pages included.
              */
             blocks: string[];
+            /** @description By brief item id (issue 352): what the agent asked, and the answers. */
+            brief: components["schemas"]["KeyChanges"];
             /** @description By field key. */
             fields: components["schemas"]["KeyChanges"];
             /** @description By rule table key (issue 228). */
@@ -4139,6 +4584,11 @@ export interface components {
         };
         /** DryRunOut */
         DryRunOut: {
+            /**
+             * Problems
+             * @default []
+             */
+            problems: components["schemas"]["ImportProblem"][];
             /** Ready */
             ready: number;
             /** Refused */
@@ -4260,9 +4710,10 @@ export interface components {
         EventOut: {
             /**
              * Action
-             * @description `repaired`: what was done; `stage` is its target.
+             * @description `repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
+             *     on a move with changed decisions, `keep` or `reopen` (of `stage`).
              */
-            action?: ("move" | "skip" | "reopen") | null;
+            action?: ("move" | "skip" | "reopen" | "keep") | null;
             /**
              * At
              * Format: date-time
@@ -4295,7 +4746,7 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed" | "escalated" | "broadcast";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed" | "escalated" | "broadcast" | "settled";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -4307,7 +4758,8 @@ export interface components {
             outcome?: ("approve" | "reject" | "send_back" | "close_case") | null;
             /**
              * Reason
-             * @description `repaired`, `corrected`: why.
+             * @description `repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
+             *     `label` is the release it moved to.
              */
             reason?: string | null;
             /** Stage */
@@ -4451,6 +4903,12 @@ export interface components {
             since: number | null;
             /** Type */
             type: string | null;
+            /**
+             * Unit
+             * @description A number or computed field's unit in that release ("1,200 sq ft", issue 339): a computed
+             *     field has no property to carry it.
+             */
+            unit?: string | null;
             /** Value */
             value: unknown;
         };
@@ -4668,9 +5126,34 @@ export interface components {
             statuses: {
                 [key: string]: components["schemas"]["StatusMap"];
             };
+            /**
+             * Values
+             * @default {}
+             */
+            values: {
+                [key: string]: {
+                    [key: string]: string | null;
+                };
+            };
+        };
+        /** ImportOption */
+        ImportOption: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
         };
         /** ImportOut */
         ImportOut: {
+            /**
+             * Counts
+             * @default {}
+             */
+            counts: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
             /**
              * Created At
              * Format: date-time
@@ -4716,44 +5199,28 @@ export interface components {
                 [key: string]: string[];
             };
         };
+        /** ImportProblem */
+        ImportProblem: {
+            /** Count */
+            count: number;
+            /** Kind */
+            kind: string;
+            /** Message */
+            message: string;
+            /** Rows */
+            rows: number[];
+        };
         /** ImportStage */
         ImportStage: {
             /** Key */
             key: string;
             /** Name */
             name: string;
-        };
-        /** ImportSummary */
-        ImportSummary: {
             /**
-             * Created At
-             * Format: date-time
+             * Parallel
+             * @default []
              */
-            created_at: string;
-            /** Failed */
-            failed: number;
-            /** File Name */
-            file_name: string;
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Imported */
-            imported: number;
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "cases" | "people" | "list";
-            /** Skipped */
-            skipped: number;
-            /** Status */
-            status: string;
-            /** Target */
-            target: string | null;
-            /** Total */
-            total: number;
+            parallel: string[];
         };
         /** InviteAcceptIn */
         InviteAcceptIn: {
@@ -4799,10 +5266,18 @@ export interface components {
             /** Is Client Admin */
             is_client_admin: boolean;
             /** Memberships */
-            memberships: components["schemas"]["Membership"][];
+            memberships: components["schemas"]["MembershipOut"][];
+            /**
+             * Moved In
+             * @description Issue 332: the last release whose org moves moved them ("Moved by release vN"), or null.
+             */
+            moved_in?: number | null;
             /** Name */
             name: string;
-            /** Reports To */
+            /**
+             * Reports To
+             * @description Issue 256: their reporting manager, or null.
+             */
             reports_to?: string | null;
             /** Roles */
             roles: string[];
@@ -4811,6 +5286,13 @@ export interface components {
              * @enum {string}
              */
             status: "invited" | "active" | "deactivated";
+            /**
+             * Unassigned
+             * @description Issue 332: a release is live and none of their memberships is in it ("Needs a
+             *     department").
+             * @default false
+             */
+            unassigned: boolean;
         };
         JsonValue: unknown;
         /** KeyChanges */
@@ -4985,6 +5467,15 @@ export interface components {
             /** Label */
             label: string;
         };
+        /** LiveOut */
+        LiveOut: {
+            /** Version */
+            version: number;
+            /** Workflow */
+            workflow: {
+                [key: string]: unknown;
+            };
+        };
         /** LoginIn */
         LoginIn: {
             /** Email */
@@ -4996,6 +5487,11 @@ export interface components {
         };
         /** Me */
         Me: {
+            /**
+             * Access Pending
+             * @default false
+             */
+            access_pending: boolean;
             client: components["schemas"]["ClientInfo"];
             /** Email */
             email: string;
@@ -5032,6 +5528,27 @@ export interface components {
              */
             scope: "own" | "department" | "all";
         };
+        /** MembershipOut */
+        MembershipOut: {
+            /** Department */
+            department: string;
+            /** Level */
+            level: number;
+            /** Region */
+            region?: string | null;
+            /**
+             * Retired
+             * @description The live release has no such department or level (issue 332): the person keeps its groups,
+             *     but it needs replacing.
+             * @default false
+             */
+            retired: boolean;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "own" | "department" | "all";
+        };
         /** MessageIn */
         MessageIn: {
             /** Text */
@@ -5056,6 +5573,16 @@ export interface components {
             codes: string[];
             /** From Version */
             from_version: number;
+            /**
+             * Settle
+             * @description Issue 367: case code → what to do with its changed decisions: `keep` what was decided, or
+             *     `reopen` the stage once it moved. Every case with rechecks needs one (409 otherwise); a code
+             *     not in `codes` is 422.
+             * @default {}
+             */
+            settle: {
+                [key: string]: "keep" | "reopen";
+            };
         };
         /** MoveOut */
         MoveOut: {
@@ -5078,10 +5605,33 @@ export interface components {
              */
             moved: number | null;
             /**
+             * Rechecks
+             * @description Case code → its changed decisions and the owner's choice (issue 367); only the cases with
+             *     any.
+             * @default {}
+             */
+            rechecks: {
+                [key: string]: components["schemas"]["SettledOut"];
+            };
+            /**
+             * Skipped
+             * @description Case code → the steps of `to_version` it never reaches (issue 333); only the cases that
+             *     skip any.
+             * @default {}
+             */
+            skipped: {
+                [key: string]: components["schemas"]["SkippedStepOut"][];
+            };
+            /**
              * Started At
              * Format: date-time
              */
             started_at: string;
+            /**
+             * Started By
+             * @description The owner who confirmed it; null: moved automatically on publish (issue 333).
+             */
+            started_by?: string | null;
             /**
              * Status
              * @description `running` until every batch finished; `failed` when a batch has jobs Operaton gave up on
@@ -5091,6 +5641,24 @@ export interface components {
             status: "running" | "done" | "failed";
             /** To Version */
             to_version: number;
+        };
+        /**
+         * Moved
+         * @description What the release's org moves did (issue 332).
+         */
+        Moved: {
+            /**
+             * People
+             * @description People whose memberships this publish moved.
+             * @default 0
+             */
+            people: number;
+            /**
+             * Unplaced
+             * @description People still in a department or level the release lacks ("Needs a department").
+             * @default 0
+             */
+            unplaced: number;
         };
         /** NavItem */
         NavItem: {
@@ -5103,6 +5671,28 @@ export interface components {
              * @description `"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `"*"` for everyone (#56).
              */
             visible_to: string[];
+        };
+        /** NewClientToken */
+        NewClientToken: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Name */
+            name: string;
+            /**
+             * Token
+             * @description Shown only in this answer: only its sha256 is kept.
+             */
+            token: string;
         };
         /** NewField */
         NewField: {
@@ -5194,6 +5784,37 @@ export interface components {
             /** Stage */
             stage: string | null;
         };
+        /** OrgMoveOut */
+        OrgMoveOut: {
+            from: components["schemas"]["OrgPlaceOut"];
+            /** People */
+            people: number;
+            /** Tasks */
+            tasks: number;
+            to: components["schemas"]["OrgPlaceOut"];
+        };
+        /** OrgMovesOut */
+        OrgMovesOut: {
+            /**
+             * Moves
+             * @description One per level that moves, in the live release's order.
+             */
+            moves: components["schemas"]["OrgMoveOut"][];
+            /**
+             * Problems
+             * @description What stops the publish (a level with nowhere to go).
+             */
+            problems: string[];
+        };
+        /** OrgPlaceOut */
+        OrgPlaceOut: {
+            /** Department */
+            department: string;
+            /** Level */
+            level: number;
+            /** Name */
+            name: string;
+        };
         /** OwnerLoginIn */
         OwnerLoginIn: {
             /** Email */
@@ -5260,6 +5881,40 @@ export interface components {
              * @description Who may open the page (#56), as a nav item's; absent = whoever its nav items show to.
              */
             visible_to?: string[] | null;
+        };
+        /** PastImport */
+        PastImport: {
+            /** By */
+            by?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Failed */
+            failed: number;
+            /** File Name */
+            file_name: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Imported */
+            imported: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "cases" | "people" | "list";
+            /** Skipped */
+            skipped: number;
+            /** Status */
+            status: string;
+            /** Target */
+            target: string | null;
+            /** Total */
+            total: number;
         };
         /** PeopleOut */
         PeopleOut: {
@@ -5456,6 +6111,17 @@ export interface components {
             /** Total */
             total: number;
         };
+        /** PublishIn */
+        PublishIn: {
+            /**
+             * Move Running
+             * @description Issue 333: move running sites of older releases to this release once it is live (the
+             *     worker moves those that move cleanly; the rest stay, listed under Running sites). No body
+             *     means false.
+             * @default false
+             */
+            move_running: boolean;
+        };
         /** PublishOut */
         PublishOut: {
             /**
@@ -5465,14 +6131,21 @@ export interface components {
             created: boolean;
             /** Deployment Id */
             deployment_id: string;
+            /**
+             * @default {
+             *       "people": 0,
+             *       "unplaced": 0
+             *     }
+             */
+            moved: components["schemas"]["Moved"];
             /** Sha256 */
             sha256: string;
             /** Version */
             version: number;
             /**
              * Warnings
-             * @description Roles a flow uses that nobody holds yet, rule table rows no case reaches; shown after
-             *     Publish, never blocking.
+             * @description Roles a flow uses that nobody holds yet, rule table rows no case reaches, people the org
+             *     moves left without a department; shown after Publish, never blocking.
              * @default []
              */
             warnings: string[];
@@ -5568,6 +6241,35 @@ export interface components {
             code: string;
             /** Event */
             event: string;
+        };
+        /**
+         * RecheckOut
+         * @description A changed rule the case passed that would decide otherwise now (issue 366).
+         */
+        RecheckOut: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "decision" | "route" | "skip_if" | "run_if" | "approval" | "rule_table";
+            /**
+             * Now
+             * @description What it would decide on the case's values now.
+             */
+            now: string;
+            /**
+             * Rule
+             * @description The decision's key, the step's id (an approval step's is named by its approver), or the
+             *     stage's key.
+             */
+            rule: string;
+            /** Stage */
+            stage: string;
+            /**
+             * Was
+             * @description What it decided for the case, e.g. a branch's label.
+             */
+            was: string;
         };
         /** Refused */
         Refused: {
@@ -5672,8 +6374,35 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** RequestedFlow */
+        RequestedFlow: {
+            /** After */
+            after: {
+                [key: string]: unknown;
+            };
+            /** Before */
+            before: {
+                [key: string]: unknown;
+            };
+            /** Version */
+            version: number;
+        };
         /** ReviewDetail */
         ReviewDetail: {
+            /**
+             * After
+             * @description `before` with the request applied; null when it no longer fits.
+             */
+            after?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Before
+             * @description The workflow without the request: the release a changed flow was drawn on, else the draft.
+             */
+            before?: {
+                [key: string]: unknown;
+            } | null;
             /**
              * Client Id
              * Format: uuid
@@ -5699,7 +6428,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option";
+            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option" | "change_flow";
             /**
              * Linked Changes
              * @description Edits in the draft linked to this request (undone ones don't count).
@@ -5756,7 +6485,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option";
+            kind: "add_field" | "rename_field_label" | "add_document_type" | "set_required" | "add_select_option" | "change_flow";
             /** Note */
             note: string | null;
             /** Payload */
@@ -5877,6 +6606,13 @@ export interface components {
             /** Flow */
             flow: string;
             /**
+             * Keep Only
+             * @description The stage "Reopen the stage" would reopen is one its rule now skips (issue 367): offer only
+             *     Keep.
+             * @default false
+             */
+            keep_only: boolean;
+            /**
              * Moves
              * @description True: it moves cleanly.
              */
@@ -5894,13 +6630,37 @@ export interface components {
              */
             problems: string[];
             /**
+             * Rechecks
+             * @description Changed rules it passed that would decide otherwise now (issue 366). Not empty: a move
+             *     on publish leaves it on its release, for a person to settle.
+             * @default []
+             */
+            rechecks: components["schemas"]["RecheckOut"][];
+            /**
+             * Skipped
+             * @description Steps of the active release it would never reach once moved (issue 333): new steps in a
+             *     stage it finished, or earlier in the stage it is in.
+             * @default []
+             */
+            skipped: components["schemas"]["SkippedStepOut"][];
+            /**
              * Stages
              * @description The stages it is in now.
              */
             stages: string[];
         };
         /** Said */
-        Said: {
+        "Said-Input": {
+            /** Text */
+            text: string;
+            /**
+             * Who
+             * @enum {string}
+             */
+            who: "me" | "assistant";
+        };
+        /** Said */
+        "Said-Output": {
             /**
              * Kind
              * @constant
@@ -5943,6 +6703,14 @@ export interface components {
             /** Task Id */
             task_id: string;
         };
+        /** SendIn */
+        SendIn: {
+            /**
+             * Note
+             * @description Why, for the reviewer.
+             */
+            note?: string | null;
+        };
         /** SetRequired */
         SetRequired: {
             /** Field */
@@ -5954,6 +6722,32 @@ export interface components {
             kind: "set_required";
             /** Required */
             required: boolean;
+        };
+        /**
+         * SettledOut
+         * @description A case's changed decisions as the owner settled them on the move (issue 367).
+         */
+        SettledOut: {
+            /**
+             * Choice
+             * @enum {string}
+             */
+            choice: "keep" | "reopen";
+            /**
+             * Outcome
+             * @description `reopen`: "Reopened", or why not, once the worker reopened it (its next pass after the
+             *     move finished); null before, and for `keep`.
+             */
+            outcome?: string | null;
+            /** Rechecks */
+            rechecks: components["schemas"]["RecheckOut"][];
+            /**
+             * Stage
+             * @description The stage `reopen` reopens.
+             */
+            stage: string;
+            /** Stage Name */
+            stage_name: string;
         };
         /** SheetIn */
         SheetIn: {
@@ -5986,6 +6780,34 @@ export interface components {
             code: string;
             /** Why */
             why: string;
+        };
+        /**
+         * SkippedStepOut
+         * @description A step of the active release a moved case never reaches (issue 333): it passed the step's
+         *     place before the move. Reopening the stage (a repair) runs it.
+         */
+        SkippedStepOut: {
+            /** Name */
+            name: string;
+            /**
+             * Stage
+             * @description The stage's key, as a repair takes it.
+             */
+            stage: string;
+            /** Stage Name */
+            stage_name: string;
+            /**
+             * Task
+             * @description The step's id.
+             */
+            task: string;
+            /**
+             * Would Run
+             * @description Its own rules would run it on the case's values now (issue 366); False: its `skip_if` or
+             *     its stage's `run_if` skips it anyway, so reopening the stage wouldn't run it.
+             * @default true
+             */
+            would_run: boolean;
         };
         /** StageDates */
         StageDates: {
@@ -6183,6 +7005,22 @@ export interface components {
             show_labels: {
                 [key: string]: string;
             };
+            /**
+             * Show Types
+             * @description The type of each field `show` may hold, from the release: how its value reads (a currency
+             *     with ₹, issue 338).
+             */
+            show_types: {
+                [key: string]: string;
+            };
+            /**
+             * Show Units
+             * @description The unit of each measured field `show` may hold, from the release: "1,200 sq ft", issue
+             *     339. A field without one is left out.
+             */
+            show_units: {
+                [key: string]: string;
+            };
             task: components["schemas"]["TaskItem"];
         };
         /** TaskItem */
@@ -6356,7 +7194,7 @@ export interface components {
              * Entries
              * @description In order: the owner's and the agent's texts, each done edit's change chip, refusals.
              */
-            entries: (components["schemas"]["Asked"] | components["schemas"]["Said"] | components["schemas"]["Chip"] | components["schemas"]["Refused"])[];
+            entries: (components["schemas"]["Asked"] | components["schemas"]["Said-Output"] | components["schemas"]["Chip"] | components["schemas"]["Refused"])[];
             /**
              * Running
              * @description Whether a turn is running in it: what it stores until it ends isn't here yet.
@@ -6381,8 +7219,12 @@ export interface components {
             key: string;
             /** Label */
             label: string;
+            /** Options */
+            options?: components["schemas"]["UiOption"][] | null;
             /** Type */
             type: string;
+            /** Unit */
+            unit?: string | null;
         };
         /** UiFlow */
         UiFlow: {
@@ -6409,6 +7251,13 @@ export interface components {
              * @default []
              */
             statuses: components["schemas"]["UiStatus"][];
+        };
+        /** UiOption */
+        UiOption: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
         };
         /** UiRelease */
         UiRelease: {
@@ -6544,10 +7393,18 @@ export interface components {
             /** Is Client Admin */
             is_client_admin: boolean;
             /** Memberships */
-            memberships: components["schemas"]["Membership"][];
+            memberships: components["schemas"]["MembershipOut"][];
+            /**
+             * Moved In
+             * @description Issue 332: the last release whose org moves moved them ("Moved by release vN"), or null.
+             */
+            moved_in?: number | null;
             /** Name */
             name: string;
-            /** Reports To */
+            /**
+             * Reports To
+             * @description Issue 256: their reporting manager, or null.
+             */
             reports_to?: string | null;
             /** Roles */
             roles: string[];
@@ -6556,6 +7413,13 @@ export interface components {
              * @enum {string}
              */
             status: "invited" | "active" | "deactivated";
+            /**
+             * Unassigned
+             * @description Issue 332: a release is live and none of their memberships is in it ("Needs a
+             *     department").
+             * @default false
+             */
+            unassigned: boolean;
         };
         /** UserPatch */
         UserPatch: {
@@ -6577,6 +7441,30 @@ export interface components {
             /** Live */
             live: string | null;
         };
+        /** ValueColumn */
+        ValueColumn: {
+            /** Column */
+            column: string;
+            /** Field */
+            field: string;
+            /** Label */
+            label: string;
+            /** Options */
+            options: components["schemas"]["ImportOption"][];
+            /** Values */
+            values: components["schemas"]["ValueMatch"][];
+        };
+        /** ValueMatch */
+        ValueMatch: {
+            /** Exact */
+            exact: boolean;
+            /** Rows */
+            rows: number;
+            /** Suggested */
+            suggested: string | null;
+            /** Value */
+            value: string;
+        };
         /** WebhookOut */
         WebhookOut: {
             /** Key */
@@ -6594,6 +7482,25 @@ export interface components {
         WithdrawIn: {
             /** Reason */
             reason?: string | null;
+        };
+        /** WorkflowOut */
+        WorkflowOut: {
+            /** @description What this admin is changing and hasn't sent, drawn here or by their own Claude. */
+            changed: components["schemas"]["ChangedFlow"] | null;
+            /**
+             * Published At
+             * Format: date-time
+             */
+            published_at: string;
+            /** Version */
+            version: number;
+            /**
+             * Workflow
+             * @description What runs today.
+             */
+            workflow: {
+                [key: string]: unknown;
+            };
         };
         /** WorkspaceIn */
         WorkspaceIn: {
@@ -6639,6 +7546,97 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ActivityOut"][];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_tokens_app_admin_assistant_tokens_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientTokenOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_token_app_admin_assistant_tokens_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientTokenIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewClientToken"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revoke_token_app_admin_assistant_tokens__token_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {
@@ -7065,6 +8063,37 @@ export interface operations {
             };
         };
     };
+    requested_app_admin_change_requests__change_request_id__workflow_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestedFlow"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     list_departments_app_admin_departments_get: {
         parameters: {
             query?: never;
@@ -7200,7 +8229,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ImportSummary"][];
+                    "application/json": components["schemas"]["PastImport"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -7235,6 +8264,36 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ImportOut"];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    template_app_admin_imports_template_get: {
+        parameters: {
+            query?: {
+                flow?: string | null;
+                list?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {
@@ -7313,6 +8372,35 @@ export interface operations {
             };
         };
     };
+    problems_xlsx_app_admin_imports__import_id__problems_xlsx_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     run_app_admin_imports__import_id__run_post: {
         parameters: {
             query?: never;
@@ -7362,6 +8450,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Count"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    values_app_admin_imports__import_id__values_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportMapping"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValueColumn"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -7691,6 +8814,128 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UserOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_workflow_app_admin_workflow_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkflowOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    ask_app_admin_workflow_ask_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AskIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AskOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    discard_app_admin_workflow_changes_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    send_app_admin_workflow_send_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChangeRequestOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -9745,6 +10990,37 @@ export interface operations {
             };
         };
     };
+    apply_owner_change_requests__change_request_id__apply_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                change_request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     approve_owner_change_requests__change_request_id__approve_post: {
         parameters: {
             query?: never;
@@ -10477,6 +11753,41 @@ export interface operations {
             };
         };
     };
+    delete_client_owner_clients__client_id__delete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeleteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientDetail"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_draft_owner_clients__client_id__draft_get: {
         parameters: {
             query?: never;
@@ -10804,6 +12115,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DraftOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_live_owner_clients__client_id__draft_live_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LiveOut"] | null;
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    draft_moves_owner_clients__client_id__draft_moves_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgMovesOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -11181,6 +12554,37 @@ export interface operations {
             };
         };
     };
+    preview_personas_owner_clients__client_id__preview_personas_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewPersonaOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     retry_provisioning_owner_clients__client_id__provisioning_retry_post: {
         parameters: {
             query?: never;
@@ -11221,7 +12625,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PublishIn"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -11230,6 +12638,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PublishOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    resume_client_owner_clients__client_id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientDetail"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    revoke_client_owner_clients__client_id__revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientDetail"];
                 };
             };
             /** @description Problem details (RFC 9457) */

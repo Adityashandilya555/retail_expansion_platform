@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./canvas": "./src/canvas/index.ts",
     "./test": "./src/test/index.tsx"
   },
   "dependencies": {
@@ -14,6 +15,7 @@
     "@zm/api-client": "workspace:*",
     "@zm/forms": "workspace:*",
     "@zm/ui": "workspace:*",
+    "lucide-react": "^1.57.0",
     "react-router": "8.5.1",
     "recharts": "3.11.3"
   },

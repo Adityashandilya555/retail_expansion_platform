@@ -1,17 +1,25 @@
-// The agent dock (#41, S2-07): an owner's conversations with a client's agent, a chip per change
-// it makes (click: that change's patch), Undo, and Preview/Publish. A turn streams as server-sent
+// The Configure tab: the draft's flows on a canvas (Flows.tsx), and beside it the agent dock (#41, S2-07):
+// an owner's conversations with a client's agent, a chip per change it makes (click: what that change did),
+// what the draft changes against the live release, Undo, and Preview/Publish. A turn streams as server-sent
 // events (stream.ts). A dropped stream can't be resumed (the API stops the turn and keeps its done
 // edits), so the dock reads the conversation back, with backoff and offline too, until the API says
 // no turn is running in it, then shows what was kept; the turn stays locked until then.
-import { Button, Code, Group, Loader, Modal, NativeSelect, Paper, SegmentedControl, Stack, Text, Textarea } from "@mantine/core";
+import { ActionIcon, Button, Code, Group, List, Loader, Modal, NativeSelect, Paper, Popover, ScrollArea, SegmentedControl, Stack, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { formatNum, Notice, StatusPill } from "@zm/ui";
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import type { Mention, View } from "@zm/blocks/canvas";
+import { Composer, formatNum, Notice, StatusPill, timeText, Workbench } from "@zm/ui";
+import { ChevronDown, PanelRightClose, Sparkles } from "lucide-react";
+import { lazy, Suspense, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { PreviewPanel } from "../Preview";
 import { PublishDialog } from "../Publish";
 import { api, must } from "../session";
 import { EMPTY, readEvents, step, type Chat, type Entry, type Usage } from "./stream";
+
+// React Flow: loaded when Configure opens, not with the console
+const FlowCanvas = lazy(() => import("./Flows").then((m) => ({ default: m.FlowCanvas })));
+const Changes = lazy(() => import("@zm/blocks/canvas").then((m) => ({ default: m.Changes })));
 
 type Mode = components["schemas"]["ConversationOut"]["mode"];
 
@@ -19,6 +27,7 @@ const MODES: Record<Mode, string> = { configure: "Configure", edit: "Edit" };
 const LOST = "The connection dropped. This is what the conversation kept; the draft keeps every change the agent finished.";
 const UNREAD = "The connection dropped, and the conversation couldn't be read back.";
 const OFFLINE = "Can't reach Z-Matrix right now. Check your connection and try again.";
+const CANVAS_TOP = 150; // px above the canvas: the console's header, the client's name and its tabs
 const NOT_SENT = "Your message wasn't sent.";
 const WAITING = "The connection dropped. Waiting for the agent's turn to end…";
 const RETRY_MS = 1000; // a dropped turn's read-back: 1 s, 2 s, 4 s… up to MAX_RETRY_MS apart
@@ -43,6 +52,23 @@ const tokens = (u: Usage) =>
 // fetch rejects with a TypeError when there's no connection
 const reason = (e: unknown, fallback: string) => (e instanceof Error && !(e instanceof TypeError) && e.message !== "Request failed" ? e.message : fallback);
 
+/** A button whose long text runs over lines instead of being cut. */
+const WRAPS = { maw: "100%", h: "auto", py: 4, styles: { label: { whiteSpace: "normal", textAlign: "start", lineHeight: 1.4, height: "auto" } } } as const;
+
+type Op = { op?: unknown; path?: unknown; value?: unknown };
+const DID: Record<string, string> = { add: "Added", remove: "Removed", replace: "Changed", move: "Moved", copy: "Copied" };
+/** A unit id as words: `sq_ft` → "sq ft" (issue 339). */
+const unitWords = (u: unknown) => String(u).replaceAll("_", " ");
+
+/** A patch's operation in words: `Added fields › fire_noc: Fire NOC`; a field's unit as `unit: sq ft` (issue 339). */
+function inWords({ op, path, value }: Op): string {
+  const where = String(path ?? "").split("/").filter((p) => p && !/^(\d+|-)$/.test(p)).join(" › ");
+  const named = value && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
+  const what = named ? (named.label ?? named.name ?? named.id ?? named.key) : where.endsWith("› unit") ? unitWords(value) : value;
+  const unit = typeof named?.unit === "string" ? `, unit: ${unitWords(named.unit)}` : "";
+  return `${DID[String(op)] ?? "Changed"} ${where || "the whole draft"}${typeof what === "string" || typeof what === "number" || typeof what === "boolean" ? `: ${what}${unit}` : ""}`;
+}
+
 /** `onResend` sends an unanswered message again; null while a turn runs. */
 function Line({ entry, onOpen, onResend }: { entry: Entry; onOpen: (changeId: number) => void; onResend: ((text: string) => void) | null }) {
   switch (entry.kind) {
@@ -50,12 +76,20 @@ function Line({ entry, onOpen, onResend }: { entry: Entry; onOpen: (changeId: nu
     case "agent":
       return (
         <div>
-          <Text size="xs" fw={600}>
+          <Text size="xs" fw={600} ta={entry.kind === "owner" ? "end" : undefined}>
             {entry.kind === "owner" ? "You" : "Agent"}
           </Text>
-          <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
-            {entry.text}
-          </Text>
+          {entry.kind === "owner" ? (
+            <Paper bg="var(--mantine-primary-color-light)" radius="lg" px="md" py="xs" ml={40} mt={4}>
+              <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
+                {entry.text}
+              </Text>
+            </Paper>
+          ) : (
+            <Text size="sm" style={{ whiteSpace: "pre-wrap" }}>
+              {entry.text}
+            </Text>
+          )}
           {entry.kind === "owner" && entry.unanswered && (
             <Group gap="xs" mt={4}>
               <Text size="sm">Not answered, so the agent won't see it. Send it again?</Text>
@@ -71,7 +105,7 @@ function Line({ entry, onOpen, onResend }: { entry: Entry; onOpen: (changeId: nu
       return (
         <Group gap="xs">
           {entry.kind === "undo" && <StatusPill tone="queued">Undone</StatusPill>}
-          <Button variant="light" size="compact-sm" onClick={() => onOpen(entry.change_id)}>
+          <Button variant="light" size="compact-sm" {...WRAPS} onClick={() => onOpen(entry.change_id)}>
             {entry.summary}
           </Button>
         </Group>
@@ -90,19 +124,22 @@ function Line({ entry, onOpen, onResend }: { entry: Entry; onOpen: (changeId: nu
 /** `onTurn` hears when a turn starts and ends, so the client page's own Publish can wait for it.
  * `next` is the version a publish would create, for the Publish dialog (#43). With `applying`
  * (a change request's id, #46), a new conversation is started for that request: the agent hears
- * of it each turn, and every edit is linked to it. */
+ * of it each turn, and every edit is linked to it. `actions` is where Undo, Preview and Publish go (the
+ * page's header); left out, they go above the canvas, and null while the header isn't there yet. */
 export function Dock({
   clientId,
   clientName,
   next,
   applying = null,
   onTurn,
+  actions,
 }: {
   clientId: string;
   clientName: string;
   next: number;
   applying?: string | null;
   onTurn?: (turning: boolean) => void;
+  actions?: HTMLElement | null;
 }) {
   const queries = useQueryClient();
   const path = { params: { path: { client_id: clientId } } };
@@ -115,6 +152,13 @@ export function Dock({
     queryKey: ["changes", clientId],
     queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/changes", { params: { ...path.params, query: { limit: 500 } } })),
   });
+  const draft = useQuery({ queryKey: ["draft", clientId], queryFn: () => must(api.GET("/owner/clients/{client_id}/draft", path)) });
+  // what the canvas marks changes against: by version, so a publish reads the new one
+  const live = useQuery({ queryKey: ["live", clientId, next], queryFn: async () => (await must(api.GET("/owner/clients/{client_id}/draft/live", path))) ?? null, enabled: next > 1 });
+  const [view, setView] = useState<View>({ level: "stages" });
+  const [mentions, setMentions] = useState<Mention[]>([]); // picked on the canvas, named in the next message
+  const [side, setSide] = useState(true);
+  const box = useRef<HTMLTextAreaElement>(null);
   // the picker's choices (#40); the list is the one the new-client form already loaded
   const templates = useQuery({ queryKey: ["templates"], queryFn: () => must(api.GET("/owner/templates")) });
   const [current, setCurrent] = useState<string | null>(null); // null: a new conversation, started by its first message
@@ -138,6 +182,12 @@ export function Dock({
   const [busy, setBusy] = useState(false);
   const [shown, setShown] = useState<number | null>(null); // the change whose patch is open
   const [confirming, setConfirming] = useState(false);
+  const end = useRef<HTMLDivElement>(null);
+  // the newest message sits at the bottom: keep it in view as the chat grows and as the change
+  // summaries above it load or change height
+  useEffect(() => {
+    if (end.current) end.current.scrollTop = end.current.scrollHeight;
+  }, [chat, running, changes.data, draft.data, live.data]);
   const ids = { invalid: useId(), turning: useId(), unchecked: useId(), assistant: useId() };
 
   const add = (entry: Entry) => setChat((c) => ({ ...c, open: false, entries: [...c.entries, entry] }));
@@ -179,10 +229,10 @@ export function Dock({
   }
 
   /** Sends the message box, or `again`: an unanswered message, the box left as it is. */
-  async function send(e?: FormEvent, again?: string) {
-    e?.preventDefault();
-    const text = (again ?? said).trim();
-    if (!text || running !== null || sending.current) return;
+  async function send(again?: string) {
+    const typed = (again ?? said).trim();
+    if (!typed || running !== null || sending.current) return;
+    const text = again === undefined && mentions.length > 0 ? `${typed}\n\nAbout ${mentions.map((m) => m.about).join(", ")}.` : typed;
     sending.current = true;
     setRunning("");
     onTurn?.(true);
@@ -203,7 +253,10 @@ export function Dock({
       });
       if (!data) return add({ kind: "error", message: error?.detail ?? "Couldn't send the message." }); // 409: busy or crowded
       streaming = true;
-      if (again === undefined) setSaid("");
+      if (again === undefined) {
+        setSaid("");
+        setMentions([]);
+      }
       add({ kind: "owner", text, unanswered: false });
       let done = false;
       await readEvents(data, (event) => {
@@ -249,11 +302,23 @@ export function Dock({
     }
   }
 
+  /** Writes a message for the owner to finish and send. */
+  function write(message: string) {
+    setSide(true);
+    setSaid(message);
+    setTimeout(() => box.current?.focus());
+  }
+  function mention(picked: Mention) {
+    setMentions((m) => (m.some((x) => x.id === picked.id) ? m : [...m, picked]));
+    setSide(true);
+    setTimeout(() => box.current?.focus());
+  }
+
   const first = problems.data?.[0];
   const unchecked = problems.isError ? reason(problems.error, OFFLINE) : null;
   const diff = changes.data?.find((c) => c.id === shown);
   // edits an outside assistant made over /mcp (#179, #181): logged as `mcp:<tool>`, undone like any other
-  const viaAssistant = (changes.data ?? []).filter((c) => c.tool.startsWith("mcp:")).slice(0, 20);
+  const viaAssistant = (changes.data ?? []).filter((c) => c.tool.startsWith("mcp:")).slice(0, 20).reverse(); // the API sends newest first; shown oldest first, like the chat
   const undone = new Set((changes.data ?? []).flatMap((c) => (c.undoes === null ? [] : [c.undoes])));
   const turning = running !== null;
   // an empty draft (#40): nothing published, nothing changed; a configure session opens with the template picker
@@ -262,8 +327,136 @@ export function Dock({
   const appliesTo = current === null ? applying : (conversations.data?.find((c) => c.id === current)?.change_request_id ?? null);
   const shownRequest = appliesTo !== null && appliesTo === applying ? request.data : undefined;
 
+  const file = `${clientName.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-workflow.json`;
+  const bar = (
+    <Group gap="xs">
+      <Button variant="default" loading={busy} disabled={turning} onClick={() => void undo()}>
+        Undo last change
+      </Button>
+      {/* kept mounted: Compare opens a window of its own, and a click there closes this */}
+      <Popover position="bottom-end" width={340} shadow="md" withinPortal={false} keepMounted>
+        <Popover.Target>
+          <Button variant="default" rightSection={<ChevronDown size={15} aria-hidden />}>
+            Preview as
+          </Button>
+        </Popover.Target>
+        <Popover.Dropdown>
+          <PreviewPanel clientId={clientId} disabled={turning} />
+        </Popover.Dropdown>
+      </Popover>
+      <Button
+        disabled={turning || problems.isFetching || !problems.data || problems.data.length > 0 || unchecked !== null}
+        aria-describedby={turning ? ids.turning : unchecked !== null ? ids.unchecked : first && ids.invalid}
+        onClick={() => setConfirming(true)}
+      >
+        Publish
+      </Button>
+    </Group>
+  );
+
+  const panel = (
+    <>
+      <Stack gap="xs" px="md" py="xs" style={{ borderBottom: "1px solid var(--mantine-color-default-border)" }}>
+        <Group justify="space-between" wrap="nowrap">
+          <Group gap={8} wrap="nowrap">
+            <Sparkles size={16} aria-hidden />
+            <Title order={2} size="h5">
+              Assistant
+            </Title>
+          </Group>
+          <Group gap={4} wrap="nowrap">
+            <SegmentedControl
+              size="xs"
+              aria-label="Mode"
+              value={mode}
+              disabled={turning}
+              onChange={(m) => void open(null, m as Mode)}
+              data={Object.entries(MODES).map(([value, label]) => ({ value, label }))}
+            />
+            <ActionIcon variant="subtle" color="gray" aria-label="Close the assistant" onClick={() => setSide(false)}>
+              <PanelRightClose size={16} aria-hidden />
+            </ActionIcon>
+          </Group>
+        </Group>
+        <NativeSelect
+          size="xs"
+          aria-label="Conversation"
+          value={current ?? ""}
+          disabled={turning}
+          onChange={(e) => {
+            const picked = conversations.data?.find((c) => c.id === e.currentTarget.value);
+            void open(picked?.id ?? null, picked?.mode ?? mode);
+          }}
+          data={[
+            { value: "", label: "New conversation" },
+            ...(conversations.data ?? []).map((c) => ({ value: c.id, label: `${timeText(c.started_at)} · ${MODES[c.mode]}` })),
+          ]}
+        />
+      </Stack>
+      <ScrollArea flex={1} mih={160} type="auto" scrollbars="y" px="md" viewportRef={end} viewportProps={{ tabIndex: 0, role: "region", "aria-label": "Conversation and changes" }}>
+        <Stack gap="md" py="md">
+          {/* what the draft holds first, the conversation last: new messages land right above the composer, like any chat */}
+          {draft.data && live.data && (
+            <Suspense>
+              <Changes before={live.data.workflow} after={draft.data.workflow} since={`since v${live.data.version}`} view={view} onView={setView} />
+            </Suspense>
+          )}
+          {viaAssistant.length > 0 && (
+            <Stack gap={4}>
+              <Text size="sm" fw={600} id={ids.assistant}>
+                Via assistant
+              </Text>
+              <Group gap="xs" role="list" aria-labelledby={ids.assistant}>
+                {viaAssistant.map((c) => (
+                  <Group key={c.id} gap={4} role="listitem" maw="100%">
+                    {undone.has(c.id) && <StatusPill tone="queued">Undone</StatusPill>}
+                    <Button variant="light" size="compact-sm" {...WRAPS} onClick={() => setShown(c.id)}>
+                      {c.summary}
+                    </Button>
+                  </Group>
+                ))}
+              </Group>
+            </Stack>
+          )}
+          <Stack gap="sm" role="log" aria-live="polite" aria-label="Chat">
+            {chat.entries.length === 0 && <Text size="sm">Describe the client's process, or what to change; the agent edits the draft. Pick a step on the canvas to point at it.</Text>}
+            {untouched && chat.entries.length === 0 && (templates.data?.length ?? 0) > 0 && (
+              <Group gap="xs" role="group" aria-label="Start from a template">
+                <Text size="sm">Or start from a template:</Text>
+                {templates.data?.map((t) => (
+                  <Button key={t.key} size="xs" variant="default" disabled={turning} onClick={() => void send(`Start from the ${t.name} template (${t.key}).`)}>
+                    {t.name}
+                  </Button>
+                ))}
+              </Group>
+            )}
+            {chat.entries.map((entry, i) => (
+              <Line
+                key={"change_id" in entry ? `change-${entry.change_id}` : i}
+                entry={entry}
+                onOpen={setShown}
+                onResend={turning ? null : (text) => void send(text)}
+              />
+            ))}
+          </Stack>
+          {turning && (
+            <Group gap="xs" role="status">
+              <Loader size="xs" aria-hidden />
+              <Text size="sm">{waiting ? WAITING : running ? `Running ${running}…` : "The agent is working…"}</Text>
+            </Group>
+          )}
+        </Stack>
+      </ScrollArea>
+      <Composer ref={box} label="Message" placeholder="Describe a change" value={said} onChange={setSaid} mentions={mentions} onMentions={setMentions} busy={turning} onSend={() => void send()} />
+      <Text size="xs" c="dimmed" px="md" pb="xs">
+        Tokens: {chat.last && `last turn ${tokens(chat.last)}; `}this conversation {tokens(chat.usage)}.
+      </Text>
+    </>
+  );
+
   return (
-    <Stack gap="md">
+    <Stack gap="xs">
+      {actions ? createPortal(bar, actions) : actions === undefined && <Group justify="flex-end">{bar}</Group>}
       {shownRequest && (
         <Notice tone="warning" title={`Applying change request: ${shownRequest.summary}`}>
           <Text size="sm">
@@ -272,43 +465,6 @@ export function Dock({
           </Text>
         </Notice>
       )}
-      <Group justify="space-between" align="flex-end">
-        <Group align="flex-end">
-          <NativeSelect
-            label="Conversation"
-            value={current ?? ""}
-            disabled={turning}
-            onChange={(e) => {
-              const picked = conversations.data?.find((c) => c.id === e.currentTarget.value);
-              void open(picked?.id ?? null, picked?.mode ?? mode);
-            }}
-            data={[
-              { value: "", label: "New conversation" },
-              ...(conversations.data ?? []).map((c) => ({ value: c.id, label: `${new Date(c.started_at).toLocaleString()} · ${MODES[c.mode]}` })),
-            ]}
-          />
-          <SegmentedControl
-            aria-label="Mode"
-            value={mode}
-            disabled={turning}
-            onChange={(m) => void open(null, m as Mode)}
-            data={Object.entries(MODES).map(([value, label]) => ({ value, label }))}
-          />
-        </Group>
-        <Group gap="xs">
-          <Button variant="default" loading={busy} disabled={turning} onClick={() => void undo()}>
-            Undo last change
-          </Button>
-          <Button
-            disabled={turning || problems.isFetching || !problems.data || problems.data.length > 0 || unchecked !== null}
-            aria-describedby={turning ? ids.turning : unchecked !== null ? ids.unchecked : first && ids.invalid}
-            onClick={() => setConfirming(true)}
-          >
-            Publish
-          </Button>
-        </Group>
-      </Group>
-      <PreviewPanel clientId={clientId} disabled={turning} />
       {turning && (
         <Text id={ids.turning} size="sm">
           Publish waits until the agent's turn ends.
@@ -325,82 +481,47 @@ export function Dock({
         </Text>
       )}
 
-      <Paper withBorder p="md">
-        <Stack gap="sm" role="log" aria-live="polite" aria-label="Chat" mih={160}>
-          {chat.entries.length === 0 && <Text size="sm">Describe the client's process, or what to change; the agent edits the draft.</Text>}
-          {untouched && chat.entries.length === 0 && (templates.data?.length ?? 0) > 0 && (
-            <Group gap="xs" role="group" aria-label="Start from a template">
-              <Text size="sm">Or start from a template:</Text>
-              {templates.data?.map((t) => (
-                <Button key={t.key} size="xs" variant="default" disabled={turning} onClick={() => void send(undefined, `Start from the ${t.name} template (${t.key}).`)}>
-                  {t.name}
-                </Button>
-              ))}
-            </Group>
-          )}
-          {chat.entries.map((entry, i) => (
-            <Line
-              key={"change_id" in entry ? `change-${entry.change_id}` : i}
-              entry={entry}
-              onOpen={setShown}
-              onResend={turning ? null : (text) => void send(undefined, text)}
-            />
-          ))}
-        </Stack>
-      </Paper>
-      {viaAssistant.length > 0 && (
-        <Stack gap={4}>
-          <Text size="sm" fw={600} id={ids.assistant}>
-            Via assistant
-          </Text>
-          <Group gap="xs" role="list" aria-labelledby={ids.assistant}>
-            {viaAssistant.map((c) => (
-              <Group key={c.id} gap={4} role="listitem">
-                {undone.has(c.id) && <StatusPill tone="queued">Undone</StatusPill>}
-                <Button variant="light" size="compact-sm" onClick={() => setShown(c.id)}>
-                  {c.summary}
-                </Button>
-              </Group>
-            ))}
-          </Group>
-        </Stack>
-      )}
-      {turning && (
-        <Group gap="xs" role="status">
-          <Loader size="xs" aria-hidden />
-          <Text size="sm">{waiting ? WAITING : running ? `Running ${running}…` : "The agent is working…"}</Text>
-        </Group>
-      )}
-
-      <form onSubmit={send}>
-        <Stack gap="xs">
-          <Textarea
-            label="Message"
-            description="Enter sends; Shift+Enter starts a new line."
-            autosize
-            minRows={2}
-            value={said}
-            onChange={(e) => setSaid(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                void send();
-              }
-            }}
-          />
-          <Group justify="space-between">
-            <Text size="sm">
-              Tokens: {chat.last && `last turn ${tokens(chat.last)}; `}this conversation {tokens(chat.usage)}.
-            </Text>
-            <Button type="submit" loading={turning}>
-              Send
+      <Workbench top={CANVAS_TOP} sideLabel="Assistant" side={side && panel}>
+        {draft.isError ? (
+          <Notice tone="error" title="Couldn't load the draft.">
+            <Button mt="sm" variant="default" onClick={() => void draft.refetch()}>
+              Retry
             </Button>
-          </Group>
-        </Stack>
-      </form>
+          </Notice>
+        ) : (
+          draft.data && (
+            <Suspense fallback={<Loader m="xl" aria-label="Loading the canvas" />}>
+              <FlowCanvas
+                draft={draft.data.workflow}
+                live={live.data ?? null}
+                file={file}
+                view={view}
+                onView={setView}
+                onAsk={write}
+                onMention={mention}
+                onOpenSide={side ? undefined : () => setSide(true)}
+              />
+            </Suspense>
+          )
+        )}
+      </Workbench>
 
       <Modal opened={shown !== null} onClose={() => setShown(null)} title={diff ? `${diff.tool.startsWith("mcp:") ? "Via assistant: " : ""}${diff.summary}` : "Change"}>
-        {diff ? <Code block>{JSON.stringify(diff.patch, null, 2)}</Code> : <Text size="sm">This change isn't among the latest 500.</Text>}
+        {diff ? (
+          <Stack gap="sm">
+            <List size="sm">
+              {diff.patch.map((op, i) => (
+                <List.Item key={i}>{inWords(op)}</List.Item>
+              ))}
+            </List>
+            <details>
+              <summary>Technical details</summary>
+              <Code block>{JSON.stringify(diff.patch, null, 2)}</Code>
+            </details>
+          </Stack>
+        ) : (
+          <Text size="sm">This change isn't among the latest 500.</Text>
+        )}
       </Modal>
       <PublishDialog clientId={clientId} clientName={clientName} next={next} opened={confirming} onClose={() => setConfirming(false)} />
     </Stack>

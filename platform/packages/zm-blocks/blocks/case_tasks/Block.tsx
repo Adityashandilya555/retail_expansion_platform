@@ -2,7 +2,7 @@ import { Accordion, Button, Group, Modal, Select, Stack, Text, Textarea, Title }
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
 import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
-import { DataTable, notifyError, notifyInfo, StatusPill } from "@zm/ui";
+import { DataTable, notifyError, notifyInfo, StatusPill, timeText } from "@zm/ui";
 import { lazy, Suspense, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { fileApi, peopleLoader, picksLoader, useBlocksApi } from "../../src/api";
@@ -241,7 +241,8 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
   if (task.isError) return <Failed message="Couldn't load this task." onRetry={() => void task.refetch()} />;
 
   const t = task.data;
-  const caseData = Object.fromEntries(Object.entries(t.show).map(([key, value]) => [key, { label: t.show_labels[key] ?? key, value }]));
+  // with each field's type and unit, so a value reads as its type does (a currency with ₹, issue 338; 1,200 sq ft, issue 339)
+  const caseData = Object.fromEntries(Object.entries(t.show).map(([key, value]) => [key, { label: t.show_labels[key] ?? key, value, type: t.show_types[key], unit: t.show_units[key] }]));
   const submit: ZmFormProps["onSubmit"] = async (values, extra) => {
     const { data, error, response } = await api.POST("/app/tasks/{task_id}/submit", {
       params: { path: { task_id: id }, header: { "Idempotency-Key": crypto.randomUUID() } },
@@ -423,7 +424,7 @@ export function CaseTasks({ ui, page }: BlockProps) {
                 { key: "outcome", header: "Outcome", render: (d) => d.outcome_label ?? d.outcome ?? "—" },
                 { key: "reason", header: "Reason", render: (d) => d.reason_label ?? "" },
                 { key: "comment", header: "Comment", render: (d) => d.comment ?? "" },
-                { key: "at", header: "When", render: (d) => new Date(d.at).toLocaleString(), sortValue: (d) => d.at },
+                { key: "at", header: "When", render: (d) => timeText(d.at), sortValue: (d) => d.at },
               ]}
             />
           </Stack>

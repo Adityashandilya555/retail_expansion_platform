@@ -38,7 +38,7 @@ export function CaseFields({ props, ui, page }: BlockProps) {
                       </Text>
                       <Group component="dd" gap={4} m={0} wrap="nowrap">
                         <Text span>
-                          <FieldValue flow={flow} field={f.key} value={f.value} property={f.property as FieldSchema | null | undefined} type={f.type} caseCode={c.code} />
+                          <FieldValue flow={flow} field={f.key} value={f.value} property={f.property as FieldSchema | null | undefined} type={f.type} unit={f.unit} caseCode={c.code} />
                           {f.since !== null && (
                             <Text span size="xs" c="dimmed">
                               {` added in v${f.since}`}

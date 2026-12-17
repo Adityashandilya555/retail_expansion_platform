@@ -5,7 +5,7 @@ What the agent can place, and what people see, reviewed in every theme preset, l
 
 ## How it was reviewed
 
-1. **Automated gate, CI web job** (`pnpm --filter @zm/e2e design`, `e2e/design/qa.spec.ts`). It runs Chromium against the dev previews, which draw from fixtures with no API:
+1. **Automated gate, CI job `design-qa`** in four shards (`pnpm --filter @zm/e2e design`, `e2e/design/qa.spec.ts`). It runs Chromium against the dev previews, which draw from fixtures with no API:
    - `/dev/ui`: every `@zm/ui` component, `@zm/forms` on compiled forms, and Mantine inputs;
    - `/dev/layouts`: the `standard` Sites page and the `case` page, each tab in turn.
 
@@ -14,9 +14,10 @@ What the agent can place, and what people see, reviewed in every theme preset, l
    - any serious or critical finding fails;
    - no sideways page scroll at 375 px and 768 px, on every tab, and nothing running off the screen except inside a box that scrolls (quartz, light: the layout is the same in every look).
 
-   The screenshots, one per preset and scheme, upload as the `design-qa` artifact.
-2. **Live pass, CI job `zm-e2e`** (`e2e/tests/look.spec.ts`). It runs against the real API, in light and dark, under the same axe rules:
+   The screenshots, one per preset and scheme, upload as the `design-qa-1` … `design-qa-4` artifacts, one per shard.
+2. **Live pass, CI job `zm-e2e`** (`e2e/tests/look.spec.ts`, and `import.spec.ts` for the Import wizard). It runs against the real API, in light and dark, under the same axe rules:
    - the client app: the landing page and login, My work, the Sites list, and a case with a task's form open;
+   - the client admin's **Import** wizard: each step from the file to the statuses (#356), stepped through by keyboard with a visible focus;
    - the owner console: the clients list and a client's **agent dock**, then the **preview** the dock opens.
 
    The screenshots upload as `design-qa-live`.

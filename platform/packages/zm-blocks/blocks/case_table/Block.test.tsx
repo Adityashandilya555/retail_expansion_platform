@@ -100,7 +100,7 @@ test("sla_days 5 on Legal: a case 6 days in Legal shows an overdue pill", async 
   drawPage(sitesPage(SITES), { path: "/app/sites", routes, ui: legalSla5 });
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("Indiranagar");
-  expect(cells(table).map((row) => row[4])).toEqual(["OpenOverdue in Legal", "Open", "Open"]); // MX-0001 only: Design has no SLA
+  expect(cells(table).map((row) => row[4])).toEqual(["Overdue in Legal", "Open", "Open"]); // MX-0001 only: Design has no SLA
   vi.useRealTimers();
 });
 
@@ -127,7 +127,7 @@ test("parallel stages: a late second open stage is overdue, named in the pill, a
   drawPage(sitesPage({ columns: ["code", "stage", "age", "status"] }), { routes: { "GET /app/cases": () => [parallel] }, ui: legalSla5 });
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("MX-0001");
-  expect(cells(table)).toEqual([["MX-0001", expect.stringMatching(/^BD qualification/), "6", "OpenOverdue in Legal"]]);
+  expect(cells(table)).toEqual([["MX-0001", expect.stringMatching(/^BD qualification/), "6", "Overdue in Legal"]]);
   vi.useRealTimers();
 });
 

@@ -5,7 +5,11 @@ process instance modification (`POST /process-instance/{id}/modification`) and r
 (`POST /process-definition/{id}/restart`), on the release the case runs. Neither skips listeners
 or IO mappings. The stages are `call_<stage>` call activities of the main process:
 
-- **move** cancels the running stages (all, or `branches`) and starts the target stage;
+- **move** cancels the running stages (all, or `branches`) and starts the target stage. Only for
+  #367's "Reopen the stage" (`restart_running`), to a stage running now it modifies that stage's
+  own process instead: back to its start, its open steps cancelled, in one request (a lone cancel
+  would end the stage and the case goes on), and its call activity never restarted (that would
+  leave two of its process); the other stages keep running;
 - **skip** cancels a running stage and continues after it;
 - **reopen** restarts a closed case's main process (a new instance with the same business key
   and last variables) at the stage, with the parallel branches the close cancelled.
@@ -36,6 +40,8 @@ from zm_api import cases, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonError, variables
+from zm_compiler import process_key
+from zm_compiler.compile import subflow_process_key
 
 _log = logging.getLogger(__name__)
 
@@ -208,9 +214,12 @@ async def plan(
     action: Action,
     stage: str,
     branches: list[str] | None = None,
+    *,
+    restart_running: bool = False,
 ) -> Plan:
     """What the repair would do, from the engine's state now; changes nothing. 422 for a stage the
-    flow doesn't have, 409 when the case or the stage isn't in a state the action needs."""
+    flow doesn't have, 409 when the case or the stage isn't in a state the action needs.
+    `restart_running`: a move to a running stage restarts it alone (#367's caller only)."""
     async with ctx.db.connect() as conn:
         workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
         earlier = await _repaired_ids(conn, case.id)
@@ -235,6 +244,8 @@ async def plan(
     running, waiting = _running(tree), _waiting(tree)
     on = {k for _, k in running}
     open_tasks = await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
+    if action == "move" and stage in on and restart_running:
+        return await _plan_restart(ctx, case, stage, branches, on, open_tasks, workflow)
     if action == "skip":
         if stage not in on:
             raise Conflict("That stage isn't running, so it can't be skipped")
@@ -305,6 +316,55 @@ async def plan(
             for t in ts
         ],
         starts,
+        notes,
+    )
+
+
+async def _plan_restart(
+    ctx: ClientContext,
+    case: tasks.Case,
+    stage: str,
+    branches: list[str] | None,
+    on: set[str],
+    open_tasks: list[Json],
+    workflow: Mapping[str, Any],
+) -> Plan:
+    """#367: a move to a stage that runs is one modification of the stage's own process: start
+    before its start event, cancel what runs in it. The case's other stages keep running."""
+    if branches is not None and set(branches) - {stage}:
+        raise Conflict("That stage is running: it starts again on its own; move the others apart")
+    entry = next((s for s in _entries(workflow, case.flow) if s["key"] == stage), {})
+    # the whole key: a sub-flow named like a stage (`legal` used as `kyc`) ends the same way
+    key = (
+        subflow_process_key(ctx.client.slug, entry["use"])
+        if "use" in entry
+        else f"{process_key(ctx.client.slug, case.flow)}__{stage}"
+    )
+    children = await ctx.operaton.find_instances({"superProcessInstance": case.process_instance_id})
+    child = next((c for c in children if c.get("definitionKey") == key), None)
+    if child is None:
+        raise Conflict("That stage's process isn't running; look again")
+    tree = await ctx.operaton.activity_instances(child["id"])
+    waiting = _waiting({"childTransitionInstances": tree.get("childTransitionInstances", [])})
+    now = [*tree.get("childActivityInstances", []), *tree.get("childTransitionInstances", [])]
+    mine = []
+    for t in open_tasks:
+        found_in = tasks.stage_of(workflow, t["taskDefinitionKey"]) or {}
+        if (found_in.get("via") or found_in.get("key")) == stage:  # as `plan` reads them
+            mine.append(t)
+    notes = ["The other running stages keep running"] if on - {stage} else []
+    return Plan(
+        "move",
+        stage,
+        child["id"],
+        None,
+        [
+            {"type": "startBeforeActivity", "activityId": "start"},  # first: it keeps it alive
+            *[_cancel(str(a["id"]), waiting) for a in now],
+        ],
+        [],
+        [CancelOut(task_id=t["id"], name=t["name"], stage=stage) for t in mine],
+        [stage],
         notes,
     )
 
@@ -425,7 +485,13 @@ async def preview(
 
 
 async def repair(
-    ctx: ClientContext, actor: UUID, kind: Kind, code: str, body: RepairIn
+    ctx: ClientContext,
+    actor: UUID,
+    kind: Kind,
+    code: str,
+    body: RepairIn,
+    *,
+    restart_running: bool = False,
 ) -> RepairOut:
     """Do the repair: 404/403/409/422 as `plan` and `_case_for`; the engine refusing it is 422
     with its message and nothing recorded. One at a time per case: the case is read again once
@@ -439,7 +505,9 @@ async def repair(
         case = (await tasks._cases_by_code(conn, [code])).get(code)
         if case is None:
             raise NotFound("No such case")
-        found = await plan(ctx, case, body.action, body.stage, body.branches)
+        found = await plan(
+            ctx, case, body.action, body.stage, body.branches, restart_running=restart_running
+        )
         annotation = f"Repaired by {kind} {actor}: {body.reason}"[:500]
         now = case.process_instance_id
         try:

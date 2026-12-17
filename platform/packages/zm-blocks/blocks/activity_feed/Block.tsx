@@ -1,6 +1,7 @@
-import { Anchor, Stack, Text, Timeline, Title } from "@mantine/core";
+import { Anchor, Paper, Stack, Text, Timeline, Title } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
+import { timeText } from "@zm/ui";
 import { useId } from "react";
 import { Link } from "react-router";
 import { useBlocksApi } from "../../src/api";
@@ -29,32 +30,34 @@ export function ActivityFeed({ props }: BlockProps) {
     },
   });
   return (
-    <Stack component="section" aria-labelledby={headingId} gap="sm">
-      <Title order={2} size="h3" id={headingId}>
-        Recent activity
-      </Title>
-      {feed.isPending ? (
-        <Loading />
-      ) : feed.isError ? (
-        <Failed message="Couldn't load the activity." onRetry={() => void feed.refetch()} />
-      ) : feed.data.length === 0 ? (
-        <Text c="dimmed">Nothing has happened yet</Text>
-      ) : (
-        <Timeline role="list" aria-labelledby={headingId} bulletSize={12} lineWidth={2}>
-          {feed.data.map((a, i) => (
-            <Timeline.Item key={i} role="listitem" title={what(a)}>
-              <Text size="sm" c="dimmed">
-                <Anchor component={Link} to={`/app/cases/${encodeURIComponent(a.case_code)}`} size="sm" underline="always">
-                  {a.case_code}
-                </Anchor>
-                {a.by_name && ` · ${a.by_name}`}
-                {" · "}
-                <time dateTime={a.at}>{new Date(a.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
-              </Text>
-            </Timeline.Item>
-          ))}
-        </Timeline>
-      )}
-    </Stack>
+    <Paper withBorder p="md" component="section" aria-labelledby={headingId}>
+      <Stack gap="sm">
+        <Title order={3} size="h4" id={headingId}>
+          Recent activity
+        </Title>
+        {feed.isPending ? (
+          <Loading />
+        ) : feed.isError ? (
+          <Failed message="Couldn't load the activity." onRetry={() => void feed.refetch()} />
+        ) : feed.data.length === 0 ? (
+          <Text c="dimmed">Nothing has happened yet</Text>
+        ) : (
+          <Timeline role="list" aria-labelledby={headingId} bulletSize={12} lineWidth={2} styles={{ itemTitle: { fontSize: "var(--mantine-font-size-sm)" } }}>
+            {feed.data.map((a, i) => (
+              <Timeline.Item key={i} role="listitem" title={what(a)}>
+                <Text size="xs" c="dimmed">
+                  <Anchor component={Link} to={`/app/cases/${encodeURIComponent(a.case_code)}`} inherit underline="always">
+                    {a.case_code}
+                  </Anchor>
+                  {a.by_name && ` · ${a.by_name}`}
+                  {" · "}
+                  <time dateTime={a.at}>{timeText(a.at)}</time>
+                </Text>
+              </Timeline.Item>
+            ))}
+          </Timeline>
+        )}
+      </Stack>
+    </Paper>
   );
 }

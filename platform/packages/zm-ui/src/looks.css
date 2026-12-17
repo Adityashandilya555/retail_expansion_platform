@@ -30,3 +30,65 @@
   background-image: var(--zm-canvas-image, none);
   background-size: var(--zm-canvas-size, auto);
 }
+
+/* A look with its own menu colour (`menu`, `highlight` in theme.ts): AppFrame marks the side menu. Its
+   links in the menu's ink, the current one marked in the highlight, count pills and dots in the
+   highlight, and the focus ring in the ink: the accent's link colour would vanish on a deep menu. */
+.mantine-AppShell-navbar[data-zm-menu] {
+  background: var(--zm-menu);
+  color: var(--zm-menu-ink);
+  border-color: transparent;
+}
+.mantine-AppShell-navbar[data-zm-menu] .mantine-NavLink-root {
+  color: var(--zm-menu-link);
+}
+.mantine-AppShell-navbar[data-zm-menu] .mantine-NavLink-root:hover {
+  background: var(--zm-menu-hover);
+}
+.mantine-AppShell-navbar[data-zm-menu] .mantine-NavLink-root[data-active] {
+  background: var(--zm-menu-current);
+  color: var(--zm-menu-ink);
+  font-weight: 600;
+  box-shadow: inset 3px 0 var(--zm-highlight);
+}
+.mantine-AppShell-navbar[data-zm-menu] .mantine-Badge-root,
+.mantine-AppShell-navbar[data-zm-menu] .mantine-Indicator-indicator {
+  background: var(--zm-highlight);
+  color: var(--zm-highlight-ink);
+}
+.mantine-AppShell-navbar[data-zm-menu] .mantine-focus-auto:focus-visible {
+  outline-color: var(--zm-menu-ink);
+}
+
+/* A pill keeps its words: the text beside it never squeezes it, and it is cut only when it is wider
+   than its whole box. In a table cell or a tab, which take their width from what they hold, it is
+   always as wide as its words. */
+.mantine-Badge-root {
+  flex-shrink: 0;
+  max-width: 100%;
+}
+td .mantine-Badge-root,
+.mantine-Tabs-tab .mantine-Badge-root {
+  min-width: max-content;
+  max-width: none;
+}
+
+/* A case code in a table stays on one line: MX-0140 would break at its hyphen. */
+td .mantine-Code-root {
+  white-space: nowrap;
+}
+
+/* A long path, address or command breaks instead of widening the page on a phone. */
+.mantine-List-item,
+.mantine-Code-root[data-block] {
+  overflow-wrap: anywhere;
+}
+.mantine-Code-root[data-block] {
+  white-space: pre-wrap;
+}
+
+/* A switch wider than a phone scrolls inside itself, not the page. */
+.mantine-SegmentedControl-root {
+  max-width: 100%;
+  overflow-x: auto;
+}

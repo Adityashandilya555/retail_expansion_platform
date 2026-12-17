@@ -1,6 +1,6 @@
 import { Button, Group, Stack, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { notifyError, StatusPill } from "@zm/ui";
+import { dayText, notifyError, StatusPill } from "@zm/ui";
 import { useBlocksApi } from "../../src/api";
 import { Failed, flowOf, Loading, useCase } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
@@ -74,7 +74,7 @@ export function DocumentChecklist({ props, ui, page }: BlockProps) {
                 <Group gap="xs">
                   <Text size="xs" c="dimmed">
                     {file.name} · v{file.version}
-                    {file.uploaded_by_name ? ` · ${file.uploaded_by_name}` : ""} · {new Date(file.uploaded_at).toLocaleDateString()}
+                    {file.uploaded_by_name ? ` · ${file.uploaded_by_name}` : ""} · {dayText(file.uploaded_at)}
                   </Text>
                   <Button variant="subtle" size="compact-xs" aria-label={`Download ${s.label}`} onClick={() => void download(file.id)}>
                     Download

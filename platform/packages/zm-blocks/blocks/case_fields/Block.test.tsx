@@ -90,6 +90,47 @@ test("a multi-select as chips, a range with its length, a percent, a rating, an 
   expect(value("Old address")).toBe("12th Main, Indiranagar"); // stored as {text} before S3-55: still shows
 });
 
+// issue 338: an amount reads with ₹, by its property or its type alone
+test("a currency reads ₹25,00,000", async () => {
+  const typed = () =>
+    sampleCase({
+      sections: [
+        {
+          key: "site",
+          title: "Site",
+          fields: [
+            { key: "rent", label: "Monthly rent", type: "currency", value: 2500000, since: null, property: { type: "number", "x-zm-type": "currency" } },
+            { key: "capex", label: "Capex", type: "currency", value: 150000.5, since: null },
+          ],
+        },
+      ],
+    });
+  drawPage(overview(), { path: PATH, routes: { "GET /app/cases/MX-0001": typed } });
+  await screen.findByText("Monthly rent");
+  expect([value("Monthly rent"), value("Capex")]).toEqual(["₹25,00,000", "₹1,50,000.5"]);
+});
+
+// issue 339: a measured value reads with its unit, by its property, or its type and unit (a computed field has no property)
+test("a carpet area reads 1,200 sq ft and a computed lease 3 years", async () => {
+  const measured = () =>
+    sampleCase({
+      sections: [
+        {
+          key: "site",
+          title: "Site",
+          fields: [
+            { key: "carpet_area", label: "Carpet area", type: "number", value: 1200, since: null, property: { type: "number", "x-zm-type": "number", "x-zm-unit": "sq_ft" } },
+            { key: "lease", label: "Lease", type: "computed", value: 3, since: null, property: null, unit: "years" },
+            { key: "floors", label: "Floors", type: "number", value: 1200, since: null },
+          ],
+        },
+      ],
+    });
+  drawPage(overview(), { path: PATH, routes: { "GET /app/cases/MX-0001": measured } });
+  await screen.findByText("Carpet area");
+  expect([value("Carpet area"), value("Lease"), value("Floors")]).toEqual(["1,200 sq ft", "3 years", "1200"]);
+});
+
 test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
   drawPage(overview(), { path: PATH, routes: { "GET /app/cases/MX-0001": withDocuments }, scheme });
   await screen.findByText("Signed LOI");

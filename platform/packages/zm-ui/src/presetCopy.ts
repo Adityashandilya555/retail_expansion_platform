@@ -15,4 +15,11 @@ export const PRESET_DESCRIPTIONS: Record<string, string> = {
   plum_noir: "Near-black plum, an orchid accent and DM Serif Display titles on glass over a glow: for fashion and beauty.",
   harbor: "Cool harbour greys, an ocean blue accent and layered panels: for real estate and logistics.",
   rose: "Blush neutrals, a rose accent and Instrument Serif titles with round 16 px corners: for beauty and lifestyle.",
+  black_gold: "A near-black navy menu with gold highlights and a navy accent on layered panels: the most premium look, for luxury and jewellery.",
+  midnight_sky: "A royal blue menu with yellow highlights and an ocean accent: the strongest brand feel, for electronics and telecom.",
+  orange_sunset: "A slate menu with orange highlights, Inter titles and compact spacing: serious with some warmth, for corporate retail.",
+  summer: "A deep sea menu with orange highlights, a cyan accent and Figtree titles: the liveliest look, for food, QSR and retail.",
+  harmony: "A black menu with soft yellow highlights and a charcoal accent on off-white: modern and minimal.",
+  minty: "A navy menu with sage highlights on a pale green page, Manrope titles on a grain: calm, for healthcare and wellness.",
+  earthy_tones: "A charcoal menu with taupe highlights and Fraunces titles on layered panels and a grain: for home and furniture.",
 };

@@ -1266,6 +1266,20 @@ def test_a_field_carries_its_property_from_any_form_of_the_release() -> None:
     assert all(f["property"] is None for f in bare.fields)
 
 
+def test_a_field_carries_its_unit_from_the_release() -> None:
+    """Issue 339: a computed field has no property, so its unit comes on its own ("3 years")."""
+    defs = {
+        "lease": {"label": "Lease", "type": "computed", "unit": "years"},
+        "staff": {"label": "Staff", "type": "number"},
+    }
+    form = {
+        "schema": {"properties": {}},
+        "layout": [{"key": "s", "title": "S", "rows": [[{"field": k}] for k in defs]}],
+    }
+    [sec] = cases.sections(form, {"lease": 3, "staff": 4}, defs, defs)
+    assert {f["key"]: f.get("unit") for f in sec.fields} == {"lease": "years", "staff": None}
+
+
 def test_a_breach_shows_in_the_activity() -> None:
     """#219: a fired `<task>_breach` timer of a stage run becomes an `sla_breach` event whose
     outcome is the release's `do`; a task without one, or a timer that never fired, adds none."""

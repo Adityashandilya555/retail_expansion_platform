@@ -137,6 +137,13 @@ const CATALOGUE: [string, Accent, string, string, string, string][] = [
   ["plum_noir", "orchid", "dark", "dm-serif-display", "glass", "glow"],
   ["harbor", "ocean", "light", "plus-jakarta-sans", "layered", "plain"],
   ["rose", "pink", "light", "instrument-serif", "flat", "plain"],
+  ["black_gold", "navy", "light", "plus-jakarta-sans", "layered", "plain"],
+  ["midnight_sky", "ocean", "light", "plus-jakarta-sans", "layered", "plain"],
+  ["orange_sunset", "slate", "auto", "inter", "flat", "plain"],
+  ["summer", "cyan", "light", "figtree", "flat", "plain"],
+  ["harmony", "charcoal", "auto", "plus-jakarta-sans", "flat", "plain"],
+  ["minty", "slate", "light", "manrope", "flat", "grain"],
+  ["earthy_tones", "slate", "light", "fraunces", "layered", "plain"],
 ];
 
 describe("the palette catalogue", () => {
@@ -176,9 +183,9 @@ describe("the palette catalogue", () => {
   });
 });
 
-// D19a (S3-38): a preset changes its palette (neutrals, the page canvas, the default accent), its
-// radius, display font and heading weight, its surface and background, its default scheme, density
-// and motion level. Nothing else: no components or layout.
+// D19a (S3-38): a preset changes its palette (neutrals, the page canvas, the default accent, and a
+// menu and highlight colour), its radius, display font and heading weight, its surface and background,
+// its default scheme, density and motion level. Nothing else: no components or layout.
 const OVERRIDE_KEYS = [
   "gray",
   "dark",
@@ -191,6 +198,8 @@ const OVERRIDE_KEYS = [
   "scheme",
   "density",
   "motion",
+  "menu",
+  "highlight",
 ] satisfies (keyof PresetOverrides)[];
 const THEME_PATHS =
   /^(colors\.(gray|dark)\.\d|radius\.md|headings\.(fontWeight|fontFamily)|spacing\.\w+|components\.Table\.defaultProps\.verticalSpacing|other\.(motion|look\.\w+))$/;
@@ -336,6 +345,18 @@ describe("text is AA in every preset, on page, panel and hovered row (design QA,
     expect(contrast(css("--mantine-color-orange-light-color"), css("--mantine-color-orange-light"))).toBeGreaterThanOrEqual(4.5);
   });
 
+  test.each(Object.keys(PRESETS))("%s dark: every colour's pill stands out from the panel and its text is ≥ 4.5:1", (preset) => {
+    const vars = presetCssVariables(resolvePreset(preset), "slate", "dark");
+    const css = cssVariables(preset, "slate", "dark");
+    const names = Object.keys(vars).flatMap((v) => /^--mantine-color-(\w+)-light$/.exec(v)?.[1] ?? []).filter((n) => n !== "dark"); // the panel's own palette
+    expect(names.length).toBeGreaterThan(10);
+    for (const name of names) {
+      const fill = css(`--mantine-color-${name}-light`);
+      expect(contrast(css(`--mantine-color-${name}-light-color`), fill), name).toBeGreaterThanOrEqual(4.5);
+      expect(relativeLuminance(fill), name).toBeGreaterThan(relativeLuminance(css("--mantine-color-dark-7")) * 1.5);
+    }
+  });
+
   test("mixHex goes the given way between two colours", () => {
     const css = cssVariables("quartz", "slate", "light");
     const [white, black] = [css("--mantine-color-white"), css("--mantine-color-black")];
@@ -370,7 +391,7 @@ describe("the look's CSS variables", () => {
 
   test.each(presetsBySchemes)("$preset $scheme: every --zm-* variable is set, so a preview never inherits the page's", ({ preset, scheme }) => {
     const css = presetCssVariables(resolvePreset(preset), resolvePreset(preset).defaultAccent, scheme);
-    for (const name of ["--zm-canvas", "--zm-canvas-image", "--zm-canvas-size", "--zm-panel", "--zm-panel-image", "--zm-panel-ring", "--zm-panel-filter", "--zm-card"]) {
+    for (const name of ["--zm-canvas", "--zm-canvas-image", "--zm-canvas-size", "--zm-panel", "--zm-panel-image", "--zm-panel-ring", "--zm-panel-filter", "--zm-card", "--zm-hero-image", "--zm-hero-size", "--zm-hero-ink"]) {
       expect(css[name], name).toBeTruthy();
     }
   });
@@ -387,4 +408,36 @@ describe("the look's CSS variables", () => {
     expect(vars("midnight", "dark")["--zm-panel-filter"]).toContain("blur(");
     expect(vars("quartz", "dark")["--zm-panel-ring"]).toBe("0 0 transparent");
   });
+});
+
+// The Coolors looks (`menu`, `highlight`): a deep side menu whose current item and count pills take the
+// highlight, and a welcome hero in the menu's colour. Their text reads AA; the current item's marker 3:1.
+const MENU_LOOKS = ["black_gold", "midnight_sky", "orange_sunset", "summer", "harmony", "minty", "earthy_tones"];
+
+describe("a look's own menu colour", () => {
+  test("the seven Coolors looks have one; the twelve before them keep Mantine's menu and their canvas hero", () => {
+    expect(Object.values(PRESETS).filter((p) => p.overrides.menu).map((p) => p.key)).toEqual(MENU_LOOKS);
+    for (const { preset, scheme } of presetsBySchemes.filter(({ preset }) => !MENU_LOOKS.includes(preset))) {
+      const css = presetCssVariables(resolvePreset(preset), resolvePreset(preset).defaultAccent, scheme);
+      expect(css["--zm-menu"]).toBeUndefined();
+      expect([css["--zm-hero-image"], css["--zm-hero-size"], css["--zm-hero-ink"]]).toEqual([css["--zm-canvas-image"], css["--zm-canvas-size"], "currentColor"]);
+    }
+  });
+
+  test.each(matrix.filter(({ preset }) => MENU_LOOKS.includes(preset)))(
+    "$preset · $accent · $scheme: menu links, the current item, count pills and hero text",
+    ({ preset, accent, scheme }) => {
+      const css = presetCssVariables(resolvePreset(preset), accent, scheme);
+      const at = (name: string) => css[name] as string;
+      for (const bg of [at("--zm-menu"), at("--zm-menu-hover"), at("--zm-menu-current")]) {
+        expect(contrast(at("--zm-menu-link"), bg)).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(at("--zm-menu-ink"), bg)).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(contrast(at("--zm-highlight-ink"), at("--zm-highlight"))).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(at("--zm-highlight"), at("--zm-menu-current"))).toBeGreaterThanOrEqual(3);
+      const ends = [...at("--zm-hero-image").matchAll(/#[0-9a-f]{6}/g)].map((m) => m[0]);
+      expect(ends).toHaveLength(2);
+      for (const end of ends) expect(contrast(at("--zm-hero-ink"), end)).toBeGreaterThanOrEqual(4.5);
+    },
+  );
 });

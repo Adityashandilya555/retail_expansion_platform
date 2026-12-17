@@ -255,6 +255,7 @@ def applies_state_and_district() -> tuple[Any, ...]:
         "options_from": None,
         "formula": "",
         "help": "",
+        "unit": "",
     }
     draft = matrix_retail()
     return (
@@ -317,7 +318,7 @@ def test_apply_with_the_agent_then_approve_then_publish_ships_it(world: World) -
     # approving before anything was applied is refused
     assert world.review(cr, "approve").status_code == 409
 
-    # Apply with agent: a conversation for the request, then the owner's turn
+    # Edit with assistant: a conversation for the request, then the owner's turn
     world.http.app.state.anthropic = fake = Fake(*applies_state_and_district())
     agent = f"/owner/clients/{world.client_id}/agent/conversations"
     started = world.http.post(
@@ -411,7 +412,7 @@ def test_owners_only_and_the_queue_filters(world: World) -> None:
 
 
 def apply_with_agent(world: World, cr: str) -> None:
-    """Apply with agent: a conversation for the request, and the owner's turn that edits."""
+    """Edit with assistant: a conversation for the request, and the owner's turn that edits."""
     world.http.app.state.anthropic = Fake(*applies_state_and_district())
     agent = f"/owner/clients/{world.client_id}/agent/conversations"
     started = world.http.post(

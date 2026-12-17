@@ -16,7 +16,7 @@ from zm_worker import reminders
 NOW = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
 PRIYA, MANAGER = "priya", "kiran"
 WORKFLOW: dict[str, Any] = {
-    "schema_version": 4,
+    "schema_version": 6,
     "org": {"departments": [{"key": "bd", "name": "BD", "levels": [{"n": 1, "name": "Exec"}]}]},
     "flows": [
         {

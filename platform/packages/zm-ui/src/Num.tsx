@@ -23,6 +23,7 @@ const easeOut = (k: number) => 1 - (1 - k) ** 3;
  * Every number and code in mono with tabular figures (Z-Matrix kit). `animate` counts it up (from 0
  * on mount, from the old value on change) over --zm-dur-slow (S3-37). Only the drawn digits move:
  * the text is the final value from the first render, so screen readers and tests read that.
+ * It takes the size and weight of the text around it (a metric card's figure is a heading's size).
  * `compact` draws ₹1.2Cr for ₹1,23,45,678, with the full value in its `title` (S3-40).
  */
 export function Num({
@@ -31,12 +32,15 @@ export function Num({
   decimals,
   compact = false,
   animate = false,
+  ff = "monospace",
 }: {
   value: number | null | undefined;
   currency?: boolean;
   decimals?: number;
   compact?: boolean;
   animate?: boolean;
+  /** A headline figure takes the look's heading font. */
+  ff?: "monospace" | "heading";
 }) {
   const text = formatNum(value, { currency, decimals, compact });
   const ref = useRef<HTMLElement>(null);
@@ -76,7 +80,7 @@ export function Num({
   }, [value, animate, level, currency, decimals, compact]);
 
   return (
-    <Text component="span" ref={ref} ff="monospace" data-num="" title={compact && isNumber(value) ? formatNum(value, { currency, decimals }) : undefined} className={animate ? "zm-num" : undefined} style={{ fontVariantNumeric: "tabular-nums" }}>
+    <Text component="span" inherit ref={ref} ff={ff} data-num="" title={compact && isNumber(value) ? formatNum(value, { currency, decimals }) : undefined} className={animate ? "zm-num" : undefined} style={{ fontVariantNumeric: "tabular-nums" }}>
       {animate ? <span className="zm-num-value">{text}</span> : text}
     </Text>
   );

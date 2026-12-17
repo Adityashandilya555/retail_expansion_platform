@@ -2,7 +2,7 @@ import { Anchor, Button, FileButton, Group, MultiSelect, Paper, Stack, Text, Tex
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { putFile } from "@zm/forms";
-import { notifyError } from "@zm/ui";
+import { notifyError, timeText } from "@zm/ui";
 import { useState } from "react";
 import { fileApi, useBlocksApi } from "./api";
 
@@ -80,7 +80,7 @@ export function CommentThread({ code, taskId, title = "Comments" }: { code: stri
     }
     window.open(data.url, "_blank", "noopener");
   };
-  const label = (c: Comment) => `${c.author_name}, ${new Date(c.at).toLocaleString()}${c.edited_at ? " (edited)" : ""}`;
+  const label = (c: Comment) => `${c.author_name}, ${timeText(c.at)}${c.edited_at ? " (edited)" : ""}`;
   return (
     <Stack gap="sm" component="section" aria-label={title}>
       {(thread.data ?? []).length > 0 && (

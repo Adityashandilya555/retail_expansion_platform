@@ -21,4 +21,8 @@ expect:
 - walk: {flow: onboard, fill: {laptop: true}, together: [^Create accounts, ^Open payroll, ^Prepare desk], steps: ['^Hand over laptop.*it\w*__L1', '^Prepare desk.*fac\w*__L1', '^Confirm joining.*hr\w*__L2'], status: ^completed}
 - walk: {flow: onboard, fill: {laptop: false}, not_steps: [^Hand over laptop], steps: [^Confirm joining], status: ^completed}
 - walk: {flow: onboard, choose: {'hr\w*__L2': reject}, not_steps: [^Create accounts], status: ^closed}
+- path: _gaps[rule=flow_list_page]
+  absent: true
+- path: _gaps[rule=flow_case_page]
+  absent: true
 - valid: true

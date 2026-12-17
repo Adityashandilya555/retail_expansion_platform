@@ -529,6 +529,39 @@ def test_deprovision_deletes_the_service_and_the_project(fake: FakeRailway) -> N
 
 
 @respx.mock
+def test_the_consoles_delete_removes_the_service_the_project_and_last_the_row(
+    fake: FakeRailway,
+) -> None:
+    mock(fake)
+    fake.services["operaton-pilot"] = "svc-1"
+    project = f"https://api.supabase.com/v1/projects/{SECRETS['supabase_ref']}"
+    respx.get(project).mock(return_value=httpx.Response(200, json={"name": "zm-pilot"}))
+    delete = respx.delete(project).mock(return_value=httpx.Response(200, json={}))
+    rec, order = Recorder(), []
+    ctx = context(rec)
+    ctx.forget = lambda: order.append(("row", delete.called, fake.ops("serviceDelete")))
+
+    railway.delete_client(ctx)
+
+    assert order == [("row", True, [{"id": "svc-1", "e": "env"}])]  # the row only after both
+    assert rec.columns == {}  # stays `deleting` until the row goes; never `suspended`
+
+
+@respx.mock
+def test_a_delete_that_fails_keeps_the_row_to_retry(fake: FakeRailway) -> None:
+    """The Supabase prefix guard refuses: nothing is forgotten, so the step fails and retries."""
+    mock(fake)
+    project = f"https://api.supabase.com/v1/projects/{SECRETS['supabase_ref']}"
+    respx.get(project).mock(return_value=httpx.Response(200, json={"name": "zm-pilot"}))
+    forgotten = []
+    ctx = context(Recorder(), replace(SETTINGS, prefix="zm-test-"))
+    ctx.forget = lambda: forgotten.append(True)
+    with pytest.raises(RuntimeError, match="not a zm-test- project"):
+        railway.delete_client(ctx)
+    assert forgotten == []
+
+
+@respx.mock
 def test_deprovision_needs_no_image(fake: FakeRailway) -> None:
     mock(fake)
     respx.get(url__startswith="https://api.supabase.com/v1/projects/").mock(
@@ -615,7 +648,7 @@ def test_deprovision_cli_needs_yes(monkeypatch, capsys) -> None:
 
 
 def test_worker_knows_every_step_the_api_queues_in_order() -> None:
-    assert list(STEPS) == list(api_clients.STEPS)
+    assert list(STEPS) == [*api_clients.STEPS, api_clients.DELETE_STEP]  # delete: queued alone
 
 
 def test_railway_settings_from_env(monkeypatch) -> None:

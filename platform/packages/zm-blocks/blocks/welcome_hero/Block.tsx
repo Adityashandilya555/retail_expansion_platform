@@ -5,7 +5,7 @@ import type { CSSProperties } from "react";
 import { tasksQuery, useBlocksApi } from "../../src/api";
 import { useBrandImage } from "../../src/brand";
 import { Failed, type KpiTile, type Tile } from "../../src/cases";
-import { MetricCard, useMetrics } from "../../src/metrics";
+import { MetricCard, metricCols, useMetrics } from "../../src/metrics";
 import type { BlockProps } from "../../src/registry";
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
@@ -24,13 +24,14 @@ export function waiting(n: number): string {
   return n === 1 ? "1 task is waiting for you" : `${n} tasks are waiting for you`;
 }
 
-// with a brand image: the photo under a scrim dark enough for white text; without: the look's own
-// canvas pattern over the accent's light tint (S3-38's --zm-canvas-image), so every preset has a hero
+// with a brand image: the photo under a scrim dark enough for white text; without: the look's hero
+// (theme.ts): its canvas pattern over the accent's light tint, or a look with its own menu colour's
+// gradient in the ink that reads on it, so every preset has a hero
 const scrim = "linear-gradient(90deg, color-mix(in srgb, var(--mantine-color-black) 72%, transparent), color-mix(in srgb, var(--mantine-color-black) 30%, transparent))";
 const backdrop = (src: string | null): CSSProperties =>
   src
     ? { backgroundImage: `${scrim}, url("${encodeURI(src)}")`, backgroundSize: "cover", backgroundPosition: "center", color: "var(--mantine-color-white)" }
-    : { backgroundColor: "var(--mantine-primary-color-light)", backgroundImage: "var(--zm-canvas-image)", backgroundSize: "var(--zm-canvas-size)" };
+    : { backgroundColor: "var(--mantine-primary-color-light)", backgroundImage: "var(--zm-hero-image)", backgroundSize: "var(--zm-hero-size)", color: "var(--zm-hero-ink)" };
 
 /** welcome_hero v1 (S3-40): greets the user by first name, says what waits for them, and shows
  * up to 4 metric cards (kpi_strip's tile kinds) over the client's brand image or the look's pattern. */
@@ -57,11 +58,11 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
   if (summary === "tasks") {
     if (tasks.isError) told = <Failed message="Couldn't load your tasks." onRetry={() => void tasks.refetch()} />;
     else if (tasks.isPending) told = <Skeleton height={18} width={240} />;
-    else told = <Text size="lg">{waiting(tasks.data.rows.length)}</Text>;
+    else told = <Text>{waiting(tasks.data.rows.length)}</Text>;
   }
 
   return (
-    <Paper withBorder radius="md" p={{ base: "md", sm: "xl" }} style={backdrop(src)} component="section" aria-label="Welcome">
+    <Paper withBorder radius="md" p={{ base: "md", sm: "lg" }} style={backdrop(src)} component="section" aria-label="Welcome">
       <Stack gap="lg">
         <Group justify="space-between" align="flex-start" gap="sm">
           <Stack gap={4}>
@@ -69,7 +70,7 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
             <Title order={2}>{first ? `${greeting(now)}, ${first}` : greeting(now)}</Title>
             {told}
           </Stack>
-          <Badge variant="dot" color={TONE_COLORS.success} size="lg" style={{ textTransform: "none" }} bg="var(--mantine-color-body)">
+          <Badge variant="dot" color={TONE_COLORS.success} size="lg" fw={500} bg="var(--mantine-color-body)">
             {fetching ? "Updating…" : "Updated just now"}
           </Badge>
         </Group>
@@ -77,7 +78,7 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
           <Failed message="Couldn't load the figures." onRetry={failed.retry} />
         ) : (
           metrics.length > 0 && (
-            <SimpleGrid cols={{ base: 2, sm: metrics.length }}>
+            <SimpleGrid type="container" cols={metricCols(metrics.length)}>
               {metrics.map((m, i) => (
                 <Box key={i} c="var(--mantine-color-text)">
                   <MetricCard metric={m} />

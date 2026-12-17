@@ -9,12 +9,17 @@ sets their department levels and deactivates them. They can't change the flow, f
   carries `invite_path` with `Cache-Control: no-store`, so it works without email. No GET answers
   it, and the request log records route templates only. Inviting again kills the old link, so
   only the owner may (re-)invite a client admin; the client admin's route answers 403.
-- Memberships may only name departments and levels of the active release's org (else 422).
+- Memberships may only name departments and levels of the active release's org (else 422),
+  except one the person already holds, sent back unchanged (issue 333): a retired membership
+  doesn't block reassigning them, and dropping it is a change like any other.
   Every change is mirrored into the client's Operaton at once (`users.sync_user`), and retried by
   the reconciler if that fails; requests read memberships from the database, so a new level
   applies on the person's next request.
 - Deactivating revokes the person's refresh tokens and drops their Operaton groups. The client's
   last active client admin can't be deactivated.
+- A membership whose department or level the live release lacks is `retired` (a release dropped
+  it without an org move, issue 332); someone with no live membership is `unassigned` ("Needs a
+  department"), and `moved_in` names the last release whose org moves moved them.
 """
 
 import secrets as token_bytes
@@ -27,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, delegation, releases, secrets
+from zm_api import approvals, delegation, org_moves, releases, secrets
 from zm_api.auth import Membership, _sha
 from zm_api.context import (
     ClientContext,
@@ -74,17 +79,32 @@ class UserPatch(BaseModel):
     """`active` reactivates (an invitee who never accepted goes back to `invited`)."""
 
 
+class MembershipOut(Membership):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    retired: bool = False
+    """The live release has no such department or level (issue 332): the person keeps its groups,
+    but it needs replacing."""
+
+
 class UserOut(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
     id: UUID
     email: str
     name: str
     status: Status
     is_client_admin: bool
-    memberships: list[Membership]
+    memberships: list[MembershipOut]
     roles: list[str]
     reports_to: UUID | None = None
     """Issue 256: their reporting manager, or null."""
     created_at: datetime
+    unassigned: bool = False
+    """Issue 332: a release is live and none of their memberships is in it ("Needs a
+    department")."""
+    moved_in: int | None = None
+    """Issue 332: the last release whose org moves moved them ("Moved by release vN"), or null."""
 
 
 class InviteOut(UserOut):
@@ -118,7 +138,42 @@ async def _users(conn: AsyncConnection, where: str, **params: object) -> list[Us
     rows = await conn.execute(
         text(f"{_USERS} where {where} and not u.is_system group by u.id order by u.name"), params
     )
-    return [UserOut(**r) for r in rows.mappings()]
+    found = [UserOut(**r) for r in rows.mappings()]
+    if not found:
+        return []
+    release = await releases.active_release(conn)
+    return placed(found, release.workflow if release else None, await org_moves.history(conn))
+
+
+def placed(people: list[UserOut], workflow: Any, moved: dict[UUID, int]) -> list[UserOut]:
+    """`people` with `retired`, `unassigned` and `moved_in` read against the live release's org
+    (`workflow`; none before the first publish: nothing is retired)."""
+    ladders = (
+        {d["key"]: {lv["n"] for lv in d["levels"]} for d in workflow["org"]["departments"]}
+        if workflow
+        else None
+    )
+    out = []
+    for person in people:
+        ms = [
+            m.model_copy(
+                update={
+                    "retired": ladders is not None and m.level not in ladders.get(m.department, ())
+                }
+            )
+            for m in person.memberships
+        ]
+        unassigned = ladders is not None and not any(not m.retired for m in ms)
+        out.append(
+            person.model_copy(
+                update={
+                    "memberships": ms,
+                    "unassigned": unassigned,
+                    "moved_in": moved.get(person.id),
+                }
+            )
+        )
+    return out
 
 
 async def _user(ctx: ClientContext, user_id: UUID) -> UserOut:
@@ -137,12 +192,26 @@ async def departments(conn: AsyncConnection) -> list[Department]:
 
 
 def membership_errors(
-    org: list[Department], memberships: list[Membership], regions: list[Region] | None = None
+    org: list[Department],
+    memberships: list[Membership],
+    regions: list[Region] | None = None,
+    held: list[Membership] | None = None,
 ) -> list[FieldError]:
+    """Why each membership can't be saved. A new or changed one must name a department, level
+    and region of the live release; one the person already holds (`held`) may come back
+    unchanged even when the release retired it (issue 333), so their row saves with it on."""
     levels = {d.key: {lv.n for lv in d.levels} for d in org}
     keys = {r.key for r in regions or []}
+    kept = {_same(m) for m in held or []}
     errors, seen = [], set()
     for i, m in enumerate(memberships):
+        if _same(m) in kept:
+            if m.department in seen:
+                errors.append(
+                    FieldError(path=f"/memberships/{i}", message=f"{m.department} is listed twice")
+                )
+            seen.add(m.department)
+            continue
         if m.region is not None and m.region not in keys:  # issue 256
             message = (
                 f"{m.region} isn't a region in the published release"
@@ -164,6 +233,11 @@ def membership_errors(
     return errors
 
 
+def _same(m: Membership) -> tuple[str, int, str, str | None]:
+    """What makes a membership unchanged: its department, level, scope and region."""
+    return (m.department, m.level, m.scope, m.region)
+
+
 async def regions_of_release(conn: AsyncConnection) -> list[Region]:
     """Issue 256: the active release's regions; none unless the client set them."""
     release = await releases.active_release(conn)
@@ -171,8 +245,21 @@ async def regions_of_release(conn: AsyncConnection) -> list[Region]:
     return [Region.model_validate(r) for r in org]
 
 
+async def _held(conn: AsyncConnection, user_id: UUID) -> list[Membership]:
+    rows = await conn.execute(
+        text("select department, level, scope, region from app.memberships where user_id = :id"),
+        {"id": user_id},
+    )
+    return [Membership(**r) for r in rows.mappings()]
+
+
 async def _set_memberships(conn: AsyncConnection, user_id: UUID, ms: list[Membership]) -> None:
-    errors = membership_errors(await departments(conn), ms, await regions_of_release(conn))
+    """Replaces every membership. One the person holds may stay as it is though the live release
+    retired it (issue 333): it keeps its Operaton groups (`users.sync_user` mirrors every
+    membership), so open tasks of sites still on an older release stay theirs."""
+    errors = membership_errors(
+        await departments(conn), ms, await regions_of_release(conn), await _held(conn, user_id)
+    )
     if errors:
         raise UnprocessableContent("Some memberships are not valid", errors=errors)
     await conn.execute(text("delete from app.memberships where user_id = :id"), {"id": user_id})
@@ -343,18 +430,21 @@ async def invite_client_admin(
 # --- the client admin: /app/admin/* ------------------------------------------------------------
 
 
-async def client_admin(ctx: ClientCtx, uid: UserId) -> UUID:
+async def is_client_admin(ctx: ClientContext, uid: UUID) -> bool:
+    """Now: someone suspended or no longer an admin isn't, whatever they signed in with."""
     async with ctx.db.connect() as conn:
-        allowed = (
-            await conn.execute(
-                text(
-                    "select is_client_admin from app.users where id = :id and status = 'active'"
-                    " and not is_system"
-                ),
-                {"id": uid},
-            )
-        ).scalar_one_or_none()
-    if not allowed:
+        allowed = await conn.execute(
+            text(
+                "select is_client_admin from app.users where id = :id and status = 'active'"
+                " and not is_system"
+            ),
+            {"id": uid},
+        )
+        return bool(allowed.scalar_one_or_none())
+
+
+async def client_admin(ctx: ClientCtx, uid: UserId) -> UUID:
+    if not await is_client_admin(ctx, uid):
         raise Forbidden("Only the client admin can do this")
     return uid
 
@@ -388,16 +478,20 @@ async def update_user(
         raise Conflict("You can't deactivate yourself")
     async with ctx.db.begin() as conn:
         if body.status == "deactivated":
-            # every active client admin, locked in one order before the person: of two admins
-            # deactivating each other at once, the second waits and then sees the first's change
-            admins = await conn.execute(
+            # every active client admin and the person, locked together in id order: of two
+            # admins deactivating each other at once, the second waits and then sees the first's
+            # change; and a publish moving people (`org_moves.apply`, which locks them in id
+            # order too) never holds one of these rows while waiting for another
+            locked = await conn.execute(
                 text(
-                    "select id from app.users where is_client_admin and status = 'active'"
-                    " and not is_system"
-                    " order by id for update"
-                )
+                    "select id, is_client_admin and status = 'active' and not is_system"
+                    " from app.users where (is_client_admin and status = 'active'"
+                    " and not is_system) or id = :id order by id for update"
+                ),
+                {"id": user_id},
             )
-            if not set(admins.scalars()) - {user_id}:
+            admins = {row_id for row_id, admin in locked if admin}
+            if not admins - {user_id}:
                 raise Conflict("The client must keep an active client admin")
         found = await conn.execute(
             text("update app.users set unsynced_since = now() where id = :id returning 1"),

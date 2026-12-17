@@ -117,6 +117,11 @@ def clear_vault() -> None:
     vault_sql("pilot", "delete from app.users where email like %s", "%@people.test")
 
 
+def live(memberships: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Memberships as listed: each says whether the live release still has its place (issue 332)."""
+    return [{**m, "retired": False} for m in memberships]
+
+
 @dataclass
 class World:
     http: TestClient
@@ -316,7 +321,7 @@ def test_listing_filters_by_status_and_never_shows_an_invite_token(
     assert {ADMIN, PRIYA} <= emails("active")
     listed = world.http.get("/app/admin/users", headers=world.admin()).json()
     priya = next(u for u in listed if u["email"] == PRIYA)
-    assert priya["memberships"] == [{"department": "legal", "level": 1, "scope": "own"}]
+    assert priya["memberships"] == live([{"department": "legal", "level": 1, "scope": "own"}])
     assert all("invite" not in key for key in priya)
     assert not [text for text in listings if secret in text]
     assert caplog.records and not [r for r in caplog.records if secret in str(vars(r))]
@@ -431,7 +436,7 @@ def test_an_expired_invite_is_404_until_the_admin_invites_the_person_again(world
     assert (person["id"], person["name"], person["memberships"]) == (
         first.json()["id"],
         "Late, Again",
-        legal,
+        live(legal),
     )
     assert world.send_invites() == {"sent": 1}
     assert world.token_for(late["email"]) != old
@@ -461,7 +466,7 @@ def test_the_owner_inviting_a_pending_admin_again_keeps_the_memberships_set_for_
         owner_path, json={"email": DEPUTY, "name": "Deputy"}, headers=world.owner
     )
     assert again.status_code == 201, again.text
-    assert (again.json()["memberships"], again.json()["is_client_admin"]) == (legal, True)
+    assert (again.json()["memberships"], again.json()["is_client_admin"]) == (live(legal), True)
 
 
 def test_a_client_admin_cant_renew_another_admins_invite_to_take_it_over(world: World) -> None:
@@ -736,3 +741,58 @@ def test_seed_still_returns_every_password_when_mirroring_fails(
     assert commits[0] == 6  # both users and their memberships were written before any mirror call
     marked = [s for s in statements if "unsynced_since" in s]
     assert len(marked) == 2  # and each is left to the reconciler
+
+
+def test_a_held_retired_membership_saves_unchanged_and_keeps_its_tasks(world: World) -> None:
+    """Issue 333: Asha holds a department the live release dropped (`ops`). The client admin adds
+    Legal L1 and saves her row with ops unchanged: it saves, ops is listed as retired, and she
+    still gets a task waiting on `ops__L1` (one of a site left on an older release). A changed
+    ops membership is still refused, and dropping it takes its group away."""
+    (uid,) = vault_sql(
+        "pilot",
+        "insert into app.users (email, name, status) values (%s, 'Asha', 'active') returning id",
+        "asha@people.test",
+    )[0]
+    vault_sql(
+        "pilot",
+        "insert into app.memberships (user_id, department, level, scope) values (%s, 'ops', 1,"
+        " 'own')",
+        uid,
+    )
+    ops = {"department": "ops", "level": 1, "scope": "own", "region": None}
+    legal = {"department": "legal", "level": 1, "scope": "own", "region": None}
+    path = f"/app/admin/users/{uid}"
+    task_id = f"zmretired{uuid.uuid4().hex[:12]}"
+    with engine_client("pilot") as op:
+        op.post("task/create", json={"id": task_id, "name": "v1 step"}).raise_for_status()
+        link = {"groupId": "ops__L1", "type": "candidate"}
+        op.post(f"task/{task_id}/identity-links", json=link).raise_for_status()
+    try:
+        saved = world.http.patch(path, json={"memberships": [ops, legal]}, headers=world.admin())
+        assert saved.status_code == 200, saved.text
+
+        listed = world.http.get("/app/admin/users", headers=world.admin()).json()
+        asha = next(p for p in listed if p["id"] == str(uid))
+        kept = {m["department"]: m["retired"] for m in asha["memberships"]}
+        assert kept == {"ops": True, "legal": False} and not asha["unassigned"]
+
+        with engine_client("pilot") as op:
+            found = op.get("group", params={"member": str(uid)}).json()
+            waiting = op.get("task", params={"candidateUser": str(uid), "taskId": task_id}).json()
+        assert {g["id"] for g in found} >= {"ops__L1", "legal__L1"}
+        assert [t["id"] for t in waiting] == [task_id]  # still hers through the retired group
+
+        changed = world.http.patch(
+            path, json={"memberships": [{**ops, "level": 2}, legal]}, headers=world.admin()
+        )
+        assert changed.status_code == 422, changed.text
+
+        dropped = world.http.patch(path, json={"memberships": [legal]}, headers=world.admin())
+        assert dropped.status_code == 200, dropped.text
+        with engine_client("pilot") as op:
+            found = op.get("group", params={"member": str(uid)}).json()
+        assert "ops__L1" not in {g["id"] for g in found}
+    finally:
+        with engine_client("pilot") as op:
+            op.delete(f"task/{task_id}")
+        vault_sql("pilot", "delete from app.users where id = %s", uid)

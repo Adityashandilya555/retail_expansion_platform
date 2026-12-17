@@ -74,14 +74,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("Legal L1's Home lists MX-0001 › DD checklist under MX-0001, and a click opens it on the case page", async () => {
+test("Legal L1's Home lists MX-0001 › DD checklist, and a click opens it on the case page", async () => {
   const queries = tasksApi(() => json([task()]));
   draw({ scope: "mine" });
   expect(await screen.findByRole("heading", { name: "My work" })).toBeDefined();
-  const site = await screen.findByRole("table", { name: /MX-0001/ });
-  // the group header: the code and the stage pill, by name from the release
-  expect(site.querySelector("caption")?.textContent).toBe("MX-0001Legal");
-  expect(headers(site)).toEqual(["Task", "Stage", "Created"]);
+  await screen.findByText("DD checklist");
+  const site = screen.getByRole("table", { name: "My work" });
+  expect(headers(site)).toEqual(["Case", "Task", "Stage", "Created"]);
+  expect(cells(site)[0]?.slice(0, 3)).toEqual(["MX-0001", "DD checklist", "Legal"]); // the stage by its name in the release
   await userEvent.setup().click(within(site).getByText("DD checklist"));
   expect(screen.getByTestId("location").textContent).toBe("/app/cases/MX-0001?tab=tasks&task=t1");
   expect(queries).toEqual(["scope=mine"]);
@@ -92,19 +92,23 @@ test("a for-each step's three tasks each show their store (issue 218)", async ()
     json(["Pune", "Goa", "Delhi"].map((item, i) => task({ id: `t${i}`, name: "Fit-out review", item }))),
   );
   draw({ scope: "mine" });
-  const site = await screen.findByRole("table", { name: /MX-0001/ });
-  expect(cells(site).map((row) => row[0])).toEqual(["Fit-out review · Pune", "Fit-out review · Goa", "Fit-out review · Delhi"]);
+  await screen.findByText("Fit-out review · Pune");
+  const site = screen.getByRole("table");
+  expect(cells(site).map((row) => row[1])).toEqual(["Fit-out review · Pune", "Fit-out review · Goa", "Fit-out review · Delhi"]);
 });
 
-test("Legal L2's team queue shows the new approval task under its site", async () => {
+test("Legal L2's team queue lists every site's tasks in one table, a site's together", async () => {
   const queries = tasksApi(() =>
-    json([task({ assignee: "legal-l1" }), task({ id: "t2", name: "Legal approval", case_code: "MX-0002" })]),
+    json([task({ assignee: "legal-l1" }), task({ id: "t2", name: "Legal approval", case_code: "MX-0002" }), task({ id: "t3", name: "Title report" })]),
   );
   draw({ scope: "team" });
   expect(await screen.findByRole("heading", { name: "Team queue" })).toBeDefined();
-  const site = await screen.findByRole("table", { name: /MX-0002/ });
-  expect(cells(site).map((row) => row[0])).toEqual(["Legal approval"]);
-  expect(cells(screen.getByRole("table", { name: /MX-0001/ })).map((row) => row[0])).toEqual(["DD checklist"]);
+  await screen.findByText("Legal approval");
+  expect(cells(screen.getByRole("table")).map((row) => row.slice(0, 2))).toEqual([
+    ["MX-0001", "DD checklist"],
+    ["MX-0001", "Title report"],
+    ["MX-0002", "Legal approval"],
+  ]);
   expect(queries).toEqual(["scope=team"]);
 });
 
@@ -112,7 +116,8 @@ test("below level 2 a team-scoped inbox shows the user's own work, not an error 
   const queries = tasksApi((q) => (q.get("scope") === "team" ? problem(403) : json([task()])));
   draw({ scope: "team" });
   expect(await screen.findByRole("heading", { name: "My work" })).toBeDefined();
-  expect(cells(await screen.findByRole("table", { name: /MX-0001/ })).map((row) => row[0])).toEqual(["DD checklist"]);
+  await screen.findByText("DD checklist");
+  expect(cells(screen.getByRole("table")).map((row) => row[1])).toEqual(["DD checklist"]);
   expect(screen.queryByRole("alert")).toBeNull();
   expect(queries).toEqual(["scope=team", "scope=mine"]);
 });
@@ -133,7 +138,7 @@ test("a 500 shows an inline error with Retry, and Retry loads the tasks", async 
   expect(alert.textContent).toContain("Couldn't load your tasks.");
   up = true;
   await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
-  expect(await screen.findByRole("table", { name: /MX-0001/ })).toBeDefined();
+  expect(await screen.findByText("DD checklist")).toBeDefined();
 });
 
 test("while loading it says so; with no tasks it says Nothing waiting for you", async () => {
@@ -170,7 +175,7 @@ test("without the shell's API the block becomes a placeholder; the rest of the p
 test.each(["light", "dark"] as const)("axe passes in %s", async (scheme) => {
   tasksApi(() => json([task(), task({ id: "t2", name: "Legal approval", case_code: "MX-0002", stage: null })]));
   draw({}, { scheme });
-  await screen.findByRole("table", { name: /MX-0002/ });
+  await screen.findByText("Legal approval");
   await expectNoAxeViolations();
 });
 
@@ -179,11 +184,12 @@ test("SLA: a task with an SLA shows its Due date, and an Overdue badge once it h
   const past = new Date(Date.now() - 2 * 86_400_000).toISOString();
   tasksApi(() => json([task({ due: future }), task({ id: "t2", name: "Late one", due: past }), task({ id: "t3", name: "No SLA" })]));
   draw({});
-  const site = await screen.findByRole("table", { name: /MX-0001/ });
-  expect(headers(site)).toEqual(["Task", "Stage", "Created", "Due"]);
+  await screen.findByText("Late one");
+  const site = screen.getByRole("table");
+  expect(headers(site)).toEqual(["Case", "Task", "Stage", "Created", "Due"]);
   const rows = [...site.querySelectorAll("tbody tr")];
   expect(rows.map((r) => r.textContent?.includes("Overdue"))).toEqual([true, false, false]); // the overdue one is the earliest due, so first
-  expect(cells(site).map((r) => r[3]).at(-1)).toBe("—");
+  expect(cells(site).map((r) => r[4]).at(-1)).toBe("—");
   expect(within(site).getAllByText("Overdue")).toHaveLength(1);
 });
 

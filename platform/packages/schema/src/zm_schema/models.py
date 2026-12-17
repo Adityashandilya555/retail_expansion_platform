@@ -1,4 +1,4 @@
-"""`workflow.json` schema v2 (v1 documents upgrade on read, `versioning.py`): the Pydantic
+"""`workflow.json` schema v5 (older documents upgrade on read, `versioning.py`): the Pydantic
 models are the source of truth (#16, S1-07).
 
 One document per client holds the org (departments and their levels), any number of flows, the
@@ -62,6 +62,23 @@ FieldType = Literal[
     "document",
     "info",
     "lookup",
+]
+
+# Issue 339: what a number or computed field measures, display only (no conversion, nothing in
+# BPMN). A closed list that grows only additively (D14).
+Unit = Literal[
+    "sq_ft",
+    "sq_m",
+    "acre",
+    "ft",
+    "m",
+    "km",
+    "kg",
+    "litre",
+    "days",
+    "months",
+    "years",
+    "people",
 ]
 
 
@@ -129,6 +146,25 @@ class Calendar(_Model):
     holiday then moves only the deadlines of cases in that region. None: company-wide only."""
 
 
+class OrgPlace(_Model):
+    """A department, or one of its levels, in an org move (#332)."""
+
+    department: Annotated[str, StringConstraints(min_length=1, max_length=40)]
+    level: LevelNo | None = None
+    """Unset: every level, each to the same number."""
+
+
+class OrgMove(_Model):
+    """Issue 332: where the people of a department (or one level of it) go when a release changes
+    the org. `from` names the live release's org, `to` the draft's. Publish moves their
+    memberships and rewrites their open tasks' candidate groups; the release carries the moves
+    it was published with, and the next draft starts with none. The agent writes them
+    (`renumber_levels`, `move_department`), never the owner by hand."""
+
+    from_: OrgPlace = Field(alias="from")
+    to: OrgPlace
+
+
 class Org(_Model):
     departments: list[Department] = Field(min_length=1)
     roles: list[Role] = []
@@ -137,6 +173,9 @@ class Org(_Model):
     no region group, column or approver exists."""
     calendar: Calendar | None = None
     """Issue 257; unset: Asia/Kolkata, Sunday off."""
+    moves: list[OrgMove] = []
+    """Issue 332: people (and their open tasks) to move when this draft is published; a
+    department or level that goes needs one while people are in it."""
 
 
 class DeptLevel(_Model):
@@ -1361,6 +1400,9 @@ class FieldDef(_Model):
     """lookup: may pick a case of the flow the field is used in."""
     options_from: OptionsFrom | None = None
     """select, multi_select: options from a list's active rows instead of `options` (S3-56)."""
+    unit: Unit | None = None
+    """number, computed: what the value measures, shown after it ("1,200 sq ft", "3 years"),
+    issue 339. Display only: the value stays a plain number and is never converted."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 
@@ -1539,15 +1581,60 @@ class EventDef(_Model):
     """Values it fills, saved as a submission by the system user."""
 
 
+# ── brief (#352) ───────────────────────────────────────────────────────────
+
+
+BriefPart = Literal[
+    "objects",
+    "actors",
+    "lifecycle",
+    "steps",
+    "approvals",
+    "conditions",
+    "repeats",
+    "time",
+    "automation",
+    "exits",
+    "telling",
+    "views",
+    "data",
+]
+BriefState = Literal["open", "answered", "default", "not_needed"]
+
+
+class BriefItem(_Model):
+    """One thing the agent must know before it builds (#352): what it asked, and the answer."""
+
+    id: Id
+    part: BriefPart
+    """Which part of the process the question is about."""
+    ask: Annotated[str, StringConstraints(min_length=1, max_length=1000)]
+    """The question, as the agent asked it."""
+    state: BriefState = "open"
+    """`open` until the owner answers (`answered`), accepts the agent's default (`default`) or
+    says it doesn't apply (`not_needed`). An open item stops Publish."""
+    answer: Annotated[str, StringConstraints(max_length=4000)] | None = None
+    """The owner's words, or the default they accepted."""
+    refs: list[Annotated[str, StringConstraints(min_length=1, max_length=300)]] = []
+    """Paths in this document the answer became, e.g. `flows[0].stages[2]`."""
+
+
+class Brief(_Model):
+    """What the client told us about its process, as data the agent keeps (#352). The compiler
+    ignores it."""
+
+    items: list[BriefItem] = []
+
+
 # ── document ────────────────────────────────────────────────────────────────
 
 
 class WorkflowV1(_Model):
-    """One client's `workflow.json` (the class keeps its v1 name; documents are schema v2)."""
+    """One client's `workflow.json` (the class keeps its v1 name; documents are schema v6)."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, title="WorkflowV1")
 
-    schema_version: Literal[4]
+    schema_version: Literal[6]
     org: Org
     flows: list[Flow] = Field(min_length=1)
     subflows: dict[Id, Subflow] = {}
@@ -1565,6 +1652,8 @@ class WorkflowV1(_Model):
     """Rule tables (#228): matrices such as region × category × amount → approver level."""
     events: list[EventDef] = []
     """Events from outside (issue 244): webhooks a wait step can wait for."""
+    brief: Brief = Brief()
+    """What the agent asked the owner and the answers (#352): data, never compiled."""
 
     @model_validator(mode="after")
     def _semantics(self, info: ValidationInfo) -> "WorkflowV1":

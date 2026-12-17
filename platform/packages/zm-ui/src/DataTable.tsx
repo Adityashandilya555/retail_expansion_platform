@@ -59,7 +59,7 @@ export function DataTable<T>({
   selection,
   paging,
 }: {
-  /** Names the table; e.g. a group header (code and stage pill) in task_inbox. */
+  /** Names the table. */
   caption: ReactNode;
   columns: Column<T>[];
   rows: T[];
@@ -117,10 +117,15 @@ export function DataTable<T>({
   const pickOne = (key: string) => selection?.onChange(picked.has(key) ? [...picked].filter((k) => k !== key) : [...picked, key]);
   const pages = paging ? Math.max(1, Math.ceil(paging.total / paging.perPage)) : 1;
 
+  // the keyboard scrolls a wide table from a control inside it; a table without one takes the focus itself
+  const viewportProps = selection || onRowClick || columns.some((c) => c.sortValue) ? undefined : { tabIndex: 0 };
   const table = (
-    <Table.ScrollContainer minWidth={480}>
+    // a table wider than its place shows its scrollbar, so nobody misses the columns past the edge
+    <Table.ScrollContainer minWidth={480} scrollAreaProps={{ type: "auto", offsetScrollbars: "x", viewportProps }}>
       <Table captionSide="top">
-        <Table.Caption>{caption}</Table.Caption>
+        <Table.Caption ta="start" fw={600} c="var(--mantine-color-text)">
+          {caption}
+        </Table.Caption>
         <Table.Thead>
           <Table.Tr>
             {selection && (
@@ -132,9 +137,9 @@ export function DataTable<T>({
               const dir = sort?.key === c.key ? sort.dir : undefined;
               const SortIcon = dir === "ascending" ? ArrowUp : dir === "descending" ? ArrowDown : ArrowUpDown;
               return (
-                <Table.Th key={c.key} ta={c.align} aria-sort={c.sortValue ? (dir ?? "none") : undefined}>
+                <Table.Th key={c.key} ta={c.align} style={{ whiteSpace: "nowrap" }} aria-sort={c.sortValue ? (dir ?? "none") : undefined}>
                   {c.sortValue ? (
-                    <UnstyledButton onClick={() => toggle(c.key)} fw={600} fz="sm">
+                    <UnstyledButton onClick={() => toggle(c.key)} fw={600} fz="sm" mih={24}>
                       <Group gap={4} wrap="nowrap" justify={c.align === "right" ? "flex-end" : "flex-start"}>
                         {c.header}
                         <SortIcon size={14} strokeWidth={1.5} aria-hidden />

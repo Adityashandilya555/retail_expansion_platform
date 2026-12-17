@@ -233,3 +233,41 @@ def test_rate_limit_drops_idle_keys_past_its_cap(monkeypatch: pytest.MonkeyPatch
         limit.allow(key)
     now[0] = 61.0
     assert limit.allow("d") and list(limit._hits) == ["d"]  # a, b and c had no hit in the window
+
+
+def test_a_revoked_workspace_says_it_is_paused_and_lets_nobody_in(
+    rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unpaid bill: the sign-in screen, sign-in itself and every request of an open session
+    are refused with the same plain message; nothing reaches the client's vault."""
+    import asyncio
+    from dataclasses import replace
+
+    from fastapi.testclient import TestClient
+
+    from zm_api.context import PAUSED, Resolver
+    from zm_api.errors import Forbidden
+    from zm_api.main import create_app
+
+    from .test_publish_unit import FakePlatform, FakeRegistry
+
+    paused = replace(rows["pilot-local"], status="revoked")
+
+    async def find_code(self: Resolver, code: str) -> Client | None:
+        return paused
+
+    monkeypatch.setattr(Resolver, "find_code", find_code)
+    resolver = Resolver(FakeRegistry({**rows, "pilot-local": paused}))
+    app = create_app(resolver=resolver)
+    app.state.platform = FakePlatform()
+    api = TestClient(app)
+
+    found = api.post("/auth/workspace", json={"workspace_code": paused.workspace_code})
+    login = api.post(
+        "/auth/login",
+        json={"workspace_code": paused.workspace_code, "email": "a@zm.invalid", "password": "pw"},
+    )
+    assert (found.status_code, found.json()["detail"]) == (403, PAUSED)
+    assert (login.status_code, login.json()["detail"]) == (403, PAUSED)
+    with pytest.raises(Forbidden, match="paused"):
+        asyncio.run(resolver.context(paused))

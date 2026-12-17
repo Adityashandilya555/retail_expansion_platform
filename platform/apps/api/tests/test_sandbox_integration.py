@@ -146,7 +146,7 @@ def in_order() -> dict:
     legal = {"department": "legal", "level": 1, "or_above": True}
     visit = {"id": "visit", "name": "Visit", "performer": legal, "form": "visit"}
     return {
-        "schema_version": 4,
+        "schema_version": 6,
         "org": {
             "departments": [
                 {"key": d, "name": d.upper(), "levels": [{"n": 1, "name": "Exec"}]}
@@ -260,3 +260,36 @@ def test_a_script_answers_a_connectors_step_for_the_other_system() -> None:
     ]
     assert [t.task for t in trace.open_tasks] == ["confirm"]
     assert "Create vendor" in trace.path and deployments_left() == []
+
+
+def test_a_skeleton_script_run_on_the_sandbox_proves_its_path() -> None:
+    """#354: the normal path's skeleton (`auto`), its start filled in, walks the blank template to
+    its end on the real sandbox, and the trace proves the path."""
+    from zm_api.templates import load_templates
+    from zm_schema import paths
+
+    draft = next(t.workflow for t in load_templates() if t.key == "blank")
+    [normal] = paths.paths(draft)
+    assert normal.id == "flow:main:normal"
+    workflow = migrate(draft).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    release = compile(migrate(draft), "pilot")
+    script = sandbox.Script.model_validate({**normal.script, "start": {"title": "First case"}})
+
+    async def run() -> sandbox.Trace:
+        engine = sandbox.client()
+        assert engine is not None
+        try:
+            return await sandbox.simulate(engine, "pilot", workflow, release, normal.flow, script)
+        finally:
+            await engine.aclose()
+
+    trace = asyncio.run(run())
+    run_ = paths.Run(
+        flow=normal.flow,
+        activities=trace.activities,
+        outcomes=[(s.task, s.outcome) for s in trace.steps],
+        case_status=trace.case_status,
+    )
+    assert trace.case_status == "completed", trace
+    assert paths.taken(draft, run_) == ["flow:main:normal"]
+    assert trace.activities  # by id, as the paths name them

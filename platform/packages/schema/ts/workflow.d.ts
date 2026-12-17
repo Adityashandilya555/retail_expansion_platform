@@ -1,10 +1,10 @@
 /* Generated from workflow.schema.json by json-schema-to-typescript. Do not edit: run `uv run zm-schema export && pnpm --filter @zm/schema gen`. */
 
 /**
- * One client's `workflow.json` (the class keeps its v1 name; documents are schema v2).
+ * One client's `workflow.json` (the class keeps its v1 name; documents are schema v6).
  */
 export interface WorkflowV1 {
-  schema_version: 4;
+  schema_version: 6;
   org: Org;
   /**
    * @minItems 1
@@ -41,6 +41,7 @@ export interface WorkflowV1 {
    * Events from outside (issue 244): webhooks a wait step can wait for.
    */
   events?: EventDef[];
+  brief?: Brief;
 }
 export interface Org {
   /**
@@ -57,6 +58,11 @@ export interface Org {
    * Issue 257; unset: Asia/Kolkata, Sunday off.
    */
   calendar?: Calendar | null;
+  /**
+   * Issue 332: people (and their open tasks) to move when this draft is published; a
+   * department or level that goes needs one while people are in it.
+   */
+  moves?: OrgMove[];
 }
 export interface Department {
   /**
@@ -148,6 +154,27 @@ export interface Calendar {
    * holiday then moves only the deadlines of cases in that region. None: company-wide only.
    */
   region_field?: string | null;
+}
+/**
+ * Issue 332: where the people of a department (or one level of it) go when a release changes
+ * the org. `from` names the live release's org, `to` the draft's. Publish moves their
+ * memberships and rewrites their open tasks' candidate groups; the release carries the moves
+ * it was published with, and the next draft starts with none. The agent writes them
+ * (`renumber_levels`, `move_department`), never the owner by hand.
+ */
+export interface OrgMove {
+  from: OrgPlace;
+  to: OrgPlace;
+}
+/**
+ * A department, or one of its levels, in an org move (#332).
+ */
+export interface OrgPlace {
+  department: string;
+  /**
+   * Unset: every level, each to the same number.
+   */
+  level?: number | null;
 }
 export interface Flow {
   key: string;
@@ -1396,6 +1423,12 @@ export interface FieldDef {
    * select, multi_select: options from a list's active rows instead of `options` (S3-56).
    */
   options_from?: OptionsFrom | null;
+  /**
+   * number, computed: what the value measures, shown after it ("1,200 sq ft", "3 years"),
+   * issue 339. Display only: the value stays a plain number and is never converted.
+   */
+  unit?:
+    ("sq_ft" | "sq_m" | "acre" | "ft" | "m" | "km" | "kg" | "litre" | "days" | "months" | "years" | "people") | null;
 }
 export interface DocumentRule {
   /**
@@ -1887,4 +1920,50 @@ export interface EventSet {
    * The field it fills, checked against the field's type.
    */
   field: string;
+}
+/**
+ * What the agent asked the owner and the answers (#352): data, never compiled.
+ */
+export interface Brief {
+  items?: BriefItem[];
+}
+/**
+ * One thing the agent must know before it builds (#352): what it asked, and the answer.
+ */
+export interface BriefItem {
+  id: string;
+  /**
+   * Which part of the process the question is about.
+   */
+  part:
+    | "objects"
+    | "actors"
+    | "lifecycle"
+    | "steps"
+    | "approvals"
+    | "conditions"
+    | "repeats"
+    | "time"
+    | "automation"
+    | "exits"
+    | "telling"
+    | "views"
+    | "data";
+  /**
+   * The question, as the agent asked it.
+   */
+  ask: string;
+  /**
+   * `open` until the owner answers (`answered`), accepts the agent's default (`default`) or
+   * says it doesn't apply (`not_needed`). An open item stops Publish.
+   */
+  state?: "open" | "answered" | "default" | "not_needed";
+  /**
+   * The owner's words, or the default they accepted.
+   */
+  answer?: string | null;
+  /**
+   * Paths in this document the answer became, e.g. `flows[0].stages[2]`.
+   */
+  refs?: string[];
 }

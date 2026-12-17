@@ -54,3 +54,19 @@ test("issue 221: a date bound of an offset from today, as the API reads it", () 
   expect(formErrors(schema, { due: "2026-01-30" }, today)).toEqual([{ path: "/due", message: "On or after 2026-01-31" }]);
   expect(formErrors(schema, { due: "2026-02-28" }, today)).toEqual([]);
 });
+
+test("issue 339: a form with x-zm-unit compiles in strict mode and validates the value as a number", () => {
+  const schema: FormSchema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["carpet_area"],
+    properties: {
+      carpet_area: { type: "number", title: "Carpet area", "x-zm-type": "number", "x-zm-unit": "sq_ft", "x-zm-validate": { min: 200, max: 5000 } },
+      lease: { type: "number", readOnly: true, title: "Lease", "x-zm-type": "computed", "x-zm-unit": "years" },
+    },
+  };
+  expect(() => ajv.compile(schema)).not.toThrow();
+  expect(formErrors(schema, { carpet_area: 1200 })).toEqual([]);
+  expect(formErrors(schema, { carpet_area: "1,200 sq ft" }).map((e) => e.path)).toEqual(["/carpet_area"]);
+  expect(formErrors(schema, { carpet_area: 100 }).map((e) => e.path)).toEqual(["/carpet_area"]);
+});

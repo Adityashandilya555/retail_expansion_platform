@@ -2,7 +2,7 @@
   "expected_path": "flows[0].stages[1].after[0]",
   "expected_message": "unknown stage 'bd_nowhere'",
   "document": {
-    "schema_version": 4,
+    "schema_version": 6,
     "org": {
       "departments": [
         {

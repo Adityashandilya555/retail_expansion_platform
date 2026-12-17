@@ -128,6 +128,8 @@ class Context:
     clock: Callable[[], float] = time.monotonic
     # (template_key, newest workflow_json of that key) from platform.templates
     template: Callable[[], tuple[str, dict[str, Any]] | None] = lambda: None
+    # deletes the client's registry row; its steps, releases and the rest cascade (`delete` step)
+    forget: Callable[[], None] = lambda: None
 
     def seal(self, **values: Any) -> None:
         """Merge into clients.secrets and write it at once (before the call that needs it).
@@ -321,6 +323,7 @@ def open_context(
         ),
         heartbeat=heartbeat,
         sleep=sleep,
+        forget=lambda: _exec(conn, "delete from platform.clients where id = %s", (client_id,)),
     )
 
 
@@ -364,6 +367,9 @@ def run_one(
             " returning 1",
             (status, attempts, error, client_id, step, lease[0]),
         )
+        if kept is None and step == "delete" and status == "done":
+            log.info("client deleted", extra={"client": slug})  # its row, and this step, are gone
+            return True
         if kept is None:
             log.warning(
                 "step %s: taken over by another worker, result dropped",
@@ -374,7 +380,8 @@ def run_one(
         if status == "failed":
             _exec(
                 conn,
-                "update platform.clients set status = 'failed', updated_at = now() where id = %s",
+                "update platform.clients set status = 'failed', updated_at = now()"
+                " where id = %s and status <> 'deleting'",  # a failed delete stays a delete
                 (client_id,),
             )
         log.info("step %s: %s", step, status, extra={"client": slug})

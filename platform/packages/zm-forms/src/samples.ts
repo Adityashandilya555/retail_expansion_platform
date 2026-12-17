@@ -64,6 +64,38 @@ export const sampleFitOut = {
   ],
 } as FormSchema;
 
+/** Two currency fields (issue 338): the box takes 25 L / 2.5 cr and says the amount in words, after the help when there is
+ * one; and two measured numbers with their units (issue 339). /dev/ui draws it with a rent and an area filled in, for the
+ * design QA. */
+export const sampleLease = {
+  type: "object",
+  required: ["monthly_rent"],
+  additionalProperties: false,
+  properties: {
+    monthly_rent: { type: "number", title: "Rent per month", "x-zm-type": "currency", description: "Before GST. Type 2.5 L or 2,50,000." },
+    deposit: { type: "number", title: "Security deposit", "x-zm-type": "currency" },
+    carpet_area: { type: "number", title: "Carpet area", "x-zm-type": "number", "x-zm-unit": "sq_ft" },
+    lock_in: { type: "number", title: "Lock-in", "x-zm-type": "number", "x-zm-unit": "months" },
+  },
+  "x-zm-show": ["capex_budget", "frontage"],
+  "x-zm-layout": [
+    {
+      key: "lease",
+      title: "Lease terms",
+      rows: [
+        [
+          { field: "monthly_rent", span: 6 },
+          { field: "deposit", span: 6 },
+        ],
+        [
+          { field: "carpet_area", span: 6 },
+          { field: "lock_in", span: 6 },
+        ],
+      ],
+    },
+  ],
+} as FormSchema;
+
 const APPROVAL_OUTCOME = "qsr_licences__appr_legal_L3_outcome";
 
 /** The Legal L3 approval with two steps to send back to and reject reasons (S2-11): /dev/ui draws its

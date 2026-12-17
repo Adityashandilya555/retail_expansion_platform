@@ -1007,7 +1007,14 @@
     "sage",
     "plum_noir",
     "harbor",
-    "rose"
+    "rose",
+    "black_gold",
+    "midnight_sky",
+    "orange_sunset",
+    "summer",
+    "harmony",
+    "minty",
+    "earthy_tones"
   ],
   "accents": [
     "slate",
@@ -1024,6 +1031,9 @@
     "saffron",
     "orchid",
     "ocean",
-    "electric"
+    "electric",
+    "navy",
+    "cyan",
+    "charcoal"
   ]
 }

@@ -1,0 +1,152 @@
+"""Revoke, resume and delete (#335) against a scripted platform database: the routes' rules
+without pg-platform. `test_owner_clients.py` runs the same routes on the real schema."""
+
+import uuid
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from zm_api import clients
+from zm_api.context import Resolver
+from zm_api.main import create_app
+from zm_api.registry import Client
+
+from .conftest import bearer, token
+from .test_publish_unit import FakeRegistry
+
+ID = uuid.uuid4()
+AT = datetime(2026, 12, 15, tzinfo=UTC)
+
+
+class Db:
+    """One client row and its steps; answers the statements the lifecycle routes send."""
+
+    def __init__(self, status: str = "ready", running: bool = False) -> None:
+        self.row: dict[str, Any] | None = {"slug": "pilot", "status": status}
+        self.running = running
+        self.steps: list[str] = ["seed_draft"]
+
+    def engine(self) -> "Db":
+        return self
+
+    @asynccontextmanager
+    async def begin(self):  # noqa: ANN201
+        yield self
+
+    async def aclose(self) -> None:
+        return None
+
+    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Any:
+        sql, p, row = str(statement), params or {}, self.row
+        if sql.startswith("select slug from platform.clients"):
+            return SimpleNamespace(scalar_one_or_none=lambda: row and row["slug"])
+        if sql.startswith("select slug, status"):
+            found = dict(row) if row else None
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(one_or_none=lambda: found))
+        if "status = cast(:to" in sql:
+            hit = row is not None and row["status"] == p["from"]
+            if hit:
+                row["status"] = p["to"]
+            return SimpleNamespace(first=lambda: (1,) if hit else None)
+        if "status = 'running'" in sql:
+            return SimpleNamespace(first=lambda: (1,) if self.running else None)
+        if sql.startswith("update platform.clients set status = 'deleting'"):
+            row["status"] = "deleting"
+        elif sql.startswith("delete from platform.provisioning_steps"):
+            self.steps = []
+        elif sql.startswith("insert into platform.provisioning_steps"):
+            self.steps.append(p["step"])
+        return SimpleNamespace()
+
+
+@pytest.fixture
+def make(rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch) -> Any:
+    async def detail(conn: Db, client_id: uuid.UUID) -> clients.ClientDetail:
+        steps = [
+            clients.StepOut(
+                step=s, seq=1, status="pending", attempts=0, last_error=None, updated_at=AT
+            )
+            for s in conn.steps
+        ]
+        return clients.ClientDetail(
+            id=client_id,
+            slug="pilot",
+            name="Pilot",
+            workspace_code="PILOT-1",
+            template_key="qsr",
+            status=conn.row["status"],
+            created_at=AT,
+            last_release=None,
+            steps=steps,
+            releases=[],
+        )
+
+    monkeypatch.setattr(clients, "_detail", detail)
+
+    def build(db: Db) -> tuple[TestClient, list[str]]:
+        resolver = Resolver(FakeRegistry(rows))
+        forgotten: list[str] = []
+        resolver.forget = forgotten.append  # type: ignore[method-assign]
+        app = create_app(resolver=resolver)
+        app.state.platform = db
+        api = TestClient(app)
+        api.headers.update(bearer(token("owner", client=None)))
+        return api, forgotten
+
+    return build
+
+
+def post(api: TestClient, action: str, **body: Any) -> Any:
+    return api.post(f"/owner/clients/{ID}/{action}", json=body or None)
+
+
+def test_revoke_then_resume_flip_a_ready_client_and_forget_its_cached_row(make: Any) -> None:
+    db = Db()
+    api, forgotten = make(db)
+    assert post(api, "revoke").status_code == 200 and db.row["status"] == "revoked"
+    assert post(api, "revoke").status_code == 409
+    assert post(api, "resume").status_code == 200 and db.row["status"] == "ready"
+    assert post(api, "resume").json()["detail"] == "This client isn't revoked"
+    assert forgotten == ["pilot", "pilot"]
+
+
+def test_only_a_ready_client_is_revoked(make: Any) -> None:
+    api, _ = make(Db(status="provisioning"))
+    response = post(api, "revoke")
+    assert (response.status_code, response.json()["detail"]) == (
+        409,
+        "Only a ready client can be revoked",
+    )
+
+
+def test_delete_needs_the_slug_and_replaces_the_steps_with_one_delete(make: Any) -> None:
+    db = Db()
+    api, forgotten = make(db)
+    wrong = post(api, "delete", confirm="nope")
+    assert wrong.status_code == 422 and wrong.json()["errors"][0]["path"] == "/confirm"
+    assert db.row["status"] == "ready"
+
+    assert post(api, "delete", confirm="pilot").status_code == 202
+    assert (db.row["status"], db.steps) == ("deleting", [clients.DELETE_STEP])
+    assert forgotten == ["pilot"]
+    again = post(api, "delete", confirm="pilot")
+    assert again.json()["detail"] == "This client is already being deleted"
+
+
+def test_delete_waits_for_a_running_step(make: Any) -> None:
+    db = Db(running=True)
+    api, _ = make(db)
+    refused = post(api, "delete", confirm="pilot")
+    assert (refused.status_code, db.row["status"]) == (409, "ready")
+
+
+@pytest.mark.parametrize("action", ["revoke", "resume", "delete"])
+def test_an_unknown_client_is_404(make: Any, action: str) -> None:
+    db = Db()
+    db.row = None
+    api, _ = make(db)
+    assert post(api, action, confirm="x").status_code == 404

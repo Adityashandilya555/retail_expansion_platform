@@ -70,10 +70,12 @@ def apply(dsn: str, secrets: dict[str, str], migrations_dir: Path = MIGRATIONS_D
 
 
 def ready_clients(platform_dsn: str) -> list[tuple[str, bytes | None]]:
-    """(slug, sealed secrets) of every ready client in the registry."""
+    """(slug, sealed secrets) of every ready client in the registry, and every revoked one:
+    its vault keeps up with the code, so it resumes on the schema the API reads."""
     with psycopg.connect(libpq(platform_dsn), autocommit=True) as conn:
         rows = conn.execute(
-            "select slug, secrets from platform.clients where status = 'ready' order by slug"
+            "select slug, secrets from platform.clients"
+            " where status in ('ready', 'revoked') order by slug"
         ).fetchall()
     return [(slug, bytes(box) if box else None) for slug, box in rows]
 

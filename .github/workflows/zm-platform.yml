@@ -119,21 +119,6 @@ jobs:
             platform/**/coverage/lcov.info
             platform/sonar-project.properties
           if-no-files-found: ignore
-      # #59 (S2-19): design QA of the dev previews in a real browser. Every preset, scheme and accent
-      # with axe's WCAG 2.x AA rules (colour contrast included, which jsdom can't compute), and no
-      # sideways scroll at 375 and 768 px. Its screenshots are the sign-off's (docs/design-qa.md).
-      - name: Playwright's Chromium
-        run: pnpm --filter @zm/e2e exec playwright install --with-deps chromium
-      - name: Design QA (dev previews)
-        run: pnpm --filter @zm/e2e design
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: design-qa
-          path: |
-            platform/e2e/test-results/design
-            platform/e2e/design-report
-          if-no-files-found: ignore
       # #32: Impeccable's design detector (platform/AGENTS.md → "Design tooling"), installed from the
       # lockfile by `pnpm install` above. Findings (exit 2) are advisory: warnings on the PR and in
       # the run summary, never a failed job. Exit 1 (a target couldn't be scanned) fails the job.
@@ -158,6 +143,62 @@ jobs:
           name: impeccable
           path: platform/impeccable.json
           if-no-files-found: warn
+
+  # #59 (S2-19): design QA of the dev previews in a real browser. Every preset, scheme and accent
+  # with axe's WCAG 2.x AA rules (colour contrast included, which jsdom can't compute), and no
+  # sideways scroll at 375 and 768 px. Its screenshots are the sign-off's (docs/design-qa.md).
+  # In four shards, each about 7 min of tests: in one it took 18-21 min and pushed the web job
+  # past its 30-min timeout (#344).
+  design-qa:
+    name: Design QA (dev previews, ${{ matrix.shard }}/4)
+    needs: guard
+    if: needs.guard.outputs.web == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    defaults:
+      run:
+        working-directory: platform
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 22
+      - run: corepack enable && pnpm install --frozen-lockfile
+      # cached as zm-e2e caches it: a hit only installs Chromium's system libraries
+      - name: Cache Playwright's Chromium
+        id: browsers
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('platform/e2e/package.json') }}
+      # apt-get update fails the job when the runner's Microsoft repo errors (403, 2026-12-16);
+      # Chromium's libraries come from Ubuntu, so that source isn't needed.
+      - name: Drop the runner's Microsoft apt source
+        run: sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d | xargs -r sudo rm -f
+      - name: Playwright's Chromium
+        if: steps.browsers.outputs.cache-hit != 'true'
+        run: pnpm --filter @zm/e2e exec playwright install --with-deps chromium
+      - name: Chromium's system libraries
+        if: steps.browsers.outputs.cache-hit == 'true'
+        run: pnpm --filter @zm/e2e exec playwright install-deps chromium
+      - name: Design QA (dev previews)
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: pnpm --filter @zm/e2e design --shard="$SHARD/4"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: design-qa-${{ matrix.shard }}
+          path: |
+            platform/e2e/test-results/design
+            platform/e2e/design-report
+          if-no-files-found: ignore
 
   # Local stack smoke test: Supabase CLI Postgres (pilot vault) + docker compose, then pytest -m integration.
   zm-integration:
@@ -306,6 +347,10 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('platform/e2e/package.json') }}
+      # apt-get update fails the job when the runner's Microsoft repo errors (403, 2026-12-16);
+      # Chromium's libraries come from Ubuntu, so that source isn't needed.
+      - name: Drop the runner's Microsoft apt source
+        run: sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d | xargs -r sudo rm -f
       - name: Playwright's Chromium
         if: steps.browsers.outputs.cache-hit != 'true'
         run: pnpm --filter @zm/e2e exec playwright install --with-deps chromium
