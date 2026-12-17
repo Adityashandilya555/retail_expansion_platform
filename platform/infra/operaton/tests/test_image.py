@@ -206,3 +206,59 @@ def test_the_engine_runs_upgrade_sql_when_it_starts():
         pytest.fail("operaton-iso didn't come back after the restart")
     with connect(PG_ISO) as conn:
         assert conn.execute(SCHEMA_LOG).fetchall() == [("0", "7.24.0"), ("1400", "7.25.0")]
+
+
+def _process(key: str, body: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8"?><definitions'
+        ' xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"'
+        ' xmlns:operaton="http://operaton.org/schema/1.0/bpmn" targetNamespace="zm-367">'
+        f'<process id="{key}" isExecutable="true">{body}</process></definitions>'
+    )
+
+
+CASE = _process(
+    "zm_367_case",
+    '<startEvent id="start"/><sequenceFlow id="f1" sourceRef="start" targetRef="call_legal"/>'
+    '<callActivity id="call_legal" calledElement="zm_367_legal"/>'
+    '<sequenceFlow id="f2" sourceRef="call_legal" targetRef="end"/><endEvent id="end"/>',
+)
+STAGE = _process(
+    "zm_367_legal",
+    '<startEvent id="start"/><sequenceFlow id="s1" sourceRef="start" targetRef="dd"/>'
+    '<userTask id="dd"/><sequenceFlow id="s2" sourceRef="dd" targetRef="agreement"/>'
+    '<userTask id="agreement"/><sequenceFlow id="s3" sourceRef="agreement" targetRef="done"/>'
+    '<endEvent id="done"/>',
+)
+
+
+def test_a_running_stage_restarts_in_its_own_process_and_keeps_one(rest):
+    """#367 (zm_api.repair._plan_restart): one modification of the stage's process (start before
+    its start event, cancel what runs) takes it back to its first step; its call activity isn't
+    restarted, so the case still has exactly one process for the stage."""
+    files = {n: (n, doc, "text/xml") for n, doc in [("case.bpmn", CASE), ("legal.bpmn", STAGE)]}
+    deployed = rest.post("/deployment/create", data={"deployment-name": "zm-367"}, files=files)
+    assert deployed.status_code == 200, deployed.text
+    try:
+        case = rest.post("/process-definition/key/zm_367_case/start", json={}).json()["id"]
+        [stage] = rest.get("/process-instance", params={"superProcessInstance": case}).json()
+        [dd] = rest.get("/task", params={"processInstanceId": stage["id"]}).json()
+        rest.post(f"/task/{dd['id']}/complete", json={}).raise_for_status()
+        tree = rest.get(f"/process-instance/{stage['id']}/activity-instances").json()
+        now = tree["childActivityInstances"]
+        assert [a["activityId"] for a in now] == ["agreement"]
+        body = {
+            "instructions": [{"type": "startBeforeActivity", "activityId": "start"}]
+            + [{"type": "cancel", "activityInstanceId": a["id"]} for a in now],
+            "annotation": "zm-367",
+        }
+        modified = rest.post(f"/process-instance/{stage['id']}/modification", json=body)
+        assert modified.status_code == 204, modified.text
+        kids = rest.get("/process-instance", params={"superProcessInstance": case}).json()
+        assert [k["id"] for k in kids] == [stage["id"]]
+        open_now = rest.get("/task", params={"processInstanceId": stage["id"]}).json()
+        assert [t["taskDefinitionKey"] for t in open_now] == ["dd"]
+        tree = rest.get(f"/process-instance/{case}/activity-instances").json()
+        assert [a["activityId"] for a in tree["childActivityInstances"]] == ["call_legal"]
+    finally:
+        rest.delete(f"/deployment/{deployed.json()['id']}", params={"cascade": "true"})

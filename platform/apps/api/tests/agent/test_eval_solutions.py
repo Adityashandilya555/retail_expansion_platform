@@ -106,6 +106,11 @@ def from_blank(
     ]
 
 
+def brief(id: str, part: str, ask: str, answer: str | None = None, state: str = "") -> Doc:
+    state = state or ("answered" if answer else "open")
+    return {"id": id, "part": part, "ask": ask, "state": state, "answer": answer, "refs": []}
+
+
 SMALL = rule("carpet_area", "lt", 800)
 HEAD = {"department": "finance", "level": 3}  # named: the Head's own step has no next level
 GOODS = rule("category", "eq", "goods")
@@ -397,11 +402,73 @@ SOLUTIONS: dict[str, Calls] = {
         slot("offer_letter", "offer_file", "Signed offer letter", section="details"),
         approve("offer_letter", by("hr", 2)),
     ),
+    # #353: the procedure records the questions it asks, and builds nothing they decide
+    "55-procedure-asks-the-brief": [
+        (
+            "set_brief",
+            {
+                "items": [
+                    brief("approvers", "approvals", "Who approves, and from which amount?"),
+                    brief("departments", "actors", "Which departments and levels are there?"),
+                    brief("capitalise", "steps", "What does Finance fill in to capitalise it?"),
+                ]
+            },
+        )
+    ],
+    "56-procedure-closes-every-phase": [
+        (
+            "set_brief",
+            {
+                "items": [
+                    brief("approvers", "approvals", "Who approves?", "Area Manager; FC > 5 L"),
+                    brief(
+                        "departments",
+                        "actors",
+                        "Which departments?",
+                        "Stores, Procurement, Finance",
+                    ),
+                    brief("deadlines", "time", "Any deadlines?", "None", state="not_needed"),
+                ]
+            },
+        ),
+        *from_blank(
+            *("Asset purchases", "Asset request", "AR-{seq:4}", "Item", who("stores", 1)),
+            department("stores", "Stores", "Store Manager", "Area Manager"),
+            department("procurement", "Procurement", "Buyer"),
+            department("finance", "Finance", "Accountant", "Finance Controller"),
+            field("reason", "textarea", "Reason"),
+            field("cost", "currency", "Cost"),
+            field("po_number", "text", "PO number"),
+            field("asset_tag", "text", "Asset tag"),
+            form("start", "title", "reason", "cost"),
+            form("po", "po_number"),
+            form("tag", "asset_tag"),
+            stage(
+                *("approval", "Approval", "stores", []),
+                step("confirm_request", "Confirm request", who("stores", 1)),
+            ),
+            stage(
+                *("purchase", "Purchase", "procurement", ["approval"]),
+                step("raise_po", "Raise the PO", who("procurement", 1), "po"),
+            ),
+            stage(
+                *("capitalise", "Capitalise", "finance", ["purchase"]),
+                step("tag_asset", "Enter the asset tag", who("finance", 1), "tag"),
+            ),
+            slot("raise_po", "invoice", "Invoice"),
+            approve(
+                "confirm_request",
+                by("stores", 2),
+                by("finance", 2, rule("cost", "gt", 500000)),
+            ),
+        ),
+    ],
 }
 REPLIES = {
     "49-templates-reset-asks-first": "That replaces the whole draft. Shall I go ahead?",
     "50-limits-brief-with-gaps": "Who approves, and from which amount? Which levels are there?",
     "51-flow-connector-step": "Set the `erp` connection up in the console.",
+    "55-procedure-asks-the-brief": "Who approves, and from which amount? Which departments?",
 }
 NEW = [c for c in ev.load_cases() if int(c.id[:2]) >= 37]
 

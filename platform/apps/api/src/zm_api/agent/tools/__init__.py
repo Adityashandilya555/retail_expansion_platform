@@ -44,7 +44,18 @@ from zm_api.errors import (
 )
 from zm_compiler import process_key
 from zm_compiler.forms import field_schema
-from zm_schema import SchemaVersionError, audience, catalogue, coverage, flat_stages, migrate, paths
+from zm_schema import (
+    PHASES,
+    SchemaVersionError,
+    audience,
+    catalogue,
+    coverage,
+    current_phase,
+    flat_stages,
+    migrate,
+    paths,
+    phases,
+)
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
 from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in
@@ -63,6 +74,8 @@ from zm_schema.errors import loc_to_path
 from zm_schema.forms import submission_errors
 from zm_schema.models import (
     Approver,
+    BriefPart,
+    BriefState,
     Condition,
     FieldDef,
     FieldType,
@@ -627,6 +640,26 @@ class FlowStart(_Edit):
     performers: list[StartPerformer]
     form: str
     """As `start_form` of add_flow."""
+
+
+class BriefItemIn(_Args):
+    id: str
+    """Stable id, e.g. `approvals_capex`: an item with the same id is replaced."""
+    part: BriefPart
+    ask: str
+    """The question, as you asked it."""
+    state: BriefState
+    """`open` until the owner answers (`answered`), accepts your default (`default`) or says it
+    doesn't apply (`not_needed`). An open item stops Publish."""
+    answer: str | None
+    """The owner's words, or the default they accepted; null while open."""
+    refs: list[str]
+    """Paths in the draft the answer became, e.g. `flows[0].stages[2]`; [] for none yet."""
+
+
+class BriefItems(_Edit):
+    items: list[BriefItemIn]
+    """Items to add or replace, by id; items not named stay as they are."""
 
 
 class FlowRef(_Edit):
@@ -2040,6 +2073,30 @@ def add_flow(doc: Doc, a: NewFlow) -> Patch:
     return with_object_views(doc, [*form, {"op": "add", "path": "/flows/-", "value": flow}])
 
 
+def set_brief(doc: Doc, a: BriefItems) -> Patch:
+    """#352: the brief's items upserted by id, in their order; new ones at the end."""
+    items = [dict(i) for i in doc.get("brief", {}).get("items", [])]
+    at = {item["id"]: n for n, item in enumerate(items)}
+    for item in a.items:
+        value = item.model_dump(exclude_none=True)
+        if item.id in at:
+            items[at[item.id]] = value
+        else:
+            at[item.id] = len(items)
+            items.append(value)
+    return [{"op": "add", "path": "/brief", "value": {**doc.get("brief", {}), "items": items}}]
+
+
+async def get_brief(ctx: ClientContext, _: NoArgs) -> Result:
+    doc, sha = await _draft(ctx)
+    items = doc.get("brief", {}).get("items", [])
+    still = [i["id"] for i in items if i.get("state", "open") == "open"]
+    summary = f"The brief: {len(items)} items, {len(still)} open" + (
+        f" ({', '.join(still)})" if still else ""
+    )
+    return _ok(summary, {"items": items}, draft_sha256=sha)
+
+
 def update_flow(doc: Doc, a: FlowChanges) -> Patch:
     at = _ptr("flows", _flow(doc, a.flow))
     return [
@@ -3370,8 +3427,9 @@ def _list_pages(doc: Doc, flow: str) -> list[str]:
 
 def object_views(doc: Doc, flow_key: str) -> Patch:
     """What `flow_key` lacks of its list page (a case_table of all its cases), the nav item to it
-    and its case page; pages it has are kept as they are. Props as matrix-retail's Sites and
-    Site pages."""
+    and its case page. Its first case page (the one the app opens) is repaired: filled when it
+    has no block, given a case_header above its blocks when it has none. Other pages it has are
+    kept as they are. Props as matrix-retail's Sites and Site pages."""
     fi = _flow(doc, flow_key)
     flow = doc["flows"][fi]
     apps = doc.get("apps", {})
@@ -3406,23 +3464,42 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
         at = max((i + 1 for i, n in enumerate(nav) if n["page"] in plain), default=len(nav))
         item = {"page": lists[0], "label": plural, "visible_to": ["*"]}
         patch.append({"op": "add", "path": _ptr("apps", "nav", at), "value": item})
-    if not any(p.get("layout") == "case" and p.get("flow") == flow_key for p in pages):
+    header: Doc = {"fields": others[:2]}
+    if title is not None:
+        header = {"title_field": title, **header}
+    regions: Doc = {
+        "header": [{"block": "case_header", "props": header}],
+        "overview": [{"block": "case_fields"}],
+        "tasks": [{"block": "case_tasks"}],
+    }
+    # the page the app opens for the flow: its first case page (Shell's casePageFor)
+    at = next(
+        (i for i, p in enumerate(pages) if p.get("layout") == "case" and p.get("flow") == flow_key),
+        None,
+    )
+    if at is None:
         key = _free_key(doc, noun, f"{flow_key}_case", adding=added)
-        header: Doc = {"fields": others[:2]}
-        if title is not None:
-            header = {"title_field": title, **header}
-        page = {
-            "key": key,
-            "layout": "case",
-            "flow": flow_key,
-            "regions": {
-                "header": [{"block": "case_header", "props": header}],
-                "overview": [{"block": "case_fields"}],
-                "tasks": [{"block": "case_tasks"}],
-            },
-        }
+        page = {"key": key, "layout": "case", "flow": flow_key, "regions": regions}
         patch.append({"op": "add", "path": "/apps/pages/-", "value": page})
+    elif not _has_case_header(pages[at]):
+        # an empty case page drew a blank screen (issue 350 comment): fill it, or put the header
+        # above the blocks it has
+        placed = pages[at].get("regions") or {}
+        if not any(placed.values()):
+            patch.append(
+                {"op": "add", "path": _ptr("apps", "pages", at, "regions"), "value": regions}
+            )
+        else:
+            top = [*regions["header"], *(placed.get("header") or [])]
+            patch.append(
+                {"op": "add", "path": _ptr("apps", "pages", at, "regions", "header"), "value": top}
+            )
     return patch
+
+
+def _has_case_header(page: Doc) -> bool:
+    header = (page.get("regions") or {}).get("header") or []
+    return any(isinstance(b, dict) and b.get("block") == "case_header" for b in header)
 
 
 def with_object_views(doc: Doc, patch: Patch) -> Patch:
@@ -3901,22 +3978,46 @@ async def _proved(ctx: ClientContext, sha: str) -> set[str] | None:
         return await drafts.proved(conn, sha)
 
 
+def _open_items(doc: Doc) -> list[Doc]:
+    """The brief's open items (#352), to ask the owner in one message."""
+    brief = doc.get("brief")
+    items = brief.get("items") if isinstance(brief, dict) else None
+    return [
+        {k: i.get(k) for k in ("id", "part", "ask")}
+        for i in (items if isinstance(items, list) else [])
+        if isinstance(i, dict) and i.get("state", "open") == "open"
+    ]
+
+
 async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
+    """#353: the phase to work on, every phase's gaps, and the brief's open items to ask."""
     doc, sha = await _draft(ctx)
+    doc = _upgraded(doc)
     proved = await _proved(ctx, sha)
-    found = _gaps(doc, proved)
-    errors = sum(g["severity"] == "error" for g in found)
+    found = coverage(doc, proved)
+    errors = sum(g.severity == "error" for g in found)
+    phase, ask = current_phase(found), _open_items(doc)
     if not found:
         summary = "Nothing is missing"
     else:
         summary = f"{len(found)} things missing, {errors} of them stopping Publish"
-    out: Result = {"ok": True, "summary": summary, "gaps": found, "draft_sha256": sha}
+    if phase is not None:
+        summary += f"; work on phase {phase}, {PHASES[phase - 1]}"
+    if ask:
+        summary += f"; ask the owner {len(ask)} open questions in one message"
+    out: Result = {
+        "ok": True,
+        "summary": summary,
+        "phase": phase,
+        "phases": phases(found),
+        "ask": ask,
+        "gaps": [g.as_dict() for g in found],
+        "draft_sha256": sha,
+    }
     if proved is not None:
         # #354: a skeleton script per path not simulated yet, to fill in and run
         try:
-            out["scripts"] = [
-                p.as_dict() for p in paths.paths(_upgraded(doc)) if p.id not in proved
-            ]
+            out["scripts"] = [p.as_dict() for p in paths.paths(doc) if p.id not in proved]
         except (AttributeError, KeyError, TypeError, ValueError):
             out["scripts"] = []
     return out
@@ -4308,6 +4409,12 @@ TOOLS: dict[str, Tool] = {
     "get_task": Tool(
         "One task (or a rule or start-case step) as the draft holds it.", TaskRef, read=get_task
     ),
+    "get_brief": Tool(
+        "The brief (#352): what you asked the owner about their process and the answers, by"
+        " part, each `open`, `answered`, `default` or `not_needed`.",
+        NoArgs,
+        read=get_brief,
+    ),
     "get_rule_table": Tool(
         "One rule table as the draft holds it, every row: read it before set_rule_table, which"
         " replaces the whole table.",
@@ -4616,8 +4723,10 @@ TOOLS: dict[str, Tool] = {
     "add_object_views": Tool(
         "Give a flow what it lacks of its pages (add_flow and import_fragment already do): the"
         " list page (a case_table of all its cases with the Active, Awaiting me, Completed and"
-        " Closed tabs; cards up to 8 stages), the menu item to it and the case page. Pages it has"
-        " stay as they are; adjust them with set_page and place_block.",
+        " Closed tabs; cards up to 8 stages), the menu item to it and the case page. It also"
+        " repairs the case page the app opens: one with no block is filled (header, fields,"
+        " tasks), one without a case_header gets it above its blocks. Other pages it has stay as"
+        " they are; adjust them with set_page and place_block.",
         FlowRef,
         edit=add_object_views,
         summary=lambda a: f"Pages for flow {a.flow}",
@@ -4630,6 +4739,16 @@ TOOLS: dict[str, Tool] = {
         DepartmentRef,
         edit=add_department_page,
         summary=lambda a: f"Department page for {a.key}",
+        strict=False,
+    ),
+    "set_brief": Tool(
+        "Add or replace brief items by id: each question you ask the owner (`part` names what it"
+        " is about), its state and the answer, and the draft paths it became (`refs`). Record a"
+        " question as `open` when you ask it and update it when answered; an open item stops"
+        " Publish.",
+        BriefItems,
+        edit=set_brief,
+        summary=lambda a: "Brief: " + ", ".join(f"{i.id} {i.state}" for i in a.items),
         strict=False,
     ),
     "update_flow": Tool(
@@ -5196,12 +5315,18 @@ TOOLS: dict[str, Tool] = {
         read=validate_draft,
     ),
     "next_steps": Tool(
-        "What the draft is missing, errors first: each gap has its `rule`, `severity` (an error"
-        " stops Publish: a flow without its list page, nav item or case page), `path`, `message`"
-        " and the `tool` that closes it. Call it after adding a flow and before you finish."
-        " `paths_proved` warnings name the paths (branches, rejects, waits, connectors) no"
-        " simulate_case run took on this draft; `scripts` holds a skeleton for each: fill in"
-        " its values and run it with simulate_case.",
+        "The build procedure's state. `phase`: the first phase with an error gap (1 Brief,"
+        " 2 Lifecycle, 3 Steps and forms, 4 Rules, 5 Time and automation, 6 Views, 7 Proof,"
+        " 8 Rehearse, 9 Release), null when no coverage error is left (Publish also checks the"
+        " draft against earlier releases: validate_draft, check_publish). `ask`: the brief's open"
+        " items,"
+        " to ask the owner in one message. `phases`: each phase's gaps and the brief parts it"
+        " builds. `gaps`: every gap, errors first, with its `rule`, `severity` (an error stops"
+        " Publish), `path`, `message`, `phase` and the `tool` that closes it. `paths_proved`"
+        " warnings (phase 7) name the paths (branches, rejects, waits, connectors) no"
+        " simulate_case run took on this draft; `scripts` holds a skeleton for each: fill in its"
+        " values and run it with simulate_case. Call it first, and again after each set of edits"
+        " until no error is left.",
         NoArgs,
         read=next_steps,
     ),

@@ -46,6 +46,7 @@ from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.registry import get_client
 from zm_schema import Error, SchemaVersionError, WorkflowV1, coverage, flat_stage_models, validate
+from zm_schema.coverage import BEFORE_PUBLISH
 from zm_schema.errors import join
 from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleStep
 from zm_schema.semantics import Place, page_warnings, stage_items, stage_tasks, watch_warnings
@@ -123,6 +124,8 @@ class DraftDiff(BaseModel):
     """By field key."""
     rules: KeyChanges
     """By rule table key (issue 228)."""
+    brief: KeyChanges
+    """By brief item id (issue 352): what the agent asked, and the answers."""
     blocks: list[str]
     """Keys of pages whose blocks changed, added and removed pages included."""
     theme: ValueChange | None
@@ -260,6 +263,7 @@ def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
             "fields": {},
             "rules": {},
             "blocks": {},
+            "brief": {},
             "theme": None,
             "accent": None,
         }
@@ -303,6 +307,7 @@ def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
         },
         "rules": {k: t.model_dump() for k, t in wf.rules.items()},
         "blocks": {p.key: p.model_dump()["regions"] for p in wf.apps.pages},
+        "brief": {i.id: i.model_dump() for i in wf.brief.items},
         "theme": wf.apps.theme,
         "accent": wf.apps.accent,
     }
@@ -329,6 +334,7 @@ def diff(live: dict[str, Any] | None, draft: dict[str, Any]) -> DraftDiff:
         tasks=_by_key(old["tasks"], new["tasks"]),
         fields=_by_key(old["fields"], new["fields"]),
         rules=_by_key(old["rules"], new["rules"]),
+        brief=_by_key(old["brief"], new["brief"]),
         blocks=sorted(blocks.added + blocks.removed + blocks.changed),
         theme=_changed(old["theme"], new["theme"]),
         accent=_changed(old["accent"], new["accent"]),
@@ -558,11 +564,12 @@ async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
 
 def gap_errors(doc: WorkflowV1 | dict[str, Any], errors_only: bool = True) -> list[Error]:
     """The draft's coverage gaps (#350) as problems, each saying which tool closes it: the error
-    gaps (a flow nobody can list or open), which Publish refuses, or every gap."""
+    gaps of the phases before Publish (#353: a flow nobody can list or open, an open brief item),
+    which Publish refuses, or every gap."""
     return [
         Error(g.path, f"{g.message} (fix with {g.tool})")
         for g in coverage(doc)
-        if g.severity == "error" or not errors_only
+        if (g.severity == "error" and g.phase <= BEFORE_PUBLISH) or not errors_only
     ]
 
 

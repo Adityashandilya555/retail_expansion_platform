@@ -1,17 +1,20 @@
 """S3-59 without the stack: where an imported case starts (`stage_tokens` on linear, parallel and
 join flows), the dry run of a 36-site sheet, people and list rows, and the mappings."""
 
+import io
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 import pytest
+from openpyxl.utils import get_column_letter
 
 from zm_api import imports
 from zm_api.errors import UnprocessableContent
 from zm_schema.models import Department, Region
 
 from .test_tasks_unit import matrix_retail
+from .test_ui import release as ui_release
 
 LINEAR = [{"key": "a", "after": []}, {"key": "b", "after": ["a"]}, {"key": "c", "after": ["b"]}]
 # a → (legal, finance) → design → launch; matrix-retail's shape
@@ -189,11 +192,73 @@ def test_rule_warnings_count_rows_lacking_a_rule_field() -> None:
         planned, ["monthly_rent", "carpet_area"], {"monthly_rent": "Rent"}
     )
     assert found == [
-        "3 rows lack carpet_area, which a rule uses",
-        "2 rows lack Rent, which a rule uses",
+        "S-01, S-02, S-03 lack carpet_area, which a rule uses",
+        "S-02, S-03 lack Rent, which a rule uses",
     ]
     one = imports.rule_warnings(planned[:2], ["monthly_rent"], {})
-    assert one == ["1 row lacks monthly_rent, which a rule uses"]
+    assert one == ["S-02 lacks monthly_rent, which a rule uses"]
+
+
+def test_rule_warnings_name_ten_rows_then_count_the_rest() -> None:
+    """Issue 346: the rows are named so the sheet can be fixed before the import."""
+    rows = [site(n, "Legal", Rent=None) for n in range(1, 14)]
+    planned = imports.plan_cases(matrix_retail(), "store_launch", MAPPING, HEADERS, rows, set())
+    (found,) = imports.rule_warnings(planned, ["monthly_rent"], {"monthly_rent": "Rent"})
+    named = ", ".join(f"S-{n:02}" for n in range(1, 11))
+    assert found == f"{named} and 3 more lack Rent, which a rule uses"
+
+
+RENT_PER_SQFT = {
+    "type": "object",
+    "properties": {
+        "monthly_rent": {"type": "number", "x-zm-type": "currency"},
+        "carpet_area": {"type": "number", "x-zm-type": "number"},
+        "rent_per_sqft": {
+            "type": "number",
+            "readOnly": True,
+            "x-zm-type": "computed",
+            "x-zm-formula": "monthly_rent / carpet_area",
+        },
+    },
+}
+
+
+def test_formula_fields_are_computed_from_the_mapped_values() -> None:
+    """Issue 346: a formula field is computed on import, as on a step submit, so a rule reading it
+    holds and no "lack" warning is given for it; a row lacking an input gets none and is named."""
+    mapping = MAPPING.model_copy(update={"columns": {**MAPPING.columns, "Area": "carpet_area"}})
+    rows = [site(1, "Legal", Area="1000"), site(2, "Legal", Area="200"), site(3, "Legal")]
+    planned = imports.plan_cases(
+        matrix_retail(), "store_launch", mapping, [*HEADERS, "Area"], rows, set()
+    )
+    forms = {"start:store_launch": {"schema": {"properties": {}}}, "x": {"schema": RENT_PER_SQFT}}
+    imports.with_formulas(forms, planned)
+    assert [p.values.get("rent_per_sqft") for p in planned] == [220, 1100, None]
+    assert imports.rule_warnings(
+        planned, ["rent_per_sqft"], {"rent_per_sqft": "Rent per sq ft"}
+    ) == ["S-03 lacks Rent per sq ft, which a rule uses"]
+
+
+def test_a_computed_field_is_never_taken_from_the_sheet() -> None:
+    """Review of #346: a value mapped onto a computed field is replaced by its formula, and a column
+    mapped onto a field a sheet can't fill (computed, user, document) refuses the row."""
+    planned = imports.plan_cases(
+        matrix_retail(), "store_launch", MAPPING, HEADERS, [site(1, "Legal")], set()
+    )
+    planned[0].values |= {"carpet_area": 1000, "rent_per_sqft": "1"}
+    forms = {"x": {"schema": RENT_PER_SQFT}}
+    imports.with_formulas(forms, planned)
+    assert planned[0].values["rent_per_sqft"] == 220
+    wf = matrix_retail()
+    wf["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    mapping = MAPPING.model_copy(update={"columns": {**MAPPING.columns, "Owner": "owner"}})
+    rows = [site(1, "Legal", Owner="anyone")]
+    (got,) = imports.plan_cases(wf, "store_launch", mapping, [*HEADERS, "Owner"], rows, set())
+    assert got.plan.action == "refuse"
+    assert "Owner: owner can't be imported from a sheet" in got.plan.errors
+    # grouped too, so the dry run lists it and offers the problems sheet (Greptile on #377)
+    [problem] = imports.problems([got])
+    assert (problem.kind, problem.count) == ("unsupported_field", 1)
 
 
 def test_a_sites_sheet_is_mapped_by_its_headers() -> None:
@@ -322,3 +387,292 @@ def test_a_saved_mapping_drops_the_columns_this_sheet_lacks() -> None:
     kept = imports._kept(MAPPING.model_dump(), ["ID", "Site"])
     assert kept.columns == {"Site": "site_name"} and kept.id_column == "ID"
     assert kept.status_column is None
+
+
+# --- issue 355: value mapping, the template sheet, grouped problems -----------------------------
+
+
+def with_city_options() -> dict[str, Any]:
+    wf = matrix_retail()
+    wf["fields"]["city"] |= {
+        "type": "select",
+        "options": [{"id": "bengaluru", "label": "Bengaluru"}, {"id": "mumbai", "label": "Mumbai"}],
+    }
+    return wf
+
+
+def test_a_value_that_isnt_an_option_is_matched_by_the_admins_choice() -> None:
+    wf = with_city_options()
+    rows = [site(1, "Legal", City="Bangalore"), site(2, "Legal", City="Mumbai")]
+    planned = imports.plan_cases(wf, "store_launch", MAPPING, HEADERS, rows, set())
+    assert planned[0].plan.errors == ["City: 'Bangalore' isn't an option of City"]
+    assert imports.problems(planned)[0].kind == "not_an_option"
+    chosen = MAPPING.model_copy(update={"values": {"city": {"Bangalore": "bengaluru"}}})
+    planned = imports.plan_cases(wf, "store_launch", chosen, HEADERS, rows, set())
+    assert [p.values["city"] for p in planned] == ["bengaluru", "mumbai"]
+    empty = MAPPING.model_copy(update={"values": {"city": {"Bangalore": None}}})
+    (first, _) = imports.plan_cases(wf, "store_launch", empty, HEADERS, rows, set())
+    assert first.plan.action == "import" and "city" not in first.values
+
+
+def test_values_suggest_the_likely_option_and_list_the_unmatched_first() -> None:
+    release = ui_release(workflow=with_city_options())
+    rows = [site(1, "Legal", City="Mumbai"), site(2, "Legal", City="Mumbai")]
+    rows += [site(3, "Legal", City="Bangalore"), site(4, "Legal", City="Bombay")]
+    found = imports.value_columns(release, "cases", MAPPING, rows)
+    city = next(c for c in found if c.field == "city")
+    assert city.column == "City" and [o.id for o in city.options] == ["bengaluru", "mumbai"]
+    assert [(v.value, v.rows, v.suggested, v.exact) for v in city.values] == [
+        ("Bangalore", 1, "bengaluru", False),
+        ("Bombay", 1, None, False),
+        ("Mumbai", 2, "mumbai", True),
+    ]
+    model = next(c for c in found if c.field == "store_model")  # Kiosk is an option's label
+    assert [(v.value, v.suggested, v.exact) for v in model.values] == [("Kiosk", "kiosk", True)]
+
+
+def test_a_required_start_field_with_no_value_is_one_problem_for_all_its_rows() -> None:
+    rows = [site(n, "Legal", Site=None) for n in range(1, 31)]
+    planned = imports.plan_cases(
+        matrix_retail(), "store_launch", MAPPING, HEADERS, rows, set(), ["site_name"]
+    )
+    out = imports.summary(planned, [])
+    assert out.refused == 30
+    (problem,) = out.problems
+    assert (problem.kind, problem.count) == ("required_missing", 30)
+    assert problem.rows == list(range(2, 22))  # the first 20
+    assert problem.message.startswith("No ")
+
+
+def test_the_template_has_a_column_per_start_field_and_maps_itself() -> None:
+    from openpyxl import load_workbook
+
+    release = ui_release(workflow=matrix_retail())
+    data = imports.template_sheet(release, "store_launch", None)
+    book = load_workbook(io.BytesIO(data))
+    sheet = book["Import"]
+    headers = [c.value for c in sheet[1]]
+    stages = imports.flow_stages(release.workflow, "store_launch")
+    assert headers[0] == "ID" and "Status" in headers
+    assert headers[-len(stages) :] == [f"{s['name']} done" for s in stages]
+    model = headers.index("Store model") + 1
+    (rule,) = sheet.data_validations.dataValidation
+    assert str(rule.sqref).startswith(f"{get_column_letter(model)}2:")
+    assert book["Options"].sheet_state == "hidden"
+    assert [c.value for c in book["Options"][get_column_letter(model)]] == [
+        "BTC Cafe",
+        "BTC Cafe+",
+        "Kiosk",
+    ]
+    # uploaded again, every column maps with no guessing
+    found = imports.suggest_cases(release.workflow, headers, "store_launch")
+    assert (found.id_column, found.status_column) == ("ID", "Status")
+    assert sorted(found.columns.values()) == sorted(["site_name", "city", "address", "store_model"])
+    assert {k: d.ended for k, d in found.dates.items()} == {
+        s["key"]: f"{s['name']} done" for s in stages
+    }
+    # a filled row comes back through the reader and plans with that mapping
+    filled = dict.fromkeys(headers) | {
+        "ID": "T-1",
+        "Site name": "Indiranagar",
+        "City": "Bengaluru",
+        "Address": "12th Main",
+        "Store model": "Kiosk",
+        "Status": "Legal",
+        f"{stages[0]['name']} done": date(2025, 3, 5),
+    }
+    sheet.append([filled[h] for h in headers])
+    out = io.BytesIO()
+    book.save(out)
+    read = imports.sheets.read("sites.xlsx", out.getvalue())
+    found.statuses = {"Legal": imports.StatusMap(stages=["legal"])}
+    (row,) = imports.plan_cases(
+        release.workflow, "store_launch", found, read.headers, read.rows, set(), ["site_name"]
+    )
+    assert row.plan.action == "import", row.plan.errors
+    assert row.values["store_model"] == "kiosk" and row.values["site_name"] == "Indiranagar"
+    assert row.dates[stages[0]["key"]] == (None, date(2025, 3, 5))
+
+
+def test_the_problems_sheet_marks_the_refused_rows() -> None:
+    from openpyxl import load_workbook
+
+    rows = [site(1, "Legal"), site(2, "On hold")]
+    planned = imports.plan_cases(matrix_retail(), "store_launch", MAPPING, HEADERS, rows, set())
+    batch = imports.Batch(
+        id=uuid.uuid4(),
+        kind="cases",
+        target="store_launch",
+        file_name="sites.xlsx",
+        headers=HEADERS,
+        rows=rows,
+        mapping=MAPPING.model_dump(),
+        status="ready",
+        total=2,
+        position=0,
+        imported=0,
+        skipped=0,
+        failed=0,
+        errors=[],
+        created_at=datetime.now(UTC),
+    )
+    sheet = load_workbook(io.BytesIO(imports.problems_sheet(batch, planned))).active
+    assert [c.value for c in sheet[1]][-1] == "Problem"
+    assert [r[-1].value for r in sheet.iter_rows(min_row=2)] == [
+        None,
+        "The status 'On hold' isn't mapped to a stage",
+    ]
+
+
+def test_the_upload_says_which_stages_run_together_and_counts_each_value() -> None:
+    """#357: "In several stages" offers only stages that can run at once (Legal and Finance in
+    Matrix Retail); each status shows its rows."""
+    release = ui_release(workflow=matrix_retail())
+    rows = [site(1, "Legal"), site(2, "Legal"), site(3, "Launched")]
+    batch = imports.Batch(
+        id=uuid.uuid4(),
+        kind="cases",
+        target="store_launch",
+        file_name="sites.xlsx",
+        headers=HEADERS,
+        rows=rows,
+        mapping=None,
+        status="ready",
+        total=3,
+        position=0,
+        imported=0,
+        skipped=0,
+        failed=0,
+        errors=[],
+        created_at=datetime.now(UTC),
+    )
+    out = imports._out(batch, release, MAPPING)
+    parallel = {s.key: s.parallel for s in out.stages}
+    assert parallel["legal"] == ["finance"] and parallel["finance"] == ["legal"]
+    assert parallel["bd_qualification"] == []
+    assert out.counts["Status"] == {"Legal": 2, "Launched": 1}
+
+
+def test_a_saved_choice_no_longer_an_option_refuses_the_row() -> None:
+    """Review of #355: a mapping saved before a release removed the option isn't taken as is."""
+    chosen = MAPPING.model_copy(update={"values": {"city": {"Bangalore": "chennai"}}})
+    rows = [site(1, "Legal", City="Bangalore")]
+    (row,) = imports.plan_cases(with_city_options(), "store_launch", chosen, HEADERS, rows, set())
+    assert row.plan.errors == ["City: 'chennai' is no longer an option of City"]
+    # Greptile on #377: a field whose last option went refuses a saved choice too
+    none_left = with_city_options()
+    none_left["fields"]["city"]["options"] = []
+    (row,) = imports.plan_cases(none_left, "store_launch", chosen, HEADERS, rows, set())
+    assert row.plan.errors == ["City: 'chennai' is no longer an option of City"]
+    # while one whose options come from a data list has none of its own: its choice stands
+    listed = with_city_options()
+    listed["fields"]["city"] |= {"options": [], "options_from": {"list": "cities"}}
+    (row,) = imports.plan_cases(listed, "store_launch", chosen, HEADERS, rows, set())
+    assert row.plan.errors == [] and row.values["city"] == "chennai"
+
+
+def test_leave_empty_invites_a_person_without_a_department() -> None:
+    """Review of #355: a department matched to "Leave empty" is no department, not the cell's."""
+    left = PEOPLE.model_copy(update={"values": {"department": {"BD": None}}})
+    (p,) = imports.plan_people(DEPTS, [], left, [person(1)], {})
+    assert p.plan.action == "import" and "membership" not in p.values
+    # a level left empty: a membership needs one, and the refusal says so (not "has no level '1'")
+    no_level = PEOPLE.model_copy(update={"values": {"level": {"1": None}}})
+    (p,) = imports.plan_people(DEPTS, [], no_level, [person(1)], {})
+    assert p.plan.action == "refuse"
+    assert p.plan.errors == ["Business development needs a level: the Level column is empty"]
+
+
+def test_a_field_shown_only_by_a_rule_is_not_required_on_import() -> None:
+    """Review of #355: the form requires a `visible_if` field only while it shows."""
+    schema = {
+        "properties": {
+            "site_name": {"type": "string"},
+            "city": {"type": "string", "x-zm-visible-if": {"field": "x", "op": "eq", "value": 1}},
+        },
+        "required": ["site_name", "city"],
+    }
+    release = ui_release(workflow=matrix_retail())
+    release.forms["start:store_launch"] = {"schema": schema}
+    assert imports.start_required(release, "store_launch") == ["site_name"]
+
+
+def test_template_headers_stay_distinct() -> None:
+    """Review of #355: a field labelled like another column, or two stages sharing a name, get
+    their keys, and the sheet still maps itself."""
+    wf = matrix_retail()
+    wf["fields"]["city"]["label"] = "Status"
+    flow = next(f for f in wf["flows"] if f["key"] == "store_launch")
+    flow["stages"][1]["name"] = flow["stages"][0]["name"]
+    release = ui_release(workflow=wf)
+    from openpyxl import load_workbook
+
+    headers = [
+        c.value
+        for c in load_workbook(io.BytesIO(imports.template_sheet(release, "store_launch", None)))[
+            "Import"
+        ][1]
+    ]
+    assert len(headers) == len(set(headers)) and "Status (city)" in headers
+    found = imports.suggest_cases(wf, headers, "store_launch")
+    assert found.status_column == "Status"
+    assert len(found.dates) == len(flow["stages"])
+
+
+def test_downloads_are_safe_for_any_name_and_cell() -> None:
+    """Review of #355: a non-latin-1, quoted or multi-line name still gives a valid header, and a
+    sheet cell starting with "=" comes back as text, not a formula."""
+    for name in ["Sites – Dec.xlsx", 'a"b.xlsx', "a\r\nb.xlsx"]:
+        value = imports._attachment(name)["Content-Disposition"]
+        value.encode("latin-1")
+        assert "\r" not in value and "\n" not in value and value.count('"') == 2
+    from openpyxl import load_workbook
+
+    rows = [site(1, "On hold", Site='=HYPERLINK("http://x")')]
+    planned = imports.plan_cases(matrix_retail(), "store_launch", MAPPING, HEADERS, rows, set())
+    batch = imports.Batch(
+        id=uuid.uuid4(),
+        kind="cases",
+        target="store_launch",
+        file_name="s.csv",
+        headers=[*HEADERS, "=1+1"],  # a header too (Greptile, #377)
+        rows=rows,
+        mapping=None,
+        status="ready",
+        total=1,
+        position=0,
+        imported=0,
+        skipped=0,
+        failed=0,
+        errors=[],
+        created_at=datetime.now(UTC),
+    )
+    sheet = load_workbook(io.BytesIO(imports.problems_sheet(batch, planned))).active
+    assert {c.data_type for c in sheet[2]} <= {"s", "n"}
+    assert {c.data_type for c in sheet[1]} == {"s"}
+
+
+def test_an_open_status_in_stages_that_dont_run_together_is_refused() -> None:
+    """Review of #357: the server checks what the page's "several stages" pick does. BD LOI runs
+    before Legal, so a case can't be in both; Legal and Finance run at once."""
+    mapping = MAPPING.model_copy(
+        update={
+            "statuses": {**MAPPING.statuses, "Legal": imports.StatusMap(stages=["bd_loi", "legal"])}
+        }
+    )
+    with pytest.raises(imports.UnprocessableContent, match="don't run at the same time"):
+        imports.plan_cases(
+            matrix_retail(), "store_launch", mapping, HEADERS, [site(1, "Legal")], set()
+        )
+    ok = MAPPING.model_copy(
+        update={
+            "statuses": {
+                **MAPPING.statuses,
+                "Legal": imports.StatusMap(stages=["legal", "finance"]),
+            }
+        }
+    )
+    (row,) = imports.plan_cases(
+        matrix_retail(), "store_launch", ok, HEADERS, [site(1, "Legal")], set()
+    )
+    assert row.plan.action == "import"

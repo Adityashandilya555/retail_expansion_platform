@@ -74,6 +74,7 @@ def test_gaps_are_errors_first_and_name_their_tool(full: dict[str, Any]) -> None
         "path": "flows[0]",
         "message": found[0].message,
         "tool": found[0].tool,
+        "phase": 6,  # Views (#353)
     }
 
 
@@ -267,7 +268,7 @@ def test_a_table_with_an_empty_stages_filter_lists_nothing(full: dict[str, Any])
 
 
 MALFORMED: list[Any] = [
-    {"schema_version": 5, "flows": [{"key": []}]},
+    {"schema_version": 6, "flows": [{"key": []}]},
     {"flows": [{"key": {"a": 1}, "stages": "nope", "statuses": [1]}]},
     {"flows": [{"key": "f", "stages": [1, "x", {"use": []}, {"use": "missing"}]}]},
     {"flows": [{"key": "f", "stages": [{"department": ["d"]}]}], "subflows": []},
@@ -309,8 +310,47 @@ def test_a_malformed_draft_never_raises(doc: dict[str, Any]) -> None:
 
 
 def test_a_flow_key_that_isnt_a_string_has_no_pages() -> None:
-    doc: dict[str, Any] = {"schema_version": 5, "flows": [{"key": []}]}
+    doc: dict[str, Any] = {"schema_version": 6, "flows": [{"key": []}]}
     assert rules(doc, "error") == ["flow_list_page", "flow_case_page"]
+
+
+# --- #353: phases ------------------------------------------------------------------------------
+
+
+def test_every_rule_and_brief_part_has_one_phase() -> None:
+    import re
+    import sys
+    from typing import get_args
+
+    from zm_schema import PHASES
+    from zm_schema.models import BriefPart
+
+    module = sys.modules["zm_schema.coverage"]  # the package's `coverage` is the function
+    emitted = set(re.findall(r'Gap\(\s*"(\w+)"', Path(module.__file__).read_text()))
+    assert emitted <= set(module.RULE_PHASE), emitted - set(module.RULE_PHASE)
+    assert set(module.PART_PHASE) == set(get_args(BriefPart))
+    assert all(1 <= n <= module.BEFORE_PUBLISH for n in module.RULE_PHASE.values())
+    assert all(1 < n < module.BEFORE_PUBLISH for n in module.PART_PHASE.values())
+    assert len(PHASES) == 9 and PHASES[module.BEFORE_PUBLISH - 1] == "Proof"
+
+
+def test_an_open_brief_item_is_phase_1_and_a_missing_page_phase_6() -> None:
+    from zm_schema import current_phase, phases
+
+    doc = template("blank")
+    doc["brief"] = {"items": [{"id": "capex", "part": "approvals", "ask": "Who?", "state": "open"}]}
+    found = coverage(doc)
+    assert current_phase(found) == 1
+    listed = phases(found)
+    assert [p["phase"] for p in listed] == list(range(1, 10))
+    assert [g["rule"] for g in listed[0]["gaps"]] == ["brief_open"]
+    assert "approvals" in listed[3]["parts"] and listed[3]["name"] == "Rules"
+    doc["brief"]["items"][0]["state"] = "answered"
+    assert current_phase(coverage(doc)) is None
+    doc["apps"]["pages"] = [p for p in doc["apps"]["pages"] if p.get("layout") != "case"]
+    found = coverage(doc)
+    assert current_phase(found) == 6
+    assert all(g["phase"] == 6 for g in phases(found)[5]["gaps"])
 
 
 # --- issue 350 comment (Shrey): a case page with no blocks --------------------------------------
@@ -326,8 +366,8 @@ def test_a_flow_whose_case_page_has_every_region_empty_is_an_error(key: str) -> 
     assert not [g for g in coverage(doc) if g.rule == "flow_case_page"]
     pages[at]["regions"] = {region: [] for region in pages[at]["regions"]}
     [gap] = [g for g in coverage(doc) if g.rule == "flow_case_page"]
-    assert (gap.severity, gap.path, gap.tool) == ("error", f"apps.pages[{at}]", "place_block")
-    assert "no case_header" in gap.message and "case_activity" in gap.message
+    assert (gap.severity, gap.path, gap.tool) == ("error", f"apps.pages[{at}]", "add_object_views")
+    assert "no case_header" in gap.message and "empty page" in gap.message
 
 
 def test_a_case_page_without_case_header_is_an_error_and_with_it_isnt() -> None:

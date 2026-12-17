@@ -27,7 +27,16 @@ from sqlalchemy import text
 from starlette.requests import Request
 from starlette.types import Receive, Scope, Send
 
-from zm_api import drafts, imports, mcp_oauth, owner_tokens, releases, settings, templates
+from zm_api import (
+    drafts,
+    imports,
+    mcp_oauth,
+    mcp_prompts,
+    owner_tokens,
+    releases,
+    settings,
+    templates,
+)
 from zm_api.agent import tools
 from zm_api.auth import RateLimit
 from zm_api.context import ClientContext
@@ -38,6 +47,7 @@ from zm_api.sources import PlatformSources
 from zm_schema import catalogue
 from zm_schema.models import FieldType
 
+_ON_PROMPTS = mcp_prompts.handlers(mcp_prompts.OWNER)
 log = logging.getLogger("zm_api.mcp")
 
 PATH = "/mcp"
@@ -203,11 +213,14 @@ async def propose_import_mapping(ctx: ClientContext, args: dict[str, Any]) -> di
         stages = imports.flow_stages(release.workflow, str(args.get("flow", "")))
     except ApiError:
         return {"ok": False, "summary": "No such flow in the published release"}
-    mapping = imports.suggest_cases(release.workflow, headers)
+    mapping = imports.suggest_cases(release.workflow, headers, str(args.get("flow", "")))
+    dated = {d.ended for d in mapping.dates.values()}
     left = [
         h
         for h in headers
-        if h not in mapping.columns and h not in (mapping.id_column, mapping.status_column)
+        if h not in mapping.columns
+        and h not in (mapping.id_column, mapping.status_column)
+        and h not in dated
     ]
     return {
         "ok": True,
@@ -289,6 +302,8 @@ def server() -> Server:
         on_call_tool=_on_call_tool,
         on_list_resources=_on_list_resources,
         on_read_resource=_on_read_resource,
+        on_list_prompts=_ON_PROMPTS[0],
+        on_get_prompt=_ON_PROMPTS[1],
     )
 
 

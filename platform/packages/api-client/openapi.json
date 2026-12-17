@@ -3278,6 +3278,10 @@
             "title": "Blocks",
             "type": "array"
           },
+          "brief": {
+            "$ref": "#/components/schemas/KeyChanges",
+            "description": "By brief item id (issue 352): what the agent asked, and the answers."
+          },
           "fields": {
             "$ref": "#/components/schemas/KeyChanges",
             "description": "By field key."
@@ -3311,6 +3315,7 @@
           "tasks",
           "fields",
           "rules",
+          "brief",
           "blocks",
           "theme",
           "accent"
@@ -3378,6 +3383,14 @@
       },
       "DryRunOut": {
         "properties": {
+          "problems": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ImportProblem"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
           "ready": {
             "title": "Ready",
             "type": "integer"
@@ -3677,7 +3690,8 @@
                 "enum": [
                   "move",
                   "skip",
-                  "reopen"
+                  "reopen",
+                  "keep"
                 ],
                 "type": "string"
               },
@@ -3685,7 +3699,7 @@
                 "type": "null"
               }
             ],
-            "description": "`repaired`: what was done; `stage` is its target.",
+            "description": "`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice\non a move with changed decisions, `keep` or `reopen` (of `stage`).",
             "title": "Action"
           },
           "at": {
@@ -3776,7 +3790,8 @@
               "held",
               "resumed",
               "escalated",
-              "broadcast"
+              "broadcast",
+              "settled"
             ],
             "title": "Kind",
             "type": "string"
@@ -3839,7 +3854,7 @@
                 "type": "null"
               }
             ],
-            "description": "`repaired`, `corrected`: why.",
+            "description": "`repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its\n`label` is the release it moved to.",
             "title": "Reason"
           },
           "stage": {
@@ -4804,13 +4819,60 @@
             "default": {},
             "title": "Statuses",
             "type": "object"
+          },
+          "values": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            "default": {},
+            "title": "Values",
+            "type": "object"
           }
         },
         "title": "ImportMapping",
         "type": "object"
       },
+      "ImportOption": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "ImportOption",
+        "type": "object"
+      },
       "ImportOut": {
         "properties": {
+          "counts": {
+            "additionalProperties": {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            "default": {},
+            "title": "Counts",
+            "type": "object"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -4931,6 +4993,37 @@
         "title": "ImportOut",
         "type": "object"
       },
+      "ImportProblem": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "rows": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "kind",
+          "message",
+          "count",
+          "rows"
+        ],
+        "title": "ImportProblem",
+        "type": "object"
+      },
       "ImportStage": {
         "properties": {
           "key": {
@@ -4940,6 +5033,14 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "parallel": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Parallel",
+            "type": "array"
           }
         },
         "required": [
@@ -4947,78 +5048,6 @@
           "name"
         ],
         "title": "ImportStage",
-        "type": "object"
-      },
-      "ImportSummary": {
-        "properties": {
-          "created_at": {
-            "format": "date-time",
-            "title": "Created At",
-            "type": "string"
-          },
-          "failed": {
-            "title": "Failed",
-            "type": "integer"
-          },
-          "file_name": {
-            "title": "File Name",
-            "type": "string"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "imported": {
-            "title": "Imported",
-            "type": "integer"
-          },
-          "kind": {
-            "enum": [
-              "cases",
-              "people",
-              "list"
-            ],
-            "title": "Kind",
-            "type": "string"
-          },
-          "skipped": {
-            "title": "Skipped",
-            "type": "integer"
-          },
-          "status": {
-            "title": "Status",
-            "type": "string"
-          },
-          "target": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Target"
-          },
-          "total": {
-            "title": "Total",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "id",
-          "kind",
-          "target",
-          "file_name",
-          "status",
-          "total",
-          "imported",
-          "skipped",
-          "failed",
-          "created_at"
-        ],
-        "title": "ImportSummary",
         "type": "object"
       },
       "InviteAcceptIn": {
@@ -5795,6 +5824,7 @@
         "type": "object"
       },
       "MoveIn": {
+        "additionalProperties": false,
         "properties": {
           "codes": {
             "items": {
@@ -5811,6 +5841,23 @@
             "minimum": 1.0,
             "title": "From Version",
             "type": "integer"
+          },
+          "settle": {
+            "additionalProperties": {
+              "enum": [
+                "keep",
+                "reopen"
+              ],
+              "type": "string"
+            },
+            "default": {},
+            "description": "Issue 367: case code \u2192 what to do with its changed decisions: `keep` what was decided, or\n`reopen` the stage once it moved. Every case with rechecks needs one (409 otherwise); a code\nnot in `codes` is 422.",
+            "maxProperties": 500,
+            "propertyNames": {
+              "maxLength": 100
+            },
+            "title": "Settle",
+            "type": "object"
           }
         },
         "required": [
@@ -5865,6 +5912,15 @@
             ],
             "description": "How many cases run on `to_version` now; null while running.",
             "title": "Moved"
+          },
+          "rechecks": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SettledOut"
+            },
+            "default": {},
+            "description": "Case code \u2192 its changed decisions and the owner's choice (issue 367); only the cases with\nany.",
+            "title": "Rechecks",
+            "type": "object"
           },
           "skipped": {
             "additionalProperties": {
@@ -6471,6 +6527,89 @@
           "layout"
         ],
         "title": "Page",
+        "type": "object"
+      },
+      "PastImport": {
+        "properties": {
+          "by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "failed": {
+            "title": "Failed",
+            "type": "integer"
+          },
+          "file_name": {
+            "title": "File Name",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "imported": {
+            "title": "Imported",
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "cases",
+              "people",
+              "list"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "skipped": {
+            "title": "Skipped",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "target",
+          "file_name",
+          "status",
+          "total",
+          "imported",
+          "skipped",
+          "failed",
+          "created_at"
+        ],
+        "title": "PastImport",
         "type": "object"
       },
       "PeopleOut": {
@@ -7261,6 +7400,51 @@
           "event"
         ],
         "title": "ReceivedOut",
+        "type": "object"
+      },
+      "RecheckOut": {
+        "description": "A changed rule the case passed that would decide otherwise now (issue 366).",
+        "properties": {
+          "kind": {
+            "enum": [
+              "decision",
+              "route",
+              "skip_if",
+              "run_if",
+              "approval",
+              "rule_table"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "now": {
+            "description": "What it would decide on the case's values now.",
+            "title": "Now",
+            "type": "string"
+          },
+          "rule": {
+            "description": "The decision's key, the step's id (an approval step's is named by its approver), or the\nstage's key.",
+            "title": "Rule",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "was": {
+            "description": "What it decided for the case, e.g. a branch's label.",
+            "title": "Was",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "rule",
+          "stage",
+          "was",
+          "now"
+        ],
+        "title": "RecheckOut",
         "type": "object"
       },
       "Refused": {
@@ -8062,6 +8246,12 @@
             "title": "Flow",
             "type": "string"
           },
+          "keep_only": {
+            "default": false,
+            "description": "The stage \"Reopen the stage\" would reopen is one its rule now skips (issue 367): offer only\nKeep.",
+            "title": "Keep Only",
+            "type": "boolean"
+          },
           "moves": {
             "description": "True: it moves cleanly.",
             "title": "Moves",
@@ -8088,6 +8278,15 @@
               "type": "string"
             },
             "title": "Problems",
+            "type": "array"
+          },
+          "rechecks": {
+            "default": [],
+            "description": "Changed rules it passed that would decide otherwise now (issue 366). Not empty: a move\non publish leaves it on its release, for a person to settle.",
+            "items": {
+              "$ref": "#/components/schemas/RecheckOut"
+            },
+            "title": "Rechecks",
             "type": "array"
           },
           "skipped": {
@@ -8298,6 +8497,55 @@
         "title": "SetRequired",
         "type": "object"
       },
+      "SettledOut": {
+        "description": "A case's changed decisions as the owner settled them on the move (issue 367).",
+        "properties": {
+          "choice": {
+            "enum": [
+              "keep",
+              "reopen"
+            ],
+            "title": "Choice",
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`reopen`: \"Reopened\", or why not, once the worker reopened it (its next pass after the\nmove finished); null before, and for `keep`.",
+            "title": "Outcome"
+          },
+          "rechecks": {
+            "items": {
+              "$ref": "#/components/schemas/RecheckOut"
+            },
+            "title": "Rechecks",
+            "type": "array"
+          },
+          "stage": {
+            "description": "The stage `reopen` reopens.",
+            "title": "Stage",
+            "type": "string"
+          },
+          "stage_name": {
+            "title": "Stage Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "choice",
+          "stage",
+          "stage_name",
+          "rechecks"
+        ],
+        "title": "SettledOut",
+        "type": "object"
+      },
       "SheetIn": {
         "properties": {
           "content": {
@@ -8399,6 +8647,12 @@
             "description": "The step's id.",
             "title": "Task",
             "type": "string"
+          },
+          "would_run": {
+            "default": true,
+            "description": "Its own rules would run it on the case's values now (issue 366); False: its `skip_if` or\nits stage's `run_if` skips it anyway, so reopening the stage wouldn't run it.",
+            "title": "Would Run",
+            "type": "boolean"
           }
         },
         "required": [
@@ -9394,9 +9648,34 @@
             "title": "Label",
             "type": "string"
           },
+          "options": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UiOption"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
+          },
           "type": {
             "title": "Type",
             "type": "string"
+          },
+          "unit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit"
           }
         },
         "required": [
@@ -9476,6 +9755,24 @@
           "start_form"
         ],
         "title": "UiFlow",
+        "type": "object"
+      },
+      "UiOption": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "UiOption",
         "type": "object"
       },
       "UiRelease": {
@@ -9993,6 +10290,80 @@
           "draft"
         ],
         "title": "ValueChange",
+        "type": "object"
+      },
+      "ValueColumn": {
+        "properties": {
+          "column": {
+            "title": "Column",
+            "type": "string"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/ImportOption"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "values": {
+            "items": {
+              "$ref": "#/components/schemas/ValueMatch"
+            },
+            "title": "Values",
+            "type": "array"
+          }
+        },
+        "required": [
+          "column",
+          "field",
+          "label",
+          "options",
+          "values"
+        ],
+        "title": "ValueColumn",
+        "type": "object"
+      },
+      "ValueMatch": {
+        "properties": {
+          "exact": {
+            "title": "Exact",
+            "type": "boolean"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "suggested": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "rows",
+          "suggested",
+          "exact"
+        ],
+        "title": "ValueMatch",
         "type": "object"
       },
       "WebhookOut": {
@@ -11101,7 +11472,7 @@
     },
     "/app/admin/imports": {
       "get": {
-        "description": "The 50 latest imports.",
+        "description": "The 50 latest imports, with who ran each: the Import page lists them with Undo.",
         "operationId": "list_imports_app_admin_imports_get",
         "responses": {
           "200": {
@@ -11109,7 +11480,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/ImportSummary"
+                    "$ref": "#/components/schemas/PastImport"
                   },
                   "title": "Response List Imports App Admin Imports Get",
                   "type": "array"
@@ -11170,6 +11541,65 @@
           }
         },
         "summary": "Upload",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/imports/template": {
+      "get": {
+        "description": "An empty sheet for a flow's sites (`?flow=`) or a list's rows (`?list=`) that maps itself\non upload, with a drop-down on each column with options (issue 355).",
+        "operationId": "template_app_admin_imports_template_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "flow",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Flow"
+            }
+          },
+          {
+            "in": "query",
+            "name": "list",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "List"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Template",
         "tags": [
           "app"
         ]
@@ -11272,6 +11702,43 @@
         ]
       }
     },
+    "/app/admin/imports/{import_id}/problems.xlsx": {
+      "get": {
+        "description": "The uploaded sheet with a Problem column, by the last dry run's mapping (issue 355).",
+        "operationId": "problems_xlsx_app_admin_imports__import_id__problems_xlsx_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "import_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Import Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Problems Xlsx",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/admin/imports/{import_id}/run": {
       "post": {
         "description": "Import the next rows (20) with the last dry run's mapping; call again until `done`. A row\nimported before is skipped, a refused one counted as failed with its reason.",
@@ -11318,7 +11785,7 @@
     },
     "/app/admin/imports/{import_id}/undo": {
       "post": {
-        "description": "Remove what the import made, while nothing has been done on it since.",
+        "description": "Remove what the import made, while nothing has been done on it since; who undid it and\nwhen are kept on the import. Refused while a batch of it is importing; the next batch then\nfinds it undone and stops.",
         "operationId": "undo_import_app_admin_imports__import_id__undo_post",
         "parameters": [
           {
@@ -11355,6 +11822,64 @@
           }
         },
         "summary": "Undo Import",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/imports/{import_id}/values": {
+      "post": {
+        "description": "The mapped select columns' distinct values (people: department and level), each with\nits rows and the option it most likely is, for the admin to confirm (issue 355). A POST\nbecause it reads the columns as mapped so far; it writes nothing.",
+        "operationId": "values_app_admin_imports__import_id__values_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "import_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Import Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportMapping"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ValueColumn"
+                  },
+                  "title": "Response Values App Admin Imports  Import Id  Values Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Values",
         "tags": [
           "app"
         ]
@@ -17690,7 +18215,7 @@
         ]
       },
       "post": {
-        "description": "Move the cases to the active release (a person confirms, never the agent): 409 when one\ncan't move any more or another move is running.",
+        "description": "Move the cases to the active release (a person confirms, never the agent): 409 when one\ncan't move any more, has changed decisions not settled, or another move is running.",
         "operationId": "post_move_owner_clients__client_id__migration_post",
         "parameters": [
           {

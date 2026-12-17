@@ -1581,15 +1581,60 @@ class EventDef(_Model):
     """Values it fills, saved as a submission by the system user."""
 
 
+# ── brief (#352) ───────────────────────────────────────────────────────────
+
+
+BriefPart = Literal[
+    "objects",
+    "actors",
+    "lifecycle",
+    "steps",
+    "approvals",
+    "conditions",
+    "repeats",
+    "time",
+    "automation",
+    "exits",
+    "telling",
+    "views",
+    "data",
+]
+BriefState = Literal["open", "answered", "default", "not_needed"]
+
+
+class BriefItem(_Model):
+    """One thing the agent must know before it builds (#352): what it asked, and the answer."""
+
+    id: Id
+    part: BriefPart
+    """Which part of the process the question is about."""
+    ask: Annotated[str, StringConstraints(min_length=1, max_length=1000)]
+    """The question, as the agent asked it."""
+    state: BriefState = "open"
+    """`open` until the owner answers (`answered`), accepts the agent's default (`default`) or
+    says it doesn't apply (`not_needed`). An open item stops Publish."""
+    answer: Annotated[str, StringConstraints(max_length=4000)] | None = None
+    """The owner's words, or the default they accepted."""
+    refs: list[Annotated[str, StringConstraints(min_length=1, max_length=300)]] = []
+    """Paths in this document the answer became, e.g. `flows[0].stages[2]`."""
+
+
+class Brief(_Model):
+    """What the client told us about its process, as data the agent keeps (#352). The compiler
+    ignores it."""
+
+    items: list[BriefItem] = []
+
+
 # ── document ────────────────────────────────────────────────────────────────
 
 
 class WorkflowV1(_Model):
-    """One client's `workflow.json` (the class keeps its v1 name; documents are schema v5)."""
+    """One client's `workflow.json` (the class keeps its v1 name; documents are schema v6)."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, title="WorkflowV1")
 
-    schema_version: Literal[5]
+    schema_version: Literal[6]
     org: Org
     flows: list[Flow] = Field(min_length=1)
     subflows: dict[Id, Subflow] = {}
@@ -1607,6 +1652,8 @@ class WorkflowV1(_Model):
     """Rule tables (#228): matrices such as region × category × amount → approver level."""
     events: list[EventDef] = []
     """Events from outside (issue 244): webhooks a wait step can wait for."""
+    brief: Brief = Brief()
+    """What the agent asked the owner and the answers (#352): data, never compiled."""
 
     @model_validator(mode="after")
     def _semantics(self, info: ValidationInfo) -> "WorkflowV1":

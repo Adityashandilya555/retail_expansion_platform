@@ -40,29 +40,32 @@ their stage.
 
 import asyncio
 import json
+import logging
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import cases, corrections, releases, repair, tasks
+from zm_api import cases, corrections, recheck, releases, repair, tasks
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
-from zm_api.errors import Conflict, NotFound, UnprocessableContent
+from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonClient
 from zm_api.releases import ReleaseRow
 from zm_schema import approvals as policy
 from zm_schema.blocks import is_block, steps_in, tasks_in
 from zm_schema.rules import var as rule_var
+
+log = logging.getLogger("zm_api.migration")
 
 _PARALLEL = 8
 """Operaton calls in flight at once while reading the cases' activity trees."""
@@ -220,6 +223,10 @@ class Running:
     form filling the field sends it, and the case's form may be behind it."""
     skipped: list["Skipped"] = field(default_factory=list)
     """Steps of the new release it will never reach (issue 333, `skipped_steps`)."""
+    rechecks: list[recheck.Recheck] = field(default_factory=list)
+    """Changed rules it passed that would decide otherwise now (issue 366); auto-move leaves it."""
+    keep_only: bool = False
+    """The stage "Reopen the stage" would reopen is one its rule now skips (#367): only Keep."""
 
     @property
     def moves(self) -> bool:
@@ -235,6 +242,9 @@ class Skipped:
     stage_name: str
     task: str
     name: str
+    would_run: bool = True
+    """Its own rules (its stage's `run_if`, its `skip_if`) would run it on the case's values now
+    (issue 366); False: it is skipped by its rule anyway."""
 
 
 _GATEWAY = re.compile(r"(?:split|join|enter)(\d+)")
@@ -459,9 +469,10 @@ async def _assess(
     has: set[str],
     gate: asyncio.Semaphore,
     counts: dict[str, int] | None = None,
+    rec: recheck.CaseRecords | None = None,
 ) -> Running:
     """The case as it runs now (`instance`: its main process in Operaton), and whether it can move
-    from `old` to `new`."""
+    from `old` to `new`. `rec`: its values and submissions, for the rules it passed (issue 366)."""
     flow = next((f for f in old.workflow.get("flows", []) if f.get("key") == case.flow), {})
     stage_names = {
         s["key"]: s.get("name", s["key"]) for s in tasks.flat_flow(old.workflow, flow)["stages"]
@@ -544,6 +555,37 @@ async def _assess(
             for why in plan.failures.get(a.get("activityId"), []):
                 out.problems.append(f"{name}: {why}")
     out.skipped = await _skipped(operaton, plans, old, new, case, children, subflows, at)
+    changed = recheck.changed_rules(old.workflow, new.workflow, case.flow)
+    if changed or out.skipped:  # issue 366: what the changed rules it passed would decide now
+        rec = rec or recheck.CaseRecords()
+        main = case.process_instance_id
+        read = recheck.reads_initiator(new.workflow, case.flow, changed, out.skipped)
+        async with gate:  # its Operaton reads count against _PARALLEL like the ones above
+            facts = recheck.Facts(
+                values={
+                    **rec.values,
+                    "initiator_groups": (
+                        await operaton.variable(main, "initiator_groups") if read else None
+                    ),
+                },
+                types=tasks.field_types(new.workflow, new.workflow.get("fields", {})),
+                levels=tasks._org_levels(new.workflow),
+                done=rec.done,
+                at=at,
+                # ponytail: the main process's marks; a sub-flow's stage marks its own process
+                marks={
+                    k: await operaton.variable(main, f"m_{k}") for k in {r.stage for r in changed}
+                },
+                tables=await recheck.tables(
+                    operaton, new, case.flow, case.code, changed, rec.values
+                ),
+            )
+        out.rechecks = [x for r in changed if (x := recheck.recheck(r, facts))]
+        out.keep_only = reopen_target(new.workflow, case.flow, out.rechecks)[1] is not None
+        out.skipped = [
+            replace(x, would_run=recheck.would_run(new.workflow, case.flow, x.stage, x.task, facts))
+            for x in out.skipped
+        ]
     out.notes = _required_notes(
         old.workflow.get("fields", {}), new.workflow.get("fields", {}), case.started_version, has
     )
@@ -638,6 +680,8 @@ async def impact(
         olds = {v: await _release(conn, v) for v in sorted({c.release_version for c in found})}
         valued = await _valued(conn, [c.id for c in found])
         counts = await tasks.case_counts(conn, [c.id for c in found], new.workflow)
+        recs = await recheck.records(conn, [c.id for c in found])
+        pending = await _pending_reopens(conn, [c.code for c in found])
     gate = asyncio.Semaphore(_PARALLEL)
     out = []
     for version, old in olds.items():
@@ -655,12 +699,29 @@ async def impact(
                     valued.get(c.id, set()),
                     gate,
                     counts.get(c.id),
+                    recs.get(c.id),
                 )
                 for c in mine
             )
         )
+        for r in assessed:
+            if r.code in pending:  # a later move first, and the old reopen would restart its work
+                r.problems.append("Its stage reopens from the last move first: move it once it has")
         out.append(FromRelease(version, list(assessed)))
     return Impact(new.version, out)
+
+
+async def _pending_reopens(conn: AsyncConnection, codes: list[str]) -> set[str]:
+    """The cases whose "Reopen the stage" from a move hasn't run yet (#367, `finish_reopens`)."""
+    rows = await conn.execute(
+        text(  # `->` on a move without rechecks (null, or json null) is null: no error
+            "select c from unnest(cast(:c as text[])) c where exists (select from"
+            " app.case_migrations m where m.rechecks -> c ->> 'choice' = 'reopen'"
+            " and m.rechecks -> c ->> 'outcome' is null)"
+        ),
+        {"c": codes},
+    )
+    return set(rows.scalars().all())
 
 
 # --- move -------------------------------------------------------------------------------------
@@ -697,12 +758,15 @@ class Move:
     `move_running` (issue 333)."""
     skipped: dict[str, list[Skipped]] = field(default_factory=dict)
     """Case code → the steps of `to_version` it never reaches (issue 333), as the move started."""
+    rechecks: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """Case code → its changed decisions as the owner settled them (#367, `settled`)."""
 
 
 _MOVE_COLUMNS = (
     "id, from_version, to_version, case_ids, batches, status, moved, started_at, finished_at,"
-    " started_by, skipped"
+    " started_by, skipped, rechecks"
 )
+Choice = Literal["keep", "reopen"]
 
 
 def _move(row: Mapping[str, Any]) -> Move:
@@ -721,10 +785,77 @@ def _move(row: Mapping[str, Any]) -> Move:
             code: [Skipped(**s) for s in steps]
             for code, steps in (row.get("skipped") or {}).items()
         },
+        rechecks=row.get("rechecks") or {},
     )
 
 
-def skipped_of(running: Iterable[Running]) -> dict[str, list[dict[str, str]]]:
+def reopen_target(
+    workflow: Mapping[str, Any], flow_key: str, rechecks: list[recheck.Recheck]
+) -> tuple[Mapping[str, Any], str | None]:
+    """The stage "Reopen the stage" reopens (#367): of the stages with changed decisions, the one
+    no other of them runs before (`after`), so reopening it reaches the rest; and why it can't be
+    reopened, when only Keep is offered: changed decisions in stages that run side by side (one
+    reopen reaches only one of them), or its own `run_if` now skipping it (a repair starts the
+    stage itself, past that rule)."""
+    stages = (tasks._flow(workflow, flow_key) or {"stages": []})["stages"]  # flat: keeps `via`
+    ruled = {x.stage for x in rechecks}
+    later = {k for o in ruled for k in cases._after(stages, o)}
+    roots = [s for s in stages if s["key"] in ruled - later]
+    first = roots[0] if roots else {}
+    if len(roots) > 1:
+        names = " and ".join(s.get("via_name") or s.get("name") or s["key"] for s in roots)
+        return first, f"{names} run side by side, and one reopen reaches only one of them"
+    if any(
+        x.kind == "run_if" and x.stage == first.get("key") and x.now == "Skipped" for x in rechecks
+    ):
+        return first, "its stage's rule now skips it"
+    return first, None
+
+
+def settled(
+    workflow: Mapping[str, Any], running: Iterable[Running], settle: Mapping[str, Choice]
+) -> dict[str, dict[str, Any]]:
+    """`app.case_migrations.rechecks` (#367): per case with changed decisions, the owner's choice
+    and the stage "Reopen the stage" reopens: the earliest stage a changed rule is in (in a
+    sub-flow: its use, as a repair reaches it)."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in running:
+        if not r.rechecks:
+            continue
+        first, why = reopen_target(workflow, r.flow, r.rechecks)
+        if settle[r.code] == "reopen" and why:
+            raise UnprocessableContent(f"{r.code}: {why}, so it can't be reopened: keep it")
+        out[r.code] = {
+            "choice": settle[r.code],
+            "stage": first.get("via") or first.get("key") or r.rechecks[0].stage,
+            "stage_name": first.get("via_name") or first.get("name") or r.rechecks[0].stage,
+            "rechecks": [x.__dict__ for x in r.rechecks],
+            "outcome": None,
+        }
+    return out
+
+
+async def reopen_stage(ctx: ClientContext, by: UUID, code: str, stage: str, reason: str) -> str:
+    """#367 "Reopen the stage" once the case moved: a repair `move` back to the stage (the stage
+    it is in starts again at its first step), or `reopen` at it once the case closed. What
+    happened, for the owner; never raises, so one case's failure doesn't stop the others."""
+    try:
+        async with ctx.db.connect() as conn:
+            case = (await tasks._cases_by_code(conn, [code])).get(code)
+        if case is None:
+            return "Not reopened: no such case"
+        action = "move" if await cases.status_of(ctx, case) == "open" else "reopen"
+        body = repair.RepairIn(action=action, stage=stage, reason=reason)
+        await repair.repair(ctx, by, "owner", code, body, restart_running=True)
+        return "Reopened"
+    except ApiError as e:
+        return f"Not reopened: {e.detail or e}"
+    except Exception as e:  # a transport error: say so, the next cases still run
+        log.warning("reopen failed", extra={"code": code, "error": repr(e)})
+        return "Not reopened: the process engine didn't answer; reopen it by hand"
+
+
+def skipped_of(running: Iterable[Running]) -> dict[str, list[dict[str, Any]]]:
     """`app.case_migrations.skipped` (issue 333): case code → its skipped steps, for the cases
     that skip any."""
     return {r.code: [s.__dict__ for s in r.skipped] for r in running if r.skipped}
@@ -737,13 +868,17 @@ async def start(
     by: UUID | None,
     *,
     to_version: int | None = None,
+    choices: Mapping[str, Choice] | None = None,
 ) -> Move:
     """Move `codes` (cases of `from_version`) to the active release: each must still move
     cleanly (409 otherwise, naming why), and no other move may be running (409). `by` is the
     owner who confirmed it, or None for the worker's move on publish (`auto_move`), which names
     the release it moves to (`to_version`): 409 unless that release is still the active one and
-    still chosen to move running sites."""
+    still chosen to move running sites. A case with changed decisions (issue 366) moves only once
+    `choices` holds the owner's choice for it (#367): keep what was decided, or reopen the stage
+    once the move finished (`refresh`)."""
     codes = sorted(set(codes))
+    choices = choices or {}
     if not codes:
         raise Conflict("Pick at least one case to move")
     slug = ctx.client.slug
@@ -782,9 +917,14 @@ async def start(
         stuck = [f"{r.code}: {'; '.join(r.problems)}" for r in running.values() if not r.moves]
         if stuck:
             raise Conflict("These cases can't move: " + " | ".join(stuck))
+        unsettled = [c for c, r in running.items() if r.rechecks and c not in choices]
+        if unsettled:
+            raise Conflict("Settle the changed decisions first: " + ", ".join(unsettled))
         async with ctx.db.connect() as conn:
             old = await _release(conn, from_version)
             new = await _release(conn, found.to_version)
+        # refuses a choice it can't carry out (422) before the engine changes anything
+        rechecks = settled(new.workflow, running.values(), choices)
         plans = await Plans.between(ctx.operaton, old, new)
         main_keys = {old.process_keys[r.flow] for r in running.values()}
         by_key: dict[str, list[str]] = {}
@@ -823,8 +963,8 @@ async def start(
                     await lock.execute(
                         text(
                             "insert into app.case_migrations (from_version, to_version, case_ids,"
-                            " batches, started_by, skipped) values (:f, :t, :ids,"
-                            " cast(:b as jsonb), :by, cast(:s as jsonb))"
+                            " batches, started_by, skipped, rechecks) values (:f, :t, :ids,"
+                            " cast(:b as jsonb), :by, cast(:s as jsonb), cast(:r as jsonb))"
                             f" returning {_MOVE_COLUMNS}"
                         ),
                         {
@@ -834,6 +974,7 @@ async def start(
                             "b": json.dumps([b.__dict__ for b in batches]),
                             "by": by,
                             "s": json.dumps(skipped_of(running.values())),
+                            "r": json.dumps(rechecks),
                         },
                     )
                 )
@@ -895,7 +1036,8 @@ async def auto_move(ctx: ClientContext) -> Counter[str]:
     One move per pass, as only one runs at a time (`case_migrations_one_running`). A pass that
     finds none to move clears the flag, and so does a move of this kind that Operaton stopped
     (it would only fail again: the owner looks at it under Running sites). Cases that can't move
-    stay on their release, listed there with their problems."""
+    stay on their release, listed there with their problems, and so do cases with a changed rule
+    that would decide otherwise now (issue 366): a person settles those (#367)."""
     async with ctx.db.connect() as conn:
         active = (
             await conn.execute(
@@ -918,7 +1060,7 @@ async def auto_move(ctx: ClientContext) -> Counter[str]:
         found = await impact(ctx, from_version=version)
         if found.to_version != active:  # a publish meanwhile: its own flag decides
             return Counter()
-        clean = [r.code for g in found.releases for r in g.cases if r.moves]
+        clean = [r.code for g in found.releases for r in g.cases if r.moves and not r.rechecks]
         if not clean:
             continue
         try:
@@ -993,6 +1135,16 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
     skipped = {code: [s.__dict__ for s in found] for code, found in move.skipped.items()}
     skipped = {code: steps for code, steps in skipped.items() if code in codes}
     status: Status = "failed" if any(b.failed for b in batches) else "done"
+    # #367: a case Operaton didn't move isn't reopened, nor in its activity (`moved` false); the
+    # worker reopens the others (`finish_reopens`), never this read, so a dropped request can't
+    # lose one
+    rechecks = {
+        code: s
+        if code in codes
+        else {**s, "moved": False}
+        | ({"outcome": "Not moved, so not reopened"} if s.get("choice") == "reopen" else {})
+        for code, s in move.rechecks.items()
+    }
     async with ctx.db.begin() as conn:
         if moved:
             await conn.execute(
@@ -1005,7 +1157,7 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
                     text(
                         "update app.case_migrations set status = :s, moved = :m,"
                         " finished_at = now(), batches = cast(:b as jsonb),"
-                        " skipped = cast(:sk as jsonb)"
+                        " skipped = cast(:sk as jsonb), rechecks = cast(:r as jsonb)"
                         " where id = :id and status = 'running'"
                         f" returning {_MOVE_COLUMNS}"
                     ),
@@ -1014,6 +1166,7 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
                         "m": len(moved),
                         "b": json.dumps([b.__dict__ for b in batches]),
                         "sk": json.dumps(skipped),
+                        "r": json.dumps(rechecks or None),
                         "id": move.id,
                     },
                 )
@@ -1024,6 +1177,77 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
     if row is None:  # another read finished it first
         return await _get(ctx, move.id)
     return _move(row)
+
+
+_PENDING = '$.* ? (@.choice == "reopen" && @.outcome == null)'
+_CLAIM_TIMEOUT = "10 minutes"
+
+
+async def finish_reopens(ctx: ClientContext) -> Counter[str]:
+    """#367 "Reopen the stage" for the cases a finished move took to its release. The worker runs
+    it each pass, never a request, so a dropped connection can't lose one. At most once a case:
+    each is claimed (`claimed_at`) before its repair, so two workers never restart a stage twice;
+    a claim whose worker died before writing the outcome is reported, not repeated, since a second
+    restart would throw away the work done since the first."""
+    out: Counter[str] = Counter()
+    async with ctx.db.connect() as conn:
+        rows = (
+            await conn.execute(
+                text(
+                    "select id, to_version, started_by, rechecks,"
+                    f" now() - interval '{_CLAIM_TIMEOUT}' as stale"
+                    " from app.case_migrations where status <> 'running'"
+                    " and started_by is not null and jsonb_path_exists(rechecks, :p)"
+                ),
+                {"p": _PENDING},
+            )
+        ).all()
+    for row in rows:
+        for code, entry in row.rechecks.items():
+            if entry.get("choice") != "reopen" or entry.get("outcome") is not None:
+                continue
+            claimed = entry.get("claimed_at")
+            if claimed is not None:
+                if datetime.fromisoformat(claimed) < row.stale:
+                    await _reopened(
+                        ctx,
+                        row.id,
+                        code,
+                        "Not known: reopening was cut off; check the case, and reopen the stage"
+                        " by hand if it didn't start again",
+                    )
+                    out["reopen_cut_off"] += 1
+                continue
+            async with ctx.db.begin() as conn:
+                won = (
+                    await conn.execute(
+                        text(
+                            "update app.case_migrations set rechecks = jsonb_set(rechecks,"
+                            " array[cast(:c as text), 'claimed_at'], to_jsonb(now()))"
+                            " where id = :id and rechecks->cast(:c as text)->>'outcome' is null"
+                            " and rechecks->cast(:c as text)->>'claimed_at' is null"
+                        ),
+                        {"id": row.id, "c": code},
+                    )
+                ).rowcount
+            if not won:  # another worker has it
+                continue
+            reason = f"Changed decision settled on the move {row.id} to v{row.to_version}: reopen"
+            outcome = await reopen_stage(ctx, row.started_by, code, entry["stage"], reason)
+            await _reopened(ctx, row.id, code, outcome)
+            out["reopened" if outcome == "Reopened" else "reopen_refused"] += 1
+    return out
+
+
+async def _reopened(ctx: ClientContext, move_id: UUID, code: str, outcome: str) -> None:
+    async with ctx.db.begin() as conn:
+        await conn.execute(
+            text(
+                "update app.case_migrations set rechecks = jsonb_set(rechecks,"
+                " array[cast(:c as text), 'outcome'], to_jsonb(cast(:o as text))) where id = :id"
+            ),
+            {"id": move_id, "c": code, "o": outcome},
+        )
 
 
 async def _get(ctx: ClientContext, move_id: UUID) -> Move:
@@ -1077,6 +1301,25 @@ class SkippedStepOut(BaseModel):
     task: str
     """The step's id."""
     name: str
+    would_run: bool = True
+    """Its own rules would run it on the case's values now (issue 366); False: its `skip_if` or
+    its stage's `run_if` skips it anyway, so reopening the stage wouldn't run it."""
+
+
+class RecheckOut(BaseModel):
+    """A changed rule the case passed that would decide otherwise now (issue 366)."""
+
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    kind: Literal["decision", "route", "skip_if", "run_if", "approval", "rule_table"]
+    rule: str
+    """The decision's key, the step's id (an approval step's is named by its approver), or the
+    stage's key."""
+    stage: str
+    was: str
+    """What it decided for the case, e.g. a branch's label."""
+    now: str
+    """What it would decide on the case's values now."""
 
 
 def _skipped_out(found: list[Skipped]) -> list[SkippedStepOut]:
@@ -1100,6 +1343,12 @@ class RunningOut(BaseModel):
     skipped: list[SkippedStepOut] = []
     """Steps of the active release it would never reach once moved (issue 333): new steps in a
     stage it finished, or earlier in the stage it is in."""
+    rechecks: list[RecheckOut] = []
+    """Changed rules it passed that would decide otherwise now (issue 366). Not empty: a move
+    on publish leaves it on its release, for a person to settle."""
+    keep_only: bool = False
+    """The stage "Reopen the stage" would reopen is one its rule now skips (issue 367): offer only
+    Keep."""
 
 
 class FromReleaseOut(BaseModel):
@@ -1117,10 +1366,37 @@ class MigrationImpactOut(BaseModel):
 
 
 class MoveIn(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True, extra="forbid")
+
     from_version: int = Field(ge=1)
     codes: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(
         min_length=1, max_length=500
     )
+    settle: dict[Annotated[str, Field(max_length=100)], Choice] = Field({}, max_length=500)
+    """Issue 367: case code → what to do with its changed decisions: `keep` what was decided, or
+    `reopen` the stage once it moved. Every case with rechecks needs one (409 otherwise); a code
+    not in `codes` is 422."""
+
+    @model_validator(mode="after")
+    def _settles_only_codes(self) -> "MoveIn":
+        if extra := sorted(set(self.settle) - set(self.codes)):
+            raise ValueError(f"settle names cases not in codes: {', '.join(extra)}")
+        return self
+
+
+class SettledOut(BaseModel):
+    """A case's changed decisions as the owner settled them on the move (issue 367)."""
+
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    choice: Choice
+    stage: str
+    """The stage `reopen` reopens."""
+    stage_name: str
+    rechecks: list[RecheckOut]
+    outcome: str | None = None
+    """`reopen`: "Reopened", or why not, once the worker reopened it (its next pass after the
+    move finished); null before, and for `keep`."""
 
 
 class BatchOut(BaseModel):
@@ -1152,6 +1428,9 @@ class MoveOut(BaseModel):
     skipped: dict[str, list[SkippedStepOut]] = {}
     """Case code → the steps of `to_version` it never reaches (issue 333); only the cases that
     skip any."""
+    rechecks: dict[str, SettledOut] = {}
+    """Case code → its changed decisions and the owner's choice (issue 367); only the cases with
+    any."""
 
 
 def _impact_out(found: Impact) -> MigrationImpactOut:
@@ -1170,6 +1449,8 @@ def _impact_out(found: Impact) -> MigrationImpactOut:
                         problems=r.problems,
                         notes=r.notes,
                         skipped=_skipped_out(r.skipped),
+                        rechecks=[RecheckOut(**x.__dict__) for x in r.rechecks],
+                        keep_only=r.keep_only,
                     )
                     for r in g.cases
                 ],
@@ -1185,6 +1466,7 @@ def _move_out(move: Move) -> MoveOut:
             **move.__dict__,
             "batches": [BatchOut(**b.__dict__) for b in move.batches],
             "skipped": {code: _skipped_out(found) for code, found in move.skipped.items()},
+            "rechecks": {code: SettledOut(**s) for code, s in move.rechecks.items()},
         }
     )
 
@@ -1205,8 +1487,10 @@ async def get_impact(
 @routes.post(MIGRATION, status_code=201)
 async def post_move(client_id: UUID, body: MoveIn, ctx: OwnedClient, owner: OwnerCtx) -> MoveOut:
     """Move the cases to the active release (a person confirms, never the agent): 409 when one
-    can't move any more or another move is running."""
-    return _move_out(await start(ctx, body.from_version, body.codes, owner.owner_id))
+    can't move any more, has changed decisions not settled, or another move is running."""
+    return _move_out(
+        await start(ctx, body.from_version, body.codes, owner.owner_id, choices=body.settle)
+    )
 
 
 @routes.get(MIGRATION + "/moves")

@@ -408,7 +408,7 @@ export interface paths {
         };
         /**
          * List Imports
-         * @description The 50 latest imports.
+         * @description The 50 latest imports, with who ran each: the Import page lists them with Undo.
          */
         get: operations["list_imports_app_admin_imports_get"];
         put?: never;
@@ -418,6 +418,27 @@ export interface paths {
          *     is the one saved for this kind and target, or one suggested from the headers.
          */
         post: operations["upload_app_admin_imports_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/imports/template": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Template
+         * @description An empty sheet for a flow's sites (`?flow=`) or a list's rows (`?list=`) that maps itself
+         *     on upload, with a drop-down on each column with options (issue 355).
+         */
+        get: operations["template_app_admin_imports_template_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -462,6 +483,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/imports/{import_id}/problems.xlsx": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Problems Xlsx
+         * @description The uploaded sheet with a Problem column, by the last dry run's mapping (issue 355).
+         */
+        get: operations["problems_xlsx_app_admin_imports__import_id__problems_xlsx_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/imports/{import_id}/run": {
         parameters: {
             query?: never;
@@ -494,9 +535,33 @@ export interface paths {
         put?: never;
         /**
          * Undo Import
-         * @description Remove what the import made, while nothing has been done on it since.
+         * @description Remove what the import made, while nothing has been done on it since; who undid it and
+         *     when are kept on the import. Refused while a batch of it is importing; the next batch then
+         *     finds it undone and stops.
          */
         post: operations["undo_import_app_admin_imports__import_id__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/imports/{import_id}/values": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Values
+         * @description The mapped select columns' distinct values (people: department and level), each with
+         *     its rows and the option it most likely is, for the admin to confirm (issue 355). A POST
+         *     because it reads the columns as mapped so far; it writes nothing.
+         */
+        post: operations["values_app_admin_imports__import_id__values_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2799,7 +2864,7 @@ export interface paths {
         /**
          * Post Move
          * @description Move the cases to the active release (a person confirms, never the agent): 409 when one
-         *     can't move any more or another move is running.
+         *     can't move any more, has changed decisions not settled, or another move is running.
          */
         post: operations["post_move_owner_clients__client_id__migration_post"];
         delete?: never;
@@ -4516,6 +4581,8 @@ export interface components {
              * @description Keys of pages whose blocks changed, added and removed pages included.
              */
             blocks: string[];
+            /** @description By brief item id (issue 352): what the agent asked, and the answers. */
+            brief: components["schemas"]["KeyChanges"];
             /** @description By field key. */
             fields: components["schemas"]["KeyChanges"];
             /** @description By rule table key (issue 228). */
@@ -4553,6 +4620,11 @@ export interface components {
         };
         /** DryRunOut */
         DryRunOut: {
+            /**
+             * Problems
+             * @default []
+             */
+            problems: components["schemas"]["ImportProblem"][];
             /** Ready */
             ready: number;
             /** Refused */
@@ -4674,9 +4746,10 @@ export interface components {
         EventOut: {
             /**
              * Action
-             * @description `repaired`: what was done; `stage` is its target.
+             * @description `repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
+             *     on a move with changed decisions, `keep` or `reopen` (of `stage`).
              */
-            action?: ("move" | "skip" | "reopen") | null;
+            action?: ("move" | "skip" | "reopen" | "keep") | null;
             /**
              * At
              * Format: date-time
@@ -4709,7 +4782,7 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed" | "escalated" | "broadcast";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed" | "escalated" | "broadcast" | "settled";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -4721,7 +4794,8 @@ export interface components {
             outcome?: ("approve" | "reject" | "send_back" | "close_case") | null;
             /**
              * Reason
-             * @description `repaired`, `corrected`: why.
+             * @description `repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
+             *     `label` is the release it moved to.
              */
             reason?: string | null;
             /** Stage */
@@ -5088,9 +5162,34 @@ export interface components {
             statuses: {
                 [key: string]: components["schemas"]["StatusMap"];
             };
+            /**
+             * Values
+             * @default {}
+             */
+            values: {
+                [key: string]: {
+                    [key: string]: string | null;
+                };
+            };
+        };
+        /** ImportOption */
+        ImportOption: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
         };
         /** ImportOut */
         ImportOut: {
+            /**
+             * Counts
+             * @default {}
+             */
+            counts: {
+                [key: string]: {
+                    [key: string]: number;
+                };
+            };
             /**
              * Created At
              * Format: date-time
@@ -5136,44 +5235,28 @@ export interface components {
                 [key: string]: string[];
             };
         };
+        /** ImportProblem */
+        ImportProblem: {
+            /** Count */
+            count: number;
+            /** Kind */
+            kind: string;
+            /** Message */
+            message: string;
+            /** Rows */
+            rows: number[];
+        };
         /** ImportStage */
         ImportStage: {
             /** Key */
             key: string;
             /** Name */
             name: string;
-        };
-        /** ImportSummary */
-        ImportSummary: {
             /**
-             * Created At
-             * Format: date-time
+             * Parallel
+             * @default []
              */
-            created_at: string;
-            /** Failed */
-            failed: number;
-            /** File Name */
-            file_name: string;
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Imported */
-            imported: number;
-            /**
-             * Kind
-             * @enum {string}
-             */
-            kind: "cases" | "people" | "list";
-            /** Skipped */
-            skipped: number;
-            /** Status */
-            status: string;
-            /** Target */
-            target: string | null;
-            /** Total */
-            total: number;
+            parallel: string[];
         };
         /** InviteAcceptIn */
         InviteAcceptIn: {
@@ -5530,6 +5613,16 @@ export interface components {
             codes: string[];
             /** From Version */
             from_version: number;
+            /**
+             * Settle
+             * @description Issue 367: case code → what to do with its changed decisions: `keep` what was decided, or
+             *     `reopen` the stage once it moved. Every case with rechecks needs one (409 otherwise); a code
+             *     not in `codes` is 422.
+             * @default {}
+             */
+            settle: {
+                [key: string]: "keep" | "reopen";
+            };
         };
         /** MoveOut */
         MoveOut: {
@@ -5551,6 +5644,15 @@ export interface components {
              * @description How many cases run on `to_version` now; null while running.
              */
             moved: number | null;
+            /**
+             * Rechecks
+             * @description Case code → its changed decisions and the owner's choice (issue 367); only the cases with
+             *     any.
+             * @default {}
+             */
+            rechecks: {
+                [key: string]: components["schemas"]["SettledOut"];
+            };
             /**
              * Skipped
              * @description Case code → the steps of `to_version` it never reaches (issue 333); only the cases that
@@ -5819,6 +5921,40 @@ export interface components {
              * @description Who may open the page (#56), as a nav item's; absent = whoever its nav items show to.
              */
             visible_to?: string[] | null;
+        };
+        /** PastImport */
+        PastImport: {
+            /** By */
+            by?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Failed */
+            failed: number;
+            /** File Name */
+            file_name: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Imported */
+            imported: number;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "cases" | "people" | "list";
+            /** Skipped */
+            skipped: number;
+            /** Status */
+            status: string;
+            /** Target */
+            target: string | null;
+            /** Total */
+            total: number;
         };
         /** PeopleOut */
         PeopleOut: {
@@ -6145,6 +6281,35 @@ export interface components {
             code: string;
             /** Event */
             event: string;
+        };
+        /**
+         * RecheckOut
+         * @description A changed rule the case passed that would decide otherwise now (issue 366).
+         */
+        RecheckOut: {
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "decision" | "route" | "skip_if" | "run_if" | "approval" | "rule_table";
+            /**
+             * Now
+             * @description What it would decide on the case's values now.
+             */
+            now: string;
+            /**
+             * Rule
+             * @description The decision's key, the step's id (an approval step's is named by its approver), or the
+             *     stage's key.
+             */
+            rule: string;
+            /** Stage */
+            stage: string;
+            /**
+             * Was
+             * @description What it decided for the case, e.g. a branch's label.
+             */
+            was: string;
         };
         /** Refused */
         Refused: {
@@ -6486,6 +6651,13 @@ export interface components {
             /** Flow */
             flow: string;
             /**
+             * Keep Only
+             * @description The stage "Reopen the stage" would reopen is one its rule now skips (issue 367): offer only
+             *     Keep.
+             * @default false
+             */
+            keep_only: boolean;
+            /**
              * Moves
              * @description True: it moves cleanly.
              */
@@ -6502,6 +6674,13 @@ export interface components {
              * @description Why it can't move.
              */
             problems: string[];
+            /**
+             * Rechecks
+             * @description Changed rules it passed that would decide otherwise now (issue 366). Not empty: a move
+             *     on publish leaves it on its release, for a person to settle.
+             * @default []
+             */
+            rechecks: components["schemas"]["RecheckOut"][];
             /**
              * Skipped
              * @description Steps of the active release it would never reach once moved (issue 333): new steps in a
@@ -6589,6 +6768,32 @@ export interface components {
             /** Required */
             required: boolean;
         };
+        /**
+         * SettledOut
+         * @description A case's changed decisions as the owner settled them on the move (issue 367).
+         */
+        SettledOut: {
+            /**
+             * Choice
+             * @enum {string}
+             */
+            choice: "keep" | "reopen";
+            /**
+             * Outcome
+             * @description `reopen`: "Reopened", or why not, once the worker reopened it (its next pass after the
+             *     move finished); null before, and for `keep`.
+             */
+            outcome?: string | null;
+            /** Rechecks */
+            rechecks: components["schemas"]["RecheckOut"][];
+            /**
+             * Stage
+             * @description The stage `reopen` reopens.
+             */
+            stage: string;
+            /** Stage Name */
+            stage_name: string;
+        };
         /** SheetIn */
         SheetIn: {
             /** Content */
@@ -6641,6 +6846,13 @@ export interface components {
              * @description The step's id.
              */
             task: string;
+            /**
+             * Would Run
+             * @description Its own rules would run it on the case's values now (issue 366); False: its `skip_if` or
+             *     its stage's `run_if` skips it anyway, so reopening the stage wouldn't run it.
+             * @default true
+             */
+            would_run: boolean;
         };
         /** StageDates */
         StageDates: {
@@ -7052,8 +7264,12 @@ export interface components {
             key: string;
             /** Label */
             label: string;
+            /** Options */
+            options?: components["schemas"]["UiOption"][] | null;
             /** Type */
             type: string;
+            /** Unit */
+            unit?: string | null;
         };
         /** UiFlow */
         UiFlow: {
@@ -7080,6 +7296,13 @@ export interface components {
              * @default []
              */
             statuses: components["schemas"]["UiStatus"][];
+        };
+        /** UiOption */
+        UiOption: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
         };
         /** UiRelease */
         UiRelease: {
@@ -7268,6 +7491,30 @@ export interface components {
             draft: string | null;
             /** Live */
             live: string | null;
+        };
+        /** ValueColumn */
+        ValueColumn: {
+            /** Column */
+            column: string;
+            /** Field */
+            field: string;
+            /** Label */
+            label: string;
+            /** Options */
+            options: components["schemas"]["ImportOption"][];
+            /** Values */
+            values: components["schemas"]["ValueMatch"][];
+        };
+        /** ValueMatch */
+        ValueMatch: {
+            /** Exact */
+            exact: boolean;
+            /** Rows */
+            rows: number;
+            /** Suggested */
+            suggested: string | null;
+            /** Value */
+            value: string;
         };
         /** WebhookOut */
         WebhookOut: {
@@ -8033,7 +8280,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ImportSummary"][];
+                    "application/json": components["schemas"]["PastImport"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -8068,6 +8315,36 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ImportOut"];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    template_app_admin_imports_template_get: {
+        parameters: {
+            query?: {
+                flow?: string | null;
+                list?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {
@@ -8146,6 +8423,35 @@ export interface operations {
             };
         };
     };
+    problems_xlsx_app_admin_imports__import_id__problems_xlsx_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     run_app_admin_imports__import_id__run_post: {
         parameters: {
             query?: never;
@@ -8195,6 +8501,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Count"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    values_app_admin_imports__import_id__values_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImportMapping"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ValueColumn"][];
                 };
             };
             /** @description Problem details (RFC 9457) */

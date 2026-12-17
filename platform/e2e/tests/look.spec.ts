@@ -2,28 +2,13 @@
 // app (the landing page and login, My work, the Sites list, a case with a task's form open), the
 // owner console with a client's agent dock, and the draft's preview the dock opens. A serious or critical axe finding fails;
 // each page's screenshot lands in test-results for the sign-off (platform/docs/design-qa.md).
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { audit, blocking, describe, settle, undecided } from "../axe";
+import { expect, test } from "@playwright/test";
+import { check, SCHEMES } from "../axe";
 import { client, openTask, owner, People, startCase } from "./support";
 
-const SCHEMES = ["light", "dark"] as const;
 const consoleUrl = `http://localhost:${process.env.E2E_CONSOLE_PORT ?? 5191}`;
 
 let code = "";
-
-/** The page's serious findings (the test fails on any); files its screenshot under `name`. The page
- * must be in `scheme`: a preference the user saved would otherwise win over the emulated one. */
-async function check(page: Page, info: TestInfo, name: string, scheme: (typeof SCHEMES)[number]): Promise<string[]> {
-  await expect(page.locator("html")).toHaveAttribute("data-mantine-color-scheme", scheme);
-  await settle(page);
-  await page.screenshot({ path: info.outputPath(`${name}.png`), fullPage: true });
-  const findings = await audit(page);
-  const minor = describe(findings.violations.filter((f) => !blocking(f)));
-  if (minor.length > 0) info.annotations.push({ type: "minor", description: `${name}: ${minor.join("; ")}` });
-  const unsure = describe(undecided(findings));
-  if (unsure.length > 0) info.annotations.push({ type: "contrast to check", description: `${name}: ${unsure.join("; ")}` });
-  return describe(findings.violations.filter(blocking)).map((f) => `${name}: ${f}`);
-}
 
 test.describe.configure({ mode: "serial" });
 

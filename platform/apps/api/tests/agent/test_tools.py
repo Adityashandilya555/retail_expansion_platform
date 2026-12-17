@@ -1225,6 +1225,10 @@ ARGS["apply_batch"] = sent(
 ARGS["get_flow"] = {"flow": "store_launch"}
 ARGS["list_changes"] = {"limit": 5}
 ARGS["undo_change"] = {}
+ARGS |= {  # #352: test_set_brief_* runs them
+    "set_brief": sent("set_brief", {"items": []}),
+    "get_brief": {},
+}
 ARGS |= {  # #351: test_add_object_views_* and test_add_department_page_* run them
     "add_object_views": sent("add_object_views", {"flow": "store_launch"}),
     "add_department_page": sent("add_department_page", {"key": "legal"}),
@@ -4762,3 +4766,130 @@ def test_the_list_and_case_pages_object_views_adds_never_share_a_key(held: Simpl
         op["value"]["key"] for op in object_views(doc, "vendor") if op["path"] == "/apps/pages/-"
     ]
     assert added == ["vendor_list", "vendor_case"]  # before the fix: vendor_list twice
+
+
+# --- #352: the brief ------------------------------------------------------------------------------
+
+
+def brief_item(i: str, state: str = "open", answer: str | None = None) -> Doc:
+    return {"id": i, "part": "approvals", "ask": f"Who approves {i}?", "state": state,
+            "answer": answer, "refs": []}  # fmt: skip
+
+
+def test_set_brief_upserts_by_id_is_logged_undoable_and_diffed(held: SimpleNamespace) -> None:
+    undoable(held)
+    before = copy.deepcopy(held.doc)
+    first = call(
+        held, "set_brief", sent("set_brief", {"items": [brief_item("capex"), brief_item("audit")]})
+    )
+    assert first["ok"] and first["summary"] == "Brief: capex open, audit open", first
+    answered = brief_item("capex", "answered", "The CFO above ₹50 L")
+    assert call(held, "set_brief", sent("set_brief", {"items": [answered]}))["ok"]
+    assert [(i["id"], i["state"]) for i in held.doc["brief"]["items"]] == [
+        ("capex", "answered"),
+        ("audit", "open"),
+    ]
+    assert held.doc["brief"]["items"][0]["answer"] == "The CFO above ₹50 L"
+    assert "answer" not in held.doc["brief"]["items"][1]  # null is left out
+    assert [c["tool"] for c in held.log] == ["set_brief", "set_brief"]
+    read = call(held, "get_brief", {})
+    assert read["summary"] == "The brief: 2 items, 1 open (audit)"
+    diffed = call(held, "diff_vs_live", {})["data"]["brief"]
+    assert diffed == {"added": ["audit", "capex"], "removed": [], "changed": []}
+    assert call(held, "undo_change", {})["ok"]
+    assert call(held, "undo_change", {})["ok"]
+    assert held.doc == before
+
+
+def test_an_open_brief_item_stops_publish_and_an_answered_one_doesnt(held: SimpleNamespace) -> None:
+    from zm_api import publish
+    from zm_api.errors import UnprocessableContent
+
+    held.doc["brief"] = {"items": [brief_item("capex")]}
+    with pytest.raises(UnprocessableContent) as e:
+        publish._compile("pilot-local", held.doc, [], {}, gaps=True)
+    assert [x.path for x in e.value.errors or []] == ["brief.items[0]"]
+    assert "'capex'" in (e.value.errors or [])[0].message
+    assert "brief_open" in [g["rule"] for g in call(held, "next_steps", {})["gaps"]]
+    for state in ("answered", "default", "not_needed"):
+        held.doc["brief"]["items"][0]["state"] = state
+        publish._compile("pilot-local", held.doc, [], {}, gaps=True)
+
+
+# --- #353: phases -----------------------------------------------------------------------------
+
+
+def test_next_steps_on_a_blank_draft_with_open_brief_items_is_phase_1_asking_them(
+    held: SimpleNamespace,
+) -> None:
+    from zm_api.templates import load_templates
+
+    held.doc = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == "blank"))
+    open_ = [brief_item("who_starts"), brief_item("capex")]
+    held.doc["brief"] = {"items": [*open_, brief_item("audit", "not_needed")]}
+    steps = call(held, "next_steps", {})
+    assert steps["phase"] == 1
+    assert steps["ask"] == [{k: i[k] for k in ("id", "part", "ask")} for i in open_]
+    assert "work on phase 1, Brief" in steps["summary"]
+    assert "ask the owner 2 open questions in one message" in steps["summary"]
+    assert [p["name"] for p in steps["phases"]][:2] == ["Brief", "Lifecycle"]
+    assert [g["rule"] for g in steps["phases"][0]["gaps"]] == ["brief_open", "brief_open"]
+
+
+def test_next_steps_for_a_flow_without_its_pages_is_phase_6_naming_add_object_views(
+    held: SimpleNamespace,
+) -> None:
+    apps = held.doc["apps"]
+    apps["pages"] = [p for p in apps["pages"] if p["key"] != "sites"]
+    apps["nav"] = [n for n in apps["nav"] if n["page"] != "sites"]
+    steps = call(held, "next_steps", {})
+    assert steps["phase"] == 6 and steps["ask"] == []
+    [gap] = [g for g in steps["phases"][5]["gaps"] if g["severity"] == "error"]
+    assert gap["rule"] == "flow_list_page" and "add_object_views" in gap["tool"]
+    assert "work on phase 6, Views" in steps["summary"]
+
+
+def test_with_nothing_stopping_publish_the_phase_is_null(held: SimpleNamespace) -> None:
+    steps = call(held, "next_steps", {})
+    assert steps["phase"] is None and steps["ask"] == []
+    assert "work on phase" not in steps["summary"]
+
+
+def test_unproved_paths_are_phase_7_warnings_beside_their_scripts(held: SimpleNamespace) -> None:
+    """#353 with #354: the proof gaps sit in phase 7 (Proof) as warnings, so they never make the
+    current phase; `scripts` still gives a skeleton for each."""
+    steps = call(held, "next_steps", {})
+    proof = steps["phases"][6]
+    assert proof["name"] == "Proof"
+    unproved_ids = {g["message"].split()[1] for g in proof["gaps"] if g["rule"] == "paths_proved"}
+    assert "flow:store_launch:normal" in unproved_ids
+    assert all(g["severity"] == "warning" for g in proof["gaps"])
+    assert steps["phase"] is None
+    assert {s["id"] for s in steps["scripts"]} == unproved_ids
+
+
+def test_add_object_views_fills_an_empty_case_page_and_heads_a_headless_one(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 350 comment: a case page with no block drew a blank screen. add_object_views used to
+    skip any flow with a case page; now it fills an empty one, and puts case_header above the
+    blocks of one that has others but no header. Coverage then has no flow_case_page gap."""
+    pages = held.doc["apps"]["pages"]
+    at = next(i for i, p in enumerate(pages) if p["layout"] == "case")
+    pages[at]["regions"] = {"header": [], "tasks": []}
+    assert "flow_case_page" in page_errors(held.doc)
+    assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
+    filled = held.doc["apps"]["pages"][at]
+    assert [b["block"] for r in filled["regions"].values() for b in r] == [
+        "case_header", "case_fields", "case_tasks",
+    ]  # fmt: skip
+    assert "flow_case_page" not in page_errors(held.doc)
+    # a page with blocks but no header keeps them, under a new case_header
+    filled["regions"] = {"header": [], "tasks": [{"block": "case_tasks"}]}
+    assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
+    regions = held.doc["apps"]["pages"][at]["regions"]
+    assert [b["block"] for b in regions["header"]] == ["case_header"]
+    assert regions["tasks"] == [{"block": "case_tasks"}]
+    assert "flow_case_page" not in page_errors(held.doc)
+    again = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
+    assert again["summary"] == "Nothing changed"

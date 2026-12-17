@@ -111,6 +111,9 @@ def test_seed_writes_a_fresh_password_per_user_to_a_private_file(
     written = json.loads(out.read_text())["clients"]
     assert written["qsr"]["code"] == "QSR-LOCAL"
     assert set(written["qsr"]["users"]) == set(module.CLIENTS["qsr"][2])
+    # only the client admin role is one (#356's import)
+    admins = {u["e"] for db in contexts.values() for u in db.db.updates if u["a"]}
+    assert admins == {"pilot.cadmin1@e2e.test"}
     legal3 = written["qsr"]["users"]["legal3"]
     assert legal3["email"] == "qsr.legal3@e2e.test" and legal3["name"] == "E2E Legal L3"
     assert {
@@ -125,6 +128,7 @@ def test_seed_writes_a_fresh_password_per_user_to_a_private_file(
         "sql": "update",
         "h": f"hashed:{legal3['password']}",
         "n": "E2E Legal L3",
+        "a": False,
         "e": legal3["email"],
     } in updates
     # the owner: upserted into the control plane with a fresh password of its own
