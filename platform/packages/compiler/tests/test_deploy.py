@@ -2032,10 +2032,11 @@ def test_an_ending_watch_ends_the_stage_rejected_and_a_later_stage_decides(rest,
     data["flows"][0]["stages"][1]["run_if"] = {"stage": "bd", "is": "rejected"}
     release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
     deploy(release, "exit-watch-end-test")
-    high, _ = _exit_case(rest, release, bud_total=None)
+    high, high_id = _exit_case(rest, release, bud_total=None)
     _submit(rest, high, "bd_task", bud_total=6_000_000)
     found = eventually(lambda: _open_keys(rest, high), lambda k: k == ["legal_review"])
     assert found == ["legal_review"]  # bd_revise is gone, and Legal runs
+    assert main_variable(rest, high_id, "bd_result") == ["rejected"]  # the case page reads it
 
     low, main_id = _exit_case(rest, release, bud_total=None)
     _submit(rest, low, "bd_task", bud_total=3_000_000)
@@ -2074,6 +2075,8 @@ def test_a_closing_watch_runs_the_cleanup_of_the_stages_done_before(rest, deploy
         lambda: main_variable(rest, main_id, "case_status"), lambda s: s == ["closed:legal"]
     )
     assert status == ["closed:legal"]
+    assert _open_keys(rest, business_key) == []
+    assert rest.get("/process-instance", params={"businessKey": business_key}).json() == []
 
 
 # --- #409: a stage waits for one step of another (a milestone) ----------------------------------
