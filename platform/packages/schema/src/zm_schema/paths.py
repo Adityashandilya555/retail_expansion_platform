@@ -12,18 +12,24 @@ passed, each step's outcome, the case's status). Ids:
   sandbox refuses `refused` otherwise);
 - `reject:<task>:<on_reject>`: an approval rejected (`close_case`, `end_stage` or the task the
   case goes back to);
-- `approval:<task>:<n>:above|below`: a conditional approval step (`when`) needed, or not.
+- `approval:<task>:<n>:above|below`: a conditional approval step (`when`) needed, or not;
+- `rule:<table>:<n>`: row n (from 1) of a rule table a rule step uses (#389), proved only by a
+  `test_rule_table` record, never by a case's run. Its script is that tool's arguments.
 
 The engine names activities as the compiler does: a step by its id, an approval step by
 `approvals.step_ids`, its `when` gateway `<step>_when`. Reads the document defensively, as
 coverage does."""
 
+import itertools
+import math
 from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from zm_schema.approvals import step_ids
 from zm_schema.errors import join
+from zm_schema.models import FieldDef, RuleTable
+from zm_schema.rules import table_problems
 from zm_schema.versioning import SchemaVersionError, upgrade
 
 Doc = Mapping[str, Any]
@@ -51,9 +57,25 @@ class PathDef:
     """What the skeleton script still needs."""
     script: dict[str, Any]
     test: Callable[[Run], bool] = field(repr=False, compare=False)
+    tool: str = "simulate_case"
+    """The agent tool that runs `script` and records the proof."""
 
     def as_dict(self) -> dict[str, Any]:
-        return {"id": self.id, "flow": self.flow, "hint": self.hint, "script": self.script}
+        return {
+            "id": self.id,
+            "flow": self.flow,
+            "tool": self.tool,
+            "hint": self.hint,
+            "script": self.script,
+        }
+
+    @property
+    def what(self) -> str:
+        """The path in words, for a gap or a Publish warning."""
+        if self.id.startswith("rule:"):
+            _, table, row = self.id.rsplit(":", 2)
+            return f"row {row} of rule table '{table}'"
+        return f"path {self.id}"
 
 
 def _list(v: Any) -> list[Any]:
@@ -142,11 +164,191 @@ def paths(doc: Doc) -> list[PathDef]:
                 lambda r, key=key: r.flow == key and r.case_status == "completed",
             )
         ]
+        tables: list[str] = []
         for where, stage in _stages(doc, {**flow, "_index": fi}):
             found += _items(key, f"{where}.tasks", stage.get("tasks"), auto, script)
+            tables += _rules_used(stage.get("tasks"))
+        for table in dict.fromkeys(tables):
+            found += _rule_rows(doc, key, table)
         for p in found:
             seen.setdefault(p.id, p)
     return list(seen.values())
+
+
+def _rules_used(items: Any) -> list[str]:
+    """The rule tables the rule steps inside `items` look up, nested blocks included."""
+    out: list[str] = []
+    for it in _list(items):
+        it = _dict(it)
+        if (rule := _str(it.get("rule"))) is not None and "performer" not in it:
+            out.append(rule)
+        for lane in _list(it.get("lanes")):
+            out += _rules_used(lane)
+        for b in _list(it.get("branches")):
+            out += _rules_used(_dict(b).get("steps"))
+        out += _rules_used(it.get("otherwise")) + _rules_used(it.get("steps"))
+    return out
+
+
+# --- #389: a rule table's rows -------------------------------------------------------------------
+
+COMBINATIONS = 500
+"""At most this many sets of values are tried for a row of a `first` table."""
+
+
+def _rule_rows(doc: Doc, flow: str, key: str) -> list[PathDef]:
+    """A path per row of table `key` (one a rule step of `flow` uses), each with the values of a
+    `test_rule_table` call that matches it; none for a row an earlier one hides (a warning of the
+    table's own)."""
+    table = _dict(_dict(doc.get("rules")).get(key))
+    inputs = [i for i in _list(table.get("inputs")) if isinstance(i, str)]
+    fields = _dict(doc.get("fields"))
+    types = [_str(_dict(fields.get(i)).get("type")) or "" for i in inputs]
+    options = [_options(fields.get(i)) for i in inputs]
+    rows = [[_dict(c) for c in _list(_dict(r).get("when"))] for r in _list(table.get("rows"))]
+    first = table.get("hit", "first") == "first"
+    hidden = _hidden(doc, key)
+    out: list[PathDef] = []
+    for n, row in enumerate(rows):
+        if n in hidden or len(row) != len(inputs):
+            continue
+        earlier = rows[:n] if first else []
+        values, clear = _row_values(rows, n, earlier, types, options)
+        hint = f"test_rule_table with values that match row {n + 1}"
+        if not clear:
+            hint += f": rows before {n + 1} match these values, choose values only row {n + 1} does"
+        if any(o is None and t == "select" for o, t in zip(options, types, strict=True)):
+            hint += " (a select whose options come from a list is left null: pick one)"
+        out.append(
+            PathDef(
+                f"rule:{key}:{n + 1}",
+                flow,
+                join(f"rules.{key}.rows", n),
+                hint,
+                {"key": key, "values": dict(zip(inputs, values, strict=True))},
+                lambda r: False,  # a case's run never proves a row: a test_rule_table record does
+                "test_rule_table",
+            )
+        )
+    return out
+
+
+def _options(f: Any) -> list[str] | None:
+    """A select's option ids; None when they come from a data list (`options_from`)."""
+    f = _dict(f)
+    if f.get("options_from") is not None:
+        return None
+    return [o for x in _list(f.get("options")) if (o := _str(_dict(x).get("id"))) is not None]
+
+
+def _hidden(doc: Doc, key: str) -> set[int]:
+    """The rows (from 0) the table's own check says are never reached; none when it can't run."""
+    try:
+        table = RuleTable.model_validate(_dict(doc.get("rules")).get(key))
+        fields = _dict(doc.get("fields"))
+        typed = {i: FieldDef.model_validate(fields[i]) for i in table.inputs}
+        found = table_problems(table, typed, set())
+    except (KeyError, TypeError, ValueError):
+        return set()
+    return {int(p.path[5:-1]) for p in found if p.warning and p.path.startswith("rows[")}
+
+
+def _row_values(
+    rows: list[list[Mapping[str, Any]]],
+    n: int,
+    earlier: list[list[Mapping[str, Any]]],
+    types: list[str],
+    options: list[list[str] | None],
+) -> tuple[list[Any], bool]:
+    """Values matching row `n` and, in a `first` table, no earlier row; False with the plain
+    values when none found does."""
+    picks = [
+        _candidates(cell, t, opts, [r[i] for r in rows if i < len(r)])
+        for i, (cell, t, opts) in enumerate(zip(rows[n], types, options, strict=True))
+    ]
+    plain = [p[0] if p else None for p in picks]
+    if not earlier:
+        return plain, _row_hits(rows[n], types, plain)
+    for values in itertools.islice(itertools.product(*picks), COMBINATIONS):
+        if not any(_row_hits(r, types, values) for r in earlier):
+            return list(values), True
+    return plain, False
+
+
+def _number(x: Any) -> bool:
+    return isinstance(x, int | float) and not isinstance(x, bool)
+
+
+def _candidates(
+    cell: Mapping[str, Any], ftype: str, options: list[str] | None, column: list[Any]
+) -> list[Any]:
+    """Values matching `cell`, the plain one first: its value, a range's low end, the bound past
+    `gt` / `lt`, then every other bound in the column (and one past it) that the cell matches."""
+    op, x = cell.get("op", "any"), cell.get("value")
+    if op == "any":
+        return [None]
+    if op in ("is_true", "is_false"):
+        return [op == "is_true"]
+    if op in ("eq", "in") and ftype not in ("number", "currency", "percent", "rating", "computed"):
+        return list(x) if isinstance(x, list) else [x]
+    if op in ("ne", "not_in"):
+        named = set(x) if isinstance(x, list) else {x}
+        if ftype == "select":
+            left = [o for o in options or [] if o not in named]
+            return left or [None]
+        return [f"{next(iter(named))}-other"]
+    plain = {
+        "eq": x, "gte": x, "lte": x,
+        "gt": _past(x, 1) if _number(x) else x, "lt": _past(x, -1) if _number(x) else x,
+    }.get(op, x[0] if isinstance(x, list) and x else x)  # fmt: skip
+    bounds: list[Any] = []
+    for c in column:
+        v = _dict(c).get("value")
+        for b in v if isinstance(v, list) else [v]:
+            if _number(b):
+                bounds += [b, _past(b, -1), _past(b, 1)]
+    more = [b for b in dict.fromkeys(bounds) if b != plain and _hits(cell, b)]
+    return [v for v in (plain, *more) if _hits(cell, v)] or [plain]
+
+
+def _past(x: float, step: int) -> float:
+    """A number past `x` (one more or less), even where adding 1 rounds back to `x` (a float
+    beyond 2**53): then the next representable float that way."""
+    y = x + step
+    return y if y != x else math.nextafter(x, math.inf * step)
+
+
+def _row_hits(row: list[Mapping[str, Any]], types: list[str], values: Any) -> bool:
+    return len(row) == len(values) and all(map(_hits, row, values))
+
+
+def _hits(cell: Mapping[str, Any], v: Any) -> bool:
+    """Whether value `v` matches `cell`, as the compiled DMN unary test does: a null only `any`."""
+    op, x = _dict(cell).get("op", "any"), _dict(cell).get("value")
+    if op == "any":
+        return True
+    if v is None:
+        return False
+    if op in ("is_true", "is_false"):
+        return v is (op == "is_true")
+    if op == "eq":
+        return v == x
+    if op == "ne":
+        return v != x
+    if op == "in":
+        return v in _list(x)
+    if op == "not_in":
+        return v not in _list(x)
+    if not _number(v):
+        return False
+    try:
+        if op == "between":
+            return bool(x[0] <= v <= x[1])
+        return bool(
+            {"gt": v > x, "gte": v >= x, "lt": v < x, "lte": v <= x}.get(op, False)
+        )  # fmt: skip
+    except (TypeError, IndexError, KeyError):
+        return False
 
 
 def _items(
