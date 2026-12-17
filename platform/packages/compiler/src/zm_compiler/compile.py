@@ -169,6 +169,7 @@ class _Compiler:
         self.results = any(
             st.run_if is not None
             or any(t.approval and t.approval.on_reject != "close_case" for t in _tasks(st))
+            or any(w.then.end_stage for w in st.watch)  # #392: an exit watch's result
             for st in every
         )
         """#216: stages set `<stage>_result`. Off when nothing reads or sets one, so such a
@@ -738,6 +739,7 @@ class _Compiler:
             listeners=[] if w.repeat else [("start", set_flag)],
         )
         outer, p.scope = p.scope, sid
+        exits = w.then.exits
         start = p.node(
             watch_start(w.key),
             "start",
@@ -745,7 +747,13 @@ class _Compiler:
             condition=f"${{{cond}}}",
             # the engine takes one name: a rule over several fields runs on every write
             variable=read[0] if len(read) == 1 else None,
+            # #392: an exit criterion cancels the stage's other work, then ends as a reject does
+            **({"interrupting": True} if exits else {}),
         )
+        if exits:
+            p.flow(start, self.rejected("close_case" if exits == "case" else "end_stage"))
+            p.scope = outer
+            return
         end = p.node(watch_end(w.key), "end", "Done")
         step = w.then.add_step
         if step is None:  # notify: the worker reads the start event from history

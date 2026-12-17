@@ -1262,8 +1262,8 @@ class NewWatch(_Edit):
     flow: str
     """Flow key, from get_overview."""
     stage: str | None
-    """The stage whose watch it is (needed to add a step); null: the whole flow's (it runs in each
-    stage whose forms fill a field it reads)."""
+    """The stage whose watch it is (needed to add a step or to end things); null: the whole
+    flow's (it runs in each stage whose forms fill a field it reads, and only notifies)."""
     key: str
     """Unique in the draft: a letter, then letters, digits or `_`."""
     when: dict[str, Any]
@@ -1271,10 +1271,15 @@ class NewWatch(_Edit):
     "gt", "value": 5000000}`. It fires when a submit or a correction leaves it holding."""
     add_step: NewTask | None
     """The step it opens at once, beside the stage's own steps (the stage waits for it too); null
-    when it notifies."""
+    when it does something else."""
     notify: list[dict[str, Any]] | None
     """Whom it tells, `[{"to": ..., "channel": "email" | "in_app"}]`, `to` as in a flow's notify
-    rules (not `performer`); null when it adds a step."""
+    rules (not `performer`); null when it does something else."""
+    ends: Literal["case", "stage"] | None
+    """Exit criterion (#392): `case` closes the case as a reject with close_case does (cleanup
+    of finished stages included); `stage` ends the stage with the result `rejected` (later
+    stages decide with run_if). The stage's other open steps are cancelled. A stage's watch
+    only, once per case; null when it does something else."""
     repeat: bool
     """False: once per case. True: each time a write leaves the rule holding (one field only)."""
 
@@ -1291,6 +1296,8 @@ class WatchChanges(_Edit):
     """Replaces what it does with this step; null keeps it."""
     notify: list[dict[str, Any]] | None
     """Replaces what it does with these notices; null keeps it."""
+    ends: Literal["case", "stage"] | None
+    """Replaces what it does: close the case or end the stage (#392); null keeps it."""
     repeat: bool | None
     """Null keeps it."""
 
@@ -2708,15 +2715,19 @@ def _watch(doc: Doc, a: WatchChanges | WatchRef) -> tuple[str, Doc]:
     return f"{at}/watch/{i}", found[i]
 
 
-def _then(add_step: NewTask | None, notify: list[dict[str, Any]] | None) -> Doc:
-    if (add_step is None) == (notify is None):
-        raise UnprocessableContent("A watch does one thing: give add_step or notify")
+def _then(
+    add_step: NewTask | None, notify: list[dict[str, Any]] | None, ends: str | None = None
+) -> Doc:
+    if sum(x is not None for x in (add_step, notify, ends)) != 1:
+        raise UnprocessableContent("A watch does one thing: give add_step, notify or ends")
+    if ends is not None:
+        return {"close_case": True} if ends == "case" else {"end_stage": True}
     return {"add_step": _new([add_step])[0]} if add_step else {"notify": notify}
 
 
 def add_watch(doc: Doc, a: NewWatch) -> Patch:
     at = _watches(doc, a.flow, a.stage)
-    watch = {"key": a.key, "when": _rule(a.when), "then": _then(a.add_step, a.notify)}
+    watch = {"key": a.key, "when": _rule(a.when), "then": _then(a.add_step, a.notify, a.ends)}
     watch |= {"repeat": True} if a.repeat else {}
     if "watch" in JsonPointer(at).resolve(doc):
         return [{"op": "add", "path": f"{at}/watch/-", "value": watch}]
@@ -2728,8 +2739,8 @@ def update_watch(doc: Doc, a: WatchChanges) -> Patch:
     new = dict(watch)
     if a.when is not None:
         new["when"] = _rule(a.when)
-    if a.add_step is not None or a.notify is not None:
-        new["then"] = _then(a.add_step, a.notify)
+    if a.add_step is not None or a.notify is not None or a.ends is not None:
+        new["then"] = _then(a.add_step, a.notify, a.ends)
     if a.repeat is not None:
         new.pop("repeat", None)
         new |= {"repeat": True} if a.repeat else {}
@@ -4675,14 +4686,18 @@ TOOLS: dict[str, Tool] = {
     ),
     "add_watch": Tool(
         "Add a watch rule (issue 249): when a value changes mid-stage and the rule starts to hold,"
-        " open a step at once (a stage's watch) or notify people. Once per case unless repeat.",
+        " open a step at once (a stage's watch), notify people, or end things (a stage's watch,"
+        " #392): close the case or end the stage, the stage's other open steps cancelled. It also"
+        " fires as its stage starts if the rule already holds. Once per case unless repeat (never"
+        " for one that ends things; a stage run again after a move doesn't fire it again).",
         NewWatch,
         edit=add_watch,
         summary=lambda a: f"Added watch: {a.key}",
         strict=False,
     ),
     "update_watch": Tool(
-        "Change a watch rule's rule, what it does, or repeat; null keeps a value.",
+        "Change a watch rule's rule, what it does (add_step, notify or ends), or repeat; null"
+        " keeps a value.",
         WatchChanges,
         edit=update_watch,
         summary=lambda a: f"Updated watch: {a.key}",
