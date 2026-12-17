@@ -1644,6 +1644,24 @@ class Brief(_Model):
 # ── document ────────────────────────────────────────────────────────────────
 
 
+class MatrixCheck(_Model):
+    """When a group of conditions counts as a matrix a rule table should hold (#388)."""
+
+    min_conditions: Annotated[int, Field(ge=2, le=50)] = 4
+    """A decision's branches, a task's routes or a chain's conditional steps: at least this many."""
+    min_fields: Annotated[int, Field(ge=1, le=10)] = 2
+    """Read over at least this many fields."""
+    enabled: bool = True
+    """False: the client wants no `condition_matrix` advice at all."""
+
+
+class Checks(_Model):
+    """The client's settings for the build checks (#388): advice the agent and Publish give,
+    tuned to the client's own policy. Data, never compiled."""
+
+    condition_matrix: MatrixCheck = MatrixCheck()
+
+
 class WorkflowV1(_Model):
     """One client's `workflow.json` (the class keeps its v1 name; documents are schema v6)."""
 
@@ -1669,6 +1687,8 @@ class WorkflowV1(_Model):
     """Events from outside (issue 244): webhooks a wait step can wait for."""
     brief: Brief = Brief()
     """What the agent asked the owner and the answers (#352): data, never compiled."""
+    checks: Checks = Checks()
+    """The build checks' settings (#388): data, never compiled."""
 
     @model_validator(mode="after")
     def _semantics(self, info: ValidationInfo) -> "WorkflowV1":

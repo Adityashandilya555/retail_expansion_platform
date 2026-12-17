@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from zm_api import agent_eval as ev
+from zm_schema import coverage
 
 from ..test_sandbox_integration import engine  # noqa: F401 (autouse: the sandbox to walk on)
 from .test_tools import SLOT, call, held, sent  # noqa: F401 (held: the draft kept in memory)
@@ -487,6 +488,8 @@ def solved(held: SimpleNamespace, case: ev.Case) -> tuple[Doc, ev.Outcome]:  # n
 def test_the_agents_tools_can_pass_each_new_case(held: SimpleNamespace, case: ev.Case) -> None:  # noqa: F811
     start, outcome = solved(held, case)
     assert ev.grade(case, start, outcome) == []
+    # #388: no solution is a matrix of conditions, so the warning has no false positive here
+    assert [g for g in coverage(outcome.doc) if g.rule == "condition_matrix"] == []
 
 
 @pytest.mark.integration
