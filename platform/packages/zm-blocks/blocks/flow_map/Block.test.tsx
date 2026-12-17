@@ -68,7 +68,7 @@ test("S3-54: a sub-flow's stages carry its name", async () => {
   expect(await stages()).toEqual(["A: 0 open", "KYC: B, after A: 0 open"]);
 });
 
-test("#409: a stage waiting for one step of another names that step", async () => {
+test("issue 409: a stage waiting for one step of another names that step", async () => {
   const [flow] = sampleUi.flows;
   if (!flow) throw new Error("no flow");
   const ui = {

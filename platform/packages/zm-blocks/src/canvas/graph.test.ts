@@ -149,7 +149,7 @@ describe("period", () => {
   });
 });
 
-it("reads a milestone as its stage and names the step it waits for (#409)", () => {
+it("reads a milestone as its stage and names the step it waits for (issue 409)", () => {
   const doc = {
     schema_version: 6,
     org: { departments: [{ key: "ops", name: "Operations", levels: [{ n: 1, name: "Executive" }] }] },

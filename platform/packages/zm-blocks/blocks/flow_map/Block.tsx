@@ -124,7 +124,7 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
   }));
   // an arrowhead on each: which stage waits for which
   const edges: Edge[] = flow.stages.flatMap((s) =>
-    // a milestone (#409): the arrow names the one step this stage waits for
+    // a milestone (issue 409): the arrow names the one step this stage waits for
     s.after.map((a) => ({ id: `${a}->${s.key}`, source: a, target: s.key, markerEnd: { type: MarkerType.ArrowClosed }, label: s.milestones?.[a] })),
   );
   const columns = Math.max(...[...positions.values()].map((p) => p.x)) / (WIDTH + GAP_X) + 1;

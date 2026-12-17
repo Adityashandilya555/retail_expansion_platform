@@ -22,7 +22,7 @@ export type Step = {
 };
 type Block = { key: string; name?: string; lanes?: Item[][]; branches?: { label: string; when?: unknown; steps: Item[] }[]; otherwise?: Item[]; for_each?: string; steps?: Item[] };
 export type Item = Step | Block;
-/** `after` holds stage keys; a milestone (#409) waits only for one step of its stage: `steps` maps that stage to the step. */
+/** `after` holds stage keys; a milestone (issue 409) waits only for one step of its stage: `steps` maps that stage to the step. */
 export type Stage = { key: string; name: string; short?: string; icon?: string; department: string; after: string[]; steps?: Record<string, string>; tasks: Item[]; sla_days?: number; run_if?: unknown };
 type After = (string | { stage: string; step: string; outcome?: string | null })[];
 type RawStage = Omit<Stage, "after" | "steps"> & { after?: After };
@@ -168,7 +168,7 @@ export function describeStep(wf: Workflow, flow: Flow, s: Step): Row[] {
     ["Skipped", !!s.skip_if && "When its condition is met"],
   ]);
 }
-/** What `s` waits for in stage `k`: its name, and for a milestone (#409) the step, e.g. "Legal (Sign LOI)". */
+/** What `s` waits for in stage `k`: its name, and for a milestone (issue 409) the step, e.g. "Legal (Sign LOI)". */
 export function waitsFor(flow: Flow, s: Stage, k: string): string {
   const other = flow.stages.find((x) => x.key === k);
   const step = s.steps?.[k];
