@@ -55,7 +55,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import cases, corrections, recheck, releases, repair, tasks
+from zm_api import cases, corrections, org_moves, recheck, releases, repair, tasks
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
@@ -1182,7 +1182,8 @@ async def start(
 async def settle(ctx: ClientContext) -> bool:
     """Records the running move once Operaton finished it, as reading the moves does; True while
     it still runs. The worker calls it each pass, so the moved cases' `release_version` follows
-    with the console closed."""
+    with the console closed, and so do their steps' groups (#422: `refresh` runs
+    `org_moves.follow` for the moved cases)."""
     async with ctx.db.connect() as conn:
         row = (
             (
@@ -1400,6 +1401,17 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
         )
     if row is None:  # another read finished it first
         return await _get(ctx, move.id)
+    if codes:
+        # #422: a step created under the old release before the move still carries its group
+        # names, and the worker's pass looks only at cases on older releases: once, here
+        try:
+            await org_moves.follow(ctx, sorted(codes))
+        except Exception:  # the move is recorded either way
+            log.exception(
+                "following org moves after move %s failed",
+                move.id,
+                extra={"client": ctx.client.slug},
+            )
     return _move(row)
 
 

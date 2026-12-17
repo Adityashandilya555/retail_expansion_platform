@@ -209,11 +209,13 @@ class FakeEngine:
         down: set[str] = frozenset(),
         defs: dict[str, str] | None = None,
         marks: dict[str, str] | None = None,
+        cases: dict[str, str] | None = None,
     ) -> None:
         self.links = links
         self.down = down
         self.defs = defs or {}
         self.marks = marks or {}
+        self.cases = cases or {}  # task → its case's code (the business key)
         self.writes: list[tuple[str, str, str]] = []
         self.reads: list[str] = []
 
@@ -227,6 +229,9 @@ class FakeEngine:
         self.reads.append("all_tasks")
         if not query:  # every open task (`follow`)
             return [self._task(t) for t in self.links]
+        if "processInstanceBusinessKeyIn" in query:  # the tasks of some cases (`follow(codes)`)
+            codes = set(query["processInstanceBusinessKeyIn"])
+            return [self._task(t) for t in self.links if self.cases.get(t) in codes]
         assert query["includeAssignedTasks"] is True
         wanted = set(query["candidateGroups"])
         return [self._task(t) for t, gs in self.links.items() if wanted & set(gs)]
@@ -783,3 +788,52 @@ def test_publish_plans_the_releases_a_step_missed_before_its_own(versions: None)
         (3, "j"): ([], [], True),
         (3, "s"): (["compliance__L1"], ["legal__L1"], False),  # v2's own Legal L1: v3 moves it
     }
+
+
+def test_follow_checks_only_for_running_cases_on_an_older_release(versions: None) -> None:
+    # a case moved to the newest release, or one that ended, keeps no pass reading the engine
+    conn = FakeConn(releases=[(2, V2_MERGE)], older=False)
+    engine = FakeEngine({"a1": ["audit__L1"]}, defs={"a1": "d1"})
+    asyncio.run(org_moves.follow(ctx_of(engine, conn)))
+    ((sql, params),) = [(s, p) for s, p in conn.sql if s.startswith("select exists")]
+    assert "c.release_version < :v" in sql and "operaton.act_ru_execution" in sql
+    assert params == {"v": 2} and engine.reads == []
+
+
+def test_follow_for_moved_cases_reads_only_their_tasks_and_waits_for_a_publish(
+    versions: None,
+) -> None:
+    # the move just took ZM-1 and ZM-2 to v2: the pass's check would skip them now. Their step
+    # created under v1 still follows v2's merge; ZM-3's isn't read
+    engine = FakeEngine(
+        {"a1": ["audit__L1"], "a2": ["legal__L1"], "a3": ["audit__L1"]},
+        defs={"a1": "d2", "a2": "d2", "a3": "d1"},
+        marks={"a1": "d1", "a2": "d2"},
+        cases={"a1": "ZM-1", "a2": "ZM-2", "a3": "ZM-3"},
+    )
+    conn = FakeConn(releases=[(2, V2_MERGE)], older=False, free=False)
+    counts = asyncio.run(org_moves.follow(ctx_of(engine, conn), ["ZM-1", "ZM-2"]))
+    assert planned_of(conn) == {(2, "a1"): (["legal__L1"], ["audit__L1"], False)}
+    assert counts["tasks_followed"] == 1
+    assert "links:a3" not in engine.reads
+    # no "is a case older" check; the publish lock is waited for (bounded), not tried
+    assert not conn.ran("select exists") and not conn.ran("select pg_try_advisory")
+    assert conn.ran("set local lock_timeout") and conn.ran("select pg_advisory_xact_lock")
+    nobody = ctx_of(engine, FakeConn(releases=[(2, V2_MERGE)]))
+    assert asyncio.run(org_moves.follow(nobody, [])) == Counter()
+
+
+def test_a_task_the_engine_cant_read_is_counted_and_left_for_the_next_pass(
+    versions: None, caplog: pytest.LogCaptureFixture
+) -> None:
+    engine = FakeEngine(
+        {"a1": ["audit__L1"], "a2": ["audit__L2"]}, down={"a1"}, defs={"a1": "d1", "a2": "d1"}
+    )
+    conn = FakeConn(releases=[(2, V2_MERGE)])
+    with caplog.at_level("INFO", logger="zm_api.org_moves"):
+        counts = asyncio.run(org_moves.follow(ctx_of(engine, conn)))
+    assert counts == Counter(tasks_followed=1, task_follow_failed=1)
+    assert planned_of(conn) == {(2, "a2"): (["legal__L2"], ["audit__L2"], False)}
+    (line,) = [r for r in caplog.records if r.getMessage().startswith("followed org moves")]
+    assert line.getMessage().endswith('{"tasks": 2, "planned": 1, "failed": 1}')
+    assert line.client == "pilot-local"

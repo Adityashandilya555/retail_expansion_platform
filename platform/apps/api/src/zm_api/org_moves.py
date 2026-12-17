@@ -20,11 +20,15 @@ Planned once, applied by plan: a renumbering is a permutation (L1→L2, L2→L1)
 groups again after a retry would move it back. Tasks of cases on any release follow, so cases that
 stay on an older release still reach the moved people (Operaton keeps a migrated task's candidate
 groups, MigratingUserTaskInstance.java:64-85 at v2.2.2).
+Steps such cases create later carry their release's names, which no publish saw (#422): each
+records the definition that created it (`zm_def`), and `follow` plans them for the moves of every
+newer release, from the worker's pass and once when a move of cases is recorded.
 Operaton: `GET/POST /task/{id}/identity-links` and `POST /task/{id}/identity-links/delete`
 (engine-rest TaskResource.java:89-101 at v2.2.2 and main, :104-116 at v2.1.5). Adding a link
 inserts a row every time (TaskEntity.addIdentityLink), deleting removes every match.
 """
 
+import json
 import logging
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
@@ -395,13 +399,16 @@ async def _plan(
     tasks: Sequence[Doc],
     plans: Sequence[Plan],
     unknown: int | None,
+    failed: Counter[str] | None = None,
 ) -> int:
     """Plan for each task the moves of every release in `plans` newer than its origin that it
     has no plan for yet, from its groups as the earlier ones leave them: moves compose in release
     order (a task v1 named follows v2's merge, then v3's renumbering), and a renumbering applies
     once. A task whose origin isn't known counts as named by release `unknown` (publish: the live
     one), or is left alone (None). A plan that changes nothing is recorded done, so the task is
-    not read again for it. Counts the tasks given a change."""
+    not read again for it. An engine error reading a task's groups raises, or with `failed` is
+    counted there (`task_follow_failed`) and leaves the task to the next run. Counts the tasks
+    given a change."""
     if not tasks or not plans:
         return 0
     origins = await _origins(ctx, tasks)
@@ -427,6 +434,12 @@ async def _plan(
             links = await ctx.operaton.identity_links(task_id)
         except NotFound:
             continue  # done or deleted since: nothing to move
+        except (OperatonError, OSError):
+            if failed is None:
+                raise
+            _log.exception("reading task %s failed", task_id, extra={"client": ctx.client.slug})
+            failed["task_follow_failed"] += 1
+            continue
         first = due[0][0]
         # an earlier plan not applied yet (its engine call failed) comes first, as `finish` runs it
         groups = pending_groups(
@@ -482,35 +495,66 @@ async def _plan_tasks(
     return await _plan(ctx, conn, list(tasks.values()), plans, unknown=version - 1)
 
 
-async def follow(ctx: ClientContext) -> Counter[str]:
-    """#422: plan the group changes of the open tasks created after a release's org moves under
-    an older release's names: a case still on an older release, or moved from one since, creates
-    its later tasks from that release's BPMN, which no publish saw. The worker runs it each pass,
-    before `finish` applies the plans. It reads the engine only once a release carries moves and
-    some case started before the newest such release, and never beside a publish (its lock): a
-    pass that finds one running leaves the work to the next. Counts `tasks_followed`."""
+_OLDER_RUNNING = (
+    "select exists (select 1 from app.cases c join operaton.act_ru_execution e"
+    " on e.id_ = c.process_instance_id where c.release_version < :v)"
+)
+"""A case Operaton still runs that is recorded on a release older than `v`."""
+
+
+async def follow(ctx: ClientContext, codes: Sequence[str] | None = None) -> Counter[str]:
+    """#422: plan the group changes of the open tasks of cases `codes` (default: every case)
+    created under an older release's names than a release's org moves: a case still on an older
+    release, or moved from one since, creates its later tasks from that release's BPMN, which no
+    publish saw. `finish` then applies the plans.
+
+    The worker runs it for every case each pass, before `finish`: that reads the engine only once
+    a release carries moves and a running case is on a release older than the newest of them
+    (`_OLDER_RUNNING`, one SQL check), and leaves the pass's work to the next while a publish
+    runs (its lock). `migration.refresh` runs it once for the cases of a move it has just
+    recorded (`codes`): those are on the newest release now, so the pass no longer looks at them,
+    yet a task created under the old release before the move still carries its names. That run
+    waits for a running publish, at most `_FOLLOW_WAIT`. Counts `tasks_followed` and
+    `task_follow_failed`, and logs them in one line."""
     counts: Counter[str] = Counter()
     async with ctx.db.begin() as conn:
         plans = await _move_releases(conn)
         if not plans:
             return counts
-        # ponytail: an ended case keeps this true; a watermark if reading every open task each
-        # pass ever shows up in the worker's timings
-        older = await conn.scalar(
-            text("select exists (select 1 from app.cases where started_version < :v)"),
-            {"v": plans[-1][0]},
-        )
-        if not older:
-            return counts
-        free = await conn.scalar(
-            text("select pg_try_advisory_xact_lock(hashtext(:k))"),
-            {"k": f"zm_publish:{ctx.client.slug}"},
-        )
-        if not free:
-            return counts
-        tasks = await ctx.operaton.all_tasks({})
-        counts["tasks_followed"] += await _plan(ctx, conn, tasks, plans, unknown=None)
+        if codes is None:
+            older = await conn.scalar(text(_OLDER_RUNNING), {"v": plans[-1][0]})
+            if not older:
+                return counts
+            free = await conn.scalar(
+                text("select pg_try_advisory_xact_lock(hashtext(:k))"),
+                {"k": f"zm_publish:{ctx.client.slug}"},
+            )
+            if not free:
+                return counts
+            tasks = await ctx.operaton.all_tasks({})
+        else:
+            if not codes:
+                return counts
+            await conn.execute(text(f"set local lock_timeout = '{_FOLLOW_WAIT}'"))
+            await conn.execute(
+                text("select pg_advisory_xact_lock(hashtext(:k))"),
+                {"k": f"zm_publish:{ctx.client.slug}"},
+            )
+            query = {"processInstanceBusinessKeyIn": list(codes)}
+            tasks = await ctx.operaton.all_tasks(query)
+        counts["tasks_followed"] += await _plan(ctx, conn, tasks, plans, None, counts)
+    found = {
+        "tasks": len(tasks),
+        "planned": counts["tasks_followed"],
+        "failed": counts["task_follow_failed"],
+    }
+    # the message carries the counts: the worker's JSON lines keep only `client` of the extras
+    _log.info("followed org moves %s", json.dumps(found), extra={"client": ctx.client.slug})
     return counts
+
+
+_FOLLOW_WAIT = "30s"
+"""How long `follow` for a just-moved set of cases waits for a running publish."""
 
 
 FINISH_LOCK = "zm_task_group_moves"
