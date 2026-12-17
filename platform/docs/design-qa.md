@@ -15,8 +15,9 @@ What the agent can place, and what people see, reviewed in every theme preset, l
    - no sideways page scroll at 375 px and 768 px, on every tab, and nothing running off the screen except inside a box that scrolls (quartz, light: the layout is the same in every look).
 
    The screenshots, one per preset and scheme, upload as the `design-qa-1` … `design-qa-4` artifacts, one per shard.
-2. **Live pass, CI job `zm-e2e`** (`e2e/tests/look.spec.ts`). It runs against the real API, in light and dark, under the same axe rules:
+2. **Live pass, CI job `zm-e2e`** (`e2e/tests/look.spec.ts`, and `import.spec.ts` for the Import wizard). It runs against the real API, in light and dark, under the same axe rules:
    - the client app: the landing page and login, My work, the Sites list, and a case with a task's form open;
+   - the client admin's **Import** wizard: each step from the file to the statuses (#356), stepped through by keyboard with a visible focus;
    - the owner console: the clients list and a client's **agent dock**, then the **preview** the dock opens.
 
    The screenshots upload as `design-qa-live`.

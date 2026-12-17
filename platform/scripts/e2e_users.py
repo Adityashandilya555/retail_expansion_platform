@@ -42,6 +42,7 @@ CLIENTS: dict[str, tuple[str, str, dict[str, tuple[str, int, str]]]] = {
             "design1": ("design", 1, "E2E Design L1"),
             "design2": ("design", 2, "E2E Design L2"),
             "admin1": ("management", 1, "E2E Management L1"),
+            "cadmin1": ("management", 1, "E2E Client Admin"),
         },
     ),
     "qsr": (
@@ -60,6 +61,9 @@ CLIENTS: dict[str, tuple[str, str, dict[str, tuple[str, int, str]]]] = {
         },
     ),
 }
+
+CLIENT_ADMINS = {"cadmin1"}
+"""The roles that are the client's admin (`app.users.is_client_admin`): the import (#356, #357)."""
 
 
 def email(client: str, role: str) -> str:
@@ -105,10 +109,15 @@ async def seed() -> dict[str, dict]:
                     password = secrets.token_urlsafe(18)
                     await conn.execute(
                         text(
-                            "update app.users set password_hash = :h, name = :n, status = 'active'"
-                            " where email = :e"
+                            "update app.users set password_hash = :h, name = :n, status = 'active',"
+                            " is_client_admin = :a where email = :e"
                         ),
-                        {"h": auth.hash_password(password), "n": display, "e": email(name, role)},
+                        {
+                            "h": auth.hash_password(password),
+                            "n": display,
+                            "a": role in CLIENT_ADMINS,
+                            "e": email(name, role),
+                        },
                     )
                     users[role] = {
                         "email": email(name, role),
