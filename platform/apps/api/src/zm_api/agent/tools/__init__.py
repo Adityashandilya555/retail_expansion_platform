@@ -347,6 +347,16 @@ class KpiScopeIn(_Edit):
     everyone; switchable: each person picks Mine, Department or All. Null: back to viewer."""
 
 
+class MatrixCheckIn(_Edit):
+    min_conditions: int | None
+    """A decision's branches, a task's routes or a chain's conditional steps: at least this many
+    (2-50) make a matrix. Null: the default, 4."""
+    min_fields: int | None
+    """…read over at least this many fields (1-10). Null: the default, 2."""
+    enabled: bool
+    """False: no `condition_matrix` advice for this client at all."""
+
+
 class FlowSchedule(_Edit):
     flow: str
     schedule: dict[str, Any] | None
@@ -1970,6 +1980,21 @@ def set_kpi_scope(doc: Doc, a: KpiScopeIn) -> Patch:
     if a.scope is None:
         return [{"op": "remove", "path": "/kpi_scope"}] if "kpi_scope" in doc else []
     return [{"op": "add", "path": "/kpi_scope", "value": a.scope}]
+
+
+def set_matrix_check(doc: Doc, a: MatrixCheckIn) -> Patch:
+    """#388: the client's own `condition_matrix` thresholds; all defaults removes the setting."""
+    setting = {
+        k: v
+        for k, v in (("min_conditions", a.min_conditions), ("min_fields", a.min_fields))
+        if v is not None
+    } | ({} if a.enabled else {"enabled": False})
+    checks = {k: v for k, v in doc.get("checks", {}).items() if k != "condition_matrix"}
+    if setting:
+        checks["condition_matrix"] = setting
+    if checks:
+        return [{"op": "add", "path": "/checks", "value": checks}]
+    return [{"op": "remove", "path": "/checks"}] if "checks" in doc else []
 
 
 def _kpi_tiles(doc: Doc, key: str) -> list[str]:
@@ -4626,6 +4651,20 @@ TOOLS: dict[str, Tool] = {
         KpiScopeIn,
         edit=set_kpi_scope,
         summary=lambda a: f"KPI scope: {a.scope or 'viewer'}",
+        strict=False,
+    ),
+    "set_matrix_check": Tool(
+        "Tune the condition_matrix advice (#388) to the client's policy: how many conditions"
+        " (default 4) over how many fields (default 2) make branches, routes or chain steps a"
+        " matrix a rule table should hold, or turn it off. Only when the owner asks.",
+        MatrixCheckIn,
+        edit=set_matrix_check,
+        summary=lambda a: (
+            "Matrix advice off"
+            if not a.enabled
+            else f"Matrix advice: {a.min_conditions or 4} conditions over"
+            f" {a.min_fields or 2} fields"
+        ),
         strict=False,
     ),
     "set_schedule": Tool(

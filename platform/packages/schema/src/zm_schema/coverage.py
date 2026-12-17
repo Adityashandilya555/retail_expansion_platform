@@ -9,9 +9,12 @@ from collections.abc import Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
+from pydantic import ValidationError
+
 from zm_schema.errors import join
-from zm_schema.models import WorkflowV1
+from zm_schema.models import FieldDef, RuleCell, WorkflowV1
 from zm_schema.paths import paths
+from zm_schema.rules import CELL_OPS, _cell_problem
 
 Severity = Literal["error", "warning"]
 Doc = Mapping[str, Any]
@@ -40,6 +43,7 @@ RULE_PHASE: dict[str, int] = {
     "brief_open": 1,
     "flow_statuses": 2,
     "list_sources": 3,
+    "condition_matrix": 4,
     "flow_list_page": 6,
     "flow_case_page": 6,
     "department_page": 6,
@@ -117,6 +121,7 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         *_home_hero(doc),
         *_flow_statuses(doc),
         *_list_sources(doc),
+        *_condition_matrix(doc),
         *_brief_open(doc),
         *(_paths_proved(doc, proved) if proved is not None else ()),
     ]
@@ -415,3 +420,160 @@ def _paths_proved(doc: Doc, proved: Collection[str]) -> Iterator[Gap]:
                 " on this draft",
                 p.tool,
             )
+
+
+# --- #388: a matrix of conditions a rule table should hold ------------------------------------
+
+MATRIX_ROWS = 4
+"""By default a group of at least this many conditions…"""
+MATRIX_FIELDS = 2
+"""…reading at least this many fields, every leaf a table cell, is a matrix (`condition_matrix`).
+A client sets its own in `checks.condition_matrix` (`min_conditions`, `min_fields`, `enabled`)."""
+
+
+def _condition_matrix(doc: Doc) -> Iterator[Gap]:
+    """`condition_matrix` (#388): a decision's branches (mode `first`), a task's routes, or an
+    approval chain's conditional steps that together are one lookup over several fields: a rule
+    table holds that policy in one place. Each group is judged once, a sub-flow's however many
+    flows use it."""
+    setting = _dict(_dict(doc.get("checks")).get("condition_matrix"))
+    if setting.get("enabled", True) is False:
+        return
+    rows, many = (
+        setting.get("min_conditions", MATRIX_ROWS),
+        setting.get("min_fields", MATRIX_FIELDS),
+    )
+    limits = (
+        rows if isinstance(rows, int) and not isinstance(rows, bool) else MATRIX_ROWS,
+        many if isinstance(many, int) and not isinstance(many, bool) else MATRIX_FIELDS,
+    )
+    fields = _dict(doc.get("fields"))
+    seen: set[str] = set()
+    for fi, flow in _flows(doc):
+        for where, stage in _stage_paths(doc, fi, flow):
+            if where not in seen:
+                seen.add(where)
+                yield from _matrix_items(fields, limits, join(where, "tasks"), stage.get("tasks"))
+
+
+def _stage_paths(
+    doc: Doc, fi: int, flow: Mapping[str, Any]
+) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    """Each stage of the flow with its JSON path; a sub-flow use's stages under `subflows`."""
+    subflows = _dict(doc.get("subflows"))
+    for si, entry in enumerate(_list(flow.get("stages"))):
+        if not isinstance(entry, Mapping):
+            continue
+        if "use" not in entry:
+            yield join("flows", fi, "stages", si), entry
+            continue
+        use = _str(entry.get("use"))
+        sub = _dict(subflows.get(use)) if use is not None else {}
+        for ssi, st in enumerate(_list(sub.get("stages"))):
+            if isinstance(st, Mapping):
+                yield join(f"subflows.{use}.stages", ssi), st
+
+
+def _matrix_items(
+    fields: Mapping[str, Any], limits: tuple[int, int], where: str, items: Any
+) -> Iterator[Gap]:
+    for i, it in enumerate(_list(items)):
+        if not isinstance(it, Mapping):
+            continue
+        at = join(where, i)
+        if "branches" in it:
+            branches = [_dict(b) for b in _list(it.get("branches"))]
+            if it.get("mode", "first") == "first":
+                name = f"decision '{_str(it.get('key'))}'"
+                yield from _matrix(
+                    fields, limits, at, [b.get("when") for b in branches], name, "branches"
+                )
+            for bi, branch in enumerate(branches):
+                yield from _matrix_items(fields, limits, join(at, "branches", bi, "steps"),
+                                         branch.get("steps"))  # fmt: skip
+            yield from _matrix_items(fields, limits, join(at, "otherwise"), it.get("otherwise"))
+        elif "lanes" in it:
+            for li, lane in enumerate(_list(it.get("lanes"))):
+                yield from _matrix_items(fields, limits, join(at, "lanes", li), lane)
+        elif "for_each" in it:
+            yield from _matrix_items(fields, limits, join(at, "steps"), it.get("steps"))
+        elif "performer" in it:
+            task = f"task '{_str(it.get('id'))}'"
+            routes = [_dict(r).get("when") for r in _list(it.get("route"))]
+            yield from _matrix(
+                fields, limits, join(at, "route"), routes, f"{task}'s route", "routes"
+            )
+            chain = _list(_dict(it.get("approval")).get("chain"))
+            whens = [w for link in chain if (w := _dict(link).get("when")) is not None]
+            yield from _matrix(fields, limits, join(at, "approval.chain"), whens,
+                               f"{task}'s approval chain", "conditional steps")  # fmt: skip
+
+
+def _matrix(
+    fields: Mapping[str, Any],
+    limits: tuple[int, int],
+    path: str,
+    group: list[Any],
+    name: str,
+    what: str,
+) -> Iterator[Gap]:
+    """One warning if `group`'s conditions are a matrix: at least `limits` conditions and fields
+    (by default `MATRIX_ROWS`, `MATRIX_FIELDS`)."""
+    if len(group) < limits[0]:
+        return
+    read: list[str] = []
+    for when in group:
+        leaves = _cells(fields, when)
+        if leaves is None:
+            return
+        read += leaves
+    if len(set(read)) < limits[1]:
+        return
+    over = _names(read)
+    if what == "conditional steps":
+        fix = (
+            "use one step whose approver is a rule table's group output ({rule, output}, with a"
+            " default row), or yes_no outputs of a rule table that each step's `when` reads"
+        )
+    else:
+        fix = (
+            "put the matrix in a rule table (set_rule_table), look it up with a rule step and"
+            " branch on its output"
+        )
+    yield Gap(
+        "condition_matrix",
+        "warning",
+        path,
+        f"{name} has {len(group)} {what} over {over}: {fix}",
+        "set_rule_table",
+    )
+
+
+def _cells(fields: Mapping[str, Any], cond: Any) -> list[str] | None:
+    """The fields `cond`'s leaves read, if each leaf could be a rule table cell: a field compared
+    with a literal by an op its type takes in a table, under `all` and `any` only (an `any` is
+    several rows). None: some leaf couldn't (a sum, count, outcome, stage, initiator or rule
+    leaf, a `{field}` comparison, a `not`)."""
+    cond = _dict(cond)
+    for key in ("all", "any"):
+        if key in cond:
+            parts = _list(cond.get(key))
+            out: list[str] = []
+            for part in parts:
+                leaves = _cells(fields, part)
+                if leaves is None:
+                    return None
+                out += leaves
+            return out if parts else None
+    field = _str(cond.get("field"))
+    if field is None or len(cond) > 3 or isinstance(cond.get("value"), Mapping):
+        return None
+    ftype = _str(_dict(fields.get(field)).get("type"))
+    if ftype is None or cond.get("op") not in CELL_OPS.get(ftype, ()):
+        return None
+    try:  # a value a table cell refuses (a quote in text, say) can't move into a table
+        cell = RuleCell(op=cond["op"], value=cond.get("value"))
+        defs = {field: FieldDef.model_validate(fields[field])}
+    except ValidationError:
+        return None
+    return None if _cell_problem(cell, field, ftype, defs) else [field]
