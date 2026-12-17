@@ -421,9 +421,10 @@ def _paths_proved(doc: Doc, proved: Collection[str]) -> Iterator[Gap]:
 # --- #388: a matrix of conditions a rule table should hold ------------------------------------
 
 MATRIX_ROWS = 4
-"""A group of at least this many conditions…"""
+"""By default a group of at least this many conditions…"""
 MATRIX_FIELDS = 2
-"""…reading at least this many fields, every leaf a table cell, is a matrix (`condition_matrix`)."""
+"""…reading at least this many fields, every leaf a table cell, is a matrix (`condition_matrix`).
+A client sets its own in `checks.condition_matrix` (`min_conditions`, `min_fields`, `enabled`)."""
 
 
 def _condition_matrix(doc: Doc) -> Iterator[Gap]:
@@ -431,13 +432,24 @@ def _condition_matrix(doc: Doc) -> Iterator[Gap]:
     approval chain's conditional steps that together are one lookup over several fields: a rule
     table holds that policy in one place. Each group is judged once, a sub-flow's however many
     flows use it."""
+    setting = _dict(_dict(doc.get("checks")).get("condition_matrix"))
+    if setting.get("enabled", True) is False:
+        return
+    rows, many = (
+        setting.get("min_conditions", MATRIX_ROWS),
+        setting.get("min_fields", MATRIX_FIELDS),
+    )
+    limits = (
+        rows if isinstance(rows, int) and not isinstance(rows, bool) else MATRIX_ROWS,
+        many if isinstance(many, int) and not isinstance(many, bool) else MATRIX_FIELDS,
+    )
     fields = _dict(doc.get("fields"))
     seen: set[str] = set()
     for fi, flow in _flows(doc):
         for where, stage in _stage_paths(doc, fi, flow):
             if where not in seen:
                 seen.add(where)
-                yield from _matrix_items(fields, join(where, "tasks"), stage.get("tasks"))
+                yield from _matrix_items(fields, limits, join(where, "tasks"), stage.get("tasks"))
 
 
 def _stage_paths(
@@ -458,7 +470,9 @@ def _stage_paths(
                 yield join(f"subflows.{use}.stages", ssi), st
 
 
-def _matrix_items(fields: Mapping[str, Any], where: str, items: Any) -> Iterator[Gap]:
+def _matrix_items(
+    fields: Mapping[str, Any], limits: tuple[int, int], where: str, items: Any
+) -> Iterator[Gap]:
     for i, it in enumerate(_list(items)):
         if not isinstance(it, Mapping):
             continue
@@ -467,31 +481,41 @@ def _matrix_items(fields: Mapping[str, Any], where: str, items: Any) -> Iterator
             branches = [_dict(b) for b in _list(it.get("branches"))]
             if it.get("mode", "first") == "first":
                 name = f"decision '{_str(it.get('key'))}'"
-                yield from _matrix(fields, at, [b.get("when") for b in branches], name, "branches")
+                yield from _matrix(
+                    fields, limits, at, [b.get("when") for b in branches], name, "branches"
+                )
             for bi, branch in enumerate(branches):
-                yield from _matrix_items(fields, join(at, "branches", bi, "steps"),
+                yield from _matrix_items(fields, limits, join(at, "branches", bi, "steps"),
                                          branch.get("steps"))  # fmt: skip
-            yield from _matrix_items(fields, join(at, "otherwise"), it.get("otherwise"))
+            yield from _matrix_items(fields, limits, join(at, "otherwise"), it.get("otherwise"))
         elif "lanes" in it:
             for li, lane in enumerate(_list(it.get("lanes"))):
-                yield from _matrix_items(fields, join(at, "lanes", li), lane)
+                yield from _matrix_items(fields, limits, join(at, "lanes", li), lane)
         elif "for_each" in it:
-            yield from _matrix_items(fields, join(at, "steps"), it.get("steps"))
+            yield from _matrix_items(fields, limits, join(at, "steps"), it.get("steps"))
         elif "performer" in it:
             task = f"task '{_str(it.get('id'))}'"
             routes = [_dict(r).get("when") for r in _list(it.get("route"))]
-            yield from _matrix(fields, join(at, "route"), routes, f"{task}'s route", "routes")
+            yield from _matrix(
+                fields, limits, join(at, "route"), routes, f"{task}'s route", "routes"
+            )
             chain = _list(_dict(it.get("approval")).get("chain"))
             whens = [w for link in chain if (w := _dict(link).get("when")) is not None]
-            yield from _matrix(fields, join(at, "approval.chain"), whens,
+            yield from _matrix(fields, limits, join(at, "approval.chain"), whens,
                                f"{task}'s approval chain", "conditional steps")  # fmt: skip
 
 
 def _matrix(
-    fields: Mapping[str, Any], path: str, group: list[Any], name: str, what: str
+    fields: Mapping[str, Any],
+    limits: tuple[int, int],
+    path: str,
+    group: list[Any],
+    name: str,
+    what: str,
 ) -> Iterator[Gap]:
-    """One warning if `group`'s conditions are a matrix (see `MATRIX_ROWS`, `MATRIX_FIELDS`)."""
-    if len(group) < MATRIX_ROWS:
+    """One warning if `group`'s conditions are a matrix: at least `limits` conditions and fields
+    (by default `MATRIX_ROWS`, `MATRIX_FIELDS`)."""
+    if len(group) < limits[0]:
         return
     read: list[str] = []
     for when in group:
@@ -499,7 +523,7 @@ def _matrix(
         if leaves is None:
             return
         read += leaves
-    if len(set(read)) < MATRIX_FIELDS:
+    if len(set(read)) < limits[1]:
         return
     over = _names(read)
     if what == "conditional steps":

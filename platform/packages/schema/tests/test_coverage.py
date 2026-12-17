@@ -12,6 +12,7 @@ import pytest
 
 from zm_schema import WorkflowV1, coverage
 from zm_schema.coverage import Gap
+from zm_schema.models import Checks
 
 TEMPLATES = Path(__file__).resolve().parents[2] / "templates"
 
@@ -520,3 +521,21 @@ def test_branches_on_a_rule_tables_output_are_no_matrix(full: dict[str, Any]) ->
 @pytest.mark.parametrize("key", ["blank", "qsr", "matrix-retail"])
 def test_no_template_has_a_matrix(key: str) -> None:
     assert gaps(template(key), "condition_matrix") == []
+
+
+@pytest.mark.parametrize(
+    ("setting", "warns"),
+    [
+        ({"min_conditions": 7}, False),
+        ({"min_conditions": 6, "min_fields": 3}, False),
+        ({"min_conditions": 6, "min_fields": 2}, True),
+        ({"enabled": False}, False),
+    ],
+)
+def test_a_client_sets_its_own_matrix_thresholds(
+    full: dict[str, Any], setting: dict[str, Any], warns: bool
+) -> None:
+    doc = with_items(full, decision(CELLS))
+    doc["checks"] = {"condition_matrix": setting}
+    Checks.model_validate(doc["checks"])  # the setting itself is valid
+    assert bool(gaps(doc, "condition_matrix")) is warns

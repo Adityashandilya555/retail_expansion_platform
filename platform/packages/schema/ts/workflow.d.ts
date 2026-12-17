@@ -42,6 +42,7 @@ export interface WorkflowV1 {
    */
   events?: EventDef[];
   brief?: Brief;
+  checks?: Checks;
 }
 export interface Org {
   /**
@@ -1966,4 +1967,27 @@ export interface BriefItem {
    * Paths in this document the answer became, e.g. `flows[0].stages[2]`.
    */
   refs?: string[];
+}
+/**
+ * The build checks' settings (#388): data, never compiled.
+ */
+export interface Checks {
+  condition_matrix?: MatrixCheck;
+}
+/**
+ * When a group of conditions counts as a matrix a rule table should hold (#388).
+ */
+export interface MatrixCheck {
+  /**
+   * A decision's branches, a task's routes or a chain's conditional steps: at least this many.
+   */
+  min_conditions?: number;
+  /**
+   * Read over at least this many fields.
+   */
+  min_fields?: number;
+  /**
+   * False: the client wants no `condition_matrix` advice at all.
+   */
+  enabled?: boolean;
 }

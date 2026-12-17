@@ -222,6 +222,12 @@ RENT_TABLE: Doc = {
 # (tool, arguments as Claude sends them, where to look in the draft after it, what is there)
 EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     (
+        "set_matrix_check",  # #388: the client's own matrix thresholds
+        {"min_conditions": 6, "min_fields": None, "enabled": True},
+        lambda d: d["checks"],
+        {"condition_matrix": {"min_conditions": 6}},
+    ),
+    (
         "add_department",
         {"key": "ops", "name": "Operations", "levels": ["Ops Executive", "Ops Head"]},
         lambda d: dept(d, "ops")["levels"],
@@ -4922,3 +4928,36 @@ def test_add_object_views_fills_an_empty_case_page_and_heads_a_headless_one(
     assert "flow_case_page" not in page_errors(held.doc)
     again = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
     assert again["summary"] == "Nothing changed"
+
+
+def test_the_matrix_advice_follows_the_clients_own_thresholds(held: SimpleNamespace) -> None:
+    """#388: the owner tunes the advice; back to the defaults removes the setting."""
+    route = held.doc["flows"][0]["stages"][0]["tasks"][1]
+    route["route"] = [
+        {
+            "when": {"all": [
+                {"field": "store_model", "op": "eq", "value": m},
+                {"field": "monthly_rent", "op": op, "value": 200000},
+            ]},
+            "to": "bd_approve_details",
+            "label": f"{m} {op}",
+        }
+        for m in ("btc_cafe", "kiosk")
+        for op in ("lte", "gt")
+    ]  # fmt: skip
+
+    def matrix() -> list[Doc]:
+        return [
+            g for g in call(held, "validate_draft", {})["gaps"] if g["rule"] == "condition_matrix"
+        ]
+
+    assert len(matrix()) == 1
+    args = {"min_conditions": 5, "min_fields": None, "enabled": True}
+    assert call(held, "set_matrix_check", sent("set_matrix_check", args))["ok"]
+    assert matrix() == []
+    args = {"min_conditions": None, "min_fields": None, "enabled": False}
+    assert call(held, "set_matrix_check", sent("set_matrix_check", args))["ok"]
+    assert held.doc["checks"] == {"condition_matrix": {"enabled": False}} and matrix() == []
+    args = {"min_conditions": None, "min_fields": None, "enabled": True}
+    assert call(held, "set_matrix_check", sent("set_matrix_check", args))["ok"]
+    assert "checks" not in held.doc and len(matrix()) == 1
