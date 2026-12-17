@@ -135,6 +135,18 @@ test("issue 333: while the move runs, its sites' skipped steps wait", async () =
   expect(screen.queryByRole("list", { name: "Skipped steps" })).toBeNull();
 });
 
+test("PR 381 review: once the worker has run the pending reopens, the sites are checked again", { timeout: 15_000 }, async () => {
+  const entry = { choice: "reopen" as const, stage: "legal", stage_name: "Legal", rechecks: [] };
+  let reads = 0;
+  let checks = 0;
+  draw({
+    "GET /migration/moves": () => json([{ ...moved, rechecks: { "MX-0011": { ...entry, outcome: ++reads === 1 ? null : "Reopened" } } }]),
+    "GET /migration": () => (checks++, json({ to_version: 2, releases: [] })),
+  });
+  await waitFor(() => expect(reads).toBe(2), { timeout: 8000 }); // polled while the reopen was pending
+  await waitFor(() => expect(checks).toBe(2)); // and the impact read again once it ran
+});
+
 const finance = { kind: "decision" as const, rule: "ca_route", stage: "legal", was: "Finance L3", now: "Otherwise" };
 const byRule = { stage: "legal", stage_name: "Legal", task: "legal_waiver", name: "Waiver", would_run: false };
 const mx11 = { code: "MX-0011", flow: "store_launch", stages: ["Legal"], open_steps: ["Save agreement"], moves: true, problems: [], notes: [], skipped: [kyc, byRule], rechecks: [finance], keep_only: false };

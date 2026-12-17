@@ -457,6 +457,9 @@ function RepairByCode({ clientId }: { clientId: string }) {
   );
 }
 
+/** A move's "Reopen the stage" the worker hasn't run yet (#367). */
+const reopening = (m: MoveOut): boolean => Object.values(m.rechecks ?? {}).some((s) => s.choice === "reopen" && s.outcome == null);
+
 export function RunningSites({ clientId }: { clientId: string }) {
   const queries = useQueryClient();
   const path = { params: { path: { client_id: clientId } } };
@@ -465,20 +468,20 @@ export function RunningSites({ clientId }: { clientId: string }) {
     queryFn: () => must(api.GET("/owner/clients/{client_id}/migration/moves", path)),
     // a running move is polled; the read that sees it finished records the cases it moved. Then
     // the worker reopens the stages chosen for it (#367), so those are polled until it has
-    refetchInterval: (q) =>
-      q.state.data?.some((m) => m.status === "running")
-        ? 3000
-        : q.state.data?.some((m) =>
-              Object.values(m.rechecks ?? {}).some((s) => s.choice === "reopen" && s.outcome == null),
-            )
-          ? 5000
-          : false,
+    refetchInterval: (q) => (q.state.data?.some((m) => m.status === "running") ? 3000 : q.state.data?.some(reopening) ? 5000 : false),
   });
   const running = moves.data?.some((m) => m.status === "running") ?? false;
   const [wasRunning, setWasRunning] = useState(false);
   if (running !== wasRunning) {
     setWasRunning(running);
     if (!running) void queries.invalidateQueries({ queryKey: ["migration", clientId] }); // it finished
+  }
+  // a case whose reopen was pending couldn't move: once the worker ran them all, the impact says so no more
+  const pending = moves.data?.some(reopening) ?? false;
+  const [wasPending, setWasPending] = useState(false);
+  if (pending !== wasPending) {
+    setWasPending(pending);
+    if (!pending) void queries.invalidateQueries({ queryKey: ["migration", clientId] });
   }
   const impact = useQuery({
     queryKey: ["migration", clientId],

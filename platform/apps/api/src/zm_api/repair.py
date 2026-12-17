@@ -40,6 +40,8 @@ from zm_api import cases, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonError, variables
+from zm_compiler import process_key
+from zm_compiler.compile import subflow_process_key
 
 _log = logging.getLogger(__name__)
 
@@ -332,9 +334,14 @@ async def _plan_restart(
     if branches is not None and set(branches) - {stage}:
         raise Conflict("That stage is running: it starts again on its own; move the others apart")
     entry = next((s for s in _entries(workflow, case.flow) if s["key"] == stage), {})
-    ends = f"__sub__{entry['use']}" if "use" in entry else f"__{stage}"
+    # the whole key: a sub-flow named like a stage (`legal` used as `kyc`) ends the same way
+    key = (
+        subflow_process_key(ctx.client.slug, entry["use"])
+        if "use" in entry
+        else f"{process_key(ctx.client.slug, case.flow)}__{stage}"
+    )
     children = await ctx.operaton.find_instances({"superProcessInstance": case.process_instance_id})
-    child = next((c for c in children if str(c.get("definitionKey", "")).endswith(ends)), None)
+    child = next((c for c in children if c.get("definitionKey") == key), None)
     if child is None:
         raise Conflict("That stage's process isn't running; look again")
     tree = await ctx.operaton.activity_instances(child["id"])

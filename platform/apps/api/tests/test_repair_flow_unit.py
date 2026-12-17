@@ -138,7 +138,9 @@ class Engine:
 
 
 def ctx(engine: Engine, repairs: list[Any] | None = None) -> Any:
-    return SimpleNamespace(db=FakeDb(repairs), operaton=engine)
+    return SimpleNamespace(
+        db=FakeDb(repairs), operaton=engine, client=SimpleNamespace(slug="pilot-local")
+    )
 
 
 def run(coro: Any) -> Any:
@@ -209,6 +211,22 @@ def test_a_move_to_a_running_stage_restarts_its_own_process_in_one_request() -> 
         )
     with pytest.raises(Conflict):  # the others go apart
         plan(Engine(), "move", "legal", ["legal", "finance"], restart=True)
+
+
+def test_a_restart_takes_the_stage_by_its_whole_process_key() -> None:
+    """Greptile on PR 381: a sub-flow named `legal` (used under another key) runs a process whose
+    key ends in `__legal` too; reopening the Legal stage must not restart that one."""
+
+    class WithSubflow(Engine):
+        async def find_instances(self, query: dict) -> list[dict]:
+            found = await super().find_instances(query)
+            if "superProcessInstance" in query:
+                return [{"id": "child-sub", "definitionKey": "zm_pilot_local__sub__legal"}, *found]
+            return found
+
+    assert plan(WithSubflow(running=("legal",)), "move", "legal", restart=True).instance_id == (
+        "child-legal"
+    )
 
 
 def test_skip_cancels_the_stage_and_continues_after_it() -> None:
