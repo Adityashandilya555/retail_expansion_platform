@@ -820,3 +820,38 @@ def test_explain_reads_a_wait_for_an_event() -> None:
         "- Deposit lands: waits for the event deposit from outside, whichever comes first: it or"
         " P14D, then a follow-up task each time, while it still waits for the event",
     ]
+
+
+@pytest.mark.parametrize(
+    ("then", "said"),
+    [
+        ({"close_case": True}, "closes the case (the stage's open steps are cancelled)"),
+        ({"end_stage": True}, "ends this stage with the result rejected"),
+    ],
+)
+def test_explain_names_a_watchs_exit(then: dict[str, Any], said: str) -> None:
+    """#392: an exit watch is said as what it ends, never as a notice to nobody."""
+    who = {"department": "bd", "level": 1}
+    flow = {
+        "key": "f",
+        "name": "Sites",
+        "start": {"performers": [who]},
+        "stages": [
+            {
+                "key": "pe",
+                "name": "PE",
+                "department": "bd",
+                "tasks": [{"id": "b", "name": "Budget", "performer": who}],
+                "watch": [
+                    {"key": "gone", "when": {"field": "gone", "op": "is_true"}, "then": then}
+                ],
+            }
+        ],
+    }
+    wf = {
+        "flows": [flow],
+        "org": {"departments": [{"key": "bd", "name": "BD"}]},
+        "fields": {"gone": {"label": "Landlord withdrew"}},
+    }
+    text = sandbox.explain(wf, "f")
+    assert said in text and "notifies" not in text
