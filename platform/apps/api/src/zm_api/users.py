@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import auth
 from zm_api.context import ClientContext, PlatformRegistry
-from zm_api.errors import NotFound
+from zm_api.errors import Conflict, NotFound
 from zm_api.operaton import OperatonClient
 from zm_schema import group_id, role_group
 from zm_schema.groups import region_group
@@ -160,41 +160,81 @@ class Seeded:
     password: str | None  # only for users created by this run; existing users keep theirs
 
 
-async def seed_users(ctx: ClientContext, users: list[dict[str, Any]]) -> list[Seeded]:
-    """Demo users until invites exist (S2-23): `[{email, name, department, level}]`. Creates
-    missing users as active with a generated password, sets each one's membership, then mirrors
-    them into Operaton. Running it again changes nobody's password. A mirror that fails is left to
-    the reconciler (`unsynced_since`, as `resync` reads it): the new passwords are still returned,
-    since a second run would only say "unchanged"."""
+async def seed_users(
+    ctx: ClientContext,
+    users: list[dict[str, Any]],
+    *,
+    password: str | None = None,
+    rehearsal: bool = False,
+    only_new: bool = False,
+) -> list[Seeded]:
+    """Demo users until invites exist (S2-23): `[{email, name, department, level}]`, each
+    optionally with `region`, `role` (a role key it holds), `reports_to` (a manager's email: one in
+    the list or already there) and `admin` (a client admin). Creates missing users as active
+    with `password`, else a generated one, sets each one's membership, then mirrors them into
+    Operaton. `rehearsal` marks new users as a rehearsal's (#359) and refuses (409) an email a real
+    user has; `only_new` refuses any email someone has, checked by the insert itself. Either
+    refusal changes nobody. Managers and client admins are set only on users this run created or,
+    in a rehearsal, on rehearsal users. Running it again changes nobody's password. A mirror that
+    fails is left to the reconciler (`unsynced_since`, as `resync` reads it): the new passwords are
+    still returned, since a second run would only say "unchanged"."""
     out: list[Seeded] = []
+    fixed = auth.hash_password(password) if password else None  # one hash for the whole cast
     async with ctx.db.begin() as conn:
         for u in users:
-            existing = (
-                await conn.execute(
-                    text("select id from app.users where email = :e"), {"e": u["email"]}
-                )
-            ).scalar_one_or_none()
-            password = None
-            if existing is None:
-                password = token_bytes.token_urlsafe(12)
+            found = await _user_of(conn, u["email"])
+            new = None
+            if found is None:
+                new = password or token_bytes.token_urlsafe(12)
                 existing = (
                     await conn.execute(
                         text(
-                            "insert into app.users (email, name, password_hash, status)"
-                            " values (:e, :n, :h, 'active') returning id"
+                            "insert into app.users (email, name, password_hash, status, rehearsal)"
+                            " values (:e, :n, :h, 'active', :r)"
+                            " on conflict (email) do nothing returning id"
                         ),
-                        {"e": u["email"], "n": u["name"], "h": auth.hash_password(password)},
+                        {
+                            "e": u["email"],
+                            "n": u["name"],
+                            "h": fixed or auth.hash_password(new),
+                            "r": rehearsal,
+                        },
                     )
-                ).scalar_one()
+                ).scalar_one_or_none()
+                if existing is None:  # someone added the email since the select
+                    new, found = None, await _user_of(conn, u["email"])
+            if found is not None:
+                existing, was_rehearsal = found
+                if only_new or (rehearsal and not was_rehearsal):
+                    raise Conflict(f"{u['email']} is taken")  # rolls the whole run back
             await conn.execute(
                 text(
-                    "insert into app.memberships (user_id, department, level)"
-                    " values (:id, :d, :l) on conflict (user_id, department)"
-                    " do update set level = excluded.level"
+                    "insert into app.memberships (user_id, department, level, region)"
+                    " values (:id, :d, :l, :r) on conflict (user_id, department)"
+                    " do update set level = excluded.level,"
+                    " region = coalesce(excluded.region, app.memberships.region)"
                 ),
-                {"id": existing, "d": u["department"], "l": int(u["level"])},
+                {"id": existing, "d": u["department"], "l": int(u["level"]), "r": u.get("region")},
             )
-            out.append(Seeded(u["email"], existing, password))
+            if u.get("role"):
+                await conn.execute(
+                    text(
+                        "insert into app.role_holders (user_id, role) values (:id, :r)"
+                        " on conflict do nothing"
+                    ),
+                    {"id": existing, "r": u["role"]},
+                )
+            out.append(Seeded(u["email"], existing, new))
+        for u, s in zip(users, out, strict=True):  # after the loop: every manager exists by now
+            if (u.get("reports_to") or u.get("admin")) and (rehearsal or s.password):
+                await conn.execute(
+                    text(
+                        "update app.users set is_client_admin = is_client_admin or :a,"
+                        " reports_to = coalesce((select id from app.users where email = :m),"
+                        " reports_to) where id = :id"
+                    ),
+                    {"id": s.id, "a": bool(u.get("admin")), "m": u.get("reports_to")},
+                )
     for s in out:
         try:
             await sync_user(ctx, s.id)
@@ -211,6 +251,15 @@ async def seed_users(ctx: ClientContext, users: list[dict[str, Any]]) -> list[Se
                     {"id": s.id},
                 )
     return out
+
+
+async def _user_of(conn: AsyncConnection, email: str) -> tuple[UUID, bool] | None:
+    row = (
+        await conn.execute(
+            text("select id, rehearsal from app.users where email = :e"), {"e": email}
+        )
+    ).first()
+    return None if row is None else (row[0], row[1])
 
 
 async def create_owner(platform: PlatformRegistry, email: str, name: str, password: str) -> UUID:

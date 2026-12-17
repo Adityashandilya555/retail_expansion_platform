@@ -176,8 +176,11 @@ function MembershipsInput({
   );
 }
 
-/** The one-time link an invite answered, on this app. */
+/** The one-time link an invite answered, on this app; none in a rehearsal (#358). */
 function SentLink({ invite }: { invite: InviteOut }) {
+  if (!invite.invite_path || !invite.invite_expires_at) {
+    return <Text size="sm">Added as a test user: they can sign in now with this workspace's test password.</Text>;
+  }
   return <InviteLink url={window.location.origin + invite.invite_path} expiresAt={invite.invite_expires_at} />;
 }
 

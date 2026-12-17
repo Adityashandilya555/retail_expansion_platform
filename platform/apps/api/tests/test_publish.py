@@ -115,19 +115,21 @@ async def platform_sql(statement: str, **params: Any) -> list[dict]:
         await engine.dispose()
 
 
-async def register(name: str, vault: str) -> tuple[uuid.UUID, str]:
+async def register(name: str, vault: str, stage: str = "live") -> tuple[uuid.UUID, str]:
+    """A ready client; `live` by default, as every test before issue 358 assumed."""
     slug = f"{name}-{uuid.uuid4().hex[:8]}"
     dsn = f"postgresql://zm_api:{ZM_API_PASSWORDS[vault]}@localhost:{VAULTS[vault]}/postgres"
     sealed = secrets.seal({"zm_api_dsn": dsn, "service_account_password": SERVICE_PASSWORDS[name]})
     rows = await platform_sql(
         "insert into platform.clients (slug, name, workspace_code, template_key, status,"
-        " operaton_url, bucket, secrets) values (:slug, :name, :code, 'matrix-retail', 'ready',"
-        " :url, 'files', :sealed) returning id",
+        " operaton_url, bucket, secrets, stage) values (:slug, :name, :code, 'matrix-retail',"
+        " 'ready', :url, 'files', :sealed, cast(:stage as platform.client_stage)) returning id",
         slug=slug,
         name=name.title(),
         code=slug.upper(),
         url=ENGINES[name],
         sealed=sealed,
+        stage=stage,
     )
     return rows[0]["id"], slug
 

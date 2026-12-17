@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from zm_api import secrets
-from zm_api.registry import get_client
+from zm_api.registry import get_client, ready_clients
 
 pytestmark = pytest.mark.integration
 
@@ -111,3 +111,40 @@ def test_get_client_by_each_key_and_secrets_round_trip() -> None:
 
     assert by_id.secrets is not None and b"zm_api" not in by_id.secrets
     assert secrets.unseal(by_id.secrets) == data
+
+
+def test_existing_clients_go_live_and_a_new_one_is_a_rehearsal() -> None:
+    """#358: the migration makes every client that exists before it `live`; after it, a new
+    client starts as a `rehearsal`."""
+    alembic("downgrade", "0009")
+    before = new_client(f"WS{uuid.uuid4().hex[:6]}")
+    alembic("upgrade", "head")
+    after = new_client(f"WS{uuid.uuid4().hex[:6]}")
+    assert asyncio.run(lookup("id", before["id"])).stage == "live"
+    assert asyncio.run(lookup("id", after["id"])).stage == "rehearsal"
+
+
+def test_ready_clients_skip_a_client_being_released() -> None:
+    """#358: the worker's per-client loops start nothing for a client while its purge runs."""
+    rows = {s: new_client(f"WS{uuid.uuid4().hex[:6]}") for s in ("rehearsal", "releasing", "live")}
+    for stage, row in rows.items():
+        asyncio.run(
+            sql(
+                "update platform.clients set status = 'ready',"
+                " stage = cast(:s as platform.client_stage) where id = :id",
+                s=stage,
+                id=row["id"],
+            )
+        )
+
+    async def ready() -> set:
+        engine = create_async_engine(URL)
+        try:
+            async with engine.connect() as conn:
+                return {c.id for c in await ready_clients(conn)}
+        finally:
+            await engine.dispose()
+
+    listed = asyncio.run(ready())
+    assert rows["rehearsal"]["id"] in listed and rows["live"]["id"] in listed
+    assert rows["releasing"]["id"] not in listed

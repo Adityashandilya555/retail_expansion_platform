@@ -17,6 +17,7 @@ from sqlalchemy import text
 
 from zm_api import secrets
 from zm_api.context import ClientContext
+from zm_api.registry import Client
 
 log = logging.getLogger("zm_worker.invites")
 
@@ -36,6 +37,12 @@ def client() -> httpx.AsyncClient | None:
         return None
     key = os.environ["RESEND_API_KEY"]
     return httpx.AsyncClient(headers={"Authorization": f"Bearer {key}"}, timeout=10)
+
+
+def mails_people(client: Client) -> bool:
+    """Issue 361: only a live client's people get email. A rehearsal's have made-up addresses, or
+    real ones a client admin added for a try-out: every mail path to them asks this first."""
+    return client.stage == "live"
 
 
 async def email(

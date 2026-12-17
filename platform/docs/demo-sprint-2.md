@@ -5,7 +5,7 @@ About 15 minutes. One client, Matrix Retail. The owner changes its process with 
 Version numbers below are for a client with no release yet. After a [reset](#reset) they carry on (v3, v4, …); read vN as "the one just published".
 
 ## Before (the day before, once)
-Rehearse on test before production (`docs/ENVIRONMENTS.md`). These steps assume the client was created from the **Matrix Retail** template and is `Ready` in the owner console.
+Rehearse on test before production (`docs/ENVIRONMENTS.md`). These steps assume the client was created from the **Matrix Retail** template, is `Ready` in the owner console, and is live. A client created since #358 starts as a rehearsal: release it first (**Rehearsal** → **Release…**), or step 7 answers "Release the client first".
 1. **Demo users.** Run `railway run uv run zm-api users seed --client <slug> packages/templates/matrix-retail/demo-users.json`. It prints each new user's password once.
 2. **Users file.** Put the passwords in `platform/.demo-users.json`, as in the [Sprint 1 run-book](demo-sprint-1.md#before-the-day-before-once). It's gitignored: never commit it or paste it into chat or an issue.
 3. **Agent.** The API needs its `ANTHROPIC_API_KEY`. Send one message in the **Configure** tab to check.

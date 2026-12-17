@@ -24,7 +24,7 @@ from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, NotFound, UnprocessableContent
 from zm_schema import connectors
-from zm_schema.blocks import steps_in
+from zm_schema.blocks import stage_steps, steps_in
 
 DONE, REFUSED, BY_HAND = "done", "refused", "by_hand"
 """A connector submission's outcome: it ran; the other side refused the data (its comment says
@@ -213,4 +213,148 @@ async def put_connection(client_id: UUID, key: str, body: ConnectionIn, ctx: Own
                 " do update set sealed = excluded.sealed, updated_at = now()"
             ),
             {"k": key, "s": secrets.seal(body.model_dump())},
+        )
+
+
+# --- rehearsal answers (#364) --------------------------------------------------------------------
+
+Answer = Literal["done", "refused", "stop"]
+STAND_IN = "Rehearsal: "
+"""How a stand-in run's comment starts, so the console finds them."""
+
+
+async def rehearsal_answer(conn: AsyncConnection, flow_key: str, step_id: str) -> Answer:
+    """How the worker answers for the step while the client is a rehearsal; `done` when unset."""
+    found = await conn.execute(
+        text("select answer from app.rehearsal_answers where flow_key = :f and step_id = :s"),
+        {"f": flow_key, "s": step_id},
+    )
+    return found.scalar_one_or_none() or "done"
+
+
+async def rehearsal_member(conn: AsyncConnection) -> UUID | None:
+    """The first active rehearsal person: who a stand-in names for a person output."""
+    found = await conn.execute(
+        text(
+            "select id from app.users where rehearsal and status = 'active'"
+            " order by created_at limit 1"
+        )
+    )
+    return found.scalar_one_or_none()
+
+
+class RehearsalStep(BaseModel):
+    flow_key: str
+    step_id: str
+    name: str
+    connector: str
+    on_error: bool
+    """Without it a `refused` answer is an incident, as a real refusal is."""
+    answer: Answer
+
+
+class StandInRun(BaseModel):
+    case_code: str
+    step_id: str
+    connector: str
+    outcome: str | None
+    comment: str | None
+    at: datetime
+
+
+class RehearsalConnectors(BaseModel):
+    steps: list[RehearsalStep]
+    runs: list[StandInRun]
+    """The latest 20 runs the worker answered in the other system's place."""
+
+
+class AnswerIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    answer: Answer
+
+
+async def _connector_steps(conn: AsyncConnection) -> dict[tuple[str, str], dict[str, Any]]:
+    """(flow, step) -> the step, for every connector step of the draft, the live release and the
+    releases running cases sit on, watch and cleanup steps included."""
+    rows = await conn.execute(
+        text(
+            "select workflow from (select workflow, version as n from app.releases where active"
+            " or version in (select release_version from app.cases)"
+            " union all select workflow, 2147483647 from app.drafts where id = 1) w order by n"
+        )
+    )
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for workflow in rows.scalars():  # the draft last: its names win
+        for f in workflow.get("flows") or []:
+            for stage in (tasks._flow(workflow, f["key"]) or {}).get("stages", []):
+                for step in steps_in(stage_steps(stage)):
+                    if "integration" in step:
+                        out[(f["key"], step["id"])] = step
+    return out
+
+
+REHEARSAL_PATH = "/clients/{client_id}/rehearsal/connectors"
+
+
+@owner_routes.get(REHEARSAL_PATH)
+async def rehearsal_connectors(client_id: UUID, ctx: OwnedClient) -> RehearsalConnectors:
+    """Each connector step with the answer the worker gives in a rehearsal, and the recent
+    stand-in runs."""
+    async with ctx.db.connect() as conn:
+        steps = await _connector_steps(conn)
+        rows = await conn.execute(
+            text("select flow_key, step_id, answer from app.rehearsal_answers")
+        )
+        answers = {(r.flow_key, r.step_id): r.answer for r in rows}
+        runs = await conn.execute(
+            text(
+                "select c.code, s.task_def_key, s.form_key, s.outcome, s.comment, s.created_at"
+                " from app.submissions s join app.cases c on c.id = s.case_id"
+                " where s.form_key like 'integration:%' and s.comment like :p"
+                " order by s.created_at desc limit 20"
+            ),
+            {"p": STAND_IN + "%"},
+        )
+        return RehearsalConnectors(
+            steps=[
+                RehearsalStep(
+                    flow_key=flow,
+                    step_id=sid,
+                    name=str(step.get("name") or sid),
+                    connector=step["integration"]["connector"],
+                    on_error=step["integration"].get("on_error") is not None,
+                    answer=answers.get((flow, sid), "done"),
+                )
+                for (flow, sid), step in sorted(steps.items())
+            ],
+            runs=[
+                StandInRun(
+                    case_code=r.code,
+                    step_id=r.task_def_key,
+                    connector=r.form_key.removeprefix("integration:"),
+                    outcome=r.outcome,
+                    comment=r.comment,
+                    at=r.created_at,
+                )
+                for r in runs
+            ],
+        )
+
+
+@owner_routes.put(REHEARSAL_PATH + "/{flow_key}/{step_id}", status_code=204)
+async def put_rehearsal_answer(
+    client_id: UUID, flow_key: str, step_id: str, body: AnswerIn, ctx: OwnedClient
+) -> None:
+    """How the worker answers for this step while the client is a rehearsal."""
+    async with ctx.db.begin() as conn:
+        if (flow_key, step_id) not in await _connector_steps(conn):
+            raise NotFound("No connector step of this client has that id")
+        await conn.execute(
+            text(
+                "insert into app.rehearsal_answers (flow_key, step_id, answer) values (:f, :s, :a)"
+                " on conflict (flow_key, step_id)"
+                " do update set answer = excluded.answer, updated_at = now()"
+            ),
+            {"f": flow_key, "s": step_id, "a": body.answer},
         )

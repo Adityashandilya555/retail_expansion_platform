@@ -1742,7 +1742,8 @@ export interface paths {
          * Accept Invite
          * @description An invited person (S2-23) sets their password and is signed in. The token
          *     (`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside
-         *     the transaction, so if it fails the invite still works.
+         *     the transaction, so if it fails the invite still works. Until the client is live (issue 358) no
+         *     invite is accepted (403), not even one made before it.
          */
         post: operations["accept_invite_auth_invite_accept_post"];
         delete?: never;
@@ -2978,6 +2979,201 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/rehearsal/cast": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Cast
+         * @description One rehearsal member per persona of the draft, with the test password (409 until set);
+         *     again, it creates nobody new. Answers every member. 422 when the draft can't be published.
+         */
+        post: operations["create_cast_owner_clients__client_id__rehearsal_cast_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/rehearsal/connectors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Rehearsal Connectors
+         * @description Each connector step with the answer the worker gives in a rehearsal, and the recent
+         *     stand-in runs.
+         */
+        get: operations["rehearsal_connectors_owner_clients__client_id__rehearsal_connectors_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/rehearsal/connectors/{flow_key}/{step_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Rehearsal Answer
+         * @description How the worker answers for this step while the client is a rehearsal.
+         */
+        put: operations["put_rehearsal_answer_owner_clients__client_id__rehearsal_connectors__flow_key___step_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/rehearsal/log": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Log
+         * @description Releases, moves, imports and the purge, newest first.
+         */
+        get: operations["get_log_owner_clients__client_id__rehearsal_log_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/rehearsal/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Members
+         * @description The rehearsal's people, by name.
+         */
+        get: operations["list_members_owner_clients__client_id__rehearsal_members_get"];
+        put?: never;
+        /**
+         * Add Member
+         * @description One more rehearsal member, checked against the draft (422); the email comes from the name
+         *     (409 when someone has it).
+         */
+        post: operations["add_member_owner_clients__client_id__rehearsal_members_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/rehearsal/outbox": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Rehearsal Outbox
+         * @description The newest suppressed mail first (at most 200): recipient, subject and when.
+         */
+        get: operations["rehearsal_outbox_owner_clients__client_id__rehearsal_outbox_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/rehearsal/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Rehearsal Password
+         * @description The password every rehearsal user (issue 358) signs in with, for the owner only.
+         */
+        get: operations["get_rehearsal_password_owner_clients__client_id__rehearsal_password_get"];
+        put?: never;
+        /**
+         * New Rehearsal Password
+         * @description A new test password: sealed into the registry row, then every rehearsal user's password is
+         *     re-hashed to it, so the old one stops working. Only before the client is live (409).
+         */
+        post: operations["new_rehearsal_password_owner_clients__client_id__rehearsal_password_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Release Client
+         * @description Release to client (issue 363): stage `releasing` at once, which takes the client out of the
+         *     worker's loops, and the worker's `release` step queued after its provisioning steps. That
+         *     step purges the rehearsal from the engine, the vault and the bucket, then makes it live; a
+         *     failed one is retried like any step. Asked again while releasing, it changes nothing.
+         */
+        post: operations["release_client_owner_clients__client_id__release_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/release/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Release Preview
+         * @description What Release (issue 363) removes: the console's confirmation shows it.
+         */
+        get: operations["release_preview_owner_clients__client_id__release_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/resume": {
         parameters: {
             query?: never;
@@ -3243,6 +3439,14 @@ export interface components {
             kind: "add_select_option";
             /** Label */
             label: string;
+        };
+        /** AnswerIn */
+        AnswerIn: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "done" | "refused" | "stop";
         };
         /** AppUi */
         AppUi: {
@@ -4115,6 +4319,11 @@ export interface components {
             /** Slug */
             slug: string;
             /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "rehearsal" | "releasing" | "live";
+            /**
              * Status
              * @enum {string}
              */
@@ -4162,6 +4371,11 @@ export interface components {
             name: string;
             /** Slug */
             slug: string;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "rehearsal" | "releasing" | "live";
             /**
              * Status
              * @enum {string}
@@ -5253,16 +5467,14 @@ export interface components {
              * Format: uuid
              */
             id: string;
-            /**
-             * Invite Expires At
-             * Format: date-time
-             */
-            invite_expires_at: string;
+            /** Invite Expires At */
+            invite_expires_at: string | null;
             /**
              * Invite Path
-             * @description `/invite/<token>` on the client app. It works once; inviting again kills it.
+             * @description `/invite/<token>` on the client app. It works once; inviting again kills it. Null for a
+             *     rehearsal user (issue 358), who signs in with the client's test password at once.
              */
-            invite_path: string;
+            invite_path: string | null;
             /** Is Client Admin */
             is_client_admin: boolean;
             /** Memberships */
@@ -5274,6 +5486,12 @@ export interface components {
             moved_in?: number | null;
             /** Name */
             name: string;
+            /**
+             * Rehearsal
+             * @description issue 358: added while the client was a rehearsal: signs in with its test password.
+             * @default false
+             */
+            rehearsal: boolean;
             /**
              * Reports To
              * @description Issue 256: their reporting manager, or null.
@@ -5476,6 +5694,33 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** LogEntryOut */
+        LogEntryOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * Changed Decisions
+             * @description A move's changed decisions (issues 366 and 367), one line each: case, rule, was, now,
+             *     choice.
+             * @default []
+             */
+            changed_decisions: string[];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "release" | "move" | "import" | "purge";
+            /**
+             * Status
+             * @description A move's, an import's or the purge's status; null for a release.
+             */
+            status?: string | null;
+            /** Text */
+            text: string;
+        };
         /** LoginIn */
         LoginIn: {
             /** Email */
@@ -5513,6 +5758,26 @@ export interface components {
              */
             preview: boolean;
             preview_as?: components["schemas"]["PreviewStudioOut"] | null;
+        };
+        /** MemberIn */
+        MemberIn: {
+            /**
+             * Admin
+             * @default false
+             */
+            admin: boolean;
+            /** Department */
+            department: string;
+            /** Level */
+            level: number;
+            /** Manager */
+            manager?: string | null;
+            /** Name */
+            name: string;
+            /** Region */
+            region?: string | null;
+            /** Role */
+            role?: string | null;
         };
         /** Membership */
         Membership: {
@@ -5814,6 +6079,20 @@ export interface components {
             level: number;
             /** Name */
             name: string;
+        };
+        /** OutboxMail */
+        OutboxMail: {
+            /** Id */
+            id: number;
+            /** Subject */
+            subject: string;
+            /**
+             * Suppressed At
+             * Format: date-time
+             */
+            suppressed_at: string;
+            /** To */
+            to: string;
         };
         /** OwnerLoginIn */
         OwnerLoginIn: {
@@ -6291,6 +6570,36 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** RehearsalConnectors */
+        RehearsalConnectors: {
+            /** Runs */
+            runs: components["schemas"]["StandInRun"][];
+            /** Steps */
+            steps: components["schemas"]["RehearsalStep"][];
+        };
+        /** RehearsalPasswordOut */
+        RehearsalPasswordOut: {
+            /** Password */
+            password: string | null;
+        };
+        /** RehearsalStep */
+        RehearsalStep: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "done" | "refused" | "stop";
+            /** Connector */
+            connector: string;
+            /** Flow Key */
+            flow_key: string;
+            /** Name */
+            name: string;
+            /** On Error */
+            on_error: boolean;
+            /** Step Id */
+            step_id: string;
+        };
         /** RejectIn */
         RejectIn: {
             /** Note */
@@ -6309,6 +6618,28 @@ export interface components {
             published_by: string | null;
             /** Version */
             version: number;
+        };
+        /**
+         * ReleasePreview
+         * @description What Release removes, for the console's confirmation.
+         */
+        ReleasePreview: {
+            /** Cases */
+            cases: components["schemas"]["VersionCases"][];
+            /** Date Rule Runs */
+            date_rule_runs: number;
+            /** Imports */
+            imports: number;
+            /** Instances */
+            instances: number;
+            /** List Rows */
+            list_rows: number;
+            /** Notifications */
+            notifications: number;
+            /** Schedule Runs */
+            schedule_runs: number;
+            /** Users */
+            users: number;
         };
         /** RenameFieldLabel */
         RenameFieldLabel: {
@@ -6846,6 +7177,24 @@ export interface components {
              * @description That sub-flow's name: shown as a group label over its stages.
              */
             via_name?: string | null;
+        };
+        /** StandInRun */
+        StandInRun: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Case Code */
+            case_code: string;
+            /** Comment */
+            comment: string | null;
+            /** Connector */
+            connector: string;
+            /** Outcome */
+            outcome: string | null;
+            /** Step Id */
+            step_id: string;
         };
         /** StartingOut */
         StartingOut: {
@@ -7402,6 +7751,12 @@ export interface components {
             /** Name */
             name: string;
             /**
+             * Rehearsal
+             * @description issue 358: added while the client was a rehearsal: signs in with its test password.
+             * @default false
+             */
+            rehearsal: boolean;
+            /**
              * Reports To
              * @description Issue 256: their reporting manager, or null.
              */
@@ -7464,6 +7819,13 @@ export interface components {
             suggested: string | null;
             /** Value */
             value: string;
+        };
+        /** VersionCases */
+        VersionCases: {
+            /** Cases */
+            cases: number;
+            /** Version */
+            version: number;
         };
         /** WebhookOut */
         WebhookOut: {
@@ -12638,6 +13000,355 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PublishOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    create_cast_owner_clients__client_id__rehearsal_cast_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rehearsal_connectors_owner_clients__client_id__rehearsal_connectors_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RehearsalConnectors"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_rehearsal_answer_owner_clients__client_id__rehearsal_connectors__flow_key___step_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                flow_key: string;
+                step_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnswerIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_log_owner_clients__client_id__rehearsal_log_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogEntryOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_members_owner_clients__client_id__rehearsal_members_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    add_member_owner_clients__client_id__rehearsal_members_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemberIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rehearsal_outbox_owner_clients__client_id__rehearsal_outbox_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OutboxMail"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_rehearsal_password_owner_clients__client_id__rehearsal_password_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RehearsalPasswordOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    new_rehearsal_password_owner_clients__client_id__rehearsal_password_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RehearsalPasswordOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    release_client_owner_clients__client_id__release_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientDetail"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    release_preview_owner_clients__client_id__release_preview_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleasePreview"];
                 };
             };
             /** @description Problem details (RFC 9457) */

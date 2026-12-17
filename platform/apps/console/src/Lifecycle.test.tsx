@@ -16,6 +16,7 @@ const client = (status: ClientDetail["status"]): ClientDetail => ({
   name: "Pilot",
   workspace_code: "PILOT-1",
   template_key: "qsr",
+  stage: "live",
   status,
   created_at: "2026-12-01T00:00:00Z",
   last_release: 1,

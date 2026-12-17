@@ -31,6 +31,7 @@ import { Events } from "./Events";
 import { Lifecycle } from "./Lifecycle";
 import { onWeb } from "./Preview";
 import { PublishDialog, SaveAsTemplate } from "./Publish";
+import { RehearsalTab } from "./Rehearsal";
 import { RunningSites } from "./RunningSites";
 import { api, must } from "./session";
 
@@ -50,6 +51,13 @@ export const CLIENT_STATUS: Record<ClientOut["status"], [StatusTone, string]> = 
   revoked: ["warning", "Revoked"],
   deleting: ["closed", "Deleting"],
 };
+/** #358: shown only before the client is live. */
+export const CLIENT_STAGE: Record<ClientOut["stage"], [StatusTone, string]> = {
+  rehearsal: ["open", "Rehearsal"],
+  releasing: ["warning", "Releasing"],
+  live: ["done", "Live"],
+};
+
 const STEP_STATUS: Record<StepOut["status"], [StatusTone, string]> = {
   pending: ["queued", "Pending"],
   running: ["open", "Running"],
@@ -84,7 +92,16 @@ export function ClientsList() {
         columns={[
           { key: "name", header: "Name", sortValue: (c) => c.name },
           { key: "workspace_code", header: "Workspace code", render: (c) => <Code>{c.workspace_code}</Code> },
-          { key: "status", header: "Status", render: (c) => <Status of={CLIENT_STATUS} status={c.status} /> },
+          {
+            key: "status",
+            header: "Status",
+            render: (c) => (
+              <Group gap="xs" wrap="nowrap">
+                <Status of={CLIENT_STATUS} status={c.status} />
+                {c.stage !== "live" && <Status of={CLIENT_STAGE} status={c.stage} />}
+              </Group>
+            ),
+          },
           { key: "last_release", header: "Last release", render: (c) => (c.last_release ? `v${c.last_release}` : "—") },
         ]}
       />
@@ -356,7 +373,8 @@ function InviteAdminForm({ clientId, onDone }: { clientId: string; onDone: () =>
     }
   }
 
-  if (sent) {
+  // a live client's invite always has a link (#358: a rehearsal's is refused before this)
+  if (sent?.invite_path && sent.invite_expires_at) {
     return (
       <Stack>
         <InviteLink url={onWeb(sent.invite_path)} expiresAt={sent.invite_expires_at} />
@@ -412,8 +430,11 @@ export function ClientPage() {
   const client = useQuery({
     queryKey: ["client", id],
     queryFn: () => must(api.GET("/owner/clients/{client_id}", { params: { path: { client_id: id } } })),
-    // provisioning and deleting move on their own; publish and the lifecycle buttons refetch it
-    refetchInterval: (q) => (q.state.data?.status === "ready" || q.state.data?.status === "revoked" ? false : 5000),
+    // provisioning, deleting and releasing (#363) move on their own; publish and the lifecycle buttons refetch it
+    refetchInterval: (q) => {
+      const c = q.state.data;
+      return c && (c.status === "ready" || c.status === "revoked") && c.stage !== "releasing" ? false : 5000;
+    },
   });
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -437,6 +458,7 @@ export function ClientPage() {
   }
   const c = client.data;
   const next = (c.releases[0]?.version ?? 0) + 1;
+  const rehearsing = c.status === "ready" && c.stage === "rehearsal"; // #359: its test people
   const stuck = c.steps.filter((s) => s.status === "failed" || s.status === "needs_human");
 
   async function run(call: () => Promise<unknown>, failure: string) {
@@ -453,7 +475,8 @@ export function ClientPage() {
 
   return (
     <>
-      <Tabs value={tab} onChange={setTab} variant="pills">
+      {/* released (#363): its Rehearsal tab is gone, so the Overview shows the release step */}
+      <Tabs value={tab === "rehearsal" && !rehearsing ? "overview" : tab} onChange={setTab} variant="pills">
         <PageHeader
           title={c.name}
           tabs={
@@ -462,6 +485,7 @@ export function ClientPage() {
               <Tabs.Tab value="configure" disabled={c.status !== "ready"}>
                 Configure
               </Tabs.Tab>
+              {rehearsing && <Tabs.Tab value="rehearsal">Rehearsal</Tabs.Tab>}
             </Tabs.List>
           }
           description={
@@ -483,6 +507,15 @@ export function ClientPage() {
         {client.isError && (
           <Notice tone="error" title="Couldn't refresh this client">
             <Text size="sm">Last updated {new Date(client.dataUpdatedAt).toLocaleTimeString()}.</Text>
+          </Notice>
+        )}
+        {c.stage !== "live" && (
+          <Notice tone="warning" title={c.stage === "rehearsal" ? "Rehearsal" : "Releasing"}>
+            <Text size="sm">
+              {c.stage === "rehearsal"
+                ? "Everyone added here is a test user who signs in with the test password. Nobody gets an invite until the client is released."
+                : "The client is being released: the worker leaves it alone until it is live."}
+            </Text>
           </Notice>
         )}
         <Tabs.Panel value="overview">
@@ -568,7 +601,8 @@ export function ClientPage() {
             )}
 
             {/* an older release can have running sites to move (#66) */}
-            {c.status === "ready" && c.releases.length > 1 && <RunningSites clientId={id} />}
+            {/* #362: before go-live they are in the Rehearsal tab, with the rehearsal log */}
+            {c.status === "ready" && c.stage === "live" && c.releases.length > 1 && <RunningSites clientId={id} />}
 
             {/* webhooks of the live release's events (issue 244): the owner sets their secrets */}
             {c.status === "ready" && c.releases.length > 0 && <Events clientId={id} />}
@@ -579,11 +613,20 @@ export function ClientPage() {
             {/* broadcast steps of the live release (issue 248): sent to many running cases */}
             {c.status === "ready" && c.releases.length > 0 && <Broadcasts clientId={id} />}
 
-            {c.status === "ready" && <ClientAdmin clientId={id} />}
+            {c.status === "ready" && c.stage === "live" && <ClientAdmin clientId={id} />}
+
+            {/* #364: how each connector step answers while nothing may reach another system */}
+
+            {/* mail held back while rehearsing (#361); moves into the Rehearsal tab (#359) */}
 
             <Lifecycle client={c} />
           </Stack>
         </Tabs.Panel>
+        {rehearsing && (
+          <Tabs.Panel value="rehearsal">
+            <RehearsalTab clientId={id} workspaceCode={c.workspace_code} />
+          </Tabs.Panel>
+        )}
         {/* the agent dock (#41); kept mounted, so a conversation survives a look at the overview */}
         <Tabs.Panel value="configure">
           {c.status === "ready" && <Dock clientId={id} clientName={c.name} next={next} applying={applying} onTurn={setTurning} actions={actions} />}

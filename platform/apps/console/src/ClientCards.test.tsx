@@ -18,6 +18,7 @@ const client = (id: string, name: string, status: ClientOut["status"] = "ready")
   name,
   workspace_code: name.toUpperCase().replace(/ /g, "-"),
   template_key: "matrix-retail",
+  stage: "live",
   status,
   created_at: AT,
   last_release: null,

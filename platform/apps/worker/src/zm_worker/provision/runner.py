@@ -17,7 +17,8 @@ import string
 import threading
 import time
 import traceback
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -26,9 +27,10 @@ import httpx
 import psycopg
 import sentry_sdk
 from psycopg import sql
-from psycopg.rows import tuple_row
+from psycopg.rows import dict_row, tuple_row
 
 from zm_api import secrets as sealed
+from zm_api.registry import Client, from_row
 
 log = logging.getLogger("zm_worker.provision")
 
@@ -130,6 +132,12 @@ class Context:
     template: Callable[[], tuple[str, dict[str, Any]] | None] = lambda: None
     # deletes the client's registry row; its steps, releases and the rest cascade (`delete` step)
     forget: Callable[[], None] = lambda: None
+    # the client's registry row as the API reads it (`release` step, issue 363)
+    client: Callable[[], Client] = lambda: _no_row()
+    # stage `live`, and the rehearsal's cases out of the warehouse, in one transaction
+    go_live: Callable[[], None] = lambda: None
+    # the step's row locked for a block: no other worker claims the step while it runs
+    held: Callable[[], AbstractContextManager[None]] = nullcontext
 
     def seal(self, **values: Any) -> None:
         """Merge into clients.secrets and write it at once (before the call that needs it).
@@ -147,6 +155,11 @@ class Context:
 
 
 Step = Callable[[Context], None]
+
+
+def _no_row() -> Client:
+    raise LookupError("this Context has no registry row")
+
 
 CLAIM = """
     with next as (
@@ -299,6 +312,46 @@ def open_context(
             raise LeaseLost(f"{step} was taken over by another worker")
         lease[0] = row[0]
 
+    def client() -> Client:
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute("select * from platform.clients where id = %s", (client_id,))
+            found = cur.fetchone()
+        if found is None:
+            raise LookupError(f"no client {client_id}")
+        return from_row(found)
+
+    def go_live() -> None:
+        """The warehouse copied the rehearsal's cases (#50): they go with it. Only while the step
+        is still this worker's (LeaseLost changes nothing), and the stage first: the relay writes
+        only while the stage it listed holds, under `for share`, so a copy read before this waits
+        for it and then writes nothing."""
+        with conn.transaction():
+            heartbeat()
+            if _exec(
+                conn,
+                "update platform.clients set stage = 'live', updated_at = now()"
+                " where id = %s and stage = 'releasing' returning 1",
+                (client_id,),
+            ):
+                _exec(conn, "delete from wh.tasks where client_id = %s", (client_id,))
+                _exec(conn, "delete from wh.cases where client_id = %s", (client_id,))
+
+    @contextmanager
+    def held() -> Iterator[None]:
+        """`claim` skips locked rows, so while the block runs no other worker takes the step over,
+        however long it runs past LEASE; a worker that dies drops the lock with its connection, and
+        the lease applies again. A block that fails rolls back the heartbeats in it: the token goes
+        back to what the row holds again, so the failure is still recorded as this worker's."""
+        token = lease[0] if lease else None
+        try:
+            with conn.transaction():
+                heartbeat()
+                yield
+        except BaseException:
+            if lease:
+                lease[0] = token
+            raise
+
     def sleep(seconds: float) -> None:
         if stop is None:
             time.sleep(seconds)
@@ -324,6 +377,9 @@ def open_context(
         heartbeat=heartbeat,
         sleep=sleep,
         forget=lambda: _exec(conn, "delete from platform.clients where id = %s", (client_id,)),
+        client=client,
+        go_live=go_live,
+        held=held,
     )
 
 
@@ -381,7 +437,9 @@ def run_one(
             _exec(
                 conn,
                 "update platform.clients set status = 'failed', updated_at = now()"
-                " where id = %s and status <> 'deleting'",  # a failed delete stays a delete
+                # a failed delete stays a delete; a failed release leaves the client as it was,
+                # releasing, until a retry (issue 363)
+                " where id = %s and status <> 'deleting' and stage <> 'releasing'",
                 (client_id,),
             )
         log.info("step %s: %s", step, status, extra={"client": slug})

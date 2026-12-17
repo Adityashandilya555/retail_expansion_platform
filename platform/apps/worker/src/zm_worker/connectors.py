@@ -21,12 +21,13 @@ import hmac
 import io
 import ipaddress
 import json
+import random
 import socket
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -35,7 +36,7 @@ from xml.sax.saxutils import escape
 import httpx
 from sqlalchemy import text
 
-from zm_api import connections, files, hooks, tasks
+from zm_api import connections, files, hooks, preview_mock, releases, tasks
 from zm_api.context import ClientContext
 from zm_schema.connectors import PLACEHOLDER, input_fields
 from zm_worker import invites
@@ -278,7 +279,8 @@ async def http_post(step: Step) -> dict[str, Any]:
 # --- email ------------------------------------------------------------------------------------
 
 
-async def email(step: Step) -> dict[str, Any]:
+async def _mail(step: Step) -> tuple[str, str, str]:
+    """The e-mail's address, subject and body, filled from the case."""
     given = step.integration["inputs"]
     to = step.written(given["to"]).strip()
     ref = given["to"].get("field") if isinstance(given["to"], dict) else None
@@ -294,6 +296,11 @@ async def email(step: Step) -> dict[str, Any]:
     name, _, domain = to.partition("@")
     if not name or "." not in domain or any(c in to for c in " ,;<>\r\n"):
         raise DataRefused(f"'{to[:100]}' isn't an e-mail address")
+    return to, subject, body
+
+
+async def email(step: Step) -> dict[str, Any]:
+    to, subject, body = await _mail(step)
     mail = invites.client()
     if mail is None:
         raise Refused("E-mail isn't set up on the platform")
@@ -394,17 +401,58 @@ CONNECTORS: dict[str, Callable[[Step], Awaitable[dict[str, Any]]]] = {
 }
 
 
+# --- a rehearsal (#364) ------------------------------------------------------------------------
+
+STANDS_IN = {"http_post", "email"}
+"""The connectors that reach another system; `pdf_letter` only makes a file, so it runs as usual."""
+
+
+async def stand_in(step: Step) -> tuple[dict[str, Any], str]:
+    """While the client isn't live, answer in the other system's place, as a platform owner set
+    for the step (`app.rehearsal_answers`): sample outputs and what would have gone out (`done`),
+    a refusal (`refused`: `on_error`, else an incident) or an incident at once (`stop`)."""
+    async with step.ctx.db.connect() as conn:
+        answer = await connections.rehearsal_answer(conn, step.case.flow, step.id)
+        member = await connections.rehearsal_member(conn) or step.system
+    said = connections.STAND_IN
+    if answer == "stop":
+        raise Refused(said + "set to stop at this step: do it by hand")
+    if answer == "refused":
+        raise DataRefused(said + "set to be refused by the other system")
+    if step.integration["connector"] == "email":
+        to, subject, _ = await _mail(step)
+        said += f"would have sent to {to}: {subject}"
+    else:
+        said += f"nothing sent to '{step.integration.get('connection')}', sample answer"
+    rng = random.Random(step.task_id)  # the same sample on every try
+    made = preview_mock.Context(preview_mock.place(rng), datetime.now(UTC))
+    defs = step.workflow.get("fields", {})
+    out: dict[str, Any] = {}
+    for field in step.integration.get("outputs", {}).values():
+        f = defs.get(field)
+        if f is not None and f["type"] == "user":  # a rule may read it: a rehearsal person
+            out[field] = [str(member)] if f.get("multiple") else str(member)
+        # shortcut: a table or checklist output stays empty; give it a sample once a rule reads one
+        elif f is not None and (value := preview_mock.value(f, made, rng)) is not None:
+            out[field] = value
+    return out, said
+
+
 # --- a step -----------------------------------------------------------------------------------
 
 
 async def load(ctx: ClientContext, task: Mapping[str, Any]) -> tuple[Step, connections.Run | None]:
-    """The step the task belongs to, and what an earlier try of it already saved."""
+    """The step the task belongs to, and what an earlier try of it already saved. The step is read
+    from the release the task's own process definition belongs to, not the case's
+    `release_version`: after a move that column lags the engine, and an `on_error` the running
+    definition has no boundary for would end the branch silently (#364). A definition that isn't
+    a known release is an incident."""
     code, step_id = str(task.get("businessKey") or ""), str(task["activityId"])
+    workflow = (await releases.release_for_task(ctx, str(task["processDefinitionId"]))).workflow
     async with ctx.db.connect() as conn:
         case = (await tasks._cases_by_code(conn, [code])).get(code)
         if case is None:
             raise Refused("The case this step belongs to was not found")
-        workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
         it = connections.integration_of(workflow, case.flow, step_id)
         if it is None:
             raise Refused(f"The step '{step_id}' is not in the case's release")

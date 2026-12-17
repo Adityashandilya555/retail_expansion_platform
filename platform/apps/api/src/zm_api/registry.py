@@ -9,6 +9,8 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+Stage = Literal["rehearsal", "releasing", "live"]
+
 # `by` picks one of these fixed queries, so it never reaches the SQL as text.
 # citext's case-insensitive `=` lives in schema `extensions`; when that schema is not on the
 # search_path a plain `=` silently falls back to case-sensitive text equality, so name it.
@@ -38,6 +40,9 @@ class Client:
     created_by: UUID | None
     created_at: datetime
     updated_at: datetime
+    stage: Stage = "live"
+    """issue 358: `rehearsal` (test users, no invite links), `releasing` (the purge runs; the worker
+    skips it), `live`."""
 
 
 def from_row(row: Mapping[str, Any]) -> "Client":
@@ -57,8 +62,12 @@ async def get_client(
 
 
 async def ready_clients(conn: AsyncConnection) -> list[Client]:
-    """Every client whose vault is ready, by slug (the worker's reconciler walks them)."""
+    """Every client whose vault is ready, by slug (the worker's per-client loops walk them). A
+    client being released (issue 358) isn't: nothing new starts while the purge runs."""
     rows = await conn.execute(
-        text("select * from platform.clients where status = 'ready' order by slug")
+        text(
+            "select * from platform.clients where status = 'ready' and stage <> 'releasing'"
+            " order by slug"
+        )
     )
     return [from_row(r) for r in rows.mappings()]

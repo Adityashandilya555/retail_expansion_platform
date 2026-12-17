@@ -33,7 +33,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import approvals, delegation, org_moves, releases, secrets
-from zm_api.auth import Membership, _sha
+from zm_api.auth import Membership, _sha, hash_password
 from zm_api.context import (
     ClientContext,
     ClientCtx,
@@ -42,13 +42,22 @@ from zm_api.context import (
     client_router,
     owner_router,
 )
-from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
-from zm_api.registry import get_client
+from zm_api.errors import (
+    Conflict,
+    FieldError,
+    Forbidden,
+    NotFound,
+    ServiceUnavailable,
+    UnprocessableContent,
+)
+from zm_api.registry import Client, get_client
 from zm_api.users import sync_user
 from zm_schema import approvals as policy
 from zm_schema.models import Department, Region, Role
 
 Status = Literal["invited", "active", "deactivated"]
+TEST_PASSWORD = "rehearsal_password"
+"""The key of the test password (issue 358) in a client's sealed secrets."""
 Email = Annotated[
     str, StringConstraints(strip_whitespace=True, max_length=320, pattern=r"^[^@\s]+@[^@\s]+$")
 ]
@@ -100,6 +109,8 @@ class UserOut(BaseModel):
     reports_to: UUID | None = None
     """Issue 256: their reporting manager, or null."""
     created_at: datetime
+    rehearsal: bool = False
+    """issue 358: added while the client was a rehearsal: signs in with its test password."""
     unassigned: bool = False
     """Issue 332: a release is live and none of their memberships is in it ("Needs a
     department")."""
@@ -112,9 +123,10 @@ class InviteOut(UserOut):
 
     model_config = ConfigDict(use_attribute_docstrings=True)
 
-    invite_path: str
-    """`/invite/<token>` on the client app. It works once; inviting again kills it."""
-    invite_expires_at: datetime
+    invite_path: str | None
+    """`/invite/<token>` on the client app. It works once; inviting again kills it. Null for a
+    rehearsal user (issue 358), who signs in with the client's test password at once."""
+    invite_expires_at: datetime | None
 
 
 NO_STORE: dict[int | str, dict[str, Any]] = {
@@ -124,6 +136,7 @@ NO_STORE: dict[int | str, dict[str, Any]] = {
 
 _USERS = (
     "select u.id, u.email, u.name, u.status, u.is_client_admin, u.created_at, u.reports_to,"
+    " u.rehearsal,"
     " coalesce(jsonb_agg(jsonb_build_object('department', m.department, 'level', m.level,"
     " 'scope', m.scope, 'region', m.region) order by m.department)"
     " filter (where m.user_id is not null), '[]')"
@@ -360,7 +373,15 @@ async def invite(ctx: ClientContext, body: UserIn, *, admin: bool = False) -> In
 
     `admin` is the owner's route: only it may invite or re-invite a client admin. Otherwise a
     client admin could renew another admin's pending invite and accept it as them (403). The
-    answer is built before the commit, so a new link is never committed without being returned."""
+    answer is built before the commit, so a new link is never committed without being returned.
+
+    While the client is a rehearsal (issue 358) the person is created `active` and `rehearsal`, with
+    the client's test password, mirrored into Operaton at once, and gets no invite or link.
+    While it is being released no one is added (409)."""
+    if ctx.client.stage == "releasing":  # the purge may have passed app.users already
+        raise Conflict("The client is being released: add people once it is live")
+    if ctx.client.stage == "rehearsal":
+        return await _rehearsal_user(ctx, body)
     raw = token_bytes.token_urlsafe(32)
     token = f"{ctx.client.slug}.{raw}"
     async with ctx.db.begin() as conn:
@@ -408,6 +429,40 @@ async def invite(ctx: ClientContext, body: UserIn, *, admin: bool = False) -> In
     return answer
 
 
+async def _rehearsal_user(ctx: ClientContext, body: UserIn) -> InviteOut:
+    password_hash = hash_password(rehearsal_password(ctx.client))
+    async with ctx.db.begin() as conn:
+        user_id = (
+            await conn.execute(
+                text(
+                    "insert into app.users (email, name, status, rehearsal, password_hash)"
+                    " values (:e, :n, 'active', true, :p) on conflict (email) do nothing"
+                    " returning id"
+                ),
+                {"e": body.email, "n": body.name, "p": password_hash},
+            )
+        ).scalar_one_or_none()
+        if user_id is None:
+            raise Conflict(
+                "Email taken",
+                errors=[FieldError(path="/email", message="Someone here already uses this email")],
+            )
+        if body.memberships is not None:
+            await _set_memberships(conn, user_id, body.memberships)
+        await sync_user(ctx, user_id, conn)
+        person = (await _users(conn, "u.id = :id", id=user_id))[0]
+    return InviteOut(**person.model_dump(), invite_path=None, invite_expires_at=None)
+
+
+def rehearsal_password(client: Client) -> str:
+    """The rehearsal's test password (issue 358), sealed in the registry row; 409 until the
+    owner sets one in the console."""
+    found = secrets.unseal(client.secrets).get(TEST_PASSWORD) if client.secrets else None
+    if not found:
+        raise Conflict("Set this client's test password in the console first")
+    return found
+
+
 # --- the owner invites a client's admin --------------------------------------------------------
 
 owner_routes = owner_router()
@@ -422,9 +477,78 @@ async def invite_client_admin(
         row = await get_client(conn, "id", client_id)
     if row is None:
         raise NotFound("No such client")
+    if row.stage != "live":
+        raise Conflict("Release the client first")
     ctx = await request.app.state.resolver.context(row)  # 503 until it's provisioned
     response.headers["Cache-Control"] = "no-store"
     return await invite(ctx, UserIn(**body.model_dump()), admin=True)
+
+
+class RehearsalPasswordOut(BaseModel):
+    password: str | None
+    """Null until the owner sets one."""
+
+
+@owner_routes.get("/clients/{client_id}/rehearsal/password")
+async def get_rehearsal_password(
+    client_id: UUID, request: Request, response: Response
+) -> RehearsalPasswordOut:
+    """The password every rehearsal user (issue 358) signs in with, for the owner only."""
+    async with request.app.state.platform.engine().connect() as conn:
+        row = await get_client(conn, "id", client_id)
+    if row is None:
+        raise NotFound("No such client")
+    response.headers["Cache-Control"] = "no-store"
+    if row.stage == "live":  # released: the rehearsal is over
+        return RehearsalPasswordOut(password=None)
+    box = secrets.unseal(row.secrets) if row.secrets else {}
+    return RehearsalPasswordOut(password=box.get(TEST_PASSWORD))
+
+
+@owner_routes.post("/clients/{client_id}/rehearsal/password")
+async def new_rehearsal_password(
+    client_id: UUID, request: Request, response: Response
+) -> RehearsalPasswordOut:
+    """A new test password: sealed into the registry row, then every rehearsal user's password is
+    re-hashed to it, so the old one stops working. Only before the client is live (409)."""
+    password = token_bytes.token_urlsafe(12)
+    async with request.app.state.platform.engine().begin() as conn:
+        box = (
+            await conn.execute(
+                text(
+                    "select secrets from platform.clients where id = :id and status = 'ready'"
+                    " and stage <> 'live' for update"
+                ),
+                {"id": client_id},
+            )
+        ).one_or_none()
+        if box is None:
+            if await get_client(conn, "id", client_id) is None:
+                raise NotFound("No such client")
+            raise Conflict("Only a provisioned client in rehearsal has a test password")
+        sealed = secrets.unseal(bytes(box[0])) if box[0] else {}
+        await conn.execute(
+            text("update platform.clients set secrets = :s, updated_at = now() where id = :id"),
+            {"s": secrets.seal({**sealed, TEST_PASSWORD: password}), "id": client_id},
+        )
+        row = await get_client(conn, "id", client_id)
+    # Only this instance's cache: another API replica hashes new people with the old password
+    # until its resolver entry expires (60 s). shortcut: fine for a rehearsal, purge it in #363.
+    request.app.state.resolver.forget(row.slug)
+    ctx = await request.app.state.resolver.context(row)
+    try:
+        async with ctx.db.begin() as conn:
+            await conn.execute(
+                text("update app.users set password_hash = :p where rehearsal"),
+                {"p": hash_password(password)},
+            )
+    except Exception as e:
+        raise ServiceUnavailable(
+            "The new password is saved, but the test users still have the old one."
+            " Press New password again."
+        ) from e
+    response.headers["Cache-Control"] = "no-store"
+    return RehearsalPasswordOut(password=password)
 
 
 # --- the client admin: /app/admin/* ------------------------------------------------------------

@@ -8,6 +8,7 @@ import os
 import threading
 import uuid
 from collections.abc import Iterator
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -289,6 +290,129 @@ def test_a_step_failing_5_times_is_failed_with_last_error(conn) -> None:
     assert steps_now["two"]["status"] == "pending"
     assert client(conn, client_id)["status"] == "failed"
     assert run(conn, steps) == 0  # failed waits for a person (S2-01 retry)
+
+
+def test_a_releasing_client_stays_as_it_was_when_its_step_fails(conn) -> None:
+    """Issue 363: a release that fails 5 times waits for a retry; the client isn't `failed`."""
+    client_id = new_client(conn, "one")
+    conn.execute(
+        "update platform.clients set status = 'ready', stage = 'releasing' where id = %s",
+        (client_id,),
+    )
+    (one,) = names(client_id, "one")
+
+    def boom(ctx: Context) -> None:
+        raise RuntimeError("Still there after the purge: process-instance 1")
+
+    for _ in range(runner.MAX_ATTEMPTS):
+        rewind(conn, client_id)
+        run(conn, {one: boom}, client_id)
+    assert state(conn, client_id)["one"]["status"] == "failed"
+    assert (client(conn, client_id)["status"], client(conn, client_id)["stage"]) == (
+        "ready",
+        "releasing",
+    )
+
+
+def test_go_live_makes_a_releasing_client_live_and_drops_its_warehouse_cases(conn) -> None:
+    released, other = new_client(conn), new_client(conn)
+    conn.execute("update platform.clients set stage = 'releasing' where id = %s", (released,))
+    for client_id in (released, other):
+        conn.execute(
+            "insert into wh.cases (client_id, case_id, flow_key, release_version, started_at,"
+            " changed_at) values (%s, gen_random_uuid(), 'f', 1, now(), now())",
+            (client_id,),
+        )
+        conn.execute(
+            "insert into wh.tasks (client_id, task_id, case_id, task_def_key, created_at,"
+            " send_back_count, changed_at)"
+            " values (%s, gen_random_uuid()::text, gen_random_uuid(), 't', now(), 0, now())",
+            (client_id,),
+        )
+    with httpx.Client() as http:
+        ctx = runner.open_context(conn, released, SETTINGS, http, http)
+        assert (ctx.client().id, ctx.client().stage) == (released, "releasing")
+        ctx.go_live()
+    assert client(conn, released)["stage"] == "live"
+
+    def warehouse(client_id: uuid.UUID) -> tuple[int, int]:
+        return tuple(
+            conn.execute(
+                f"select count(*) from wh.{t} where client_id = %s", (client_id,)
+            ).fetchone()["count"]
+            for t in ("cases", "tasks")
+        )
+
+    assert (warehouse(released), warehouse(other)) == ((0, 0), (1, 1))
+    with httpx.Client() as http:  # a rehearsal isn't made live by it
+        runner.open_context(conn, other, SETTINGS, http, http).go_live()
+    assert client(conn, other)["stage"] == "rehearsal"
+
+
+def test_go_live_changes_nothing_once_another_worker_took_the_step_over(conn) -> None:
+    """issue 363: a worker whose claim ran out (it stalled past LEASE) doesn't make the client live,
+    or drop its warehouse rows, while the worker that took the step over may still be purging."""
+    client_id = new_client(conn)
+    step = f"release_{client_id.hex[:8]}"
+    conn.execute("update platform.clients set stage = 'releasing' where id = %s", (client_id,))
+    conn.execute(
+        "insert into platform.provisioning_steps (client_id, step, seq, status)"
+        " values (%s, %s, 1, 'running')",
+        (client_id, step),
+    )
+    conn.execute(
+        "insert into wh.cases (client_id, case_id, flow_key, release_version, started_at,"
+        " changed_at) values (%s, gen_random_uuid(), 'f', 1, now(), now())",
+        (client_id,),
+    )
+    [lease] = (
+        conn.execute(
+            "select updated_at from platform.provisioning_steps where client_id = %s", (client_id,)
+        )
+        .fetchone()
+        .values()
+    )
+
+    def cases() -> int:
+        sql = "select count(*) from wh.cases where client_id = %s"
+        return conn.execute(sql, (client_id,)).fetchone()["count"]
+
+    with httpx.Client() as http:
+        stale = runner.open_context(
+            conn, client_id, SETTINGS, http, http, step, [lease - timedelta(seconds=1)]
+        )
+        with pytest.raises(runner.LeaseLost):
+            stale.go_live()
+        assert (client(conn, client_id)["stage"], cases()) == ("releasing", 1)
+        runner.open_context(conn, client_id, SETTINGS, http, http, step, [lease]).go_live()
+    assert (client(conn, client_id)["stage"], cases()) == ("live", 0)
+
+
+def test_no_other_worker_claims_a_held_step_however_long_it_runs(conn) -> None:
+    """issue 363 (Greptile on #395): a release that runs past LEASE keeps its step, so no second
+    worker purges alongside it or goes live under it. A held block that fails leaves the token on
+    what the row holds again, so the failure is still this worker's to record."""
+    client_id = new_client(conn)
+    step = f"release_{client_id.hex[:8]}"
+    conn.execute(
+        "insert into platform.provisioning_steps (client_id, step, seq, status, updated_at)"
+        " values (%s, %s, 1, 'running', now() - interval '1 day')",  # long past its lease
+        (client_id, step),
+    )
+
+    def token() -> datetime:
+        sql = "select updated_at from platform.provisioning_steps where client_id = %s"
+        return conn.execute(sql, (client_id,)).fetchone()["updated_at"]
+
+    lease = [token()]
+    with psycopg.connect(URL, autocommit=True) as other, httpx.Client() as http:
+        ctx = runner.open_context(conn, client_id, SETTINGS, http, http, step, lease)
+        with ctx.held():
+            assert runner.claim(other, [step], client_id) is None  # past LEASE, but locked
+        assert lease == [token()]
+        with pytest.raises(RuntimeError), ctx.held():
+            raise RuntimeError("the purge failed")
+        assert lease == [token()]
 
 
 def test_needs_human_is_rechecked_and_clears(conn) -> None:

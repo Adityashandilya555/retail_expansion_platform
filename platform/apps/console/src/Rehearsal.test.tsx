@@ -1,0 +1,147 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { components } from "@zm/api-client";
+import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
+import { afterEach, expect, test, vi } from "vitest";
+import { RehearsalTab, Release } from "./Rehearsal";
+
+type Member = components["schemas"]["UserOut"];
+
+const ID = "0c9f7a52-3b1e-4c8d-9f6a-2e5b7d1c4a90";
+const member = (id: string, name: string, department: string, level: number, is_client_admin = false): Member => ({
+  id,
+  email: `${department}.l${level}@matrix.rehearsal.test`,
+  name,
+  status: "active",
+  is_client_admin,
+  unassigned: false,
+  memberships: [{ department, level, scope: "own", retired: false }],
+  roles: [],
+  rehearsal: true,
+  created_at: "2026-12-16T09:00:00Z",
+});
+const MEMBERS = [member("m1", "Legal L1", "legal", 1), member("m2", "Management L1", "management", 1, true)];
+const ORG = {
+  departments: [
+    { key: "legal", name: "Legal", levels: [{ n: 1, name: "Legal Executive" }, { n: 2 }] },
+    { key: "bd", name: "Business development", levels: [{ n: 1 }] },
+  ],
+};
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+function draw(scheme?: "light" | "dark") {
+  const sent: { call: string; body: unknown }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (r: Request) => {
+      const call = `${r.method} ${new URL(r.url).pathname.replace(`/owner/clients/${ID}`, "")}`;
+      sent.push({ call, body: r.method === "POST" ? await r.json().catch(() => null) : null });
+      if (call === "GET /rehearsal/members") return json(MEMBERS);
+      if (call === "GET /rehearsal/password") return json({ password: "test-pw" });
+      if (call === "GET /draft") return json({ workflow: { org: ORG }, sha256: "x", template_key: null, base_version: null, updated_at: null });
+      if (call === "POST /rehearsal/members") return json(member("m3", "Asha", "legal", 2), 201);
+      return json({}, 404);
+    }),
+  );
+  renderWithZm(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <RehearsalTab clientId={ID} workspaceCode="MATRIX-7Q2K" />
+    </QueryClientProvider>,
+    { scheme },
+  );
+  return sent;
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+test.each(["light", "dark"] as const)("the Members panel passes axe in %s", async (scheme) => {
+  draw(scheme);
+  await screen.findByRole("link", { name: "Open the app as Legal L1" });
+  expect(screen.getByText("client admin")).toBeDefined(); // the test client admin is marked
+  await expectNoAxeViolations();
+});
+
+test("the keyboard reaches each member's Open the app as link", async () => {
+  draw();
+  await screen.findByRole("link", { name: "Open the app as Management L1" });
+  const user = userEvent.setup();
+  for (let i = 0; i < 12 && document.activeElement?.getAttribute("aria-label") !== "Open the app as Legal L1"; i++) await user.tab();
+  expect(document.activeElement).toBe(screen.getByRole("link", { name: "Open the app as Legal L1" }));
+});
+
+test("the owner adds a member from the draft's departments and levels, with a manager, as a client admin", async () => {
+  const sent = draw();
+  const user = userEvent.setup();
+  await screen.findByRole("link", { name: "Open the app as Legal L1" });
+  await user.click(screen.getByRole("button", { name: "Add a member" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Add a member" }));
+  await user.type(dialog.getByLabelText(/^Name/), "Asha");
+  await dialog.findByRole("option", { name: "Legal" });
+  await user.selectOptions(dialog.getByLabelText("Level"), "2");
+  await user.selectOptions(dialog.getByLabelText("Manager"), "m2");
+  await user.click(dialog.getByRole("checkbox", { name: /Client admin/ }));
+  await user.click(dialog.getByRole("button", { name: "Add" }));
+  await vi.waitFor(() => expect(sent.find((s) => s.call === "POST /rehearsal/members")?.body).toEqual({ name: "Asha", department: "legal", level: 2, role: null, region: null, manager: "m2", admin: true }));
+});
+
+const PREVIEW = {
+  users: 13,
+  cases: [
+    { version: 1, cases: 12 },
+    { version: 2, cases: 8 },
+  ],
+  instances: 20,
+  imports: 1,
+  notifications: 31,
+  list_rows: 4,
+  schedule_runs: 2,
+  date_rule_runs: 1,
+};
+
+function drawRelease() {
+  const sent: string[] = [];
+  const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (r: Request) => {
+      const call = `${r.method} ${new URL(r.url).pathname.replace(`/owner/clients/${ID}`, "")}`;
+      sent.push(call);
+      if (call === "GET /release/preview") return json(PREVIEW);
+      if (call === "POST /release") return json({ id: ID, stage: "releasing", steps: [{ seq: 7, step: "release", status: "pending" }] }, 202);
+      return json({}, 404);
+    }),
+  );
+  renderWithZm(
+    <QueryClientProvider client={queries}>
+      <Release clientId={ID} />
+    </QueryClientProvider>,
+  );
+  return { sent, queries };
+}
+
+test("#363: Release confirms with what the rehearsal made, then queues the release", async () => {
+  const user = userEvent.setup();
+  const { sent, queries } = drawRelease();
+  expect(sent).toEqual([]); // nothing is counted until the owner asks
+  await user.click(screen.getByRole("button", { name: "Release…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Release to client?" });
+  for (const line of ["13 test users;", "12 cases on v1;", "8 cases on v2;", "20 running processes in the engine, with their history;"]) {
+    expect(await within(dialog).findByText(line)).toBeTruthy();
+  }
+  expect(within(dialog).getByText("1 import and 4 imported list rows;")).toBeTruthy();
+  await user.click(within(dialog).getByRole("button", { name: "Release" }));
+  expect(sent).toEqual(["GET /release/preview", "POST /release"]);
+  expect(queries.getQueryData(["client", ID])).toMatchObject({ stage: "releasing" }); // the client page goes on from it
+});
+
+test("#363: Cancel releases nothing", async () => {
+  const user = userEvent.setup();
+  const { sent } = drawRelease();
+  await user.click(screen.getByRole("button", { name: "Release…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Release to client?" });
+  await within(dialog).findByText("13 test users;");
+  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(sent).toEqual(["GET /release/preview"]);
+});

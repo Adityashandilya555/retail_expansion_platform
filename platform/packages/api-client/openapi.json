@@ -174,6 +174,25 @@
         "title": "AddSelectOption",
         "type": "object"
       },
+      "AnswerIn": {
+        "additionalProperties": false,
+        "properties": {
+          "answer": {
+            "enum": [
+              "done",
+              "refused",
+              "stop"
+            ],
+            "title": "Answer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "answer"
+        ],
+        "title": "AnswerIn",
+        "type": "object"
+      },
       "AppUi": {
         "properties": {
           "client": {
@@ -2105,6 +2124,15 @@
             "title": "Slug",
             "type": "string"
           },
+          "stage": {
+            "enum": [
+              "rehearsal",
+              "releasing",
+              "live"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
           "status": {
             "enum": [
               "new",
@@ -2141,6 +2169,7 @@
           "workspace_code",
           "template_key",
           "status",
+          "stage",
           "created_at",
           "last_release",
           "steps",
@@ -2243,6 +2272,15 @@
             "title": "Slug",
             "type": "string"
           },
+          "stage": {
+            "enum": [
+              "rehearsal",
+              "releasing",
+              "live"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
           "status": {
             "enum": [
               "new",
@@ -2272,6 +2310,7 @@
           "workspace_code",
           "template_key",
           "status",
+          "stage",
           "created_at",
           "last_release"
         ],
@@ -5092,14 +5131,28 @@
             "type": "string"
           },
           "invite_expires_at": {
-            "format": "date-time",
-            "title": "Invite Expires At",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Invite Expires At"
           },
           "invite_path": {
-            "description": "`/invite/<token>` on the client app. It works once; inviting again kills it.",
-            "title": "Invite Path",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`/invite/<token>` on the client app. It works once; inviting again kills it. Null for a\nrehearsal user (issue 358), who signs in with the client's test password at once.",
+            "title": "Invite Path"
           },
           "is_client_admin": {
             "title": "Is Client Admin",
@@ -5127,6 +5180,12 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "rehearsal": {
+            "default": false,
+            "description": "issue 358: added while the client was a rehearsal: signs in with its test password.",
+            "title": "Rehearsal",
+            "type": "boolean"
           },
           "reports_to": {
             "anyOf": [
@@ -5559,6 +5618,57 @@
         "title": "LiveOut",
         "type": "object"
       },
+      "LogEntryOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "changed_decisions": {
+            "default": [],
+            "description": "A move's changed decisions (issues 366 and 367), one line each: case, rule, was, now,\nchoice.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Changed Decisions",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "release",
+              "move",
+              "import",
+              "purge"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A move's, an import's or the purge's status; null for a release.",
+            "title": "Status"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "at",
+          "text"
+        ],
+        "title": "LogEntryOut",
+        "type": "object"
+      },
       "LoginIn": {
         "properties": {
           "email": {
@@ -5651,6 +5761,70 @@
           "preferences"
         ],
         "title": "Me",
+        "type": "object"
+      },
+      "MemberIn": {
+        "properties": {
+          "admin": {
+            "default": false,
+            "title": "Admin",
+            "type": "boolean"
+          },
+          "department": {
+            "title": "Department",
+            "type": "string"
+          },
+          "level": {
+            "title": "Level",
+            "type": "integer"
+          },
+          "manager": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manager"
+          },
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          }
+        },
+        "required": [
+          "name",
+          "department",
+          "level"
+        ],
+        "title": "MemberIn",
         "type": "object"
       },
       "Membership": {
@@ -6317,6 +6491,35 @@
           "name"
         ],
         "title": "OrgPlaceOut",
+        "type": "object"
+      },
+      "OutboxMail": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          },
+          "suppressed_at": {
+            "format": "date-time",
+            "title": "Suppressed At",
+            "type": "string"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "to",
+          "subject",
+          "suppressed_at"
+        ],
+        "title": "OutboxMail",
         "type": "object"
       },
       "OwnerLoginIn": {
@@ -7456,6 +7659,93 @@
         "title": "Region",
         "type": "object"
       },
+      "RehearsalConnectors": {
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/StandInRun"
+            },
+            "title": "Runs",
+            "type": "array"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/RehearsalStep"
+            },
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "steps",
+          "runs"
+        ],
+        "title": "RehearsalConnectors",
+        "type": "object"
+      },
+      "RehearsalPasswordOut": {
+        "properties": {
+          "password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Password"
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "title": "RehearsalPasswordOut",
+        "type": "object"
+      },
+      "RehearsalStep": {
+        "properties": {
+          "answer": {
+            "enum": [
+              "done",
+              "refused",
+              "stop"
+            ],
+            "title": "Answer",
+            "type": "string"
+          },
+          "connector": {
+            "title": "Connector",
+            "type": "string"
+          },
+          "flow_key": {
+            "title": "Flow Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "on_error": {
+            "title": "On Error",
+            "type": "boolean"
+          },
+          "step_id": {
+            "title": "Step Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow_key",
+          "step_id",
+          "name",
+          "connector",
+          "on_error",
+          "answer"
+        ],
+        "title": "RehearsalStep",
+        "type": "object"
+      },
       "RejectIn": {
         "additionalProperties": false,
         "properties": {
@@ -7507,6 +7797,58 @@
           "published_by"
         ],
         "title": "ReleaseOut",
+        "type": "object"
+      },
+      "ReleasePreview": {
+        "description": "What Release removes, for the console's confirmation.",
+        "properties": {
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/VersionCases"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "date_rule_runs": {
+            "title": "Date Rule Runs",
+            "type": "integer"
+          },
+          "imports": {
+            "title": "Imports",
+            "type": "integer"
+          },
+          "instances": {
+            "title": "Instances",
+            "type": "integer"
+          },
+          "list_rows": {
+            "title": "List Rows",
+            "type": "integer"
+          },
+          "notifications": {
+            "title": "Notifications",
+            "type": "integer"
+          },
+          "schedule_runs": {
+            "title": "Schedule Runs",
+            "type": "integer"
+          },
+          "users": {
+            "title": "Users",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "users",
+          "cases",
+          "instances",
+          "imports",
+          "notifications",
+          "list_rows",
+          "schedule_runs",
+          "date_rule_runs"
+        ],
+        "title": "ReleasePreview",
         "type": "object"
       },
       "RenameFieldLabel": {
@@ -8717,6 +9059,59 @@
           "ended_at"
         ],
         "title": "StageOut",
+        "type": "object"
+      },
+      "StandInRun": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          },
+          "connector": {
+            "title": "Connector",
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "step_id": {
+            "title": "Step Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "case_code",
+          "step_id",
+          "connector",
+          "outcome",
+          "comment",
+          "at"
+        ],
+        "title": "StandInRun",
         "type": "object"
       },
       "StartingOut": {
@@ -10068,6 +10463,12 @@
             "title": "Name",
             "type": "string"
           },
+          "rehearsal": {
+            "default": false,
+            "description": "issue 358: added while the client was a rehearsal: signs in with its test password.",
+            "title": "Rehearsal",
+            "type": "boolean"
+          },
           "reports_to": {
             "anyOf": [
               {
@@ -10298,6 +10699,24 @@
           "exact"
         ],
         "title": "ValueMatch",
+        "type": "object"
+      },
+      "VersionCases": {
+        "properties": {
+          "cases": {
+            "title": "Cases",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "cases"
+        ],
+        "title": "VersionCases",
         "type": "object"
       },
       "WebhookOut": {
@@ -15055,7 +15474,7 @@
     },
     "/auth/invite/accept": {
       "post": {
-        "description": "An invited person (S2-23) sets their password and is signed in. The token\n(`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside\nthe transaction, so if it fails the invite still works.",
+        "description": "An invited person (S2-23) sets their password and is signed in. The token\n(`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside\nthe transaction, so if it fails the invite still works. Until the client is live (issue 358) no\ninvite is accepted (403), not even one made before it.",
         "operationId": "accept_invite_auth_invite_accept_post",
         "requestBody": {
           "content": {
@@ -18463,6 +18882,533 @@
           }
         },
         "summary": "Publish Client",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/rehearsal/cast": {
+      "post": {
+        "description": "One rehearsal member per persona of the draft, with the test password (409 until set);\nagain, it creates nobody new. Answers every member. 422 when the draft can't be published.",
+        "operationId": "create_cast_owner_clients__client_id__rehearsal_cast_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UserOut"
+                  },
+                  "title": "Response Create Cast Owner Clients  Client Id  Rehearsal Cast Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Create Cast",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/rehearsal/connectors": {
+      "get": {
+        "description": "Each connector step with the answer the worker gives in a rehearsal, and the recent\nstand-in runs.",
+        "operationId": "rehearsal_connectors_owner_clients__client_id__rehearsal_connectors_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RehearsalConnectors"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Rehearsal Connectors",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/rehearsal/connectors/{flow_key}/{step_id}": {
+      "put": {
+        "description": "How the worker answers for this step while the client is a rehearsal.",
+        "operationId": "put_rehearsal_answer_owner_clients__client_id__rehearsal_connectors__flow_key___step_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "flow_key",
+            "required": true,
+            "schema": {
+              "title": "Flow Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "step_id",
+            "required": true,
+            "schema": {
+              "title": "Step Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Put Rehearsal Answer",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/rehearsal/log": {
+      "get": {
+        "description": "Releases, moves, imports and the purge, newest first.",
+        "operationId": "get_log_owner_clients__client_id__rehearsal_log_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/LogEntryOut"
+                  },
+                  "title": "Response Get Log Owner Clients  Client Id  Rehearsal Log Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Log",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/rehearsal/members": {
+      "get": {
+        "description": "The rehearsal's people, by name.",
+        "operationId": "list_members_owner_clients__client_id__rehearsal_members_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UserOut"
+                  },
+                  "title": "Response List Members Owner Clients  Client Id  Rehearsal Members Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Members",
+        "tags": [
+          "owner"
+        ]
+      },
+      "post": {
+        "description": "One more rehearsal member, checked against the draft (422); the email comes from the name\n(409 when someone has it).",
+        "operationId": "add_member_owner_clients__client_id__rehearsal_members_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemberIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Add Member",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/rehearsal/outbox": {
+      "get": {
+        "description": "The newest suppressed mail first (at most 200): recipient, subject and when.",
+        "operationId": "rehearsal_outbox_owner_clients__client_id__rehearsal_outbox_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OutboxMail"
+                  },
+                  "title": "Response Rehearsal Outbox Owner Clients  Client Id  Rehearsal Outbox Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Rehearsal Outbox",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/rehearsal/password": {
+      "get": {
+        "description": "The password every rehearsal user (issue 358) signs in with, for the owner only.",
+        "operationId": "get_rehearsal_password_owner_clients__client_id__rehearsal_password_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RehearsalPasswordOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Rehearsal Password",
+        "tags": [
+          "owner"
+        ]
+      },
+      "post": {
+        "description": "A new test password: sealed into the registry row, then every rehearsal user's password is\nre-hashed to it, so the old one stops working. Only before the client is live (409).",
+        "operationId": "new_rehearsal_password_owner_clients__client_id__rehearsal_password_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RehearsalPasswordOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "New Rehearsal Password",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/release": {
+      "post": {
+        "description": "Release to client (issue 363): stage `releasing` at once, which takes the client out of the\nworker's loops, and the worker's `release` step queued after its provisioning steps. That\nstep purges the rehearsal from the engine, the vault and the bucket, then makes it live; a\nfailed one is retried like any step. Asked again while releasing, it changes nothing.",
+        "operationId": "release_client_owner_clients__client_id__release_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Release Client",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/release/preview": {
+      "get": {
+        "description": "What Release (issue 363) removes: the console's confirmation shows it.",
+        "operationId": "release_preview_owner_clients__client_id__release_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleasePreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Release Preview",
         "tags": [
           "owner"
         ]

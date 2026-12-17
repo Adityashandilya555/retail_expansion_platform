@@ -501,22 +501,31 @@ def test_provisioning_runs_in_its_own_thread(monkeypatch) -> None:
     thread = worker_main.start_provisioner(stop, 5.0)
     assert thread is not None
     thread.join(timeout=5)
-    ((dsn, settings, passed_stop, interval),) = calls
-    assert (dsn, settings.prefix, passed_stop, interval) == (
+    ((dsn, settings, passed_stop, interval, steps),) = calls
+    assert (dsn, settings.prefix, passed_stop, interval, steps) == (
         CONFIGURED["PLATFORM_DATABASE_URL"],
         "zm-test-",
         stop,
         5.0,
+        provision.STEPS,
     )
 
 
-@pytest.mark.parametrize(
-    "missing", ["PLATFORM_DATABASE_URL", "SUPABASE_ACCESS_TOKEN", "SUPABASE_PROJECT_PREFIX"]
-)
-def test_provisioning_off_until_configured(monkeypatch, missing: str) -> None:
-    calls = configure(monkeypatch, **{missing: ""})
+def test_provisioning_off_without_the_platform_database(monkeypatch) -> None:
+    calls = configure(monkeypatch, PLATFORM_DATABASE_URL="")
     assert worker_main.start_provisioner(threading.Event(), 5.0) is None
     assert calls == []
+
+
+@pytest.mark.parametrize("missing", ["SUPABASE_ACCESS_TOKEN", "SUPABASE_PROJECT_PREFIX"])
+def test_without_the_cloud_settings_only_the_release_step_runs(monkeypatch, missing: str) -> None:
+    """Issue 363: compose's worker releases a local rehearsal, and builds nothing."""
+    calls = configure(monkeypatch, **{missing: ""})
+    thread = worker_main.start_provisioner(threading.Event(), 5.0)
+    assert thread is not None
+    thread.join(timeout=5)
+    ((_dsn, settings, _stop, _interval, steps),) = calls
+    assert list(steps) == ["release"] and settings.prefix == ""
 
 
 def test_a_failing_pass_is_logged_and_the_loop_goes_on(monkeypatch, caplog) -> None:

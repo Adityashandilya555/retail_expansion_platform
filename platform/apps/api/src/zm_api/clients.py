@@ -41,7 +41,7 @@ from zm_api.errors import (
     ServiceUnavailable,
     UnprocessableContent,
 )
-from zm_api.registry import Client
+from zm_api.registry import Client, Stage
 from zm_schema import validate
 from zm_schema.models import Id
 
@@ -57,6 +57,7 @@ STEPS = (
 )
 """Provisioning steps in `seq` order; each is idempotent, and the worker runs them in order."""
 DELETE_STEP = "delete"
+RELEASE_STEP = "release"
 """The worker's step that removes a client; the console's Delete queues it alone."""
 
 SLUG_MAX = 40  # ends up in `zm-<slug>` and `operaton-<slug>.railway.internal`
@@ -131,6 +132,8 @@ class ClientOut(BaseModel):
     workspace_code: str
     template_key: str
     status: ClientStatus
+    stage: Stage
+    """#358: `rehearsal` until released: its people are test users and nobody gets an invite."""
     created_at: datetime
     last_release: int | None
     """The newest release's version; null before the first publish."""
@@ -249,7 +252,7 @@ def engine_history(row: Any) -> EngineHistory:
 
 
 _CLIENTS = (
-    "select id, slug, name, workspace_code, template_key, status, created_at,"
+    "select id, slug, name, workspace_code, template_key, status, stage, created_at,"
     " (select max(version) from platform.releases r where r.client_id = c.id) as last_release"
     " from platform.clients c"
 )
@@ -774,6 +777,52 @@ async def revoke_client(client_id: UUID, request: Request) -> ClientDetail:
 async def resume_client(client_id: UUID, request: Request) -> ClientDetail:
     """Access back on for a revoked client, exactly as it was."""
     return await _set_status(request, client_id, "ready", "revoked", "This client isn't revoked")
+
+
+@routes.post("/clients/{client_id}/release", status_code=202)
+async def release_client(client_id: UUID, request: Request) -> ClientDetail:
+    """Release to client (issue 363): stage `releasing` at once, which takes the client out of the
+    worker's loops, and the worker's `release` step queued after its provisioning steps. That
+    step purges the rehearsal from the engine, the vault and the bucket, then makes it live; a
+    failed one is retried like any step. Asked again while releasing, it changes nothing."""
+    async with _platform(request).begin() as conn:
+        row = (
+            (
+                await conn.execute(
+                    text(
+                        "select slug, status, stage from platform.clients where id = :id for update"
+                    ),
+                    {"id": client_id},
+                )
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if row is None:
+            raise NotFound("No such client")
+        if row["stage"] == "live":
+            raise Conflict("This client is already live")
+        if row["status"] != "ready":
+            raise Conflict("Only a ready client can be released")
+        await conn.execute(
+            text(
+                "update platform.clients set stage = 'releasing', updated_at = now()"
+                " where id = :id and stage = 'rehearsal'"
+            ),
+            {"id": client_id},
+        )
+        await conn.execute(
+            text(
+                "insert into platform.provisioning_steps (client_id, step, seq)"
+                " select :id, :step, coalesce(max(seq), 0) + 1 from platform.provisioning_steps"
+                " where client_id = :id on conflict (client_id, step) do nothing"
+            ),
+            {"id": client_id, "step": RELEASE_STEP},
+        )
+        detail = await _detail(conn, client_id)
+    request.app.state.resolver.forget(row["slug"])
+    forget_overview(request)
+    return detail
 
 
 @routes.post("/clients/{client_id}/delete", status_code=202)

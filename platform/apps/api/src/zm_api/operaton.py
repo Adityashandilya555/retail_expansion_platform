@@ -360,6 +360,33 @@ class OperatonClient:
         found = await self._call("count_instances", "GET", "process-instance/count", params=params)
         return found["count"]
 
+    # Release to client (issue 363): the rehearsal's runtime, history and test users go
+    async def count(self, resource: str, **params: Any) -> int:
+        """`GET /{resource}/count`: process-instance, history/process-instance, external-task,
+        incident, history/decision-instance, batch."""
+        found = await self._call(f"count {resource}", "GET", f"{resource}/count", params=params)
+        return found["count"]
+
+    async def delete_async(self, resource: str, body: Json) -> Json:
+        """`POST /{resource}/delete`, a batch: process-instance, history/process-instance or
+        history/decision-instance (DeleteProcessInstancesDto.java:27-34,
+        DeleteHistoricProcessInstancesDto.java:26-29, DeleteHistoricDecisionInstancesDto.java:25-27
+        at v2.2.2). One that matches nothing is a 400
+        (DeleteHistoricProcessInstancesBatchCmd.java:62), so count first."""
+        return await self._call(f"delete {resource}", "POST", f"{resource}/delete", json=body)
+
+    async def delete_user(self, user_id: str) -> None:
+        """`DELETE /user/{id}`: its memberships go too; one already gone is a no-op."""
+        await self._call("delete_user", "DELETE", f"user/{_id(user_id)}")
+
+    async def authorizations_of(self, user_id: str) -> list[Json]:
+        """`GET /authorization?userIdIn=`: what was granted to the user, which deleting the user
+        keeps (AuthorizationManager.java:458-467 at v2.2.2)."""
+        return await self._paged("authorizations_of", "authorization", {"userIdIn": user_id})
+
+    async def delete_authorization(self, authorization_id: str) -> None:
+        await self._call("delete_authorization", "DELETE", f"authorization/{_id(authorization_id)}")
+
     async def health(self) -> Json:
         """Operaton Run's `GET /health` beside `/engine-rest`, no sign-in: 200 while UP, else 503
         (run/health/HealthController.java:58-72 at v2.1.5; on with

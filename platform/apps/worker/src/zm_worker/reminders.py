@@ -125,7 +125,8 @@ async def recipients(ctx: ClientContext, task: dict[str, Any]) -> list[str]:
 async def send(
     ctx: ClientContext, mail: httpx.AsyncClient | None, now: datetime | None = None
 ) -> Counter[str]:
-    """Remind for every due task inside a window: counts `reminded`, `remind_failed`. The
+    """Remind for every due task inside a window: counts `reminded`, `remind_failed`,
+    `remind_suppressed` (a rehearsal's, issue 361: claimed, never mailed). The
     `due_soon` event (the bell, #231) is emitted every pass, mail or not; the email claim and send
     run only with a mail client, so a reminder missed without one goes out once there is one."""
     now = now or datetime.now(UTC)
@@ -221,6 +222,9 @@ async def send(
                     )
                 ).first()
             if claimed is None:
+                continue
+            if not invites.mails_people(ctx.client):  # issue 361: claimed, so counted once
+                out["remind_suppressed"] += 1
                 continue
             try:
                 for _, to in who:
