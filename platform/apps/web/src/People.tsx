@@ -9,6 +9,7 @@ import type { components, Problem } from "@zm/api-client";
 import { DataTable, InviteLink, notifyError, PageHeader, StatusPill, TONE_COLORS, type StatusTone } from "@zm/ui";
 import { Plus, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router";
 import { api } from "./session";
 
 type UserOut = components["schemas"]["UserOut"];
@@ -383,6 +384,10 @@ function EditPerson({
 
 export function People({ selfId }: { selfId: string }) {
   const queries = useQueryClient();
+  // issue 423: Fix in People opens the department and level whose steps no one can take
+  const [params, setParams] = useSearchParams();
+  const wanted = params.get("department");
+  const wantedLevel = Number(params.get("level")) || null;
   const [filter, setFilter] = useState<Filter>("all");
   const [inviting, setInviting] = useState(false);
   const [editing, setEditing] = useState<UserOut | null>(null);
@@ -425,10 +430,18 @@ export function People({ selfId }: { selfId: string }) {
           A published flow sends approvals to people's managers. Set each person's manager below.
         </Alert>
       )}
+      {wanted && (
+        <Alert mb="md" color={TONE_COLORS.warning} title={`Steps for ${names.get(wanted) ?? wanted}${wantedLevel ? ` · L${wantedLevel}` : ""} wait for someone`}>
+          <Text size="sm">Give someone active this department and level and they can take every one of those steps.</Text>
+          <Button mt="xs" variant="default" size="compact-sm" onClick={() => setParams({})}>
+            Show everyone
+          </Button>
+        </Alert>
+      )}
       <SegmentedControl mb="md" aria-label="Status" value={filter} onChange={(v) => setFilter(v as Filter)} data={FILTERS} />
       <DataTable
         caption="People"
-        rows={users.data ?? []}
+        rows={(users.data ?? []).filter((u) => !wanted || u.memberships.some((m) => m.department === wanted))}
         rowKey={(u) => u.id}
         onRowClick={setEditing}
         loading={users.isPending}

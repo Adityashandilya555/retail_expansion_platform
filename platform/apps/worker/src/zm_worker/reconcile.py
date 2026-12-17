@@ -22,7 +22,7 @@ from collections import Counter
 
 import sentry_sdk
 
-from zm_api import migration, org_moves, tasks, users
+from zm_api import migration, org_moves, tasks, unreachable, users
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.registry import ready_clients
 from zm_worker import invites, notify, reminders, working_days
@@ -60,6 +60,8 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     out[row.slug] += await reminders.send(ctx, mail)
                     # issue 256: a held task's holder's manager, when its escalation is due
                     out[row.slug] += await reminders.escalate_to_managers(ctx)
+                    # #423: the client admins hear of steps no one can take, once a day a cause
+                    out[row.slug] += await unreachable.announce(ctx)
                     # the bell fills without mail; mail rows wait until there is a sender (#231)
                     out[row.slug] += await notify.send(ctx, mail)
                     # #367: "Reopen the stage" for the cases a finished move took

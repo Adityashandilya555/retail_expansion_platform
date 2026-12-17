@@ -30,7 +30,7 @@ from zm_api.context import ClientContext, ClientCtx, UserId, client_router
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_compiler import ESCALATE_MESSAGE, ESCALATION_TASK
 from zm_schema import role_group
-from zm_schema.groups import level_groups
+from zm_schema.groups import REGION_SEP, level_groups
 
 routes = client_router()
 
@@ -110,6 +110,20 @@ def level_label(workflow: Mapping[str, Any], department: str, level: int) -> str
 
 def role_label(workflow: Mapping[str, Any], role: str) -> str:
     return next((r["name"] for r in workflow["org"].get("roles", []) if r["key"] == role), role)
+
+
+def group_label(workflow: Mapping[str, Any], group: str) -> str:
+    """A candidate group in words (#423): "Audit · L1", "Audit · L1 · West", "Role: Store
+    manager"; any other group as it is."""
+    if group.startswith("role__"):
+        return f"Role: {role_label(workflow, group.removeprefix('role__'))}"
+    base, sep, region = group.partition(REGION_SEP)
+    if not (m := LEVEL_GROUP.fullmatch(base)):
+        return group
+    names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
+    words = f"{names.get(m['department'], m['department'])} · L{m['level']}"
+    regions = {r["key"]: r["name"] for r in workflow["org"].get("regions", [])}
+    return f"{words} · {regions.get(region, region)}" if sep else words
 
 
 def next_level(

@@ -19,11 +19,11 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
-from zm_api import connections, hooks, tasks
+from zm_api import connections, hooks, tasks, unreachable
 from zm_api.cases_routes import ReceivableField
-from zm_api.context import ClientContext, ClientCtx, client_context, owner_router
+from zm_api.context import ClientContext, ClientCtx, OwnerCtx, client_context, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict
 from zm_api.operaton import OperatonError, time_of
@@ -239,7 +239,81 @@ async def post_by_hand(
     await do_by_hand(ctx, incident, uid, body.values)
 
 
+# --- steps no one can take (#423) ---------------------------------------------------------------
+
+TaskIds = Annotated[list[Annotated[str, Field(max_length=64)]], Field(min_length=1, max_length=200)]
+
+
+class GiveIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_ids: TaskIds
+    user_id: UUID
+    reason: Annotated[str, Field(max_length=500)]
+    """Why: shown in each case's activity."""
+
+
+class OfferIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    task_ids: TaskIds
+    department: Annotated[str, Field(max_length=40)]
+    level: Annotated[int, Field(ge=1)]
+
+
+@routes.get("/attention/unreachable")
+async def get_unreachable(ctx: ClientCtx) -> list[unreachable.UnreachableCause]:
+    """The open steps no active person can take, by cause, the longest wait first."""
+    return await unreachable.causes(ctx)
+
+
+@routes.post("/attention/unreachable/give")
+async def post_give(
+    body: GiveIn, ctx: ClientCtx, uid: Annotated[UUID, Depends(client_admin)]
+) -> unreachable.UnreachableDone:
+    """Give the steps to one active person, with a reason. A step they may not do (they submitted
+    what it approves, or decided it already) is refused and named; so is one someone can take now.
+    404: a step that isn't the client's."""
+    return await unreachable.give(ctx, body.task_ids, body.user_id, body.reason, uid, "client")
+
+
+@routes.post("/attention/unreachable/offer")
+async def post_offer(
+    body: OfferIn, ctx: ClientCtx, uid: Annotated[UUID, Depends(client_admin)]
+) -> unreachable.UnreachableDone:
+    """Offer the steps to a department and level of the live release that someone holds."""
+    return await unreachable.offer(ctx, body.task_ids, body.department, body.level, uid, "client")
+
+
 owner_routes = owner_router()
+
+
+@owner_routes.get("/clients/{client_id}/attention/unreachable")
+async def owner_unreachable(
+    client_id: UUID, ctx: OwnedClient
+) -> list[unreachable.UnreachableCause]:
+    """The client's open steps no active person can take, by cause."""
+    return await unreachable.causes(ctx)
+
+
+@owner_routes.post("/clients/{client_id}/attention/unreachable/give")
+async def owner_give(
+    client_id: UUID, body: GiveIn, ctx: OwnedClient, owner: OwnerCtx
+) -> unreachable.UnreachableDone:
+    """Give the client's steps to one of its active people, with a reason."""
+    return await unreachable.give(
+        ctx, body.task_ids, body.user_id, body.reason, owner.owner_id, "owner"
+    )
+
+
+@owner_routes.post("/clients/{client_id}/attention/unreachable/offer")
+async def owner_offer(
+    client_id: UUID, body: OfferIn, ctx: OwnedClient, owner: OwnerCtx
+) -> unreachable.UnreachableDone:
+    """Offer the client's steps to a department and level of its live release."""
+    return await unreachable.offer(
+        ctx, body.task_ids, body.department, body.level, owner.owner_id, "owner"
+    )
 
 
 @owner_routes.get("/clients/{client_id}/attention")

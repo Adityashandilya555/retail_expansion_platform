@@ -1970,6 +1970,92 @@ test("#245: every admin page is the current one in the nav", async () => {
   expect(nav().getByRole("button", { name: "Needs attention" })).toBeDefined(); // nothing stuck: no count
 });
 
+// --- steps no one can take (issue 423) ----------------------------------------------------------------
+
+const unreachableStep = (task_id: string, case_code: string, step: string) => ({
+  task_id,
+  case_code,
+  flow: "store_launch",
+  stage: "Legal",
+  step,
+  since: "2026-12-13T08:00:00Z",
+});
+const LEGAL_L2 = {
+  key: "group:legal__L2",
+  label: "Legal · L2",
+  kind: "group",
+  department: "legal",
+  level: 2,
+  sites: 2,
+  since: "2026-12-13T08:00:00Z",
+  steps: [unreachableStep("t1", "MX-0007", "Approve the lease"), unreachableStep("t2", "MX-0009", "Approve the lease")],
+};
+
+test("issue 423: steps no one can take are listed by cause, and Fix in People opens that level's department", async () => {
+  adminApi({ "GET /app/admin/attention": () => json([]), "GET /app/admin/attention/unreachable": () => json([LEGAL_L2]) });
+  renderAt("/app/admin/attention");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: /Legal · L2.*2 steps at 2 sites/ }));
+  expect(await screen.findAllByText(/Approve the lease/)).toHaveLength(2);
+  expect(screen.getByRole("link", { name: "MX-0009" }).getAttribute("href")).toBe("/app/cases/MX-0009");
+  await user.click(screen.getByRole("link", { name: "Fix in People" }));
+  expect(await screen.findByText("Steps for Legal · L2 wait for someone")).toBeDefined();
+  expect(await within(await screen.findByRole("table", { name: "People" })).findByText("Priya")).toBeDefined(); // Legal's people
+});
+
+test("issue 423: nothing out of reach says so", async () => {
+  adminApi({ "GET /app/admin/attention": () => json([]), "GET /app/admin/attention/unreachable": () => json([]) });
+  renderAt("/app/admin/attention");
+  expect(await screen.findByText("Every open step has someone who can take it.")).toBeDefined();
+});
+
+test("issue 423: Give to a person sends the steps with a reason and names the one refused", async () => {
+  const seen = adminApi({
+    "GET /app/admin/attention": () => json([]),
+    "GET /app/admin/attention/unreachable": () => json([LEGAL_L2]),
+    "POST /app/admin/attention/unreachable/give": () =>
+      json({ done: ["t1"], refused: [{ task_id: "t2", reason: "Priya submitted this or approved an earlier step; someone else must approve" }] }),
+  });
+  renderAt("/app/admin/attention");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: /Legal · L2/ }));
+  await user.click(screen.getByRole("button", { name: "Give to a person: Legal · L2" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Give to a person: Legal · L2" }));
+  const give = dialog.getByRole("button", { name: "Give" });
+  expect((give as HTMLButtonElement).disabled).toBe(true); // nobody chosen, no reason
+  await user.click(dialog.getByLabelText("Person", { selector: "input" }));
+  await user.click(await screen.findByRole("option", { name: "Priya", hidden: true }));
+  await user.type(dialog.getByRole("textbox", { name: /Reason/ }), "Covering for Asha");
+  await user.click(give);
+  expect(await dialog.findByText(/MX-0009: Approve the lease: Priya submitted this/)).toBeDefined();
+  const posted = seen.filter((r) => r.method === "POST");
+  expect(await Promise.all(posted.map((r) => r.json()))).toEqual([{ task_ids: ["t1", "t2"], user_id: PRIYA.id, reason: "Covering for Asha" }]);
+});
+
+test("issue 423: Offer to a team sends the chosen steps to a department and level", async () => {
+  let causes = [LEGAL_L2];
+  const seen = adminApi({
+    "GET /app/admin/attention": () => json([]),
+    "GET /app/admin/attention/unreachable": () => json(causes),
+    "POST /app/admin/attention/unreachable/offer": () => {
+      causes = [];
+      return json({ done: ["t2"], refused: [] });
+    },
+  });
+  renderAt("/app/admin/attention");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: /Legal · L2/ }));
+  await user.click(screen.getByRole("button", { name: "Offer to a team: Legal · L2" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Offer to a team: Legal · L2" }));
+  await user.click(dialog.getByRole("checkbox", { name: "MX-0007: Approve the lease" })); // only the other one
+  await user.click(dialog.getByLabelText("Team", { selector: "input" }));
+  await user.click(await screen.findByRole("option", { name: "Legal · L1", hidden: true }));
+  await user.click(dialog.getByRole("button", { name: "Offer" }));
+  expect(await screen.findByText("Every open step has someone who can take it.")).toBeDefined();
+  const posted = seen.filter((r) => r.method === "POST");
+  expect(await Promise.all(posted.map((r) => r.json()))).toEqual([{ task_ids: ["t2"], department: "legal", level: 1 }]);
+});
+
 // --- workflow canvas and the admin's own Claude ----------------------------------------------------
 
 const FLOW = {

@@ -505,17 +505,18 @@ async def record(
     field: str | None = None,
     from_user: UUID | None = None,
     to_user: UUID | None = None,
-    kind: Literal["reassign", "claim", "unclaim", "leave"] = "reassign",
+    kind: Literal["reassign", "claim", "unclaim", "leave", "admin"] = "reassign",
     reason: str | None = None,
     to_group: str | None = None,
+    by_kind: Literal["client", "owner"] = "client",
 ) -> None:
     """One row of `app.task_reassignments`, in the caller's transaction, after the engine took
     the change. `field` is empty for a step not assigned from a field."""
     await conn.execute(
         text(
             "insert into app.task_reassignments (case_id, task_def_key, operaton_task_id, field,"
-            " from_user, to_user, by_user, kind, reason, to_group)"
-            " values (:c, :t, :o, :f, :fr, :to, :by, :k, :r, :g)"
+            " from_user, to_user, by_user, kind, reason, to_group, by_kind)"
+            " values (:c, :t, :o, :f, :fr, :to, :by, :k, :r, :g, :bk)"
         ),
         {
             "c": view.case.id,
@@ -528,9 +529,11 @@ async def record(
             "k": kind,
             "r": reason,
             "g": to_group,
+            "bk": by_kind,
         },
     )
-    if kind == "reassign" and to_user is not None and to_user != by:  # #231
+    # #231; #423: a step the client admin gave someone is news to them too
+    if kind in ("reassign", "admin") and to_user is not None and to_user != by:
         await notifications.emit(
             conn,
             "task_assigned",

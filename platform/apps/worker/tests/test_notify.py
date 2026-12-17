@@ -14,6 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
+from zm_api import unreachable
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
 from zm_worker import notify
@@ -99,6 +100,7 @@ class Db:
         }
         self.roles = {"cfo": [CFO]}
         self.levels = {("bd", 1): [EXEC]}
+        self.admins = [BEN]  # the client admins (#423)
         self.cursors = {
             s: NOW - timedelta(minutes=1) for s in notify.SOURCES
         }  # a worker that has run before
@@ -170,6 +172,8 @@ class Db:
             return R(all=lambda: [(u, self.users[u]["email"]) for u in who])
         if "app.role_holders" in sql:
             return R(all=lambda: [(u, self.users[u]["email"]) for u in self.roles.get(p["a"], [])])
+        if "u.is_client_admin" in sql:
+            return R(all=lambda: [(u, self.users[u]["email"]) for u in self.admins])
         if "u.id::text = :a" in sql:
             return R(
                 all=lambda: [(p["a"], self.users[p["a"]]["email"])] if p["a"] in self.users else []
@@ -507,3 +511,16 @@ def test_a_fired_watch_notifies_whom_it_names_once() -> None:
     assert db.kinds() == ["watch_fired"] and db.events[0]["payload"] == {"watch": "big"}
     assert [(n["user"], n["channel"]) for n in db.notifications] == [(CFO, "in_app")]
     assert db.notifications[0]["title"] == "T-001: Budget is more than 5"
+
+
+def test_steps_no_one_can_take_reach_the_client_admins_in_the_bell_and_by_mail() -> None:
+    """#423: the client admins, whatever the flow's rules, opening Needs attention."""
+    db = Db()
+    seed(db, unreachable.KIND, payload={"label": "Audit · L1", "steps": 3, "sites": 2})
+    cycle(db, Engine())
+    assert sorted((n["user"], n["channel"]) for n in db.notifications) == [
+        (BEN, "email"),
+        (BEN, "in_app"),
+    ]
+    assert {n["title"] for n in db.notifications} == {"No one can take 3 steps: Audit · L1"}
+    assert {n["link"] for n in db.notifications} == {notify.ATTENTION}

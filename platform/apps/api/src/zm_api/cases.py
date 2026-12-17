@@ -26,7 +26,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, hooks, reassign, releases, scope, tasks
+from zm_api import approvals, escalate, hooks, reassign, releases, scope, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import Json, time_of, time_or_none
@@ -1375,7 +1375,8 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             await conn.execute(
                 text(
                     "select r.task_def_key, r.field, r.at, r.by_user, r.reason, b.name as by_name,"
-                    " f.name as from_name, t.name as to_name from app.task_reassignments r"
+                    " f.name as from_name, t.name as to_name, r.to_group, r.by_kind"
+                    " from app.task_reassignments r"
                     " left join app.users b on b.id = r.by_user"
                     " left join app.users f on f.id = r.from_user"
                     " left join app.users t on t.id = r.to_user"
@@ -1632,10 +1633,13 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     task=m.task_def_key,
                     task_name=task_name(workflow, m.task_def_key),
                     by=m.by_user,
-                    by_name=m.by_name,
+                    by_name="Owner" if m.by_kind == "owner" else m.by_name,
                     reason=m.reason,
                     from_name=None if m.field in hidden else m.from_name,
-                    to_name=None if m.field in hidden else m.to_name,
+                    # #423: offered to a team: the team, in words
+                    to_name=None
+                    if m.field in hidden
+                    else m.to_name or (m.to_group and escalate.group_label(workflow, m.to_group)),
                 )
                 for m in moves
             ]

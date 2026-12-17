@@ -90,6 +90,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/attention/unreachable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Unreachable
+         * @description The open steps no active person can take, by cause, the longest wait first.
+         */
+        get: operations["get_unreachable_app_admin_attention_unreachable_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/attention/unreachable/give": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Give
+         * @description Give the steps to one active person, with a reason. A step they may not do (they submitted
+         *     what it approves, or decided it already) is refused and named; so is one someone can take now.
+         *     404: a step that isn't the client's.
+         */
+        post: operations["post_give_app_admin_attention_unreachable_give_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/attention/unreachable/offer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Offer
+         * @description Offer the steps to a department and level of the live release that someone holds.
+         */
+        post: operations["post_offer_app_admin_attention_unreachable_offer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/attention/{incident}/by-hand": {
         parameters: {
             query?: never;
@@ -2271,6 +2333,66 @@ export interface paths {
         get: operations["owner_attention_owner_clients__client_id__attention_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/attention/unreachable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Owner Unreachable
+         * @description The client's open steps no active person can take, by cause.
+         */
+        get: operations["owner_unreachable_owner_clients__client_id__attention_unreachable_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/attention/unreachable/give": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Owner Give
+         * @description Give the client's steps to one of its active people, with a reason.
+         */
+        post: operations["owner_give_owner_clients__client_id__attention_unreachable_give_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/attention/unreachable/offer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Owner Offer
+         * @description Offer the client's steps to a department and level of its live release.
+         */
+        post: operations["owner_offer_owner_clients__client_id__attention_unreachable_offer_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5261,6 +5383,18 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** GiveIn */
+        GiveIn: {
+            /** Reason */
+            reason: string;
+            /** Task Ids */
+            task_ids: string[];
+            /**
+             * User Id
+             * Format: uuid
+             */
+            user_id: string;
+        };
         /** Health */
         Health: {
             db: components["schemas"]["Probe"];
@@ -6063,6 +6197,15 @@ export interface components {
             read: boolean;
             /** Title */
             title: string;
+        };
+        /** OfferIn */
+        OfferIn: {
+            /** Department */
+            department: string;
+            /** Level */
+            level: number;
+            /** Task Ids */
+            task_ids: string[];
         };
         /**
          * OfferOut
@@ -7715,6 +7858,77 @@ export interface components {
             /** Label */
             label: string;
         };
+        /** UnreachableCause */
+        UnreachableCause: {
+            /**
+             * Department
+             * @description Fix in People: the department and level to give someone; null for any other cause.
+             */
+            department?: string | null;
+            /**
+             * Key
+             * @description `group:<groups>`, `candidate:<people>`, `assignee:<person>` or `none`.
+             */
+            key: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "group" | "candidate" | "assignee" | "none";
+            /**
+             * Label
+             * @description In words: "Audit · L1", "Role: Store manager", "Asha, who has left".
+             */
+            label: string;
+            /** Level */
+            level?: number | null;
+            /**
+             * Since
+             * Format: date-time
+             * @description The oldest step's wait.
+             */
+            since: string;
+            /** Sites */
+            sites: number;
+            /** Steps */
+            steps: components["schemas"]["UnreachableStep"][];
+        };
+        /** UnreachableDone */
+        UnreachableDone: {
+            /** Done */
+            done: string[];
+            /** Refused */
+            refused: components["schemas"]["UnreachableRefusal"][];
+        };
+        /** UnreachableRefusal */
+        UnreachableRefusal: {
+            /** Reason */
+            reason: string;
+            /** Task Id */
+            task_id: string;
+        };
+        /** UnreachableStep */
+        UnreachableStep: {
+            /** Case Code */
+            case_code: string;
+            /** Flow */
+            flow: string;
+            /**
+             * Since
+             * Format: date-time
+             * @description When the step opened.
+             */
+            since: string;
+            /**
+             * Stage
+             * @description The stage's name.
+             */
+            stage: string | null;
+            /** Step */
+            step: string;
+            /** Task Id */
+            task_id: string;
+        };
         /** UnreadOut */
         UnreadOut: {
             /** Unread */
@@ -8098,6 +8312,101 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AttentionItem"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_unreachable_app_admin_attention_unreachable_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnreachableCause"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_give_app_admin_attention_unreachable_give_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GiveIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnreachableDone"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_offer_app_admin_attention_unreachable_offer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OfferIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnreachableDone"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -11861,6 +12170,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AttentionItem"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    owner_unreachable_owner_clients__client_id__attention_unreachable_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnreachableCause"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    owner_give_owner_clients__client_id__attention_unreachable_give_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GiveIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnreachableDone"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    owner_offer_owner_clients__client_id__attention_unreachable_offer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OfferIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnreachableDone"];
                 };
             };
             /** @description Problem details (RFC 9457) */

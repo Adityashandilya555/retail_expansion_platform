@@ -4498,6 +4498,38 @@
         "title": "FromReleaseOut",
         "type": "object"
       },
+      "GiveIn": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "maxLength": 500,
+            "title": "Reason",
+            "type": "string"
+          },
+          "task_ids": {
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Task Ids",
+            "type": "array"
+          },
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_ids",
+          "user_id",
+          "reason"
+        ],
+        "title": "GiveIn",
+        "type": "object"
+      },
       "Health": {
         "properties": {
           "db": {
@@ -6349,6 +6381,38 @@
           "read"
         ],
         "title": "NotificationOut",
+        "type": "object"
+      },
+      "OfferIn": {
+        "additionalProperties": false,
+        "properties": {
+          "department": {
+            "maxLength": 40,
+            "title": "Department",
+            "type": "string"
+          },
+          "level": {
+            "minimum": 1.0,
+            "title": "Level",
+            "type": "integer"
+          },
+          "task_ids": {
+            "items": {
+              "maxLength": 64,
+              "type": "string"
+            },
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Task Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "task_ids",
+          "department",
+          "level"
+        ],
+        "title": "OfferIn",
         "type": "object"
       },
       "OfferOut": {
@@ -10282,6 +10346,170 @@
         "title": "UiStatus",
         "type": "object"
       },
+      "UnreachableCause": {
+        "properties": {
+          "department": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Fix in People: the department and level to give someone; null for any other cause.",
+            "title": "Department"
+          },
+          "key": {
+            "description": "`group:<groups>`, `candidate:<people>`, `assignee:<person>` or `none`.",
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "group",
+              "candidate",
+              "assignee",
+              "none"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "description": "In words: \"Audit \u00b7 L1\", \"Role: Store manager\", \"Asha, who has left\".",
+            "title": "Label",
+            "type": "string"
+          },
+          "level": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
+          },
+          "since": {
+            "description": "The oldest step's wait.",
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "sites": {
+            "title": "Sites",
+            "type": "integer"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/UnreachableStep"
+            },
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "kind",
+          "sites",
+          "since",
+          "steps"
+        ],
+        "title": "UnreachableCause",
+        "type": "object"
+      },
+      "UnreachableDone": {
+        "properties": {
+          "done": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Done",
+            "type": "array"
+          },
+          "refused": {
+            "items": {
+              "$ref": "#/components/schemas/UnreachableRefusal"
+            },
+            "title": "Refused",
+            "type": "array"
+          }
+        },
+        "required": [
+          "done",
+          "refused"
+        ],
+        "title": "UnreachableDone",
+        "type": "object"
+      },
+      "UnreachableRefusal": {
+        "properties": {
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "reason"
+        ],
+        "title": "UnreachableRefusal",
+        "type": "object"
+      },
+      "UnreachableStep": {
+        "properties": {
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "since": {
+            "description": "When the step opened.",
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The stage's name.",
+            "title": "Stage"
+          },
+          "step": {
+            "title": "Step",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "case_code",
+          "flow",
+          "stage",
+          "step",
+          "since"
+        ],
+        "title": "UnreachableStep",
+        "type": "object"
+      },
       "UnreadOut": {
         "properties": {
           "unread": {
@@ -11150,6 +11378,126 @@
           }
         },
         "summary": "Get Attention",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/attention/unreachable": {
+      "get": {
+        "description": "The open steps no active person can take, by cause, the longest wait first.",
+        "operationId": "get_unreachable_app_admin_attention_unreachable_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UnreachableCause"
+                  },
+                  "title": "Response Get Unreachable App Admin Attention Unreachable Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Unreachable",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/attention/unreachable/give": {
+      "post": {
+        "description": "Give the steps to one active person, with a reason. A step they may not do (they submitted\nwhat it approves, or decided it already) is refused and named; so is one someone can take now.\n404: a step that isn't the client's.",
+        "operationId": "post_give_app_admin_attention_unreachable_give_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GiveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreachableDone"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Give",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/attention/unreachable/offer": {
+      "post": {
+        "description": "Offer the steps to a department and level of the live release that someone holds.",
+        "operationId": "post_offer_app_admin_attention_unreachable_offer_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OfferIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreachableDone"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Offer",
         "tags": [
           "app"
         ]
@@ -16872,6 +17220,162 @@
           }
         },
         "summary": "Owner Attention",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/attention/unreachable": {
+      "get": {
+        "description": "The client's open steps no active person can take, by cause.",
+        "operationId": "owner_unreachable_owner_clients__client_id__attention_unreachable_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UnreachableCause"
+                  },
+                  "title": "Response Owner Unreachable Owner Clients  Client Id  Attention Unreachable Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Owner Unreachable",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/attention/unreachable/give": {
+      "post": {
+        "description": "Give the client's steps to one of its active people, with a reason.",
+        "operationId": "owner_give_owner_clients__client_id__attention_unreachable_give_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GiveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreachableDone"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Owner Give",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/attention/unreachable/offer": {
+      "post": {
+        "description": "Offer the client's steps to a department and level of its live release.",
+        "operationId": "owner_offer_owner_clients__client_id__attention_unreachable_offer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OfferIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnreachableDone"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Owner Offer",
         "tags": [
           "owner"
         ]
