@@ -384,7 +384,7 @@ function EditPerson({
 
 export function People({ selfId }: { selfId: string }) {
   const queries = useQueryClient();
-  // #423: Fix in People opens the department and level whose steps no one can take
+  // issue 423: Fix in People opens the department and level whose steps no one can take
   const [params, setParams] = useSearchParams();
   const wanted = params.get("department");
   const wantedLevel = Number(params.get("level")) || null;

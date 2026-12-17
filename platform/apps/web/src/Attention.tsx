@@ -1,6 +1,6 @@
 // `/app/admin/attention` (#245, #261): the cases a failed step holds up, for the client admin, with Retry, and for a
-// connector's step Do it by hand. The nav badge (Shell.tsx) counts them. Below them, the steps no one can take (#423,
-// Unreachable.tsx) and the stuck missing details (#424, MissingDetails.tsx). A fixed route of the shell, loaded only
+// connector's step Do it by hand. The nav badge (Shell.tsx) counts them. Below them, the steps no one can take (issue 423,
+// Unreachable.tsx) and the stuck missing details (issue 424, MissingDetails.tsx). A fixed route of the shell, loaded only
 // when opened.
 import { Anchor, Button, Group, Modal, Stack, Text } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";

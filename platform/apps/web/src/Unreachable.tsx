@@ -1,4 +1,4 @@
-// "Steps no one can take" on Needs attention (#423): open steps no active person can reach, one item per cause (a level
+// "Steps no one can take" on Needs attention (issue 423): open steps no active person can reach, one item per cause (a level
 // nobody holds, a role without a holder, a named person or holder who left), with Fix in People, Give to a person and
 // Offer to a team. The API refuses a step the chosen person may not do and says why; the dialog shows it.
 import { Accordion, Alert, Anchor, Button, Checkbox, Group, Modal, Select, Stack, Text, Textarea, Title } from "@mantine/core";
