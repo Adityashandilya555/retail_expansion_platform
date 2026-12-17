@@ -401,6 +401,7 @@ MATRIX_FIELDS = {
     "amount": {"type": "currency", "label": "Amount"},
     "urgent": {"type": "yes_no", "label": "Urgent"},
     "total": {"type": "line_items", "label": "Lines"},
+    "site": {"type": "text", "label": "Site"},
 }  # fmt: skip
 CELLS = [
     {
@@ -504,6 +505,20 @@ def test_too_few_rows_one_field_or_mode_all_is_no_matrix(
 def test_a_leaf_that_cant_be_a_cell_is_no_matrix(full: dict[str, Any], leaf: Any) -> None:
     whens = [*CELLS[:5], {"all": [{"field": "urgent", "op": "is_true"}, leaf]}]
     assert gaps(with_items(full, decision(whens)), "condition_matrix") == []
+
+
+def test_a_value_a_table_cell_refuses_is_no_matrix(full: dict[str, Any]) -> None:
+    """A text value with a double quote is a valid condition but not a valid cell: moving these
+    branches into a table would only give the owner a table that's refused."""
+    whens = [
+        {"all": [{"field": "site", "op": "eq", "value": f'Mall "{i}"'},
+                 {"field": "amount", "op": "gt", "value": i}]}
+        for i in range(6)
+    ]  # fmt: skip
+    assert gaps(with_items(full, decision(whens)), "condition_matrix") == []
+    plain = [{"all": [{"field": "site", "op": "eq", "value": f"Mall {i}"},
+                      {"field": "amount", "op": "gt", "value": i}]} for i in range(6)]  # fmt: skip
+    assert len(gaps(with_items(full, decision(plain)), "condition_matrix")) == 1
 
 
 def test_a_yes_no_and_an_any_can_be_cells(full: dict[str, Any]) -> None:

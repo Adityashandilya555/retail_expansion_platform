@@ -9,10 +9,12 @@ from collections.abc import Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
+from pydantic import ValidationError
+
 from zm_schema.errors import join
-from zm_schema.models import WorkflowV1
+from zm_schema.models import FieldDef, RuleCell, WorkflowV1
 from zm_schema.paths import paths
-from zm_schema.rules import CELL_OPS
+from zm_schema.rules import CELL_OPS, _cell_problem
 
 Severity = Literal["error", "warning"]
 Doc = Mapping[str, Any]
@@ -567,4 +569,9 @@ def _cells(fields: Mapping[str, Any], cond: Any) -> list[str] | None:
     ftype = _str(_dict(fields.get(field)).get("type"))
     if ftype is None or cond.get("op") not in CELL_OPS.get(ftype, ()):
         return None
-    return [field]
+    try:  # a value a table cell refuses (a quote in text, say) can't move into a table
+        cell = RuleCell(op=cond["op"], value=cond.get("value"))
+        defs = {field: FieldDef.model_validate(fields[field])}
+    except ValidationError:
+        return None
+    return None if _cell_problem(cell, field, ftype, defs) else [field]
