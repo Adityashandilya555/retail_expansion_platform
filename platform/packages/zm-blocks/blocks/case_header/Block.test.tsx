@@ -354,3 +354,57 @@ test("issue 244: no receivable event, no Mark received", async () => {
   expect(await screen.findByText("Open")).toBeDefined();
   expect(screen.queryByRole("button", { name: "Mark received" })).toBeNull();
 });
+
+test("issue 394: Start offers the case's start rules, and a stage starts once confirmed", async () => {
+  const user = userEvent.setup();
+  const sent: string[] = [];
+  drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ start_rules: true }),
+      "GET /app/cases/MX-0001/start-rules": () => [{ rule: "design_now", label: "Start Design now", opens: "stage", stages: ["design"] }],
+      "POST /app/cases/MX-0001/start-rules/design_now": () => {
+        sent.push("design_now");
+        return { rule: "design_now", label: "Start Design now", opens: "stage", stages: ["design"] };
+      },
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Start" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Start Design now" }));
+  const dialog = await screen.findByRole("dialog", { name: "Start Design now: MX-0001" });
+  expect(within(dialog).getByText(/Design starts now, beside the stages it normally waits for/)).toBeDefined();
+  expect(sent).toEqual([]); // nothing until confirmed
+  await user.click(within(dialog).getByRole("button", { name: "Start" }));
+  await vi.waitFor(() => expect(sent).toEqual(["design_now"]));
+});
+
+test("issue 394: a refused start shows why in the dialog", async () => {
+  const user = userEvent.setup();
+  drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ start_rules: true }),
+      "GET /app/cases/MX-0001/start-rules": () => [{ rule: "visit", label: "Second visit", opens: "step", stages: ["legal"] }],
+      "POST /app/cases/MX-0001/start-rules/visit": () =>
+        Response.json({ type: "about:blank", title: "x", status: 409, detail: "That step is already open on this case", request_id: "r", errors: null, code: null }, { status: 409 }),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Start" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Second visit" }));
+  const dialog = await screen.findByRole("dialog", { name: "Second visit: MX-0001" });
+  expect(within(dialog).getByText("Opens the step in Legal.")).toBeDefined();
+  await user.click(within(dialog).getByRole("button", { name: "Start" }));
+  expect(await within(dialog).findByRole("alert")).toHaveProperty("textContent", "That step is already open on this case");
+});
+
+test("issue 394: no start rules, or a held case: no Start menu", async () => {
+  drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ on_hold: true, start_rules: true }),
+      "GET /app/cases/MX-0001/start-rules": () => [{ rule: "x", label: "X", opens: "step", stages: ["legal"] }],
+    },
+  });
+  expect(await screen.findByText("On hold")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+});

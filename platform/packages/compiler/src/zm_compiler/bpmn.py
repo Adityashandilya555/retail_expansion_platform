@@ -65,6 +65,7 @@ class Proc:
         "watch": (120, 80),
         "sub": (120, 80),
         "timer": (36, 36),
+        "until": (36, 36),
         "withdraw": (120, 80),
         "evgw": (50, 50),
         "compensate": (36, 36),
@@ -76,6 +77,9 @@ class Proc:
         self.pid, self.name, self.starters, self.startable = pid, name, starters, startable
         self.nodes: dict[str, dict[str, Any]] = {}
         self.flows: list[dict[str, Any]] = []
+        self.drops: list[str] = []
+        """Variables the process removes as it ends, before its caller copies every variable back
+        (`operaton:out variables="all"`): another stage's that its own copy holds stale (#394)."""
         self.scope: str | None = None
         """The sub-process new nodes go in: a for-each's embedded one (issue 218) or a watch's
         event subprocess (issue 249); None: the process itself."""
@@ -160,6 +164,16 @@ class Proc:
         if not self.startable:
             attrs += ' operaton:isStartableInTasklist="false"'
         body.append(f"<bpmn:process {attrs}>")
+        if self.drops:  # a process-level end listener runs before the caller's output mapping
+            body.append(
+                "<bpmn:extensionElements>"
+                + "".join(
+                    '<operaton:executionListener event="end" '
+                    f"expression=\"${{execution.removeVariable('{v}')}}\" />"
+                    for v in self.drops
+                )
+                + "</bpmn:extensionElements>"
+            )
         body += self._scope_xml(None)
         body += ["</bpmn:process>", self._di(None)]
         # each sub-process (a for-each's or a watch's) is drawn collapsed, on a plane of its own
@@ -369,6 +383,15 @@ class Proc:
                 f'<bpmn:intermediateCatchEvent id="{id_}"{name}>{ext}'
                 f'<bpmn:messageEventDefinition messageRef="{ref}" />'
                 "</bpmn:intermediateCatchEvent>"
+            )
+        if k == "until":  # #394: wait until a condition holds (state-based: at once if it does)
+            return (
+                f'<bpmn:intermediateCatchEvent id="{id_}"{name}>{ext}'
+                f'<bpmn:conditionalEventDefinition id="{id_}_cond" '
+                'operaton:variableEvents="create, update">'
+                '<bpmn:condition xsi:type="bpmn:tFormalExpression">'
+                f"{escape(n['condition'])}</bpmn:condition>"
+                "</bpmn:conditionalEventDefinition></bpmn:intermediateCatchEvent>"
             )
         if k == "timer":  # issue 220: a wait step
             when = (

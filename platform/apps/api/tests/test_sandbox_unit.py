@@ -855,3 +855,27 @@ def test_explain_names_a_watchs_exit(then: dict[str, Any], said: str) -> None:
     }
     text = sandbox.explain(wf, "f")
     assert said in text and "notifies" not in text
+
+
+@pytest.mark.parametrize(("fails", "tries"), [(1, 2), (5, sandbox.DELETE_TRIES)])
+def test_a_deployment_delete_the_engine_refuses_once_is_tried_again(
+    monkeypatch: pytest.MonkeyPatch, fails: int, tries: int
+) -> None:
+    """Two simulations at once deploy one process key: a cascade delete can lose a race in the
+    engine's definition cache (500). It is tried again; still failing, it is left for the sweep."""
+    from zm_api.errors import ApiError
+
+    async def no_wait(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(sandbox.asyncio, "sleep", no_wait)
+    calls: list[str] = []
+
+    class Engine:
+        async def delete_deployment(self, deployment_id: str) -> None:
+            calls.append(deployment_id)
+            if len(calls) <= fails:
+                raise ApiError("cachedProcessDefinition is null")
+
+    asyncio.run(sandbox._delete(Engine(), "dep-1"))
+    assert calls == ["dep-1"] * tries

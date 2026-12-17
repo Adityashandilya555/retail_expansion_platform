@@ -16,6 +16,7 @@ from zm_api import (
     hooks,
     preview,
     repair,
+    start_rules,
 )
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 
@@ -213,6 +214,9 @@ class CaseDetail(CaseRow):
     """The user may withdraw the open case: `POST /app/cases/{code}/withdraw` (issue 220)."""
     withdraw_reason_required: bool = False
     can_hold: bool = False
+    start_rules: bool = False
+    """The flow has start rules (issue 394): `GET /app/cases/{code}/start-rules` lists the ones the
+    user may use now."""
     """The user may hold the open case, or resume it when `on_hold`: `POST /app/cases/{code}/hold`
     and `/resume`."""
     receivable: list[ReceivableOut] = []
@@ -282,6 +286,7 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         can_withdraw=detail.can_withdraw,
         withdraw_reason_required=detail.withdraw_reason_required,
         can_hold=detail.can_hold,
+        start_rules=detail.start_rules,
         receivable=detail.receivable,
         sections=[s.__dict__ for s in detail.sections],
         tasks=[t.__dict__ for t in detail.open_tasks],
@@ -324,6 +329,24 @@ async def post_withdraw(
     `controls.withdraw` admits the user, 422 at `reason` when it needs one, 409 when the case has
     already ended."""
     return await case_controls.withdraw(ctx, uid, code, body)
+
+
+@routes.get("/cases/{code}/start-rules")
+async def get_start_rules(code: str, ctx: ClientCtx, uid: UserId) -> list[start_rules.OfferOut]:
+    """The flow's start rules (issue 394) the user may use on the case now: an on-demand step and
+    where it would open, or a stage that can start before the stages it waits for end."""
+    return await start_rules.available(ctx, uid, code)
+
+
+@routes.post("/cases/{code}/start-rules/{rule}")
+async def post_start_rule(
+    code: str, rule: str, ctx: ClientCtx, uid: UserId
+) -> start_rules.OfferOut:
+    """Use a start rule on the case: what it opened, and where. 404 for a rule the case's
+    release doesn't have, 403 when it doesn't admit the user, 409 when it can't open now (the
+    case is held or ended, the condition doesn't hold, nothing it waits on is pending, the stage
+    already started, or the step is open as many times as the rule allows)."""
+    return await start_rules.start(ctx, uid, code, rule)
 
 
 @routes.post("/cases/{code}/hold")

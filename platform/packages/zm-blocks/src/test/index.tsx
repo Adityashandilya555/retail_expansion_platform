@@ -195,6 +195,7 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
     can_withdraw: false,
     withdraw_reason_required: false,
     can_hold: false,
+    start_rules: false,
     receivable: [],
     sections: [
       {

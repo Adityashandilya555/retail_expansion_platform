@@ -2,6 +2,7 @@
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:operaton="http://operaton.org/schema/1.0/bpmn" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="defs_zm_qsr__store_launch__statutory" targetNamespace="https://z-matrix/workflow">
 <bpmn:error id="Error_CLOSED" name="CLOSED" errorCode="CLOSED" />
 <bpmn:process id="zm_qsr__store_launch__statutory" name="Statutory licences" isExecutable="true" operaton:isStartableInTasklist="false">
+<bpmn:extensionElements><operaton:executionListener event="end" expression="${execution.removeVariable('m_store_design')}" /><operaton:executionListener event="end" expression="${execution.removeVariable('qsr_layout_review_comment')}" /><operaton:executionListener event="end" expression="${execution.removeVariable('qsr_layout_review_outcome')}" /><operaton:executionListener event="end" expression="${execution.removeVariable('stage')}" /><operaton:executionListener event="end" expression="${execution.removeVariable('store_design_result')}" /></bpmn:extensionElements>
 <bpmn:startEvent id="start" name="Start"></bpmn:startEvent>
 <bpmn:endEvent id="done" name="Done"></bpmn:endEvent>
 <bpmn:userTask id="qsr_licences" name="Statutory licences" operaton:formKey="zm:qsr_licences" operaton:candidateGroups="legal__L1,legal__L2,legal__L3"></bpmn:userTask>

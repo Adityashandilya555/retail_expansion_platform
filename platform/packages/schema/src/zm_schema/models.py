@@ -1227,6 +1227,39 @@ class Broadcast(_Model):
     """Done by a department level or a role; no approval, routes, skip rule or jump."""
 
 
+class OpensStep(_Model):
+    step: str
+    """A broadcast of the flow: its step opens on this one case."""
+
+
+class OpensStage(_Model):
+    stage: str
+    """A stage of the flow with an `after`: it starts now, before those stages have ended."""
+
+
+class StartRule(_Model):
+    """Who may start work out of the normal order on one case, and when (#394): an on-demand
+    step, or a stage held up by the stages before it. A configurable access policy."""
+
+    key: Id
+    label: Text
+    opens: OpensStep | OpensStage
+    who: list[ControlPerformer] = Field(min_length=1)
+    """Who may use it: a department level (that level or above), a role's holders, or the case's
+    initiator."""
+    admins: bool = True
+    """Client admins may use it too."""
+    when: Condition | None = None
+    """A rule on the case's fields that must hold; null: always."""
+    while_pending: list[str] = []
+    """Task ids of the flow: offered only while one of them is open (the work it holds up)."""
+    where: Literal["first", "each"] | None = None
+    """A step's only: when several of its stages run, start it in the first running one
+    (unset) or in each."""
+    max_open: Annotated[int, Field(ge=1, le=20)] | None = None
+    """A step's only: how many of it may be open on the case at once; unset: one."""
+
+
 class Flow(_Model):
     key: Id
     name: Text
@@ -1262,6 +1295,8 @@ class Flow(_Model):
     escalated by hand (and the flow's stage processes compile without the escalation event)."""
     broadcasts: list[Broadcast] = []
     """Steps the console or a client admin may send to many running cases at once (issue 248)."""
+    start_rules: list[StartRule] = []
+    """Who may start an on-demand step, or a held-up stage early, on one case (#394)."""
 
 
 # ── fields and forms ────────────────────────────────────────────────────────

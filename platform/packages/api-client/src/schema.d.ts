@@ -1121,6 +1121,50 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/cases/{code}/start-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Start Rules
+         * @description The flow's start rules (issue 394) the user may use on the case now: an on-demand step and
+         *     where it would open, or a stage that can start before the stages it waits for end.
+         */
+        get: operations["get_start_rules_app_cases__code__start_rules_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/start-rules/{rule}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Start Rule
+         * @description Use a start rule on the case: what it opened, and where. 404 for a rule the case's
+         *     release doesn't have, 403 when it doesn't admit the user, 409 when it can't open now (the
+         *     case is held or ended, the condition doesn't hold, nothing it waits on is pending, the stage
+         *     already started, or the step is open as many times as the rule allows).
+         */
+        post: operations["post_start_rule_app_cases__code__start_rules__rule__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases/{code}/withdraw": {
         parameters: {
             query?: never;
@@ -3906,8 +3950,6 @@ export interface components {
             can_correct: boolean;
             /**
              * Can Hold
-             * @description The user may hold the open case, or resume it when `on_hold`: `POST /app/cases/{code}/hold`
-             *     and `/resume`.
              * @default false
              */
             can_hold: boolean;
@@ -3988,6 +4030,13 @@ export interface components {
             sections: components["schemas"]["SectionOut"][];
             /** Stages */
             stages: components["schemas"]["StageOut"][];
+            /**
+             * Start Rules
+             * @description The flow has start rules (issue 394): `GET /app/cases/{code}/start-rules` lists the ones the
+             *     user may use now.
+             * @default false
+             */
+            start_rules: boolean;
             /** @description Set when a date rule or a schedule started the case (issue 246), by the system user. */
             started_automatically?: components["schemas"]["AutoStart"] | null;
             /** @description The case whose step opened this one (issue 223), with the child's own result. */
@@ -6014,6 +6063,23 @@ export interface components {
             read: boolean;
             /** Title */
             title: string;
+        };
+        /**
+         * OfferOut
+         * @description A start rule the user may use on the case now (issue 394).
+         */
+        OfferOut: {
+            /** Label */
+            label: string;
+            /**
+             * Opens
+             * @enum {string}
+             */
+            opens: "step" | "stage";
+            /** Rule */
+            rule: string;
+            /** Stages */
+            stages: string[];
         };
         /** OpenTaskOut */
         OpenTaskOut: {
@@ -9857,6 +9923,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ControlOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_start_rules_app_cases__code__start_rules_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfferOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_start_rule_app_cases__code__start_rules__rule__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+                rule: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfferOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

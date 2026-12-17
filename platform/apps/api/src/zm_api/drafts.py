@@ -49,7 +49,14 @@ from zm_schema import Error, SchemaVersionError, WorkflowV1, coverage, flat_stag
 from zm_schema.coverage import BEFORE_PUBLISH
 from zm_schema.errors import join
 from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleStep
-from zm_schema.semantics import Place, page_warnings, stage_items, stage_tasks, watch_warnings
+from zm_schema.semantics import (
+    Place,
+    page_warnings,
+    stage_items,
+    stage_tasks,
+    start_rule_warnings,
+    watch_warnings,
+)
 from zm_schema.versioning import upgrade
 
 Patch = list[dict[str, Any]]
@@ -559,7 +566,12 @@ async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
         wf = WorkflowV1.model_validate(upgrade(doc))
     except (SchemaVersionError, ValueError):
         return []
-    return _errors(watch_warnings(wf) + page_warnings(wf) + gap_errors(wf, errors_only=False))
+    return _errors(
+        watch_warnings(wf)
+        + start_rule_warnings(wf)
+        + page_warnings(wf)
+        + gap_errors(wf, errors_only=False)
+    )
 
 
 def gap_errors(doc: WorkflowV1 | dict[str, Any], errors_only: bool = True) -> list[Error]:

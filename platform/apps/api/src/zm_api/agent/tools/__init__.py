@@ -476,6 +476,37 @@ class FlowControlsIn(_Edit):
     """Who may put a case on hold (its tasks and timers wait) and resume it; null = nobody."""
 
 
+class StartRuleIn(_Args):
+    key: str
+    """Unique in the flow: a letter, then letters, digits or `_`."""
+    label: str
+    """What the case page's Start menu shows, e.g. "Start Legal now"."""
+    step: str | None
+    """A broadcast's key: the rule opens its step on one case. Exactly one of step and stage."""
+    stage: str | None
+    """A stage of the flow's own with an `after` (and no run_if): the rule starts it before the
+    stages it waits for have ended, and it doesn't start again when they do."""
+    who: list[LevelPerformer | RolePerformer | InitiatorPerformer]
+    """Who may use it: a department level (or above), a role's holders, or the case's starter."""
+    admins: bool
+    """Client admins may use it too (true unless the owner says no)."""
+    when: dict[str, Any] | None
+    """A condition on the case's fields (as a route's `when`); null = always."""
+    while_pending: list[str]
+    """Task ids: offered only while one of them is still open (the work holding things up);
+    empty = always."""
+    where: Literal["first", "each"] | None
+    """A step rule only: the first of the step's running stages (null = first), or each."""
+    max_open: int | None
+    """A step rule only: how many of the step may be open on the case at once (null = 1)."""
+
+
+class StartRulesIn(_Edit):
+    flow: str
+    rules: list[StartRuleIn]
+    """Every start rule of the flow; empty removes them."""
+
+
 class EventSetIn(_Args):
     from_: str = Field(alias="from")
     """A dot path into the payload, e.g. `data.signed_on`; a number picks a list item."""
@@ -2287,6 +2318,35 @@ def set_flow_controls(doc: Doc, a: FlowControlsIn) -> Patch:
     if value:
         return [{"op": "add", "path": at, "value": value}]
     return [{"op": "remove", "path": at}] if "controls" in doc["flows"][fi] else []
+
+
+def set_start_rules(doc: Doc, a: StartRulesIn) -> Patch:
+    """The flow's `start_rules` (#394), replaced; an empty list removes them."""
+    fi = _flow(doc, a.flow)
+    at = f"{_ptr('flows', fi)}/start_rules"
+    value: list[Doc] = []
+    for r in a.rules:
+        if (r.step is None) == (r.stage is None):
+            raise UnprocessableContent(f"Start rule '{r.key}': give exactly one of step and stage")
+        if not r.who:
+            raise UnprocessableContent(f"Start rule '{r.key}': name who may use it")
+        rule: Doc = {
+            "key": r.key,
+            "label": r.label,
+            "opens": {"step": r.step} if r.step is not None else {"stage": r.stage},
+            "who": [w.model_dump() for w in r.who],
+        }
+        if not r.admins:
+            rule["admins"] = False
+        for name in ("when", "where", "max_open"):
+            if getattr(r, name) is not None:
+                rule[name] = getattr(r, name)
+        if r.while_pending:
+            rule["while_pending"] = r.while_pending
+        value.append(rule)
+    if value:
+        return [{"op": "add", "path": at, "value": value}]
+    return [{"op": "remove", "path": at}] if "start_rules" in doc["flows"][fi] else []
 
 
 def set_broadcasts(doc: Doc, a: BroadcastsIn) -> Patch:
@@ -4960,6 +5020,21 @@ TOOLS: dict[str, Tool] = {
         edit=set_broadcasts,
         summary=lambda a: (
             f"Broadcasts of {a.flow}: " + (", ".join(b.key for b in a.broadcasts) or "none")
+        ),
+        strict=False,
+    ),
+    "set_start_rules": Tool(
+        "Set who may start work out of the normal order on one case (an access rule the case"
+        " page offers as Start…): either an on-demand step (a broadcast's step, on this case"
+        " only), or a stage before the stages it waits for have ended, e.g. let Projects start"
+        " while Legal's NOC is still pending. Each rule says who (levels, roles, the starter;"
+        " client admins unless admins is false), an optional condition on the case's fields,"
+        " and optionally the tasks whose pending state it is for. Replaces the flow's start"
+        " rules; empty removes them.",
+        StartRulesIn,
+        edit=set_start_rules,
+        summary=lambda a: (
+            f"Start rules of {a.flow}: " + (", ".join(r.key for r in a.rules) or "none")
         ),
         strict=False,
     ),
