@@ -39,16 +39,20 @@
 Optional: create a free SonarCloud project for the fork, add secret `SONAR_TOKEN`, update `sonar.organization` in a fork delta, then set repo variable `SONAR_ENABLED=true`.
 
 ## Syncing upstream
+The fork tracks **the upstream release tag production runs** (`platform/infra/operaton/Dockerfile`), not `upstream/main` and not the head of a release branch. When production moves to a new patch (#67), merge that tag in the same change, so the source always equals the engine we run:
 ```bash
-git fetch upstream
-git checkout -b chore/sync-upstream-$(date +%F) main
-git merge upstream/main          # never rebase main
-# resolve conflicts using the delta table above; re-run pr-build on the PR
+git fetch upstream --tags
+git rev-parse vX.Y.Z^{commit}    # check it is the commit of upstream's vX.Y.Z release
+git switch -c chore/sync-upstream-vX.Y.Z origin/main
+git merge --no-ff vX.Y.Z         # never rebase or squash: the upstream history must stay
+# resolve conflicts using the delta table above, then check that only the fork deltas remain:
+git diff --name-status vX.Y.Z HEAD -- . ':!platform'
 gh pr create --repo Adityashandilya555/retail_expansion_platform --base main
 ```
+Merge the PR with a **merge commit**, never squash or rebase, or the next tag will not merge cleanly. `upstream/main` (the next minor line) is merged only when we move production to that minor line.
 After a sync, re-check that the disabled workflows are still disabled (new upstream workflows arrive enabled).
 
-**Selective sync (2026-12-16).** The fork branched from upstream `main` at `b14e632370` (2026-10-08), before `v2.2.0`, while production runs the `operaton/operaton:2.2.2` image (`platform/infra/operaton/Dockerfile`). Only these upstream commits were cherry-picked (`-x`, same patch as upstream). The runtime ones are all already in `v2.2.2`, and the last two are test-only, so nothing changes at runtime; the fork's source now matches the engine we run where it matters. A later full merge of `upstream/main` takes them as already applied.
+**Selective sync (2026-12-16).** The fork branched from upstream `main` at `b14e632370` (2026-10-08), before `v2.2.0`, while production runs the `operaton/operaton:2.2.2` image (`platform/infra/operaton/Dockerfile`). Only these upstream commits were cherry-picked (`-x`, same patch as upstream). The runtime ones are all already in `v2.2.2`, and the last two are test-only, so nothing changes at runtime; the fork's source now matches the engine we run where it matters. The tag merge below took them as already applied.
 
 | Upstream | What | Why us |
 |---|---|---|
@@ -62,6 +66,10 @@ After a sync, re-check that the disabled workflows are still disabled (new upstr
 | `17ec868570` (#4072) | test-only: `CompetingHistoryCleanupAcquisitionTest` syncs on its own command's monitor. Its interceptor used a static field set after the cleanup thread starts, so the two threads could wait on different monitors and hang the build (upstream #4067) | it hung this PR's PR Build re-run for over an hour |
 
 Left out on purpose: the other ~380 commits since the branch point (dependency bumps, mostly the webapps' frontends; CI, docs, tests, webapps features) and `07dd508852`, needed only with MyBatis 3.6.0. Engine patch upgrades on `release/2.2.x` since `v2.2.2` (PostgreSQL driver, Netty, MyBatis, Groovy) reach production by moving the image to `2.2.3` once it is released (#67), not by cherry-picks.
+
+**Merge of `v2.2.2` (2026-12-17, #369).** One `--no-ff` merge of the upstream tag `v2.2.2` (`76a6873d18`, "Releasing version 2.2.2") into `main`, bringing in the release-line commits the selective sync above left out. The cherry-picks above match `v2.2.2`'s content and merged as already applied. After it, the tree outside `platform/` equals `v2.2.2` except the fork deltas above, and the root `pom.xml` is `2.2.2`. Two conflicts:
+- `.github/workflows/pr-build.yml`, the static-analysis job: took upstream's `needs` (`determine-pr-config`, `build`) and its `needs_static_analysis` condition, and kept our `vars.SONAR_ENABLED == 'true'` gate in front.
+- `bom/internal-dependencies/pom.xml`, comment only: the `httpcore5-h2` comment our follow-up (`c4bae41c04`) reworded. Both sides use `version.httpcore5-h2`, so we took upstream's comment and the file equals `v2.2.2`.
 
 ## PRs and issues target the fork
 GitHub defaults a fork's PRs to the parent. Always `gh repo set-default Adityashandilya555/retail_expansion_platform` and `--repo Adityashandilya555/retail_expansion_platform`; in the web UI check the base repository before clicking "Create pull request".
