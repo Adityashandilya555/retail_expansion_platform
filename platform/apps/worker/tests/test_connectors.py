@@ -58,7 +58,9 @@ TASK = {"id": "t1", "activityId": "create_vendor", "businessKey": "MX-0007", "re
 class World:
     """The case and the engine around one step; `saved` is what the step left on the case."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, integration: dict[str, Any]) -> None:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, integration: dict[str, Any], stage: str = "live"
+    ) -> None:
         self.saved: list[connections.Run] = []
         self.calls: list[tuple[Any, ...]] = []
         self.files: dict[str, bytes] = {}
@@ -106,7 +108,7 @@ class World:
             operaton=Engine(),
             db=Db(),
             storage=SimpleNamespace(put=put),
-            client=SimpleNamespace(slug="acme"),
+            client=SimpleNamespace(slug="acme", stage=stage),
         )
         case: Any = SimpleNamespace(id=uuid.uuid4(), code="MX-0007", flow="f")
         step = connectors.Step(
@@ -414,3 +416,161 @@ def test_numbers_read_as_the_app_shows_them(n: float, says: str) -> None:
 def test_a_value_keeps_its_unit_in_a_text(type: str, value: Any, says: str | None) -> None:
     field = {"type": type, "label": "X"}
     assert connectors.shown(field, value, {}) == (says or "12 SV Road, Mumbai, 400058")
+
+
+# --- a rehearsal (#364) -------------------------------------------------------------------------
+
+
+def answering(monkeypatch: pytest.MonkeyPatch, answer: str) -> None:
+    async def found(conn: Any, flow: str, step: str) -> str:
+        assert (flow, step) == ("f", "create_vendor")
+        return answer
+
+    monkeypatch.setattr(connections, "rehearsal_answer", found)
+
+
+@respx.mock(assert_all_mocked=True)  # a request nobody mocked fails the test
+def test_a_rehearsal_sends_nothing_and_completes_with_a_sample_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answering(monkeypatch, "done")
+    world = World(monkeypatch, POST, stage="rehearsal")
+    route = erp(json={"vendor": {"code": "V1"}})
+    assert world.run() == "stood_in"
+    assert route.call_count == 0 and respx.calls.call_count == 0
+    ((values, outcome, comment),) = [(r.values, r.outcome, r.comment) for r in world.saved]
+    assert outcome == "done" and isinstance(values["vendor_code"], str)
+    assert comment == "Rehearsal: nothing sent to 'erp', sample answer"
+    assert world.calls == [("complete", {"vendor_code": values["vendor_code"]})]
+
+
+def test_a_rehearsal_names_a_rehearsal_member_for_a_person_a_rule_may_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A person output has no sample: a rehearsal member, so a route on it has a value."""
+    answering(monkeypatch, "done")
+    member = uuid.uuid4()
+
+    async def first(conn: Any) -> uuid.UUID:
+        return member
+
+    monkeypatch.setattr(connections, "rehearsal_member", first)
+    outputs = {"vendor.code": "vendor_code", "vendor.owner": "owner"}
+    world = World(monkeypatch, {**POST, "outputs": outputs}, stage="rehearsal")
+    assert world.run() == "stood_in"
+    assert world.saved[0].values["owner"] == str(member)
+
+
+@respx.mock(assert_all_mocked=True)
+def test_a_rehearsal_refusal_takes_on_error_else_it_is_an_incident_never_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    answering(monkeypatch, "refused")
+    said = "Rehearsal: set to be refused by the other system"
+    world = World(monkeypatch, {**POST, "on_error": {"to": "fix_it"}}, stage="rehearsal")
+    assert world.run() == "sent_back"
+    assert world.calls == [("error", "ZM_http_post_FAILED", said)]
+
+    world = World(monkeypatch, POST, stage="rehearsal")
+    assert world.run() == "refused"
+    assert world.calls == [("failure", said, 0, 0)] and world.saved == []
+    assert respx.calls.call_count == 0
+
+
+@respx.mock(assert_all_mocked=True)
+def test_a_rehearsal_stop_is_an_incident_for_do_it_by_hand(monkeypatch: pytest.MonkeyPatch) -> None:
+    answering(monkeypatch, "stop")
+    world = World(monkeypatch, {**POST, "on_error": {"to": "fix_it"}}, stage="rehearsal")
+    assert world.run() == "refused"
+    assert world.calls == [("failure", "Rehearsal: set to stop at this step: do it by hand", 0, 0)]
+    assert world.saved == [] and respx.calls.call_count == 0
+
+
+@respx.mock(assert_all_mocked=True)
+def test_a_rehearsal_email_sends_nothing_and_records_who_would_get_it(
+    monkeypatch: pytest.MonkeyPatch, mail_on: None
+) -> None:
+    answering(monkeypatch, "done")
+    world = World(monkeypatch, MAIL, stage="rehearsal")
+    assert world.run() == "stood_in"
+    assert respx.calls.call_count == 0
+    said = "Rehearsal: would have sent to asha@example.com: LOI for Phoenix & Co <Pune>"
+    assert world.saved == [connections.Run({}, "done", said)]
+
+
+def test_a_rehearsal_letter_is_still_made(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = World(monkeypatch, LETTER, stage="releasing")
+    assert world.run() == "ran"
+    assert len(world.files) == 1
+
+
+def test_a_step_is_read_from_the_release_of_the_tasks_definition(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A case moved from v1 (the step has `on_error`) to v2 (it hasn't) while
+    `app.cases.release_version` still says 1: a refusal is an incident, not a `bpmnError` that
+    v2 has no boundary for."""
+    from zm_api import releases, tasks
+
+    def flow(integration: dict[str, Any]) -> dict[str, Any]:
+        step = {"id": "create_vendor", "name": "Vendor", "integration": integration}
+        stage = {"key": "s", "tasks": [step]}
+        return {"fields": FIELDS, "flows": [{"key": "f", "stages": [stage]}]}
+
+    v1, v2 = flow({**POST, "on_error": {"to": "fix_it"}}), flow(POST)
+    case = SimpleNamespace(id=uuid.uuid4(), code="MX-0007", flow="f", release_version=1)
+    world = World(monkeypatch, POST, stage="rehearsal")
+    monkeypatch.undo()  # the real `load`, around a fake store
+    answering(monkeypatch, "refused")
+    asked: list[str] = []
+
+    async def release_for_task(ctx: Any, definition: str) -> Any:
+        asked.append(definition)
+        return SimpleNamespace(version=2, workflow=v2)
+
+    async def by_code(conn: Any, codes: list[str]) -> Any:
+        return {"MX-0007": case}
+
+    async def workflows(conn: Any, versions: list[int]) -> Any:
+        return {1: v1, 2: v2}
+
+    async def nothing(*_: Any) -> Any:
+        return None
+
+    async def none_saved(conn: Any, task: str) -> Any:
+        return None
+
+    async def latest(conn: Any, case_id: Any, wanted: list[str]) -> Any:
+        return VALUES
+
+    async def names(conn: Any, ids: Any) -> Any:
+        return {}
+
+    async def system(conn: Any) -> Any:
+        return SYSTEM
+
+    monkeypatch.setattr(releases, "release_for_task", release_for_task)
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    monkeypatch.setattr(connections, "run_of", none_saved)
+    monkeypatch.setattr(tasks, "latest_values", latest)
+    monkeypatch.setattr(tasks, "names_of", names)
+    monkeypatch.setattr(hooks, "_system_user", system)
+    assert world.run(processDefinitionId="stage_s:2:abc") == "refused"
+    assert asked == ["stage_s:2:abc"]
+    assert world.calls == [("failure", "Rehearsal: set to be refused by the other system", 0, 0)]
+
+
+def test_a_task_of_no_known_release_is_an_incident(monkeypatch: pytest.MonkeyPatch) -> None:
+    from zm_api import releases
+    from zm_api.errors import NotFound
+
+    world = World(monkeypatch, POST)
+    monkeypatch.undo()
+
+    async def release_for_task(ctx: Any, definition: str) -> Any:
+        raise NotFound("No release for this process")
+
+    monkeypatch.setattr(releases, "release_for_task", release_for_task)
+    assert world.run(processDefinitionId="elsewhere:1:x") == "refused"
+    assert world.calls == [("failure", "No release for this process", 0, 0)]

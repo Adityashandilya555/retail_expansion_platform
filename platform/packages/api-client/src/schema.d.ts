@@ -2979,6 +2979,47 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/rehearsal/connectors": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Rehearsal Connectors
+         * @description Each connector step with the answer the worker gives in a rehearsal, and the recent
+         *     stand-in runs.
+         */
+        get: operations["rehearsal_connectors_owner_clients__client_id__rehearsal_connectors_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/rehearsal/connectors/{flow_key}/{step_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Rehearsal Answer
+         * @description How the worker answers for this step while the client is a rehearsal.
+         */
+        put: operations["put_rehearsal_answer_owner_clients__client_id__rehearsal_connectors__flow_key___step_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/rehearsal/password": {
         parameters: {
             query?: never;
@@ -3269,6 +3310,14 @@ export interface components {
             kind: "add_select_option";
             /** Label */
             label: string;
+        };
+        /** AnswerIn */
+        AnswerIn: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "done" | "refused" | "stop";
         };
         /** AppUi */
         AppUi: {
@@ -6331,10 +6380,35 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** RehearsalConnectors */
+        RehearsalConnectors: {
+            /** Runs */
+            runs: components["schemas"]["StandInRun"][];
+            /** Steps */
+            steps: components["schemas"]["RehearsalStep"][];
+        };
         /** RehearsalPasswordOut */
         RehearsalPasswordOut: {
             /** Password */
             password: string | null;
+        };
+        /** RehearsalStep */
+        RehearsalStep: {
+            /**
+             * Answer
+             * @enum {string}
+             */
+            answer: "done" | "refused" | "stop";
+            /** Connector */
+            connector: string;
+            /** Flow Key */
+            flow_key: string;
+            /** Name */
+            name: string;
+            /** On Error */
+            on_error: boolean;
+            /** Step Id */
+            step_id: string;
         };
         /** RejectIn */
         RejectIn: {
@@ -6891,6 +6965,24 @@ export interface components {
              * @description That sub-flow's name: shown as a group label over its stages.
              */
             via_name?: string | null;
+        };
+        /** StandInRun */
+        StandInRun: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Case Code */
+            case_code: string;
+            /** Comment */
+            comment: string | null;
+            /** Connector */
+            connector: string;
+            /** Outcome */
+            outcome: string | null;
+            /** Step Id */
+            step_id: string;
         };
         /** StartingOut */
         StartingOut: {
@@ -12690,6 +12782,72 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PublishOut"];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rehearsal_connectors_owner_clients__client_id__rehearsal_connectors_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RehearsalConnectors"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    put_rehearsal_answer_owner_clients__client_id__rehearsal_connectors__flow_key___step_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                flow_key: string;
+                step_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AnswerIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {
