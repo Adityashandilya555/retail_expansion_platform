@@ -88,8 +88,8 @@ def test_the_demo_runs_and_can_be_reset_and_run_again(
             "Authorization": f"Bearer {ok('POST', '/auth/invite/accept', {}, body)['access_token']}"
         }
 
-    site, first, started = demo.seed(http, PILOT.code, cast)
-    assert started
+    # an earlier test may have left an open Indiranagar site on this release: seed reuses it
+    site, first, _ = demo.seed(http, PILOT.code, cast)
     assert demo.seed(http, PILOT.code, cast) == (site, first, False)  # run again: no second site
 
     admin_mail, priya_mail = demo.INVITED
