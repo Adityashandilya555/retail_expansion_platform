@@ -82,7 +82,8 @@ class RepairPreviewOut(BaseModel):
     starts: list[str]
     """The stages that would start."""
     notes: list[str] = []
-    """What the repair means for the stages' cleanup (issue 247)."""
+    """What the repair means for the stages' cleanup (issue 247), and the stages that waited for
+    a step of the stage moved back to and have started, which it doesn't stop (issue 410)."""
 
 
 class RepairStageOut(BaseModel):
@@ -199,6 +200,19 @@ def _joins(
     return out
 
 
+def _milestone_notes(stages: list[Mapping[str, Any]], stage: str, started: set[str]) -> list[str]:
+    """#410: a milestone's mark (#409) is never unset, so moving back to its stage, or before it,
+    doesn't stop a stage that waited for it and has started (`started`: running on, or done)."""
+    names = {s["key"]: s.get("name", s["key"]) for s in stages}
+    return [
+        f"{s['name']} has already started; moving {names[ms]} back won't stop it"
+        for s in stages
+        if s["key"] in started
+        for ms in dict.fromkeys(a["stage"] for a in s.get("after", []) if not isinstance(a, str))
+        if stage == ms or stage in _before(stages, ms)
+    ]
+
+
 async def _done(ctx: ClientContext, case: tasks.Case) -> set[str]:
     """The stages whose last run, over all the case's main instances, finished (not cancelled)."""
     async with ctx.db.connect() as conn:
@@ -294,6 +308,7 @@ async def plan(
             notes.append(
                 f"{again['name']} finished before: its cleanup will run twice if the case closes"
             )
+        notes += _milestone_notes(stages, stage, (on - cut_stages) | done)
     by_stage: dict[str, list[Json]] = {}
     for t in open_tasks:
         found_in = tasks.stage_of(workflow, t["taskDefinitionKey"]) or {}

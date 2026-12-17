@@ -1,0 +1,242 @@
+"""Moving a running case to a release whose stage waits for a step (issue 410), on the local pilot
+engine: `pytest -m integration` after scripts/dev-up.sh.
+
+v1 starts Fit-out after Design and Legal; v2 starts it after Design and Legal's Sign LOI (issue
+409's gate `after_fitout`). A case moved mid-Legal has no token at that gate, so `open_gates`
+starts it (`POST /process-instance/{id}/modification`, startBeforeActivity) and marks a Sign LOI
+done before the move; a case past the join gets nothing."""
+
+import asyncio
+import copy
+import os
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+
+from zm_api import migration
+from zm_api.operaton import OperatonClient
+from zm_compiler import compile
+from zm_schema import migrate
+
+pytestmark = pytest.mark.integration
+
+REST = f"http://localhost:{os.environ.get('OPERATON_PILOT_PORT', '8080')}/engine-rest"
+AUTH = (
+    os.environ.get("ZM_ADMIN_USER_ID", "zm-service"),
+    os.environ.get("ZM_ADMIN_USER_PASSWORD", "zm-local-only"),
+)
+LEGAL1 = {"department": "legal", "level": 1, "or_above": True}
+LEVELS = [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Sup"}]
+ME = {"initiator": True}
+
+
+def draft(milestone: bool) -> dict[str, Any]:
+    """BD, then Legal (Sign LOI: signed or hold, then Register) and Design beside it; Fit-out
+    after Design and Legal (v1), or Design and Legal's Sign LOI signed (v2)."""
+    legal: Any = (
+        {"stage": "legal", "step": "sign_loi", "outcome": "signed"} if milestone else "legal"
+    )
+    sign = {
+        "id": "sign_loi",
+        "name": "Sign LOI",
+        "performer": LEGAL1,
+        "outcomes": [{"id": "signed", "label": "Signed"}, {"id": "hold", "label": "Hold"}],
+    }
+    rows = [[{"field": "site_name"}]]
+    return copy.deepcopy({
+        "schema_version": 6,
+        "org": {"departments": [
+            {"key": "bd", "name": "BD", "levels": LEVELS},
+            {"key": "legal", "name": "Legal", "levels": LEVELS},
+        ]},
+        "fields": {"site_name": {"type": "text", "label": "Site name"}},
+        "forms": {"start": {"sections": [{"key": "s", "title": "Site", "rows": rows}]}},
+        "flows": [{
+            "key": "store_launch",
+            "name": "Store launch",
+            "case_label": "Site",
+            "case_code": {"pattern": "T-{seq:3}"},
+            "start": {"performers": [{"department": "bd", "level": 1, "or_above": True}],
+                      "form": "start"},
+            "stages": [
+                {"key": "bd", "name": "BD", "department": "bd",
+                 "tasks": [{"id": "bd_task", "name": "BD task", "performer": ME}]},
+                {"key": "legal", "name": "Legal", "department": "legal", "after": ["bd"],
+                 "tasks": [sign, {"id": "register", "name": "Register", "performer": LEGAL1}]},
+                {"key": "design", "name": "Design", "department": "bd", "after": ["bd"],
+                 "tasks": [{"id": "design_task", "name": "Design", "performer": ME}]},
+                {"key": "fitout", "name": "Fit-out", "department": "legal",
+                 "after": ["design", legal],
+                 "tasks": [{"id": "build", "name": "Build", "performer": LEGAL1}]},
+            ],
+        }],
+    })  # fmt: skip
+
+
+def eventually[T](read: Callable[[], T], done: Callable[[T], bool] = bool, wait: float = 20) -> T:
+    deadline = time.monotonic() + wait
+    while not done(got := read()) and time.monotonic() < deadline:
+        time.sleep(0.2)
+    return got
+
+
+@pytest.fixture
+def rest() -> Iterator[httpx.Client]:
+    with httpx.Client(base_url=REST, auth=AUTH, timeout=30) as client:
+        yield client
+
+
+@pytest.fixture
+def world(rest: httpx.Client) -> Iterator[SimpleNamespace]:
+    """v1 and v2 of one slug deployed; both gone afterwards (cascade)."""
+    slug = f"t{uuid.uuid4().hex[:6]}"
+    made: list[str] = []
+    rows = []
+    for n, milestone in ((1, False), (2, True)):
+        model = migrate(draft(milestone))
+        release = compile(model, slug)
+        files = {k: (k, x, "application/xml") for k, x in release.bpmn.items()}
+        data = {"deployment-name": f"ms-move-v{n}", "deployment-source": "zm-api-test"}
+        created = rest.post("/deployment/create", data=data, files=files)
+        assert created.status_code == 200, created.text
+        made.append(created.json()["id"])
+        workflow = model.model_dump(mode="json", by_alias=True, exclude_unset=True)
+        rows.append(
+            SimpleNamespace(
+                version=n,
+                deployment_id=made[-1],
+                workflow=workflow,
+                process_keys=release.process_keys,
+            )
+        )
+    yield SimpleNamespace(rest=rest, old=rows[0], new=rows[1])
+    for d in made:
+        rest.delete(f"/deployment/{d}", params={"cascade": "true"})
+
+
+def open_keys(rest: httpx.Client, key: str) -> list[str]:
+    found = rest.get("/task", params={"processInstanceBusinessKey": key}).json()
+    return sorted(t["taskDefinitionKey"] for t in found)
+
+
+def complete(rest: httpx.Client, key: str, task: str, **values: str) -> None:
+    found = eventually(
+        lambda: rest.get(
+            "/task", params={"processInstanceBusinessKey": key, "taskDefinitionKey": task}
+        ).json()
+    )
+    assert len(found) == 1, (task, found)
+    variables = {k: {"value": v, "type": "String"} for k, v in values.items()}
+    done = rest.post(f"/task/{found[0]['id']}/complete", json={"variables": variables})
+    assert done.status_code == 204, done.text
+
+
+def start(w: SimpleNamespace, *done: tuple[str, dict[str, str]]) -> tuple[str, str]:
+    """A v1 case with BD done, then `done` completed in order: (task, values)."""
+    key = f"T-{uuid.uuid4().hex[:6]}"
+    params = {"deploymentId": w.old.deployment_id, "key": w.old.process_keys["store_launch"]}
+    (v1,) = w.rest.get("/process-definition", params=params).json()
+    started = w.rest.post(  # by id: by key would start the latest, v2
+        f"/process-definition/{v1['id']}/start",
+        json={
+            "businessKey": key,
+            "variables": {
+                "initiator_groups": {"value": ",bd__L1,", "type": "String"},
+                "initiator": {"value": "asha", "type": "String"},
+            },
+        },
+    )
+    assert started.status_code == 200, started.text
+    complete(w.rest, key, "bd_task")
+    eventually(lambda: open_keys(w.rest, key), lambda k: {"sign_loi", "design_task"} <= set(k))
+    for task, values in done:
+        complete(w.rest, key, task, **values)
+    return key, started.json()["id"]
+
+
+def move(w: SimpleNamespace, key: str) -> None:
+    """Every running instance of the case to v2's definition of its key, as a move does."""
+    rest = w.rest
+
+    def definition(deployment: str, process_key: str) -> str:
+        params = {"deploymentId": deployment, "key": process_key}
+        (found,) = rest.get("/process-definition", params=params).json()
+        return str(found["id"])
+
+    running = rest.post("/process-instance", json={"businessKey": key}).json()
+    by_def: dict[str, list[str]] = {}
+    for i in running:
+        by_def.setdefault(i["definitionId"], []).append(i["id"])
+    for source, ids in by_def.items():
+        process_key = rest.get(f"/process-definition/{source}").json()["key"]
+        plan = rest.post(
+            "/migration/generate",
+            json={
+                "sourceProcessDefinitionId": source,
+                "targetProcessDefinitionId": definition(w.new.deployment_id, process_key),
+                "updateEventTriggers": True,
+            },
+        )
+        assert plan.status_code == 200, plan.text
+        moved = rest.post(
+            "/migration/execute", json={"migrationPlan": plan.json(), "processInstanceIds": ids}
+        )
+        assert moved.status_code == 204, (process_key, moved.text)
+
+
+def open_gates(w: SimpleNamespace, key: str, main: str) -> list[str]:
+    async def run() -> list[str]:
+        engine = OperatonClient(REST, auth=AUTH, client="test", timeout=30)
+        try:
+            return await migration.open_gates(
+                engine,
+                w.old,
+                w.new,
+                "store_launch",
+                key,
+                main,  # type: ignore[arg-type]
+            )
+        finally:
+            await engine.aclose()
+
+    return asyncio.run(run())
+
+
+def test_a_case_moved_after_its_milestone_opens_fit_out_once_design_is_done(
+    world: SimpleNamespace,
+) -> None:
+    key, main = start(world, ("sign_loi", {"sign_loi_outcome": "signed"}))
+    eventually(lambda: open_keys(world.rest, key), lambda k: "register" in k)
+    move(world, key)
+    assert open_gates(world, key, main) == ["fitout"]
+    assert open_gates(world, key, main) == []  # a second pass opens nothing twice
+    complete(world.rest, key, "design_task")
+    found = eventually(lambda: open_keys(world.rest, key), lambda k: "build" in k)
+    assert found == ["build", "register"]  # Fit-out runs beside the rest of Legal
+
+
+def test_a_case_moved_before_its_milestone_opens_fit_out_when_the_step_is_signed(
+    world: SimpleNamespace,
+) -> None:
+    key, main = start(world)
+    move(world, key)
+    assert open_gates(world, key, main) == ["fitout"]
+    complete(world.rest, key, "design_task")
+    assert "build" not in eventually(lambda: open_keys(world.rest, key), wait=2)
+    complete(world.rest, key, "sign_loi", sign_loi_outcome="signed")
+    found = eventually(lambda: open_keys(world.rest, key), lambda k: "build" in k)
+    assert found == ["build", "register"]
+
+
+def test_a_case_past_the_join_is_left_as_it_is(world: SimpleNamespace) -> None:
+    key, main = start(world, ("design_task", {}), ("sign_loi", {"sign_loi_outcome": "signed"}))
+    complete(world.rest, key, "register")
+    eventually(lambda: open_keys(world.rest, key), lambda k: k == ["build"])
+    move(world, key)
+    assert open_gates(world, key, main) == []
+    assert open_keys(world.rest, key) == ["build"]
