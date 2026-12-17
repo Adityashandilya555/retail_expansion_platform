@@ -110,5 +110,5 @@ def test_a_bad_setting_stops_the_container_and_says_why(
 
 def test_the_image_copies_neo_from_where_its_build_puts_it() -> None:
     vite = (HERE.parents[2] / "webapps-neo/frontend/vite.config.js").read_text()
-    [out] = re.findall(r"outDir: '(\w+)'", vite)
+    [out] = re.findall(r"outDir: ['\"](\w+)['\"]", vite)  # either quote style
     assert f"COPY --from=build /app/{out} /var/www/html/" in (HERE / "Dockerfile").read_text()

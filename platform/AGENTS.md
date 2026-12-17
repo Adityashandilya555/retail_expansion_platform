@@ -6,7 +6,7 @@ Read by every coding agent working on Z-Matrix. Three collaborators work here, e
 - **This repo:** `Adityashandilya555/retail_expansion_platform`, a GitHub **fork of `operaton/operaton`** (Apache 2.0). Issues, PRs and milestones live here.
 - **Our code lives only under `platform/`.** Everything else at the root is Operaton, kept identical to upstream unless an `area:engine` issue explicitly changes it.
 - **Environments (D16):** `main` deploys to **test**, and `release` deploys to **production**, promoted from `main` by a reviewed PR. URLs, projects and the promotion steps: `platform/docs/ENVIRONMENTS.md`.
-- Remotes: `origin` = our fork, `upstream` = `operaton/operaton`. Sync upstream on a branch `chore/sync-upstream-<date>` with `git fetch upstream && git merge upstream/main`; never rebase `main`. Procedure and the list of fork deltas: `platform/docs/FORK.md`.
+- Remotes: `origin` = our fork, `upstream` = `operaton/operaton`. The fork tracks the upstream release tag production runs: sync on a branch `chore/sync-upstream-vX.Y.Z` with `git fetch upstream --tags && git merge --no-ff vX.Y.Z`, merged by a merge commit; `upstream/main` only when we move to the next minor line. Never rebase `main`. Procedure and the list of fork deltas: `platform/docs/FORK.md`.
 - **PRs and issues always open on our fork.** GitHub defaults a fork's PRs to the parent repo. Always target our fork: `gh repo set-default Adityashandilya555/retail_expansion_platform` once, and pass `--repo Adityashandilya555/retail_expansion_platform` to `gh pr create` / `gh issue create`. A PR opened against `operaton/operaton` by mistake must be closed immediately.
 - Reference copies for mapping: a pristine upstream checkout (`../operaton` in the Retailexpansion workspace, indexed in Sourcegraph as `github.com/operaton/operaton`) and the prototype `github.com/Shrey2149/outpost`.
 
@@ -48,7 +48,7 @@ Who builds what: **we** (developers with Claude) build the packages — tokens, 
 - **Engine changes are the exception**: only in an issue labelled `area:engine` that explains why REST/config/plugins can't do it. Keep them small, in isolated commits under the upstream module they touch, with a test, so upstream merges stay easy. Never reformat or refactor upstream code.
 - Disable Operaton's webapps for clients (`run.sh --rest`; check `distro/run/assembly/resources/default.yml` for the exact properties). Built-in auth stays on; only the API and worker hold the service account.
 - Operaton connects to Supabase through the **session pooler on port 5432** (prepared statements), schema `operaton`.
-- Pin versions: the fork's `pom.xml` is `2.2.0-SNAPSHOT`; deployed images use a released tag, never `latest`.
+- Pin versions: the fork's `pom.xml` is `2.2.2`, the release tag production runs (the fork tracks that tag: `platform/docs/FORK.md` → "Syncing upstream"); deployed images use a released tag, never `latest`.
 - Before designing anything engine-related, **map it to Operaton source** (Sourcegraph MCP `repo:^github.com/operaton/operaton$` or `repo:^github.com/Adityashandilya555/retail_expansion_platform$ fork:yes` — **`fork:yes` is required**, Sourcegraph hides forks otherwise; the `operaton-researcher` subagent, or `../operaton`) and cite paths/endpoints in the issue or PR. Follow "Code search: Sourcegraph rules" below.
 
 ### Blueprint → Operaton map (starting points; the full verified map with line numbers is in plan issue #7)
