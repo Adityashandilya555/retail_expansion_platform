@@ -8890,6 +8890,26 @@
         "title": "SignedUrl",
         "type": "object"
       },
+      "SitesIn": {
+        "properties": {
+          "count": {
+            "default": 20,
+            "maximum": 50.0,
+            "minimum": 1.0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow"
+        ],
+        "title": "SitesIn",
+        "type": "object"
+      },
       "Skipped": {
         "additionalProperties": false,
         "properties": {
@@ -19321,6 +19341,160 @@
           }
         },
         "summary": "New Rehearsal Password",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/rehearsal/sites": {
+      "get": {
+        "description": "The sample batches, newest first, with Undo.",
+        "operationId": "list_samples_owner_clients__client_id__rehearsal_sites_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PastImport"
+                  },
+                  "title": "Response List Samples Owner Clients  Client Id  Rehearsal Sites Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Samples",
+        "tags": [
+          "owner"
+        ]
+      },
+      "post": {
+        "description": "`count` sample sites of `flow` on the latest release, at mixed stages, started as the test\nclient admin through the import path (409 without the cast); the data lists their lookups\nread get sample rows. One batch: the Undo of the import removes it all.",
+        "operationId": "add_samples_owner_clients__client_id__rehearsal_sites_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SitesIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PastImport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Add Samples",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/rehearsal/sites/{import_id}/undo": {
+      "post": {
+        "description": "The batch's cases gone from the app and the engine, its list rows deactivated: the Sites\nimport's Undo, done as the test client admin (409 once a case has had a step done).",
+        "operationId": "undo_samples_owner_clients__client_id__rehearsal_sites__import_id__undo_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "import_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Import Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Count"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Undo Samples",
         "tags": [
           "owner"
         ]

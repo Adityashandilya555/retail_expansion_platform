@@ -60,6 +60,9 @@ def test_without_an_admin_level_the_first_top_level_is_the_admin() -> None:
         ("post", "cast", None),
         ("get", "members", None),
         ("post", "members", {"name": "Asha", "department": "legal", "level": 1}),
+        ("get", "sites", None),
+        ("post", "sites", {"flow": "store_launch", "count": 20}),
+        ("post", f"sites/{uuid.UUID(int=1)}/undo", None),
     ],
 )
 def test_every_rehearsal_route_is_a_409_unless_the_client_is_in_rehearsal(

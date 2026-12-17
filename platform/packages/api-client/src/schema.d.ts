@@ -3131,6 +3131,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/rehearsal/sites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Samples
+         * @description The sample batches, newest first, with Undo.
+         */
+        get: operations["list_samples_owner_clients__client_id__rehearsal_sites_get"];
+        put?: never;
+        /**
+         * Add Samples
+         * @description `count` sample sites of `flow` on the latest release, at mixed stages, started as the test
+         *     client admin through the import path (409 without the cast); the data lists their lookups
+         *     read get sample rows. One batch: the Undo of the import removes it all.
+         */
+        post: operations["add_samples_owner_clients__client_id__rehearsal_sites_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/rehearsal/sites/{import_id}/undo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Undo Samples
+         * @description The batch's cases gone from the app and the engine, its list rows deactivated: the Sites
+         *     import's Undo, done as the test client admin (409 once a case has had a step done).
+         */
+        post: operations["undo_samples_owner_clients__client_id__rehearsal_sites__import_id__undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/release": {
         parameters: {
             query?: never;
@@ -7104,6 +7151,16 @@ export interface components {
             expires_at: string;
             /** Url */
             url: string;
+        };
+        /** SitesIn */
+        SitesIn: {
+            /**
+             * Count
+             * @default 20
+             */
+            count: number;
+            /** Flow */
+            flow: string;
         };
         /** Skipped */
         Skipped: {
@@ -13287,6 +13344,104 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RehearsalPasswordOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_samples_owner_clients__client_id__rehearsal_sites_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PastImport"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    add_samples_owner_clients__client_id__rehearsal_sites_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SitesIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PastImport"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    undo_samples_owner_clients__client_id__rehearsal_sites__import_id__undo_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                import_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Count"];
                 };
             };
             /** @description Problem details (RFC 9457) */

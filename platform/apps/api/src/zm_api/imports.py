@@ -1107,21 +1107,24 @@ async def start_imported(
                     ],
                 )
     except Exception:
-        await _remove_instance(ctx, instance["id"])
+        await _remove_instance(ctx, instance["id"], code)
         raise
     return code
 
 
-async def _remove_instance(ctx: ClientContext, instance_id: str) -> None:
-    """The instance gone: running or ended, and its history."""
+async def _remove_instance(ctx: ClientContext, instance_id: str, code: str) -> None:
+    """The case's instance gone: running or ended, and its history with its stages' (called
+    processes carry the case's code as business key; the main one's history delete keeps them)."""
     try:
         await ctx.operaton.delete_process_instance(instance_id)
     except NotFound:
         pass  # ended already: only its history is left
-    try:
-        await ctx.operaton.delete_history_instance(instance_id)
-    except NotFound:
-        pass
+    for found in await ctx.operaton.history_instances(code):
+        if found.get("rootProcessInstanceId") in (instance_id, None):
+            try:
+                await ctx.operaton.delete_history_instance(found["id"])
+            except NotFound:
+                pass
 
 
 async def _invite(ctx: ClientContext, p: Planned) -> UUID:
@@ -1264,7 +1267,7 @@ async def undo(ctx: ClientContext, batch: Batch, uid: UUID) -> int:
     async with ctx.db.connect() as conn:
         cases = (
             await conn.execute(
-                text("select id, process_instance_id from app.cases where import_id = :i"),
+                text("select id, code, process_instance_id from app.cases where import_id = :i"),
                 {"i": batch.id},
             )
         ).all()
@@ -1283,9 +1286,13 @@ async def undo(ctx: ClientContext, batch: Batch, uid: UUID) -> int:
     if worked:
         raise Conflict(f"{worked} of its cases have had steps done since: it can't be undone")
     for c in cases:
-        await _remove_instance(ctx, c.process_instance_id)
+        await _remove_instance(ctx, c.process_instance_id, c.code)
     async with ctx.db.begin() as conn:
         await conn.execute(text("delete from app.cases where import_id = :i"), {"i": batch.id})
+        await conn.execute(  # a sample batch's list rows (#360); a sheet's sites import has none
+            text("update app.list_rows set active = false where import_id = :i and active"),
+            {"i": batch.id},
+        )
         await _undone(conn, batch.id, uid)
     return len(cases)
 
