@@ -1117,3 +1117,27 @@ def test_the_watch_event_and_broadcast_paths_have_scripts_the_tool_takes(
         for s in script["steps"]:
             assert set(s) == set(sandbox.ScriptStep.model_fields)
     assert by_id["event:signed"].script["steps"][1]["values"] == {"vendor_signed_on": None}
+
+
+@pytest.mark.parametrize(("fails", "tries"), [(1, 2), (5, sandbox.DELETE_TRIES)])
+def test_a_deployment_delete_the_engine_refuses_once_is_tried_again(
+    monkeypatch: pytest.MonkeyPatch, fails: int, tries: int
+) -> None:
+    """Two simulations at once deploy one process key: a cascade delete can lose a race in the
+    engine's definition cache (500). It is tried again; still failing, it is left for the sweep."""
+    from zm_api.errors import ApiError
+
+    async def no_wait(_: float) -> None:
+        return None
+
+    monkeypatch.setattr(sandbox.asyncio, "sleep", no_wait)
+    calls: list[str] = []
+
+    class Engine:
+        async def delete_deployment(self, deployment_id: str) -> None:
+            calls.append(deployment_id)
+            if len(calls) <= fails:
+                raise ApiError("cachedProcessDefinition is null")
+
+    asyncio.run(sandbox._delete(Engine(), "dep-1"))
+    assert calls == ["dep-1"] * tries

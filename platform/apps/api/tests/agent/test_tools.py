@@ -928,6 +928,37 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ],
     ),
     (
+        "set_start_rules",  # #394: Design starts while Legal's agreement is still pending
+        {
+            "flow": "store_launch",
+            "rules": [
+                {
+                    "key": "design_now",
+                    "label": "Start Design now",
+                    "step": None,
+                    "stage": "design",
+                    "who": [{"department": "design", "level": 2, "or_above": True}],
+                    "admins": False,
+                    "when": None,
+                    "while_pending": ["legal_agreement"],
+                    "where": None,
+                    "max_open": None,
+                }
+            ],
+        },
+        lambda d: d["flows"][0]["start_rules"],
+        [
+            {
+                "key": "design_now",
+                "label": "Start Design now",
+                "opens": {"stage": "design"},
+                "who": [{"department": "design", "level": 2, "or_above": True}],
+                "admins": False,
+                "while_pending": ["legal_agreement"],
+            }
+        ],
+    ),
+    (
         "set_cleanup",  # issue 247
         {"flow": "store_launch", "stage": "bd_loi", "steps": [REFUND_STEP]},
         lambda d: stage(d, "bd_loi")["cleanup"],
@@ -2170,6 +2201,7 @@ NEW_TOOLS = [
     "remove_kpi",
     "set_kpi_scope",
     "set_broadcasts",
+    "set_start_rules",
     "set_skip_if",
     "set_routes",
 ]
@@ -4971,6 +5003,26 @@ def test_add_object_views_fills_an_empty_case_page_and_heads_a_headless_one(
     assert "flow_case_page" not in page_errors(held.doc)
     again = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
     assert again["summary"] == "Nothing changed"
+
+
+def test_set_start_rules_refuses_a_rule_that_opens_both_or_neither() -> None:
+    from zm_api.errors import UnprocessableContent
+
+    rule = {
+        "key": "x",
+        "label": "X",
+        "step": None,
+        "stage": None,
+        "who": [{"initiator": True}],
+        "admins": True,
+        "when": None,
+        "while_pending": [],
+        "where": None,
+        "max_open": None,
+    }
+    args = {"draft_sha256": "x", "flow": "store_launch", "rules": [rule]}
+    with pytest.raises(UnprocessableContent, match="exactly one of step and stage"):
+        tools.set_start_rules(matrix_retail(), tools.StartRulesIn.model_validate(args))
 
 
 def test_the_matrix_advice_follows_the_clients_own_thresholds(held: SimpleNamespace) -> None:

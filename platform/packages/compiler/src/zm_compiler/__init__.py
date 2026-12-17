@@ -9,6 +9,7 @@ from zm_compiler.compile import (
     event_message,
     level_groups,
     process_key,
+    start_message,
     withdraw_message,
 )
 from zm_compiler.release import FormSpec, Group, Release
@@ -27,5 +28,6 @@ __all__ = [
     "event_message",
     "level_groups",
     "process_key",
+    "start_message",
     "withdraw_message",
 ]

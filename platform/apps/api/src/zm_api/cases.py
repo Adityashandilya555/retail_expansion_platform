@@ -1165,6 +1165,9 @@ class CaseDetail:
     withdraw_reason_required: bool = False
     can_hold: bool = False
     """The user may hold the open case, or resume it while held."""
+    start_rules: bool = False
+    """The flow has start rules (issue 394): `GET /app/cases/{code}/start-rules` says which the user
+    may use now."""
     receivable: list[dict[str, Any]] = field(default_factory=list)
     """Events the user may mark received on the open case (issue 244): `hooks.receivable`."""
 
@@ -1570,6 +1573,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             (case_controls.control_of(workflow, case.flow, "withdraw") or {}).get("reason_required")
         ),
         can_hold=row.status == "open" and controlled("hold"),
+        start_rules=row.status == "open" and bool(flow_def.get("start_rules")),
         receivable=hooks.receivable(workflow, case.flow, me.levels, bool(admin))
         if row.status == "open"
         else [],

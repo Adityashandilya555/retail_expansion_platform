@@ -1,13 +1,16 @@
 import { Anchor, Badge, Button, Code, Group, Menu, Modal, Stack, Text, Textarea, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill, TONE_COLORS } from "@zm/ui";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Link } from "react-router";
 import { useBlocksApi } from "../../src/api";
 import { FieldValue, flowOf, runsOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
 import { FieldHistory } from "../../src/FieldHistory";
 import { PlainInput } from "../../src/PlainInput";
 import type { BlockProps } from "../../src/registry";
+
+// issue 394: only a case whose flow has start rules loads the Start menu (the initial JS budget)
+const StartMenu = lazy(() => import("./StartMenu").then((m) => ({ default: m.StartMenu })));
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = { title_field?: string; fields?: string[] };
@@ -318,6 +321,11 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
               )}
               {c.can_repair && c.status !== "closing" && <Repair c={c} />}
               <Received c={c} />
+              {c.start_rules && c.status === "open" && !c.on_hold && (
+                <Suspense fallback={null}>
+                  <StartMenu c={c} />
+                </Suspense>
+              )}
               <Controls c={c} />
             </Group>
             <Title order={1} size="h2">{typeof named === "string" && named && title_field ? startFieldText(flow, title_field, named) : c.title}</Title>

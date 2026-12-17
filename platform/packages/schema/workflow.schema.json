@@ -2067,6 +2067,14 @@
             "$ref": "#/$defs/Broadcast"
           },
           "type": "array"
+        },
+        "start_rules": {
+          "default": [],
+          "description": "Who may start an on-demand step, or a held-up stage early, on one case (#394).",
+          "items": {
+            "$ref": "#/$defs/StartRule"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -2981,6 +2989,34 @@
         "channel"
       ],
       "title": "NotifyRule",
+      "type": "object"
+    },
+    "OpensStage": {
+      "additionalProperties": false,
+      "properties": {
+        "stage": {
+          "description": "A stage of the flow with an `after`: it starts now, before those stages have ended.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage"
+      ],
+      "title": "OpensStage",
+      "type": "object"
+    },
+    "OpensStep": {
+      "additionalProperties": false,
+      "properties": {
+        "step": {
+          "description": "A broadcast of the flow: its step opens on this one case.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "step"
+      ],
+      "title": "OpensStep",
       "type": "object"
     },
     "Option": {
@@ -4544,6 +4580,149 @@
         "start_case"
       ],
       "title": "StartCaseStep",
+      "type": "object"
+    },
+    "StartRule": {
+      "additionalProperties": false,
+      "description": "Who may start work out of the normal order on one case, and when (#394): an on-demand\nstep, or a stage held up by the stages before it. A configurable access policy.",
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "opens": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpensStep"
+            },
+            {
+              "$ref": "#/$defs/OpensStage"
+            }
+          ]
+        },
+        "who": {
+          "description": "Who may use it: a department level (that level or above), a role's holders, or the case's\ninitiator.",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              },
+              {
+                "$ref": "#/$defs/InitiatorPerformer"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "admins": {
+          "default": true,
+          "description": "Client admins may use it too.",
+          "type": "boolean"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A rule on the case's fields that must hold; null: always."
+        },
+        "while_pending": {
+          "default": [],
+          "description": "Task ids of the flow: offered only while one of them is open (the work it holds up).",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "where": {
+          "anyOf": [
+            {
+              "enum": [
+                "first",
+                "each"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A step's only: when several of its stages run, start it in the first running one\n(unset) or in each."
+        },
+        "max_open": {
+          "anyOf": [
+            {
+              "maximum": 20,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A step's only: how many of it may be open on the case at once; unset: one."
+        }
+      },
+      "required": [
+        "key",
+        "label",
+        "opens",
+        "who"
+      ],
+      "title": "StartRule",
       "type": "object"
     },
     "StatusDef": {
