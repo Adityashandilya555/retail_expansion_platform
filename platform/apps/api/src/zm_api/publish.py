@@ -127,7 +127,8 @@ UNPROVED_SHOWN = 5
 
 
 def path_warnings(draft: Any, proved: set[str]) -> tuple[str, ...]:
-    """The paths no sandbox run on this draft took (#354): a warning, never a refusal."""
+    """The paths no sandbox run on this draft took (#354), a rule table's untested rows (#389)
+    included: a warning, never a refusal."""
     try:
         missing = [p.id for p in paths(upgrade(draft)) if p.id not in proved]
     except (SchemaVersionError, AttributeError, KeyError, TypeError, ValueError):
@@ -136,7 +137,7 @@ def path_warnings(draft: Any, proved: set[str]) -> tuple[str, ...]:
         return ()
     shown = ", ".join(missing[:UNPROVED_SHOWN]) + ("…" if len(missing) > UNPROVED_SHOWN else "")
     n = len(missing)
-    return (f"{n} path{'s' if n != 1 else ''} not simulated: {shown}",)
+    return (f"{n} path{'s' if n != 1 else ''} not proved: {shown}",)
 
 
 def rule_warnings(wf: Any) -> tuple[str, ...]:

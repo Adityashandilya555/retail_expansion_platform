@@ -3985,7 +3985,9 @@ def test_test_rule_table_evaluates_on_the_sandbox_and_answers_the_row(
     result = call(held, "test_rule_table", {"key": "rent", "values": values})
     assert result["ok"], result
     assert result["summary"] == "Row 1 matched in rule table 'rent'"
-    assert result["data"] == {"row": 1, "outputs": {"level": "management__L1"}}
+    assert result["data"] == {
+        "row": 1, "outputs": {"level": "management__L1"}, "proved": ["rule:rent:1"]
+    }  # fmt: skip
     assert seen == {
         "files": ["zm_held__rule__rent.dmn"],
         "decision": ("dep-1", "zm_held__rule__rent"),
@@ -4961,3 +4963,90 @@ def test_the_matrix_advice_follows_the_clients_own_thresholds(held: SimpleNamesp
     args = {"min_conditions": None, "min_fields": None, "enabled": True}
     assert call(held, "set_matrix_check", sent("set_matrix_check", args))["ok"]
     assert "checks" not in held.doc and len(matrix()) == 1
+
+
+# --- #389: a rule table's rows are proof paths ----------------------------------------------------
+
+
+def rule_engine(monkeypatch: pytest.MonkeyPatch, row: int | None) -> None:
+    """A sandbox whose table answers `row` (None: no row matched)."""
+
+    class Engine:
+        async def deployments_before(self, *_: Any) -> list[Doc]:
+            return []
+
+        async def deploy(self, *_: Any, **__: Any) -> Doc:
+            return {"id": "dep-1"}
+
+        async def decision_id(self, *_: Any) -> str:
+            return "dec-1"
+
+        async def evaluate_decision(self, *_: Any) -> list[Doc]:
+            if row is None:
+                return []
+            return [{"level": {"value": "bd__L2"}, "zm_row": {"value": row}}]
+
+        async def delete_deployment(self, *_: Any) -> None:
+            pass
+
+        async def aclose(self) -> None:
+            pass
+
+    monkeypatch.setattr(sandbox, "client", lambda *_: Engine())
+
+
+def rule_gaps(held: SimpleNamespace) -> dict[str, Doc]:
+    return {
+        g["path"]: g
+        for g in call(held, "next_steps", {})["gaps"]
+        if g["rule"] == "paths_proved" and g["path"].startswith("rules.")
+    }
+
+
+def test_a_tested_row_is_proved_and_next_steps_gives_a_script_for_the_rest(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rent_step(held)
+    assert set(rule_gaps(held)) == {"rules.rent.rows[0]", "rules.rent.rows[1]"}
+    rule_engine(monkeypatch, 2)
+    result = call(held, "test_rule_table", {"key": "rent", "values": {"store_model": None}})
+    assert result["ok"] and result["data"]["proved"] == ["rule:rent:2"], result
+    [check] = held.checks
+    assert (check["kind"], check["paths"], check["sha"]) == ("rule_test", ["rule:rent:2"],
+                                                             sha(held.doc))  # fmt: skip
+    [gap] = rule_gaps(held).values()
+    assert gap["tool"] == "test_rule_table"
+    assert gap["message"] == "row 1 of rule table 'rent' isn't tested on this draft"
+    [script] = [s for s in call(held, "next_steps", {})["scripts"] if s["id"].startswith("rule:")]
+    assert script == {
+        "id": "rule:rent:1",
+        "flow": "store_launch",
+        "tool": "test_rule_table",
+        "hint": "test_rule_table with values that match row 1",
+        "script": {"key": "rent", "values": {"store_model": "kiosk"}},
+    }
+    # any edit is a new draft: the row is untested again (#354)
+    assert call(held, "add_field", sent("add_field", ADD_FIELD))["ok"]
+    assert len(rule_gaps(held)) == 2
+
+
+def test_no_row_matched_proves_nothing(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rent_step(held)
+    rule_engine(monkeypatch, None)
+    result = call(held, "test_rule_table", {"key": "rent", "values": {"store_model": "kiosk"}})
+    assert result["ok"] and result["data"]["proved"] == []
+    assert [c["paths"] for c in held.checks] == [[]]
+
+
+def test_a_value_that_isnt_an_input_is_refused_and_recorded_nowhere(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A misspelled input would be null: the default row would match, and look tested."""
+    _rent_step(held)
+    rule_engine(monkeypatch, 2)
+    result = call(held, "test_rule_table", {"key": "rent", "values": {"store_modle": "kiosk"}})
+    assert result["ok"] is False
+    assert "'store_modle' isn't an input of rule table 'rent' (store_model)" in result["summary"]
+    assert held.checks == []
