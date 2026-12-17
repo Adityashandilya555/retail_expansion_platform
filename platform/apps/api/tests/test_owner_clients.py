@@ -429,6 +429,36 @@ def test_revoke_turns_access_off_and_resume_turns_it_back_on(api: TestClient) ->
 
 
 @pytest.mark.integration
+def test_release_sets_releasing_and_queues_the_release_step_after_provisioning(
+    api: TestClient,
+) -> None:
+    """Issue 363: a new client is a rehearsal; Release queues the worker's step after its own."""
+    client = create(api, name=f"Launch {RUN}").json()
+    url = f"/owner/clients/{client['id']}"
+    assert client["stage"] == "rehearsal"
+    refused = api.post(f"{url}/release")
+    assert (refused.status_code, refused.json()["detail"]) == (
+        409,
+        "Only a ready client can be released",
+    )
+    ready(client["id"])
+
+    cache = cache_overview(api)
+    queued = api.post(f"{url}/release")
+    assert queued.status_code == 202, queued.text
+    body = queued.json()
+    assert (body["status"], body["stage"], cache.answer) == ("ready", "releasing", None)
+    steps = [(s["seq"], s["step"], s["status"]) for s in body["steps"]]
+    assert steps[-1] == (len(clients.STEPS) + 1, "release", "pending")
+    assert api.post(f"{url}/release").json()["steps"] == body["steps"]  # again: nothing new
+
+    asyncio.run(sql("update platform.clients set stage = 'live' where id = :id", id=client["id"]))
+    live = api.post(f"{url}/release")
+    assert (live.status_code, live.json()["detail"]) == (409, "This client is already live")
+    assert api.post(f"/owner/clients/{uuid.uuid4()}/release").status_code == 404
+
+
+@pytest.mark.integration
 def test_delete_needs_the_slug_typed_and_queues_the_delete_step_alone(api: TestClient) -> None:
     client = create(api, name=f"Gone {RUN}").json()
     url = f"/owner/clients/{client['id']}"

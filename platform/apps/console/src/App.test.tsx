@@ -804,6 +804,32 @@ test("a rehearsal client shows its banner and a Rehearsal tab instead of the cli
 
 // --- the client admin's invite (#169) ---------------------------------------------------------
 
+test("#363: Release from the Rehearsal tab leaves the owner on the Overview, the release step queued", async () => {
+  const releasing = detail({
+    status: "ready",
+    stage: "releasing",
+    steps: [...steps(allDone), { seq: STEPS.length + 1, step: "release", status: "pending", attempts: 0, last_error: null, updated_at: AT }],
+  });
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", stage: "rehearsal", steps: steps(allDone) })),
+    [`GET /owner/clients/${ID}/rehearsal/members`]: () => json([]),
+    [`GET /owner/clients/${ID}/release/preview`]: () =>
+      json({ users: 2, cases: [], instances: 0, imports: 0, notifications: 0, list_rows: 0, schedule_runs: 0, date_rule_runs: 0 }),
+    [`POST /owner/clients/${ID}/release`]: () => json(releasing, 202),
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("tab", { name: "Rehearsal" }));
+  await user.click(await screen.findByRole("button", { name: "Release…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Release to client?" });
+  await within(dialog).findByText("2 test users;");
+  await user.click(within(dialog).getByRole("button", { name: "Release" }));
+  expect(await screen.findByText(/The client is being released/)).toBeDefined();
+  expect(screen.queryByRole("tab", { name: "Rehearsal" })).toBeNull();
+  const table = screen.getByRole("table", { name: "Provisioning" });
+  expect(within(table).getByText("release")).toBeDefined();
+});
+
 test("the owner invites Ana as client admin and copies her one-time link; a taken email shows on the field", async () => {
   let taken = true;
   const sent: unknown[] = [];

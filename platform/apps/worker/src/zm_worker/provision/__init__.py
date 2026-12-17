@@ -11,12 +11,12 @@ import httpx
 import psycopg
 
 from zm_worker.dsn import libpq
-from zm_worker.provision import railway, supabase
-from zm_worker.provision.runner import Settings, open_context, run_pending
+from zm_worker.provision import railway, release, supabase
+from zm_worker.provision.runner import Settings, Step, open_context, run_pending
 
 log = logging.getLogger("zm_worker.provision")
 
-STEPS = {**supabase.STEPS, **railway.STEPS}
+STEPS = {**supabase.STEPS, **railway.STEPS, **release.STEPS}
 
 
 def _mgmt(settings: Settings) -> httpx.Client:
@@ -27,16 +27,23 @@ def _mgmt(settings: Settings) -> httpx.Client:
     )
 
 
-def loop(platform_dsn: str, settings: Settings, stop: threading.Event, interval: float) -> None:
+def loop(
+    platform_dsn: str,
+    settings: Settings,
+    stop: threading.Event,
+    interval: float,
+    steps: dict[str, Step] = STEPS,
+) -> None:
     """Run the queue every `interval` until `stop`, on one connection kept across passes
-    (reopened after an error) instead of a new pooler session per tick."""
+    (reopened after an error) instead of a new pooler session per tick. Without the cloud
+    settings, `steps` is only `release` (issue 363), which needs none of them."""
     conn: psycopg.Connection | None = None
     with _mgmt(settings) as mgmt, httpx.Client(timeout=30) as http:
         while not stop.is_set():
             try:
                 if conn is None or conn.closed:
                     conn = psycopg.connect(libpq(platform_dsn), autocommit=True)
-                run_pending(conn, STEPS, settings, mgmt, http, stop)
+                run_pending(conn, steps, settings, mgmt, http, stop)
             except Exception:  # e.g. the registry is down: try again next pass
                 log.exception("provisioning pass failed")
                 if conn is not None:

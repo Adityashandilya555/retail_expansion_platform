@@ -26,9 +26,10 @@ import httpx
 import psycopg
 import sentry_sdk
 from psycopg import sql
-from psycopg.rows import tuple_row
+from psycopg.rows import dict_row, tuple_row
 
 from zm_api import secrets as sealed
+from zm_api.registry import Client, from_row
 
 log = logging.getLogger("zm_worker.provision")
 
@@ -130,6 +131,10 @@ class Context:
     template: Callable[[], tuple[str, dict[str, Any]] | None] = lambda: None
     # deletes the client's registry row; its steps, releases and the rest cascade (`delete` step)
     forget: Callable[[], None] = lambda: None
+    # the client's registry row as the API reads it (`release` step, issue 363)
+    client: Callable[[], Client] = lambda: _no_row()
+    # stage `live`, and the rehearsal's cases out of the warehouse, in one transaction
+    go_live: Callable[[], None] = lambda: None
 
     def seal(self, **values: Any) -> None:
         """Merge into clients.secrets and write it at once (before the call that needs it).
@@ -147,6 +152,11 @@ class Context:
 
 
 Step = Callable[[Context], None]
+
+
+def _no_row() -> Client:
+    raise LookupError("this Context has no registry row")
+
 
 CLAIM = """
     with next as (
@@ -299,6 +309,26 @@ def open_context(
             raise LeaseLost(f"{step} was taken over by another worker")
         lease[0] = row[0]
 
+    def client() -> Client:
+        with conn.cursor(row_factory=dict_row) as cur:
+            cur.execute("select * from platform.clients where id = %s", (client_id,))
+            found = cur.fetchone()
+        if found is None:
+            raise LookupError(f"no client {client_id}")
+        return from_row(found)
+
+    def go_live() -> None:
+        """The warehouse copied the rehearsal's cases (#50): they go with it."""
+        with conn.transaction():
+            _exec(conn, "delete from wh.tasks where client_id = %s", (client_id,))
+            _exec(conn, "delete from wh.cases where client_id = %s", (client_id,))
+            _exec(
+                conn,
+                "update platform.clients set stage = 'live', updated_at = now()"
+                " where id = %s and stage = 'releasing'",
+                (client_id,),
+            )
+
     def sleep(seconds: float) -> None:
         if stop is None:
             time.sleep(seconds)
@@ -324,6 +354,8 @@ def open_context(
         heartbeat=heartbeat,
         sleep=sleep,
         forget=lambda: _exec(conn, "delete from platform.clients where id = %s", (client_id,)),
+        client=client,
+        go_live=go_live,
     )
 
 
@@ -381,7 +413,9 @@ def run_one(
             _exec(
                 conn,
                 "update platform.clients set status = 'failed', updated_at = now()"
-                " where id = %s and status <> 'deleting'",  # a failed delete stays a delete
+                # a failed delete stays a delete; a failed release leaves the client as it was,
+                # releasing, until a retry (issue 363)
+                " where id = %s and status <> 'deleting' and stage <> 'releasing'",
                 (client_id,),
             )
         log.info("step %s: %s", step, status, extra={"client": slug})

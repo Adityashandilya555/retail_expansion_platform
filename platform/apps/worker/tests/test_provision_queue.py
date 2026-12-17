@@ -291,6 +291,63 @@ def test_a_step_failing_5_times_is_failed_with_last_error(conn) -> None:
     assert run(conn, steps) == 0  # failed waits for a person (S2-01 retry)
 
 
+def test_a_releasing_client_stays_as_it_was_when_its_step_fails(conn) -> None:
+    """Issue 363: a release that fails 5 times waits for a retry; the client isn't `failed`."""
+    client_id = new_client(conn, "one")
+    conn.execute(
+        "update platform.clients set status = 'ready', stage = 'releasing' where id = %s",
+        (client_id,),
+    )
+    (one,) = names(client_id, "one")
+
+    def boom(ctx: Context) -> None:
+        raise RuntimeError("Still there after the purge: process-instance 1")
+
+    for _ in range(runner.MAX_ATTEMPTS):
+        rewind(conn, client_id)
+        run(conn, {one: boom}, client_id)
+    assert state(conn, client_id)["one"]["status"] == "failed"
+    assert (client(conn, client_id)["status"], client(conn, client_id)["stage"]) == (
+        "ready",
+        "releasing",
+    )
+
+
+def test_go_live_makes_a_releasing_client_live_and_drops_its_warehouse_cases(conn) -> None:
+    released, other = new_client(conn), new_client(conn)
+    conn.execute("update platform.clients set stage = 'releasing' where id = %s", (released,))
+    for client_id in (released, other):
+        conn.execute(
+            "insert into wh.cases (client_id, case_id, flow_key, release_version, started_at,"
+            " changed_at) values (%s, gen_random_uuid(), 'f', 1, now(), now())",
+            (client_id,),
+        )
+        conn.execute(
+            "insert into wh.tasks (client_id, task_id, case_id, task_def_key, created_at,"
+            " send_back_count, changed_at)"
+            " values (%s, gen_random_uuid()::text, gen_random_uuid(), 't', now(), 0, now())",
+            (client_id,),
+        )
+    with httpx.Client() as http:
+        ctx = runner.open_context(conn, released, SETTINGS, http, http)
+        assert (ctx.client().id, ctx.client().stage) == (released, "releasing")
+        ctx.go_live()
+    assert client(conn, released)["stage"] == "live"
+
+    def warehouse(client_id: uuid.UUID) -> tuple[int, int]:
+        return tuple(
+            conn.execute(
+                f"select count(*) from wh.{t} where client_id = %s", (client_id,)
+            ).fetchone()["count"]
+            for t in ("cases", "tasks")
+        )
+
+    assert (warehouse(released), warehouse(other)) == ((0, 0), (1, 1))
+    with httpx.Client() as http:  # a rehearsal isn't made live by it
+        runner.open_context(conn, other, SETTINGS, http, http).go_live()
+    assert client(conn, other)["stage"] == "rehearsal"
+
+
 def test_needs_human_is_rechecked_and_clears(conn) -> None:
     client_id = new_client(conn, "one")
     (one,) = names(client_id, "one")
