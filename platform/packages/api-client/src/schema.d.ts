@@ -5519,6 +5519,11 @@ export interface components {
         };
         /** MemberIn */
         MemberIn: {
+            /**
+             * Admin
+             * @default false
+             */
+            admin: boolean;
             /** Department */
             department: string;
             /** Level */

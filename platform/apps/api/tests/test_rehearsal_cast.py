@@ -164,6 +164,9 @@ def test_the_owner_adds_a_member_checked_against_the_draft(world: World) -> None
     assert added.status_code == 201, added.text
     assert (added.json()["email"], added.json()["reports_to"]) == (world.email("asha.rao"), manager)
     assert world.http.post(world.path("members"), json=body, headers=world.owner).status_code == 409
+    admin = {"name": "Meera", "department": "management", "level": 1, "admin": True}
+    added = world.http.post(world.path("members"), json=admin, headers=world.owner)
+    assert (added.status_code, added.json()["is_client_admin"]) == (201, True), added.text
     wrong = {"name": "Ravi", "department": "legal", "level": 9}
     refused = world.http.post(world.path("members"), json=wrong, headers=world.owner)
     assert (refused.status_code, refused.json()["errors"][0]["path"]) == (422, "/level")

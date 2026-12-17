@@ -118,6 +118,8 @@ class MemberIn(BaseModel):
     """A key of the draft's `org.regions`."""
     manager: UUID | None = None
     """Another rehearsal member."""
+    admin: bool = False
+    """A test client admin too (the cast makes one; the owner may add more)."""
 
 
 @routes.post("/clients/{client_id}/rehearsal/members", status_code=201)
@@ -144,19 +146,17 @@ async def add_member(client_id: UUID, body: MemberIn, ctx: RehearsalClient) -> U
                 {"id": body.manager},
             )
         ).scalar_one_or_none()
-        taken = (
-            await conn.execute(text("select 1 from app.users where email = :e"), {"e": email})
-        ).first()
     if body.manager and manager is None:
         errors.append(FieldError(path="/manager", message="No such rehearsal member"))
     if errors:
         raise UnprocessableContent("The member doesn't fit the draft", errors=errors)
-    if taken:
+    row = {**body.model_dump(exclude={"manager"}), "email": email, "reports_to": manager}
+    try:  # the insert decides: two adds of one name at once give one 201 and one 409
+        [seeded] = await seed_users(ctx, [row], password=password, rehearsal=True, only_new=True)
+    except Conflict:
         raise Conflict(
             "Email taken",
             errors=[FieldError(path="/name", message=f"{email} is taken: pick another name")],
-        )
-    row = {**body.model_dump(exclude={"manager"}), "email": email, "reports_to": manager}
-    [seeded] = await seed_users(ctx, [row], password=password, rehearsal=True)
+        ) from None
     async with ctx.db.connect() as conn:
         return (await people._users(conn, "u.id = :id", id=seeded.id))[0]

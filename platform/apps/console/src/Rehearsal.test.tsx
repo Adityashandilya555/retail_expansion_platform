@@ -71,7 +71,7 @@ test("the keyboard reaches each member's Open the app as link", async () => {
   expect(document.activeElement).toBe(screen.getByRole("link", { name: "Open the app as Legal L1" }));
 });
 
-test("the owner adds a member from the draft's departments and levels, with a manager", async () => {
+test("the owner adds a member from the draft's departments and levels, with a manager, as a client admin", async () => {
   const sent = draw();
   const user = userEvent.setup();
   await screen.findByRole("link", { name: "Open the app as Legal L1" });
@@ -81,6 +81,7 @@ test("the owner adds a member from the draft's departments and levels, with a ma
   await dialog.findByRole("option", { name: "Legal" });
   await user.selectOptions(dialog.getByLabelText("Level"), "2");
   await user.selectOptions(dialog.getByLabelText("Manager"), "m2");
+  await user.click(dialog.getByRole("checkbox", { name: /Client admin/ }));
   await user.click(dialog.getByRole("button", { name: "Add" }));
-  await vi.waitFor(() => expect(sent.find((s) => s.call === "POST /rehearsal/members")?.body).toEqual({ name: "Asha", department: "legal", level: 2, role: null, region: null, manager: "m2" }));
+  await vi.waitFor(() => expect(sent.find((s) => s.call === "POST /rehearsal/members")?.body).toEqual({ name: "Asha", department: "legal", level: 2, role: null, region: null, manager: "m2", admin: true }));
 });

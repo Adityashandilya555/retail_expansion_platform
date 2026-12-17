@@ -85,39 +85,96 @@ def test_every_rehearsal_route_is_a_409_unless_the_client_is_in_rehearsal(
     assert api.request(method, url, json=body, headers=as_user).status_code == 403
 
 
+class _Users:
+    """`app.users` for `seed_users`: `existing` emails → (id, rehearsal); an email in `raced` is
+    inserted by someone else between this run's select and insert."""
+
+    def __init__(self, existing: dict[str, tuple[uuid.UUID, bool]] | None = None, raced=()):
+        self.existing, self.raced = dict(existing or {}), set(raced)
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def execute(self, sql: object, params: dict[str, Any]) -> Any:
+        sql = str(sql)
+        self.calls.append((sql, params))
+        found: Any = None
+        if sql.startswith("select id, rehearsal from app.users"):
+            found = self.existing.get(params["e"])
+        elif sql.startswith("insert into app.users"):
+            if params["e"] in self.raced:
+                self.existing[params["e"]] = (uuid.uuid4(), True)
+            else:
+                found = uuid.uuid4()
+                self.existing[params["e"]] = (found, params["r"])
+        return SimpleNamespace(first=lambda: found, scalar_one_or_none=lambda: found)
+
+    def seed(self, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], **kw: Any) -> Any:
+        @asynccontextmanager
+        async def begin() -> Any:
+            yield self
+
+        async def sync_user(*_: object) -> None:
+            return None
+
+        monkeypatch.setattr(users, "sync_user", sync_user)
+        ctx = SimpleNamespace(db=SimpleNamespace(begin=begin), client=SimpleNamespace(slug="pilot"))
+        return asyncio.run(users.seed_users(ctx, rows, **kw))  # type: ignore[arg-type]
+
+    def updates(self) -> list[dict[str, Any]]:
+        return [p for s, p in self.calls if "reports_to = coalesce" in s]
+
+
 def test_seeding_with_the_test_password_marks_rehearsal_users_and_links_managers_last(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    calls: list[tuple[str, dict[str, Any]]] = []
-
-    class Conn:
-        async def execute(self, sql: object, params: dict[str, Any]) -> Any:
-            calls.append((str(sql), params))
-            return SimpleNamespace(scalar_one_or_none=lambda: None, scalar_one=uuid.uuid4)
-
-    @asynccontextmanager
-    async def begin() -> Any:
-        yield Conn()
-
-    async def sync_user(*_: object) -> None:
-        return None
-
-    monkeypatch.setattr(users, "sync_user", sync_user)
-    ctx = SimpleNamespace(db=SimpleNamespace(begin=begin), client=SimpleNamespace(slug="pilot"))
+    db = _Users()
     rows = [
         {"email": "a@x.test", "name": "A", "department": "legal", "level": 1,
          "reports_to": "b@x.test", "region": "west", "role": "cfo"},
         {"email": "b@x.test", "name": "B", "department": "legal", "level": 2, "admin": True},
     ]  # fmt: skip
-    seeded = asyncio.run(users.seed_users(ctx, rows, password="the-pass", rehearsal=True))  # type: ignore[arg-type]
+    seeded = db.seed(monkeypatch, rows, password="the-pass", rehearsal=True)
     assert [s.password for s in seeded] == ["the-pass", "the-pass"]
-    inserts = [p for s, p in calls if s.startswith("insert into app.users")]
+    inserts = [p for s, p in db.calls if s.startswith("insert into app.users")]
     assert all(p["r"] is True and auth._verify(p["h"], "the-pass") for p in inserts)
-    assert any(s.startswith("insert into app.role_holders") and p["r"] == "cfo" for s, p in calls)
-    links = [i for i, (s, _) in enumerate(calls) if "reports_to = coalesce" in s]
-    assert len(links) == 2 and links[0] > max(  # after both users: B exists when A is linked
-        i for i, (s, _) in enumerate(calls) if s.startswith("insert into app.users")
+    assert any(
+        s.startswith("insert into app.role_holders") and p["r"] == "cfo" for s, p in db.calls
     )
+    links = [i for i, (s, _) in enumerate(db.calls) if "reports_to = coalesce" in s]
+    assert len(links) == 2 and links[0] > max(  # after both users: B exists when A is linked
+        i for i, (s, _) in enumerate(db.calls) if s.startswith("insert into app.users")
+    )
+    again = db.seed(monkeypatch, rows, password="the-pass", rehearsal=True)  # rerun: same people
+    assert [s.id for s in again] == [s.id for s in seeded] and len(db.updates()) == 4
+
+
+def test_a_rehearsal_run_never_touches_a_real_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _Users({"b@x.test": (uuid.uuid4(), False)})
+    rows = [{"email": "b@x.test", "name": "B", "department": "legal", "level": 2, "admin": True}]
+    with pytest.raises(Conflict, match="b@x.test"):
+        db.seed(monkeypatch, rows, password="the-pass", rehearsal=True)
+    assert [s for s, _ in db.calls if not s.startswith("select")] == []  # the run changes nothing
+
+
+def test_a_demo_run_links_only_the_users_it_created(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = uuid.uuid4()
+    db = _Users({"b@x.test": (real, False)})
+    rows = [
+        {"email": "b@x.test", "name": "B", "department": "legal", "level": 2, "admin": True},
+        {"email": "a@x.test", "name": "A", "department": "legal", "level": 1,
+         "reports_to": "b@x.test"},
+    ]  # fmt: skip
+    db.seed(monkeypatch, rows)
+    assert [p["id"] for p in db.updates()] != [real] and len(db.updates()) == 1  # only A's link
+
+
+def test_only_new_refuses_an_email_someone_has_even_one_added_meanwhile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    row = {"email": "a@x.test", "name": "A", "department": "legal", "level": 1}
+    for db in (_Users({"a@x.test": (uuid.uuid4(), True)}), _Users(raced={"a@x.test"})):
+        with pytest.raises(Conflict, match="a@x.test"):
+            db.seed(monkeypatch, [row], password="p", rehearsal=True, only_new=True)
+        assert not any(s.startswith("insert into app.memberships") for s, _ in db.calls)
 
 
 class _Vault:
@@ -131,10 +188,10 @@ class _Vault:
         yield self
 
     async def execute(self, sql: object, params: dict[str, Any]) -> Any:
-        if "where id = :id and rehearsal" in str(sql):
-            found = self.members.get(params["id"])
-        else:
-            found = 1 if params["e"] in self.taken else None
+        assert "where id = :id and rehearsal" in str(
+            sql
+        )  # the manager; seed_users checks the email
+        found = self.members.get(params["id"])
         return SimpleNamespace(scalar_one_or_none=lambda: found, first=lambda: found)
 
 
@@ -146,6 +203,8 @@ def _routes(monkeypatch: pytest.MonkeyPatch, vault: _Vault, rows: dict[str, Clie
         return SimpleNamespace(workflow=matrix_retail())
 
     async def seed_users(_ctx: Any, people: list[dict[str, Any]], **kw: Any) -> list[Any]:
+        if kw.get("only_new") and people[0]["email"] in vault.taken:
+            raise Conflict(f"{people[0]['email']} is taken")
         seeded.append((people, kw))
         return [users.Seeded(p["email"], uuid.uuid4(), kw["password"]) for p in people]
 
@@ -185,16 +244,21 @@ def test_a_member_is_checked_against_the_draft(
         return asyncio.run(rehearsal.add_member(uuid.uuid4(), rehearsal.MemberIn(**body), r.ctx))
 
     assert add(name="Asha Rao", department="legal", level=1, manager=manager) == "u.id = :id"
-    [([row], _)] = r.seeded
-    assert (row["email"], row["reports_to"]) == (
+    assert add(name="Meera", department="management", level=1, admin=True) == "u.id = :id"
+    [([row], _), ([admin], _)] = r.seeded
+    assert (row["email"], row["reports_to"], row["admin"]) == (
         f"asha.rao@{slug}.rehearsal.test",
         "legal.l2@x.test",
+        False,
     )
+    assert admin["admin"] is True  # the owner picks another test client admin
     with pytest.raises(UnprocessableContent) as refused:
         add(name="X", department="nope", level=1, role="cfo", region="west", manager=uuid.uuid4())
     assert [e.path for e in refused.value.errors] == ["/department", "/role", "/region", "/manager"]
     with pytest.raises(UnprocessableContent) as refused:
         add(name="X", department="legal", level=9)
     assert [e.path for e in refused.value.errors] == ["/level"]
-    with pytest.raises(Conflict, match="Email taken"):
+    with pytest.raises(Conflict, match="Email taken") as taken:
         add(name="Ravi", department="legal", level=1)
+    assert [e.path for e in taken.value.errors] == ["/name"]
+    assert all(kw["only_new"] for _, kw in r.seeded)  # the insert decides, not a pre-check

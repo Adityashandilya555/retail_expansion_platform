@@ -5666,6 +5666,11 @@
       },
       "MemberIn": {
         "properties": {
+          "admin": {
+            "default": false,
+            "title": "Admin",
+            "type": "boolean"
+          },
           "department": {
             "title": "Department",
             "type": "string"

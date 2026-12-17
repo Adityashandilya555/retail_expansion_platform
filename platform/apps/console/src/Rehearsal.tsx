@@ -1,7 +1,7 @@
 // The Rehearsal tab (#359) of a client that isn't live yet: one self-contained section per concern, stacked.
 // Members (the cast, the test password of #358, "Open the app as") is the first; the rehearsal outbox (#361) and
 // versions and log (#362) each add their own component to the list in `RehearsalTab`.
-import { Button, Code, CopyButton, Group, Modal, NativeSelect, Stack, Text, TextInput, Title } from "@mantine/core";
+import { Button, Checkbox, Code, CopyButton, Group, Modal, NativeSelect, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { DataTable, notifyError } from "@zm/ui";
@@ -173,6 +173,7 @@ function AddMember({
   const [role, setRole] = useState("");
   const [region, setRegion] = useState("");
   const [manager, setManager] = useState("");
+  const [admin, setAdmin] = useState(false);
   const [pending, setPending] = useState(false);
   const dept = org?.departments.find((d) => d.key === department) ?? org?.departments[0];
   const none = { value: "", label: "None" };
@@ -189,10 +190,12 @@ function AddMember({
         role: role || null,
         region: region || null,
         manager: manager || null,
+        admin,
       };
       await must(api.POST("/owner/clients/{client_id}/rehearsal/members", { ...path, body }));
       onAdded();
       setName("");
+      setAdmin(false);
       onClose();
     } catch (err) {
       notifyError(message(err, "Couldn't add the member."));
@@ -219,6 +222,7 @@ function AddMember({
           {!!org?.roles?.length && <NativeSelect label="Role" value={role} onChange={(e) => setRole(e.currentTarget.value)} data={[none, ...org.roles.map((r) => ({ value: r.key, label: r.name }))]} />}
           {!!org?.regions?.length && <NativeSelect label="Region" value={region} onChange={(e) => setRegion(e.currentTarget.value)} data={[none, ...org.regions.map((r) => ({ value: r.key, label: r.name }))]} />}
           <NativeSelect label="Manager" value={manager} onChange={(e) => setManager(e.currentTarget.value)} data={[none, ...members.map((m) => ({ value: m.id, label: m.name }))]} />
+          <Checkbox label="Client admin" description="Sees Admin and Import in the client app." checked={admin} onChange={(e) => setAdmin(e.currentTarget.checked)} />
           <Group justify="flex-end">
             <Button variant="default" onClick={onClose}>
               Cancel
