@@ -103,7 +103,7 @@ pnpm --filter @zm/web dev       # previews: components at http://localhost:5173/
 ## Deploy: Vercel (`zm-web`, `zm-console`)
 There are two projects in the Vercel **Pro** team (D18); Hobby is non-commercial only. They are static Vite builds, so a later move to AWS is S3 + CloudFront. Build settings live in each app's `vercel.json`:
 - **Install and build** run at the pnpm workspace root `platform/` (`cd ../.. && corepack pnpm …`), because the lockfile lives there. `corepack` (bundled with Node 22 and 24, Vercel's build runtimes) runs the pnpm pinned in `platform/package.json` (`packageManager`). Vercel's own Corepack switch only reads `packageManager` from the project root (`apps/<app>`), so it isn't used.
-- **`ignoreCommand`** skips the build unless `platform/` changed, so Operaton-only commits don't build.
+- **`ignoreCommand`** skips the build unless the app itself, `platform/packages/**` or the workspace files (`package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`) changed, so API-only, docs-only and Operaton-only commits don't spend a deployment.
 - **SPA fallback:** every path rewrites to `/index.html`, so deep links like `/app/legal` load the app.
 
 | Project | Root directory | Env vars (Production + Preview) |
@@ -455,7 +455,7 @@ Every step is done by the person whose role it is, signed in through the landing
 
 A third project, `look`, is the live half of the design QA (#59). In light and dark it checks My work, a list, a case with its task open, the owner console's agent dock (as the suite's own owner, `owner@e2e.test`) and the preview the dock opens. It uses axe in the browser and fails on any serious finding.
 
-**Design QA of the dev previews** (`pnpm --filter @zm/e2e design`, CI job `design-qa` in four shards, `--shard=n/4`) needs no stack. It runs `/dev/ui` and `/dev/layouts` in every preset × light/dark × accent: axe's WCAG AA rules, colour contrast included, and no sideways scroll on a phone. The sign-off and its findings are in `docs/design-qa.md`.
+**Design QA of the dev previews** (`pnpm --filter @zm/e2e design`, CI job `design-qa` in four shards, `--shard=n/4`) needs no stack, and on a PR runs only when the client app's UI can change (`apps/web`, its `packages/`, `e2e/design*`, the workspace files or the workflow; the guard job's `ui` output). It runs `/dev/ui` and `/dev/layouts` in every preset × light/dark × accent: axe's WCAG AA rules, colour contrast included, and no sideways scroll on a phone. The sign-off and its findings are in `docs/design-qa.md`.
 
 Each run starts new cases. The pilot's site stops in Design and stays open, so local databases collect one open `E2E Indiranagar` per run; they only show in the e2e users' and admins' lists. Playwright then starts the API on this host (`E2E_API_PORT`, default 8010), the client app's dev server (`E2E_WEB_PORT`, default 5190) and the owner console's (`E2E_CONSOLE_PORT`, default 5191), apart from `local-run.sh`'s ports. Its arguments pass through: `scripts/e2e.sh --project qsr`, `--headed`, `--debug`. Engines moved off 8080/8081 are named as for dev-up: `OPERATON_PILOT_PORT=8090 OPERATON_ISO_PORT=8091 scripts/e2e.sh`. Once per machine, install Chromium: `pnpm --filter @zm/e2e exec playwright install chromium`.
 
