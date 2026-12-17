@@ -1270,7 +1270,6 @@
           },
           "can_hold": {
             "default": false,
-            "description": "The user may hold the open case, or resume it when `on_hold`: `POST /app/cases/{code}/hold`\nand `/resume`.",
             "title": "Can Hold",
             "type": "boolean"
           },
@@ -1372,6 +1371,12 @@
             },
             "title": "Stages",
             "type": "array"
+          },
+          "start_rules": {
+            "default": false,
+            "description": "The flow has start rules (issue 394): `GET /app/cases/{code}/start-rules` lists the ones the\nuser may use now.",
+            "title": "Start Rules",
+            "type": "boolean"
           },
           "started_automatically": {
             "anyOf": [
@@ -6344,6 +6349,42 @@
           "read"
         ],
         "title": "NotificationOut",
+        "type": "object"
+      },
+      "OfferOut": {
+        "description": "A start rule the user may use on the case now (issue 394).",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "opens": {
+            "enum": [
+              "step",
+              "stage"
+            ],
+            "title": "Opens",
+            "type": "string"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "stages": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Stages",
+            "type": "array"
+          }
+        },
+        "required": [
+          "rule",
+          "label",
+          "opens",
+          "stages"
+        ],
+        "title": "OfferOut",
         "type": "object"
       },
       "OpenTaskOut": {
@@ -13875,6 +13916,105 @@
           }
         },
         "summary": "Post Resume",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/start-rules": {
+      "get": {
+        "description": "The flow's start rules (issue 394) the user may use on the case now: an on-demand step and\nwhere it would open, or a stage that can start before the stages it waits for end.",
+        "operationId": "get_start_rules_app_cases__code__start_rules_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/OfferOut"
+                  },
+                  "title": "Response Get Start Rules App Cases  Code  Start Rules Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Start Rules",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/start-rules/{rule}": {
+      "post": {
+        "description": "Use a start rule on the case: what it opened, and where. 404 for a rule the case's\nrelease doesn't have, 403 when it doesn't admit the user, 409 when it can't open now (the\ncase is held or ended, the condition doesn't hold, nothing it waits on is pending, the stage\nalready started, or the step is open as many times as the rule allows).",
+        "operationId": "post_start_rule_app_cases__code__start_rules__rule__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule",
+            "required": true,
+            "schema": {
+              "title": "Rule",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfferOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Start Rule",
         "tags": [
           "app"
         ]

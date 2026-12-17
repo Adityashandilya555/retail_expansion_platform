@@ -1,0 +1,244 @@
+"""#394: `start_rules.offers`, the one evaluator behind the case page's offers and the start."""
+
+from typing import Any
+from uuid import uuid4
+
+import pytest
+
+from zm_api.start_rules import CaseState, Offer, offers
+
+ME, OTHER = uuid4(), uuid4()
+STAGE_RULE: dict[str, Any] = {
+    "key": "legal_now",
+    "label": "Start Legal now",
+    "opens": {"stage": "legal"},
+    "who": [{"department": "legal", "level": 2}],
+    "while_pending": ["noc"],
+}
+STEP_RULE: dict[str, Any] = {
+    "key": "visit",
+    "label": "Second visit",
+    "opens": {"step": "visit"},
+    "who": [{"initiator": True}],
+    "when": {"field": "amount", "op": "gt", "value": 100},
+}
+
+
+def workflow(*rules: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "fields": {"amount": {"type": "number", "label": "Amount"}},
+        "flows": [
+            {
+                "key": "launch",
+                "stages": [{"key": "bd"}, {"key": "legal"}, {"key": "ops"}],
+                "broadcasts": [
+                    {"key": "visit", "stages": ["bd", "ops"], "step": {"id": "visit_step"}}
+                ],
+                "start_rules": list(rules),
+            }
+        ],
+    }
+
+
+def state(**change: Any) -> CaseState:
+    base: dict[str, Any] = {
+        "status": "open",
+        "on_hold": False,
+        "stages": {"bd": "open", "legal": "queued", "ops": "open"},
+        "values": {"amount": 500},
+        "open_steps": ["noc", "ops_task"],
+    }
+    return CaseState(**(base | change))
+
+
+def offered(
+    wf: dict[str, Any],
+    case: CaseState,
+    *,
+    levels: dict[str, int] | None = None,
+    admin: bool = False,
+    initiator: Any = ME,
+) -> list[Offer]:
+    return offers(
+        wf,
+        "launch",
+        case,
+        user_id=ME,
+        initiator=initiator,
+        memberships=levels or {},
+        roles=set(),
+        admin=admin,
+    )
+
+
+def test_a_level_two_starts_a_held_up_stage_while_what_holds_it_is_pending() -> None:
+    wf = workflow(STAGE_RULE)
+    assert offered(wf, state(), levels={"legal": 2}) == [
+        Offer("legal_now", "Start Legal now", "stage", ("legal",))
+    ]
+    assert offered(wf, state(), levels={"legal": 1}) == []  # below the level
+    assert offered(wf, state(open_steps=["ops_task"]), levels={"legal": 2}) == []  # NOC done
+    started = state(stages={"bd": "open", "legal": "open", "ops": "open"})
+    assert offered(wf, started, levels={"legal": 2}) == []
+
+
+def test_client_admins_use_a_rule_unless_it_says_no() -> None:
+    assert len(offered(workflow(STAGE_RULE), state(), admin=True)) == 1
+    assert offered(workflow(STAGE_RULE | {"admins": False}), state(), admin=True) == []
+
+
+@pytest.mark.parametrize(
+    "case", [state(on_hold=True), state(status="closed"), state(values={"amount": 50})]
+)
+def test_nothing_is_offered_on_a_held_or_ended_case_or_when_the_condition_fails(
+    case: CaseState,
+) -> None:
+    assert offered(workflow(STEP_RULE), case) == []
+
+
+def test_a_step_opens_in_the_first_running_stage_or_in_each() -> None:
+    assert offered(workflow(STEP_RULE), state()) == [
+        Offer("visit", "Second visit", "step", ("bd",))
+    ]
+    each = workflow(STEP_RULE | {"where": "each"})
+    assert offered(each, state())[0].stages == ("bd", "ops")
+    assert offered(workflow(STEP_RULE), state(), initiator=OTHER) == []  # not the initiator
+
+
+def test_a_step_already_open_as_often_as_the_rule_allows_isnt_offered() -> None:
+    once = state(open_steps=["visit_step"])
+    assert offered(workflow(STEP_RULE), once) == []
+    assert len(offered(workflow(STEP_RULE | {"max_open": 2}), once)) == 1
+    twice = state(open_steps=["visit_step", "visit_step"])
+    assert offered(workflow(STEP_RULE | {"max_open": 2}), twice) == []
+
+
+def test_a_step_with_none_of_its_stages_running_isnt_offered() -> None:
+    idle = state(stages={"bd": "done", "legal": "open", "ops": "queued"})
+    assert offered(workflow(STEP_RULE), idle) == []
+
+
+# --- start: against a fake database and engine ------------------------------------------------
+
+import asyncio  # noqa: E402
+from contextlib import asynccontextmanager  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
+
+from zm_api import cases, start_rules, tasks  # noqa: E402
+from zm_api.errors import Conflict, Forbidden, NotFound  # noqa: E402
+from zm_compiler import process_key, start_message  # noqa: E402
+from zm_schema.semantics import broadcast_message  # noqa: E402
+
+CASE = tasks.Case(
+    id=uuid4(),
+    code="MX-0001",
+    flow="launch",
+    release_version=1,
+    process_instance_id="pi-1",
+    created_at=None,  # type: ignore[arg-type]
+)
+
+
+class Db:
+    def __init__(self, wf: dict[str, Any]) -> None:
+        self.workflow = wf
+        self.sql: list[str] = []
+        self.writes: list[dict[str, Any]] = []
+
+    @asynccontextmanager
+    async def connect(self) -> Any:
+        db = self
+
+        class Conn:
+            async def execute(self, stmt: Any, params: dict[str, Any]) -> Any:
+                sql = str(stmt)
+                db.sql.append(sql)
+                if "from app.cases c join app.releases" in sql:
+                    return SimpleNamespace(one=lambda: (db.workflow, ME, False))
+                if "pg_advisory_xact_lock" in sql:
+                    assert params == {"k": "MX-0001:" + db.rule}
+                    return None
+                if "insert into app.case_broadcasts" in sql:
+                    db.writes.append(params)
+                    return None
+                raise AssertionError(sql)
+
+        yield Conn()
+
+    begin = connect
+    rule = ""
+
+
+class Engine:
+    def __init__(self, takes: int = 1) -> None:
+        self.takes = takes
+        self.sent: list[str] = []
+
+    async def correlate_all(self, message: str, key: str, values: dict) -> int:
+        assert key == "MX-0001" and values == {}
+        self.sent.append(message)
+        return self.takes
+
+
+def run(
+    monkeypatch: pytest.MonkeyPatch,
+    rule: dict[str, Any],
+    *,
+    case: CaseState | None = None,
+    levels: dict[str, int] | None = None,
+    engine: Engine | None = None,
+    visible: bool = True,
+) -> tuple[Any, Any]:
+    async def by_code(conn: Any, codes: Any) -> dict:
+        return {"MX-0001": CASE}
+
+    async def person(conn: Any, uid: Any) -> Any:
+        return SimpleNamespace(levels=levels or {}, roles=frozenset())
+
+    async def is_visible(*_: Any) -> bool:
+        return visible
+
+    async def case_state(*_: Any) -> CaseState:
+        return case or state()
+
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(cases, "visible", is_visible)
+    monkeypatch.setattr(start_rules, "case_state", case_state)
+    db = Db(workflow(rule))
+    db.rule = rule["key"]
+    ctx = SimpleNamespace(db=db, operaton=engine or Engine(), client=SimpleNamespace(slug="acme"))
+    return ctx, asyncio.run(start_rules.start(ctx, ME, "MX-0001", rule["key"]))  # type: ignore[arg-type]
+
+
+def test_starting_a_stage_sends_its_message_under_a_lock_and_records_it(monkeypatch) -> None:
+    ctx, out = run(monkeypatch, STAGE_RULE, levels={"legal": 2})
+    assert out.model_dump() == {
+        "rule": "legal_now",
+        "label": "Start Legal now",
+        "opens": "stage",
+        "stages": ["legal"],
+    }
+    assert ctx.operaton.sent == [start_message(process_key("acme", "launch"), "legal")]
+    assert any("pg_advisory_xact_lock" in s for s in ctx.db.sql)
+    assert ctx.db.writes == [
+        {"c": CASE.id, "b": "legal_now", "l": "Start Legal now", "s": "legal", "u": ME}
+    ]
+
+
+def test_starting_a_step_sends_its_broadcast_in_the_stage_it_opens_in(monkeypatch) -> None:
+    ctx, out = run(monkeypatch, STEP_RULE | {"where": "each"})
+    assert out.stages == ["bd", "ops"]
+    assert ctx.operaton.sent == [broadcast_message("launch", "visit", s) for s in ("bd", "ops")]
+
+
+def test_a_start_the_rule_doesnt_admit_or_cant_open_now_is_refused(monkeypatch) -> None:
+    with pytest.raises(Forbidden):
+        run(monkeypatch, STAGE_RULE, levels={"legal": 1})
+    with pytest.raises(Conflict, match="already started"):
+        started = state(stages={"bd": "open", "legal": "open", "ops": "open"})
+        run(monkeypatch, STAGE_RULE, levels={"legal": 2}, case=started)
+    with pytest.raises(Conflict, match="moved on meanwhile"):
+        run(monkeypatch, STAGE_RULE, levels={"legal": 2}, engine=Engine(takes=0))
+    with pytest.raises(NotFound):
+        run(monkeypatch, STAGE_RULE, levels={"legal": 2}, visible=False)

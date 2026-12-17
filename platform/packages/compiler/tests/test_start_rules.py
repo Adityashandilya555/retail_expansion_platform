@@ -30,4 +30,3 @@ def test_an_early_stage_waits_for_its_message_or_for_the_stages_before_it() -> N
     # BD no longer leads to Legal: both end the case together
     assert 'sourceRef="call_bd" targetRef="call_legal"' not in xml
     assert 'targetRef="join_end"' in xml
-
