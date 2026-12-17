@@ -1365,8 +1365,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     def check_start_rules(flow: Flow, fp: str, tasks: set[str]) -> None:
         """#394: a rule opens a broadcast's step, or a stage of the flow's own with an `after`
         of plain stages and no `run_if` (it starts at a gate of its own); who exists; `when`
-        reads fields only; `while_pending` names the flow's tasks; `where` and `max_open` are a
-        step's."""
+        reads fields only; `while_pending` names tasks someone can have open on a case of the
+        flow (`tasks`: its stages' tasks, those its watches add and its cleanup steps, and its
+        broadcasts' steps); `where` and `max_open` are a step's."""
         keys: set[str] = set()
         stages = {st.key: st for st in flow.stages}
         broadcasts = {b.key for b in flow.broadcasts}
@@ -1956,7 +1957,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 )
         if isinstance(flow, Flow):
             check_broadcasts(flow, fp, real_keys, start_fields)
-            check_start_rules(flow, fp, set().union(*tasks_by_stage.values()))
+            pending = {t.id for _, st in own for t, _, _ in stage_tasks(st, fp)}
+            check_start_rules(flow, fp, pending | {b.step.id for b in flow.broadcasts})
         if not isinstance(flow, Flow):
             sub_filled[str(ref)] = set().union(*filled_by_stage.values())
             sub_tasks[str(ref)] = set().union(*tasks_by_stage.values())
@@ -2535,9 +2537,8 @@ def start_rule_warnings(doc: WorkflowV1) -> list[Error]:
                     before.add(k)
                     todo += stages[k].after
             fills = set().union(*(stage_fills(doc, stages[k]) for k in before))
-            late = (_reads(st.model_dump(by_alias=True, exclude_none=True)) & fills) - stage_fills(
-                doc, st
-            )
+            reads = _reads(st.model_dump(by_alias=True, exclude_none=True), doc)
+            late = (reads & fills) - stage_fills(doc, st)
             for key in sorted(late):
                 msg = (
                     f"stage '{st.key}' can start before '{key}' is filled (by a stage before it):"
@@ -2547,20 +2548,29 @@ def start_rule_warnings(doc: WorkflowV1) -> list[Error]:
     return out
 
 
-def _reads(node: Any) -> set[str]:
-    """The fields a stage's rules, performers and shown fields read (#394)."""
+FIELD_REFS = ("field", "from_field", "people_from_field", "region_from", "for_each", "sum", "count")
+"""Keys whose string value names a field a stage reads (#394): a condition's, a performer's
+(`from_field`, `people_from_field`, a region-wise approver's `region_from`), a for-each's list."""
+
+
+def _reads(node: Any, doc: WorkflowV1) -> set[str]:
+    """The fields a stage reads (#394): its rules, performers, shown fields and for-each lists,
+    and the inputs of each rule table it looks up (a rule step, a `{rule, output}` leaf or
+    approver)."""
     out: set[str] = set()
     if isinstance(node, dict):
         for k, v in node.items():
-            if k in ("field", "from_field", "sum", "count") and isinstance(v, str):
+            if k in FIELD_REFS and isinstance(v, str):
                 out.add(v)
+            elif k == "rule" and isinstance(v, str) and v in doc.rules:
+                out |= set(doc.rules[v].inputs)
             elif k == "show" and isinstance(v, list):
                 out |= {x for x in v if isinstance(x, str)}
             else:
-                out |= _reads(v)
+                out |= _reads(v, doc)
     elif isinstance(node, list):
         for v in node:
-            out |= _reads(v)
+            out |= _reads(v, doc)
     return out
 
 

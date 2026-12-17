@@ -77,6 +77,9 @@ class Proc:
         self.pid, self.name, self.starters, self.startable = pid, name, starters, startable
         self.nodes: dict[str, dict[str, Any]] = {}
         self.flows: list[dict[str, Any]] = []
+        self.drops: list[str] = []
+        """Variables the process removes as it ends, before its caller copies every variable back
+        (`operaton:out variables="all"`): another stage's that its own copy holds stale (#394)."""
         self.scope: str | None = None
         """The sub-process new nodes go in: a for-each's embedded one (issue 218) or a watch's
         event subprocess (issue 249); None: the process itself."""
@@ -161,6 +164,16 @@ class Proc:
         if not self.startable:
             attrs += ' operaton:isStartableInTasklist="false"'
         body.append(f"<bpmn:process {attrs}>")
+        if self.drops:  # a process-level end listener runs before the caller's output mapping
+            body.append(
+                "<bpmn:extensionElements>"
+                + "".join(
+                    '<operaton:executionListener event="end" '
+                    f"expression=\"${{execution.removeVariable('{v}')}}\" />"
+                    for v in self.drops
+                )
+                + "</bpmn:extensionElements>"
+            )
         body += self._scope_xml(None)
         body += ["</bpmn:process>", self._di(None)]
         # each sub-process (a for-each's or a watch's) is drawn collapsed, on a plane of its own

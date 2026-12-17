@@ -1859,6 +1859,10 @@ def test_a_fallback_sends_the_step_to_its_level_when_there_is_no_manager(rest, d
 def _early_release(rest: httpx.Client, deploy: Any) -> Release:
     data = copy.deepcopy(TWO_STAGE)
     data["schema_version"] = 6
+    data["flows"][0]["stages"][0]["tasks"][0]["outcomes"] = [
+        {"id": "approve", "label": "Approve"},
+        {"id": "hold", "label": "Hold"},
+    ]
     data["flows"][0]["start_rules"] = [
         {
             "key": "legal_now",
@@ -1914,3 +1918,58 @@ def test_a_stage_nobody_starts_early_starts_when_the_ones_before_end(rest, deplo
         lambda: main_variable(rest, main_id, "case_status"), lambda s: s == ["completed"]
     )
     assert status == ["completed"]
+
+
+def test_a_stage_started_early_doesnt_copy_back_what_the_one_before_it_filled(rest, deploy) -> None:
+    """#394 review: Legal starts early holding BD's answers as the case seeded them (null); BD
+    ends with its outcome; Legal ends later. Legal's process drops BD's names as it ends, so the
+    case keeps BD's outcome and BD stays done (without the drop: null and "in progress")."""
+    release = _early_release(rest, deploy)
+    business_key = f"C-{uuid.uuid4().hex[:6]}"
+    seeded = {"bd_task_outcome": {"value": None, "type": "Null"}}
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={"businessKey": business_key, "variables": seeded},
+    )
+    assert started.status_code == 200, started.text
+    main_id = started.json()["id"]
+    assert eventually(lambda: _open_keys(rest, business_key)) == ["bd_task"]
+    assert _start_early(rest, release, business_key).status_code == 204
+    eventually(lambda: _open_keys(rest, business_key), lambda k: len(k) == 2)
+    complete(rest, business_key, "bd_task", bd_task_outcome="approve")
+    eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["legal_review"])
+    complete(rest, business_key, "legal_review", legal_review_outcome="approve")
+    status = eventually(
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s == ["completed"]
+    )
+    assert status == ["completed"]
+    assert main_variable(rest, main_id, "bd_task_outcome") == ["approve"]
+    assert main_variable(rest, main_id, "m_bd") == ["done"]
+
+
+def test_skipping_the_stage_an_early_one_waits_for_starts_it(rest, deploy) -> None:
+    """#394 review: repair's skip (`startAfterActivity` past `call_bd` with the stage's result
+    and mark set, then cancel BD) wakes Legal's gate: nobody started it early, and BD's edge no
+    longer leads to it."""
+    release = _early_release(rest, deploy)
+    business_key, main_id = _clean_case(rest, release, [])
+    assert eventually(lambda: _open_keys(rest, business_key)) == ["bd_task"]
+    tree = rest.get(f"/process-instance/{main_id}/activity-instances").json()
+    [bd] = [a["id"] for a in tree["childActivityInstances"] if a["activityId"] == "call_bd"]
+    skipped = {"value": "skipped", "type": "String"}
+    sent = rest.post(
+        f"/process-instance/{main_id}/modification",
+        json={
+            "instructions": [
+                {
+                    "type": "startAfterActivity",
+                    "activityId": "call_bd",
+                    "variables": {"bd_result": skipped, "m_bd": skipped},
+                },
+                {"type": "cancel", "activityInstanceId": bd},
+            ]
+        },
+    )
+    assert sent.status_code == 204, sent.text
+    found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["legal_review"])
+    assert found == ["legal_review"]

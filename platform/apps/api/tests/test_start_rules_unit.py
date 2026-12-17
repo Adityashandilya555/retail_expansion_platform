@@ -82,6 +82,11 @@ def test_a_level_two_starts_a_held_up_stage_while_what_holds_it_is_pending() -> 
     assert offered(wf, started, levels={"legal": 2}) == []
 
 
+def test_an_approval_chains_open_step_counts_as_its_task_pending() -> None:
+    chain = state(open_steps=["noc__appr_legal_L2"])
+    assert len(offered(workflow(STAGE_RULE), chain, levels={"legal": 2})) == 1
+
+
 def test_client_admins_use_a_rule_unless_it_says_no() -> None:
     assert len(offered(workflow(STAGE_RULE), state(), admin=True)) == 1
     assert offered(workflow(STAGE_RULE | {"admins": False}), state(), admin=True) == []

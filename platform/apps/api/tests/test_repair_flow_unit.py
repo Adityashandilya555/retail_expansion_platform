@@ -235,7 +235,10 @@ def test_skip_cancels_the_stage_and_continues_after_it() -> None:
         {
             "type": "startAfterActivity",
             "activityId": "call_legal",
-            "variables": {"legal_result": {"value": "skipped", "type": "String"}},
+            "variables": {
+                "legal_result": {"value": "skipped", "type": "String"},
+                "m_legal": {"value": "skipped", "type": "String"},
+            },
         },
         {"type": "cancel", "activityInstanceId": "call_legal:1"},
     ]

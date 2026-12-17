@@ -5,7 +5,7 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 """
 
 import re
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 
 from zm_compiler.bpmn import CompileError, End, Proc, set_var
@@ -15,7 +15,7 @@ from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
 from zm_schema.approvals import manager_var, step_ids, step_name, up_var
-from zm_schema.blocks import count_var, sum_var
+from zm_schema.blocks import count_var, steps_in, sum_var
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import (
     PRIORITY_VALUES,
@@ -1392,6 +1392,89 @@ def _tasks(stage: Stage) -> list[Task]:
     return [t for t, _, _ in stage_tasks(stage, "")]
 
 
+def concurrent(
+    stages: Sequence[Stage | SubflowUse], early: Collection[str] = ()
+) -> dict[str, set[str]]:
+    """#394: the stages (and sub-flow uses) of one unit each may run beside: neither waits for
+    the other, as compiled (a stage in `early` waits for none of its `after`)."""
+    preds = {s.key: set() if s.key in early else set(s.after) for s in stages}
+
+    def ancestors(k: str, seen: set[str]) -> set[str]:
+        for a in preds.get(k, ()):
+            if a not in seen:
+                seen.add(a)
+                ancestors(a, seen)
+        return seen
+
+    anc = {k: ancestors(k, set()) for k in preds}
+    return {k: {j for j in preds if j != k and j not in anc[k] and k not in anc[j]} for k in preds}
+
+
+def _drop_stale(
+    wf: WorkflowV1,
+    c: "_Compiler",
+    owns: Mapping[tuple[str, str], set[str]],
+    staged: Mapping[tuple[str, str], Proc],
+    procs: Mapping[str, Proc],
+    slug: str,
+) -> None:
+    """#394 review: a stage's process copies the case's variables in when it starts and every
+    variable back when it ends. Beside another stage, its copy of what that one fills (the case
+    seeds each as null), of its progress marks and of `stage` goes stale, and would overwrite the
+    newer value. Each such stage drops them as it ends. Dropping a name it doesn't fill is always
+    harmless: the case keeps its own value; reads during the stage are unchanged. A stage that
+    runs beside none compiles as before."""
+
+    def names(unit: str, key: str) -> set[str]:
+        """The routing names a stage (or a use: its sub-flow's stages) fills."""
+        if (unit, key) in owns:
+            found = {n for r in owns[(unit, key)] for n in c.routing.get(r, [])}
+            stage = next(
+                (s for s in _unit_stages(wf, unit) if s.key == key and isinstance(s, Stage)), None
+            )
+            items = stage.model_dump(by_alias=True)["tasks"] if stage is not None else []
+            for i in steps_in(items):  # a wait's event fills fields as a form would
+                if isinstance(i.get("wait"), dict) and (ev := i["wait"].get("event")):
+                    found |= set(c.routing.get(f"event:{ev}", []))
+            return found
+        use = next(s for s in _unit_stages(wf, unit) if s.key == key)
+        assert isinstance(use, SubflowUse)
+        return set().union(*(names(f"sub:{use.use}", s.key) for s in wf.subflows[use.use].stages))
+
+    def marks(k: str) -> set[str]:
+        return {f"m_{k}", f"{k}_result"}
+
+    units: list[tuple[str, Sequence[Stage | SubflowUse], Collection[str]]] = [
+        (
+            f.key,
+            f.stages,
+            {r.opens.stage for r in f.start_rules if isinstance(r.opens, OpensStage)},
+        )
+        for f in wf.flows
+    ] + [(f"sub:{k}", s.stages, ()) for k, s in wf.subflows.items()]
+    for unit, stages, early in units:
+        beside = concurrent(stages, early)
+        for k, others in beside.items():
+            if not others:
+                continue
+            stale = set().union(*(names(unit, j) | marks(j) for j in others)) | {"stage"}
+            if (unit, k) in staged:
+                proc = staged[(unit, k)]
+                proc.drops = sorted(set(proc.drops) | (stale - names(unit, k)))
+            else:  # a use: the sub-flow's own process copies back what its stages filled
+                use = next(s for s in stages if s.key == k)
+                assert isinstance(use, SubflowUse)
+                proc = procs.get(subflow_process_key(slug, use.use))
+                if proc is not None:
+                    proc.drops = sorted(set(proc.drops) | (stale - names(unit, k)))
+
+
+def _unit_stages(wf: WorkflowV1, unit: str) -> Sequence[Stage | SubflowUse]:
+    if unit.startswith("sub:"):
+        return wf.subflows[unit.removeprefix("sub:")].stages
+    return next(f.stages for f in wf.flows if f.key == unit)
+
+
 def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:  # noqa: A001
     """Compile a validated document for one client into a release. `rules=False` accepts
     `legacy` rules (`zm_schema.validate`): only for releases already live (the deploy gate)."""
@@ -1406,11 +1489,23 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
     keys: dict[str, str] = {}
     subflow_keys: dict[str, str] = {}
 
+    procs: list[Proc] = []
+
     def add(proc: Proc) -> None:
-        name = f"{proc.pid}.bpmn"
-        if name in bpmn:  # two processes with one key: the second would silently replace the first
-            raise CompileError(f"two processes would have the key {proc.pid!r}")
-        bpmn[name] = proc.xml().encode()
+        if any(p.pid == proc.pid for p in procs):  # two processes with one key: the second
+            raise CompileError(f"two processes would have the key {proc.pid!r}")  # would win
+        procs.append(proc)
+
+    # #394: the routing keys each stage's process holds (its steps', compiled within it)
+    owns: dict[tuple[str, str], set[str]] = {}
+    staged: dict[tuple[str, str], Proc] = {}
+
+    def stage_proc(unit: Flow | str, stage: Stage) -> Proc:
+        before = set(c.routing)
+        proc = c.stage(unit, stage)
+        at = (unit.key if isinstance(unit, Flow) else f"sub:{unit}", stage.key)
+        owns[at], staged[at] = set(c.routing) - before, proc
+        return proc
 
     for flow in wf.flows:
         main = c.main(flow)
@@ -1418,8 +1513,7 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
         add(main)
         for stage in flow.stages:
             if isinstance(stage, Stage):
-                proc = c.stage(flow, stage)
-                add(proc)
+                add(stage_proc(flow, stage))
                 if stage.cleanup:
                     add(c.cleanup(flow, stage))
     read = {f for fl in wf.flows for f in c.rule_fields(fl)}
@@ -1433,8 +1527,10 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
         sproc = c.subflow(sub_key)
         add(sproc)
         for stage in sub.stages:
-            proc = c.stage(sub_key, stage)
-            add(proc)
+            add(stage_proc(sub_key, stage))
+    _drop_stale(wf, c, owns, staged, {p.pid: p for p in procs}, client_slug)
+    for proc in procs:
+        bpmn[f"{proc.pid}.bpmn"] = proc.xml().encode()
     types = dict(wf.fields)
     for key, table in wf.rules.items():  # #228: one decision each, in the same deployment
         name = decision_key(client_slug, key)

@@ -116,7 +116,10 @@ def _why_not(
     if not _holds(rule, workflow, case.values):
         return "The rule's condition doesn't hold on this case"
     pending = rule.get("while_pending") or []
-    if pending and not set(pending) & set(case.open_steps):
+    # an approval chain's steps are `<task>__appr_<dept>_L<n>` (issue 218): the task's own
+    if pending and not any(
+        k == t or k.startswith(f"{t}__") for k in case.open_steps for t in pending
+    ):
         return "None of the steps it waits on is pending"
     opens = rule["opens"]
     if "stage" in opens:

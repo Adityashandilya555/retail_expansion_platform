@@ -257,7 +257,8 @@ async def plan(
             {
                 "type": "startAfterActivity",
                 "activityId": f"call_{stage}",
-                "variables": variables({f"{stage}_result": "skipped"}),  # a run_if may read it
+                # a run_if may read the result; a stage started early (#394) waits on the mark
+                "variables": variables({f"{stage}_result": "skipped", f"m_{stage}": "skipped"}),
             },
             *[_cancel(i, waiting) for i, _ in cut],
         ]

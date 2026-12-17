@@ -135,3 +135,29 @@ def test_a_stage_that_reads_what_the_stages_before_it_fill_is_warned() -> None:
     [warning] = start_rule_warnings(WorkflowV1.model_validate(doc))
     assert warning.path == "flows[0].start_rules[0].opens.stage"
     assert "'noc_no' is filled" in warning.message
+
+
+def test_while_pending_takes_a_broadcasts_step_but_not_a_rule_step() -> None:
+    assert errors(draft(STAGE_RULE | {"while_pending": ["visit_step"]})) == []
+    doc = draft(STAGE_RULE | {"while_pending": ["rule:legal"]})
+    assert any("'rule:legal' is not a task of the flow" in e for e in errors(doc))
+
+
+def test_the_early_read_warning_sees_a_rule_tables_inputs_and_a_from_field_performer() -> None:
+    doc = draft(STAGE_RULE)
+    doc["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    doc["forms"]["noc"]["sections"][0]["rows"].append([{"field": "owner"}])
+    doc["rules"] = {
+        "tier": {
+            "name": "Tier",
+            "inputs": ["noc_no"],
+            "outputs": [{"key": "tier", "type": "text"}],
+            "rows": [{"when": [{"op": "any"}], "then": {"tier": "a"}}],
+        }
+    }
+    legal = doc["flows"][0]["stages"][1]
+    legal["tasks"].insert(0, {"id": "look_up", "name": "Look up", "rule": "tier"})
+    legal["tasks"][1]["performer"] = {"from_field": "owner"}
+    model = WorkflowV1.model_validate(doc)
+    warned = sorted(w.message.split("'")[3] for w in start_rule_warnings(model))
+    assert warned == ["noc_no", "owner"]
