@@ -2,7 +2,7 @@
   "expected_path": "org.departments[1].key",
   "expected_message": "not allowed by Operaton",
   "document": {
-    "schema_version": 4,
+    "schema_version": 6,
     "org": {
       "departments": [
         {

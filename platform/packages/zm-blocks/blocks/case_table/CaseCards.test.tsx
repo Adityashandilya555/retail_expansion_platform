@@ -26,7 +26,7 @@ const ui: AppUi = {
 const routes = { "GET /app/cases": () => sampleCases };
 const card = (code: string) => screen.getByRole("article", { name: new RegExp(`^${code} `) });
 
-test("cards: code, title, subtitle, where the case is, and a strip of short names and icons in state colours", async () => {
+test("cards: code, title, subtitle, where the case is, and a bar of its stages", async () => {
   drawPage(cardsPage(), { path: "/app/sites", routes, ui });
   await screen.findByRole("article", { name: /^MX-0001 / });
   expect(screen.getAllByRole("article")).toHaveLength(3);
@@ -36,9 +36,7 @@ test("cards: code, title, subtitle, where the case is, and a strip of short name
   expect(within(first).getByText("At LEGAL")).toBeDefined();
   // colour never alone: each stage has a text label and its state in text
   const items = within(within(first).getByRole("list", { name: "MX-0001 stages" })).getAllByRole("listitem");
-  expect(items.map((li) => li.textContent)).toEqual(["BD: done", "LEGAL: open", "Design: queued"]);
-  expect(items[1]?.querySelector("svg")?.getAttribute("class")).toContain("lucide-scale");
-  expect(items[2]?.querySelector("svg")?.getAttribute("class")).toContain("lucide-circle");
+  expect(items.map((li) => li.textContent)).toEqual(["BD qualification: done", "Legal: open", "Design: queued"]);
   expect(screen.queryByRole("table")).toBeNull();
 });
 

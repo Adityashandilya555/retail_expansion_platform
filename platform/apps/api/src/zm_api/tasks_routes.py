@@ -110,6 +110,12 @@ class TaskDetail(_Model):
     """Read-only values from earlier steps, by field key."""
     show_labels: dict[str, str]
     """The label of each field `show` may hold, from the release."""
+    show_types: dict[str, str]
+    """The type of each field `show` may hold, from the release: how its value reads (a currency
+    with ₹, issue 338)."""
+    show_units: dict[str, str]
+    """The unit of each measured field `show` may hold, from the release: "1,200 sq ft", issue
+    339. A field without one is left out."""
     prefill: dict[str, Any] = {}
     """Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
     rows the case recorded for that field, when the user may see it."""
@@ -297,6 +303,8 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         form=FormOut(**view.form),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),
+        show_types=tasks.field_types(view.release.workflow, fields),
+        show_units=tasks.field_units(view.release.workflow, fields),
         prefill=prefill,
         approval=approval,
         delegation=DelegationOut(**asked.__dict__) if asked is not None else None,

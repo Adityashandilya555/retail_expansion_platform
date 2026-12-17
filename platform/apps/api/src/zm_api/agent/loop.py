@@ -32,6 +32,7 @@ stream ends, so a turn sent meanwhile is a 409 that calls nothing.
 
 import json
 import logging
+import os
 from collections import Counter
 from collections.abc import AsyncIterable, AsyncIterator
 from contextlib import asynccontextmanager
@@ -54,10 +55,10 @@ from zm_api import cr_review, drafts, settings, templates
 from zm_api.agent import tools
 from zm_api.context import VAULT_POOL, ClientContext, OwnerCtx, PlatformRegistry, owner_router
 from zm_api.drafts import OwnedClient
-from zm_api.errors import Conflict, NotFound
+from zm_api.errors import Conflict, NotFound, ServiceUnavailable
 from zm_api.sources import PlatformSources
 from zm_schema import catalogue
-from zm_schema.models import FieldType
+from zm_schema.models import FieldType, Unit
 from zm_schema.versioning import SchemaVersionError, upgrade
 
 log = logging.getLogger("zm_api.agent")
@@ -104,6 +105,7 @@ def system() -> list[Doc]:
     ui = catalogue.load()
     reference = {
         "field_types": {t: {"v1_renders": t in drafts.FILLABLE} for t in get_args(FieldType)},
+        "units": list(get_args(Unit)),  # a number or computed field's `unit` (issue 339)
         "layouts": ui["layouts"],
         # where a block goes is each layout's `allowed_blocks`; a manifest's regions name no layout
         "blocks": {
@@ -643,7 +645,7 @@ class ConversationIn(BaseModel):
     mode: Mode
     """`configure` sets a client up (effort high); `edit` changes it later (effort medium)."""
     change_request_id: UUID | None = None
-    """Apply with agent (#46): the client's open change request this conversation applies; it
+    """Edit with assistant (#46): the client's open change request this conversation applies; it
     goes `in_review`, and the conversation's edits are linked to it."""
 
 
@@ -762,11 +764,34 @@ def transcript(rows: list[Doc], changes: list[Doc], running: bool = False) -> Tr
     return Transcript(entries=entries, usage=Usage(**total), running=running)
 
 
+NO_KEY = (
+    "The assistant isn't set up: the API has no Anthropic API key (ANTHROPIC_API_KEY). Set it,"
+    " or connect your own Claude on AI assistants and work there."
+)
+OWN_CLAUDE = (
+    "The assistant isn't set up here. Connect your own Claude on AI assistants and ask it there."
+)
+
+
 def anthropic_client(request: Request) -> anthropic.AsyncAnthropic:
-    """The app's client (ANTHROPIC_API_KEY), made on first use; tests set a fake."""
+    """The app's client (ANTHROPIC_API_KEY), made on first use; tests set a fake. 503 while the
+    key is unset or not one (a key has no spaces; an `.env` comment read as the value has), since
+    every call would then fail as a connection error."""
     if getattr(request.app.state, "anthropic", None) is None:
-        request.app.state.anthropic = anthropic.AsyncAnthropic()
+        key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        if not key or any(c.isspace() for c in key):
+            raise ServiceUnavailable(NO_KEY)
+        request.app.state.anthropic = anthropic.AsyncAnthropic(api_key=key)
     return request.app.state.anthropic
+
+
+def admin_client(request: Request) -> anthropic.AsyncAnthropic:
+    """`anthropic_client` for a client admin's assistants: without a key, the 503 sends them to
+    their own Claude (`/app/mcp`) and doesn't name the server's settings."""
+    try:
+        return anthropic_client(request)
+    except ServiceUnavailable:
+        raise ServiceUnavailable(OWN_CLAUDE) from None
 
 
 def control_plane(request: Request) -> PlatformRegistry:

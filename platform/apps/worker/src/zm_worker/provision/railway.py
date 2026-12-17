@@ -6,6 +6,7 @@ A project token authenticates with `Project-Access-Token`, account/workspace tok
 (https://docs.railway.com/reference/public-api).
 """
 
+import logging
 import re
 from typing import Any
 
@@ -24,6 +25,8 @@ from zm_worker.provision.runner import (
     Step,
     password,
 )
+
+log = logging.getLogger("zm_worker.provision")
 
 GRAPHQL = "https://backboard.railway.com/graphql/v2"
 PORT = 8080  # Operaton Run's port; Railway's health check probes $PORT (infra/operaton/default.yml)
@@ -310,6 +313,19 @@ def deprovision(ctx: Context) -> list[str]:
     """Delete the client's Railway service and Supabase project (test clients; never automatic).
     The client is suspended first, so the worker stops claiming its steps."""
     ctx.register(status="suspended")
+    return _remove(ctx)
+
+
+def delete_client(ctx: Context) -> None:
+    """The owner console's Delete (`POST /owner/clients/{id}/delete`): the client's Railway service
+    and Supabase project (vault, files, users), then its registry row, which cascades to every
+    platform row about it. Each part is idempotent, so a retry after a failure finishes the job."""
+    removed = _remove(ctx)
+    log.info("deleting: removed %s", ", ".join(removed) or "nothing", extra={"client": ctx.slug})
+    ctx.forget()
+
+
+def _remove(ctx: Context) -> list[str]:
     deleted: list[str] = []
     project, env, auth = _railway(ctx.settings)
     service = _find(ctx.http, auth, env, _service_name(ctx))
@@ -340,4 +356,6 @@ STEPS: dict[str, Step] = {
     "operaton_service": operaton_service,
     "operaton_health": operaton_health,
     "seed_draft": seed_draft,
+    # queued alone by the console's Delete, in place of any steps left
+    "delete": delete_client,
 }

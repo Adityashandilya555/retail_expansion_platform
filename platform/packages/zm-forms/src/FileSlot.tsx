@@ -1,4 +1,5 @@
 import { Button, CloseButton, FileButton, Group, Input, Paper, Progress, Stack, Text, VisuallyHidden } from "@mantine/core";
+import { timeText } from "@zm/ui";
 import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from "react";
 
 /** A `document` field's value: what `POST /app/files/{id}/confirm` answers (#51). */
@@ -191,7 +192,7 @@ export function FileVersions({ name, label, files, uploads = 0, onUnavailable }:
                 v{v.version} · {v.name}
               </Text>
               <Text size="xs" c="dimmed">
-                {new Date(v.uploaded_at).toLocaleString()}
+                {timeText(v.uploaded_at)}
                 {v.uploaded_by_name ? ` · ${v.uploaded_by_name}` : ""}
               </Text>
               {PREVIEWS[v.content_type ?? ""] && (

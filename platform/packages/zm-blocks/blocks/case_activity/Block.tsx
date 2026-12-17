@@ -4,13 +4,15 @@ import { useFieldHistory } from "../../src/FieldHistory";
 import { Failed, flowOf, Loading, startFieldText, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import type { FieldSchema } from "@zm/forms";
+import { timeText } from "@zm/ui";
 
 type CaseEvent = CaseDetail["events"][number];
 const ENDS = { stage_started: "started", stage_done: "done", stage_closed: "closed" } as const;
 
 const BREACHES = { approve: "Auto-approved", reject: "Auto-rejected", send_back: "Auto-sent back" } as const;
 
-const REPAIRS = { move: "Moved to", skip: "Skipped", reopen: "Reopened at" } as const;
+// `keep` is only a settled choice (issue 367), never a repair; listed so every action has its words
+const REPAIRS = { move: "Moved to", skip: "Skipped", reopen: "Reopened at", keep: "Kept at" } as const;
 
 /** how a connector's step ended (issue 245) */
 const CONNECTOR = { done: "done", refused: "refused: sent back to a person", by_hand: "done by hand" } as const;
@@ -27,7 +29,7 @@ function Changes({ code }: { code: string }) {
       {found.data.map((e, i) => (
         <Timeline.Item key={i} role="listitem" title={`${e.by_name ?? "The system"} changed ${e.label}${e.step_name ? ` at ${e.step_name}` : ""}`}>
           <Text size="sm" c="dimmed">
-            <time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time>
+            <time dateTime={e.at}>{timeText(e.at)}</time>
           </Text>
         </Timeline.Item>
       ))}
@@ -66,6 +68,14 @@ export function CaseActivity({ ui, page }: BlockProps) {
     if (e.kind === "withdrawn" || e.kind === "held" || e.kind === "resumed") return `${CONTROLS[e.kind]}${e.reason ? `: ${e.reason}` : ""}`;
     // issue 248: an escalation by hand (the step stays open) and a broadcast step
     if (e.kind === "escalated") return `${e.task_name ?? e.task} escalated to ${e.to_name ?? "the next level"}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
+    // issue 367: the owner's choice on a move with changed decisions; a reopen reads as done only once the worker
+    // says so (`reason`): before, or when it failed, as asked
+    if (e.kind === "settled") {
+      const moved = `Moved to ${e.label ?? "a new release"}`;
+      if (e.action !== "reopen") return `${moved}: its changed decisions kept as they were`;
+      if (e.reason === "Reopened") return `${moved}: ${stageName(e.stage)} reopened for its changed decisions`;
+      return `${moved}: reopening ${stageName(e.stage)} asked for its changed decisions${e.reason ? ` (${e.reason})` : ""}`;
+    }
     if (e.kind === "broadcast") return `${e.label ?? "A step"} sent to ${stageName(e.stage)}${e.by_name ? ` by ${e.by_name}` : ""}`;
     // issue 247: a finished stage's cleanup, run as the case closes
     if (e.kind === "cleanup_started" || e.kind === "cleanup_done") return `Cleanup of ${stageName(e.stage)} ${e.kind === "cleanup_done" ? "done" : "started"}`;
@@ -85,7 +95,7 @@ export function CaseActivity({ ui, page }: BlockProps) {
                 <Timeline.Item key={i} role="listitem" title={title(e, label, c)}>
                   <Text size="sm" c="dimmed">
                     {e.by_name && `${e.by_name} · `}
-                    <time dateTime={e.at}>{new Date(e.at).toLocaleString()}</time>
+                    <time dateTime={e.at}>{timeText(e.at)}</time>
                   </Text>
                 </Timeline.Item>
               ))}

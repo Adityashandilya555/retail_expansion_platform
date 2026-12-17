@@ -12,13 +12,18 @@ const rootVar = (name: string) =>
     .match(new RegExp(`${name}: ([^;]+);`))?.[1];
 
 // every preset once, alternating schemes: both schemes are covered without drawing the whole page
-// 2 × 12 times (the preset's variables checked here don't depend on the scheme)
+// 2 × 19 times (the preset's variables checked here don't depend on the scheme)
 const matrix = Object.values(PRESETS).map((preset, i) => ({ preset, scheme: i % 2 ? "Dark" : "Light" }));
+
+// a look's card is named by its label, then its description: it is the card of the longest label its name
+// starts with ("Midnight Sky" starts with "Midnight" too)
+const LABELS = Object.values(PRESETS).map((p) => p.label);
+const cardOf = (label: string) => (name: string) => LABELS.filter((l) => name.startsWith(l)).sort((a, b) => b.length - a.length)[0] === label;
 
 test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)", async ({ preset, scheme }) => {
   render(<DevUi env="test" />);
   const user = userEvent.setup();
-  await user.click(screen.getByRole("radio", { name: new RegExp(`^${preset.label}`) }));
+  await user.click(screen.getByRole("radio", { name: cardOf(preset.label) }));
   await user.click(screen.getByRole("button", { name: "Appearance" })); // one pick per render: jsdom has no layout
   // `hidden: true`: under a parallel run jsdom can leave the dropdown in Mantine's enter transition
   // (display: none) although it's open; what's checked here is the pick, not the animation (the
@@ -35,12 +40,15 @@ test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)
     "Notices",
     "Brand fillers (S3-39): the generated mark's six patterns, and a missing photo",
     "Invite link (after an invite, in the console and on People)",
+    "Code to copy (assistant setup, in the console and the client app)",
+    "Message box (beside the workflow canvas)",
+    "Assistant tokens (AI assistants, in the console and the client app)",
     "Stage tracker",
     "Data table",
     "Sign-in form (AuthCard frames it on /, /login and the console's /login)",
     "Numbers",
     "Motion",
-    "Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker, a fit-out (checklist, line items, computed)",
+    "Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker, a fit-out (checklist, line items, computed), lease amounts (currency in words) and measures (units)",
     "Mantine inputs (used directly, styled by the theme)",
   ]);
   expect(screen.getByRole("table", { name: "Sites" })).toBeDefined();
@@ -51,6 +59,13 @@ test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)
   expect(screen.getByRole("radiogroup", { name: "Power connected" })).toBeDefined();
   expect(screen.getByRole("textbox", { name: "Item 1" })).toBeDefined();
   expect(screen.getByRole("textbox", { name: "Capex with GST" })).toBeDefined();
+  // a currency with its amount in words, and an earlier amount read-only with ₹ (issue 338)
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: /Rent per month/ }).value).toBe("₹ 2,50,000");
+  expect(screen.getByText("₹2.5 lakh")).toBeDefined();
+  expect(screen.getByText("₹25,00,000")).toBeDefined();
+  // a measured number with its unit, typed and read-only (issue 339)
+  expect(screen.getByRole<HTMLInputElement>("textbox", { name: /Carpet area/ }).value).toBe("1,200 sq ft");
+  expect(screen.getByText("40 ft")).toBeDefined();
   // the ApprovalBar (S2-11): send back to a chosen step, reject with a reason
   expect(screen.getAllByRole("button", { name: /^Send back/ }).some((b) => b.getAttribute("aria-haspopup") === "menu")).toBe(true);
 }, 20_000); // the whole preview page draws: slower than one component under a full parallel run

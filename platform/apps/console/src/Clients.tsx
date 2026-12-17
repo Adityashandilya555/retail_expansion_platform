@@ -4,8 +4,8 @@ import { Button, Code, Group, Modal, NativeSelect, SegmentedControl, Stack, Tabs
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import {
-  AccentSwatches,
   accentLabel,
+  AccentSwatches,
   DataTable,
   InviteLink,
   isAccent,
@@ -16,6 +16,7 @@ import {
   resolvePreset,
   StatusPill,
   type StatusTone,
+  timeText,
 } from "@zm/ui";
 import { useId, useRef, useState, type FormEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
@@ -27,6 +28,7 @@ import { Attention } from "./Attention";
 import { Broadcasts } from "./Broadcasts";
 import { Connections } from "./Connections";
 import { Events } from "./Events";
+import { Lifecycle } from "./Lifecycle";
 import { onWeb } from "./Preview";
 import { PublishDialog, SaveAsTemplate } from "./Publish";
 import { RunningSites } from "./RunningSites";
@@ -45,6 +47,8 @@ export const CLIENT_STATUS: Record<ClientOut["status"], [StatusTone, string]> = 
   ready: ["done", "Ready"],
   failed: ["closed", "Failed"],
   suspended: ["closed", "Suspended"],
+  revoked: ["warning", "Revoked"],
+  deleting: ["closed", "Deleting"],
 };
 const STEP_STATUS: Record<StepOut["status"], [StatusTone, string]> = {
   pending: ["queued", "Pending"],
@@ -401,14 +405,15 @@ function ClientAdmin({ clientId }: { clientId: string }) {
 
 export function ClientPage() {
   const { id = "" } = useParams();
-  // Apply with agent (#46): /clients/<id>?apply=<change request id> opens the dock for it
+  // Edit with assistant (#46): /clients/<id>?apply=<change request id> opens the dock for it
   const applying = useSearchParams()[0].get("apply");
   const navigate = useNavigate();
   const queries = useQueryClient();
   const client = useQuery({
     queryKey: ["client", id],
     queryFn: () => must(api.GET("/owner/clients/{client_id}", { params: { path: { client_id: id } } })),
-    refetchInterval: (q) => (q.state.data?.status === "ready" ? false : 5000), // publish refetches it
+    // provisioning and deleting move on their own; publish and the lifecycle buttons refetch it
+    refetchInterval: (q) => (q.state.data?.status === "ready" || q.state.data?.status === "revoked" ? false : 5000),
   });
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -416,6 +421,8 @@ export function ClientPage() {
   // ponytail: this page's own turn only; one in another tab, or another owner's, can still be published
   // mid-way. A client-wide lock that turns share and publish takes would close that.
   const [turning, setTurning] = useState(false);
+  const [tab, setTab] = useState<string | null>(applying ? "configure" : "overview");
+  const [actions, setActions] = useState<HTMLDivElement | null>(null); // the dock's Undo, Preview and Publish go here
   const waiting = useId();
 
   if (client.isPending) return null;
@@ -445,32 +452,40 @@ export function ClientPage() {
   }
 
   return (
-    <Stack gap="xl">
-      <PageHeader
-        title={c.name}
-        description={
-          <>
-            <Code>{c.workspace_code}</Code> · {c.slug} · template {c.template_key}
-          </>
-        }
-        actions={<Status of={CLIENT_STATUS} status={c.status} />}
-        onBack={() => navigate("/")}
-        backLabel="Back to clients"
-      />
-      {client.isError && (
-        <Notice tone="error" title="Couldn't refresh this client">
-          <Text size="sm">Last updated {new Date(client.dataUpdatedAt).toLocaleTimeString()}.</Text>
-        </Notice>
-      )}
-
-      <Tabs defaultValue={applying ? "configure" : "overview"}>
-        <Tabs.List>
-          <Tabs.Tab value="overview">Overview</Tabs.Tab>
-          <Tabs.Tab value="configure" disabled={c.status !== "ready"}>
-            Configure
-          </Tabs.Tab>
-        </Tabs.List>
-        <Tabs.Panel value="overview" pt="lg">
+    <>
+      <Tabs value={tab} onChange={setTab} variant="pills">
+        <PageHeader
+          title={c.name}
+          tabs={
+            <Tabs.List style={{ flexWrap: "nowrap" }}>
+              <Tabs.Tab value="overview">Overview</Tabs.Tab>
+              <Tabs.Tab value="configure" disabled={c.status !== "ready"}>
+                Configure
+              </Tabs.Tab>
+            </Tabs.List>
+          }
+          description={
+            tab !== "configure" && (
+              <>
+                <Code>{c.workspace_code}</Code> · {c.slug} · template {c.template_key}
+              </>
+            )
+          }
+          actions={
+            <>
+              {tab !== "configure" && <Status of={CLIENT_STATUS} status={c.status} />}
+              <div ref={setActions} hidden={tab !== "configure"} />
+            </>
+          }
+          onBack={() => navigate("/")}
+          backLabel="Back to clients"
+        />
+        {client.isError && (
+          <Notice tone="error" title="Couldn't refresh this client">
+            <Text size="sm">Last updated {new Date(client.dataUpdatedAt).toLocaleTimeString()}.</Text>
+          </Notice>
+        )}
+        <Tabs.Panel value="overview">
           <Stack gap="xl">
             <Stack gap="sm">
               <Group justify="space-between">
@@ -494,9 +509,7 @@ export function ClientPage() {
                 .map((s) => (
                   <Notice key={s.step} tone="warning" title={`${s.step} needs a person`}>
                     <Text size="sm">{s.last_error}</Text>
-                    <Text size="sm" c="dimmed">
-                      Then click Retry failed step.
-                    </Text>
+                    <Text size="sm">Then click Retry failed step.</Text>
                   </Notice>
                 ))}
               <DataTable
@@ -546,7 +559,7 @@ export function ClientPage() {
                   emptyText="Nothing published yet"
                   columns={[
                     { key: "version", header: "Version", render: (r) => `v${r.version}` },
-                    { key: "published_at", header: "Published", render: (r) => new Date(r.published_at).toLocaleString() },
+                    { key: "published_at", header: "Published", render: (r) => timeText(r.published_at) },
                     { key: "deployment_id", header: "Deployment", render: (r) => <Code>{r.deployment_id}</Code> },
                     { key: "template", header: "Template", render: (r) => <SaveAsTemplate clientId={id} version={r.version} /> },
                   ]}
@@ -567,15 +580,17 @@ export function ClientPage() {
             {c.status === "ready" && c.releases.length > 0 && <Broadcasts clientId={id} />}
 
             {c.status === "ready" && <ClientAdmin clientId={id} />}
+
+            <Lifecycle client={c} />
           </Stack>
         </Tabs.Panel>
         {/* the agent dock (#41); kept mounted, so a conversation survives a look at the overview */}
-        <Tabs.Panel value="configure" pt="lg">
-          {c.status === "ready" && <Dock clientId={id} clientName={c.name} next={next} applying={applying} onTurn={setTurning} />}
+        <Tabs.Panel value="configure">
+          {c.status === "ready" && <Dock clientId={id} clientName={c.name} next={next} applying={applying} onTurn={setTurning} actions={actions} />}
         </Tabs.Panel>
       </Tabs>
 
       <PublishDialog clientId={id} clientName={c.name} next={next} opened={confirming} onClose={() => setConfirming(false)} />
-    </Stack>
+    </>
   );
 }

@@ -96,6 +96,9 @@ class FieldOut(_Model):
     property: dict[str, Any] | None = None
     """The field's JSON-schema property in the case's own release (type, options, bounds), for an
     input of its kind; none for a document or computed field."""
+    unit: str | None = None
+    """A number or computed field's unit in that release ("1,200 sq ft", issue 339): a computed
+    field has no property to carry it."""
 
 
 class SectionOut(_Model):
@@ -150,10 +153,12 @@ class EventOut(_Model):
     """`reassigned` (S3-12): who held the step before; null if nobody did."""
     to_name: str | None = None
     """`reassigned`: who holds it now."""
-    action: Literal["move", "skip", "reopen"] | None = None
-    """`repaired`: what was done; `stage` is its target."""
+    action: Literal["move", "skip", "reopen", "keep"] | None = None
+    """`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
+    on a move with changed decisions, `keep` or `reopen` (of `stage`)."""
     reason: str | None = None
-    """`repaired`, `corrected`: why."""
+    """`repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
+    `label` is the release it moved to."""
     field: str | None = None
     """`corrected`: the field's key and label, and its values (null when hidden from the user)."""
     label: str | None = None

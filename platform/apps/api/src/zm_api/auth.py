@@ -29,9 +29,10 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import settings
+from zm_api import releases, settings
 from zm_api.brand import WORKSPACE_TTL, BrandOut, brand_out
 from zm_api.context import (
+    PAUSED,
     ClientCtx,
     OwnerCtx,
     Preview,
@@ -41,7 +42,7 @@ from zm_api.context import (
     client_router,
     owner_router,
 )
-from zm_api.errors import NotFound, TooManyRequests, Unauthorized
+from zm_api.errors import Forbidden, NotFound, TooManyRequests, Unauthorized
 from zm_api.registry import Client
 
 _hasher = PasswordHasher()  # argon2id
@@ -197,6 +198,22 @@ class Me(BaseModel):
     nothing can be changed."""
     preview_as: PreviewStudioOut | None = None
     """Under a preview token: the persona, release and seed shown, and the personas (S3-42)."""
+    access_pending: bool = False
+    """Issue 332: a release is live and none of their memberships or roles is in it (a release
+    dropped their department): they can sign in, and the shell says their access is being set up."""
+
+
+def access_pending(workflow: Any, memberships: list[Membership], roles: list[str]) -> bool:
+    """No department level and no role of the live release's org (`workflow`; none before the
+    first publish: nothing to be pending on)."""
+    if not workflow:
+        return False
+    org = workflow.get("org") or {}
+    ladders = {d["key"]: {lv["n"] for lv in d["levels"]} for d in org.get("departments") or []}
+    held = {r["key"] for r in org.get("roles") or []}
+    return not any(m.level in ladders.get(m.department, ()) for m in memberships) and not (
+        set(roles) & held
+    )
 
 
 class OwnerMe(BaseModel):
@@ -382,6 +399,8 @@ async def workspace(body: WorkspaceIn, request: Request) -> WorkspaceOut:
     if not request.app.state.workspace_limit.allow(request.client.host if request.client else "-"):
         raise TooManyRequests(retry_after=60)
     row = await request.app.state.resolver.find_code(body.workspace_code)
+    if row is not None and row.status == "revoked":
+        raise Forbidden(PAUSED)
     if row is None or row.status != "ready":
         raise NotFound("Workspace not found")
     theme, accent, ui = await _look(request.app.state.resolver, row)
@@ -396,6 +415,9 @@ async def workspace(body: WorkspaceIn, request: Request) -> WorkspaceOut:
 async def login(body: LoginIn, request: Request, response: Response) -> TokenOut:
     resolver: Resolver = request.app.state.resolver
     row = await resolver.find_code(body.workspace_code)
+    if row is not None and row.status == "revoked":
+        _verify(None, body.password)  # the same time as any refusal
+        raise Forbidden(PAUSED)
     if row is None or row.status != "ready":
         _verify(None, body.password)
         raise Unauthorized(WRONG_CLIENT)
@@ -520,6 +542,13 @@ async def me(ctx: ClientCtx, uid: Viewer) -> Me:
             {"id": uid},
         )
         memberships = [Membership(**m) for m in levels.mappings()]
+        roles = await conn.execute(
+            text("select role from app.role_holders where user_id = :id"), {"id": uid}
+        )
+        release = await releases.active_release(conn)
+        pending = access_pending(
+            release.workflow if release else None, memberships, list(roles.scalars())
+        )
     return Me(
         id=user["id"],
         email=user["email"],
@@ -528,6 +557,7 @@ async def me(ctx: ClientCtx, uid: Viewer) -> Me:
         client=ClientInfo(slug=ctx.client.slug, name=ctx.client.name),
         memberships=memberships,
         preferences=Preferences.model_validate(user["preferences"]),
+        access_pending=pending,
     )
 
 

@@ -2,28 +2,13 @@
 // app (the landing page and login, My work, the Sites list, a case with a task's form open), the
 // owner console with a client's agent dock, and the draft's preview the dock opens. A serious or critical axe finding fails;
 // each page's screenshot lands in test-results for the sign-off (platform/docs/design-qa.md).
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { audit, blocking, describe, settle, undecided } from "../axe";
+import { expect, test } from "@playwright/test";
+import { check, SCHEMES } from "../axe";
 import { client, openTask, owner, People, startCase } from "./support";
 
-const SCHEMES = ["light", "dark"] as const;
 const consoleUrl = `http://localhost:${process.env.E2E_CONSOLE_PORT ?? 5191}`;
 
 let code = "";
-
-/** The page's serious findings (the test fails on any); files its screenshot under `name`. The page
- * must be in `scheme`: a preference the user saved would otherwise win over the emulated one. */
-async function check(page: Page, info: TestInfo, name: string, scheme: (typeof SCHEMES)[number]): Promise<string[]> {
-  await expect(page.locator("html")).toHaveAttribute("data-mantine-color-scheme", scheme);
-  await settle(page);
-  await page.screenshot({ path: info.outputPath(`${name}.png`), fullPage: true });
-  const findings = await audit(page);
-  const minor = describe(findings.violations.filter((f) => !blocking(f)));
-  if (minor.length > 0) info.annotations.push({ type: "minor", description: `${name}: ${minor.join("; ")}` });
-  const unsure = describe(undecided(findings));
-  if (unsure.length > 0) info.annotations.push({ type: "contrast to check", description: `${name}: ${unsure.join("; ")}` });
-  return describe(findings.violations.filter(blocking)).map((f) => `${name}: ${f}`);
-}
 
 test.describe.configure({ mode: "serial" });
 
@@ -62,7 +47,7 @@ for (const scheme of SCHEMES) {
     try {
       const page = await people.as("bd2");
       await page.goto("/app");
-      await expect(page.getByRole("region", { name: "My work" }).getByRole("table").filter({ hasText: code })).toBeVisible();
+      await expect(page.getByRole("region", { name: "My work" }).getByRole("row").filter({ hasText: code }).first()).toBeVisible();
       found.push(...(await check(page, info, `app-home-${scheme}`, scheme)));
       await page.goto("/app/sites");
       // S3-43: the template draws its Sites as cards
@@ -91,9 +76,11 @@ for (const scheme of SCHEMES) {
 
       await page.getByRole("table", { name: "Clients" }).getByRole("row").filter({ hasText: client("pilot").code }).click();
       await page.getByRole("tab", { name: /Configure/ }).click();
+      await expect(page.locator(".react-flow__node").first()).toBeVisible(); // the canvas
+      found.push(...(await check(page, info, `console-dock-${scheme}`, scheme)));
+      await page.getByRole("button", { name: "Preview as" }).click();
       const preview = page.getByRole("button", { name: "Preview", exact: true });
       await expect(preview).toBeEnabled();
-      found.push(...(await check(page, info, `console-dock-${scheme}`, scheme)));
 
       const [tab] = await Promise.all([context.waitForEvent("page"), preview.click()]);
       await tab.waitForURL("**/app**");

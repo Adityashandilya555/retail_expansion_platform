@@ -161,7 +161,7 @@ test("a failed load says so with Retry, and Retry loads the counts", async () =>
   let up = false;
   drawPage(stripOnly(LEGAL), { routes: { "GET /app/cases": () => (up ? sampleCases : problem(500)) } });
   const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toContain("Couldn't load the counts.");
+  expect(alert.textContent).toContain("Couldn't load the figures.");
   up = true;
   await userEvent.setup().click(within(alert).getByRole("button", { name: "Retry" }));
   await shows("1", /^In Legal/);
@@ -179,7 +179,7 @@ const kpiValues = [
   { key: "loi_to_launch", label: "LOI to launch (days)", type: "duration", unit: "days", value: 55.5, previous: 60, series: [], stages: [], ...MINE },
 ];
 const kpiRoutes = { "GET /app/kpis": () => kpiValues };
-const card = (name: RegExp) => screen.getByText(name).closest("div") as HTMLElement;
+const card = (name: RegExp) => screen.getByText(name).closest(".mantine-Paper-root") as HTMLElement;
 
 test("kpi tiles show the API's numbers and their change, in one request, and no cases", async () => {
   const calls = drawPage(stripOnly(KPI_TILES), { routes: kpiRoutes });

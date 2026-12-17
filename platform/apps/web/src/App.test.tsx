@@ -61,6 +61,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test("a revoked workspace says it is paused", async () => {
+  api({ "POST /auth/workspace": () => problem(403, "This workspace is paused. Ask your administrator.") });
+  renderAt("/");
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText(/Workspace code/), "PILOT{Enter}");
+  expect(await screen.findByText("This workspace is paused. Ask your administrator.")).toBeDefined();
+});
+
 test("an unknown workspace code shows a generic error and stays on the landing page", async () => {
   api({ "POST /auth/workspace": () => problem(404, "Workspace not found") });
   renderAt("/");
@@ -121,8 +129,8 @@ test("the shell hands the signed-in API to the blocks: Home's task_inbox loads t
           : problem(401, "Sign in again"),
     });
     renderAt("/app");
-    const site = await screen.findByRole("table", { name: /MX-0001/ });
-    expect(within(site).getByText("DD checklist")).toBeDefined();
+    const work = await screen.findByRole("table", { name: "My work" });
+    expect(await within(work).findByText("DD checklist")).toBeDefined();
   } finally {
     Object.assign(blocks, { task_inbox: testBlocks.task_inbox });
   }
@@ -475,6 +483,14 @@ test("a user's own accent still wins over the warm preset and the client's defau
   expect(look()).toEqual([...WARM.slice(0, 2), "plum"]);
 });
 
+test("someone a release moved out of every department still signs in and is told their access is being set up (#332)", async () => {
+  signedInApi(sampleUi, { "GET /app/me": () => json({ ...ME, memberships: [{ department: "audit", level: 1, scope: "own" }], access_pending: true }) });
+  renderAt("/app");
+  expect(await screen.findByText("Your access is being set up, ask your admin")).toBeDefined();
+  expect(screen.queryByRole("region", { name: "task_inbox" })).toBeNull();
+  await expectNoAxeViolations();
+});
+
 test("before the first publish the shell says so, and the user can still sign out", async () => {
   const calls = signedInApi(sampleUi, {
     "GET /app/ui": () => problem(404, "Nothing has been published yet"),
@@ -612,6 +628,99 @@ test("inviting Priya, Legal L1, sends her department and level; a taken email sh
   await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "Invite person" })).toBeNull());
   await user.click(screen.getByRole("button", { name: "Invite person" })); // a fresh form, not the old link
   expect(within(await screen.findByRole("dialog", { name: "Invite person" })).queryByRole("textbox", { name: "Invite link" })).toBeNull();
+});
+
+test("People flags whoever needs a department and who a release moved, and never sends `retired` back (#332)", async () => {
+  const moved = { ...PRIYA, memberships: [{ department: "legal", level: 2, scope: "own", retired: false }], moved_in: 3 };
+  const retired = {
+    ...PRIYA,
+    id: "0b4c6f2e-1111-4a2b-9c3d-0000000000cc",
+    name: "Ravi",
+    memberships: [{ department: "audit", level: 1, scope: "own", retired: true }],
+    unassigned: true,
+  };
+  const seen = adminApi({
+    "GET /app/admin/users": () => json([moved, retired]),
+    [`PATCH /app/admin/users/${retired.id}`]: () => json(retired),
+  });
+  renderAt("/app/admin/people");
+  const table = within(await screen.findByRole("table", { name: "People" }));
+  expect(await table.findByText("Moved by release v3")).toBeDefined();
+  expect(table.getAllByText("Needs a department")).toHaveLength(1);
+  const user = userEvent.setup();
+  await user.click(table.getByText("Ravi"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Ravi" }));
+  expect(drawer.getByText(/audit L1 isn't in the live release/)).toBeDefined();
+  await user.click(drawer.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
+  expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "audit", level: 1, scope: "own" }] }]);
+});
+
+test("issue 333: Unassigned lists who has no live membership; a retired one is kept on save or removed", async () => {
+  const asha = {
+    ...PRIYA,
+    id: "0b4c6f2e-1111-4a2b-9c3d-0000000000dd",
+    name: "Asha",
+    memberships: [{ department: "bd", level: 1, scope: "own", retired: true }],
+    unassigned: true,
+  };
+  const gone = { ...asha, id: "0b4c6f2e-1111-4a2b-9c3d-0000000000ee", name: "Gita", status: "deactivated" };
+  const seen = adminApi({
+    "GET /app/admin/users": () => json([asha, gone, PRIYA]),
+    "GET /app/admin/departments": () => json(DEPARTMENTS.filter((d) => d.key !== "bd")), // v2 has no bd
+    [`PATCH /app/admin/users/${asha.id}`]: () => json(asha),
+  });
+  renderAt("/app/admin/people");
+  const user = userEvent.setup();
+  await within(await screen.findByRole("table", { name: "People" })).findByText("Priya");
+  await user.click(screen.getByRole("radio", { name: "Unassigned" }));
+  await vi.waitFor(() => expect(within(screen.getByRole("table", { name: "People" })).queryByText("Priya")).toBeNull());
+  const table = within(screen.getByRole("table", { name: "People" }));
+  expect(table.getByText("Asha")).toBeDefined();
+  expect(table.queryByText("Gita")).toBeNull(); // deactivated: nobody to reassign
+  await user.click(table.getByText("Asha"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Asha" }));
+  expect(drawer.getByText("Not in the live release")).toBeDefined();
+  expect(drawer.getByRole("button", { name: "Remove bd" })).toBeDefined();
+  await expectNoAxeViolations();
+  await user.click(drawer.getByRole("button", { name: "Add department" }));
+  await user.click(drawer.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
+  expect(await bodies(seen, "PATCH")).toEqual([
+    {
+      memberships: [
+        { department: "bd", level: 1, scope: "own" },
+        { department: "legal", level: 1, scope: "own" },
+      ],
+    },
+  ]);
+});
+
+test("issue 333: removing a retired membership drops it from the save", async () => {
+  const asha = {
+    ...PRIYA,
+    id: "0b4c6f2e-1111-4a2b-9c3d-0000000000dd",
+    name: "Asha",
+    memberships: [
+      { department: "bd", level: 1, scope: "own", retired: true },
+      { department: "legal", level: 1, scope: "own", retired: false },
+    ],
+  };
+  const seen = adminApi({
+    "GET /app/admin/users": () => json([asha]),
+    "GET /app/admin/departments": () => json(DEPARTMENTS.filter((d) => d.key !== "bd")),
+    [`PATCH /app/admin/users/${asha.id}`]: () => json(asha),
+  });
+  renderAt("/app/admin/people");
+  const user = userEvent.setup();
+  await user.click(await within(await screen.findByRole("table", { name: "People" })).findByText("Asha"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Asha" }));
+  expect(drawer.getAllByText("Not in the live release")).toHaveLength(1);
+  await user.click(drawer.getByRole("button", { name: "Remove bd" }));
+  expect(drawer.queryByText("Not in the live release")).toBeNull();
+  await user.click(drawer.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
+  expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own" }] }]);
 });
 
 test("moving Priya to L2, and deactivating her after a confirmation, PATCH her", async () => {
@@ -1184,6 +1293,7 @@ test("S3-42: /preview reads the compare grid's persona, seed, release and look; 
     look: { theme: "espresso", accent: "blue", scheme: "light" },
   });
   expect(previewAskFrom("?as=initiator")).toEqual({ as: "initiator" });
+  expect(previewAskFrom("?as=legal:2%40west%2Blegal_head")).toEqual({ as: "legal:2@west+legal_head" });
   expect(previewAskFrom("?as=Legal%20L1&seed=-1&release=v2&scheme=sepia")).toEqual({});
 });
 
@@ -1445,41 +1555,283 @@ const progress = (position: number, done: boolean) => ({
 
 test("S3-59: Import uploads a sheet, dry-runs the mapping, imports in batches and undoes", { timeout: 20_000 }, async () => {
   let runs = 0;
+  let undone = false;
   const seen = adminApi({
     "GET /app/admin/lists": () => json([CITIES]),
     "POST /app/admin/imports": () => json(SHEET, 201),
+    "POST /app/admin/imports/imp-1/values": () => json([]),
     "POST /app/admin/imports/imp-1/dry-run": () => json(DRY),
     "POST /app/admin/imports/imp-1/run": () => json(++runs === 1 ? progress(1, false) : progress(2, true)),
-    "POST /app/admin/imports/imp-1/undo": () => json({ count: 1 }),
+    "GET /app/admin/imports": () => json([{ ...PAST[0], id: "imp-1", file_name: "sites.xlsx", status: undone ? "undone" : "done" }]),
+    "POST /app/admin/imports/imp-1/undo": () => ((undone = true), json({ count: 1 })),
   });
   renderAt("/app/admin/import");
   const user = userEvent.setup();
   await user.click(await screen.findByRole("combobox", { name: "What to import" }));
   await user.click(await screen.findByRole("option", { name: "Sites (Store launch)", hidden: true }));
-  await user.upload(screen.getByLabelText("Sheet"), new File(["a,b\n1,2\n"], "sites.csv", { type: "text/csv" }));
+  await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["a,b\n1,2\n"], "sites.csv", { type: "text/csv" }));
   expect(await screen.findByText("sites.xlsx: 2 rows.")).toBeDefined();
-  await user.click(screen.getByRole("button", { name: "Dry run" }));
+  await toStatuses(user);
+  await user.click(screen.getByRole("button", { name: "Next" })); // Dates
+  await user.click(screen.getByRole("button", { name: "Next" })); // the dry run, run on arrival
   expect(await screen.findByText("1 to import, 0 imported before, 1 refused.")).toBeDefined();
+  expect(screen.getByText("1 in a stage · 0 completed · 0 closed")).toBeDefined(); // issue 346
   expect(screen.getByText("The status 'On hold' isn't mapped to a stage")).toBeDefined();
   expect(screen.getByText("1 row lacks Monthly rent, which a rule uses")).toBeDefined();
-  const [upload, mapping] = (await bodies(seen, "POST")) as [{ kind: string; target: string; content: string }, unknown];
+  const [upload, , mapping] = (await bodies(seen, "POST")) as [{ kind: string; target: string; content: string }, unknown, unknown];
   expect([upload.kind, upload.target, atob(upload.content)]).toEqual(["cases", "store_launch", "a,b\n1,2\n"]);
   expect(mapping).toEqual(SHEET.mapping);
   await user.click(screen.getByRole("button", { name: "Import 1 rows" }));
   expect(await screen.findByText("1 imported, 0 skipped, 1 failed of 2.")).toBeDefined();
   expect(runs).toBe(2);
-  await user.click(screen.getByRole("button", { name: "Undo this import" }));
-  expect(await screen.findByText("Undone: 1 removed.")).toBeDefined();
+  const past = await screen.findByRole("table", { name: "Past imports" }); // #357: afterwards, the past imports
+  await user.click(within(past).getByRole("button", { name: "Undo sites.xlsx" }));
+  await user.click(await screen.findByRole("button", { name: "Undo import" }));
+  expect(await within(past).findByText("Undone")).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Start over" }));
-  expect(await screen.findByLabelText("Sheet")).toBeDefined();
+  expect(await screen.findByLabelText(/^Sheet/)).toBeDefined();
 });
 
-test("S3-59: a status's picks become where the case is", async () => {
-  const { statusOf } = await import("./Import");
-  expect(statusOf([])).toBeNull();
-  expect(statusOf(["legal", "finance"])).toEqual({ outcome: "open", stages: ["legal", "finance"] });
-  expect(statusOf(["legal", "completed"])).toEqual({ outcome: "completed", stages: [] });
-  expect(statusOf(["closed:legal"])).toEqual({ outcome: "closed", stages: ["legal"] });
+test("PR 379 review: while the first batch is on its way the steps stay put, so its progress and Undo show", { timeout: 20_000 }, async () => {
+  let release = (): void => undefined;
+  const first = new Promise<Response>((resolve) => (release = () => resolve(json(progress(2, true)))));
+  adminApi({
+    "GET /app/admin/lists": () => json([CITIES]),
+    "POST /app/admin/imports": () => json(SHEET, 201),
+    "POST /app/admin/imports/imp-1/values": () => json([]),
+    "POST /app/admin/imports/imp-1/dry-run": () => json(DRY),
+    "POST /app/admin/imports/imp-1/run": () => first,
+    "GET /app/admin/imports": () => json([]),
+  });
+  renderAt("/app/admin/import");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("combobox", { name: "What to import" }));
+  await user.click(await screen.findByRole("option", { name: "Sites (Store launch)", hidden: true }));
+  await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["a,b\n1,2\n"], "sites.csv", { type: "text/csv" }));
+  expect(await screen.findByText("sites.xlsx: 2 rows.")).toBeDefined();
+  await toStatuses(user);
+  await user.click(screen.getByRole("button", { name: "Next" })); // Dates
+  await user.click(screen.getByRole("button", { name: "Next" })); // the dry run
+  expect(await screen.findByText("1 to import, 0 imported before, 1 refused.")).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Import 1 rows" }));
+  expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: /Dry run/ })); // the step: nothing happens
+  expect(screen.queryByText("1 to import, 0 imported before, 1 refused.")).toBeNull();
+  release();
+  expect(await screen.findByText("1 imported, 0 skipped, 1 failed of 2.")).toBeDefined();
+});
+
+test("issue 346: the dry run counts the rows to import by where they land", async () => {
+  const { outcomeCounts } = await import("./Import");
+  const row = (n: number, action: "import" | "refuse", outcome: "open" | "completed" | "closed" | null) => ({ row: n, ref: `S-${n}`, action, outcome, stages: [], errors: [] });
+  const closed = Array.from({ length: 8 }, (_, i) => row(i + 2, "import", "closed"));
+  expect(outcomeCounts(closed)).toBe("0 in a stage · 0 completed · 8 closed");
+  const mixed = [row(2, "import", "open"), row(3, "import", "completed"), row(4, "import", "closed"), row(5, "refuse", null)];
+  expect(outcomeCounts(mixed)).toBe("1 in a stage · 1 completed · 1 closed");
+});
+
+const PAST = [
+  { id: "imp-9", kind: "cases", target: "store_launch", file_name: "4-sites-import.csv", status: "done", total: 8, imported: 8, skipped: 0, failed: 0, created_at: "2026-12-15T18:26:00Z", by: "Kiran" },
+  { id: "imp-8", kind: "cases", target: "store_launch", file_name: "worked.xlsx", status: "done", total: 2, imported: 2, skipped: 0, failed: 0, created_at: "2026-12-14T10:00:00Z", by: "Kiran" },
+  { id: "imp-7", kind: "people", target: null, file_name: "people.xlsx", status: "done", total: 3, imported: 3, skipped: 0, failed: 0, created_at: "2026-12-13T10:00:00Z", by: "Kiran" },
+];
+
+test("issue 346: Import lists past imports with Undo; a refusal shows the API's message and removes nothing", async () => {
+  let undone = false;
+  const seen = adminApi({
+    "GET /app/admin/lists": () => json([CITIES]),
+    "GET /app/admin/imports": () => json(undone ? [{ ...PAST[0], status: "undone" }, ...PAST.slice(1)] : PAST),
+    "POST /app/admin/imports/imp-9/undo": () => ((undone = true), json({ count: 8 })),
+    "POST /app/admin/imports/imp-8/undo": () => problem(409, "2 of its cases have had steps done since: it can't be undone"),
+  });
+  renderAt("/app/admin/import");
+  const user = userEvent.setup();
+  const past = await screen.findByRole("table", { name: "Past imports" });
+  expect(within(past).getByText("4-sites-import.csv")).toBeDefined();
+  expect(within(past).getAllByText("Sites").length).toBe(2);
+  expect(within(past).getByText("People")).toBeDefined();
+  expect(within(past).getByText("8 imported · 0 skipped · 0 failed")).toBeDefined();
+  expect(within(past).queryByRole("button", { name: "Undo people.xlsx" })).toBeNull(); // people: deactivate instead
+  await user.click(within(past).getByRole("button", { name: "Undo worked.xlsx" }));
+  await user.click(await screen.findByRole("button", { name: "Undo import" }));
+  expect(await screen.findByText("2 of its cases have had steps done since: it can't be undone")).toBeDefined();
+  expect(within(past).getByRole("button", { name: "Undo worked.xlsx" })).toBeDefined();
+  await user.click(within(past).getByRole("button", { name: "Undo 4-sites-import.csv" }));
+  const asked = await screen.findByRole("dialog", { name: "Undo 4-sites-import.csv?" });
+  expect(within(asked).getByText(/Its 8 sites are deleted/)).toBeDefined();
+  await user.click(within(asked).getByRole("button", { name: "Undo import" }));
+  expect(await within(past).findByText("Undone")).toBeDefined();
+  expect(seen.filter((r) => r.method === "POST").map((r) => new URL(r.url).pathname)).toEqual(["/app/admin/imports/imp-8/undo", "/app/admin/imports/imp-9/undo"]);
+});
+
+test("#357: a status's one choice becomes where the case is; several stages only those that run at once", async () => {
+  const { whereOf, statusFor, canJoin } = await import("./Import");
+  expect(statusFor("open:legal")).toEqual({ outcome: "open", stages: ["legal"] });
+  expect(statusFor("completed")).toEqual({ outcome: "completed", stages: [] });
+  expect(statusFor("closed:lease")).toEqual({ outcome: "closed", stages: ["lease"] });
+  expect(statusFor("several", { outcome: "open", stages: ["legal"] })).toEqual({ outcome: "open", stages: ["legal"] });
+  expect(statusFor("several", { outcome: "completed", stages: [] })).toEqual({ outcome: "open", stages: [] });
+  expect([whereOf(undefined), whereOf({ outcome: "open", stages: ["legal", "finance"] }), whereOf({ outcome: "closed", stages: ["lease"] })]).toEqual([null, "several", "closed:lease"]);
+  const stages = [
+    { key: "bd", name: "BD", parallel: [] },
+    { key: "legal", name: "Legal", parallel: ["finance"] },
+    { key: "finance", name: "Finance", parallel: ["legal"] },
+  ];
+  expect(canJoin(stages, []).map((s) => s.key)).toEqual(["bd", "legal", "finance"]);
+  expect(canJoin(stages, ["legal"]).map((s) => s.key)).toEqual(["legal", "finance"]);
+  expect(canJoin(stages, ["bd"]).map((s) => s.key)).toEqual(["bd"]);
+});
+
+const TEN = Array.from({ length: 10 }, (_, n) => ({ key: `s${n}`, name: n === 9 ? "Lease" : `Stage ${n}`, parallel: [] as string[] }));
+
+test("#357: each status is one Select, not a box per stage; Closed in Lease shows as closed before the import", async () => {
+  const seen = adminApi({
+    "GET /app/admin/lists": () => json([CITIES]),
+    "POST /app/admin/imports": () =>
+      json({ ...SHEET, stages: TEN, values: { Status: ["Lease"] }, counts: { Status: { Lease: 1 } }, mapping: { ...SHEET.mapping, statuses: {} } }, 201),
+    "POST /app/admin/imports/imp-1/values": () => json([]),
+    "POST /app/admin/imports/imp-1/dry-run": () =>
+      json({ ...DRY, rows: [{ row: 2, ref: "S-01", action: "import", outcome: "closed", stages: ["s9"], errors: [] }], ready: 1, refused: 0, warnings: [] }),
+  });
+  renderAt("/app/admin/import");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("combobox", { name: "What to import" }));
+  await user.click(await screen.findByRole("option", { name: "Sites (Store launch)", hidden: true }));
+  await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["a\n"], "sites.csv", { type: "text/csv" }));
+  await screen.findByText("sites.xlsx: 2 rows.");
+  await toStatuses(user);
+  const statuses = within(await screen.findByRole("table", { name: "Statuses" }));
+  expect(statuses.queryAllByRole("checkbox")).toEqual([]);
+  expect(statuses.getAllByRole("combobox")).toHaveLength(1);
+  const lease = statuses.getByRole("combobox", { name: "Lease is" });
+  await user.click(lease);
+  const list = document.getElementById(lease.getAttribute("aria-controls") ?? "") as HTMLElement;
+  expect(within(list).getAllByRole("option", { hidden: true })).toHaveLength(21 + 1); // one list, not 21 boxes
+  await user.click(within(list).getByRole("option", { name: "Closed in Lease", hidden: true }));
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  expect(await screen.findByText("0 in a stage · 0 completed · 1 closed")).toBeDefined();
+  const dry = (await bodies(seen, "POST")).at(-1) as { statuses: Record<string, unknown> };
+  expect(dry.statuses.Lease).toEqual({ outcome: "closed", stages: ["s9"] });
+});
+
+test("#357: the dry run lists the problems by kind with a download of the sheet marked", async () => {
+  const seen = adminApi({
+    "GET /app/admin/lists": () => json([CITIES]),
+    "POST /app/admin/imports": () => json(SHEET, 201),
+    "POST /app/admin/imports/imp-1/values": () => json([]),
+    "POST /app/admin/imports/imp-1/dry-run": () =>
+      json({ ...DRY, refused: 30, problems: [{ kind: "required_missing", message: "No Site name", count: 30, rows: Array.from({ length: 20 }, (_, n) => n + 2) }] }),
+    "GET /app/admin/imports/imp-1/problems.xlsx": () => new Response(new Blob(["x"]), { status: 200, headers: { "Content-Type": "application/octet-stream" } }),
+  });
+  URL.createObjectURL = vi.fn(() => "blob:x");
+  URL.revokeObjectURL = vi.fn();
+  renderAt("/app/admin/import");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("combobox", { name: "What to import" }));
+  await user.click(await screen.findByRole("option", { name: "Sites (Store launch)", hidden: true }));
+  await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["a\n"], "sites.csv", { type: "text/csv" }));
+  await screen.findByText("sites.xlsx: 2 rows.");
+  await toStatuses(user);
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  const problems = within(await screen.findByRole("table", { name: "Problems" }));
+  expect(problems.getByText("No Site name")).toBeDefined();
+  expect(problems.getByText("30")).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Download with problems" }));
+  await vi.waitFor(() => expect(seen.some((r) => new URL(r.url).pathname.endsWith("/problems.xlsx"))).toBe(true));
+});
+
+/** From the columns step to the statuses step of the Import wizard (#356, #357): Next, values, Next. */
+async function toStatuses(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  await screen.findByText(/nothing to match|Values of/);
+  await user.click(screen.getByRole("button", { name: "Next" }));
+}
+
+test("#356: a required field with no column holds Next and names it", async () => {
+  adminApi({
+    "GET /app/admin/lists": () => json([CITIES]),
+    "POST /app/admin/imports": () =>
+      json({ ...SHEET, fields: [{ key: "site_name", label: "Site name", type: "text", required: true }], mapping: { ...SHEET.mapping, columns: {} } }, 201),
+  });
+  renderAt("/app/admin/import");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("combobox", { name: "What to import" }));
+  await user.click(await screen.findByRole("option", { name: "Sites (Store launch)", hidden: true }));
+  await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["a\n"], "sites.csv", { type: "text/csv" }));
+  expect(await screen.findByText("Site name needs a column")).toBeDefined();
+  expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByText("Not imported: Site")).toBeDefined();
+  const box = screen.getByRole("combobox", { name: "Site name comes from" });
+  await user.click(box);
+  const list = document.getElementById(box.getAttribute("aria-controls") ?? "") as HTMLElement;
+  await user.click(within(list).getByRole("option", { name: "Site", hidden: true }));
+  expect(screen.queryByText("Site name needs a column")).toBeNull();
+  expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+const CITY_VALUES = [
+  {
+    column: "City",
+    field: "city",
+    label: "City",
+    options: [
+      { id: "bengaluru", label: "Bengaluru" },
+      { id: "mumbai", label: "Mumbai" },
+    ],
+    values: [
+      { value: "Bangalore", rows: 3, suggested: "bengaluru", exact: false },
+      { value: "Mumbai", rows: 5, suggested: "mumbai", exact: true },
+    ],
+  },
+];
+
+test("#356: a value that isn't an option shows matched to its likely option, and the dry run sends the match", async () => {
+  const seen = adminApi({
+    "GET /app/admin/lists": () => json([CITIES]),
+    "POST /app/admin/imports": () => json({ ...SHEET, headers: [...SHEET.headers, "City"], mapping: { ...SHEET.mapping, columns: { Site: "site_name", City: "city" } } }, 201),
+    "POST /app/admin/imports/imp-1/values": () => json(CITY_VALUES),
+    "POST /app/admin/imports/imp-1/dry-run": () => json(DRY),
+  });
+  renderAt("/app/admin/import");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("combobox", { name: "What to import" }));
+  await user.click(await screen.findByRole("option", { name: "Sites (Store launch)", hidden: true }));
+  await user.upload(document.querySelector("input[type=file]") as HTMLInputElement, new File(["a\n"], "sites.csv", { type: "text/csv" }));
+  await screen.findByText("sites.xlsx: 2 rows.");
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  const city = within(await screen.findByRole("table", { name: "Values of City" }));
+  expect((city.getByRole("combobox", { name: "Bangalore becomes" }) as HTMLInputElement).value).toBe("Bengaluru");
+  expect(city.getAllByRole("row")[1]?.textContent).toContain("Not an option"); // unmatched first
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(await screen.findByRole("table", { name: "Columns" })).toBeDefined(); // Back keeps the columns
+  await user.click(screen.getByRole("button", { name: "Next" }));
+  await screen.findByRole("table", { name: "Values of City" });
+  await user.click(screen.getByRole("button", { name: "Next" })); // Statuses
+  await user.click(screen.getByRole("button", { name: "Next" })); // Dates
+  await user.click(screen.getByRole("button", { name: "Next" })); // the dry run
+  await screen.findByText("1 to import, 0 imported before, 1 refused.");
+  const dry = (await bodies(seen, "POST")).at(-1) as { values: Record<string, Record<string, string | null>> };
+  expect(dry.values).toEqual({ city: { Bangalore: "bengaluru", Mumbai: "mumbai" } }); // an exact label match too
+});
+
+test("#356 review: an exact match that isn't the option's id is sent, so the level shown is the level imported", async () => {
+  const { withSuggestions } = await import("./Import");
+  const m = { columns: { Level: "level" }, dates: {}, statuses: {}, values: {} };
+  const level = { column: "Level", field: "level", label: "Level", options: [{ id: "1", label: "Level 1" }], values: [{ value: "Level 1", rows: 2, suggested: "1", exact: true }, { value: "1", rows: 1, suggested: "1", exact: true }] };
+  expect(withSuggestions(m, [level]).values).toEqual({ level: { "Level 1": "1" } });
+});
+
+test("#356: a column feeds one field; picking it for another moves it", async () => {
+  const { withColumn, columnOf, withValue } = await import("./Import");
+  const m = { columns: { City: "city" }, id_column: "ID", status_column: "Status", dates: {}, statuses: {}, values: {} };
+  const moved = withColumn(m, "town", "City");
+  expect([columnOf(moved, "city"), columnOf(moved, "town")]).toEqual([null, "City"]);
+  expect(withColumn(m, "city", "ID").id_column).toBeNull(); // the ID column became a field's
+  expect(withColumn(m, "city", null).columns).toEqual({});
+  expect(withValue(m, "city", "Bangalore", "\u0000empty").values).toEqual({ city: { Bangalore: null } }); // leave empty
+  expect(withValue(withValue(m, "city", "Bangalore", "bengaluru"), "city", "Bangalore", null).values).toEqual({});
 });
 
 // S3-58: the client admin's Holidays page
@@ -1582,7 +1934,7 @@ test("#245: a connector's failed step is done by hand with the values it would h
   });
   renderAt("/app/admin/attention");
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Do MX-0007 by hand" }));
+  await user.click(await screen.findByRole("button", { name: "Do it by hand: MX-0007" }));
   const dialog = within(await screen.findByRole("dialog", { name: "Create vendor: MX-0007" }));
   const done = dialog.getByRole("button", { name: "Mark done" });
   expect((done as HTMLButtonElement).disabled).toBe(true); // the code is missing
@@ -1601,4 +1953,96 @@ test("#245: every admin page is the current one in the nav", async () => {
   await screen.findByRole("table", { name: "Holidays" });
   expect(nav().getByRole("button", { name: "Holidays" }).getAttribute("aria-current")).toBe("page");
   expect(nav().getByRole("button", { name: "Needs attention" })).toBeDefined(); // nothing stuck: no count
+});
+
+// --- workflow canvas and the admin's own Claude ----------------------------------------------------
+
+const FLOW = {
+  org: { departments: [{ key: "legal", name: "Legal", levels: [{ level: 1, name: "Executive" }] }] },
+  flows: [{ key: "launch", name: "Site launch", case_label: "Site", stages: [{ key: "legal", name: "Legal", after: [], tasks: [{ id: "dd", name: "Due diligence", performer: { department: "legal", level: 1 }, form: "dd" }] }] }],
+  fields: {},
+  forms: {},
+};
+const DRAWN = { ...FLOW, flows: FLOW.flows.map((f) => ({ ...f, stages: [...f.stages, { key: "env", name: "Environment check", after: ["legal"], tasks: [] }] })) };
+const RUNNING = { version: 3, published_at: "2026-12-12T09:00:00Z", workflow: FLOW, changed: null };
+const CHANGED = { ...RUNNING, changed: { workflow: DRAWN, changes: ["Add stage env (Environment check)"], problems: [] } };
+
+test("a client admin asks for a change, sees it drawn, and sends it for review", async () => {
+  let now: object = RUNNING;
+  const seen = adminApi({
+    "GET /app/admin/workflow": () => json(now),
+    "POST /app/admin/workflow/ask": () => ((now = CHANGED), json({ ...CHANGED, reply: "Environment check now starts after Legal." })),
+    "POST /app/admin/workflow/send": () => ((now = RUNNING), json({ ...REQUESTED, id: "c9", kind: "change_flow", payload: {}, status: "submitted" }, 201)),
+  });
+  renderAt("/app/admin/workflow");
+  const user = userEvent.setup();
+  expect(await screen.findByText(/Version 3, live since/)).toBeDefined();
+  expect(nav().getByRole("button", { name: "Workflow" }).getAttribute("aria-current")).toBe("page");
+  expect(screen.queryByRole("button", { name: "Send for review" })).toBeNull(); // nothing to send yet
+
+  await user.type(screen.getByRole("textbox", { name: "What should change?" }), "Add an environment check after Legal{Enter}");
+  expect(await screen.findByText("Environment check now starts after Legal.")).toBeDefined();
+  expect(await screen.findByRole("region", { name: "Changes not sent yet" })).toBeDefined();
+  await user.type(screen.getByRole("textbox", { name: "Note for the reviewer" }), "The municipality asks for it");
+  await user.click(screen.getByRole("button", { name: "Send for review" }));
+  expect(await screen.findByText(/We have your change/)).toBeDefined();
+  await vi.waitFor(() => expect(screen.queryByRole("region", { name: "Changes not sent yet" })).toBeNull());
+  expect(await bodies(seen, "POST")).toEqual([{ messages: [{ who: "me", text: "Add an environment check after Legal" }] }, { note: "The municipality asks for it" }]);
+});
+
+test("an assistant that can't answer leaves the message in the box; a change that no longer fits can't be sent", async () => {
+  const stuck = { ...CHANGED, changed: { ...CHANGED.changed, problems: [{ path: "", message: "The live workflow changed in the same place. Start over." }] } };
+  const seen = adminApi({
+    "GET /app/admin/workflow": () => json(stuck),
+    "POST /app/admin/workflow/ask": () => problem(503, "The assistant can't answer right now"),
+    "DELETE /app/admin/workflow/changes": () => new Response(null, { status: 204 }),
+  });
+  renderAt("/app/admin/workflow");
+  const user = userEvent.setup();
+  expect(await screen.findByText("The live workflow changed in the same place. Start over.")).toBeDefined();
+  expect(screen.getByRole("button", { name: "Send for review" })).toHaveProperty("disabled", true);
+  const box = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "What should change?" });
+  await user.type(box, "Rename Legal{Enter}");
+  expect(await screen.findByText("The assistant can't answer right now")).toBeDefined();
+  await vi.waitFor(() => expect(box.value).toBe("Rename Legal"));
+
+  await user.click(screen.getByRole("button", { name: "Start over" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Throw these changes away?" })).getByRole("button", { name: "Throw away" }));
+  await vi.waitFor(() => expect(seen.some((r) => r.method === "DELETE")).toBe(true));
+});
+
+test("a sent workflow change opens on the canvas from Change requests, with our answer", async () => {
+  const flow = { ...REQUESTED, id: "c9", kind: "change_flow", payload: { kind: "change_flow", base_version: 3, changes: ["Add stage env (Environment check)"] }, status: "rejected", review_note: "Legal already checks this" };
+  changesApi({
+    "GET /app/admin/change-requests": () => json([flow]),
+    "GET /app/admin/change-requests/c9": () => json(flow),
+    "GET /app/admin/change-requests/c9/workflow": () => json({ version: 3, before: FLOW, after: DRAWN }),
+  });
+  renderAt("/app/admin/change-requests");
+  await userEvent.setup().click(await screen.findByRole("link", { name: "Workflow: Add stage env (Environment check)" }));
+  expect(await screen.findByRole("heading", { name: "Requested change" })).toBeDefined();
+  expect(screen.getByText("Legal already checks this")).toBeDefined();
+  expect(await screen.findByRole("region", { name: "Changes asked for" })).toBeDefined();
+  expect(screen.queryByRole("textbox")).toBeNull(); // to look at only
+});
+
+test("a client admin connects their own Claude: the token shows once, in the command, for /app/mcp", async () => {
+  const made = { id: "t9", name: "Claude", created_at: "2026-12-14T09:00:00Z", last_used_at: null };
+  let tokens: object[] = [];
+  adminApi({
+    "GET /app/admin/assistant-tokens": () => json(tokens),
+    "POST /app/admin/assistant-tokens": () => ((tokens = [made]), json({ ...made, token: "zmcat_s3cret" }, 201)),
+    "DELETE /app/admin/assistant-tokens/t9": () => ((tokens = []), new Response(null, { status: 204 })),
+  });
+  renderAt("/app/admin/assistants");
+  const user = userEvent.setup();
+  expect(await screen.findByText("Change the live workflow")).toBeDefined(); // under "It can't"
+  await user.type(screen.getByRole("textbox", { name: /Token name/ }), "Claude");
+  await user.click(screen.getByRole("button", { name: "Create token" }));
+  expect(await screen.findByDisplayValue("zmcat_s3cret")).toBeDefined();
+  expect(screen.getByText(/^claude mcp add --transport http .+\/app\/mcp --header "Authorization: Bearer zmcat_s3cret"$/)).toBeDefined();
+  await user.click(await screen.findByRole("button", { name: "Revoke Claude" }));
+  await user.click(within(await screen.findByRole("dialog", { name: "Revoke Claude?" })).getByRole("button", { name: "Revoke" }));
+  await vi.waitFor(() => expect(screen.queryByDisplayValue("zmcat_s3cret")).toBeNull());
+  expect(screen.queryByText(/zmcat_s3cret/)).toBeNull(); // a dead token isn't offered
 });

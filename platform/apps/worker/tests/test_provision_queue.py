@@ -456,3 +456,50 @@ def test_a_deprovisioned_client_is_never_rebuilt(conn, monkeypatch) -> None:
     )
     assert run(conn, {two: lambda ctx: None}, client_id) == 0
     assert client(conn, client_id)["status"] == "suspended"
+
+
+def test_a_delete_step_removes_the_client_and_everything_about_it(conn) -> None:
+    """The console's Delete queues `delete` alone; once it ran, the row is gone and its steps,
+    releases and the rest went with it (on delete cascade)."""
+    client_id = new_client(conn)
+    conn.execute("update platform.clients set status = 'deleting' where id = %s", (client_id,))
+    conn.execute(
+        "insert into platform.provisioning_steps (client_id, step, seq) values (%s, 'delete', 1)",
+        (client_id,),
+    )
+    conn.execute(
+        "insert into platform.releases (client_id, version, deployment_id, workflow_sha256)"
+        " values (%s, 1, 'd1', 'sha')",
+        (client_id,),
+    )
+    ran: list[str] = []
+
+    def delete(ctx: Context) -> None:
+        ran.append(ctx.slug)
+        ctx.forget()
+
+    assert run(conn, {"delete": delete}, client_id) == 1
+    assert ran and client(conn, client_id) is None
+    for table in ("provisioning_steps", "releases"):
+        left = conn.execute(
+            f"select count(*) as n from platform.{table} where client_id = %s", (client_id,)
+        ).fetchone()
+        assert left["n"] == 0, table
+
+
+def test_a_failing_delete_stays_a_delete(conn) -> None:
+    client_id = new_client(conn)
+    conn.execute("update platform.clients set status = 'deleting' where id = %s", (client_id,))
+    conn.execute(
+        "insert into platform.provisioning_steps (client_id, step, seq, attempts)"
+        " values (%s, 'delete', 1, 4)",
+        (client_id,),
+    )
+
+    def broken(ctx: Context) -> None:
+        raise RuntimeError("Railway is down")
+
+    rewind(conn, client_id)  # past the backoff of its 4 earlier attempts
+    run(conn, {"delete": broken}, client_id)
+    assert state(conn, client_id)["delete"]["status"] == "failed"
+    assert client(conn, client_id)["status"] == "deleting"  # not `failed`: Retry finishes the job

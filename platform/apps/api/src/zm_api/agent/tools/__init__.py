@@ -19,7 +19,8 @@ an edit's `summary` is its change chip, and a done edit adds its `change_id` (th
 import copy
 import json
 import re
-from collections.abc import Awaitable, Callable, Iterator
+from collections import Counter
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from typing import Any, Literal, get_args
 from uuid import UUID
@@ -34,6 +35,7 @@ from zm_api.agent import fragments
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
+    BadRequest,
     Conflict,
     FieldError,
     Forbidden,
@@ -42,7 +44,18 @@ from zm_api.errors import (
 )
 from zm_compiler import process_key
 from zm_compiler.forms import field_schema
-from zm_schema import SchemaVersionError, audience, catalogue, flat_stages, migrate
+from zm_schema import (
+    PHASES,
+    SchemaVersionError,
+    audience,
+    catalogue,
+    coverage,
+    current_phase,
+    flat_stages,
+    migrate,
+    paths,
+    phases,
+)
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
 from zm_schema.blocks import blocks_in, is_step, stage_steps, tasks_in
@@ -61,6 +74,8 @@ from zm_schema.errors import loc_to_path
 from zm_schema.forms import submission_errors
 from zm_schema.models import (
     Approver,
+    BriefPart,
+    BriefState,
     Condition,
     FieldDef,
     FieldType,
@@ -68,7 +83,9 @@ from zm_schema.models import (
     NotifyRule,
     RuleTable,
     StatusDef,
+    Unit,
 )
+from zm_schema.versioning import upgrade
 
 Doc = dict[str, Any]
 Patch = drafts.Patch
@@ -625,6 +642,26 @@ class FlowStart(_Edit):
     """As `start_form` of add_flow."""
 
 
+class BriefItemIn(_Args):
+    id: str
+    """Stable id, e.g. `approvals_capex`: an item with the same id is replaced."""
+    part: BriefPart
+    ask: str
+    """The question, as you asked it."""
+    state: BriefState
+    """`open` until the owner answers (`answered`), accepts your default (`default`) or says it
+    doesn't apply (`not_needed`). An open item stops Publish."""
+    answer: str | None
+    """The owner's words, or the default they accepted; null while open."""
+    refs: list[str]
+    """Paths in the draft the answer became, e.g. `flows[0].stages[2]`; [] for none yet."""
+
+
+class BriefItems(_Edit):
+    items: list[BriefItemIn]
+    """Items to add or replace, by id; items not named stay as they are."""
+
+
 class FlowRef(_Edit):
     flow: str
 
@@ -1017,6 +1054,10 @@ class NewField(_Edit):
     help: str
     """Guidance shown under the field's input, and an `info` field's text (its only content):
     paragraphs, `**bold**`, `[links](https://...)`, `- ` bullets; "" = none."""
+    unit: str
+    """number, computed: what a measured value is in, from list_field_types' `units` (`sq_ft`,
+    `months`…), shown after the value ("1,200 sq ft"); never put a unit in the label. "" = none
+    (and for any other type)."""
     validate_: dict[str, Any] | None = Field(alias="validate")
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
@@ -1075,6 +1116,10 @@ class FieldChanges(_Edit):
     """Guidance shown under the field's input, and an `info` field's text (its only content):
     paragraphs, `**bold**`, `[links](https://...)`, `- ` bullets; "" = none (sending ""
     removes it)."""
+    unit: str
+    """number, computed: what a measured value is in, from list_field_types' `units` (`sq_ft`,
+    `months`…), shown after the value ("1,200 sq ft"); never put a unit in the label. "" = none
+    (sending "" removes it)."""
     validate_: dict[str, Any] | None = Field(alias="validate")
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
@@ -1356,6 +1401,16 @@ class Renumber(_Edit):
     department: str
     mapping: list[LevelMove]
     """The levels that move; the numbers after must run 1..N without a gap."""
+
+
+class DepartmentMove(_Edit):
+    from_: str = Field(alias="from")
+    """Key of the department whose people move (as the live release has it), e.g. `audit`."""
+    to: str
+    """Key of the draft's department they move to; it must exist (add_department first)."""
+    levels: list[LevelMove] | None
+    """Which level goes to which (`from_n` in `from`, `to_n` in `to`), for a split or a ladder
+    that differs; null: every level to the same number. Levels left out don't move."""
 
 
 # --- where things are in the draft --------------------------------------------------------------
@@ -2014,7 +2069,32 @@ def add_flow(doc: Doc, a: NewFlow) -> Patch:
         "stages": [a.first_stage.model_dump(exclude_none=True)],
     }
     form = _start_form(doc, a.start_form, a.case_label)
-    return [*form, {"op": "add", "path": "/flows/-", "value": flow}]
+    # #351: with its list page, nav item and case page, in the same change
+    return with_object_views(doc, [*form, {"op": "add", "path": "/flows/-", "value": flow}])
+
+
+def set_brief(doc: Doc, a: BriefItems) -> Patch:
+    """#352: the brief's items upserted by id, in their order; new ones at the end."""
+    items = [dict(i) for i in doc.get("brief", {}).get("items", [])]
+    at = {item["id"]: n for n, item in enumerate(items)}
+    for item in a.items:
+        value = item.model_dump(exclude_none=True)
+        if item.id in at:
+            items[at[item.id]] = value
+        else:
+            at[item.id] = len(items)
+            items.append(value)
+    return [{"op": "add", "path": "/brief", "value": {**doc.get("brief", {}), "items": items}}]
+
+
+async def get_brief(ctx: ClientContext, _: NoArgs) -> Result:
+    doc, sha = await _draft(ctx)
+    items = doc.get("brief", {}).get("items", [])
+    still = [i["id"] for i in items if i.get("state", "open") == "open"]
+    summary = f"The brief: {len(items)} items, {len(still)} open" + (
+        f" ({', '.join(still)})" if still else ""
+    )
+    return _ok(summary, {"items": items}, draft_sha256=sha)
 
 
 def update_flow(doc: Doc, a: FlowChanges) -> Patch:
@@ -2771,7 +2851,64 @@ def renumber_levels(doc: Doc, a: Renumber) -> Patch:
         )
     done = copy.deepcopy(doc)
     _renumber(done, a.department, move)
+    moves = _renumbered_moves(doc, a.department, move)
+    if moves != doc["org"].get("moves", []):
+        done["org"]["moves"] = moves
     return jsonpatch.make_patch(doc, done).patch
+
+
+def _org_place(department: str, level: int | None = None) -> Doc:
+    return {"department": department, **({} if level is None else {"level": level})}
+
+
+def _renumbered_moves(doc: Doc, key: str, move: dict[int, int]) -> list[Doc]:
+    """The draft's org moves after renumbering `key` by `move` (issue 332): the people at each live
+    level of `key` go to its new number. A move into `key` follows the renumbering; one that
+    comes back to where it started is dropped (nothing moves)."""
+    moves = copy.deepcopy(doc["org"].get("moves", []))
+    for m in moves:
+        whole = m["from"].get("level") is None
+        if whole and key in (m["from"]["department"], m["to"]["department"]):
+            raise UnprocessableContent(
+                f"Every level of {m['from']['department']} moves to {m['to']['department']} at the"
+                " same number: give the levels with move_department first, then renumber"
+            )
+    origin = {m["from"]["level"] for m in moves if m["from"]["department"] == key}
+    for m in moves:
+        if m["to"]["department"] == key:
+            m["to"]["level"] = move.get(m["to"]["level"], m["to"]["level"])
+    for lv in _dept(doc, key)["levels"]:
+        n = lv["n"]
+        if n not in origin and move.get(n, n) != n:  # its people are still at n
+            moves.append({"from": _org_place(key, n), "to": _org_place(key, move[n])})
+    return [m for m in moves if m["from"] != m["to"]]
+
+
+def move_department(doc: Doc, a: DepartmentMove) -> Patch:
+    """Org moves for a merge, split or replacement (issue 332): the people of department `from` (the
+    live release's) go to `to` (the draft's) when the draft is published. Replaces any move the
+    draft already has from `from`."""
+    target = {lv["n"] for lv in _dept(doc, a.to)["levels"]}
+    kept = [m for m in doc["org"].get("moves", []) if m["from"]["department"] != a.from_]
+    if a.levels is None:
+        if a.from_ == a.to:
+            raise UnprocessableContent(f"Nothing moves: '{a.from_}' to itself")
+        new = [{"from": _org_place(a.from_), "to": _org_place(a.to)}]
+    else:
+        new, seen = [], set()
+        for lm in a.levels:
+            if lm.from_n in seen:
+                raise UnprocessableContent(f"Level {lm.from_n} is moved twice")
+            seen.add(lm.from_n)
+            if lm.to_n not in target:
+                raise UnprocessableContent(f"{a.to} has no level {lm.to_n}")
+            if a.from_ != a.to or lm.from_n != lm.to_n:
+                new.append(
+                    {"from": _org_place(a.from_, lm.from_n), "to": _org_place(a.to, lm.to_n)}
+                )
+        if not new:
+            raise UnprocessableContent(f"Nothing moves: every level of '{a.from_}' stays")
+    return [{"op": "add", "path": "/org/moves", "value": kept + new}]
 
 
 def _threshold_uses(doc: Doc, key: str) -> list[str]:
@@ -3094,6 +3231,11 @@ def _picks_from(a: NewField | FieldChanges) -> Doc:
     return out
 
 
+def _unit_said(a: NewField | FieldChanges) -> str:
+    """A field's unit in its change's words, " (unit: sq ft)"; "" without one (issue 339)."""
+    return f" (unit: {unit_words(a.unit)})" if a.unit else ""
+
+
 def add_field(doc: Doc, a: NewField) -> Patch:
     field = a.model_dump(
         exclude={"key", "validate_", "visible_if", "required_if", "lookup", "options_from"}
@@ -3101,7 +3243,10 @@ def add_field(doc: Doc, a: NewField) -> Patch:
     field |= _field_rules(a)
     # S3-56: checked by the draft's validation; unset ones not written
     field |= {k: v for k, v in _picks_from(a).items() if v is not None}
-    for empty in ("options", "template_rows", "seed_from", "formula", "help", *_field_rules(a)):
+    for empty in (
+        *("options", "template_rows", "seed_from", "formula", "help", "unit"),
+        *_field_rules(a),
+    ):
         if not field[empty]:
             del field[empty]
     return _new_field(doc, a.key, field)
@@ -3130,7 +3275,7 @@ def update_field(doc: Doc, a: FieldChanges) -> Patch:
     values = a.model_dump(
         exclude={"key", "validate_", "visible_if", "required_if", "lookup", "options_from"}
     )
-    for unset in ("seed_from", "formula", "help"):  # "" = none: removed, never stored empty
+    for unset in ("seed_from", "formula", "help", "unit"):  # "" = none: removed, never empty
         values[unset] = values[unset] or None
     return _set(_field(doc, a.key), doc["fields"][a.key], values | _field_rules(a) | _picks_from(a))
 
@@ -3224,11 +3369,204 @@ def set_nav(doc: Doc, a: Nav) -> Patch:
     return [{"op": "add", "path": "/apps/nav", "value": a.model_dump()["items"]}]
 
 
+# --- #351: a flow's pages and a department's page, from the templates' recipes -------------------
+
+CARDS_UP_TO = 8  # stages: a flow with more is a table (configure.md's list page recipe)
+SHORT_TYPES = frozenset(
+    {"text", "number", "currency", "percent", "date", "select", "yes_no", "user"}
+)
+"""Start fields short enough for a list column or the case header."""
+LIST_TABS = [
+    {"kind": "open_cases", "label": "Active"},
+    {"kind": "awaiting_me"},
+    {"kind": "done", "label": "Completed"},
+    {"kind": "closed", "label": "Closed"},
+]
+
+
+def _start_fields(doc: Doc, flow: Doc) -> list[str]:
+    """The flow's start form fields of a short type, in form order."""
+    form = doc.get("forms", {}).get(flow.get("start", {}).get("form"), {})
+    ids = [c["field"] for s in form.get("sections", []) for r in s["rows"] for c in r]
+    fields = doc.get("fields", {})
+    return [i for i in dict.fromkeys(ids) if fields.get(i, {}).get("type") in SHORT_TYPES]
+
+
+def _free_key(doc: Doc, *wanted: str, adding: Collection[str] = ()) -> str:
+    """The first of `wanted` that is a page key the draft doesn't have, nor `adding` (keys the
+    same patch adds before it); the last one numbered."""
+    taken = {p["key"] for p in doc.get("apps", {}).get("pages", [])} | set(adding)
+    ok = [w for w in wanted if re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", w)]
+    for w in ok:
+        if w not in taken:
+            return w
+    base = ok[-1] if ok else "page"
+    return next(f"{base}_{n}" for n in range(2, 1000) if f"{base}_{n}" not in taken)
+
+
+def _slug(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")
+
+
+def _list_pages(doc: Doc, flow: str) -> list[str]:
+    """Keys of the pages listing all of `flow`'s cases (#350's `flow_list_page`)."""
+    first = doc["flows"][0]["key"] if doc.get("flows") else None
+    return [
+        p["key"]
+        for p in doc.get("apps", {}).get("pages", [])
+        if p.get("department") is None
+        and any(
+            b.get("block") == "case_table"
+            and b.get("props", {}).get("flow", first) == flow
+            and b.get("props", {}).get("stages") is None  # `[]` shows no case (#370)
+            for r in p.get("regions", {}).values()
+            for b in r
+        )
+    ]
+
+
+def object_views(doc: Doc, flow_key: str) -> Patch:
+    """What `flow_key` lacks of its list page (a case_table of all its cases), the nav item to it
+    and its case page. Its first case page (the one the app opens) is repaired: filled when it
+    has no block, given a case_header above its blocks when it has none. Other pages it has are
+    kept as they are. Props as matrix-retail's Sites and Site pages."""
+    fi = _flow(doc, flow_key)
+    flow = doc["flows"][fi]
+    apps = doc.get("apps", {})
+    pages, nav = apps.get("pages", []), apps.get("nav", [])
+    shown = _start_fields(doc, flow)
+    title = next((f for f in shown if doc["fields"][f]["type"] == "text"), None)
+    others = [f for f in shown if f != title]
+    noun = _slug(flow.get("case_label", "")) or _slug(flow_key)
+    plural = flow.get("case_label", flow_key).strip()
+    plural = plural if plural.endswith("s") else f"{plural}s"
+    patch: Patch = []
+    added: list[str] = []  # page keys this patch adds, so a later one can't take them (#371 review)
+    lists = _list_pages(doc, flow_key)
+    if not lists:
+        key = _free_key(doc, f"{noun}s", f"{flow_key}_list")
+        added.append(key)
+        table: Doc = {
+            "flow": flow_key,
+            "columns": ["code", title or "title", *others[:1], "stage", "status", "open_tasks"],
+            "tabs": copy.deepcopy(LIST_TABS),
+        }
+        if len(flat_stages(doc, flow)) <= CARDS_UP_TO:
+            table |= {"view": "cards", "subtitle_fields": others[:1]}
+        # `flow` set: remove_flow takes the page along
+        main = [{"block": "case_table", "props": table}]
+        page = {"key": key, "layout": "standard", "flow": flow_key, "regions": {"main": main}}
+        patch.append({"op": "add", "path": "/apps/pages/-", "value": page})
+        lists = [key]
+    if not {n["page"] for n in nav} & set(lists):
+        # after the last item opening a page that isn't a department's: lists come before those
+        plain = {p["key"] for p in pages if p.get("department") is None} | {lists[0]}
+        at = max((i + 1 for i, n in enumerate(nav) if n["page"] in plain), default=len(nav))
+        item = {"page": lists[0], "label": plural, "visible_to": ["*"]}
+        patch.append({"op": "add", "path": _ptr("apps", "nav", at), "value": item})
+    header: Doc = {"fields": others[:2]}
+    if title is not None:
+        header = {"title_field": title, **header}
+    regions: Doc = {
+        "header": [{"block": "case_header", "props": header}],
+        "overview": [{"block": "case_fields"}],
+        "tasks": [{"block": "case_tasks"}],
+    }
+    # the page the app opens for the flow: its first case page (Shell's casePageFor)
+    at = next(
+        (i for i, p in enumerate(pages) if p.get("layout") == "case" and p.get("flow") == flow_key),
+        None,
+    )
+    if at is None:
+        key = _free_key(doc, noun, f"{flow_key}_case", adding=added)
+        page = {"key": key, "layout": "case", "flow": flow_key, "regions": regions}
+        patch.append({"op": "add", "path": "/apps/pages/-", "value": page})
+    elif not _has_case_header(pages[at]):
+        # an empty case page drew a blank screen (issue 350 comment): fill it, or put the header
+        # above the blocks it has
+        placed = pages[at].get("regions") or {}
+        if not any(placed.values()):
+            patch.append(
+                {"op": "add", "path": _ptr("apps", "pages", at, "regions"), "value": regions}
+            )
+        else:
+            top = [*regions["header"], *(placed.get("header") or [])]
+            patch.append(
+                {"op": "add", "path": _ptr("apps", "pages", at, "regions", "header"), "value": top}
+            )
+    return patch
+
+
+def _has_case_header(page: Doc) -> bool:
+    header = (page.get("regions") or {}).get("header") or []
+    return any(isinstance(b, dict) and b.get("block") == "case_header" for b in header)
+
+
+def with_object_views(doc: Doc, patch: Patch) -> Patch:
+    """`patch`, then the pages of each flow it adds: one change, so one undo takes them all."""
+    after = jsonpatch.apply_patch(doc, patch)
+    had = {f["key"] for f in doc.get("flows", [])}
+    for flow in [f["key"] for f in after["flows"] if f["key"] not in had]:
+        views = object_views(after, flow)
+        after = jsonpatch.apply_patch(after, views)
+        patch = [*patch, *views]
+    return patch
+
+
+def add_object_views(doc: Doc, a: FlowRef) -> Patch:
+    return object_views(doc, a.flow)
+
+
+def add_department_page(doc: Doc, a: DepartmentRef) -> Patch:
+    """The department page recipe (configure.md): a kpi_strip of its stages, the team's tasks and
+    a case_table of its stages, the stage pipeline; and the nav item, visible to it. Over the
+    first flow it owns stages in. Kept as it is when it has both."""
+    depts = doc["org"]["departments"]
+    di = _index(depts, a.key, "department")
+    dept = depts[di]
+    owned = [
+        (f["key"], [s["key"] for s in flat_stages(doc, f) if s.get("department") == a.key])
+        for f in doc["flows"]
+    ]
+    flow, stages = next(((f, st) for f, st in owned if st), (None, []))
+    if flow is None:
+        raise UnprocessableContent(f"Department '{a.key}' owns no stage: its page has no cases")
+    apps = doc.get("apps", {})
+    own = [p["key"] for p in apps.get("pages", []) if p.get("department") == a.key]
+    patch: Patch = []
+    if not own:
+        tiles = [{"kind": "in_stage", "stage": st} for st in stages[:3]]
+        tiles.append({"kind": "awaiting_me"})
+        if len(tiles) < 3:
+            tiles.append({"kind": "overdue"})
+        page = {
+            "key": _free_key(doc, a.key, f"{_slug(a.key)}_page", "department"),
+            "layout": "standard",
+            "department": a.key,
+            "regions": {
+                "hero": [{"block": "kpi_strip", "props": {"flow": flow, "tiles": tiles}}],
+                "main": [
+                    {"block": "task_inbox", "props": {"scope": "team"}},
+                    {"block": "case_table", "props": {"flow": flow, "stages": stages}},
+                ],
+                "aside": [{"block": "stage_pipeline", "props": {"flow": flow}}],
+            },
+        }
+        patch.append({"op": "add", "path": "/apps/pages/-", "value": page})
+        own = [page["key"]]
+    if not {n["page"] for n in apps.get("nav", [])} & set(own):
+        item = {"page": own[0], "label": dept["name"], "visible_to": [a.key]}
+        patch.append({"op": "add", "path": "/apps/nav/-", "value": item})
+    return patch
+
+
 # --- reads ---------------------------------------------------------------------------------------
 
 
 async def _draft(ctx: ClientContext) -> tuple[Doc, str]:
-    """The draft and the sha256 an edit names to say it read this one."""
+    """The draft (or the caller's working copy) and the sha256 an edit names to say it read it."""
+    if ctx.working is not None:
+        return await ctx.working.read()
     async with ctx.db.connect() as conn:
         return await drafts.read(conn)
 
@@ -3253,6 +3591,7 @@ def overview(doc: Doc) -> Doc:
             for d in doc["org"]["departments"]
         ],
         "roles": [{**r, "used_by": uses.get(r["key"], [])} for r in doc["org"].get("roles", [])],
+        "org_moves": doc["org"].get("moves", []),
         "flows": [
             {
                 "key": f["key"],
@@ -3490,8 +3829,9 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -
         ctx,
         author,
         "import_fragment",
-        lambda doc: (
-            fragments.plan(doc, src if s.draft is False else doc, a.pick, a.into, a.prefix).patch
+        lambda doc: with_object_views(  # #351: a flow comes with its pages
+            doc,
+            fragments.plan(doc, src if s.draft is False else doc, a.pick, a.into, a.prefix).patch,
         ),
         summary,
         draft_sha256=a.draft_sha256,
@@ -3519,9 +3859,18 @@ async def get_page(ctx: ClientContext, a: PageRef) -> Result:
     return _ok(f"Page {a.page}", _page(doc, a.page)[1], draft_sha256=sha)
 
 
+UNITS_FOR = ["number", "computed"]  # issue 339: the types a `unit` goes on
+
+
+def unit_words(unit: str) -> str:
+    """A unit as a change's words say it: `sq_ft` → "sq ft" (issue 339)."""
+    return unit.replace("_", " ")
+
+
 async def list_field_types(_ctx: ClientContext, _: NoArgs) -> Result:
     types = [{"type": t, "v1_renders": t in drafts.FILLABLE} for t in get_args(FieldType)]
-    return _ok("Field types", types)
+    units = [{"unit": u, "reads": unit_words(u)} for u in get_args(Unit)]
+    return _ok("Field types", {"types": types, "units": units, "units_for": UNITS_FOR})
 
 
 async def list_connectors(ctx: ClientContext, _: NoArgs) -> Result:
@@ -3606,16 +3955,87 @@ async def get_block_manifest(_ctx: ClientContext, a: BlockName) -> Result:
     return _ok(f"Block {a.block}", {**manifest, "goes_in": _goes_in(a.block)})
 
 
+def _upgraded(doc: Doc) -> Doc:
+    """A draft of an older schema as it would upgrade; one that can't, as it is."""
+    try:
+        return upgrade(doc)
+    except (SchemaVersionError, ValueError, TypeError):
+        return doc
+
+
+def _gaps(doc: Doc, proved: set[str] | None = None) -> list[Doc]:
+    """The draft's coverage gaps (#350), errors first, each naming the tool that closes it; with
+    `proved`, the paths no sandbox run on it took (#354)."""
+    return [g.as_dict() for g in coverage(_upgraded(doc), proved)]
+
+
+async def _proved(ctx: ClientContext, sha: str) -> set[str] | None:
+    """The path ids the runs on this draft took (#354); None on a client admin's working copy,
+    which no run is recorded on (and whose reads never touch the client's database)."""
+    if ctx.working is not None:
+        return None
+    async with ctx.db.connect() as conn:
+        return await drafts.proved(conn, sha)
+
+
+def _open_items(doc: Doc) -> list[Doc]:
+    """The brief's open items (#352), to ask the owner in one message."""
+    brief = doc.get("brief")
+    items = brief.get("items") if isinstance(brief, dict) else None
+    return [
+        {k: i.get(k) for k in ("id", "part", "ask")}
+        for i in (items if isinstance(items, list) else [])
+        if isinstance(i, dict) and i.get("state", "open") == "open"
+    ]
+
+
+async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
+    """#353: the phase to work on, every phase's gaps, and the brief's open items to ask."""
+    doc, sha = await _draft(ctx)
+    doc = _upgraded(doc)
+    proved = await _proved(ctx, sha)
+    found = coverage(doc, proved)
+    errors = sum(g.severity == "error" for g in found)
+    phase, ask = current_phase(found), _open_items(doc)
+    if not found:
+        summary = "Nothing is missing"
+    else:
+        summary = f"{len(found)} things missing, {errors} of them stopping Publish"
+    if phase is not None:
+        summary += f"; work on phase {phase}, {PHASES[phase - 1]}"
+    if ask:
+        summary += f"; ask the owner {len(ask)} open questions in one message"
+    out: Result = {
+        "ok": True,
+        "summary": summary,
+        "phase": phase,
+        "phases": phases(found),
+        "ask": ask,
+        "gaps": [g.as_dict() for g in found],
+        "draft_sha256": sha,
+    }
+    if proved is not None:
+        # #354: a skeleton script per path not simulated yet, to fill in and run
+        try:
+            out["scripts"] = [p.as_dict() for p in paths.paths(doc) if p.id not in proved]
+        except (AttributeError, KeyError, TypeError, ValueError):
+            out["scripts"] = []
+    return out
+
+
 async def validate_draft(ctx: ClientContext, _: NoArgs) -> Result:
     errors = await drafts.validate_draft(ctx)
+    doc, sha = await _draft(ctx)
+    gaps = _gaps(doc, await _proved(ctx, sha))
     if not errors:
-        out: Result = {"ok": True, "summary": "The draft is valid"}
-        # advice Publish doesn't refuse: a watch no stage can set off (issue 249)
+        out: Result = {"ok": True, "summary": "The draft is valid", "gaps": gaps}
+        # advice: a watch no stage can set off (issue 249), what the draft is missing (#350)
         if warnings := await drafts.draft_warnings(ctx):
             out["warnings"] = [w.model_dump() for w in warnings]
         return out
     found = [e.model_dump() for e in errors]
-    return {"ok": False, "summary": f"{len(errors)} problems in the draft", "errors": found}
+    summary = f"{len(errors)} problems in the draft"
+    return {"ok": False, "summary": summary, "errors": found, "gaps": gaps}
 
 
 async def diff_vs_live(ctx: ClientContext, _: NoArgs) -> Result:
@@ -3635,16 +4055,24 @@ class CaseScript(_Args):
 NO_SANDBOX = "The sandbox engine isn't set up here; Publish still checks the draft itself"
 
 
-async def _compiled(ctx: ClientContext) -> tuple[Doc, Any]:
-    """The draft compiled as Publish compiles it (published fields, migration decisions)."""
+async def _compiled_draft(ctx: ClientContext) -> tuple[Doc, Any, Doc, str]:
+    """The draft compiled as Publish compiles it (published fields, migration decisions), with
+    the draft and its sha256 read in the same statement: a proof (#354) names the draft that ran,
+    even when an edit lands while the sandbox runs it (#372 review)."""
     from zm_api import decisions, publish  # publish imports drafts, which these tools use
 
     async with ctx.db.connect() as conn:
-        draft = await drafts._draft(conn)
+        draft, sha = await drafts.read(conn)
         published = await releases.published_fields(conn)
         decided = await decisions.load(conn)
     wf, release = publish._compile(ctx.client.slug, draft, published, decided)
-    return wf.model_dump(mode="json", by_alias=True, exclude_unset=True), release
+    return wf.model_dump(mode="json", by_alias=True, exclude_unset=True), release, draft, sha
+
+
+async def _compiled(ctx: ClientContext) -> tuple[Doc, Any]:
+    """The draft compiled as Publish compiles it."""
+    workflow, release, _, _ = await _compiled_draft(ctx)
+    return workflow, release
 
 
 async def check_publish(ctx: ClientContext, _: NoArgs) -> Result:
@@ -3658,22 +4086,50 @@ async def check_publish(ctx: ClientContext, _: NoArgs) -> Result:
     return {"ok": False, "summary": "The process engine refused the draft", "engine": found}
 
 
+async def _record(
+    ctx: ClientContext,
+    sha: str,
+    kind: str,
+    flow: str | None,
+    script: Any,
+    took: list[str],
+    ok: bool,
+) -> None:
+    """A proof record (#354): the run and the path ids it took, on the draft it ran."""
+    async with ctx.db.begin() as conn:
+        await drafts.record_check(conn, sha, kind, flow, script, took, ok, None)
+
+
 async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
-    workflow, release = await _compiled(ctx)
+    workflow, release, doc, sha = await _compiled_draft(ctx)
     engine = sandbox.client()
     if engine is None:
         return {"ok": False, "summary": NO_SANDBOX}
+    script = a.script.model_dump()
     try:
         trace = await sandbox.simulate(engine, ctx.client.slug, workflow, release, a.flow, a.script)
+    except BadRequest:
+        await _record(ctx, sha, "simulate", a.flow, script, [], False)  # it proved nothing
+        raise
     finally:
         await engine.aclose()
-    return _ok(f"A case of '{a.flow}' walked on the sandbox", trace.model_dump())
+    run = paths.Run(
+        flow=a.flow,
+        activities=trace.activities,
+        outcomes=[(s.task, s.outcome) for s in trace.steps],
+        case_status=trace.case_status,
+    )
+    took = paths.taken(doc, run)
+    await _record(ctx, sha, "simulate", a.flow, script, took, True)
+    return _ok(
+        f"A case of '{a.flow}' walked on the sandbox", {**trace.model_dump(), "proved": took}
+    )
 
 
 async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
-    if a.key not in (await _draft(ctx))[0].get("rules", {}):
+    _, release, doc, sha = await _compiled_draft(ctx)
+    if a.key not in doc.get("rules", {}):
         raise NotFound(f"No rule table '{a.key}' in the draft")
-    _, release = await _compiled(ctx)
     engine = sandbox.client()
     if engine is None:
         return {"ok": False, "summary": NO_SANDBOX}
@@ -3681,6 +4137,7 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
         found = await sandbox.test_rule(engine, ctx.client.slug, release, a.key, a.values)
     finally:
         await engine.aclose()
+    await _record(ctx, sha, "rule_test", None, {"key": a.key, "values": a.values}, [], True)
     said = f"Row {found['row']} matched" if found["row"] else "No row matched"
     return _ok(f"{said} in rule table '{a.key}'", found)
 
@@ -3796,34 +4253,122 @@ async def _no_open_cases(ctx: ClientContext, a: FlowRef) -> str:
     return ". " + ". ".join(parts) if parts else ""
 
 
+async def _people_at(ctx: ClientContext, department: str) -> Counter[int]:
+    """Level → how many people hold it in `department` now (live numbers)."""
+    async with ctx.db.connect() as conn:
+        found = await conn.execute(
+            text("select level from app.memberships where department = :d"), {"d": department}
+        )
+        return Counter(r[0] for r in found)
+
+
+def _per_level(counts: Mapping[int, int]) -> str:
+    return ", ".join(f"{c} at L{n}" for n, c in sorted(counts.items()) if c)
+
+
+def _moves_away(doc: Doc, key: str) -> Callable[[int], bool]:
+    """Whether the draft's org moves take the people at live level n of `key` somewhere."""
+    froms = [m["from"] for m in doc["org"].get("moves", []) if m["from"]["department"] == key]
+    whole = any(f.get("level") is None for f in froms)
+    levels = {f["level"] for f in froms if f.get("level") is not None}
+    return lambda n: whole or n in levels
+
+
 async def _renumber_note(ctx: ClientContext, a: Renumber) -> str:
-    """People and open tasks stay on the old numbers (nothing migrates them): name them."""
+    """People and open tasks at the renumbered levels move with them at publish (issue 332, the org
+    moves the edit writes): name them."""
     moved = sorted(m.from_n for m in a.mapping if m.from_n != m.to_n)
     if not moved:
         return ""
-    async with ctx.db.connect() as conn:
-        found = await conn.execute(
-            text("select level from app.memberships where department = :d"), {"d": a.department}
-        )
-        levels = [r[0] for r in found]
-    people = [(n, levels.count(n)) for n in moved if n in levels]
+    levels = await _people_at(ctx, a.department)
+    people = [(n, levels[n]) for n in moved if levels.get(n)]
     tasks = []
     for n in moved:
-        found = await ctx.operaton.all_tasks({"candidateGroups": [f"{a.department}__L{n}"]})
+        query = {"candidateGroups": [f"{a.department}__L{n}"], "includeAssignedTasks": True}
+        found = await ctx.operaton.all_tasks(query)
         if found:
             tasks.append((n, len(found)))
     notes = []
     if people:
         at = ", ".join(f"L{n}" for n, _ in people)
-        notes.append(
-            f"{sum(c for _, c in people)} people at {at} (re-assign them on People after"
-            " publishing)"
-        )
+        notes.append(f"{sum(c for _, c in people)} people at {at}")
     if tasks:
         notes.append(
             f"{sum(c for _, c in tasks)} open tasks at " + ", ".join(f"L{n}" for n, _ in tasks)
         )
-    return f" Not moved: {'; '.join(notes)}" if notes else ""
+    return f" Moved with their levels when the owner publishes: {'; '.join(notes)}" if notes else ""
+
+
+async def _people_leave_department(ctx: ClientContext, a: DepartmentRef) -> str:
+    """Issue 332: a department can't go while people are in it, unless an org move takes them."""
+    counts = await _people_at(ctx, a.key)
+    if not counts:
+        return ""
+    doc = (await _draft(ctx))[0]
+    away = _moves_away(doc, a.key)
+    left = {n: c for n, c in counts.items() if not away(n)}
+    if left:
+        raise UnprocessableContent(
+            f"Department '{a.key}' still has {sum(left.values())} people ({_per_level(left)}):"
+            " move them first with move_department (into a department of the draft, level for"
+            " level) or renumber_levels, then remove it"
+        )
+    return f" Its {sum(counts.values())} people move as the org moves say when the owner publishes"
+
+
+async def _people_on_removed_levels(ctx: ClientContext, a: Levels) -> str:
+    """Issue 332: fewer levels can't drop one people hold, unless an org move takes them."""
+    doc = (await _draft(ctx))[0]
+    gone = range(len(a.levels) + 1, len(_dept(doc, a.department)["levels"]) + 1)
+    if not gone:
+        return ""
+    counts = await _people_at(ctx, a.department)
+    away = _moves_away(doc, a.department)
+    left = {n: counts[n] for n in gone if counts.get(n) and not away(n)}
+    if left:
+        raise UnprocessableContent(
+            f"{a.department} {', '.join(f'L{n}' for n in left)} still"
+            f" {'has' if sum(left.values()) == 1 else 'have'} people ({_per_level(left)}):"
+            " move them first with renumber_levels or move_department, then set fewer levels"
+        )
+    return ""
+
+
+async def _department_move_note(ctx: ClientContext, a: DepartmentMove) -> str:
+    """Issue 332: `from` names a department the live release has or someone still holds; without
+    levels, each of its levels must exist in `to`. Says who moves."""
+    counts = await _people_at(ctx, a.from_)
+    async with ctx.db.connect() as conn:
+        live = await releases.active_release(conn)
+    live_levels = {
+        lv["n"]
+        for d in (live.workflow["org"]["departments"] if live else [])
+        if d["key"] == a.from_
+        for lv in d["levels"]
+    }
+    known = live_levels | set(counts)
+    if not known:
+        raise UnprocessableContent(
+            f"Nobody is in '{a.from_}' and the live release has no such department: nothing moves"
+        )
+    if a.levels is None:
+        target = {lv["n"] for lv in _dept((await _draft(ctx))[0], a.to)["levels"]}
+        if missing := sorted(known - target):
+            raise UnprocessableContent(
+                f"{a.to} has no level {', '.join(map(str, missing))}: say where each level of"
+                f" {a.from_} goes with `levels`"
+            )
+        moving = counts
+    else:
+        if unknown := [lm.from_n for lm in a.levels if lm.from_n not in known]:
+            raise UnprocessableContent(
+                f"'{a.from_}' has no level {unknown[0]} in the live release and nobody holds it"
+            )
+        moving = Counter({lm.from_n: counts.get(lm.from_n, 0) for lm in a.levels})
+    total = sum(moving.values())
+    if not total:
+        return " Nobody holds these levels now"
+    return f" {total} people move when the owner publishes ({_per_level(moving)})"
 
 
 # --- the registry --------------------------------------------------------------------------------
@@ -3864,6 +4409,12 @@ TOOLS: dict[str, Tool] = {
     "get_task": Tool(
         "One task (or a rule or start-case step) as the draft holds it.", TaskRef, read=get_task
     ),
+    "get_brief": Tool(
+        "The brief (#352): what you asked the owner about their process and the answers, by"
+        " part, each `open`, `answered`, `default` or `not_needed`.",
+        NoArgs,
+        read=get_brief,
+    ),
     "get_rule_table": Tool(
         "One rule table as the draft holds it, every row: read it before set_rule_table, which"
         " replaces the whole table.",
@@ -3889,7 +4440,8 @@ TOOLS: dict[str, Tool] = {
     ),
     "list_field_types": Tool(
         "The field types a field can have (the §09 catalogue; no other type exists), each with"
-        " whether the app can fill it yet.",
+        " whether the app can fill it yet, and the units a number or computed field can be in"
+        " (no other unit exists).",
         NoArgs,
         read=list_field_types,
     ),
@@ -3927,9 +4479,12 @@ TOOLS: dict[str, Tool] = {
     ),
     "remove_department": Tool(
         "Remove a department. Refused while anything uses it (performers, approval chains, stages,"
-        " audiences, pages, menu items); the refusal lists every use.",
+        " audiences, pages, menu items); the refusal lists every use. Refused too while people"
+        " are in it and no org move takes them (move_department first): the refusal counts them"
+        " per level.",
         DepartmentRef,
         edit=remove_department,
+        check=_people_leave_department,
         summary=lambda a: f"Removed department: {a.key}",
         strict=False,
     ),
@@ -4067,23 +4622,38 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "set_levels": Tool(
-        "Replace a department's level ladder: each level's name and which cases it sees.",
+        "Replace a department's level ladder: each level's name and which cases it sees. Fewer"
+        " levels is refused while people hold a level that goes and no org move takes them"
+        " (renumber_levels or move_department first).",
         Levels,
         edit=set_levels,
+        check=_people_on_removed_levels,
         summary=lambda a: f"Levels of {a.department}: {', '.join(lv.name for lv in a.levels)}",
         explain=explain_levels,
     ),
     "renumber_levels": Tool(
         "Renumber a department's levels (a permutation of 1..N): rewrites the ladder and every"
-        " performer, approval step and audience that names them. People and open tasks are not"
-        " moved: the result lists them, to re-assign on People after publishing. Refused when the"
-        " levels change order while a threshold (level n or above) names the department."
-        " Confirm with the owner first.",
+        " performer, approval step and audience that names them, and writes the org moves that"
+        " take the people at each level, and their open tasks, to its new number when the owner"
+        " publishes (the result counts them). Refused when the levels change order while a"
+        " threshold (level n or above) names the department. Confirm with the owner first.",
         Renumber,
         edit=renumber_levels,
         summary=lambda a: f"Renumbered levels of {a.department}",
         explain=explain_renumber,
         check=_renumber_note,
+        strict=False,
+    ),
+    "move_department": Tool(
+        "Move the people of a department, and their open tasks, to another department when the"
+        " owner publishes (a merge, split or replacement): writes org moves. `from` is the live"
+        " release's department, `to` one in the draft (add_department first); `levels` says"
+        " which level goes to which, null every level to the same number. Then remove_department"
+        " `from` if it goes. Replaces any move from `from`. Confirm with the owner first.",
+        DepartmentMove,
+        edit=move_department,
+        summary=lambda a: f"People of {a.from_} move to {a.to}",
+        check=_department_move_note,
         strict=False,
     ),
     # flow
@@ -4147,10 +4717,38 @@ TOOLS: dict[str, Tool] = {
         " with add_stage.",
         NewFlow,
         edit=add_flow,
-        summary=lambda a: (
-            f'Added flow: {a.name}. Add its case page: set_page with layout "case"'
-            f' and flow "{a.key}"'
-        ),
+        summary=lambda a: f"Added flow: {a.name}, with its list page, menu item and case page",
+        strict=False,
+    ),
+    "add_object_views": Tool(
+        "Give a flow what it lacks of its pages (add_flow and import_fragment already do): the"
+        " list page (a case_table of all its cases with the Active, Awaiting me, Completed and"
+        " Closed tabs; cards up to 8 stages), the menu item to it and the case page. It also"
+        " repairs the case page the app opens: one with no block is filled (header, fields,"
+        " tasks), one without a case_header gets it above its blocks. Other pages it has stay as"
+        " they are; adjust them with set_page and place_block.",
+        FlowRef,
+        edit=add_object_views,
+        summary=lambda a: f"Pages for flow {a.flow}",
+        strict=False,
+    ),
+    "add_department_page": Tool(
+        "Give a department that owns stages its page and menu item, if it lacks them: a"
+        " kpi_strip of its stages, the team's task_inbox and a case_table of its stages, and the"
+        " stage_pipeline; the menu item is visible to the department.",
+        DepartmentRef,
+        edit=add_department_page,
+        summary=lambda a: f"Department page for {a.key}",
+        strict=False,
+    ),
+    "set_brief": Tool(
+        "Add or replace brief items by id: each question you ask the owner (`part` names what it"
+        " is about), its state and the answer, and the draft paths it became (`refs`). Record a"
+        " question as `open` when you ask it and update it when answered; an open item stops"
+        " Publish.",
+        BriefItems,
+        edit=set_brief,
+        summary=lambda a: "Brief: " + ", ".join(f"{i.id} {i.state}" for i in a.items),
         strict=False,
     ),
     "update_flow": Tool(
@@ -4543,7 +5141,7 @@ TOOLS: dict[str, Tool] = {
         " required (required_if); place it on a form with arrange_form.",
         NewField,
         edit=add_field,
-        summary=lambda a: f"Added: {a.label}",
+        summary=lambda a: f"Added: {a.label}{_unit_said(a)}",
         strict=False,  # free-form rules: checked by the draft's validation
     ),
     "add_list": Tool(
@@ -4568,7 +5166,7 @@ TOOLS: dict[str, Tool] = {
         " empty options or a null rule clears it. Its key and type never change.",
         FieldChanges,
         edit=update_field,
-        summary=lambda a: f"Updated field: {a.key}",
+        summary=lambda a: f"Updated field: {a.key}{_unit_said(a)}",
         strict=False,  # free-form rules: checked by the draft's validation
     ),
     "remove_field": Tool(
@@ -4711,9 +5309,26 @@ TOOLS: dict[str, Tool] = {
     ),
     # checks
     "validate_draft": Tool(
-        "Every problem in the draft, each with its path; ok when there is none.",
+        "Every problem in the draft, each with its path; ok when there is none. `gaps` lists"
+        " what the draft is missing, as next_steps does.",
         NoArgs,
         read=validate_draft,
+    ),
+    "next_steps": Tool(
+        "The build procedure's state. `phase`: the first phase with an error gap (1 Brief,"
+        " 2 Lifecycle, 3 Steps and forms, 4 Rules, 5 Time and automation, 6 Views, 7 Proof,"
+        " 8 Rehearse, 9 Release), null when no coverage error is left (Publish also checks the"
+        " draft against earlier releases: validate_draft, check_publish). `ask`: the brief's open"
+        " items,"
+        " to ask the owner in one message. `phases`: each phase's gaps and the brief parts it"
+        " builds. `gaps`: every gap, errors first, with its `rule`, `severity` (an error stops"
+        " Publish), `path`, `message`, `phase` and the `tool` that closes it. `paths_proved`"
+        " warnings (phase 7) name the paths (branches, rejects, waits, connectors) no"
+        " simulate_case run took on this draft; `scripts` holds a skeleton for each: fill in its"
+        " values and run it with simulate_case. Call it first, and again after each set of edits"
+        " until no error is left.",
+        NoArgs,
+        read=next_steps,
     ),
     "check_publish": Tool(
         "Deploys the draft to the sandbox engine and deletes it again: what the process engine"
@@ -4797,6 +5412,16 @@ def _fit(result: Result) -> Result:
     return result
 
 
+def _named(doc: Doc, a: BaseModel) -> BaseModel:
+    """`a` with the task it names given by its name, for the change chip a person reads ("Outcomes
+    of Activate store", not of `ma_activate`)."""
+    ids = {k: v for k in ("task_id", "task") if isinstance(v := getattr(a, k, None), str)}
+    if not ids:
+        return a
+    names = {t["id"]: t["name"] for _, t in _tasks(doc, steps=True) if t.get("name")}
+    return a.model_copy(update={k: names[v] for k, v in ids.items() if v in names})
+
+
 async def call(
     ctx: ClientContext,
     author: UUID,
@@ -4831,23 +5456,27 @@ async def _call(
             return await tool.act(ctx, author, a)
         if tool.read is not None:
             return await tool.read(ctx, a)
-        summary = tool.summary(a)
-        if tool.explain is not None:
-            # the draft as it is now; apply_change refuses it if another is there by then
-            doc, _ = await _draft(ctx)
-            if found := tool.explain(doc, a):
-                summary = f"{summary} ({found})"
+        # the draft as it is now; apply_change refuses it if another is there by then
+        doc, _ = await _draft(ctx)
+        summary = tool.summary(_named(doc, a))
+        if tool.explain is not None and (found := tool.explain(doc, a)):
+            summary = f"{summary} ({found})"
         note = await tool.check(ctx, a) if tool.check else ""
-        change = await drafts.apply_change(
-            ctx,
-            author,
-            f"{via}:{name}" if via else name,
-            lambda doc: tool.edit(doc, a),
-            summary,
-            conversation_id,
-            change_request_id,
-            draft_sha256=a.draft_sha256,
-        )
+        if ctx.working is not None:
+            change = await ctx.working.apply(
+                name, lambda doc: tool.edit(doc, a), summary, a.draft_sha256
+            )
+        else:
+            change = await drafts.apply_change(
+                ctx,
+                author,
+                f"{via}:{name}" if via else name,
+                lambda doc: tool.edit(doc, a),
+                summary,
+                conversation_id,
+                change_request_id,
+                draft_sha256=a.draft_sha256,
+            )
     except ValidationError as e:
         errors = [{"path": loc_to_path(x["loc"]), "message": x["msg"]} for x in e.errors()]
         return {"ok": False, "summary": "The arguments don't fit the tool", "errors": errors}

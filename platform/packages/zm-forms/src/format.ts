@@ -61,6 +61,88 @@ export const ratingText = (n: number) => `★ ${n}/5`;
 /** A percent as stored (12.5 means 12.5 %): "12.5 %". */
 export const percentText = (n: number) => `${number(n)} %`;
 
+/** A currency as stored (rupees): "₹25,00,000". */
+export const currencyText = (n: number) => `₹${number(n)}`;
+
+// --- amounts as people write them (issue 338) -----------------------------------------------
+// A port of zm_api.sheets.number() for text: both are held to packages/schema/tests/fixtures/amount_cases.json.
+
+/** The scale words an amount may end with, and what each multiplies it by. */
+export const SCALE: Readonly<Record<string, number>> = {
+  l: 100_000,
+  lakh: 100_000,
+  lakhs: 100_000,
+  lac: 100_000,
+  lacs: 100_000,
+  cr: 10_000_000,
+  crore: 10_000_000,
+  crores: 10_000_000,
+  k: 1_000,
+};
+const AMOUNT = /^(-?\d+(?:\.\d+)?)\s*([a-z]*)$/;
+
+/** An amount in rupees from text as people write it: "2,20,000", "₹ 2,20,000", "Rs. 1.5 L", "25 lakh", "2.5 cr",
+ * "50k", "(500)"; null when it isn't one (never part of it: "about 25 lakhs" is null, not 25). */
+export function amountOf(text: string): number | null {
+  let s = text.trim().toLowerCase();
+  const negative = s.startsWith("(") && s.endsWith(")");
+  s = s.replace(/^[()]+|[()]+$/g, "");
+  for (const sign of ["₹", "rs.", "rs", "inr"]) if (s.startsWith(sign)) s = s.slice(sign.length).trim();
+  s = s.replaceAll(",", "").replaceAll(" ", "");
+  const m = AMOUNT.exec(s);
+  const word = m?.[2] ?? "";
+  const scale = word === "" ? 1 : Object.hasOwn(SCALE, word) ? SCALE[word] : undefined; // never "constructor"
+  if (!m || scale === undefined) return null;
+  const found = Number(m[1]) * scale;
+  return negative ? -found : found;
+}
+
+/** Whether `word` is how a scale word starts ("la" of lakh, "c" of crore): one being typed letter by letter. */
+export const isScaleStart = (word: string) => word !== "" && Object.keys(SCALE).some((w) => w.startsWith(word));
+
+const UNITS: [number, string][] = [
+  [10_000_000, "crore"],
+  [100_000, "lakh"],
+  [1_000, "thousand"],
+];
+// two decimals at most, cut rather than rounded, so the words never say more than the amount is
+const words = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2, roundingMode: "trunc" });
+
+/** An amount in words, as a currency field says it under its box: "₹25 lakh", "₹2.5 crore", "₹50 thousand", and
+ * "₹25" below ₹1,000. */
+export function amountWords(n: number): string {
+  const size = Math.abs(n);
+  const [unit, name] = UNITS.find(([u]) => size >= u) ?? [1, ""];
+  return `${n < 0 ? "-" : ""}₹${words.format(size / unit)}${name && ` ${name}`}`;
+}
+
+// --- units (issue 339): display only, the value stays a plain number ---------------------------
+
+/** How each unit reads after a value: one, many (an abbreviation reads the same either way). */
+const UNIT_WORDS: Readonly<Record<string, readonly [string, string]>> = {
+  sq_ft: ["sq ft", "sq ft"],
+  sq_m: ["sq m", "sq m"],
+  acre: ["acre", "acres"],
+  ft: ["ft", "ft"],
+  m: ["m", "m"],
+  km: ["km", "km"],
+  kg: ["kg", "kg"],
+  litre: ["litre", "litres"],
+  days: ["day", "days"],
+  months: ["month", "months"],
+  years: ["year", "years"],
+  people: ["person", "people"],
+};
+
+/** A unit as it reads after `n`: "month" for 1, "months" otherwise; one a later release adds reads as its name. */
+export function unitWord(unit: string, n: number): string {
+  const words = Object.hasOwn(UNIT_WORDS, unit) ? UNIT_WORDS[unit] : undefined;
+  return words ? words[n === 1 ? 0 : 1] : unit.replaceAll("_", " ");
+}
+
+/** A measured number with its unit: "1,200 sq ft", "1 month", "3 years". */
+export const unitText = (n: number, unit: string) => `${number(n)} ${unitWord(unit, n)}`;
+
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** A value as text by its field's type (`x-zm-type`) and options; null when the type doesn't decide it, so the caller
@@ -69,8 +151,15 @@ export function typedText(field: FieldSchema | undefined, value: unknown): strin
   if (value === null || value === undefined || value === "") return null;
   const label = (id: unknown) => field?.["x-zm-options"]?.find((o) => o.id === id)?.label;
   switch (field?.["x-zm-type"]) {
+    case "currency":
+      return typeof value === "number" ? currencyText(value) : null;
     case "percent":
       return typeof value === "number" ? percentText(value) : null;
+    case "number":
+    case "computed": {
+      const unit = field?.["x-zm-unit"]; // without one the caller draws it, as before
+      return typeof value === "number" && typeof unit === "string" ? unitText(value, unit) : null;
+    }
     case "rating":
       return typeof value === "number" ? ratingText(value) : null;
     case "date_range":

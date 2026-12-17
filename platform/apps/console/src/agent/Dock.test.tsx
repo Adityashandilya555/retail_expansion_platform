@@ -39,6 +39,13 @@ const ORG = {
     { key: "legal", name: "Legal", levels: [{ n: 1, name: "Executive" }, { n: 2, name: "Supervisor" }] },
   ],
 };
+const PERSONAS = [
+  { key: "bd:1", label: "Business development L1" },
+  { key: "legal:1", label: "Legal L1" },
+  { key: "legal:2", label: "Legal L2" },
+  { key: "legal:2+cfo", label: "CFO (Legal L2)" },
+  { key: "initiator", label: "Initiator only" },
+];
 
 function dockApi(routes: Record<string, Handler>, log: () => ChangeOut[] = () => []): string[] {
   const calls: string[] = [];
@@ -46,9 +53,10 @@ function dockApi(routes: Record<string, Handler>, log: () => ChangeOut[] = () =>
     [`GET ${AGENT}`]: () => json([]),
     [`POST ${AGENT}`]: async (r) => json({ id: CID, owner_id: OWNER, mode: ((await r.json()) as { mode: string }).mode, started_at: AT }, 201),
     [`GET ${CLIENT}/draft/validate`]: () => json([]),
+    [`GET ${CLIENT}/preview/personas`]: () => json(PERSONAS),
     [`GET ${CLIENT}/draft`]: () => json({ workflow: { org: ORG }, template_key: "matrix-retail", base_version: 2, updated_at: AT, updated_by: OWNER }),
     [`GET ${CLIENT}/draft/diff`]: () =>
-      json({ stages: NONE, tasks: NONE, fields: { ...NONE, added: ["fire_noc"] }, rules: NONE, blocks: [], theme: null, accent: null }),
+      json({ stages: NONE, tasks: NONE, fields: { ...NONE, added: ["fire_noc"] }, rules: NONE, brief: NONE, blocks: [], theme: null, accent: null }),
     [`GET ${CLIENT}/draft/changes`]: (r) => json(log().slice(0, Number(new URL(r.url).searchParams.get("limit") ?? 100))),
     ...routes,
   };
@@ -136,6 +144,29 @@ test("text streams into a polite live region, and each chip appears when its edi
   expect(calls.filter((c) => c === `GET ${CLIENT}/draft/validate`).length).toBeGreaterThan(1); // each change re-validates
 });
 
+test("like any chat, a new message and its reply land at the bottom and stay in view", async () => {
+  const turn = sse();
+  dockApi({ [`POST ${AGENT}/${CID}/messages`]: () => turn.response() }, () => [change(1, NOC, { tool: "mcp:add_document_slot", conversation_id: null })]);
+  const user = renderDock();
+  const region = screen.getByRole("region", { name: "Conversation and changes" });
+  let height = 400;
+  Object.defineProperty(region, "scrollHeight", { configurable: true, get: () => height });
+  const via = await screen.findByRole("list", { name: "Via assistant" });
+
+  height = 900;
+  await say(user, "Add a Fire NOC upload");
+  const mine = await log().findByText("Add a Fire NOC upload");
+  expect(via.compareDocumentPosition(mine) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy(); // below the changes, not above them
+  await waitFor(() => expect(region.scrollTop).toBe(900));
+
+  height = 1300;
+  turn.send("text_delta", { text: "Adding the upload." });
+  expect(await log().findByText("Adding the upload.")).toBeDefined();
+  await waitFor(() => expect(region.scrollTop).toBe(1300)); // the reply scrolls into view too
+  turn.send("done", { usage: USAGE });
+  turn.end();
+});
+
 test("retry drops the text its call streamed, and an event split across chunks still arrives", async () => {
   const turn = sse();
   dockApi({ [`POST ${AGENT}/${CID}/messages`]: () => turn.response() });
@@ -193,6 +224,28 @@ test("a chip opens its change's diff; Undo reverts the last change with an undon
   expect(log().getAllByRole("button", { name: `Undo: ${NOC}` })).toHaveLength(1);
 });
 
+test("issue 339: a field's unit reads as words in its change: unit: sq ft", async () => {
+  const AREA = "Added: Carpet area (unit: sq ft)";
+  const UNIT = "Updated field: carpet_area (unit: sq ft)";
+  const added = [{ op: "add", path: "/fields/carpet_sqft", value: { type: "number", label: "Carpet area", unit: "sq_ft" } }];
+  const updated = [{ op: "add", path: "/fields/carpet_area/unit", value: "sq_ft" }];
+  const changes = [change(2, UNIT, { tool: "update_field", patch: updated }), change(1, AREA, { tool: "add_field", patch: added })];
+  const turn = sse();
+  dockApi({ [`POST ${AGENT}/${CID}/messages`]: () => turn.response() }, () => changes);
+  const user = renderDock();
+  await say(user, "Add carpet area in sq ft");
+  turn.send("change", { change_id: 1, summary: AREA });
+  turn.send("change", { change_id: 2, summary: UNIT });
+  turn.send("done", { usage: USAGE });
+  turn.end();
+
+  await user.click(await log().findByRole("button", { name: AREA }));
+  expect(within(await screen.findByRole("dialog", { name: AREA })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Added fields › carpet_sqft: Carpet area, unit: sq ft"]);
+  await user.keyboard("{Escape}");
+  await user.click(await log().findByRole("button", { name: UNIT }));
+  expect(within(await screen.findByRole("dialog", { name: UNIT })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Added fields › carpet_area › unit: sq ft"]);
+});
+
 test("an invalid draft disables Publish and shows its first problem", async () => {
   const problems = [
     { path: "flows[0].stages[1].after[0]", message: "unknown stage 'fitout'" },
@@ -220,17 +273,37 @@ test("Preview opens the client app in a new tab as the picked role, beside the c
   const open = vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
   const user = renderDock();
 
+  await user.click(await screen.findByRole("button", { name: "Preview as" }));
   const changes = await screen.findByRole("list", { name: "Changes against the live release" });
   expect(within(changes).getByText("Fields: added fire_noc")).toBeDefined();
   await screen.findByRole("option", { name: "Legal L2" });
-  await user.selectOptions(screen.getByLabelText("Preview as"), "Legal L1");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Preview as" }), "Legal L1");
   await user.click(screen.getByRole("button", { name: "Preview" }));
 
-  await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith("http://localhost:5173/preview#p1"));
+  await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith("http://localhost:5173/preview?as=legal%3A1#p1"));
   expect(open).toHaveBeenCalledWith("", "_blank");
   expect(tab.opener).toBeNull();
   expect(asked).toEqual({ as: { department: "legal", level: 1 } });
   expect(calls).toContain(`POST ${CLIENT}/preview-token`);
+});
+
+test("Preview as a role holder takes the token for their level and shows the role by the URL", async () => {
+  let asked: unknown;
+  dockApi({
+    [`POST ${CLIENT}/preview-token`]: async (r) => {
+      asked = await r.json();
+      return json({ access_token: "p1", token_type: "bearer", expires_in: 900 });
+    },
+  });
+  const tab = { opener: {} as unknown, location: { replace: vi.fn() }, close: vi.fn() };
+  vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
+  const user = renderDock();
+  await user.click(await screen.findByRole("button", { name: "Preview as" }));
+  await screen.findByRole("option", { name: "CFO (Legal L2)" });
+  await user.selectOptions(screen.getByRole("combobox", { name: "Preview as" }), "CFO (Legal L2)");
+  await user.click(screen.getByRole("button", { name: "Preview" }));
+  await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith("http://localhost:5173/preview?as=legal%3A2%2Bcfo#p1"));
+  expect(asked).toEqual({ as: { department: "legal", level: 2 } });
 });
 
 test("a draft that can't be previewed says why, and closes the tab it opened", async () => {
@@ -238,6 +311,7 @@ test("a draft that can't be previewed says why, and closes the tab it opened", a
   const tab = { opener: {} as unknown, location: { replace: vi.fn() }, close: vi.fn() };
   vi.spyOn(window, "open").mockReturnValue(tab as unknown as Window);
   const user = renderDock();
+  await user.click(await screen.findByRole("button", { name: "Preview as" }));
   await screen.findByRole("option", { name: "Legal L2" });
   await user.click(screen.getByRole("button", { name: "Preview" }));
   expect((await screen.findByRole("alert")).textContent).toBe("The draft can't be published: unknown stage 'fitout'");
@@ -591,6 +665,78 @@ function renderClientPage(routes: Record<string, Handler> = {}) {
 
 const reason = (button: HTMLElement) => document.getElementById(button.getAttribute("aria-describedby") ?? "")?.textContent;
 
+/** A draft with two flows; `rent` is what the live release hadn't got. */
+const task = (id: string, name: string) => ({ id, name, performer: { department: "legal", level: 1 } });
+const FLOWS = (rent: boolean) => ({
+  org: ORG,
+  fields: { lease_ends: { type: "date", label: "Lease ends on" } },
+  flows: [
+    { key: "launch", name: "Site launch", case_label: "Site", start: { performers: [], form: "new" }, stages: [{ key: "legal", name: "Legal", department: "legal", tasks: [task("review", "Review the lease"), ...(rent ? [task("rent", "Approve the rent")] : [])] }] },
+    { key: "renewal", name: "Lease renewal", case_label: "Renewal", start: { performers: [], form: "new" }, stages: [{ key: "terms", name: "Terms", department: "legal", tasks: [task("agree", "Agree the terms")] }] },
+  ],
+});
+const withFlows = (routes: Record<string, Handler> = {}) =>
+  dockApi({
+    [`GET ${CLIENT}/draft`]: () => json({ workflow: FLOWS(true), template_key: "matrix-retail", base_version: 2, updated_at: AT, updated_by: OWNER }),
+    [`GET ${CLIENT}/draft/live`]: () => json({ version: 2, workflow: FLOWS(false) }),
+    ...routes,
+  });
+
+test("the draft's flows show on the canvas beside the assistant, with what changed since the live release", async () => {
+  withFlows();
+  const user = renderDock();
+  const changes = await screen.findByRole("region", { name: "Changes since v2" });
+  expect(within(changes).getByText("1 change since v2")).toBeDefined();
+  await user.click(within(changes).getByRole("button", { name: /Approve the rent/ }));
+
+  const settings = await screen.findByRole("region", { name: "Settings of Approve the rent" });
+  expect(within(settings).getByText("New")).toBeDefined();
+  expect(settings.textContent).toContain("Done byExecutive");
+  await expectNoAxeViolations();
+});
+
+test("a step picked on the canvas is named in the next message, by the keys the agent's tools take", async () => {
+  const turn = sse();
+  let sent: unknown;
+  withFlows({
+    [`POST ${AGENT}/${CID}/messages`]: async (r) => {
+      sent = await r.json();
+      return turn.response();
+    },
+  });
+  const user = renderDock();
+  await user.click(await screen.findByRole("button", { name: /Approve the rent/ }));
+  await user.click(await screen.findByRole("button", { name: "Change this with the assistant" }));
+  await say(user, "Let the CFO do this");
+  await waitFor(() => expect(sent).toEqual({ text: "Let the CFO do this\n\nAbout “Approve the rent” (step rent of stage launch.legal)." }));
+  expect(screen.queryByRole("button", { name: "Remove Approve the rent" })).toBeNull(); // sent: the next message starts clean
+});
+
+test("Link two flows writes a message to check and send; nothing is sent or edited by itself", async () => {
+  const calls = withFlows();
+  const user = renderDock();
+  await user.click(await screen.findByRole("button", { name: "Add" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Link two flows" }));
+  const dialog = await screen.findByRole("dialog", { name: "Link two flows" });
+  await user.selectOptions(within(dialog).getByLabelText("When"), "A date comes near");
+  await user.click(within(dialog).getByRole("button", { name: "Write the message" }));
+  expect((screen.getByLabelText("Message") as HTMLTextAreaElement).value).toBe(
+    "30 days before “Lease ends on” of a Site, open a new Renewal in Lease renewal and copy the details it needs.",
+  );
+  expect(calls.filter((c) => !c.startsWith("GET"))).toEqual([]);
+});
+
+test("the whole draft downloads as JSON, not only what the canvas draws", async () => {
+  withFlows();
+  let saved: Blob | undefined;
+  vi.stubGlobal("URL", Object.assign(URL, { createObjectURL: (b: Blob) => ((saved = b), "blob:x"), revokeObjectURL: () => undefined }));
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+  const user = renderDock();
+  await user.click(await screen.findByRole("button", { name: "Download the whole workflow (JSON)" }));
+  expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe("pilot-workflow.json");
+  expect(JSON.parse((await saved?.text()) ?? "")).toEqual(FLOWS(true));
+});
+
 test("the client page's Configure tab opens the dock", async () => {
   const user = renderClientPage();
   await user.click(await screen.findByRole("tab", { name: "Configure" }));
@@ -639,7 +785,10 @@ test("edits made over MCP show as via assistant, open their diff, and undo like 
   );
   const user = renderDock();
   const via = await screen.findByRole("list", { name: "Via assistant" });
-  expect(within(via).getAllByRole("button").map((b) => b.textContent)).toEqual([L2, NOC]); // newest first; the theme isn't one
+  expect(within(via).getAllByRole("button").map((b) => b.textContent)).toEqual([NOC, L2]); // oldest first, like the chat; the theme isn't one
+  // the conversation comes last, right above the composer: a new message lands at the bottom, like any chat
+  const chat = screen.getByRole("log", { name: "Chat" });
+  expect(via.compareDocumentPosition(chat) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   await user.click(within(via).getByRole("button", { name: NOC }));
   expect(await screen.findByRole("dialog", { name: `Via assistant: ${NOC}` })).toBeDefined();
   await user.keyboard("{Escape}");

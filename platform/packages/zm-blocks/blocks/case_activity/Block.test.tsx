@@ -186,3 +186,29 @@ test("issue 248: an escalation names its step, target, actor and reason; a broad
     "Put on hold: City freeze",
   ]);
 });
+
+test("issue 367 review: a move's settled decisions read as kept, or as the stage reopened and how it went", async () => {
+  const settled = { kind: "settled" as const, by: "o-1", by_name: "Owner", label: "v3", stage: "legal" };
+  drawPage(activityPage, {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () =>
+        sampleCase({
+          events: [
+            { ...settled, at: "2026-12-16T09:00:00Z", action: "keep" },
+            { ...settled, at: "2026-12-17T09:00:00Z", label: "v4", action: "reopen", reason: "Reopened" },
+            // Greptile on PR 381: not yet reopened, or refused, isn't read as reopened
+            { ...settled, at: "2026-12-18T09:00:00Z", label: "v5", action: "reopen" },
+            { ...settled, at: "2026-12-19T09:00:00Z", label: "v6", action: "reopen", reason: "Not reopened: no such case" },
+          ],
+        }),
+    },
+  });
+  expect(titles(await items())).toEqual([
+    "Moved to v3: its changed decisions kept as they were",
+    "Moved to v4: Legal reopened for its changed decisions",
+    "Moved to v5: reopening Legal asked for its changed decisions",
+    "Moved to v6: reopening Legal asked for its changed decisions (Not reopened: no such case)",
+  ]);
+});
+

@@ -163,6 +163,24 @@ def test_who_may_not_start_the_flow_gets_no_start_form() -> None:
     assert start_form(ui.visible_ui("Matrix Retail", release(), {})) is None
 
 
+def test_who_may_not_start_the_flow_still_gets_options_and_units_on_start_fields() -> None:
+    """Issue 346: a select reads as its label for every viewer, so `start_fields` carry the options
+    (and a number its unit) while `start_form` stays null for a non-starter."""
+    wf = matrix_retail()
+    wf["fields"]["carpet_area"]["unit"] = "sq_ft"
+    wf["forms"]["start"]["sections"][0]["rows"].append([{"field": "carpet_area"}])
+    out = ui.visible_ui("Matrix Retail", release(workflow=wf), {"legal": 1})
+    (flow,) = out.flows
+    assert flow.start_form is None
+    fields = {f.key: f for f in flow.start_fields}
+    assert [(o.id, o.label) for o in fields["store_model"].options or []][0] == (
+        "btc_cafe",
+        "BTC Cafe",
+    )
+    assert fields["carpet_area"].unit == "sq_ft" and fields["carpet_area"].options is None
+    assert fields["site_name"].options is None and fields["site_name"].unit is None
+
+
 def test_a_flow_post_app_cases_would_404_gets_no_start_form() -> None:
     """The release never deployed the flow: starting it is 404, so no New Site either."""
     undeployed = release()

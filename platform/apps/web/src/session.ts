@@ -21,6 +21,8 @@ let previewAsk: PreviewAsk = {}; // the preview studio's switches (S3-42)
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
 export const api = createApiClient(API_BASE, () => token);
+/** `/app/mcp` on the API, absolute even when VITE_API_BASE_URL is a path (a Vercel `/api` rewrite). */
+export const assistantUrl = () => new URL(`${API_BASE.replace(/\/$/, "")}/app/mcp`, window.location.origin).href;
 
 type BrandOut = components["schemas"]["BrandOut"];
 
@@ -91,7 +93,8 @@ api.use({
   },
 });
 
-const PERSONA = /^(initiator|[a-z][a-z0-9_]*:[1-9]\d?)$/;
+/** `X-Preview-As` (zm_api.context.PREVIEW_AS): `initiator`, or `<department>:<level>[@<region>][+<role>]`. */
+const PERSONA = /^(initiator|[a-z][a-z0-9_]*:[1-9]\d?(@[a-z][a-z0-9]*)?(\+[a-z][a-z0-9_]*)?)$/;
 
 /** What `/preview?as=&seed=&release=&theme=&accent=&scheme=` asks for (S3-42): the owner
  * console's compare grid opens each cell with its own. Anything malformed is left out. */
@@ -130,7 +133,9 @@ export async function findWorkspace(code: string): Promise<Outcome<Workspace>> {
     const message =
       response.status === 429
         ? "Too many attempts. Wait a minute and try again."
-        : "We couldn't find that workspace. Check the code and try again.";
+        : response.status === 403 // revoked by the owner (an unpaid bill): the API says so
+          ? "This workspace is paused. Ask your administrator."
+          : "We couldn't find that workspace. Check the code and try again.";
     return { ok: false, message };
   } catch {
     return { ok: false, message: OFFLINE };

@@ -46,6 +46,8 @@ const detailOf = (over: Partial<ReviewDetail> = {}): ReviewDetail => ({
     notes: ["Add State, District to the start form. New sites fill it in; running sites keep their release's form, and their records show it empty."],
   },
   linked_changes: 0,
+  before: null, // no drawing: these are about the words and the buttons
+  after: null,
   ...over,
 });
 
@@ -128,7 +130,7 @@ test("a request shows what it would do to the draft, and a reject needs a note t
   await user.click(reject);
   await waitFor(() => expect(bodies).toEqual([{ note: "Reports group by City" }]));
   expect(await screen.findByText("Rejected")).toBeDefined();
-  expect(screen.queryByRole("button", { name: "Apply with agent" })).toBeNull(); // decided
+  expect(screen.queryByRole("button", { name: "Edit with assistant" })).toBeNull(); // decided
   expect(calls.filter((c) => c.startsWith("POST /owner/change-requests"))).toEqual([`POST /owner/change-requests/${CR}/reject`]);
   await expectNoAxeViolations();
 });
@@ -156,7 +158,7 @@ test("approve waits for the agent's edits, then marks it approved for the next p
   const user = userEvent.setup();
   const approve = await screen.findByRole("button", { name: "Approve" });
   expect(approve).toHaveProperty("disabled", true);
-  expect(screen.getByText("Apply it with the agent first: no edit in the draft is linked to it yet.")).toBeDefined();
+  expect(screen.getByText("Apply it with the assistant first: no edit in the draft is linked to it yet.")).toBeDefined();
   unmount();
 
   current = detailOf({ status: "in_review", linked_changes: 3 });
@@ -168,7 +170,7 @@ test("approve waits for the agent's edits, then marks it approved for the next p
   expect(calls).toContain(`POST /owner/change-requests/${CR}/approve`);
 });
 
-test("Apply with agent opens the client's Configure tab with the request in the dock", async () => {
+test("Edit with assistant opens the client's Configure tab with the request in the dock", async () => {
   api({
     [`GET /owner/change-requests/${CR}`]: () => json(detailOf()),
     [`GET /owner/clients/${PILOT}`]: () =>
@@ -186,14 +188,81 @@ test("Apply with agent opens the client's Configure tab with the request in the 
       }),
     [`GET /owner/clients/${PILOT}/draft`]: () => json({ workflow: { schema_version: 1, apps: { theme: "quartz" } }, template_key: "matrix-retail", base_version: 1, updated_at: AT, updated_by: null }),
     [`GET /owner/clients/${PILOT}/draft/validate`]: () => json([]),
-    [`GET /owner/clients/${PILOT}/draft/diff`]: () => json({ stages: NONE, tasks: NONE, fields: NONE, rules: NONE, blocks: [], theme: null, accent: null }),
+    [`GET /owner/clients/${PILOT}/draft/diff`]: () => json({ stages: NONE, tasks: NONE, fields: NONE, rules: NONE, brief: NONE, blocks: [], theme: null, accent: null }),
     [`GET /owner/clients/${PILOT}/draft/changes`]: () => json([]),
     [`GET /owner/clients/${PILOT}/agent/conversations`]: () => json([]),
   });
   renderAt(`/change-requests/${CR}`);
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "Apply with agent" }));
+  await user.click(await screen.findByRole("button", { name: "Edit with assistant" }));
   expect(await screen.findByRole("tab", { name: "Configure", selected: true })).toBeDefined();
   const banner = await screen.findByText(/Applying change request: Add State, District to the start form/);
   expect(banner).toBeDefined();
+});
+
+const LIVE = {
+  org: { departments: [{ key: "legal", name: "Legal", levels: [{ level: 1, name: "Executive" }] }] },
+  flows: [{ key: "launch", name: "Site launch", case_label: "Site", stages: [{ key: "legal", name: "Legal", after: [], tasks: [{ id: "dd", name: "Due diligence", performer: { department: "legal", level: 1 }, form: "dd" }] }] }],
+  fields: {},
+  forms: {},
+};
+const ASKED = { ...LIVE, flows: [{ ...LIVE.flows[0], stages: [...(LIVE.flows[0]?.stages ?? []), { key: "env", name: "Environment check", after: ["legal"], tasks: [] }] }] };
+
+test("a flow the client drew shows on the canvas, goes in the draft with one click, then is approved", async () => {
+  let current = detailOf({
+    kind: "change_flow",
+    payload: { kind: "change_flow", base_version: 3, changes: ["Add stage env (Environment check)"] },
+    summary: "Change the workflow: Add stage env (Environment check)",
+    before: LIVE,
+    after: ASKED,
+  });
+  const calls = api({
+    [`GET /owner/change-requests/${CR}`]: () => json(current),
+    [`POST /owner/change-requests/${CR}/apply`]: () => {
+      current = { ...current, status: "in_review", linked_changes: 1, impact: null };
+      return json(current);
+    },
+    [`POST /owner/change-requests/${CR}/approve`]: () => {
+      current = { ...current, status: "approved" };
+      return json(current);
+    },
+  });
+  renderAt(`/change-requests/${CR}`);
+  const user = userEvent.setup();
+  expect(await screen.findByRole("heading", { name: "Workflow change" })).toBeDefined();
+  const changes = within(await screen.findByRole("region", { name: "Changes asked for" }));
+  expect(changes.getByText("1 change asked for")).toBeDefined();
+  expect(await screen.findByRole("radio", { name: "Requested", checked: true })).toBeDefined();
+  await user.click(screen.getByRole("radio", { name: "v3" })); // what runs today
+  await user.click(changes.getByRole("button", { name: /Environment check/ })); // back to the request, at that stage
+  expect(screen.getByRole("radio", { name: "Requested" })).toHaveProperty("checked", true);
+
+  expect(screen.queryByRole("button", { name: "Approve" })).toBeNull(); // nothing of it is in the draft yet
+  await user.click(screen.getByRole("button", { name: "Put in the draft" }));
+  const approve = await screen.findByRole("button", { name: "Approve" });
+  expect(screen.getByText("1 edit in the draft is linked to it.")).toBeDefined();
+  await waitFor(() => expect(approve).toHaveProperty("disabled", false));
+  await user.click(approve);
+  expect(await screen.findByText("The next publish ships it.")).toBeDefined();
+  expect(calls.filter((c) => c.startsWith("POST /owner/change-requests"))).toEqual([`POST /owner/change-requests/${CR}/apply`, `POST /owner/change-requests/${CR}/approve`]);
+  await expectNoAxeViolations();
+});
+
+test("a drawn flow that no longer fits the draft can't be put in it; the reason and the assistant are there", async () => {
+  api({
+    [`GET /owner/change-requests/${CR}`]: () =>
+      json(
+        detailOf({
+          kind: "change_flow",
+          payload: { kind: "change_flow", base_version: 3, changes: ["Rename Legal"] },
+          impact: { problems: [{ path: "/payload", message: "The draft has changed in the same place since v3: use Edit with assistant" }], notes: [] },
+          before: LIVE,
+          after: ASKED,
+        }),
+      ),
+  });
+  renderAt(`/change-requests/${CR}`);
+  expect(await screen.findByRole("button", { name: "Put in the draft" })).toHaveProperty("disabled", true);
+  expect(screen.getByText(/changed in the same place since v3/)).toBeDefined();
+  expect(screen.getByRole("button", { name: "Edit with assistant" })).toHaveProperty("disabled", false);
 });

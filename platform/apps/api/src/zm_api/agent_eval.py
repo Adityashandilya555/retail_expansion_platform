@@ -71,7 +71,8 @@ A `path` picks values: `a.b` walks keys, `*` takes every value, `[]` every eleme
 the elements that match; `&` joins conditions, `k` may be dotted. Besides the draft's own keys
 there are `_tasks` (every task, with `_flow`, `_stage`, `_chain` as `dept:level`, `initiator+N`
 or `field:<id>` strings and `_form_fields`), `_fields` (each field with its `key` and `_new`,
-true when the start draft didn't have it) and `_blocks` (`page`, `region`, `block`, `props`). A
+true when the start draft didn't have it), `_blocks` (`page`, `region`, `block`, `props`) and
+`_gaps` (what the draft is missing, #350: `rule`, `severity`, `path`, `message`, `tool`). A
 check takes `count`, `min`, `max`, `equals` (the matches, or the one match), `contains` (a match
 equals it) or `absent: true`; with none, at least one match. `valid` and `absent` take only `true`.
 """
@@ -106,7 +107,7 @@ from zm_api.operaton import OperatonClient
 from zm_api.sources import PlatformSources
 from zm_compiler import compile as compile_release
 from zm_schema import approvals as policy
-from zm_schema import flat_stages, migrate
+from zm_schema import coverage, flat_stages, migrate
 from zm_schema.blocks import steps_in, tasks_in
 
 Doc = dict[str, Any]
@@ -314,7 +315,7 @@ def step_ids(doc: Doc) -> set[str]:
 
 
 def view(doc: Doc, start: Doc) -> Doc:
-    """`doc` with the derived keys a path can read (`_tasks`, `_fields`, `_blocks`)."""
+    """`doc` with the derived keys a path can read (`_tasks`, `_fields`, `_blocks`, `_gaps`)."""
     fields = [
         {**f, "key": k, "_new": k not in start.get("fields", {})}
         for k, f in doc.get("fields", {}).items()
@@ -346,7 +347,8 @@ def view(doc: Doc, start: Doc) -> Doc:
         for r, placed_blocks in p.get("regions", {}).items()
         for b in placed_blocks
     ]
-    return {**doc, "_tasks": found, "_fields": fields, "_blocks": blocks}
+    gaps = [g.as_dict() for g in coverage(doc)]
+    return {**doc, "_tasks": found, "_fields": fields, "_blocks": blocks, "_gaps": gaps}
 
 
 # --- grading -------------------------------------------------------------------------------------

@@ -83,6 +83,13 @@ async def active_release(conn: AsyncConnection) -> ReleaseRow | None:
     return None if mapping is None else _row(mapping)
 
 
+async def workflow_of(conn: AsyncConnection, version: int) -> dict[str, Any] | None:
+    result = await conn.execute(
+        text("select workflow from app.releases where version = :v"), {"v": version}
+    )
+    return result.scalar_one_or_none()
+
+
 async def published_fields(conn: AsyncConnection) -> list[dict[str, Any]]:
     """Every release's `fields`, oldest first: what S2-25's rules check a draft against
     (`zm_api.versioning`), active or not."""

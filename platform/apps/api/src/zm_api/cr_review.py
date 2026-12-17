@@ -8,6 +8,11 @@ the request's id. Publish (S2-09) then ships every approved request whose edits 
 Statuses: `submitted` → `in_review` (an apply conversation started) → `approved` (the owner checked
 the agent's edits; at least one must still be in the draft) → `shipped` (in release vN, the first
 one carrying its edits: set by the publish, or by the approval when that release is already out).
+A changed flow (`change_flow`, drawn by the client's admin, `zm_api.flow_requests`) already is a
+patch, made by the agent's own tools on the live release: the owner sees it drawn, and
+`POST …/apply` puts it in the draft as one logged, undoable edit, if the draft hasn't changed in the
+same places (`zm_api.rebase`); else the agent applies it like the others.
+
 `rejected` is open from `submitted` and `in_review`; a rejected request's edits, if any, stay in
 the draft for the owner to undo.
 """
@@ -29,16 +34,20 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import drafts, releases
-from zm_api.change_requests import Kind, Status
+from zm_api.change_requests import MAX_PAYLOAD, Kind, Status
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import Conflict, FieldError, NotFound
+from zm_api.rebase import Moved, rebased
 from zm_api.registry import get_client
+from zm_schema.versioning import upgrade
 
 Doc = dict[str, Any]
 Patch = list[Doc]
 OPEN = ("submitted", "in_review")  # a request still waiting for a decision
 NO_CHANGES = "Apply the request with the agent first: no edit in the draft is linked to it"
 DECIDED = "This request is already {status}"
+FLOW = "change_flow"
+MOVED = "The draft has changed in the same place since v{version}: use Edit with assistant"
 DOCUMENT_RULE = {"accept": ["pdf"], "max_mb": 25, "keep_versions": True}
 
 
@@ -59,6 +68,9 @@ def summary(payload: Mapping[str, Any]) -> str:
             return f"Add a {payload['label']} upload to the {payload['form']} form"
         case "add_select_option":
             return f"Add the option {payload['label']} to {payload['field']}"
+        case "change_flow":
+            said = "; ".join(payload["changes"])
+            return f"Change the workflow: {said[:160]}{'…' if len(said) > 160 else ''}"
     return str(payload["kind"])
 
 
@@ -160,8 +172,16 @@ def proposal(doc: Doc, payload: Mapping[str, Any]) -> Patch:
     raise Missing("/payload/kind", f"{payload['kind']} isn't a request kind")
 
 
-def dry_run(doc: Doc, payload: Mapping[str, Any]) -> Doc:
-    """`doc` as it would be with the request applied; `doc` itself is left alone."""
+def dry_run(doc: Doc, payload: Mapping[str, Any], base: Doc | None = None) -> Doc:
+    """`doc` as it would be with the request applied; `doc` itself is left alone. `base`: the
+    release a changed flow was drawn on."""
+    if payload["kind"] == FLOW:
+        if base is None:
+            raise Missing("/payload/base_version", "The release it was drawn on is gone")
+        try:
+            return rebased(payload["patch"], base, doc)
+        except Moved:
+            raise Missing("/payload", MOVED.format(version=payload["base_version"])) from None
     return jsonpatch.apply_patch(copy.deepcopy(doc), proposal(doc, payload))
 
 
@@ -184,6 +204,8 @@ def _notes(payload: Mapping[str, Any]) -> list[str]:
             return [f"{summary(payload)}. Sites started on the next release may leave it empty."]
         case "add_select_option":
             return [f"{summary(payload)}. Values already stored keep their option."]
+        case "change_flow":
+            return ["Running cases stay on the release they started on."]
     return []
 
 
@@ -196,11 +218,13 @@ class Impact:
     notes: list[str] = field(default_factory=list)
 
 
-def impact(draft: Doc, published: Sequence[Doc], payload: Mapping[str, Any]) -> Impact:
+def impact(
+    draft: Doc, published: Sequence[Doc], payload: Mapping[str, Any], base: Doc | None = None
+) -> Impact:
     """The versioning-impact dry run: the request applied to a copy of the draft, then checked
     against every published release's fields."""
     try:
-        after = dry_run(draft, payload)
+        after = dry_run(draft, payload, base)
     except Missing as e:
         return Impact([FieldError(path=e.path, message=str(e))], [])
     except (jsonpatch.JsonPatchException, jsonpointer.JsonPointerException):
@@ -262,6 +286,8 @@ _COLUMNS = (
     "r.id, r.client_id, c.slug as client_slug, c.name as client_name, r.kind, r.payload, r.note,"
     " r.status, r.review_note, r.shipped_in_version, r.created_at, r.updated_at"
 )
+# a changed flow's patch can run to hundreds of KB: not in a list
+_LISTED = _COLUMNS.replace("r.payload", "r.payload - 'patch' as payload")
 _FROM = "from platform.change_requests r join platform.clients c on c.id = r.client_id"
 
 
@@ -295,6 +321,10 @@ class ReviewDetail(ReviewOut):
     """The dry run on the client's draft; null while the client has no draft."""
     linked_changes: int
     """Edits in the draft linked to this request (undone ones don't count)."""
+    before: dict[str, Any] | None = None
+    """The workflow without the request: the release a changed flow was drawn on, else the draft."""
+    after: dict[str, Any] | None = None
+    """`before` with the request applied; null when it no longer fits."""
 
 
 Note = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
@@ -392,11 +422,15 @@ async def start_review(conn: AsyncConnection, client_id: UUID, cr: UUID) -> Doc:
         ),
         {"id": cr},
     )
+    payload = found.payload
+    if found.kind == FLOW and len(json.dumps(payload)) > MAX_PAYLOAD:
+        # the agent hears each change in words; the whole patch would fill its context
+        payload = {k: v for k, v in payload.items() if k != "patch"}
     return {
         "id": str(cr),
         "kind": found.kind,
         "summary": found.summary,
-        "payload": found.payload,
+        "payload": payload,
         "note": found.note,
     }
 
@@ -437,7 +471,7 @@ async def list_reviews(
     async with _platform(request).connect() as conn:
         rows = await conn.execute(
             text(
-                f"select {_COLUMNS} {_FROM} where {' and '.join(where)}"
+                f"select {_LISTED} {_FROM} where {' and '.join(where)}"
                 " order by r.created_at desc, r.id desc limit :limit offset :offset"
             ),
             {"status": status, "client": client_id, "limit": limit, "offset": offset},
@@ -457,11 +491,86 @@ async def get_review(change_request_id: UUID, request: Request) -> ReviewDetail:
         draft = await releases.get_draft(conn)
         published = await releases.published_fields(conn)
         linked = (await conn.execute(text(LINKED), {"cr": change_request_id})).scalar_one()
+        base = await _base(conn, found.payload)
     result = None
-    if draft is not None:
-        found_impact = impact(draft, published, found.payload)
+    if draft is not None and not (found.kind == FLOW and linked):  # its patch is in there already
+        found_impact = impact(draft, published, found.payload, base)
         result = ImpactOut(problems=found_impact.problems, notes=found_impact.notes)
-    return ReviewDetail(**found.model_dump(), impact=result, linked_changes=linked)
+    before = base if found.kind == FLOW else draft
+    said = found.model_dump()
+    said["payload"] = {k: v for k, v in found.payload.items() if k != "patch"}  # `after` draws it
+    return ReviewDetail(
+        **said,
+        impact=result,
+        linked_changes=linked,
+        before=before,
+        after=_after(before, found.payload),
+    )
+
+
+async def _base(vault: AsyncConnection, payload: Mapping[str, Any]) -> Doc | None:
+    """The release a changed flow was drawn on; None for the other kinds."""
+    if payload["kind"] != FLOW:
+        return None
+    doc = await releases.workflow_of(vault, payload["base_version"])
+    return None if doc is None else upgrade(doc)
+
+
+def _after(before: Doc | None, payload: Mapping[str, Any]) -> Doc | None:
+    """The request drawn on `before`; None when it doesn't fit there any more."""
+    if before is None:
+        return None
+    try:
+        return dry_run(before, payload, before)
+    except (Missing, jsonpatch.JsonPatchException, jsonpointer.JsonPointerException):
+        return None
+
+
+@routes.post("/change-requests/{change_request_id}/apply")
+async def apply(change_request_id: UUID, owner: OwnerCtx, request: Request) -> ReviewOut:
+    """Put a changed flow in the client's draft, as one edit linked to the request, and the request
+    `in_review`. 409 when it is another kind (the agent applies those), already in the draft or
+    decided, or the draft changed in the same place; 422 when the draft would be invalid."""
+    async with _platform(request).begin() as conn:
+        found = await _one(conn, change_request_id, lock=True)
+        if found.status not in OPEN:
+            raise Conflict(DECIDED.format(status=found.status))
+        if found.kind != FLOW:
+            raise Conflict("The agent applies this kind of request")
+        ctx = await _context(request, found.client_id)
+        if ctx is None:
+            raise Conflict("This client isn't ready")
+        if await linked_changes(ctx, change_request_id):
+            raise Conflict("It's in the draft already: undo that edit first to put it in again")
+        async with ctx.db.connect() as vault:
+            base = await _base(vault, found.payload)
+
+        def patch(draft: Doc) -> Patch:
+            try:
+                dry_run(draft, found.payload, base)
+            except Missing as e:
+                raise Conflict(str(e)) from None
+            return found.payload["patch"]
+
+        # if the status can't be stored after this, the edit stays, linked and undoable
+        done = await drafts.apply_change(
+            ctx,
+            owner.owner_id,
+            "apply_request",
+            patch,
+            found.summary,
+            change_request_id=change_request_id,
+        )
+        if done is None:
+            raise Conflict("The draft already has all of it")
+        await conn.execute(
+            text(
+                "update platform.change_requests set status = 'in_review', updated_at = now()"
+                " where id = :id"
+            ),
+            {"id": change_request_id},
+        )
+        return await _one(conn, change_request_id)
 
 
 async def _decide(

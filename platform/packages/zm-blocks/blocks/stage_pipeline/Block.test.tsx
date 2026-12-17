@@ -13,7 +13,7 @@ test("each stage shows the cases open in it now, then the completed ones", async
   const list = await screen.findByRole("list", { name: "Store launch pipeline" });
   const items = within(list).getAllByRole("listitem").map((li) => li.textContent);
   // MX-0001 and MX-0002 are open at the second and first stage, MX-0003 at the third
-  expect(items).toEqual(["BD qualification1", "→Legal1", "→Design1", "→Completed0"]);
+  expect(items).toEqual(["BD qualification1", "Legal1", "Design1", "Completed0"]);
 });
 
 test("issue 216: under a stage, the cases that skipped it or ended it rejected", async () => {
@@ -66,7 +66,7 @@ test("S3-54: inner stages show under the sub-flow's name", async () => {
   // the group label once, over its two stages, then the flow's own stages as before
   const group = within(list).getByText("KYC").closest("li");
   expect(group).not.toBeNull();
-  expect(within(group as HTMLElement).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["ID check0", "→AML screen0"]);
+  expect(within(group as HTMLElement).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["ID check0", "AML screen0"]);
   expect(within(list).getAllByText("KYC")).toHaveLength(1);
-  expect(within(list).getByText("Design").closest("li")?.textContent).toBe("→Design1");
+  expect(within(list).getByText("Design").closest("li")?.textContent).toBe("Design1");
 });

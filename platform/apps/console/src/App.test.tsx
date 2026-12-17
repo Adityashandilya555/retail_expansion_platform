@@ -33,7 +33,7 @@ function api(routes: Record<string, Handler>): string[] {
 }
 
 const NO_CHANGES = { added: [], removed: [], changed: [] };
-const NO_DIFF = { stages: NO_CHANGES, tasks: NO_CHANGES, fields: NO_CHANGES, rules: NO_CHANGES, blocks: [], theme: null, accent: null };
+const NO_DIFF = { stages: NO_CHANGES, tasks: NO_CHANGES, fields: NO_CHANGES, rules: NO_CHANGES, brief: NO_CHANGES, blocks: [], theme: null, accent: null };
 
 /** An owner signed in with the refresh cookie, a quartz draft for the client (valid, unchanged vs
  * live), plus `routes`. */
@@ -45,6 +45,7 @@ const signedInApi = (routes: Record<string, Handler>) =>
     [`GET /owner/clients/${ID}/draft/diff`]: () => json(NO_DIFF),
     [`GET /owner/clients/${ID}/draft/validate`]: () => json([]),
     [`GET /owner/clients/${ID}/draft/decisions`]: () => json([]),
+    [`GET /owner/clients/${ID}/draft/moves`]: () => json({ moves: [], problems: [] }),
     [`GET /owner/clients/${ID}/migration`]: () => json({ to_version: null, releases: [] }),
     [`GET /owner/clients/${ID}/migration/moves`]: () => json([]),
     [`GET /owner/clients/${ID}/events`]: () => json([]),
@@ -130,7 +131,7 @@ test("an owner signs in with the keyboard only and lands on the clients list", a
   await user.keyboard("long-password{Enter}");
   expect(await screen.findByRole("heading", { name: "Clients" })).toBeDefined();
   expect(await screen.findByText("No clients yet")).toBeDefined();
-  expect(calls).toEqual(["POST /owner/auth/refresh", "POST /owner/auth/login", "GET /owner/me", "GET /owner/clients"]);
+  expect(calls).toEqual(["POST /owner/auth/refresh", "POST /owner/auth/login", "GET /owner/me", "GET /owner/clients", "GET /owner/change-requests"]);
 });
 
 test("a wrong password shows a generic error", async () => {
@@ -466,7 +467,7 @@ async function openPublish(version = 2) {
   return { user, dialog: await screen.findByRole("dialog", { name: `Publish v${version}?` }) };
 }
 
-test("the Publish dialog says what changes against the live release, and that running sites stay", async () => {
+test("the Publish dialog says what changes against the live release, and offers to move running sites", async () => {
   signedInApi({
     [`GET /owner/clients/${ID}`]: live,
     [`GET /owner/clients/${ID}/draft/diff`]: () =>
@@ -491,7 +492,9 @@ test("the Publish dialog says what changes against the live release, and that ru
     "Pages with changed blocks: home",
     "Theme: quartz → warm",
   ]);
-  expect(within(dialog).getByText(/^Running sites stay on their release; new sites start on v2\./)).toBeDefined();
+  expect(within(dialog).getByText(/^New sites start on v2\./)).toBeDefined();
+  // issue 333: running sites follow the release unless the owner unchecks it
+  expect(within(dialog).getByRole("checkbox", { name: "Move running sites to this release" })).toHaveProperty("checked", true);
   expect(within(dialog).getByRole("button", { name: "Publish" })).toHaveProperty("disabled", false);
   await expectNoAxeViolations();
 });
@@ -913,7 +916,7 @@ test("running sites on an older release show their impact, and the owner moves t
   expect(calls).not.toContain(`POST /owner/clients/${ID}/migration`); // nothing moves before the confirm
   await user.click(within(dialog).getByRole("button", { name: "Move" }));
 
-  await waitFor(() => expect(moved).toEqual({ from_version: 1, codes: ["MX-0001"] }));
+  await waitFor(() => expect(moved).toEqual({ from_version: 1, codes: ["MX-0001"], settle: {} }));
   // polled until it finished, then the running sites are checked again
   expect(await screen.findByText("Moved v1 → v2, 1 site: 1 on v2 now", {}, { timeout: 8000 })).toBeDefined();
   expect(await screen.findByText("Every running site is on the active release.")).toBeDefined();

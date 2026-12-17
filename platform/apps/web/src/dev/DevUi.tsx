@@ -24,14 +24,17 @@ import {
   Title,
 } from "@mantine/core";
 import { ZmForm } from "@zm/forms";
-import { sampleAllocate, sampleApprovalWithTargets, sampleDdChecklist, sampleFitOut, sampleLicences, samplePeople, sampleRejectReasons } from "@zm/forms/samples";
+import { sampleAllocate, sampleApprovalWithTargets, sampleDdChecklist, sampleFitOut, sampleLease, sampleLicences, samplePeople, sampleRejectReasons } from "@zm/forms/samples";
 import {
   AppFrame,
   BrandImage,
   DataTable,
   FILLER_SEEDS,
   Monogram,
+  Composer,
+  CopyCode,
   InviteLink,
+  Tokens,
   Notice,
   notifyError,
   Num,
@@ -160,6 +163,8 @@ export default function DevUi({ env }: { env?: "test" } = {}) {
   const [preset, setPreset] = useState(() => new URLSearchParams(window.location.search).get("preset") ?? "quartz");
   // `?accent=teal`: the client's default accent (a user's own pick in the appearance menu still wins)
   const [accent] = useState(() => new URLSearchParams(window.location.search).get("accent"));
+  const [said, setSaid] = useState("");
+  const [mentions, setMentions] = useState([{ id: "design", label: "Design" }]);
   const [tableState, setTableState] = useState("rows");
   const [submitted, setSubmitted] = useState("nothing yet");
   const [motion, setMotion] = useState<MotionLevel>("subtle");
@@ -212,6 +217,32 @@ export default function DevUi({ env }: { env?: "test" } = {}) {
 
           <Section title="Invite link (after an invite, in the console and on People)">
             <InviteLink url="https://app.example.com/invite/matrix-retail.Zx3kQ9-sample" expiresAt="2026-12-04T10:00:00Z" />
+          </Section>
+
+          <Section title="Code to copy (assistant setup, in the console and the client app)">
+            <Paper maw={560}>
+              <CopyCode label="Copy the Claude Code command">{'claude mcp add --transport http zmatrix https://api.example.com/mcp --header "Authorization: Bearer zmpat_…"'}</CopyCode>
+            </Paper>
+          </Section>
+
+          <Section title="Message box (beside the workflow canvas)">
+            <Paper maw={420}>
+              <Composer label="Sample message" placeholder="Describe a change" value={said} onChange={setSaid} mentions={mentions} onMentions={setMentions} busy={false} onSend={() => setSaid("")} />
+            </Paper>
+          </Section>
+
+          <Section title="Assistant tokens (AI assistants, in the console and the client app)">
+            <Stack>
+              <Tokens
+                tokens={[{ id: "1", name: "Claude on my laptop", created_at: "2026-12-04T10:00:00Z", last_used_at: null }]}
+                loading={false}
+                failed={false}
+                onRetry={() => {}}
+                create={() => Promise.resolve({ id: "2", token: "sample-token-not-real" })}
+                revoke={() => Promise.resolve()}
+                onMade={() => {}}
+              />
+            </Stack>
           </Section>
 
           <Section title="Stage tracker">
@@ -272,7 +303,7 @@ export default function DevUi({ env }: { env?: "test" } = {}) {
             </MotionScope>
           </Section>
 
-          <Section title="Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker, a fit-out (checklist, line items, computed)">
+          <Section title="Forms (@zm/forms): Legal DD checklist, QSR licences, a Legal L3 approval, a person picker, a fit-out (checklist, line items, computed), lease amounts (currency in words) and measures (units)">
             <Stack gap="xl">
               <ZmForm
                 schema={sampleDdChecklist}
@@ -315,6 +346,15 @@ export default function DevUi({ env }: { env?: "test" } = {}) {
                 loadPeople={samplePeople}
               />
               <ZmForm schema={sampleFitOut} layout={sampleFitOut["x-zm-layout"] ?? []} caseLabel="Store" onSubmit={onSubmit} />
+              <ZmForm
+                schema={sampleLease}
+                layout={sampleLease["x-zm-layout"] ?? []}
+                values={{ monthly_rent: 250000, carpet_area: 1200 }}
+                caseLabel="Site"
+                // an earlier step's amount, read-only with ₹ (issue 338), and a measure with its unit (issue 339)
+                caseData={{ capex_budget: { label: "Capex budget", value: 2500000, type: "currency" }, frontage: { label: "Frontage", value: 40, type: "number", unit: "ft" } }}
+                onSubmit={onSubmit}
+              />
               <Code block>Submitted: {submitted}</Code>
             </Stack>
           </Section>

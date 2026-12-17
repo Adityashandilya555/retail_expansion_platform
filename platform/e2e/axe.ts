@@ -1,6 +1,6 @@
 // axe-core in a real browser (design QA, S2-19, #59): WCAG 2.x A and AA, colour contrast included,
-// which jsdom can't compute. Shared by design/ (the dev previews) and tests/look.spec.ts (live pages).
-import type { Page } from "@playwright/test";
+// which jsdom can't compute. Shared by design/ (the dev previews) and the live pages of tests/ (look, import).
+import { expect, type Page, type TestInfo } from "@playwright/test";
 import { createRequire } from "node:module";
 
 const AXE = createRequire(import.meta.url).resolve("axe-core/axe.min.js");
@@ -49,3 +49,21 @@ export const blocking = (f: Finding) => f.impact === "serious" || f.impact === "
 export const undecided = (a: Audit) => a.incomplete.filter((f) => f.id === "color-contrast");
 
 export const describe = (fs: Finding[]) => fs.map((f) => `${f.id} (${f.impact}): ${f.help} at ${f.nodes.map((n) => n.target.join(" ")).join(", ")}`);
+
+export const SCHEMES = ["light", "dark"] as const;
+export type Scheme = (typeof SCHEMES)[number];
+
+/** A live page's serious findings (a spec fails on any), its screenshot filed under `name` for the
+ * sign-off (platform/docs/design-qa.md), minor findings and undecided contrast as annotations. The
+ * page must be in `scheme`: a preference the user saved would otherwise win over the emulated one. */
+export async function check(page: Page, info: TestInfo, name: string, scheme: Scheme): Promise<string[]> {
+  await expect(page.locator("html")).toHaveAttribute("data-mantine-color-scheme", scheme);
+  await settle(page);
+  await page.screenshot({ path: info.outputPath(`${name}.png`), fullPage: true });
+  const findings = await audit(page);
+  const minor = describe(findings.violations.filter((f) => !blocking(f)));
+  if (minor.length > 0) info.annotations.push({ type: "minor", description: `${name}: ${minor.join("; ")}` });
+  const unsure = describe(undecided(findings));
+  if (unsure.length > 0) info.annotations.push({ type: "contrast to check", description: `${name}: ${unsure.join("; ")}` });
+  return describe(findings.violations.filter(blocking)).map((f) => `${name}: ${f}`);
+}

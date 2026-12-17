@@ -320,7 +320,7 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
               <Received c={c} />
               <Controls c={c} />
             </Group>
-            <Title order={1}>{typeof named === "string" && named && title_field ? startFieldText(flow, title_field, named) : c.title}</Title>
+            <Title order={1} size="h2">{typeof named === "string" && named && title_field ? startFieldText(flow, title_field, named) : c.title}</Title>
             {fields.length > 0 && (
               <Group component="dl" gap="lg" m={0}>
                 {fields.map((key) => {

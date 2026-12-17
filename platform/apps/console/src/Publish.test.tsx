@@ -3,7 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
-import { SaveAsTemplate } from "./Publish";
+import { moveLines, moveNote, PublishDialog, runningSites, SaveAsTemplate, summary } from "./Publish";
 
 const CLIENT = "0c9f7a52-3b1e-4c8d-9f6a-2e5b7d1c4a90";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -30,7 +30,7 @@ function draw(answer: () => Response) {
 test("S3-29: save a release as a template", async () => {
   const sent = draw(() => json({ key: "shop_v2", name: "Shop v2", origin: "client", source_client: "shop", source_version: 2 }, 201));
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Save v2 as template" }));
+  await user.click(screen.getByRole("button", { name: "Save as template: v2" }));
   const dialog = await screen.findByRole("dialog", { name: "Save v2 as a template" });
   const save = within(dialog).getByRole("button", { name: "Save template" });
   expect((save as HTMLButtonElement).disabled).toBe(true);
@@ -46,10 +46,142 @@ test("S3-29: save a release as a template", async () => {
 test("a taken key keeps the dialog open with the reason", async () => {
   draw(() => json({ type: "about:blank", title: "x", status: 409, detail: "Template 'qsr' exists already", request_id: "r", errors: null }, 409));
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Save v2 as template" }));
+  await user.click(screen.getByRole("button", { name: "Save as template: v2" }));
   const dialog = await screen.findByRole("dialog");
   await user.type(within(dialog).getByLabelText(/Key/), "qsr");
   await user.type(within(dialog).getByLabelText(/Name/), "QSR again");
   await user.click(within(dialog).getByRole("button", { name: "Save template" }));
   expect(await within(dialog).findByText("Template 'qsr' exists already")).toBeDefined();
+});
+
+const place = (department: string, level: number, name: string) => ({ department, level, name });
+const none = { added: [], changed: [], removed: [] };
+
+test("#373 review: brief items added, changed or removed are a line of the change list", () => {
+  const diff = { fields: none, stages: none, tasks: none, rules: none, blocks: [], theme: null, accent: null };
+  const brief = { added: ["capex"], changed: ["who_starts"], removed: ["audit"] };
+  expect(summary({ ...diff, brief })).toEqual(["Brief: added capex; changed who_starts; removed audit"]);
+  expect(summary({ ...diff, brief: none })).toEqual([]);
+});
+
+test("#332: the org moves read as who moves where and the open tasks that follow", () => {
+  expect(
+    moveLines({
+      moves: [
+        { from: place("legal", 3, "Legal L3"), to: place("compliance", 2, "Compliance L2"), people: 12, tasks: 3 },
+        { from: place("audit", 1, "Audit L1"), to: place("legal", 1, "Legal L1"), people: 1, tasks: 1 },
+        { from: place("audit", 2, "Audit L2"), to: place("legal", 2, "Legal L2"), people: 0, tasks: 0 },
+      ],
+      problems: [],
+    }),
+  ).toEqual([
+    "12 people: Legal L3 → Compliance L2; 3 open tasks follow them",
+    "1 person: Audit L1 → Legal L1; 1 open task follows them",
+    "Nobody now: Audit L2 → Legal L2",
+  ]);
+});
+
+test("#332: the Publish dialog lists the moves first, and a move with nowhere to go blocks Publish", async () => {
+  const answers: Record<string, unknown> = {
+    validate: [],
+    diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
+    decisions: [],
+    moves: {
+      moves: [{ from: place("legal", 3, "Legal L3"), to: place("legal", 2, "Legal L2"), people: 2, tasks: 1 }],
+      problems: ["audit L3 has nowhere to go: legal has no level 3"],
+    },
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (r: Request) => json(answers[new URL(r.url).pathname.split("/").pop() ?? ""] ?? {})),
+  );
+  renderWithZm(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <PublishDialog clientId={CLIENT} clientName="Shop" next={3} opened onClose={() => undefined} />
+    </QueryClientProvider>,
+  );
+  const dialog = await screen.findByRole("dialog", { name: "Publish v3?" });
+  const list = await within(dialog).findByRole("list", { name: "People who move on Publish" });
+  expect(within(list).getByText("2 people: Legal L3 → Legal L2; 1 open task follows them")).toBeDefined();
+  expect(within(dialog).getByText("audit L3 has nowhere to go: legal has no level 3")).toBeDefined();
+  await waitFor(() => expect((within(dialog).getByRole("button", { name: "Publish" }) as HTMLButtonElement).disabled).toBe(true));
+  await expectNoAxeViolations();
+});
+
+function publishing(overview: unknown) {
+  const posted: unknown[] = [];
+  const answers: Record<string, unknown> = {
+    validate: [],
+    diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
+    decisions: [],
+    moves: { moves: [], problems: [] },
+    overview,
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (r: Request) => {
+      const last = new URL(r.url).pathname.split("/").pop() ?? "";
+      if (r.method === "POST") {
+        posted.push(await r.clone().json());
+        return json({ version: 3, deployment_id: "d3", created: true, sha256: "s", warnings: [], moved: { people: 0, unplaced: 0 } });
+      }
+      return json(answers[last] ?? {});
+    }),
+  );
+  renderWithZm(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <PublishDialog clientId={CLIENT} clientName="Shop" next={3} opened onClose={() => undefined} />
+    </QueryClientProvider>,
+  );
+  return posted;
+}
+
+const overview = [
+  { id: "other", slug: "other", status: "ready", cases_in_progress: [{ flow: "store_launch", count: 9 }] },
+  { id: CLIENT, slug: "shop", status: "ready", cases_in_progress: [{ flow: "store_launch", count: 2 }, { flow: "kiosk", count: 1 }] },
+];
+
+test("issue 333: Move running sites is checked by default, says how many run, and is sent with Publish", async () => {
+  const posted = publishing(overview);
+  const dialog = await screen.findByRole("dialog", { name: "Publish v3?" });
+  const box = within(dialog).getByRole("checkbox", { name: "Move running sites to this release" }) as HTMLInputElement;
+  expect(box.checked).toBe(true);
+  expect(
+    await within(dialog).findByText("3 running sites; any that can't move stay on their release and are listed under Running sites."),
+  ).toBeDefined();
+  await expectNoAxeViolations();
+  const publish = within(dialog).getByRole("button", { name: "Publish" }) as HTMLButtonElement;
+  await waitFor(() => expect(publish.disabled).toBe(false));
+  await userEvent.setup().click(publish);
+  await waitFor(() => expect(posted).toEqual([{ move_running: true }]));
+});
+
+test("issue 333: unchecked, Publish leaves running sites on their release", async () => {
+  const posted = publishing(null);
+  const dialog = await screen.findByRole("dialog", { name: "Publish v3?" });
+  const user = userEvent.setup();
+  await user.click(within(dialog).getByRole("checkbox", { name: "Move running sites to this release" }));
+  expect(within(dialog).getByText(/Running sites stay on their release/)).toBeDefined();
+  const publish = within(dialog).getByRole("button", { name: "Publish" }) as HTMLButtonElement;
+  await waitFor(() => expect(publish.disabled).toBe(false));
+  await user.click(publish);
+  await waitFor(() => expect(posted).toEqual([{ move_running: false }]));
+});
+
+test("issue 333: the note without a count, and no box before the first release", () => {
+  expect(moveNote(null)).toBe("Running sites that move cleanly follow it; any that can't move stay on their release and are listed under Running sites.");
+  expect(moveNote(1)).toBe("1 running site; any that can't move stay on their release and are listed under Running sites.");
+  expect(runningSites(undefined, CLIENT)).toBeNull();
+  expect(runningSites([{ ...overview[1], cases_in_progress: null }] as never, CLIENT)).toBeNull();
+});
+
+test("issue 333: the first publish has no running sites to move", async () => {
+  publishing([]);
+  renderWithZm(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <PublishDialog clientId={CLIENT} clientName="Shop" next={1} opened onClose={() => undefined} />
+    </QueryClientProvider>,
+  );
+  const first = await screen.findByRole("dialog", { name: "Publish v1?" });
+  expect(within(first).queryByRole("checkbox", { name: "Move running sites to this release" })).toBeNull();
 });

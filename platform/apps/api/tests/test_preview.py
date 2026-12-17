@@ -6,6 +6,7 @@ import copy
 import re
 import time
 import uuid
+import xml.etree.ElementTree as ET
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -22,7 +23,9 @@ from zm_api.main import create_app
 from zm_api.operaton import OperatonClient
 from zm_api.registry import Client
 from zm_api.releases import ReleaseRow
+from zm_api.templates import load_templates
 from zm_schema.blocks import stage_steps, tasks_in
+from zm_schema.groups import region_group
 
 from .conftest import JWT_SECRET, bearer, token
 from .test_publish_unit import FakePlatform, FakeRegistry, matrix_retail
@@ -221,15 +224,14 @@ def test_tasks_follow_the_live_rules_for_the_persona(
     release = preview.build("pilot-local", state["draft"])
     for who in (LEGAL_L1, LEGAL_L2, BD_L1, Preview("management", 2, "Management L2")):
         view = preview.view_of("pilot-local", release, who)
-        flows = {f["key"]: f for f in tasks.flat_flows(release.workflow)}
+        groups = tasks.Person(view.me.id, {who.department: who.level}).groups
         mine = {t.id for t in preview.list_tasks(view, "mine", None, None)}
         expected = {
             t.id
             for c in view.data.cases
             for t in c.open
-            if preview._sees(release.workflow, flows[c.flow], t.step, who) == "mine"
-            and (t.assignee is None or t.assignee.id == view.me.id)
-            and c.status == "open"
+            if c.status == "open"
+            and (t.assignee == view.me or (t.assignee is None and t.groups & groups))
         }
         assert mine == expected, who
     view = preview.view_of("pilot-local", release, LEGAL_L1)
@@ -254,18 +256,17 @@ def test_tasks_follow_the_live_rules_for_the_persona(
     assert opened["editable"] is False and opened["task"]["id"] == team[0]["id"]
 
 
-def test_a_task_assigned_from_a_field_is_mine_in_the_department_its_picker_lists() -> None:
-    """Anyone the picker lists could be the one picked (#171): as live, the department of the
-    field's first stage."""
-    doc = matrix_retail()
-    flow = tasks.flat_flows(doc)[0]
-    steps = _steps(doc)
-    for who, step, how in (
-        (Preview("design", 1, "Design L1"), "design_recce", "mine"),
-        (Preview("project", 1, "Project L1"), "fc_actuals", "mine"),
-        (Preview("management", 1, "Management L1"), "fc_actuals", None),
-    ):
-        assert preview._sees(doc, flow, steps[step], who) == how
+def test_a_task_assigned_from_a_field_is_in_the_picked_persons_inbox_only() -> None:
+    """As live, the step goes to whom the field names: someone of the department its picker lists
+    (#171), and Design L1's persona is that person in some cases, not in others."""
+    release = preview.build("pilot-local", matrix_retail())
+    view = _view("pilot-local", release, Preview("design", 1, "Design L1"))
+    recces = [t for c in view.data.cases for t in c.open if t.step["id"] == "design_boq"]
+    assert recces and all(t.assignee and t.assignee.department == "design" for t in recces)
+    mine = {t.id for t in preview.list_tasks(view, "mine", None, None)}
+    assert {t.id for t in recces if t.assignee == view.me} <= mine
+    assert any(t.assignee != view.me for t in recces)
+    assert not {t.id for t in recces if t.assignee != view.me} & mine
 
 
 def test_me_is_the_personas_mock_person(api: TestClient, state: dict[str, Any]) -> None:
@@ -688,10 +689,149 @@ def test_the_token_helper_signs_what_the_routes_read() -> None:
     )
 
 
-def test_a_role_step_is_seen_by_any_previewer() -> None:
-    doc = matrix_retail()
-    doc["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
-    flow = doc["flows"][0]
-    task = {"id": "sign", "name": "Sign", "performer": {"role": "cfo"}}
-    for who in (LEGAL_L1, BD_L1, Preview("legal", 2, "Legal L2")):
-        assert preview._sees(doc, flow, task, who) == "mine"
+# --- whom a step goes to: approvals, regions, roles, managers ------------------------------------
+
+
+def qsr_extended() -> dict[str, Any]:
+    """The QSR template with every kind of approver, regions and a role: Legal L2 approves the
+    licences in the site's zone, the capex goes one level above the initiator, then to their
+    manager (Budget L2 when they have none), then to Budget L2 (1 of 2); the CFO reviews the
+    layout. BD has two levels, so a BD L1 initiator's manager's manager is nobody: Budget L2's."""
+    doc = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == "qsr"))
+    doc["org"]["regions"] = [{"key": "west", "name": "West"}, {"key": "south", "name": "South"}]
+    doc["org"]["roles"] = [{"key": "cfo", "name": "CFO", "department": "budget"}]
+    options = [{"id": "west", "label": "West"}, {"id": "south", "label": "South"}]
+    doc["fields"]["zone"] = {"type": "select", "label": "Zone", "options": options}
+    doc["forms"]["start"]["sections"][0]["rows"].append([{"field": "zone"}])
+    steps = _steps(doc)
+    steps["qsr_licences"]["approval"]["chain"][0]["approver"]["region_from"] = "zone"
+    budget_l2 = {"department": "budget", "level": 2}
+    steps["qsr_capex"]["approval"]["chain"] = [
+        {"approver": {"relative": "initiator", "up": 1}},
+        *(
+            {"approver": {"manager_of": "initiator", "up": up, "fallback": budget_l2}}
+            for up in (1, 2)
+        ),
+        {"approver": {"department": "budget", "level": 2}, "mode": "at_least", "k": 1, "of": 2},
+    ]
+    steps["qsr_layout_review"]["performer"] = {"role": "cfo"}
+    return doc
+
+
+def _view(slug: str, release: ReleaseRow, who: Preview) -> preview.View:
+    """`preview.view_of`, over 200 cases a flow: every step is open in some of them."""
+    data = preview_mock.dataset(slug, release.workflow, 0, DAY.date(), per_flow=200)
+    return preview.View(slug, release, preview.persona(release.workflow, who), data)
+
+
+def _open(view: preview.View, step: str) -> list[tuple[preview_mock.MockCase, Any]]:
+    return [(c, t) for c in view.data.cases for t in c.open if t.step["id"] == step]
+
+
+def _mine(view: preview.View) -> set[str]:
+    return {t.id for t in preview.list_tasks(view, "mine", None, None)}
+
+
+def test_sample_steps_have_the_names_and_groups_the_compiler_gives_them() -> None:
+    """Every open step of the sample cases, approval steps included, is named as its BPMN task
+    and has its candidate groups, a case variable's resolved for the case."""
+    doc = qsr_extended()
+    _, compiled = publish._compile("qsr", doc, [])
+    bpmn = "{http://www.omg.org/spec/BPMN/20100524/MODEL}"
+    found = {
+        t.get("id"): t
+        for xml in compiled.bpmn.values()
+        for t in ET.fromstring(xml).iter(f"{bpmn}userTask")
+    }
+    data = preview_mock.dataset("qsr", doc, 0, DAY.date(), per_flow=200)
+    opened = [(c, t) for c in data.cases for t in c.open]
+    steps = {t.step["id"] for _, t in opened}
+    assert {s for s in found if "__appr_" in s} <= steps  # every approval step, somewhere
+    for case, t in opened:
+        task = found[t.step["id"]]
+        assert t.step["name"] == task.get("name")
+        groups = task.get("{http://operaton.org/schema/1.0/bpmn}candidateGroups")
+        if groups and "${zone}" in groups:
+            assert t.groups == {groups.replace("${zone}", case.values["zone"])}
+        elif groups and "${" not in groups:
+            assert t.groups == set(groups.split(","))
+
+
+def test_an_approval_step_is_its_approvers_and_not_the_level_below() -> None:
+    release = preview.build("qsr", qsr_extended())
+    l3 = _view("qsr", release, Preview("legal", 3, ""))
+    l1 = _view("qsr", release, Preview("legal", 1, ""))
+    approvals = {
+        t.id for _, t in _open(l3, "qsr_licences__appr_legal_L3") if t.assignee in (None, l3.me)
+    }
+    assert approvals and approvals <= _mine(l3)
+    assert not approvals & _mine(l1)
+    held = [t for _, t in _open(l3, "qsr_capex__appr_budget_L2")]
+    assert held and {t.groups for t in held} == {frozenset({"budget__L2"})}
+
+
+def test_a_region_persona_has_the_approvals_of_its_region_only() -> None:
+    release = preview.build("qsr", qsr_extended())
+    step = "qsr_licences__appr_legal_L2_r_zone"
+    for region in ("west", "south"):
+        view = _view("qsr", release, Preview("legal", 2, "", region=region))
+        assert view.who.label == f"Legal & Statutory L2 · {region.title()}"
+        theirs = {t.id for c, t in _open(view, step) if c.values["zone"] == region}
+        others = {t.id for c, t in _open(view, step) if c.values["zone"] != region}
+        assert theirs and others
+        assert theirs <= _mine(view) and not others & _mine(view)
+        assert all(
+            t.groups == {region_group("legal", 2, c.values["zone"])} for c, t in _open(view, step)
+        )
+    no_region = _view("qsr", release, Preview("legal", 2, ""))
+    assert not {t.id for _, t in _open(no_region, step)} & _mine(no_region)
+
+
+def test_a_role_step_is_its_holders_only() -> None:
+    release = preview.build("qsr", qsr_extended())
+    cfo = _view("qsr", release, Preview("budget", 2, "", role="cfo"))
+    assert cfo.who.label == "CFO (Budget L2)"
+    reviews = {t.id for _, t in _open(cfo, "qsr_layout_review")}
+    assert reviews and reviews <= _mine(cfo)
+    for who in (Preview("budget", 2, ""), Preview("design", 2, ""), LEGAL_L1):
+        assert not reviews & _mine(_view("qsr", release, who)), who
+
+
+def test_a_manager_approval_goes_to_the_initiators_manager_else_the_fallback() -> None:
+    """The sample org's reporting line: a BD L1 initiator's manager is the first person of BD L2,
+    and their manager's manager is nobody, so the fallback level gets that step."""
+    release = preview.build("qsr", qsr_extended())
+    bd2 = _view("qsr", release, Preview("bd", 2, ""))
+    managers = _open(bd2, "qsr_capex__appr_mgr_initiator_1")
+    assert managers and {c.initiator.level for c, _ in managers} == {1}
+    assert all(t.assignee == bd2.me and t.id in _mine(bd2) for _, t in managers)
+    above = [t for _, t in _open(bd2, "qsr_capex__appr_mgr_initiator_2")]
+    assert above and all(t.groups == {"budget__L2"} for t in above)
+    assert all(t.assignee is None or t.assignee.department == "budget" for t in above)
+
+
+def test_regions_and_roles_are_personas_by_header_and_listed_for_the_owner(
+    api: TestClient, rows: dict[str, Client], state: dict[str, Any]
+) -> None:
+    state["draft"] = qsr_extended()
+    url = f"/owner/clients/{rows['pilot-local'].id}/preview/personas"
+    listed = api.get(url, headers=bearer(token("owner", client=None))).json()
+    assert {p["key"]: p["label"] for p in listed if not p["key"][-1].isdigit()} == {
+        "legal:2@west": "Legal & Statutory L2 · West",
+        "legal:2@south": "Legal & Statutory L2 · South",
+        "budget:2+cfo": "CFO (Budget L2)",
+        "initiator": "Initiator only",
+    }
+    assert api.get(url, headers=bearer(token("client"))).status_code == 403
+
+    preview_ = bearer(preview_token())
+    me = api.get("/app/me", headers={**preview_, "X-Preview-As": "legal:2@west"}).json()
+    assert me["preview_as"]["persona"] == "legal:2@west"
+    assert me["memberships"] == [
+        {"department": "legal", "level": 2, "scope": "own", "region": "west"}
+    ]
+    me = api.get("/app/me", headers={**preview_, "X-Preview-As": "budget:2+cfo"}).json()
+    assert me["preview_as"]["role"] == "CFO (Budget L2)"
+    for bad in ("legal:2@north", "legal:2+nobody", "legal:2@West"):
+        out = api.get("/app/me", headers={**preview_, "X-Preview-As": bad})
+        assert out.status_code == 422, bad

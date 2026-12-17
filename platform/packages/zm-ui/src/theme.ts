@@ -35,6 +35,9 @@ export const ACCENTS = [
   "orchid",
   "ocean",
   "electric",
+  "navy",
+  "cyan",
+  "charcoal",
 ] as const;
 export type Accent = (typeof ACCENTS)[number];
 
@@ -136,6 +139,10 @@ const PALETTES: Record<Accent, MantineColorsTuple> = {
   orchid: accentRamp("#b57edc"),
   ocean: accentRamp("#1f5fa8"),
   electric: accentRamp("#2f6fed"),
+  // the Coolors looks' accents (Black & Gold, Summer, Harmony)
+  navy: accentRamp("#2b3f6e"),
+  cyan: accentRamp("#219ebc"),
+  charcoal: accentRamp("#333533"),
 };
 
 /** How much the app moves (S3-37). A look sets its level (S3-38, `presetMotion`), `subtle` by
@@ -193,6 +200,11 @@ export type PresetOverrides = {
   /** `compact` tightens the spacing scale and table rows; the type scale stays. */
   density?: Density;
   motion?: MotionLevel;
+  /** The side menu's own colour in light (dark: the dark page, deeper). The welcome hero takes it too, as a
+   * gradient toward the accent. Without it the menu and hero are as Mantine and the canvas draw them. */
+  menu?: string;
+  /** The look's second colour, with `menu`: the menu's current item and its count pills. */
+  highlight?: string;
 };
 
 export type Preset = {
@@ -224,6 +236,14 @@ export const CATALOGUE_NEUTRALS: Record<string, Partial<Record<"light" | "dark",
   plum_noir: { dark: ["#151018", "#1f1724", "#35283d"] },
   harbor: { light: ["#f4f7fb", "#ffffff", "#dce4ee"] },
   rose: { light: ["#fff6f7", "#ffffff", "#f1dde2"] },
+  // the Coolors looks: page lightened from the palette's page, border 13% toward its menu; dark from its darkest
+  black_gold: { light: ["#f4f4f4", "#ffffff", "#d7d9dc"], dark: ["#0d1528", "#111b33", "#30394e"] },
+  midnight_sky: { light: ["#f0f4fa", "#ffffff", "#d1dae7"], dark: ["#001435", "#001f50", "#213c67"] },
+  orange_sunset: { light: ["#f4f4f4", "#ffffff", "#dadbdd"], dark: ["#13151c", "#20232f", "#3d404a"] },
+  summer: { light: ["#ecf5fa", "#ffffff", "#cedbe3"], dark: ["#011824", "#022436", "#234050"] },
+  harmony: { light: ["#f2f5ec", "#ffffff", "#d7dad2"], dark: ["#161615", "#1d1d1c", "#3a3a3a"] },
+  minty: { light: ["#f4f9e9", "#ffffff", "#d7dfd3"], dark: ["#0a171f", "#102531", "#2f414c"] },
+  earthy_tones: { light: ["#f7f3f0", "#ffffff", "#dcd8d5"], dark: ["#171515", "#1e1c1c", "#3b3a3a"] },
 };
 
 export const PRESETS: Record<string, Preset> = {
@@ -403,6 +423,123 @@ export const PRESETS: Record<string, Preset> = {
       scheme: "light",
     },
   },
+  // The Coolors looks (vault 40-Research/palette-preview.html): each a released look's type and surface
+  // (Harbor, Graphite, Saffron, Quartz, Sage, Linen) with the palette's neutrals, menu and second colour.
+  black_gold: {
+    key: "black_gold",
+    label: "Black & Gold",
+    defaultAccent: "navy",
+    overrides: {
+      // Coolors "Black & Gold Elegance": near-black navy menu, gold highlight; Harbor's type and panels
+      ...neutralRamps(["#f4f4f4", "#d7d9dc", 0.014], ["#0d1528", "#111b33", "#30394e"]),
+      radius: "8px",
+      headingsFontWeight: "650",
+      displayFont: "plus-jakarta-sans",
+      canvas: "tinted",
+      surface: "layered",
+      scheme: "light",
+      menu: "#14213d",
+      highlight: "#fca311",
+    },
+  },
+  midnight_sky: {
+    key: "midnight_sky",
+    label: "Midnight Sky",
+    defaultAccent: "ocean",
+    overrides: {
+      // Coolors "Midnight Sky": royal blue menu, yellow highlight; Harbor's type and panels
+      ...neutralRamps(["#f0f4fa", "#d1dae7", 0.014], ["#001435", "#001f50", "#213c67"]),
+      radius: "8px",
+      headingsFontWeight: "650",
+      displayFont: "plus-jakarta-sans",
+      canvas: "tinted",
+      surface: "layered",
+      scheme: "light",
+      menu: "#00296b",
+      highlight: "#fdc500",
+    },
+  },
+  orange_sunset: {
+    key: "orange_sunset",
+    label: "Orange Sunset",
+    defaultAccent: "slate",
+    overrides: {
+      // Coolors "Orange Sunset Sky": slate menu, orange highlight; Graphite's type and density
+      ...neutralRamps(["#f4f4f4", "#dadbdd", 0.014], ["#13151c", "#20232f", "#3d404a"]),
+      radius: "6px",
+      headingsFontWeight: "600",
+      displayFont: "inter",
+      canvas: "tinted",
+      scheme: "auto",
+      density: "compact",
+      menu: "#2d3142",
+      highlight: "#ef8354",
+    },
+  },
+  summer: {
+    key: "summer",
+    label: "Summer",
+    defaultAccent: "cyan",
+    overrides: {
+      // Coolors "Refreshing Summer Fun": deep sea menu, orange highlight; Saffron's type and motion, no dots
+      ...neutralRamps(["#ecf5fa", "#cedbe3", 0.014], ["#011824", "#022436", "#234050"]),
+      radius: "14px",
+      headingsFontWeight: "700",
+      displayFont: "figtree",
+      canvas: "tinted",
+      scheme: "light",
+      motion: "expressive",
+      menu: "#023047",
+      highlight: "#fb8500",
+    },
+  },
+  harmony: {
+    key: "harmony",
+    label: "Harmony",
+    defaultAccent: "charcoal",
+    overrides: {
+      // Coolors "Monochrome Harmony": black menu, soft yellow highlight; Quartz's type
+      ...neutralRamps(["#f2f5ec", "#d7dad2", 0.014], ["#161615", "#1d1d1c", "#3a3a3a"]),
+      canvas: "tinted",
+      menu: "#242423",
+      highlight: "#f5cb5c",
+    },
+  },
+  minty: {
+    key: "minty",
+    label: "Minty Serenity",
+    defaultAccent: "slate",
+    overrides: {
+      // Coolors "Minty Serenity": navy menu on a pale green page, sage highlight; Sage's type and grain
+      ...neutralRamps(["#f4f9e9", "#d7dfd3", 0.014], ["#0a171f", "#102531", "#2f414c"]),
+      radius: "12px",
+      headingsFontWeight: "650",
+      displayFont: "manrope",
+      canvas: "tinted",
+      background: "grain",
+      scheme: "light",
+      menu: "#153243",
+      highlight: "#b4b8ab",
+    },
+  },
+  earthy_tones: {
+    key: "earthy_tones",
+    label: "Earthy Tones",
+    defaultAccent: "slate",
+    overrides: {
+      // Coolors "Earthy Tones": charcoal menu, taupe highlight; Linen's type and panels (no grain: on this
+      // page it takes dimmed text under 4.5:1)
+      ...neutralRamps(["#f7f3f0", "#dcd8d5", 0.014], ["#171515", "#1e1c1c", "#3b3a3a"]),
+      radius: "12px",
+      headingsFontWeight: "600",
+      displayFont: "fraunces",
+      canvas: "tinted",
+      surface: "layered",
+      scheme: "light",
+      menu: "#252323",
+      highlight: "#a99985",
+    },
+  },
 };
 
 export function isAccent(value: unknown): value is Accent {
@@ -453,14 +590,21 @@ const COMPACT_SPACING = { xs: "0.5rem", sm: "0.625rem", md: "0.75rem", lg: "1rem
 const ROW_SPACING: Record<Density, string> = { comfortable: "xs", compact: "0.375rem" };
 
 /** The look's own tokens beyond Mantine's, carried on the theme for `zmCssVariablesResolver`. */
-type Look = { canvas: "body" | "tinted"; surface: Surface; background: Background };
+type Look = { canvas: "body" | "tinted"; surface: Surface; background: Background; menu?: string; highlight?: string };
 
 function lookOf(preset: Preset): Look {
-  const { canvas = "body", surface = "flat", background = "plain" } = preset.overrides;
-  return { canvas, surface, background };
+  const { canvas = "body", surface = "flat", background = "plain", menu, highlight } = preset.overrides;
+  return { canvas, surface, background, ...(menu && highlight && { menu, highlight }) };
 }
 
+/** Whether the theme's look has its own menu colour: AppFrame marks the side menu for looks.css. */
+export const lookHasMenu = (theme: MantineTheme) => Boolean((theme.other["look"] as Look | undefined)?.menu);
+
 const DIALOG = { closeButtonProps: { "aria-label": "Close" }, attributes: { header: { role: "presentation" } } };
+
+const tabsVars = (_: MantineTheme, { variant }: { variant?: string }) => ({
+  root: variant === "pills" ? {} : { "--tabs-color": "var(--mantine-color-anchor)" },
+});
 
 export function createZmTheme({
   preset,
@@ -497,7 +641,10 @@ export function createZmTheme({
     other: { motion, look: lookOf(preset) },
     components: {
       Table: { defaultProps: { verticalSpacing: ROW_SPACING[density], highlightOnHover: true } },
-      Badge: { defaultProps: { radius: "sm" } },
+      // the line under the picked tab: the link colour, which shows in dark too
+      Tabs: { vars: tabsVars },
+      // as written, not in capitals; looks.css keeps its width
+      Badge: { defaultProps: { radius: "sm", tt: "none" } },
       // Mantine draws a dialog's header as <header>, which reads as a second page banner, and its
       // close button has no name
       Modal: { defaultProps: DIALOG },
@@ -548,7 +695,7 @@ function look(theme: MantineTheme, scheme: "light" | "dark") {
   const { gray, dark } = theme.colors;
   const at = (tuple: MantineColorsTuple | undefined, i: number) => tuple?.[i] ?? "#000";
   const accent = theme.colors[theme.primaryColor];
-  const { canvas: canvasKind, surface, background } = (theme.other["look"] as Look | undefined) ?? lookOf(PRESETS[DEFAULT_PRESET] as Preset);
+  const { canvas: canvasKind, surface, background, menu, highlight } = (theme.other["look"] as Look | undefined) ?? lookOf(PRESETS[DEFAULT_PRESET] as Preset);
   const light = scheme === "light";
   const white = mixHex(theme.white, theme.white, 0);
   const panel = light ? white : at(dark, 7);
@@ -603,13 +750,60 @@ function look(theme: MantineTheme, scheme: "light" | "dark") {
   // A Card on a flat look keeps the shade Mantine gives it (dark: a step above the panels); on a
   // layered or glass look it is a panel like every other Paper.
   css["--zm-card"] = surface === "layered" || surface === "glass" ? (css["--zm-panel"] as string) : light ? white : at(dark, 6);
+
+  // The welcome hero without a brand image: the canvas pattern over the accent's tint; with a look's own
+  // menu colour, a gradient from it toward the accent (dark: toward the highlight), in the ink that reads on it.
+  css["--zm-hero-image"] = css["--zm-canvas-image"] as string;
+  css["--zm-hero-size"] = css["--zm-canvas-size"] as string;
+  css["--zm-hero-ink"] = "currentColor";
+  if (menu && highlight) {
+    const night = at(dark, 8);
+    const bar = light ? menu : mixHex(night, "#000", 0.35);
+    const ink = inkOn(bar);
+    Object.assign(css, {
+      "--zm-menu": bar,
+      "--zm-menu-ink": ink,
+      "--zm-menu-link": mixHex(ink, bar, 0.12),
+      "--zm-menu-hover": mixHex(bar, ink, 0.07),
+      "--zm-menu-current": mixHex(bar, ink, 0.13),
+      "--zm-highlight": highlight,
+      "--zm-highlight-ink": inkOn(highlight),
+    });
+    const deep = light ? menu : mixHex(night, "#000", 0.2);
+    css["--zm-hero-image"] = `linear-gradient(120deg, ${deep} 35%, ${light ? mixHex(deep, at(accent, 6), 0.75) : mixHex(night, highlight, 0.28)})`;
+    css["--zm-hero-size"] = "100% 100%";
+    css["--zm-hero-ink"] = inkOn(deep);
+  }
   return { css, surfaces };
 }
+
+/** WCAG 2 contrast ratio of two `#rrggbb` colours. */
+const contrastRatio = (a: string, b: string) => {
+  const [hi = 0, lo = 0] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+};
+
+/** White or black, whichever reads better on `bg`. */
+const inkOn = (bg: string) => (contrastRatio(bg, "#ffffff") >= contrastRatio(bg, "#000000") ? "#ffffff" : "#000000");
 
 /** The colours text sits on in this look (see LookSurfaces). */
 export function lookSurfaces(preset: Preset, accent: Accent, scheme: "light" | "dark"): LookSurfaces {
   return look(mergeMantineTheme(DEFAULT_THEME, createZmTheme({ preset, accent })), scheme).surfaces;
 }
+
+/** The `light` variant (a pill, the menu's current item, the hero) in dark: shade 4 laid thinly over the panel, with
+ * shade 1 for its text. Mantine's own is shade 9 at half strength, darker than the panel, so a pill sank into it. */
+const darkTints = (theme: MantineTheme) =>
+  Object.fromEntries(
+    Object.entries(theme.colors).flatMap(([name, shades]) => {
+      const over = (t: number) => mixHex(theme.colors.dark[7], shades[4], t);
+      return [
+        [`--mantine-color-${name}-light`, over(0.2)],
+        [`--mantine-color-${name}-light-hover`, over(0.28)],
+        [`--mantine-color-${name}-light-color`, shades[1]],
+      ];
+    }),
+  );
 
 /** Mantine's CSS variables, with the text it draws too faint for WCAG AA 4.5:1 made darker (design
  * QA, S2-19): `dimmed` (descriptions, captions, field labels, secondary lines) sits halfway between
@@ -631,7 +825,7 @@ export const zmCssVariablesResolver: CSSVariablesResolver = (theme) => {
       "--mantine-color-orange-light-color": mixHex(at(orange, 9), at(gray, 9), 0.3),
       ...look(theme, "light").css,
     },
-    dark: { ...base.dark, "--mantine-color-dimmed": mixHex(at(dark, 2), at(dark, 1), 0.7), ...look(theme, "dark").css },
+    dark: { ...base.dark, ...darkTints(theme), "--mantine-color-dimmed": mixHex(at(dark, 2), at(dark, 1), 0.7), ...look(theme, "dark").css },
   };
 };
 

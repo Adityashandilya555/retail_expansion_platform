@@ -432,6 +432,13 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     event_keys = {e.key for e in doc.events}
     event_sets = {e.key: {x.field for x in e.sets} for e in doc.events}
 
+    # #352: the brief's items are upserted by id
+    brief_ids: set[str] = set()
+    for i, item in enumerate(doc.brief.items):
+        if item.id in brief_ids:
+            err(join("brief.items", i, "id"), f"duplicate brief item id '{item.id}'")
+        brief_ids.add(item.id)
+
     def check_validate(ftype: str, v: FieldValidate, path: str) -> None:
         """A field's checks suit its type (#221); bounds in order; a pattern RE2-safe."""
         allowed = {
@@ -477,6 +484,29 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if bad:
             err(join(p, "key"), f"group id '{bad[0]}' is not allowed by Operaton ([a-zA-Z0-9_-]+)")
         levels[d.key] = set(ns)
+
+    # issue 332: `from` names the live release's org (checked at publish, which knows it), `to`
+    # the draft's; each department or level moves once, and somewhere else
+    moved: dict[str, set[int | None]] = {}
+    for i, mv in enumerate(doc.org.moves):
+        p = join("org.moves", i)
+        src, dst = mv.from_, mv.to
+        if (src.level is None) != (dst.level is None):
+            err(p, "give a level on both sides of a move, or on neither (every level moves)")
+        if dst.department not in levels:
+            err(join(p, "to", "department"), f"unknown department '{dst.department}'")
+        elif dst.level is not None and dst.level not in levels[dst.department]:
+            err(
+                join(p, "to", "level"),
+                f"department '{dst.department}' has no level {dst.level}",
+            )
+        if (src.department, src.level) == (dst.department, dst.level):
+            err(p, f"nothing moves: '{src.department}' stays where it is")
+        taken = moved.setdefault(src.department, set())
+        if src.level in taken or None in taken or (src.level is None and taken):
+            what = src.department if src.level is None else f"{src.department} L{src.level}"
+            err(join(p, "from"), f"{what} already moves: a department or level moves once")
+        taken.add(src.level)
 
     role_keys: set[str] = set()
     for i, r in enumerate(doc.org.roles):
@@ -675,6 +705,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             err(join(p, "options"), f"duplicate option id '{dupes[0]}'")
         if f.multiple and f.type != "user":
             err(join(p, "multiple"), "multiple is only for a user field")
+        if f.unit is not None and f.type not in {"number", "computed"}:  # issue 339
+            err(
+                join(p, "unit"),
+                f"'{key}' is a {f.type} field: only a number or computed field takes a unit",
+            )
         if f.type == "document" and f.document is None:
             err(join(p, "document"), "a document field needs a document rule (accept, max_mb)")
         d = f.document

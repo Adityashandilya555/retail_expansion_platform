@@ -41,6 +41,8 @@ from zm_api.templates import TemplateRow
 
 SERVICE_ACCOUNT = "zm-service"  # ZM_ADMIN_USER_ID on every client's Operaton (#25)
 VAULT_POOL = 5  # connections per client vault engine, in each API process
+PAUSED = "This workspace is paused. Ask your administrator."
+"""A revoked client (an unpaid bill): sign-in and every request say so, nothing else."""
 PREVIEW = "preview"
 """`Problem.code` of every 403 a preview token gets (#185): the shell says "off in preview"."""
 PREVIEW_ROUTES = frozenset(
@@ -79,6 +81,25 @@ class Sources(Protocol):
     async def templates(self) -> list[TemplateRow]: ...
 
 
+class WorkingCopy(Protocol):
+    """A workflow the agent's tools read and edit in place of the draft: what a client admin is
+    changing (`zm_api.flow_requests`), which the draft never sees."""
+
+    async def read(self) -> tuple[dict[str, Any], str]:
+        """The workflow and its sha256, as `drafts.read`."""
+        ...
+
+    async def apply(
+        self,
+        tool: str,
+        patch: Callable[[dict[str, Any]], list[dict[str, Any]]],
+        summary: str,
+        draft_sha256: str | None,
+    ) -> Any:
+        """As `drafts.apply_change`: None when nothing changed."""
+        ...
+
+
 @dataclass(frozen=True)
 class ClientContext:
     client: Client
@@ -90,6 +111,8 @@ class ClientContext:
     sources: Sources | None = None
     """Cross-client reads for an owner's tools (#227); None where there is no owner (client
     sign-in). Set by `dataclasses.replace` on a copy that shares the engines."""
+    working: WorkingCopy | None = None
+    """What the agent's tools work on instead of the draft; set like `sources`."""
 
     async def aclose(self) -> None:
         await self.operaton.aclose()
@@ -113,6 +136,10 @@ class Preview:
     initiator: bool = False
     """"Initiator only" (S3-42): someone who only starts cases and follows the ones they started;
     `department` and `level` become the first flow's starter group (`zm_api.preview`)."""
+    region: str | None = None
+    """The membership's region (issue 256): a key of the release's `org.regions`."""
+    role: str | None = None
+    """A key of the release's `org.roles` the persona holds; none: they hold no role."""
 
 
 @dataclass(frozen=True)
@@ -204,6 +231,10 @@ class Resolver:
             self._rows[slug] = (self._clock(), row)
         return None if row is None else await self.context(row)
 
+    def forget(self, slug: str) -> None:
+        """Drop a client's cached row: its next request reads the registry (a status change)."""
+        self._rows.pop(slug, None)
+
     async def find_code(self, workspace_code: str) -> Client | None:
         """The client row for a workspace code (sign-in); always asks the registry."""
         row = await self._query(self._lookup.by_code(workspace_code))  # type: ignore[union-attr]
@@ -213,6 +244,8 @@ class Resolver:
 
     async def context(self, row: Client) -> ClientContext:
         """The live resources of a ready client; 503 while it isn't ready."""
+        if row.status == "revoked":
+            raise Forbidden(PAUSED)
         if row.status != "ready":
             raise ServiceUnavailable("This workspace isn't available yet")
         slug = row.slug
@@ -336,8 +369,12 @@ def viewer(request: Request) -> UUID | Preview:
 
 PREVIEW_HEADERS = ("X-Preview-As", "X-Preview-Seed", "X-Preview-Release")
 """What the preview studio (S3-42) switches a preview by, on any read."""
-PREVIEW_AS = re.compile(r"^(?:(initiator)|([a-z][a-z0-9_]{0,39}):([1-9][0-9]?))$")
-"""`X-Preview-As`: `initiator`, or a department key and a level."""
+PREVIEW_AS = re.compile(
+    r"^(?:(initiator)|([a-z][a-z0-9_]{0,39}):([1-9][0-9]?)"
+    r"(?:@([a-z][a-z0-9]{0,29}))?(?:\+([a-z][a-z0-9_]{0,39}))?)$"
+)
+"""`X-Preview-As`: `initiator`, or a department key and a level, then a region (`@west`) and a
+role (`+cfo`) when the persona has them, e.g. `legal:2@west+legal_head`."""
 
 
 def _studio(request: Request, default: Preview) -> Preview:
@@ -348,11 +385,14 @@ def _studio(request: Request, default: Preview) -> Preview:
     if asked:
         match = PREVIEW_AS.match(asked)
         if match is None:
-            raise UnprocessableContent("X-Preview-As is `initiator` or `<department>:<level>`")
+            raise UnprocessableContent(
+                "X-Preview-As is `initiator` or `<department>:<level>[@<region>][+<role>]`"
+            )
         if match[1]:
             found = replace(found, initiator=True)
         else:
-            found = Preview(match[2], int(match[3]), f"{match[2]} L{match[3]}")
+            label = f"{match[2]} L{match[3]}"
+            found = Preview(match[2], int(match[3]), label, region=match[4], role=match[5])
     seed = request.headers.get("x-preview-seed", "0")
     if not seed.isdigit() or len(seed) > 6:
         raise UnprocessableContent("X-Preview-Seed is a number from 0 to 999999")

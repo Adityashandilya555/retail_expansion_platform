@@ -1,8 +1,8 @@
 import { ActionIcon, Button, Code, Group, Menu, Modal, Paper, SegmentedControl, Stack, Text, TextInput, Title, UnstyledButton, VisuallyHidden } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { CaughtUp, DataTable, notifyError, StatusPill, type Column } from "@zm/ui";
-import { useId, useState, type ReactNode } from "react";
+import { CaughtUp, type Column, DataTable, dayText, notifyError, StatusPill } from "@zm/ui";
+import { useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { tasksQuery, useBlocksApi } from "../../src/api";
 import { Failed, Loading } from "../../src/cases";
@@ -71,14 +71,14 @@ export function TaskInbox({ props, ui }: BlockProps) {
     // issue 218: a for-each step's tasks differ only by their item
     task: { key: "task", header: "Task", render: (t) => taskName(t), sortValue: (t) => taskName(t) },
     stage: { key: "stage", header: "Stage", render: (t) => stageName(t) ?? "—" },
-    created: { key: "created", header: "Created", render: (t) => new Date(t.created).toLocaleDateString(), sortValue: (t) => Date.parse(t.created) },
+    created: { key: "created", header: "Created", render: (t) => dayText(t.created), sortValue: (t) => Date.parse(t.created) },
     due: {
       key: "due",
       header: "Due",
       render: (t) =>
         t.due ? (
           <Group gap="xs" wrap="nowrap">
-            {new Date(t.due).toLocaleDateString()}
+            {dayText(t.due)}
             {Date.parse(t.due) < now && <StatusPill tone="closed">Overdue</StatusPill>}
           </Group>
         ) : (
@@ -128,20 +128,23 @@ export function TaskInbox({ props, ui }: BlockProps) {
   // Now: no follow-up, or one that has come; Later: put aside until a time still ahead
   const later = (t: TaskItem) => t.follow_up != null && Date.parse(t.follow_up) > now;
   const rows = everything.filter((t) => later(t) === (when === "later"));
+  const byCase = new Map<string, TaskItem[]>();
+  for (const t of rows) byCase.set(t.case_code, [...(byCase.get(t.case_code) ?? []), t]);
   const asideCount = everything.filter(later).length;
   // Due shows by default once a task has an SLA (SLA); priority once any task is not normal
   const due: ColumnKey[] = rows.some((t) => t.due) ? ["due"] : [];
   const priority: ColumnKey[] = everything.some((t) => priorityOf(t) !== 50) ? ["priority"] : [];
-  const shown = (columns ?? [...(grouped ? [] : (["case"] as const)), "task", "stage", "created", ...priority, ...due]).map((k) => all[k]);
+  const keys = columns ?? ["task", "stage", "created", ...priority, ...due];
+  // which case a task is for always shows: `columns` may leave it out only for an ungrouped list
+  const shown = (keys.includes("case") || (columns && !grouped) ? keys : (["case", ...keys] as const)).map((k) => all[k]);
   if (!columns && mine && rows.some((t) => t.assignee)) shown.push(actions); // `columns` is taken as written
 
   const taskPath = (t: TaskItem) => `/app/cases/${encodeURIComponent(t.case_code)}?tab=tasks&task=${encodeURIComponent(t.id)}`;
-  const table = (caption: ReactNode, items: TaskItem[], key?: string) => (
+  const table = (
     <DataTable
-      key={key}
-      caption={caption}
+      caption={<VisuallyHidden>{title}</VisuallyHidden>}
       columns={shown}
-      rows={items}
+      rows={grouped ? [...byCase.values()].flat() : rows} // a case's tasks together, the most urgent case first
       rowKey={(t) => t.id}
       onRowClick={(t) => navigate(taskPath(t))}
       loading={tasks.isPending}
@@ -150,9 +153,6 @@ export function TaskInbox({ props, ui }: BlockProps) {
       emptyText={when === "later" ? "Nothing put aside for later" : "Nothing waiting for you"}
     />
   );
-
-  const byCase = new Map<string, TaskItem[]>();
-  for (const t of rows) byCase.set(t.case_code, [...(byCase.get(t.case_code) ?? []), t]);
 
   /** `view: panel` (v2, S3-40): one link per task, with what needs saying as pills. */
   const line = (t: TaskItem) => {
@@ -205,6 +205,7 @@ export function TaskInbox({ props, ui }: BlockProps) {
 
   return (
     <Stack component="section" aria-labelledby={headingId} gap="sm">
+      <Group justify="space-between" gap="xs">
       <Title order={2} size="h3" id={headingId}>
         {title}
       </Title>
@@ -218,6 +219,7 @@ export function TaskInbox({ props, ui }: BlockProps) {
           { value: "later", label: asideCount > 0 ? `Later (${asideCount})` : "Later" },
         ]}
       />
+      </Group>
       <Modal opened={aside !== null} onClose={() => setAside(null)} title={aside ? `Follow up: ${aside.name}` : ""}>
         <Stack>
           <TextInput type="date" label="Bring it back on" min={tomorrow} value={day} onChange={(e) => setDay(e.currentTarget.value)} />
@@ -230,24 +232,7 @@ export function TaskInbox({ props, ui }: BlockProps) {
           </Button>
         </Stack>
       </Modal>
-      {view === "panel"
-        ? panel()
-        : grouped && rows.length > 0
-          ? [...byCase].map(([code, items]) => {
-              const stages = [...new Set(items.map(stageName))].filter((s): s is string => s !== null);
-              const header = (
-                <Group gap="xs">
-                  <Code>{code}</Code>
-                  {stages.map((s) => (
-                    <StatusPill key={s} tone="open">
-                      {s}
-                    </StatusPill>
-                  ))}
-                </Group>
-              );
-              return table(header, items, code);
-            })
-          : table(<VisuallyHidden>{title}</VisuallyHidden>, rows)}
+      {view === "panel" ? panel() : table}
     </Stack>
   );
 }
