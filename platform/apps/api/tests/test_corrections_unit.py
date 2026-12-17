@@ -409,7 +409,7 @@ def test_a_document_or_computed_or_unknown_field_is_refused(
 
 def test_an_engine_or_write_failure_leaves_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     # the engine fails after the first instance took its variables: they are put back
-    engine = Engine(fail_on=3)
+    engine = Engine(fail_on=2)
     ctx = world(monkeypatch, engine=engine)
     with pytest.raises(RuntimeError):
         run(ctx, "rent", 12000)
@@ -437,6 +437,34 @@ def test_an_engine_or_write_failure_leaves_nothing(monkeypatch: pytest.MonkeyPat
     engine.set_variables = flaky  # type: ignore[method-assign]
     with pytest.raises(RuntimeError, match="write failed"):
         run(ctx, "rent", 12000)
+
+
+def test_a_correction_whose_watch_ends_the_case_is_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#392: the first instance's write fires an exit watch that ends the case; the next instance
+    is gone by its turn. That isn't a failure: nothing is put back, and the correction is saved.
+    Each instance takes every changed value in one call, so its watch sees them together."""
+    engine = Engine()
+    ended: set[str] = set()
+    original = engine.set_variables
+
+    async def exits(instance: str, values: dict) -> None:
+        if instance in ended:
+            raise RuntimeError("execution doesn't exist")
+        await original(instance, values)
+        ended.add("pi-2")  # the watch closed the case: the stage instance went with it
+
+    async def left(query: dict) -> list[dict]:
+        return [{"id": i} for i in ("pi-1", "pi-2") if i not in ended]
+
+    engine.set_variables = exits  # type: ignore[method-assign]
+    engine.find_instances = left  # type: ignore[method-assign]
+    ctx = world(monkeypatch, engine=engine)
+    assert run(ctx, "rent", 12000).new == 12000
+    assert engine.calls == [("pi-1", {"rent": 12000, "double": 24000})]
+    assert ctx.db.writes  # recorded
+    assert engine.vars[("pi-1", "rent")] == 12000  # not put back
 
 
 def test_a_hidden_field_is_403(monkeypatch: pytest.MonkeyPatch) -> None:
