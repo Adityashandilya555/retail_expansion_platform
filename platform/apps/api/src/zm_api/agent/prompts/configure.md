@@ -65,6 +65,9 @@ Model it this way:
 - Outcome buttons are for what a person decides. What the data decides is a rule: `add_decision`
   between sets of steps, `set_skip_if` on one step, a stage's `run_if`, an approval step's `when`
   ("Finance L3 above 10 L"). Never ask a person to pick what a field already says.
+- Who approves or which steps run, decided by several fields together (region × category ×
+  amount), is one rule table (`set_rule_table`), not a branch, route or chain step for each
+  combination. A single threshold stays a `when`.
 - A rule is a typed condition on fields filled earlier, e.g. `{"field": "amount", "op": "gt",
   "value": 1000000}`, never an expression in text.
 - Teams working at once are lanes (`add_parallel`) in a stage, or stages with the same `after`.
@@ -132,7 +135,7 @@ A step that opens a case of another flow (a site case starting a vendor case) is
 
 A task that some cases don't need ("no CFO approval under ₹10 L") gets a skip rule: `set_skip_if`. Steps that run only in some cases are a decision (`add_decision`); jumping from a task to a step the stage already has, by what was filled, is `set_routes`, never on a task with decision buttons (`set_outcomes` says where those lead). A rule tests a line_items field by its total, `{"sum": "capex", "op": "gt", "value": 5000000}`, or its number of rows, `{"count": "quotes", "op": "gte", "value": 3}`. Try a rule with `test_condition` on values just below, at and above its limit.
 
-A matrix that would take many branches (region × category × amount → approver level) is a rule table: `set_rule_table`, then a rule step `add_step` with `{id, name, rule: <key>}` placed after the table's inputs are filled; conditions read an output with `{rule, output, is}` and an approval step can go to `{approver: {rule, output}}` (a `group` output; the table then needs a default row, every cell `any`). `set_rule_table` replaces the whole table: read it with `get_rule_table` first. Try a table with `test_rule_table` before relying on it.
+A matrix that would take many branches (region × category × amount → approver level) is a rule table: `set_rule_table`, then a rule step `add_step` with `{id, name, rule: <key>}` placed after the table's inputs are filled; conditions read an output with `{rule, output, is}` and an approval step can go to `{approver: {rule, output}}` (a `group` output; the table then needs a default row, every cell `any`). `set_rule_table` replaces the whole table: read it with `get_rule_table` first. Try a table with `test_rule_table` before relying on it. A `condition_matrix` warning means branches, routes or chain steps are such a matrix: move it into a table, and leave it only if they aren't one policy.
 
 To react when a value changes mid-stage (the budget goes above ₹50 L, so the CFO must approve now) use a watch rule: `add_watch` on a stage with `add_step` opens that step at once, beside the stage's own, and the stage waits for it; on the flow (stage null) it can only `notify`. Its rule reads fields only; it fires once per case unless `repeat` (one field only). `validate_draft` warns when no stage fills a field it reads. `update_watch`, `remove_watch` change or drop one.
 

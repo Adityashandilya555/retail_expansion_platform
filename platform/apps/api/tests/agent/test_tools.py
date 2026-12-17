@@ -1691,6 +1691,35 @@ def test_validate_draft_and_next_steps_name_a_missing_list_page_and_its_tool(
     assert "1 of them stopping Publish" in steps["summary"]
 
 
+def test_validate_draft_and_next_steps_show_a_matrix_as_a_phase_4_warning(
+    held: SimpleNamespace,
+) -> None:
+    """#388: four routes over the store model and the rent are one policy a rule table should
+    hold: a warning in phase 4, never one stopping Publish."""
+    before = call(held, "next_steps", {})
+    models = ("btc_cafe", "btc_cafe", "kiosk", "kiosk")
+    held.doc["flows"][0]["stages"][0]["tasks"][1]["route"] = [
+        {
+            "when": {"all": [
+                {"field": "store_model", "op": "eq", "value": m},
+                {"field": "monthly_rent", "op": "gt" if i % 2 else "lte", "value": 200000},
+            ]},
+            "to": "bd_approve_details",
+            "label": f"Route {i}",
+        }
+        for i, m in enumerate(models)
+    ]  # fmt: skip
+    checked = call(held, "validate_draft", {})
+    [gap] = [g for g in checked["gaps"] if g["rule"] == "condition_matrix"]
+    assert gap["path"] == "flows[0].stages[0].tasks[1].route" and gap["phase"] == 4
+    assert gap["severity"] == "warning" and gap["tool"] == "set_rule_table"
+    if checked["ok"]:
+        assert any("rule table" in w["message"] for w in checked["warnings"])
+    steps = call(held, "next_steps", {})
+    assert gap in steps["phases"][3]["gaps"]
+    assert steps["phase"] == before["phase"]
+
+
 def test_a_malformed_flow_key_keeps_validate_draft_and_next_steps_answering(
     held: SimpleNamespace,
 ) -> None:
