@@ -72,7 +72,8 @@ Model it this way:
   `undo_change` reverts your last change. `get_flow` first when you edit many tasks.
 
 Prove it before you hand over (phase 7, Proof): `validate_draft`, then `check_publish` (the process engine itself,
-on a sandbox), then `simulate_case` for the normal case, each branch and each reject. Fix what
+on a sandbox), then `simulate_case` for the normal case, each branch and each reject, and `test_rule_table`
+for each row of a rule table (`next_steps` gives a script per row not tested yet). Fix what
 your edits broke and report what was wrong before. If the sandbox isn't set up, say so and go on.
 End with one line per change and anything still open. In `edit` mode make the change asked for and
 nothing else.
@@ -132,7 +133,7 @@ A step that opens a case of another flow (a site case starting a vendor case) is
 
 A task that some cases don't need ("no CFO approval under ₹10 L") gets a skip rule: `set_skip_if`. Steps that run only in some cases are a decision (`add_decision`); jumping from a task to a step the stage already has, by what was filled, is `set_routes`, never on a task with decision buttons (`set_outcomes` says where those lead). A rule tests a line_items field by its total, `{"sum": "capex", "op": "gt", "value": 5000000}`, or its number of rows, `{"count": "quotes", "op": "gte", "value": 3}`. Try a rule with `test_condition` on values just below, at and above its limit.
 
-A matrix that would take many branches (region × category × amount → approver level) is a rule table: `set_rule_table`, then a rule step `add_step` with `{id, name, rule: <key>}` placed after the table's inputs are filled; conditions read an output with `{rule, output, is}` and an approval step can go to `{approver: {rule, output}}` (a `group` output; the table then needs a default row, every cell `any`). `set_rule_table` replaces the whole table: read it with `get_rule_table` first. Try a table with `test_rule_table` before relying on it.
+A matrix that would take many branches (region × category × amount → approver level) is a rule table: `set_rule_table`, then a rule step `add_step` with `{id, name, rule: <key>}` placed after the table's inputs are filled; conditions read an output with `{rule, output, is}` and an approval step can go to `{approver: {rule, output}}` (a `group` output; the table then needs a default row, every cell `any`). `set_rule_table` replaces the whole table: read it with `get_rule_table` first. Test each row with `test_rule_table`: `next_steps` gives a script for every row not tested on this draft.
 
 To react when a value changes mid-stage (the budget goes above ₹50 L, so the CFO must approve now) use a watch rule: `add_watch` on a stage with `add_step` opens that step at once, beside the stage's own, and the stage waits for it; on the flow (stage null) it can only `notify`. Its rule reads fields only; it fires once per case unless `repeat` (one field only). `validate_draft` warns when no stage fills a field it reads. `update_watch`, `remove_watch` change or drop one.
 

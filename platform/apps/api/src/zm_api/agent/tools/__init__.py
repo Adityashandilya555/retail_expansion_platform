@@ -4015,7 +4015,7 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
         "draft_sha256": sha,
     }
     if proved is not None:
-        # #354: a skeleton script per path not simulated yet, to fill in and run
+        # #354: a skeleton script per path not proved yet, to fill in and run
         try:
             out["scripts"] = [p.as_dict() for p in paths.paths(doc) if p.id not in proved]
         except (AttributeError, KeyError, TypeError, ValueError):
@@ -4130,6 +4130,13 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
     _, release, doc, sha = await _compiled_draft(ctx)
     if a.key not in doc.get("rules", {}):
         raise NotFound(f"No rule table '{a.key}' in the draft")
+    inputs = doc["rules"][a.key].get("inputs", [])
+    # #389: a misspelled input would be null, so the default row would match and look tested
+    if unknown := [k for k in a.values if k not in inputs]:
+        said = ", ".join(f"'{k}'" for k in unknown)
+        raise UnprocessableContent(
+            f"values: {said} isn't an input of rule table '{a.key}' ({', '.join(inputs)})"
+        )
     engine = sandbox.client()
     if engine is None:
         return {"ok": False, "summary": NO_SANDBOX}
@@ -4137,9 +4144,10 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
         found = await sandbox.test_rule(engine, ctx.client.slug, release, a.key, a.values)
     finally:
         await engine.aclose()
-    await _record(ctx, sha, "rule_test", None, {"key": a.key, "values": a.values}, [], True)
+    took = [f"rule:{a.key}:{found['row']}"] if found["row"] else []
+    await _record(ctx, sha, "rule_test", None, {"key": a.key, "values": a.values}, took, True)
     said = f"Row {found['row']} matched" if found["row"] else "No row matched"
-    return _ok(f"{said} in rule table '{a.key}'", found)
+    return _ok(f"{said} in rule table '{a.key}'", {**found, "proved": took})
 
 
 async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:
@@ -5323,9 +5331,10 @@ TOOLS: dict[str, Tool] = {
         " to ask the owner in one message. `phases`: each phase's gaps and the brief parts it"
         " builds. `gaps`: every gap, errors first, with its `rule`, `severity` (an error stops"
         " Publish), `path`, `message`, `phase` and the `tool` that closes it. `paths_proved`"
-        " warnings (phase 7) name the paths (branches, rejects, waits, connectors) no"
-        " simulate_case run took on this draft; `scripts` holds a skeleton for each: fill in its"
-        " values and run it with simulate_case. Call it first, and again after each set of edits"
+        " warnings (phase 7) name the paths (branches, rejects, waits, connectors, rule table"
+        " rows) not proved on this draft; `scripts` holds a skeleton for each with the `tool`"
+        " that proves it: fill in its values and run it with that tool (simulate_case, or"
+        " test_rule_table for a row). Call it first, and again after each set of edits"
         " until no error is left.",
         NoArgs,
         read=next_steps,
@@ -5351,8 +5360,9 @@ TOOLS: dict[str, Tool] = {
     ),
     "test_rule_table": Tool(
         "Deploys the draft to the sandbox engine, evaluates one rule table there on the values"
-        " you give (its inputs by field key) and answers the row that matched (from 1, null for"
-        " none) and its outputs. Nothing reaches the client's own engine.",
+        " you give (its inputs by field key, only those) and answers the row that matched (from 1,"
+        " null for none) and its outputs. The row it matched is proved on this draft (`proved`)."
+        " Nothing reaches the client's own engine.",
         RuleTableTry,
         read=test_rule_table,
         strict=False,  # the values are free-form
