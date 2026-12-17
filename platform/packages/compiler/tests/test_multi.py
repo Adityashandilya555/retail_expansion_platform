@@ -10,7 +10,7 @@ from zm_compiler import compile
 from zm_schema import validate
 from zm_schema.blocks import for_each_count, for_each_items
 
-from .conftest import TWO_STAGE, doc
+from .conftest import TWO_STAGE, doc, unmarked
 
 LEGAL = "zm_t__store_launch__legal.bpmn"
 NS = {"bpmn": "http://www.omg.org/spec/BPMN/20100524/MODEL"}
@@ -92,7 +92,7 @@ def test_an_n_of_m_step_is_a_multi_instance_ended_by_k_approvals_or_one_no(
 def test_mode_one_and_no_for_each_add_nothing() -> None:
     plain = compile(doc(n_of_m("one", of=None)), "t").bpmn[LEGAL]
     assert b"multiInstance" not in plain and b"subProcess" not in plain
-    assert b"taskListener" not in plain
+    assert b"taskListener" not in unmarked(plain)
 
 
 @pytest.mark.parametrize("kind", ["multi_select", "checklist", "line_items"])

@@ -1165,6 +1165,9 @@ def test_a_for_each_opens_one_task_per_item_then_goes_on(rest, deploy) -> None:
         rest.get(f"/task/{t['id']}/variables/loopCounter").json()["value"] for t in reviews
     )
     assert counters == [0, 1, 2]
+    # #422: each item task records the definition that created it (`DelegateTask` in a listener)
+    origins = [rest.get(f"/task/{t['id']}/localVariables/zm_def").json()["value"] for t in reviews]
+    assert origins == [t["processDefinitionId"] for t in reviews]
     for task in reviews[:2]:
         _decide(rest, task, "note", "ok")
     _open(rest, business_key, "fit_out", 1)

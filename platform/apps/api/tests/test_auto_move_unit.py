@@ -449,6 +449,11 @@ class FinishingVault:
     begin = connect
 
 
+async def no_follow(_ctx: Any, codes: list[str]) -> Counter[str]:
+    """#422's follow-up for the moved cases (`org_moves.follow`, its own tests)."""
+    return Counter()
+
+
 def test_a_finished_move_keeps_the_skipped_steps_of_the_cases_that_moved_only(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -496,6 +501,7 @@ def test_a_finished_move_keeps_the_skipped_steps_of_the_cases_that_moved_only(
 
     monkeypatch.setattr(migration, "_release", release_of)
     monkeypatch.setattr(migration.missing_details, "to_open", no_missing)  # #424: none
+    monkeypatch.setattr(migration.org_moves, "follow", no_follow)
     vault = FinishingVault(cases, row)
     ctx: Any = SimpleNamespace(db=vault, operaton=Engine())
     done = asyncio.run(migration.refresh(ctx, migration._move(row)))
@@ -566,6 +572,7 @@ def test_a_site_that_moved_then_closed_before_the_pass_keeps_its_skipped_steps(
 
     monkeypatch.setattr(migration, "_release", release_of)
     monkeypatch.setattr(migration.missing_details, "to_open", no_missing)  # #424: none
+    monkeypatch.setattr(migration.org_moves, "follow", no_follow)
     vault = FinishingVault(cases, row)
     ctx: Any = SimpleNamespace(db=vault, operaton=Engine())
     done = asyncio.run(migration.refresh(ctx, migration._move(row)))

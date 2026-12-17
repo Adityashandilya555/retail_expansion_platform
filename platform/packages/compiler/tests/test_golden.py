@@ -9,7 +9,7 @@ import pytest
 
 from zm_compiler import compile
 
-from .conftest import GOLDEN, PLATFORM, doc, template
+from .conftest import GOLDEN, PLATFORM, doc, template, unmarked
 
 FORM_FIXTURES = PLATFORM / "packages" / "schema" / "tests" / "fixtures"
 
@@ -143,7 +143,7 @@ def test_drafts_without_stage_rules_compile_as_before() -> None:
     wfs = {k: template(k) for k in keys}
     wfs["every_construct"] = doc(json.loads(every.read_text()))
     hashes = {
-        f"{k}/{name}": hashlib.sha256(xml).hexdigest()
+        f"{k}/{name}": hashlib.sha256(unmarked(xml)).hexdigest()
         for k, wf in wfs.items()
         for name, xml in sorted(compile(wf, "golden").bpmn.items())
     }

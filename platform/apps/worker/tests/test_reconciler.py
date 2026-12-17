@@ -138,14 +138,20 @@ async def _quiet(ctx: SimpleNamespace) -> Counter[str]:
 
 @pytest.fixture(autouse=True)
 def tasks_moved(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Each client's open-task group moves left by a publish (#332, `org_moves.finish`; its own
-    tests), instead of a database and an engine."""
+    """Each client's open-task group moves: planned for the steps older releases created since
+    (#422, `org_moves.follow`), then applied (#332, `org_moves.finish`); their own tests,
+    instead of a database and an engine. Records `follow:<slug>` before each `<slug>`."""
     seen: list[str] = []
+
+    async def fake_follow(ctx: SimpleNamespace) -> Counter[str]:
+        seen.append(f"follow:{ctx.slug}")
+        return Counter()
 
     async def fake_finish(ctx: SimpleNamespace) -> Counter[str]:
         seen.append(ctx.slug)
         return Counter()
 
+    monkeypatch.setattr(reconcile.org_moves, "follow", fake_follow)
     monkeypatch.setattr(reconcile.org_moves, "finish", fake_finish)
     monkeypatch.setattr(reconcile.unreachable, "announce", _quiet)  # #423: its own tests
     return seen
@@ -228,7 +234,9 @@ def test_one_clients_failure_doesnt_stop_the_others(
     assert seen == resynced == [("pilot", 0), ("qsr", 0)]
     assert settled == ["pilot", "qsr"]  # a finished move is recorded with the console closed
     assert notified == ["pilot", "qsr"]  # the bell fills even where mail isn't configured
-    assert tasks_moved == ["pilot", "qsr"]  # a publish's task moves are retried (#332)
+    # steps older releases created since follow the moves (#422), then every plan is applied
+    # (#332): a publish's task moves are retried
+    assert tasks_moved == ["follow:pilot", "pilot", "follow:qsr", "qsr"]
     assert FakeResolver.closed
 
 

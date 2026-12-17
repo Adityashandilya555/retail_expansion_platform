@@ -5,11 +5,23 @@ from typing import Any
 
 import pytest
 
+from zm_compiler.bpmn import ORIGIN_SET
 from zm_schema import WorkflowV1, migrate
 
 PLATFORM = Path(__file__).resolve().parents[3]
 TEMPLATES = PLATFORM / "packages" / "templates"
 GOLDEN = Path(__file__).parent / "golden"
+
+_ORIGIN = f'<operaton:taskListener event="create" expression="{ORIGIN_SET}" />'.encode()
+
+
+def unmarked(xml: bytes) -> bytes:
+    """`xml` without #422's origin listener on each user task: the BPMN drafts compiled to before
+    it, byte for byte (a task with no other extension elements had none), so the hashes recorded
+    before it still say a feature changed nothing else."""
+    empty = b"<bpmn:extensionElements></bpmn:extensionElements>"
+    return xml.replace(_ORIGIN, b"").replace(empty, b"")
+
 
 TWO_STAGE: dict[str, Any] = {
     "schema_version": 1,
