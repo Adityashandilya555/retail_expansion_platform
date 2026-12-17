@@ -123,7 +123,9 @@ async def test_a_refused_edit_is_a_tool_error_with_the_tools_answer(app) -> None
     assert result.is_error and _found(result) == {"ok": False, "summary": "faked"}
 
 
-@pytest.mark.parametrize("client_id", [str(uuid.uuid4()), "not-a-uuid"])
+@pytest.mark.parametrize(
+    "client_id", [str(uuid.uuid4()), "not-a-uuid"], ids=["unknown", "not-a-uuid"]
+)
 async def test_a_client_that_isnt_ready_or_doesnt_exist_is_a_clear_tool_error(app, client_id):
     async with mcp_client(app, GOOD) as client:
         result = await client.call_tool("get_overview", {"client_id": client_id})
@@ -323,7 +325,9 @@ def test_a_reworded_prompt_falls_back_to_the_whole_prompt(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    "auth", [None, "zmpat_revoked", "not-a-pat", token("client"), token("owner", client=None)]
+    "auth",
+    [None, "zmpat_revoked", "not-a-pat", token("client"), token("owner", client=None)],
+    ids=["none", "revoked", "not-a-pat", "client-sign-in", "owner-sign-in"],  # same on every run
 )
 async def test_no_token_a_revoked_one_or_a_sign_in_token_is_401_and_runs_nothing(app, auth):
     headers = {"Authorization": f"Bearer {auth}"} if auth else {}

@@ -70,8 +70,10 @@ jobs:
       # API client (#21): the committed packages/api-client/openapi.json must match the API.
       - name: openapi.json up to date
         run: uv run zm-api openapi --check
+      # every core of the runner (pytest-xdist); the integration and isolation suites share one
+      # stack per job, so they stay serial
       - name: Test (unit; integration runs in zm-integration)
-        run: uv run pytest --cov --cov-report=xml:coverage.xml
+        run: uv run pytest -n auto --cov --cov-report=xml:coverage.xml
       # sonar-project.properties keeps platform/ as the common root of the uploaded paths (see #70).
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
