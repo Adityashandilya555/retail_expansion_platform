@@ -664,8 +664,10 @@ def test_the_preview_names_the_stages_it_opens_and_what_they_wait_for() -> None:
 class History:
     """A case's Legal run: `acts` its user tasks, `outcome` Sign LOI's button."""
 
-    def __init__(self, acts: list[dict[str, Any]], outcome: str | None = "signed") -> None:
-        self.acts, self.outcome = acts, outcome
+    def __init__(
+        self, acts: list[dict[str, Any]], outcome: str | None = "signed", approval: str = "approve"
+    ) -> None:
+        self.acts, self.outcome, self.approval = acts, outcome, approval
 
     async def history_instances(self, code):  # noqa: ANN001, ANN201
         return [
@@ -677,7 +679,8 @@ class History:
         return self.acts if instance_id == "lg" else []
 
     async def history_variables(self, ids, names):  # noqa: ANN001, ANN201
-        return [{"name": "sign_loi_outcome", "value": self.outcome}]
+        said = {"sign_loi_outcome": self.outcome, "sign_loi__appr_1_outcome": self.approval}
+        return [{"name": n, "value": said[n]} for n in names]
 
 
 DONE = {"activityId": "sign_loi", "endTime": "t", "canceled": False}
@@ -698,4 +701,13 @@ def test_a_milestone_passed_before_the_move_is_marked(
     acts: list[dict[str, Any]], outcome: str, earned: bool
 ) -> None:
     found = asyncio.run(migration.passed(History(acts, outcome), "T-1", "k", [MS]))  # type: ignore[arg-type]
+    assert found == ({"zm_ms_sign_loi__signed": "true"} if earned else {})
+
+
+@pytest.mark.parametrize(("approval", "earned"), [("approve", True), ("reject", False)])
+def test_a_milestone_needs_its_chain_to_have_approved(approval: str, earned: bool) -> None:
+    """Audit of issue 410: as #409's marker, only the step's way on past its chain earns it; a
+    rejected chain ended the stage, its steps all done, and earns none."""
+    chain = [DONE, {"activityId": "sign_loi__appr_1", "endTime": "t", "canceled": False}]
+    found = asyncio.run(migration.passed(History(chain, "signed", approval), "T-1", "k", [MS]))  # type: ignore[arg-type]
     assert found == ({"zm_ms_sign_loi__signed": "true"} if earned else {})
