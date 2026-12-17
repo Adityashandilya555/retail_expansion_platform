@@ -1026,10 +1026,10 @@ export interface Integration {
   /**
    * Which built-in connector runs the step (`zm_schema.connectors` describes each).
    */
-  connector: "http_post" | "email" | "pdf_letter";
+  connector: "http_post" | "email" | "pdf_letter" | "gstin_verify" | "pan_verify" | "penny_drop";
   /**
-   * `http_post` only: the name of the client's endpoint, e.g. `erp`. The owner sets its URL and
-   * secret in the console under this name; the workflow never holds them.
+   * `http_post` and the verifications only: the name of the client's endpoint, e.g. `erp`. The
+   * owner sets its URL and secret in the console under this name; the workflow never holds them.
    */
   connection?: string | null;
   /**

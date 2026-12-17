@@ -853,11 +853,13 @@ class StartCaseStep(_Model):
 
 
 class Integration(_Model):
-    connector: Literal["http_post", "email", "pdf_letter"]
+    connector: Literal[
+        "http_post", "email", "pdf_letter", "gstin_verify", "pan_verify", "penny_drop"
+    ]
     """Which built-in connector runs the step (`zm_schema.connectors` describes each)."""
     connection: Id | None = None
-    """`http_post` only: the name of the client's endpoint, e.g. `erp`. The owner sets its URL and
-    secret in the console under this name; the workflow never holds them."""
+    """`http_post` and the verifications only: the name of the client's endpoint, e.g. `erp`. The
+    owner sets its URL and secret in the console under this name; the workflow never holds them."""
     inputs: dict[EventKey, FieldRef | StrictBool | Number | InputText] = Field(min_length=1)
     """What the connector gets: param <- a field filled before the step, or a literal, in whose
     text `{{field}}` puts that field's value."""

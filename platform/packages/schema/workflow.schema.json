@@ -2428,7 +2428,10 @@
           "enum": [
             "http_post",
             "email",
-            "pdf_letter"
+            "pdf_letter",
+            "gstin_verify",
+            "pan_verify",
+            "penny_drop"
           ],
           "type": "string"
         },
@@ -2443,7 +2446,7 @@
             }
           ],
           "default": null,
-          "description": "`http_post` only: the name of the client's endpoint, e.g. `erp`. The owner sets its URL and\nsecret in the console under this name; the workflow never holds them."
+          "description": "`http_post` and the verifications only: the name of the client's endpoint, e.g. `erp`. The\nowner sets its URL and secret in the console under this name; the workflow never holds them."
         },
         "inputs": {
           "description": "What the connector gets: param <- a field filled before the step, or a literal, in whose\ntext `{{field}}` puts that field's value.",

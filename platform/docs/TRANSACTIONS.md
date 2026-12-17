@@ -75,8 +75,15 @@ root one is listed. Client admins see the count in the nav, and the owner sees i
 
 ## Connector steps (#245)
 
-A step with `integration` is an external task on the topic `zm.<connector>`: `http_post`, `email` or `pdf_letter`
-(`zm_schema.connectors` describes them, `zm_worker.connectors` runs them).
+A step with `integration` is an external task on the topic `zm.<connector>`: `http_post`, `email`, `pdf_letter`,
+`gstin_verify`, `pan_verify` or `penny_drop` (`zm_schema.connectors` describes them, `zm_worker.connectors` runs them).
+
+**Verifications behind one interface.** `gstin_verify`, `pan_verify` and `penny_drop` send a signed POST to the step's
+connection, as `http_post` does: `{case_code, step, check: "gstin" | "pan" | "bank_account", data}`. The connection is
+the client's verification provider (or an adapter in front of it), chosen per client and set in the console. It answers
+`{"valid": true}` or `{"valid": false, "reason": "..."}`; `false` is a refusal (`on_error`), any other answer an
+incident. A value that can't be a GSTIN (pattern and check digit), PAN, IFSC or account number is refused before any
+request, so a typo goes back to a person without a paid check. They fill no fields.
 
 **The worker is the one connector runtime** ([ADR-004](decisions/ADR-004-connector-runtime.md)): we don't use
 Operaton's connect plugin, whose HTTP connector isn't in the Run image and never raises a BPMN error. A new connector

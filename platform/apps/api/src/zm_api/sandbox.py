@@ -695,7 +695,13 @@ def _connector(it: Json, fields: Mapping[str, Any], steps: Mapping[str, str]) ->
 
     sent = labels(f for v in it["inputs"].values() for f in input_fields(v))
     filled = labels((it.get("outputs") or {}).values())
-    does = {"email": "sends an e-mail", "pdf_letter": "writes a PDF letter"}.get(it["connector"])
+    does = {
+        "email": "sends an e-mail",
+        "pdf_letter": "writes a PDF letter",
+        "gstin_verify": f"checks the GSTIN with {it.get('connection')}",
+        "pan_verify": f"checks the PAN with {it.get('connection')}",
+        "penny_drop": f"checks the bank account with {it.get('connection')}",
+    }.get(it["connector"])
     out = does or f"sends data to {it.get('connection')}"
     out += f" from {sent}" if sent else ""
     out += f" and fills {filled}" if filled else ""

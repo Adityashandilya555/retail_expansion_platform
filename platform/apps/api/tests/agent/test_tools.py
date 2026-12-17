@@ -1013,7 +1013,7 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "list_connectors",
         {},
         lambda r: list(r["data"]["connectors"]),
-        ["http_post", "email", "pdf_letter"],
+        ["http_post", "email", "pdf_letter", "gstin_verify", "pan_verify", "penny_drop"],
     ),
     (
         "list_templates",
