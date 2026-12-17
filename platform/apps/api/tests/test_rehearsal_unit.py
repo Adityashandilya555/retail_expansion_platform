@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import people, secrets
+from zm_api import imports, people, secrets
 from zm_api.auth import NOT_OPEN, _verify
 from zm_api.context import Resolver
 from zm_api.errors import Conflict
@@ -79,6 +79,10 @@ def test_the_owner_reads_the_test_password_with_no_store(
     assert read.headers["cache-control"] == "no-store"
     none = api.get(f"/owner/clients/{unset.id}/rehearsal/password", headers=owner)
     assert none.json() == {"password": None}
+    live = replace(pilot, stage="live")  # released: the password is no longer shown
+    api = app_for({"pilot-local": live, "qsr-local": unset}, monkeypatch)
+    gone = api.get(f"/owner/clients/{live.id}/rehearsal/password", headers=owner)
+    assert gone.json() == {"password": None}
     as_user = bearer(token("client"))  # only the owner
     assert (
         api.get(f"/owner/clients/{pilot.id}/rehearsal/password", headers=as_user).status_code == 403
@@ -109,9 +113,9 @@ class _Db:
         return SimpleNamespace(scalar_one_or_none=lambda: found)
 
 
-@pytest.mark.parametrize("admin", [False, True])
+@pytest.mark.parametrize("via", ["form", "admin", "import"])
 def test_a_rehearsal_user_is_active_with_the_test_password_and_gets_no_link(
-    admin: bool, rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch
+    via: str, rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The client admin's form and the people importer both come through `invite`."""
     db = _Db()
@@ -136,17 +140,25 @@ def test_a_rehearsal_user_is_active_with_the_test_password_and_gets_no_link(
             )
         ]
 
+    async def memberships(_conn: Any, _user_id: uuid.UUID, _ms: Any) -> None:
+        pass  # the importer always sends a list (maybe empty); its checks need a real vault
+
     monkeypatch.setattr(people, "sync_user", sync_user)
     monkeypatch.setattr(people, "_users", users)
-    out = asyncio.run(
-        people.invite(ctx, people.UserIn(email="a@pilot.test", name="A"), admin=admin)
-    )
-    assert (out.status, out.rehearsal, out.invite_path, out.invite_expires_at) == (
-        "active",
-        True,
-        None,
-        None,
-    )
+    monkeypatch.setattr(people, "_set_memberships", memberships)
+    if via == "import":
+        row = SimpleNamespace(values={"email": "a@pilot.test", "name": "A"})
+        assert asyncio.run(imports._invite(ctx, row)) == db.id  # type: ignore[arg-type]
+    else:
+        out = asyncio.run(
+            people.invite(ctx, people.UserIn(email="a@pilot.test", name="A"), admin=via == "admin")
+        )
+        assert (out.status, out.rehearsal, out.invite_path, out.invite_expires_at) == (
+            "active",
+            True,
+            None,
+            None,
+        )
     assert synced == [db.id]  # in Operaton at once, like an accepted invite
     sql = " ".join(s for s, _ in db.calls)
     assert "app.invites" not in sql  # no sealed invite: the worker has nothing to email
@@ -154,6 +166,13 @@ def test_a_rehearsal_user_is_active_with_the_test_password_and_gets_no_link(
     assert "'active', true" in insert[0]
     assert _verify(insert[1]["p"], PASSWORD)
     assert not _verify(insert[1]["p"], "any-other-password")
+
+
+def test_no_one_is_added_while_the_client_is_being_released(rows: dict[str, Client]) -> None:
+    """The purge may already have passed the users table: someone added now would stay behind."""
+    ctx = SimpleNamespace(client=replace(rehearsing(rows["pilot-local"]), stage="releasing"))
+    with pytest.raises(Conflict, match="being released"):
+        asyncio.run(people.invite(ctx, people.UserIn(email="a@pilot.test", name="A")))
 
 
 def test_a_rehearsal_user_whose_email_is_taken_is_a_409(
