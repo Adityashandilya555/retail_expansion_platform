@@ -45,15 +45,18 @@ export function AuthCard({
 /** Email + password, sent with Enter or the button; the caller reports a failure with `notifyError`.
  * Email takes focus on arrival, so after the route change a keyboard user starts in the right field. */
 export function SignInForm({
+  defaultEmail = "",
   pending = false,
   submitLabel = "Sign in",
   onSubmit,
 }: {
+  /** Filled in, e.g. by the console's "Open the app as" (issue 359). */
+  defaultEmail?: string;
   pending?: boolean;
   submitLabel?: string;
   onSubmit: (values: { email: string; password: string }) => void;
 }) {
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(defaultEmail);
   const [password, setPassword] = useState("");
   return (
     <form
@@ -68,7 +71,7 @@ export function SignInForm({
           type="email"
           autoComplete="username"
           required
-          autoFocus
+          autoFocus={!defaultEmail}
           value={email}
           onChange={(e) => setEmail(e.currentTarget.value)}
         />
@@ -76,6 +79,7 @@ export function SignInForm({
           label="Password"
           autoComplete="current-password"
           required
+          autoFocus={!!defaultEmail}
           value={password}
           onChange={(e) => setPassword(e.currentTarget.value)}
         />

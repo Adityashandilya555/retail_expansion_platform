@@ -1,0 +1,240 @@
+// The Rehearsal tab (#359) of a client that isn't live yet: one self-contained section per concern, stacked.
+// Members (the cast, the test password of #358, "Open the app as") is the first; the rehearsal outbox (#361) and
+// versions and log (#362) each add their own component to the list in `RehearsalTab`.
+import { Button, Checkbox, Code, CopyButton, Group, Modal, NativeSelect, Stack, Text, TextInput, Title } from "@mantine/core";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { components } from "@zm/api-client";
+import { DataTable, notifyError } from "@zm/ui";
+import { useState, type FormEvent } from "react";
+import { onWeb } from "./Preview";
+import { RehearsalConnectors } from "./RehearsalConnectors";
+import { api, must } from "./session";
+
+type Member = components["schemas"]["UserOut"];
+type Keyed = { key: string; name: string };
+type Org = { departments: (Keyed & { levels: { n: number; name?: string }[] })[]; roles?: Keyed[]; regions?: Keyed[] };
+
+/** The client app's sign-in with the workspace code and the member's email filled in. */
+export function openAs(workspaceCode: string, email: string): string {
+  return onWeb(`/?${new URLSearchParams({ workspace: workspaceCode, email }).toString()}`);
+}
+
+export function RehearsalTab({ clientId, workspaceCode }: { clientId: string; workspaceCode: string }) {
+  return (
+    <Stack gap="xl">
+      <Members clientId={clientId} workspaceCode={workspaceCode} />
+      <RehearsalConnectors clientId={clientId} />
+      {/* #361 rehearsal outbox and #362 versions and log: one self-contained section each, here */}
+    </Stack>
+  );
+}
+
+function message(e: unknown, fallback: string) {
+  return e instanceof Error && e.message !== "Request failed" ? e.message : fallback;
+}
+
+function Members({ clientId, workspaceCode }: { clientId: string; workspaceCode: string }) {
+  const queries = useQueryClient();
+  const path = { params: { path: { client_id: clientId } } };
+  const key = ["rehearsal-members", clientId];
+  const members = useQuery({ queryKey: key, queryFn: () => must(api.GET("/owner/clients/{client_id}/rehearsal/members", path)) });
+  const [casting, setCasting] = useState(false);
+  const [adding, setAdding] = useState(false);
+
+  async function cast() {
+    setCasting(true);
+    try {
+      queries.setQueryData(key, await must(api.POST("/owner/clients/{client_id}/rehearsal/cast", path)));
+    } catch (e) {
+      notifyError(message(e, "Couldn't create the cast."));
+    } finally {
+      setCasting(false);
+    }
+  }
+
+  const rows = members.data ?? [];
+  return (
+    <Stack gap="sm">
+      <Group justify="space-between">
+        <Title order={2} size="h3">
+          Members
+        </Title>
+        <Group gap="xs">
+          <Button variant="default" onClick={() => setAdding(true)}>
+            Add a member
+          </Button>
+          <Button loading={casting} onClick={() => void cast()}>
+            Create the cast
+          </Button>
+        </Group>
+      </Group>
+      <Text size="sm">The cast is one test member for each department level, region approver and role of the draft. Creating it again adds only who is missing.</Text>
+      <TestPassword clientId={clientId} />
+      <DataTable
+        caption="Rehearsal members"
+        rows={rows}
+        rowKey={(m) => m.id}
+        loading={members.isPending}
+        error={members.isError ? "Couldn't load the members." : null}
+        onRetry={() => void members.refetch()}
+        emptyText="No members yet: create the cast."
+        columns={[
+          { key: "name", header: "Name", sortValue: (m) => m.name },
+          { key: "email", header: "Email", render: (m) => <Code>{m.email}</Code> },
+          {
+            key: "level",
+            header: "Department and level",
+            render: (m) => m.memberships.map((x) => `${x.department} L${x.level}${x.region ? ` · ${x.region}` : ""}`).join(", ") || "—",
+          },
+          { key: "roles", header: "Role", render: (m) => [...m.roles, ...(m.is_client_admin ? ["client admin"] : [])].join(", ") || "—" },
+          {
+            key: "open",
+            header: "Client app",
+            align: "right",
+            render: (m) => (
+              <Button component="a" href={openAs(workspaceCode, m.email)} target="_blank" rel="noopener" variant="default" size="compact-sm" aria-label={`Open the app as ${m.name}`}>
+                Open the app as
+              </Button>
+            ),
+          },
+        ]}
+      />
+      <AddMember clientId={clientId} members={rows} opened={adding} onClose={() => setAdding(false)} onAdded={() => void queries.invalidateQueries({ queryKey: key })} />
+    </Stack>
+  );
+}
+
+/** #358: the one password every rehearsal member signs in with; a new one replaces it for all of them. */
+function TestPassword({ clientId }: { clientId: string }) {
+  const queries = useQueryClient();
+  const path = { params: { path: { client_id: clientId } } };
+  const key = ["rehearsal-password", clientId];
+  const current = useQuery({ queryKey: key, queryFn: () => must(api.GET("/owner/clients/{client_id}/rehearsal/password", path)), gcTime: 0 });
+  const [pending, setPending] = useState(false);
+
+  async function renew() {
+    setPending(true);
+    try {
+      queries.setQueryData(key, await must(api.POST("/owner/clients/{client_id}/rehearsal/password", path)));
+    } catch (e) {
+      notifyError(message(e, "Couldn't make a new test password."));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  const password = current.data?.password;
+  return (
+    <Group justify="space-between" wrap="nowrap">
+      <Text size="sm">
+        {password ? (
+          <>
+            Test password <Code>{password}</Code>: every member signs in with it. A new password replaces it for all of them.
+          </>
+        ) : (
+          "Set a test password before creating the cast: every member signs in with it."
+        )}
+      </Text>
+      <Group gap="xs" wrap="nowrap">
+        {password && (
+          <CopyButton value={password}>
+            {({ copied, copy }) => (
+              <Button variant="default" onClick={copy}>
+                {copied ? "Copied" : "Copy"}
+              </Button>
+            )}
+          </CopyButton>
+        )}
+        <Button variant="default" loading={pending} onClick={() => void renew()}>
+          {password ? "New password" : "Set a password"}
+        </Button>
+      </Group>
+    </Group>
+  );
+}
+
+function AddMember({
+  clientId,
+  members,
+  opened,
+  onClose,
+  onAdded,
+}: {
+  clientId: string;
+  members: Member[];
+  opened: boolean;
+  onClose: () => void;
+  onAdded: () => void;
+}) {
+  const path = { params: { path: { client_id: clientId } } };
+  const draft = useQuery({ queryKey: ["draft", clientId], queryFn: () => must(api.GET("/owner/clients/{client_id}/draft", path)), enabled: opened });
+  const org = draft.data?.workflow.org as Org | undefined;
+  const [name, setName] = useState("");
+  const [department, setDepartment] = useState("");
+  const [level, setLevel] = useState("");
+  const [role, setRole] = useState("");
+  const [region, setRegion] = useState("");
+  const [manager, setManager] = useState("");
+  const [admin, setAdmin] = useState(false);
+  const [pending, setPending] = useState(false);
+  const dept = org?.departments.find((d) => d.key === department) ?? org?.departments[0];
+  const none = { value: "", label: "None" };
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (!dept) return;
+    setPending(true);
+    try {
+      const body = {
+        name,
+        department: dept.key,
+        level: Number(level || dept.levels[0]?.n),
+        role: role || null,
+        region: region || null,
+        manager: manager || null,
+        admin,
+      };
+      await must(api.POST("/owner/clients/{client_id}/rehearsal/members", { ...path, body }));
+      onAdded();
+      setName("");
+      setAdmin(false);
+      onClose();
+    } catch (err) {
+      notifyError(message(err, "Couldn't add the member."));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Modal opened={opened} onClose={onClose} title="Add a member">
+      <form onSubmit={(e) => void submit(e)}>
+        <Stack gap="sm">
+          <TextInput label="Name" description="Their email is made from it." required value={name} onChange={(e) => setName(e.currentTarget.value)} />
+          <NativeSelect
+            label="Department"
+            value={dept?.key ?? ""}
+            onChange={(e) => {
+              setDepartment(e.currentTarget.value);
+              setLevel("");
+            }}
+            data={(org?.departments ?? []).map((d) => ({ value: d.key, label: d.name }))}
+          />
+          <NativeSelect label="Level" value={level} onChange={(e) => setLevel(e.currentTarget.value)} data={(dept?.levels ?? []).map((l) => ({ value: String(l.n), label: `L${l.n}${l.name ? ` · ${l.name}` : ""}` }))} />
+          {!!org?.roles?.length && <NativeSelect label="Role" value={role} onChange={(e) => setRole(e.currentTarget.value)} data={[none, ...org.roles.map((r) => ({ value: r.key, label: r.name }))]} />}
+          {!!org?.regions?.length && <NativeSelect label="Region" value={region} onChange={(e) => setRegion(e.currentTarget.value)} data={[none, ...org.regions.map((r) => ({ value: r.key, label: r.name }))]} />}
+          <NativeSelect label="Manager" value={manager} onChange={(e) => setManager(e.currentTarget.value)} data={[none, ...members.map((m) => ({ value: m.id, label: m.name }))]} />
+          <Checkbox label="Client admin" description="Sees Admin and Import in the client app." checked={admin} onChange={(e) => setAdmin(e.currentTarget.checked)} />
+          <Group justify="flex-end">
+            <Button variant="default" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={pending} disabled={!dept}>
+              Add
+            </Button>
+          </Group>
+        </Stack>
+      </form>
+    </Modal>
+  );
+}

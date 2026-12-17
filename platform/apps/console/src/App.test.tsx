@@ -763,21 +763,44 @@ test("a look the API refuses stays unsaved and says why", async () => {
 
 // --- a rehearsal (#358) -----------------------------------------------------------------------
 
-test("a rehearsal client shows its banner and test password instead of the client admin invite", async () => {
+test("a rehearsal client shows its banner and a Rehearsal tab instead of the client admin invite", async () => {
   let password: string | null = null;
+  let members: unknown[] = [];
+  const legal1 = {
+    id: "m1",
+    email: "legal.l1@matrix-retail.rehearsal.test",
+    name: "Legal L1",
+    status: "active",
+    is_client_admin: false,
+    memberships: [{ department: "legal", level: 1, scope: "own" }],
+    roles: [],
+    rehearsal: true,
+    created_at: AT,
+  };
   signedInApi({
     [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", stage: "rehearsal", steps: steps(allDone) })),
     [`GET /owner/clients/${ID}/rehearsal/password`]: () => json({ password }),
     [`POST /owner/clients/${ID}/rehearsal/password`]: () => json({ password: (password = "new-test-pw") }),
+    [`GET /owner/clients/${ID}/rehearsal/members`]: () => json(members),
+    [`POST /owner/clients/${ID}/rehearsal/cast`]: () => json((members = [legal1])),
   });
   renderAt(`/clients/${ID}`);
   const user = userEvent.setup();
   expect(await screen.findByText(/Everyone added here is a test user/)).toBeDefined();
   expect(screen.queryByRole("button", { name: "Invite client admin" })).toBeNull();
+  await user.click(await screen.findByRole("tab", { name: "Rehearsal" }));
+  expect(await screen.findByText("No members yet: create the cast.")).toBeDefined();
   await user.click(await screen.findByRole("button", { name: "Set a password" }));
   expect(await screen.findByText("new-test-pw")).toBeDefined();
   expect(screen.getByRole("button", { name: "New password" })).toBeDefined();
-});
+  expect(screen.getByRole("button", { name: "Copy" })).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Create the cast" }));
+  const open = await screen.findByRole("link", { name: "Open the app as Legal L1" });
+  // VITE_WEB_URL + the client app's sign-in, with the workspace code and the member's email filled in
+  expect(open.getAttribute("href")).toBe("http://localhost:5173/?workspace=MATRIX-RETAIL-7Q2K&email=legal.l1%40matrix-retail.rehearsal.test");
+  expect(screen.getByText("legal L1")).toBeDefined();
+  await expectNoAxeViolations();
+}, LOOK_TIMEOUT);
 
 // --- the client admin's invite (#169) ---------------------------------------------------------
 

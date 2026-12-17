@@ -2979,6 +2979,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/rehearsal/cast": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Cast
+         * @description One rehearsal member per persona of the draft, with the test password (409 until set);
+         *     again, it creates nobody new. Answers every member. 422 when the draft can't be published.
+         */
+        post: operations["create_cast_owner_clients__client_id__rehearsal_cast_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/rehearsal/connectors": {
         parameters: {
             query?: never;
@@ -3014,6 +3035,31 @@ export interface paths {
          */
         put: operations["put_rehearsal_answer_owner_clients__client_id__rehearsal_connectors__flow_key___step_id__put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/rehearsal/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Members
+         * @description The rehearsal's people, by name.
+         */
+        get: operations["list_members_owner_clients__client_id__rehearsal_members_get"];
+        put?: never;
+        /**
+         * Add Member
+         * @description One more rehearsal member, checked against the draft (422); the email comes from the name
+         *     (409 when someone has it).
+         */
+        post: operations["add_member_owner_clients__client_id__rehearsal_members_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5602,6 +5648,26 @@ export interface components {
              */
             preview: boolean;
             preview_as?: components["schemas"]["PreviewStudioOut"] | null;
+        };
+        /** MemberIn */
+        MemberIn: {
+            /**
+             * Admin
+             * @default false
+             */
+            admin: boolean;
+            /** Department */
+            department: string;
+            /** Level */
+            level: number;
+            /** Manager */
+            manager?: string | null;
+            /** Name */
+            name: string;
+            /** Region */
+            region?: string | null;
+            /** Role */
+            role?: string | null;
         };
         /** Membership */
         Membership: {
@@ -12794,6 +12860,37 @@ export interface operations {
             };
         };
     };
+    create_cast_owner_clients__client_id__rehearsal_cast_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     rehearsal_connectors_owner_clients__client_id__rehearsal_connectors_get: {
         parameters: {
             query?: never;
@@ -12848,6 +12945,72 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_members_owner_clients__client_id__rehearsal_members_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    add_member_owner_clients__client_id__rehearsal_members_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MemberIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserOut"];
+                };
             };
             /** @description Problem details (RFC 9457) */
             default: {

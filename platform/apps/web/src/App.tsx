@@ -1,27 +1,39 @@
 import { Anchor, Button, PasswordInput, Stack, TextInput } from "@mantine/core";
 import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { AuthCard, BrandMark, notifyError, SignInForm, ZmProvider } from "@zm/ui";
-import { useState } from "react";
-import { BrowserRouter, Link, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useParams } from "react-router";
+import { useEffect, useState } from "react";
+import { BrowserRouter, Link, Navigate, Outlet, Route, Routes, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 import { acceptInvite, brandLook, findWorkspace, savedWorkspace, signIn, previewAskFrom, startPreview, type Workspace } from "./session";
 import { Shell } from "./Shell";
 
-/** `/`: the workspace code. */
+/** `/`: the workspace code. `?workspace=<code>&email=<email>` (the console's "Open the app as", #359) goes on to
+ * the sign-in at once, with the email filled in. */
 function Landing({ onWorkspace }: { onWorkspace: (w: Workspace) => void }) {
   const navigate = useNavigate();
-  const [code, setCode] = useState("");
+  const [params] = useSearchParams();
+  const [code, setCode] = useState(params.get("workspace") ?? "");
   const [pending, setPending] = useState(false);
+
+  async function go(value: string) {
+    const found = await findWorkspace(value.trim());
+    if (!found.ok) return notifyError(found.message);
+    onWorkspace(found.value);
+    navigate("/login", { state: { email: params.get("email") ?? "" } });
+  }
+
+  const given = params.get("workspace");
+  useEffect(() => {
+    if (given) void go(given);
+  }, [given]); // eslint-disable-line react-hooks/exhaustive-deps -- once per link
+
   return (
     <AuthCard title="Sign in to your workspace" description="Enter the workspace code your organisation gave you.">
       <form
         onSubmit={async (e) => {
           e.preventDefault();
           setPending(true);
-          const found = await findWorkspace(code.trim());
+          await go(code);
           setPending(false);
-          if (!found.ok) return notifyError(found.message);
-          onWorkspace(found.value);
-          navigate("/login");
         }}
       >
         <Stack>
@@ -45,6 +57,7 @@ function Landing({ onWorkspace }: { onWorkspace: (w: Workspace) => void }) {
 /** `/login`: email and password, on the client's look. */
 function Login({ workspace }: { workspace: Workspace | null }) {
   const navigate = useNavigate();
+  const email = (useLocation().state as { email?: string } | null)?.email;
   const queries = useQueryClient();
   const [pending, setPending] = useState(false);
   if (!workspace) return <Navigate to="/" replace />;
@@ -56,6 +69,7 @@ function Login({ workspace }: { workspace: Workspace | null }) {
       brand={<BrandMark name={workspace.client_name} variant="logo" size={40} brand={brandLook(workspace.brand) ?? { seed: workspace.code }} />}
     >
       <SignInForm
+        defaultEmail={email}
         pending={pending}
         onSubmit={async ({ email, password }) => {
           setPending(true);
