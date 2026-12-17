@@ -5,7 +5,7 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 """
 
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import replace
 
 from zm_compiler.bpmn import CompileError, End, Proc, set_var
@@ -33,6 +33,7 @@ from zm_schema.models import (
     LegacyRule,
     LevelPerformer,
     ManagerApprover,
+    OpensStage,
     Outcome,
     Parallel,
     PeopleFromFieldPerformer,
@@ -126,6 +127,12 @@ def withdraw_message(process_key: str) -> str:
     """The message that withdraws a case of the process (issue 220): one name per process key, as
     the engine wants a message start event's name unique and expression-free."""
     return f"zm_withdraw__{process_key}"
+
+
+def start_message(process_key: str, stage_key: str) -> str:
+    """The message that starts a stage early (#394), before the stages in its `after` have
+    ended: one name per process and stage; the API correlates it by the case code."""
+    return f"zm_early__{process_key}__{stage_key}"
 
 
 def event_message(event_key: str) -> str:
@@ -419,7 +426,8 @@ class _Compiler:
                 ("start", set_var("case_status", "open")),
             ],
         )
-        last = self.wire(p, key, flow.stages)
+        early = {r.opens.stage for r in flow.start_rules if isinstance(r.opens, OpensStage)}
+        last = self.wire(p, key, flow.stages, early=early)
         p.flow(
             last,
             End("Completed", sets=[("stage", "Completed"), ("case_status", "completed")]),
@@ -449,14 +457,23 @@ class _Compiler:
         return p
 
     def wire(
-        self, p: Proc, key: str, stages: Sequence[Stage | SubflowUse], *, in_sub: bool = False
+        self,
+        p: Proc,
+        key: str,
+        stages: Sequence[Stage | SubflowUse],
+        *,
+        in_sub: bool = False,
+        early: Collection[str] = (),
     ) -> str:
         """The call activities of a flow's (or a sub-flow's) stages, joined by their `after`;
         returns the node where the process ends. A use calls the shared sub-flow's process, and
         catches the close of each of its stages. Inside a sub-flow a close is re-thrown as
         `CLOSED_<stage>` for the using flow to catch. A stage with `run_if` sits between an
-        exclusive gateway, whose default flow skips it, and an XOR merge (#216)."""
-        preds = {s.key: list(s.after) for s in stages}
+        exclusive gateway, whose default flow skips it, and an XOR merge (#216). A stage in
+        `early` (#394) waits from the case's start at a gate of its own: a message starts it at
+        once, else it starts once its `after` stages have ended; they no longer lead to it."""
+        after = {s.key: list(s.after) for s in stages}
+        preds = {k: [] if k in early else a for k, a in after.items()}
         succs = {k: [s.key for s in stages if k in preds[s.key]] for k in preds}
         guarded = {s.key for s in stages if isinstance(s, Stage) and s.run_if is not None}
 
@@ -478,7 +495,24 @@ class _Compiler:
             first = p.node("split_start", "par")
             p.flow("start", first)
         for k in roots:
-            p.flow(first, inn(k))
+            if k not in early:
+                p.flow(first, inn(k))
+                continue
+            gate = p.node(f"early_{k}", "evgw", "Start now or after")
+            p.flow(first, gate)
+            now = p.node(
+                f"early_{k}__now", "message", "Started early", message=start_message(key, k)
+            )
+            ended = " && ".join(f"(m_{a} == 'done' || m_{a} == 'skipped')" for a in after[k])
+            later = p.node(
+                f"early_{k}__after", "until", "Stages before ended", condition=f"${{{ended}}}"
+            )
+            p.flow(gate, now)
+            p.flow(gate, later)
+            go = p.node(f"early_{k}__go", "xor")
+            p.flow(now, go)
+            p.flow(later, go)
+            p.flow(go, inn(k))
         for s in stages:
             k = s.key
             if len(preds[k]) > 1:

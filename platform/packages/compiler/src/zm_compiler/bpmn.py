@@ -65,6 +65,7 @@ class Proc:
         "watch": (120, 80),
         "sub": (120, 80),
         "timer": (36, 36),
+        "until": (36, 36),
         "withdraw": (120, 80),
         "evgw": (50, 50),
         "compensate": (36, 36),
@@ -367,6 +368,15 @@ class Proc:
                 f'<bpmn:intermediateCatchEvent id="{id_}"{name}>{ext}'
                 f'<bpmn:messageEventDefinition messageRef="{ref}" />'
                 "</bpmn:intermediateCatchEvent>"
+            )
+        if k == "until":  # #394: wait until a condition holds (state-based: at once if it does)
+            return (
+                f'<bpmn:intermediateCatchEvent id="{id_}"{name}>{ext}'
+                f'<bpmn:conditionalEventDefinition id="{id_}_cond" '
+                'operaton:variableEvents="create, update">'
+                '<bpmn:condition xsi:type="bpmn:tFormalExpression">'
+                f"{escape(n['condition'])}</bpmn:condition>"
+                "</bpmn:conditionalEventDefinition></bpmn:intermediateCatchEvent>"
             )
         if k == "timer":  # issue 220: a wait step
             when = (

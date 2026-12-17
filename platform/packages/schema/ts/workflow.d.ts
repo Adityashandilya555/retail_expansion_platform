@@ -236,6 +236,10 @@ export interface Flow {
    * Steps the console or a client admin may send to many running cases at once (issue 248).
    */
   broadcasts?: Broadcast[];
+  /**
+   * Who may start an on-demand step, or a held-up stage early, on one case (#394).
+   */
+  start_rules?: StartRule[];
 }
 export interface CaseCode {
   /**
@@ -1280,6 +1284,73 @@ export interface Task1 {
    * A key of the flow's `statuses`: the case shows it once the task completes (#231).
    */
   sets_status?: string | null;
+}
+/**
+ * Who may start work out of the normal order on one case, and when (#394): an on-demand
+ * step, or a stage held up by the stages before it. A configurable access policy.
+ */
+export interface StartRule {
+  key: string;
+  label: string;
+  opens: OpensStep | OpensStage;
+  /**
+   * Who may use it: a department level (that level or above), a role's holders, or the case's
+   * initiator.
+   *
+   * @minItems 1
+   */
+  who: [
+    LevelPerformer | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+  ];
+  /**
+   * Client admins may use it too.
+   */
+  admins?: boolean;
+  /**
+   * A rule on the case's fields that must hold; null: always.
+   */
+  when?:
+    | (
+        | FieldCondition
+        | SumCondition
+        | CountCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | RuleOutputRule
+        | LegacyRule
+      )
+    | null;
+  /**
+   * Task ids of the flow: offered only while one of them is open (the work it holds up).
+   */
+  while_pending?: string[];
+  /**
+   * A step's only: when several of its stages run, start it in the first running one
+   * (unset) or in each.
+   */
+  where?: ("first" | "each") | null;
+  /**
+   * A step's only: how many of it may be open on the case at once; unset: one.
+   */
+  max_open?: number | null;
+}
+export interface OpensStep {
+  /**
+   * A broadcast of the flow: its step opens on this one case.
+   */
+  step: string;
+}
+export interface OpensStage {
+  /**
+   * A stage of the flow with an `after`: it starts now, before those stages have ended.
+   */
+  stage: string;
 }
 /**
  * A set of stages several flows use (S3-54); one process, called by each user.

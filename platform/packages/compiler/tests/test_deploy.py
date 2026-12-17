@@ -1851,3 +1851,66 @@ def test_a_fallback_sends_the_step_to_its_level_when_there_is_no_manager(rest, d
     assert _links(rest, _step(rest, again, "bd_task__appr_mgr_initiator_1")["id"]) == {
         ("ravi", None)
     }
+
+
+# --- #394: a stage started early by a start rule ------------------------------------------------
+
+
+def _early_release(rest: httpx.Client, deploy: Any) -> Release:
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 6
+    data["flows"][0]["start_rules"] = [
+        {
+            "key": "legal_now",
+            "label": "Start Legal now",
+            "opens": {"stage": "legal"},
+            "who": [{"initiator": True}],
+        }
+    ]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "start-early-test")
+    return release
+
+
+def _start_early(rest: httpx.Client, release: Release, business_key: str) -> httpx.Response:
+    from zm_compiler import start_message
+
+    name = start_message(release.process_keys["store_launch"], "legal")
+    return rest.post("/message", json={"messageName": name, "businessKey": business_key})
+
+
+def test_a_stage_started_early_runs_beside_the_one_before_it_once(rest, deploy) -> None:
+    """#394: Legal (after BD) starts by its message while BD is open; when BD ends Legal isn't
+    started again; a second start finds nothing waiting; the case ends once both are done."""
+    release = _early_release(rest, deploy)
+    business_key, main_id = _clean_case(rest, release, [])
+    assert eventually(lambda: _open_keys(rest, business_key)) == ["bd_task"]
+    sent = _start_early(rest, release, business_key)
+    assert sent.status_code == 204, sent.text
+    both = eventually(lambda: _open_keys(rest, business_key), lambda k: len(k) == 2)
+    assert both == ["bd_task", "legal_review"]
+    assert _start_early(rest, release, business_key).status_code == 400  # nothing waits for it
+    complete(rest, business_key, "bd_task", bd_task_outcome="approve")
+    time.sleep(2)
+    assert _open_keys(rest, business_key) == ["legal_review"]  # not a second Legal
+    complete(rest, business_key, "legal_review", legal_review_outcome="approve")
+    status = eventually(
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s == ["completed"]
+    )
+    assert status == ["completed"]
+
+
+def test_a_stage_nobody_starts_early_starts_when_the_ones_before_end(rest, deploy) -> None:
+    """#394: no start: Legal waits for BD as it always did; once it runs, an early start is
+    refused (nothing waits for it)."""
+    release = _early_release(rest, deploy)
+    business_key, main_id = _clean_case(rest, release, [])
+    complete(rest, business_key, "bd_task", bd_task_outcome="approve")
+    found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == ["legal_review"])
+    assert found == ["legal_review"]
+    assert _start_early(rest, release, business_key).status_code == 400
+    complete(rest, business_key, "legal_review", legal_review_outcome="approve")
+    status = eventually(
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s == ["completed"]
+    )
+    assert status == ["completed"]

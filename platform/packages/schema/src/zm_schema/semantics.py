@@ -60,6 +60,7 @@ from zm_schema.models import (
     ListSource,
     ManagerApprover,
     NotOf,
+    OpensStep,
     OutcomeRule,
     Parallel,
     PeopleFromFieldPerformer,
@@ -1361,6 +1362,51 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if missing:
             err(join(path, "map"), f"map the required start fields of '{sc.flow}': {missing}")
 
+    def check_start_rules(flow: Flow, fp: str, tasks: set[str]) -> None:
+        """#394: a rule opens a broadcast's step, or a stage of the flow's own with an `after`
+        of plain stages and no `run_if` (it starts at a gate of its own); who exists; `when`
+        reads fields only; `while_pending` names the flow's tasks; `where` and `max_open` are a
+        step's."""
+        keys: set[str] = set()
+        stages = {st.key: st for st in flow.stages}
+        broadcasts = {b.key for b in flow.broadcasts}
+        for ri, r in enumerate(flow.start_rules):
+            rp = join(fp, "start_rules", ri)
+            check_text(r.label, join(rp, "label"))
+            if r.key in keys:
+                err(join(rp, "key"), f"start rule key '{r.key}' already used in this flow")
+            keys.add(r.key)
+            if isinstance(r.opens, OpensStep):
+                if r.opens.step not in broadcasts:
+                    err(join(rp, "opens.step"), f"'{r.opens.step}' is not a broadcast of the flow")
+            else:
+                at, st = join(rp, "opens.stage"), stages.get(r.opens.stage)
+                if not isinstance(st, Stage):
+                    err(at, f"'{r.opens.stage}' is not one of the flow's own stages")
+                elif not st.after:
+                    err(at, f"stage '{st.key}' has no `after`: it starts with the case already")
+                elif st.run_if is not None:
+                    err(at, f"stage '{st.key}' has a run_if: a stage that may be skipped can't"
+                            " start early")  # fmt: skip
+                elif bad := [a for a in st.after if not isinstance(stages.get(a), Stage)]:
+                    err(at, f"stage '{st.key}' runs after sub-flow {bad[0]!r}: it can't start"
+                            " early")  # fmt: skip
+                elif [x for x in flow.start_rules[:ri] if x.opens == r.opens]:
+                    err(at, f"another start rule already opens stage '{st.key}'")
+                for name in ("where", "max_open"):
+                    if getattr(r, name) is not None:
+                        err(join(rp, name), "only a step's start rule takes it")
+            for wi, perf in enumerate(r.who):
+                check_performer(perf, join(rp, "who", wi))
+            if r.when is not None:
+                if any(not isinstance(x, FieldLeaf) for x in leaves(r.when)):
+                    err(join(rp, "when"), "a start rule reads only fields: no outcome or stage")
+                else:
+                    check_rule(r.when, join(rp, "when"), set(doc.fields), set())
+            for pi, task in enumerate(r.while_pending):
+                if task not in tasks:
+                    err(join(rp, "while_pending", pi), f"'{task}' is not a task of the flow")
+
     def check_broadcasts(flow: Flow, fp: str, own: set[str], start_fields: set[str]) -> None:
         """Issue 248: a broadcast's step opens at any moment its stage runs, in a sequence of its
         own: it reads only the start form's fields, and it can't jump, route, skip or need an
@@ -1910,6 +1956,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 )
         if isinstance(flow, Flow):
             check_broadcasts(flow, fp, real_keys, start_fields)
+            check_start_rules(flow, fp, set().union(*tasks_by_stage.values()))
         if not isinstance(flow, Flow):
             sub_filled[str(ref)] = set().union(*filled_by_stage.values())
             sub_tasks[str(ref)] = set().union(*tasks_by_stage.values())
@@ -2467,6 +2514,53 @@ def watch_warnings(doc: WorkflowV1) -> list[Error]:
                 for key in sorted(watched_fields(w) - stage_fills(doc, st)):
                     msg = f"this stage doesn't fill '{key}': the watch sees it only as it starts"
                     out.append(Error(join(fp, "stages", si, "watch", wi, "when"), msg))
+    return out
+
+
+def start_rule_warnings(doc: WorkflowV1) -> list[Error]:
+    """#394: a stage a start rule may start early reads fields only the stages before it fill:
+    started early, it may find them empty. Advice, not an error."""
+    out: list[Error] = []
+    for fi, flow in enumerate(doc.flows):
+        stages = {st.key: st for st in flow.stages if isinstance(st, Stage)}
+        for ri, r in enumerate(flow.start_rules):
+            st = stages.get(getattr(r.opens, "stage", ""))
+            if st is None:
+                continue
+            before: set[str] = set()
+            todo = list(st.after)
+            while todo:
+                k = todo.pop()
+                if k in stages and k not in before:
+                    before.add(k)
+                    todo += stages[k].after
+            fills = set().union(*(stage_fills(doc, stages[k]) for k in before))
+            late = (_reads(st.model_dump(by_alias=True, exclude_none=True)) & fills) - stage_fills(
+                doc, st
+            )
+            for key in sorted(late):
+                msg = (
+                    f"stage '{st.key}' can start before '{key}' is filled (by a stage before it):"
+                    " started early, it finds it empty"
+                )
+                out.append(Error(join("flows", fi, "start_rules", ri, "opens.stage"), msg))
+    return out
+
+
+def _reads(node: Any) -> set[str]:
+    """The fields a stage's rules, performers and shown fields read (#394)."""
+    out: set[str] = set()
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if k in ("field", "from_field", "sum", "count") and isinstance(v, str):
+                out.add(v)
+            elif k == "show" and isinstance(v, list):
+                out |= {x for x in v if isinstance(x, str)}
+            else:
+                out |= _reads(v)
+    elif isinstance(node, list):
+        for v in node:
+            out |= _reads(v)
     return out
 
 
