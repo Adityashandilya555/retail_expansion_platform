@@ -21,7 +21,8 @@ Operaton's Tasklist/Cockpit/webapps are never shown to anyone outside our ops te
 
 ## Client app (per client, isolated)
 - **Login:** landing page → workspace code → email + password. The code picks the client vault (its Operaton, database, bucket); a user exists only inside that client.
-- **Client admin** (designated by us): invites people by email, assigns department + level, deactivates people. Sees the whole live workflow on the **Workflow** page, read-only, and downloads it as JSON. Cannot change the flow, forms or UI; can ask us to (below).
+- **Client admin** (designated by us): invites people by email, assigns department + level, deactivates people. Sees the whole live workflow on the **Workflow** page, read-only, and downloads it as JSON. Cannot change the flow, forms or UI; can ask us to (below). Also owns **the work a release change leaves behind**, on **Needs attention**: steps no one can take, grouped by cause (fix it in People, give them to a person, or offer them to a team; #423), and missing details nobody fills in (fill them in, give them to a person, or waive them for a site with a reason; #424). Repairing a case and reopening a stage stay ours.
+- **Org changes between releases** (#332, #422): people move with the release's org moves, and so do their steps, including steps that sites still on an older release create later. What no move covers is the client admin's to settle (above).
 - **Everyone else:** sees only what their department, level and scope allow; does tasks, fills forms, uploads documents, approves/rejects/sends back.
 - **Change requests** (client admin): "add field", "rename field label", "add document type", "make field required/optional", "add select option", and "change the flow" (stages, steps, approvals, forms), drawn on the Workflow page. Submitted in the app → queued in the owner console → reviewed by a human → applied by us → new version. Nothing a client submits goes live without our review.
 
@@ -32,6 +33,7 @@ Operaton's Tasklist/Cockpit/webapps are never shown to anyone outside our ops te
   - renaming changes the label, never the stored key;
   - removing = hide from new forms, keep stored data;
   - type changes or making a field required for running sites need an explicit migration decision in the owner console (default: required only for new sites);
+  - with "running sites too", a site moved past the step that asks for the field is asked for it as **missing details**: in parallel with its other work, of the people who do that step in the live release, marked apart from normal steps. It holds up the site only when a rule still ahead reads the field (#424);
   - every form submission stores the release/version it was made on.
 - Field types come from the fixed catalogue in blueprint §09; clients choose among them, never invent one.
 
@@ -57,7 +59,7 @@ Operaton's Tasklist/Cockpit/webapps are never shown to anyone outside our ops te
 |---|---|
 | Client signs up, platform admin approves (S2-01) | We create clients in the owner console; workspace code issued by us |
 | Business admin configures with the agent (S2-06/S2-07) | **We** configure with the agent in the owner console |
-| Client admin owns flow, people, KPIs | Client admin owns **people** and **change requests** only; a change request can be a whole changed flow, drawn with a restricted assistant, and it still goes live only through our review and publish |
+| Client admin owns flow, people, KPIs | Client admin owns **people**, **change requests** and the **work a release change leaves behind** (#423, #424), not the flow; a change request can be a whole changed flow, drawn with a restricted assistant, and it still goes live only through our review and publish |
 | Agent places blocks + sets accent | Agent places blocks; look = client theme preset + default accent on fixed layouts, colours per user |
 | Theme packs per client (this file, 2026-10-09) | Mantine presets + per-user colours; site-centric client app (D19, ADR-001, 2026-10-15); a preset is a complete look from a fixed catalogue (D19a, 2026-12-08) |
 | — | New: change-request queue with human review; field/document-type versioning rules; per-client account counts in owner console; client landing with workspace code |
