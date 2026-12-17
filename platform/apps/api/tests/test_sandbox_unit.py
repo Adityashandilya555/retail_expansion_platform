@@ -908,7 +908,7 @@ class Correlating:
 
 def a_case(engine: Any) -> Any:
     rel = SimpleNamespace(routing_vars={"event:signed": ["signed_on"]})
-    return sandbox._Case(engine, EVENTFUL, rel, "SIM-1")  # type: ignore[arg-type]
+    return sandbox._Case(engine, EVENTFUL, rel, "SIM-1", "pi-1", "f")  # type: ignore[arg-type]
 
 
 def test_an_event_sends_only_what_a_rule_reads_and_is_refused_when_nothing_waits() -> None:
@@ -1109,7 +1109,7 @@ def test_the_watch_event_and_broadcast_paths_have_scripts_the_tool_takes(
     draft = eventful(**wait)
     assert [e for e in validate(draft) if not e.warning] == []
     by_id = {p.id: p for p in paths.paths(draft)}
-    expect = {"watch:bud_high", "event:signed", "broadcast:fssai:legal"}
+    expect = {"watch:bud_high", "event:signed", "broadcast:store_launch:fssai:legal"}
     expect |= {"wait:signed"} if wait else set()
     assert expect <= set(by_id)
     if not wait:
@@ -1163,3 +1163,14 @@ def test_the_tool_schema_lists_control_with_its_three_moves() -> None:
     assert "control" in schema["required"]
     found = schema["properties"]["control"]["anyOf"][0]
     assert found["enum"] == ["hold", "resume", "withdraw"]
+
+
+def test_an_event_only_another_flow_waits_for_is_the_scripts_mistake() -> None:
+    """Greptile on #403: the events a simulation may send are those its own flow waits for."""
+    draft = eventful()
+    refit = copy.deepcopy(draft["flows"][0])
+    refit["key"], refit["stages"] = "refit", refit["stages"][:1]  # no Legal: nothing waits
+    draft["flows"].append(refit)
+    case = sandbox._Case(None, draft, SimpleNamespace(routing_vars={}), "SIM-1", "pi-1", "refit")  # type: ignore[arg-type]
+    with pytest.raises(BadRequest, match="No step of the flow waits for event 'vendor_signed'"):
+        asyncio.run(case.send_event("vendor_signed", {"vendor_signed_on": "2026-12-01"}))

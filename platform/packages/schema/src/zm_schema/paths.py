@@ -10,7 +10,8 @@ passed, each step's outcome, the case's status). Ids:
 - `wait:<id>`: a wait step's timer fired (a date or duration wait, or an event wait's timeout);
 - `event:<id>`: an event wait step received its event (#391);
 - `watch:<key>`: a watch fired, a stage's or a flow's (#391);
-- `broadcast:<key>:<stage>`: a broadcast opened its step in that stage (#391);
+- `broadcast:<flow>:<key>:<stage>`: a broadcast opened its step in that stage (#391); stage and
+  broadcast keys are unique only within a flow;
 - `withdraw:<flow>`: a case of a flow with `controls.withdraw` was withdrawn (#405). Hold has no
   path: it compiles to nothing, so running it proves nothing about the draft;
 - `connector:<id>:done`, and `connector:<id>:refused` only for a step with `on_error` (the
@@ -199,8 +200,9 @@ def paths(doc: Doc) -> list[PathDef]:
                     f"withdraw:{key}",
                     key,
                     join("flows", fi, "controls.withdraw"),
-                    "Fill in the start values, withdraw the case, then `auto` runs its cleanup.",
-                    script(_step(auto=True), _step(control="withdraw"), _step(auto=True)),
+                    "Fill in the start values, withdraw the case at its first open step, then"
+                    " `auto` runs its cleanup.",
+                    script(_step(control="withdraw"), _step(auto=True)),
                     lambda r, key=key: r.flow == key and WITHDRAW_START in r.activities,
                 )
             )
@@ -268,13 +270,15 @@ def _broadcast(
     for stage in (s for s in _list(b.get("stages")) if isinstance(s, str)):
         out.append(
             PathDef(
-                f"broadcast:{key}:{stage}",
+                f"broadcast:{flow}:{key}:{stage}",
                 flow,
                 at,
                 f"Complete the steps before stage '{stage}' one by one, so the case is in it,"
                 " then send the broadcast.",
                 script(_step(broadcast=key, stage=stage), _step(auto=True)),
-                lambda r, key=key, stage=stage: f"{key}:{stage}" in set(r.broadcasts),
+                lambda r, key=key, stage=stage: (
+                    r.flow == flow and f"{key}:{stage}" in set(r.broadcasts)
+                ),
             )
         )
     return out

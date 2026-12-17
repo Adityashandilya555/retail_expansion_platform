@@ -676,3 +676,20 @@ def test_an_open_status_in_stages_that_dont_run_together_is_refused() -> None:
         matrix_retail(), "store_launch", ok, HEADERS, [site(1, "Legal")], set()
     )
     assert row.plan.action == "import"
+
+
+def test_a_field_in_a_section_shown_only_by_a_rule_is_not_required_on_import() -> None:
+    """Greptile on #377: a section's `visible_if` hides its fields as a field's own does, so a
+    lease date shown only for rented sites doesn't refuse an owned site's row."""
+    rented = {"field": "tenure", "op": "eq", "value": "rented"}
+    schema = {
+        "properties": {"site_name": {"type": "string"}, "city": {"type": "string"}},
+        "required": ["site_name", "city"],
+        "x-zm-layout": [
+            {"rows": [[{"field": "site_name"}]]},
+            {"visible_if": rented, "rows": [[{"field": "city"}]]},
+        ],
+    }
+    release = ui_release(workflow=matrix_retail())
+    release.forms["start:store_launch"] = {"schema": schema}
+    assert imports.start_required(release, "store_launch") == ["site_name"]

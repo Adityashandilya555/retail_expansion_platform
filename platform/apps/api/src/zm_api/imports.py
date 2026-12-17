@@ -311,15 +311,24 @@ def case_fields(workflow: Mapping[str, Any], required: Iterable[str] = ()) -> li
 def start_required(release: ReleaseRow, flow_key: str) -> list[str]:
     """The fields the flow's start form requires that a sheet can fill (issue 355): a required
     lookup or document can't come from a sheet, so it never refuses a row, and nor does one shown
-    only when a rule holds (`visible_if`), which the form doesn't require while it's hidden."""
+    only when a rule holds (`visible_if`, its own or its section's), which the form doesn't
+    require while it's hidden."""
     schema = (release.forms.get(f"start:{flow_key}") or {}).get("schema", {})
     props = schema.get("properties", {})
     fields = release.workflow.get("fields", {})
+    in_ruled_sections = {
+        c["field"]
+        for s in schema.get("x-zm-layout", [])
+        if "visible_if" in s
+        for row in s["rows"]
+        for c in row
+    }
     return [
         k
         for k in schema.get("required", [])
         if fields.get(k, {}).get("type") in FIELD_TYPES
         and "x-zm-visible-if" not in props.get(k, {})
+        and k not in in_ruled_sections
     ]
 
 

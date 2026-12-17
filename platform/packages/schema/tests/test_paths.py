@@ -236,12 +236,12 @@ def test_a_stage_watch_a_flow_watch_and_a_broadcast_are_paths() -> None:
     ]
     flow["broadcasts"] = [{"key": "recheck", "label": "Re-check", "stages": ["s1"], "step": {}}]
     found = ids(doc)
-    assert "watch:big" in found and "broadcast:recheck:s1" in found
+    assert "watch:big" in found and "broadcast:buy:recheck:s1" in found
     assert "watch:nowhere" not in found  # no stage's form fills what it reads
     run = Run("buy", ["watch__big-start"], [], "active", broadcasts=["recheck:s1"])
     proved = taken(doc, run)
-    assert "watch:big" in proved and "broadcast:recheck:s1" in proved
-    bc = {p.id: p for p in paths(doc)}["broadcast:recheck:s1"]
+    assert "watch:big" in proved and "broadcast:buy:recheck:s1" in proved
+    bc = {p.id: p for p in paths(doc)}["broadcast:buy:recheck:s1"]
     assert (
         bc.script["steps"][0]["broadcast"] == "recheck" and bc.script["steps"][0]["stage"] == "s1"
     )
@@ -394,4 +394,20 @@ def test_a_flow_that_can_withdraw_has_a_withdraw_path() -> None:
     assert "withdraw:buy" not in taken(doc, Run("buy", ["ask"]))
     assert "withdraw:buy" not in taken(doc, Run("other", ["withdraw_start"]))
     p = {p.id: p for p in paths(doc)}["withdraw:buy"]
-    assert [s["control"] for s in p.script["steps"]] == [None, "withdraw", None]
+    # withdrawn at its first open task: an `auto` before it would end a case of tasks only first
+    assert [s["control"] for s in p.script["steps"]] == ["withdraw", None]
+
+
+def test_two_flows_broadcasting_to_same_named_stages_have_a_path_each() -> None:
+    """Greptile on #403 and #407: stage and broadcast keys are unique only within a flow, so the
+    flow is part of the path, and only a run of that flow proves it."""
+    doc = draft()
+    first = doc["flows"][0]
+    first["broadcasts"] = [{"key": "recheck", "label": "Re-check", "stages": ["s1"], "step": {}}]
+    doc["flows"].append({**first, "key": "sell"})
+    found = [i for i in ids(doc) if i.startswith("broadcast:")]
+    assert found == ["broadcast:buy:recheck:s1", "broadcast:sell:recheck:s1"]
+    run = Run("sell", [], [], "active", broadcasts=["recheck:s1"])
+    assert [i for i in taken(doc, run) if i.startswith("broadcast:")] == [
+        "broadcast:sell:recheck:s1"
+    ]
