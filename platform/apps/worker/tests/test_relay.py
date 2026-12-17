@@ -413,3 +413,45 @@ def test_a_client_that_doesnt_share_never_appears_in_the_benchmarks(world: World
             r["client_id"] for r in asyncio.run(platform_sql(f"select client_id from wh.{view}"))
         }
         assert world.sharing["id"] in seen and world.private["id"] not in seen
+
+
+@pytest.mark.integration
+def test_a_copy_read_before_a_release_changed_the_stage_writes_nothing(world: World) -> None:
+    """issue 363: the relay listed the client, then a release moved it on; the rows it read may be
+    the rehearsal's, read before the purge, so none are written. With the stage it listed, they
+    are."""
+    client = world.private
+
+    async def relay_after_the_release() -> dict[str, int]:
+        from zm_api.context import PlatformRegistry, Resolver
+        from zm_api.registry import get_client
+
+        registry = PlatformRegistry()
+        resolver = Resolver(registry)
+        try:
+            async with registry.engine().connect() as conn:
+                row = await get_client(conn, "id", client["id"])
+            ctx = await resolver.context(row)
+            async with registry.engine().begin() as conn:
+                for table in ("tasks", "cases"):
+                    await conn.execute(
+                        text(f"delete from wh.{table} where client_id = :c"), {"c": client["id"]}
+                    )
+                await conn.execute(
+                    text("update platform.clients set stage = 'releasing' where id = :c"),
+                    {"c": client["id"]},
+                )
+            try:
+                return dict(await relay.relay_client(registry.engine(), ctx, full=True))
+            finally:
+                async with registry.engine().begin() as conn:
+                    await conn.execute(
+                        text("update platform.clients set stage = :s where id = :c"),
+                        {"s": row.stage, "c": client["id"]},
+                    )
+        finally:
+            await resolver.aclose()
+
+    assert asyncio.run(relay_after_the_release()) == {}
+    assert facts(client, "cases") == facts(client, "tasks") == []
+    assert relay_once(client, full=True)["wh_v1_cases"] >= 2

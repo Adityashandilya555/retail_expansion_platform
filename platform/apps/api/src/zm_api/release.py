@@ -185,15 +185,18 @@ async def leftovers(op: OperatonClient, db: AsyncEngine) -> dict[str, int]:
     return {name: n for name, n in found.items() if n}
 
 
-async def run(ctx: ClientContext, wait: Wait) -> None:
+async def run(ctx: ClientContext, wait: Wait, beat: Callable[[], None]) -> None:
     """Purge, then check; raises while anything is left. The test users are read before the vault
     loses them, so a retry after the vault's purge has none left to remove from the engine, as the
-    engine's purge ran first."""
+    engine's purge ran first. `beat` runs between the parts: the worker's claim stays its own."""
     async with ctx.db.connect() as conn:
         users = [str(u) for u in (await conn.execute(text(TEST_USERS))).scalars()]
     await purge_engine(ctx.operaton, users, wait)
+    beat()
     await purge_vault(ctx.db)
+    beat()
     await purge_bucket(ctx.storage)
+    beat()
     left = await leftovers(ctx.operaton, ctx.db)
     if left:
         raise RuntimeError(

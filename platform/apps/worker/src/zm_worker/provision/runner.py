@@ -318,16 +318,20 @@ def open_context(
         return from_row(found)
 
     def go_live() -> None:
-        """The warehouse copied the rehearsal's cases (#50): they go with it."""
+        """The warehouse copied the rehearsal's cases (#50): they go with it. Only while the step
+        is still this worker's (LeaseLost changes nothing), and the stage first: the relay writes
+        only while the stage it listed holds, under `for share`, so a copy read before this waits
+        for it and then writes nothing."""
         with conn.transaction():
-            _exec(conn, "delete from wh.tasks where client_id = %s", (client_id,))
-            _exec(conn, "delete from wh.cases where client_id = %s", (client_id,))
-            _exec(
+            heartbeat()
+            if _exec(
                 conn,
                 "update platform.clients set stage = 'live', updated_at = now()"
-                " where id = %s and stage = 'releasing'",
+                " where id = %s and stage = 'releasing' returning 1",
                 (client_id,),
-            )
+            ):
+                _exec(conn, "delete from wh.tasks where client_id = %s", (client_id,))
+                _exec(conn, "delete from wh.cases where client_id = %s", (client_id,))
 
     def sleep(seconds: float) -> None:
         if stop is None:

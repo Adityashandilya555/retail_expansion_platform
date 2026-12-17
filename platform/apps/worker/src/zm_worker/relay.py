@@ -114,6 +114,17 @@ async def relay_client(
         # the copy and the watermark in one short transaction; `greatest` keeps the watermark
         # from moving back if another pass wrote meanwhile
         async with platform.begin() as pconn:
+            # a release (issue 363) changed the stage since the client was listed: these rows may be
+            # the rehearsal's, read before its purge. `for share` waits for its `go_live`.
+            stage = (
+                await pconn.execute(
+                    text("select stage from platform.clients where id = :c for share"),
+                    {"c": ctx.client.id},
+                )
+            ).scalar_one_or_none()
+            if stage != ctx.client.stage:
+                log.info("stage changed, copy dropped", extra={"client": ctx.client.slug})
+                return copied
             # shortcut: one statement per pass and function; batch it once a client has 100k+ rows
             written = await pconn.execute(
                 text(_upsert(table, key, columns)),

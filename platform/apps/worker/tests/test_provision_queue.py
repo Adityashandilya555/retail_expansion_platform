@@ -8,6 +8,7 @@ import os
 import threading
 import uuid
 from collections.abc import Iterator
+from datetime import timedelta
 from pathlib import Path
 
 import httpx
@@ -346,6 +347,45 @@ def test_go_live_makes_a_releasing_client_live_and_drops_its_warehouse_cases(con
     with httpx.Client() as http:  # a rehearsal isn't made live by it
         runner.open_context(conn, other, SETTINGS, http, http).go_live()
     assert client(conn, other)["stage"] == "rehearsal"
+
+
+def test_go_live_changes_nothing_once_another_worker_took_the_step_over(conn) -> None:
+    """issue 363: a worker whose claim ran out (it stalled past LEASE) doesn't make the client live,
+    or drop its warehouse rows, while the worker that took the step over may still be purging."""
+    client_id = new_client(conn)
+    step = f"release_{client_id.hex[:8]}"
+    conn.execute("update platform.clients set stage = 'releasing' where id = %s", (client_id,))
+    conn.execute(
+        "insert into platform.provisioning_steps (client_id, step, seq, status)"
+        " values (%s, %s, 1, 'running')",
+        (client_id, step),
+    )
+    conn.execute(
+        "insert into wh.cases (client_id, case_id, flow_key, release_version, started_at,"
+        " changed_at) values (%s, gen_random_uuid(), 'f', 1, now(), now())",
+        (client_id,),
+    )
+    [lease] = (
+        conn.execute(
+            "select updated_at from platform.provisioning_steps where client_id = %s", (client_id,)
+        )
+        .fetchone()
+        .values()
+    )
+
+    def cases() -> int:
+        sql = "select count(*) from wh.cases where client_id = %s"
+        return conn.execute(sql, (client_id,)).fetchone()["count"]
+
+    with httpx.Client() as http:
+        stale = runner.open_context(
+            conn, client_id, SETTINGS, http, http, step, [lease - timedelta(seconds=1)]
+        )
+        with pytest.raises(runner.LeaseLost):
+            stale.go_live()
+        assert (client(conn, client_id)["stage"], cases()) == ("releasing", 1)
+        runner.open_context(conn, client_id, SETTINGS, http, http, step, [lease]).go_live()
+    assert (client(conn, client_id)["stage"], cases()) == ("live", 0)
 
 
 def test_needs_human_is_rechecked_and_clears(conn) -> None:

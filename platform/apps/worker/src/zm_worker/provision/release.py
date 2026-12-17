@@ -15,6 +15,8 @@ STEP = "release"
 
 def release(ctx: Context) -> None:
     row = ctx.client()
+    if row.stage != "releasing":
+        return  # live: an earlier pass went live and stopped before the step was marked done
     deadline = ctx.clock() + STARTUP_TIMEOUT
 
     async def wait() -> None:
@@ -26,7 +28,7 @@ def release(ctx: Context) -> None:
     async def run() -> None:
         client = context.open_context(row)
         try:
-            await purge.run(client, wait)
+            await purge.run(client, wait, ctx.heartbeat)
         finally:
             await client.aclose()
 
