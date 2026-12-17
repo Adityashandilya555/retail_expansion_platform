@@ -42,6 +42,7 @@ from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, Unprocessab
 from zm_api.operaton import Json, OperatonError, variables
 from zm_compiler import process_key
 from zm_compiler.compile import subflow_process_key
+from zm_schema.models import after_keys
 
 _log = logging.getLogger(__name__)
 
@@ -185,6 +186,8 @@ def _joins(
     instruction), for every join a started stage feeds."""
     out: list[Json] = []
     for s in stages:
+        if any(not isinstance(a, str) for a in s.get("after", [])):
+            continue  # #409: a milestone's stage waits at a state-based gate, with no join
         before = s.get("after", [])
         if len(before) < 2 or s["key"] in starts or not starts & set(before):
             continue
@@ -250,7 +253,7 @@ async def plan(
         if stage not in on:
             raise Conflict("That stage isn't running, so it can't be skipped")
         cut = [r for r in running if r[1] == stage]
-        starts = [s["key"] for s in stages if stage in s.get("after", [])]
+        starts = [s["key"] for s in stages if stage in after_keys(s.get("after", []))]
         # start first (#261): a stage start is async, and starting it after the last running stage
         # was cancelled makes the engine reuse the bare process instance, which has no parent (NPE)
         instructions: list[Json] = [

@@ -33,6 +33,7 @@ from zm_schema import flat_stages
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.conditions import engine_value
 from zm_schema.connectors import input_fields
+from zm_schema.models import after_words
 from zm_schema.semantics import BROADCAST_PREFIX, broadcast_message
 
 _log = logging.getLogger(__name__)
@@ -993,7 +994,7 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
             why = " with a reason" if control.get("reason_required") else ""
             lines.append(f"A case may be {verb} by {who}{why}.")
     for st in stages:
-        after = st.get("after") or []
+        after = [after_words(a) for a in st.get("after") or []]
         head = f"Stage {st['name']} ({names.get(st['department'], st['department'])})"
         head += f", after {', '.join(after)}" if after else ", from the start"
         if st.get("sla_days"):

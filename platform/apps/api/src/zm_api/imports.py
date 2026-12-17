@@ -48,6 +48,7 @@ from zm_api.context import ClientContext, ClientCtx, UserId, client_context
 from zm_api.errors import ApiError, Conflict, FormInvalid, NotFound, UnprocessableContent
 from zm_api.releases import ReleaseRow
 from zm_schema.conditions import rows_vars
+from zm_schema.models import after_keys
 
 _log = logging.getLogger(__name__)
 
@@ -265,10 +266,16 @@ def _after(stages: list[Mapping[str, Any]], key: str) -> set[str]:
     while todo:
         k = todo.pop()
         for s in stages:
-            if k in s.get("after", []) and s["key"] not in found:
+            if k in after_keys(s.get("after", [])) and s["key"] not in found:
                 found.add(s["key"])
                 todo.append(s["key"])
     return found
+
+
+def _edges(stage: Mapping[str, Any]) -> list[str]:
+    """The stages that lead to `stage` in its process: none for one with its own gate (#409)."""
+    preds = stage.get("after", [])
+    return [] if any(not isinstance(p, str) for p in preds) else list(preds)
 
 
 def stage_tokens(
@@ -289,9 +296,13 @@ def stage_tokens(
     before = [f"call_{k}" for k in now]
     for s in stages:
         preds = list(s.get("after", []))
+        if any(not isinstance(p, str) for p in preds):  # #409: its own gate, state-based
+            if s["key"] in later:  # reads the marks of the stages done (set below)
+                before.append(f"after_{s['key']}")
+            continue
         if len(preds) > 1 and s["key"] in later:
             before += [f"join_{s['key']}" for p in preds if p in done]
-    sinks = [s["key"] for s in stages if not any(s["key"] in o.get("after", []) for o in stages)]
+    sinks = [s["key"] for s in stages if not any(s["key"] in _edges(o) for o in stages)]
     if len(sinks) > 1 and any(k in now or k in later for k in sinks):
         before += ["join_end" for k in sinks if k in done]
     return before, done

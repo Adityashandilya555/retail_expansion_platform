@@ -24,7 +24,8 @@ from zm_api.errors import Forbidden, NotFound
 from zm_api.releases import ReleaseRow
 from zm_api.tasks_routes import FormOut
 from zm_schema import WorkflowV1, audience, flat_stage_models, flat_stages, group_id
-from zm_schema.models import Apps, NavItem, Page
+from zm_schema.blocks import stage_steps, tasks_in
+from zm_schema.models import Apps, NavItem, Page, after_keys
 from zm_schema.semantics import stage_tasks
 from zm_schema.versioning import upgrade
 
@@ -51,6 +52,9 @@ class UiStage(BaseModel):
     """Days a case may spend in the stage before it shows as overdue (S2-29)."""
     after: list[str] = []
     """Stage keys that must finish first (the flow map's arrows, #53)."""
+    milestones: dict[str, str] | None = None
+    """#409: of those, the stages it waits on for one step only: stage key -> the step's name;
+    null: none."""
     via: str | None = None
     """The sub-flow use holding the stage, or None (S3-54)."""
     via_name: str | None = None
@@ -172,11 +176,18 @@ def ui_stages(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[UiSt
 
     def exits(use: str) -> list[str]:
         inner = [s for s in flat if s["via"] == use]
-        return [s["key"] for s in inner if not any(s["key"] in o.get("after", []) for o in inner)]
+        return [
+            s["key"]
+            for s in inner
+            if not any(s["key"] in after_keys(o.get("after", [])) for o in inner)
+        ]
+
+    names = {t["id"]: t["name"] for st in flat for t in tasks_in(stage_steps(st)) if "id" in t}
 
     out = []
     for s in flat:
-        after = s.get("after", [])
+        refs = [a for a in s.get("after", []) if not isinstance(a, str)]
+        after = after_keys(s.get("after", []))
         if not after and s["via"]:
             after = uses[s["via"]].get("after", [])
         resolved = [k for a in after for k in (exits(a) if a in uses else [a])]
@@ -187,6 +198,7 @@ def ui_stages(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[UiSt
                 department=s["department"],
                 sla_days=s.get("sla_days"),
                 after=resolved,
+                milestones={a["stage"]: names.get(a["step"], a["step"]) for a in refs} or None,
                 via=s["via"],
                 via_name=s["via_name"],
                 short=s.get("short"),

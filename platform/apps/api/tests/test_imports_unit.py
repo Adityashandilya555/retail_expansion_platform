@@ -52,6 +52,20 @@ def test_a_join_end_gets_a_token_per_done_last_stage() -> None:
     assert imports.stage_tokens(FORKED, ["x", "y"]) == (["call_x", "call_y"], ["a"])
 
 
+# #409: Fit-out waits for one step of Legal, at a gate of its own from the case's start
+GATED = [
+    {"key": "bd", "after": []},
+    {"key": "legal", "after": ["bd"]},
+    {"key": "fit", "after": [{"stage": "legal", "step": "sign_loi"}]},
+]
+
+
+def test_a_stage_waiting_for_a_step_gets_a_token_at_its_gate() -> None:
+    assert imports.stage_tokens(GATED, ["legal"]) == (["call_legal", "after_fit"], ["bd"])
+    # Legal doesn't lead to Fit-out: both end the case, so a done Legal gives the end its token
+    assert imports.stage_tokens(GATED, ["fit"]) == (["call_fit", "join_end"], ["bd", "legal"])
+
+
 STATUSES = {
     "LOI signed": imports.StatusMap(stages=["legal", "finance"]),
     "Legal": imports.StatusMap(stages=["legal"]),
