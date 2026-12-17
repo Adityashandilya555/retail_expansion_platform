@@ -916,7 +916,7 @@ test("running sites on an older release show their impact, and the owner moves t
   expect(calls).not.toContain(`POST /owner/clients/${ID}/migration`); // nothing moves before the confirm
   await user.click(within(dialog).getByRole("button", { name: "Move" }));
 
-  await waitFor(() => expect(moved).toEqual({ from_version: 1, codes: ["MX-0001"] }));
+  await waitFor(() => expect(moved).toEqual({ from_version: 1, codes: ["MX-0001"], settle: {} }));
   // polled until it finished, then the running sites are checked again
   expect(await screen.findByText("Moved v1 → v2, 1 site: 1 on v2 now", {}, { timeout: 8000 })).toBeDefined();
   expect(await screen.findByText("Every running site is on the active release.")).toBeDefined();

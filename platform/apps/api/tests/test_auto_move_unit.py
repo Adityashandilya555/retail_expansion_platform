@@ -427,7 +427,14 @@ class FinishingVault:
             return Mappings(None)
         if sql.startswith("update app.case_migrations set status"):
             self.written = dict(params or {})
-            return Mappings({**self.row, "status": "done", "skipped": json.loads(params["sk"])})
+            return Mappings(
+                {
+                    **self.row,
+                    "status": "done",
+                    "skipped": json.loads(params["sk"]),
+                    "rechecks": json.loads(params["r"]),
+                }
+            )
         raise AssertionError(sql)
 
     @asynccontextmanager

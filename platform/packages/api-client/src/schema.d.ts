@@ -2863,7 +2863,7 @@ export interface paths {
         /**
          * Post Move
          * @description Move the cases to the active release (a person confirms, never the agent): 409 when one
-         *     can't move any more or another move is running.
+         *     can't move any more, has changed decisions not settled, or another move is running.
          */
         post: operations["post_move_owner_clients__client_id__migration_post"];
         delete?: never;
@@ -4710,9 +4710,10 @@ export interface components {
         EventOut: {
             /**
              * Action
-             * @description `repaired`: what was done; `stage` is its target.
+             * @description `repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
+             *     on a move with changed decisions, `keep` or `reopen` (of `stage`).
              */
-            action?: ("move" | "skip" | "reopen") | null;
+            action?: ("move" | "skip" | "reopen" | "keep") | null;
             /**
              * At
              * Format: date-time
@@ -4745,7 +4746,7 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed" | "escalated" | "broadcast";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed" | "escalated" | "broadcast" | "settled";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -4757,7 +4758,8 @@ export interface components {
             outcome?: ("approve" | "reject" | "send_back" | "close_case") | null;
             /**
              * Reason
-             * @description `repaired`, `corrected`: why.
+             * @description `repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
+             *     `label` is the release it moved to.
              */
             reason?: string | null;
             /** Stage */
@@ -5571,6 +5573,16 @@ export interface components {
             codes: string[];
             /** From Version */
             from_version: number;
+            /**
+             * Settle
+             * @description Issue 367: case code → what to do with its changed decisions: `keep` what was decided, or
+             *     `reopen` the stage once it moved. Every case with rechecks needs one (409 otherwise); a code
+             *     not in `codes` is 422.
+             * @default {}
+             */
+            settle: {
+                [key: string]: "keep" | "reopen";
+            };
         };
         /** MoveOut */
         MoveOut: {
@@ -5592,6 +5604,15 @@ export interface components {
              * @description How many cases run on `to_version` now; null while running.
              */
             moved: number | null;
+            /**
+             * Rechecks
+             * @description Case code → its changed decisions and the owner's choice (issue 367); only the cases with
+             *     any.
+             * @default {}
+             */
+            rechecks: {
+                [key: string]: components["schemas"]["SettledOut"];
+            };
             /**
              * Skipped
              * @description Case code → the steps of `to_version` it never reaches (issue 333); only the cases that
@@ -6585,6 +6606,13 @@ export interface components {
             /** Flow */
             flow: string;
             /**
+             * Keep Only
+             * @description The stage "Reopen the stage" would reopen is one its rule now skips (issue 367): offer only
+             *     Keep.
+             * @default false
+             */
+            keep_only: boolean;
+            /**
              * Moves
              * @description True: it moves cleanly.
              */
@@ -6694,6 +6722,32 @@ export interface components {
             kind: "set_required";
             /** Required */
             required: boolean;
+        };
+        /**
+         * SettledOut
+         * @description A case's changed decisions as the owner settled them on the move (issue 367).
+         */
+        SettledOut: {
+            /**
+             * Choice
+             * @enum {string}
+             */
+            choice: "keep" | "reopen";
+            /**
+             * Outcome
+             * @description `reopen`: "Reopened", or why not, once the worker reopened it (its next pass after the
+             *     move finished); null before, and for `keep`.
+             */
+            outcome?: string | null;
+            /** Rechecks */
+            rechecks: components["schemas"]["RecheckOut"][];
+            /**
+             * Stage
+             * @description The stage `reopen` reopens.
+             */
+            stage: string;
+            /** Stage Name */
+            stage_name: string;
         };
         /** SheetIn */
         SheetIn: {

@@ -160,6 +160,20 @@ def auto_moved(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return seen
 
 
+@pytest.fixture(autouse=True)
+def reopened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each client's stages reopened on a finished move (#367, `migration.finish_reopens`; its own
+    tests), instead of a database and an engine."""
+    seen: list[str] = []
+
+    async def fake_finish_reopens(ctx: SimpleNamespace) -> Counter[str]:
+        seen.append(ctx.slug)
+        return Counter()
+
+    monkeypatch.setattr(reconcile.migration, "finish_reopens", fake_finish_reopens)
+    return seen
+
+
 @pytest.fixture
 def settled(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Each client's running case move, recorded once Operaton finished it (#66), instead of a
@@ -265,9 +279,10 @@ def test_an_unconfigured_reconciler_is_reported_once(
 
 
 def test_running_sites_move_on_publish_only_once_no_move_is_running(
-    monkeypatch: pytest.MonkeyPatch, auto_moved: list[str]
+    monkeypatch: pytest.MonkeyPatch, auto_moved: list[str], reopened: list[str]
 ) -> None:
-    """Issue 333: `auto_move` runs right after `settle`, and only where no move is running."""
+    """Issue 333: `auto_move` runs right after `settle`, and only where no move is running. The
+    reopens of #367 run for every client, a move running or not."""
 
     async def fake_ready(conn: object) -> list[SimpleNamespace]:
         return [SimpleNamespace(slug="pilot"), SimpleNamespace(slug="qsr")]
@@ -292,4 +307,5 @@ def test_running_sites_move_on_publish_only_once_no_move_is_running(
 
     out = asyncio.run(reconcile.reconcile_all())
     assert auto_moved == ["pilot"]
+    assert reopened == ["pilot", "qsr"]
     assert out == {"pilot": Counter(auto_moving=2), "qsr": Counter()}
