@@ -4,6 +4,7 @@ refusal comes back as the engine's messages, and a flow reads in plain words."""
 import asyncio
 import copy
 import json
+import re
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,8 +18,9 @@ import respx
 from zm_api import publish, releases, sandbox
 from zm_api.errors import BadRequest
 from zm_api.operaton import OperatonClient, OperatonError
-from zm_compiler import compile
+from zm_compiler import compile, event_message
 from zm_schema import migrate
+from zm_schema.semantics import broadcast_message
 
 from .test_operaton_client import PARSE_REFUSAL
 from .test_publish_unit import matrix_retail
@@ -623,9 +625,16 @@ def test_a_step_is_one_move_and_has_defaults() -> None:
         {"auto": True, "advance": "P1D"},
         {"auto": True, "outcome": "approve"},
         {"advance": "P1D", "values": {"a": 1}},
+        {"event": "e", "auto": True},  # issue 391
+        {"event": "e", "outcome": "x"},
+        {"broadcast": "b"},
+        {"stage": "s", "auto": True},
+        {"broadcast": "b", "stage": "s", "values": {"a": 1}},
     ):
-        with pytest.raises(ValueError, match="exactly one|belong to"):
+        with pytest.raises(ValueError, match="exactly one|belong|go together"):
             sandbox.ScriptStep(**bad)
+    assert sandbox.ScriptStep(event="e", values={"a": 1}).values == {"a": 1}
+    assert sandbox.ScriptStep(broadcast="b", stage="s").stage == "s"
 
 
 # --- explain: names, and the document's own version ----------------------------------------------
@@ -855,3 +864,256 @@ def test_explain_names_a_watchs_exit(then: dict[str, Any], said: str) -> None:
     }
     text = sandbox.explain(wf, "f")
     assert said in text and "notifies" not in text
+
+
+# --- issue 391: events and broadcasts --------------------------------------------------------
+
+
+EVENTFUL: dict[str, Any] = {
+    "fields": {
+        "signed_on": {"type": "date", "label": "Signed on"},
+        "note": {"type": "text", "label": "Note"},
+    },
+    "events": [
+        {
+            "key": "signed",
+            "label": "Signed",
+            "sets": [{"from": "$.on", "field": "signed_on"}, {"from": "$.n", "field": "note"}],
+        },
+        {"key": "unused", "label": "Unused", "sets": []},
+    ],
+    "flows": [
+        {
+            "key": "f",
+            "stages": [{"key": "legal", "tasks": [{"id": "w", "wait": {"event": "signed"}}]}],
+            "broadcasts": [{"key": "recheck", "stages": ["legal"]}],
+        }
+    ],
+}
+
+
+class Correlating:
+    def __init__(self, took: int | Exception) -> None:
+        self.took, self.sent = took, []  # type: ignore[var-annotated]
+
+    async def correlate_all(self, message, business_key, values):  # noqa: ANN001, ANN201
+        self.sent.append((message, business_key, dict(values)))
+        if isinstance(self.took, Exception):
+            raise self.took
+        return self.took
+
+
+def a_case(engine: Any) -> Any:
+    rel = SimpleNamespace(routing_vars={"event:signed": ["signed_on"]})
+    return sandbox._Case(engine, EVENTFUL, rel, "SIM-1")  # type: ignore[arg-type]
+
+
+def test_an_event_sends_only_what_a_rule_reads_and_is_refused_when_nothing_waits() -> None:
+    engine = Correlating(1)
+    values = {"signed_on": "2026-12-01", "note": "ok"}
+    assert run(a_case(engine).send_event("signed", values)) is None
+    assert engine.sent == [(event_message("signed"), "SIM-1", {"signed_on": "2026-12-01"})]
+    engine.took = 0
+    assert run(a_case(engine).send_event("signed", {})) == "nothing waits for signed"
+    engine.took = OperatonError("correlate_all", 400, "RestException")
+    assert run(a_case(engine).send_event("signed", {})) == "nothing waits for signed"
+
+
+@pytest.mark.parametrize(
+    ("event", "values", "said"),
+    [
+        ("nope", {}, "No step of the flow waits for event 'nope'"),
+        ("unused", {}, "No step of the flow waits for event 'unused'"),
+        ("signed", {"signed_on": "soon"}, "Event 'signed': /signed_on"),
+        ("signed", {"other": 1}, "Event 'signed': /other"),
+    ],
+)
+def test_an_event_the_flow_cant_take_is_the_scripts_mistake(
+    event: str, values: dict[str, Any], said: str
+) -> None:
+    engine = Correlating(1)
+    with pytest.raises(BadRequest, match=re.escape(said)):
+        run(a_case(engine).send_event(event, values))
+    assert engine.sent == []
+
+
+def test_a_broadcast_goes_to_the_case_in_its_stage_or_is_refused() -> None:
+    engine = Correlating(1)
+    flow = EVENTFUL["flows"][0]
+    assert run(a_case(engine).send_broadcast(flow, "recheck", "legal")) is None
+    assert engine.sent == [(broadcast_message("f", "recheck", "legal"), "SIM-1", {})]
+    engine.took = 0
+    said = run(a_case(engine).send_broadcast(flow, "recheck", "legal"))
+    assert said == "recheck opened nowhere: the case isn't in legal"
+    with pytest.raises(BadRequest, match="no broadcast 'nope'"):
+        run(a_case(engine).send_broadcast(flow, "nope", "legal"))
+    with pytest.raises(BadRequest, match="doesn't go to stage 'finance'"):
+        run(a_case(engine).send_broadcast(flow, "recheck", "finance"))
+
+
+def test_a_refused_move_is_listed_and_the_run_goes_on() -> None:
+    draft = matrix_retail()
+    workflow = migrate(draft).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    workflow["events"] = EVENTFUL["events"]
+    workflow["fields"] |= EVENTFUL["fields"]
+    workflow["flows"][0]["stages"][0]["tasks"].append({"id": "w", "wait": {"event": "signed"}})
+    fake = FakeEngine()
+    fake.correlate_all = Correlating(0).correlate_all  # type: ignore[attr-defined]
+    script = sandbox.Script(
+        start={},
+        initiator_groups=[],
+        steps=[sandbox.ScriptStep(event="signed"), step_of("bd_review_draft")],
+    )
+    trace = run(sandbox.simulate(fake, "pilot", workflow, release(), "store_launch", script))  # type: ignore[arg-type]
+    assert [r.model_dump() for r in trace.refused] == [
+        {"step": 1, "why": "nothing waits for signed"}
+    ]
+    assert [s.task for s in trace.steps] == ["bd_review_draft"]  # step 2 still ran
+
+
+class Historic:
+    """Two instances: the case and its `legal` stage, with waits, starts and a broadcast."""
+
+    def __init__(self) -> None:
+        self.acts = {
+            ("pi-main", "intermediateTimer"): [
+                {"activityId": "pause", "activityType": "intermediateTimer", "endTime": "t"},
+            ],
+            ("pi-legal", "intermediateMessageCatch"): [
+                {"activityId": "w__event", "activityType": "intermediateMessageCatch",
+                 "endTime": "t", "canceled": False},
+                {"activityId": "x", "activityType": "intermediateMessageCatch",
+                 "endTime": "t", "canceled": True},
+                {"activityId": "y", "activityType": "intermediateMessageCatch", "endTime": None},
+            ],
+            ("pi-legal", "conditionalStartEvent"): [
+                {"activityId": "watch__big-start", "activityType": "conditionalStartEvent"},
+            ],
+            ("pi-legal", "messageStartEvent"): [
+                {"activityId": "zm_bc__recheck__start", "activityType": "messageStartEvent"},
+            ],
+        }  # fmt: skip
+
+    async def history_instances(self, key):  # noqa: ANN001, ANN201
+        return [
+            {"id": "pi-main", "processDefinitionKey": "zm_pilot__f"},
+            {"id": "pi-legal", "processDefinitionKey": "zm_pilot__f__legal"},
+        ]
+
+    async def history_activities(self, instance_id, kind):  # noqa: ANN001, ANN201
+        return self.acts.get((instance_id, kind), [])
+
+
+def test_the_trace_reads_ended_waits_watch_starts_and_broadcasts_by_stage() -> None:
+    _, ids, ended, broadcasts = run(sandbox._path(Historic(), "SIM-1", "zm_pilot__f"))  # type: ignore[arg-type]
+    assert {"watch__big-start", "zm_bc__recheck__start", "w__event", "x", "y"} <= set(ids)
+    assert ended == ["pause", "w__event"]  # not the cancelled one, nor the one still waiting
+    assert broadcasts == ["recheck:legal"]
+
+
+def eventful(**wait: Any) -> dict[str, Any]:
+    """Issue 391: BD fills a budget (a watch above ₹50 L opens a CFO step); Legal waits for the
+    vendor's signature before its review; a broadcast re-checks FSSAI in Legal."""
+    legal1 = {"department": "legal", "level": 1, "or_above": True}
+    levels = [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Sup"}]
+    rows = lambda *f: [[{"field": x}] for x in f]  # noqa: E731
+    return {
+        "schema_version": 6,
+        "org": {
+            "departments": [
+                {"key": "bd", "name": "BD", "levels": levels},
+                {"key": "legal", "name": "Legal", "levels": levels},
+            ]
+        },
+        "fields": {
+            "site_name": {"type": "text", "label": "Site name"},
+            "bud_total": {"type": "currency", "label": "Budget"},
+            "vendor_signed_on": {"type": "date", "label": "Signed on"},
+        },
+        "forms": {
+            "start": {"sections": [{"key": "s", "title": "Site", "rows": rows("site_name")}]},
+            "budget": {"sections": [{"key": "b", "title": "Budget", "rows": rows("bud_total")}]},
+        },
+        "events": [
+            {
+                "key": "vendor_signed",
+                "label": "Vendor signed",
+                "case_code_from": "data.case",
+                "sets": [{"from": "data.signed_on", "field": "vendor_signed_on"}],
+            }
+        ],
+        "flows": [
+            {
+                "key": "store_launch",
+                "name": "Store launch",
+                "case_label": "Site",
+                "case_code": {"pattern": "T-{seq:3}"},
+                "start": {
+                    "performers": [{"department": "bd", "level": 1, "or_above": True}],
+                    "form": "start",
+                },
+                "stages": [
+                    {
+                        "key": "bd",
+                        "name": "BD",
+                        "department": "bd",
+                        "tasks": [
+                            {"id": "bd_task", "name": "BD task", "performer": {"initiator": True},
+                             "form": "budget"},
+                        ],
+                        "watch": [
+                            {
+                                "key": "bud_high",
+                                "when": {"field": "bud_total", "op": "gt", "value": 5000000},
+                                "then": {"add_step": {"id": "cfo_ok", "name": "CFO approval",
+                                                      "performer": {"department": "legal",
+                                                                    "level": 2}}},
+                            }
+                        ],
+                    },
+                    {
+                        "key": "legal",
+                        "name": "Legal",
+                        "department": "legal",
+                        "after": ["bd"],
+                        "tasks": [
+                            {"id": "signed", "name": "Vendor signs",
+                             "wait": {"event": "vendor_signed", **wait}},
+                            {"id": "legal_review", "name": "Legal review", "performer": legal1},
+                        ],
+                    },
+                ],
+                "broadcasts": [
+                    {
+                        "key": "fssai",
+                        "label": "Re-check FSSAI",
+                        "stages": ["legal"],
+                        "step": {"id": "fssai_recheck", "name": "Re-check FSSAI",
+                                 "performer": legal1},
+                    }
+                ],
+            }
+        ],
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize("wait", [{}, {"timeout": "P2D", "on_timeout": "remind"}])
+def test_the_watch_event_and_broadcast_paths_have_scripts_the_tool_takes(
+    wait: dict[str, Any],
+) -> None:
+    from zm_schema import paths, validate
+
+    draft = eventful(**wait)
+    assert [e for e in validate(draft) if not e.warning] == []
+    by_id = {p.id: p for p in paths.paths(draft)}
+    expect = {"watch:bud_high", "event:signed", "broadcast:fssai:legal"}
+    expect |= {"wait:signed"} if wait else set()
+    assert expect <= set(by_id)
+    if not wait:
+        assert "wait:signed" not in by_id  # an event wait without a timeout has no timer
+    for pid in expect:
+        script = by_id[pid].script
+        sandbox.Script.model_validate(script)  # every key present, as the tool's schema asks
+        for s in script["steps"]:
+            assert set(s) == set(sandbox.ScriptStep.model_fields)
+    assert by_id["event:signed"].script["steps"][1]["values"] == {"vendor_signed_on": None}

@@ -4129,6 +4129,8 @@ async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
         activities=trace.activities,
         outcomes=[(s.task, s.outcome) for s in trace.steps],
         case_status=trace.case_status,
+        ended=trace.ended,
+        broadcasts=trace.broadcasts,
     )
     took = paths.taken(doc, run)
     await _record(ctx, sha, "simulate", a.flow, script, took, True)
@@ -5346,10 +5348,11 @@ TOOLS: dict[str, Tool] = {
         " to ask the owner in one message. `phases`: each phase's gaps and the brief parts it"
         " builds. `gaps`: every gap, errors first, with its `rule`, `severity` (an error stops"
         " Publish), `path`, `message`, `phase` and the `tool` that closes it. `paths_proved`"
-        " warnings (phase 7) name the paths (branches, rejects, waits, connectors, rule table"
-        " rows) not proved on this draft; `scripts` holds a skeleton for each with the `tool`"
-        " that proves it: fill in its values and run it with that tool (simulate_case, or"
-        " test_rule_table for a row). Call it first, and again after each set of edits"
+        " warnings (phase 7) name the paths (branches, rejects, waits, events, watches,"
+        " broadcasts, connectors, rule table rows) not proved on this draft; `scripts` holds a"
+        " skeleton for each with the `tool` that proves it: fill in its values and run it with"
+        " that tool (simulate_case, or test_rule_table for a row). Call it first, and again"
+        " after each set of edits"
         " until no error is left.",
         NoArgs,
         read=next_steps,
@@ -5364,11 +5367,15 @@ TOOLS: dict[str, Tool] = {
     "simulate_case": Tool(
         "Walks one made-up case of a flow on the sandbox engine by a script: the start form's"
         " values, then each step completes an open task with its values and button, runs every"
-        " open task on its first button (`auto`), or lets time pass (`advance`, e.g. P2D) so"
-        " timers fire. A connector's step is completed the same way, as the other system: values"
-        " for its outputs, or the outcome `refused`. Answers who each task went to, the path"
-        " taken (branches, lanes), timers, what is still open and the stages' state. Holds no"
-        " real data; deleted afterwards.",
+        " open task on its first button (`auto`), lets time pass (`advance`, e.g. P2D) so"
+        " timers fire, sends an event with the values its `sets` fill (`event`, as the webhook"
+        " would), or sends a broadcast to the case in a stage (`broadcast` with `stage`). A"
+        " connector's step is completed like a task, as the other system: values for its"
+        " outputs, or the outcome `refused`. Answers who each task went to, the path taken"
+        " (branches, lanes), timers, what is still open, the stages' state and the paths it"
+        " proved (`proved`). An event or broadcast nothing took (no wait open for it, the case"
+        " not in that stage) is listed under `refused` and the run goes on. Holds no real data;"
+        " deleted afterwards.",
         CaseScript,
         read=simulate_case,
         strict=False,  # the form values are free-form

@@ -956,8 +956,30 @@ async def step_routing(
             {"v": case.release_version},
         )
     ).one()
-    names = set(row.routing_vars.get(key, []))
-    return routing_values(names, values, encode=encodes_lists(row.workflow))
+    if key.startswith("event:"):
+        return event_routing(row.workflow, row.routing_vars, key[6:], values)
+    return _routing(row.workflow, row.routing_vars, key, values)
+
+
+def _routing(
+    workflow: Mapping[str, Any],
+    routing_vars: Mapping[str, Any],
+    key: str,
+    values: Mapping[str, Any],
+) -> dict[str, Any]:
+    names = set(routing_vars.get(key, []))
+    return routing_values(names, values, encode=encodes_lists(workflow))
+
+
+def event_routing(
+    workflow: Mapping[str, Any],
+    routing_vars: Mapping[str, Any],
+    key: str,
+    values: Mapping[str, Any],
+) -> dict[str, Any]:
+    """The values of event `key` a rule of the release reads (issue 391): what the webhook, a
+    person marking it received and the sandbox send the engine."""
+    return _routing(workflow, routing_vars, f"event:{key}", values)
 
 
 FILES_LOCK = "zm_files_cleanup"

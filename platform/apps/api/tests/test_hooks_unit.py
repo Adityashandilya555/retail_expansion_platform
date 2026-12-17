@@ -536,3 +536,41 @@ def test_a_select_of_a_lists_rows_is_asked_for_as_text() -> None:
     f = {"type": "select", "label": "City", "options_from": {"list": "cities", "label": "name"}}
     said = {"key": "city", "label": "City", "type": "text", "options": []}
     assert hooks.field_input({"city": f}, "city") == said
+
+
+def test_an_event_sends_the_engine_only_the_values_a_rule_reads() -> None:
+    """Issue 391: the webhook, a person marking it received and the sandbox all take an event's
+    engine values from `tasks.event_routing`: of its two `sets`, only the one a rule reads."""
+    from zm_api import tasks
+
+    workflow = {"fields": {"amount": {"type": "number"}, "note": {"type": "text"}}}
+    routing = {"event:signed": ["amount"]}
+    values = {"amount": 5, "note": "free text"}
+    assert tasks.event_routing(workflow, routing, "signed", values) == {"amount": 5}
+    assert tasks.event_routing(workflow, routing, "other", values) == {}
+
+
+def test_step_routing_takes_an_events_values_from_event_routing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from zm_api import tasks
+
+    row = SimpleNamespace(workflow={"fields": {}}, routing_vars={"event:signed": ["amount"]})
+
+    class Conn:
+        async def execute(self, *_: object) -> SimpleNamespace:
+            return SimpleNamespace(one=lambda: row)
+
+    seen: list[tuple[str, dict]] = []
+
+    def spy(workflow, routing_vars, key, values):  # noqa: ANN001, ANN202
+        seen.append((key, dict(values)))
+        return {"spied": True}
+
+    monkeypatch.setattr(tasks, "event_routing", spy)
+    case = SimpleNamespace(release_version=1)
+    got = asyncio.run(tasks.step_routing(Conn(), case, "event:signed", {"amount": 1}))  # type: ignore[arg-type]
+    assert got == {"spied": True} and seen == [("signed", {"amount": 1})]

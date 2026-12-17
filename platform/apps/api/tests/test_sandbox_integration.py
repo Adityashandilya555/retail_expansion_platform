@@ -355,3 +355,106 @@ def test_each_rule_rows_script_matches_that_row_on_the_engine(hit: str) -> None:
             await engine.aclose()
 
     assert asyncio.run(run()) == [int(p.id.rsplit(":", 1)[1]) for p in found]
+
+
+# --- issue 391: events, watches and broadcasts on the engine -------------------------------------
+
+
+def walk(draft: dict[str, Any], *moves: dict[str, Any]) -> tuple[sandbox.Trace, list[str]]:
+    """Runs `moves` on a case of the draft's `store_launch` and the paths the run proves."""
+    from zm_schema import paths
+
+    workflow = migrate(draft).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    release = compile(migrate(draft), "pilot")
+    steps = [sandbox.ScriptStep(**m) for m in moves]
+    script = sandbox.Script(start={"site_name": "Indiranagar"}, initiator_groups=[], steps=steps)
+
+    async def run() -> sandbox.Trace:
+        engine = sandbox.client()
+        assert engine is not None
+        try:
+            return await sandbox.simulate(
+                engine, "pilot", workflow, release, "store_launch", script
+            )
+        finally:
+            await engine.aclose()
+
+    trace = asyncio.run(run())
+    proved = paths.taken(
+        draft,
+        paths.Run(
+            flow="store_launch",
+            activities=trace.activities,
+            outcomes=[(s.task, s.outcome) for s in trace.steps],
+            case_status=trace.case_status,
+            ended=trace.ended,
+            broadcasts=trace.broadcasts,
+        ),
+    )
+    assert deployments_left() == []
+    return trace, proved
+
+
+AUTO = {"auto": True}
+SIGNED = {"event": "vendor_signed", "values": {"vendor_signed_on": "2026-12-01"}}
+
+
+def test_an_event_received_proves_its_path_and_the_stage_goes_on() -> None:
+    from .test_sandbox_unit import eventful
+
+    trace, proved = walk(eventful(), AUTO, SIGNED, AUTO)
+    assert trace.refused == [] and trace.case_status == "completed", trace
+    assert "event:signed" in proved and "Legal review" in trace.path
+    # without it, the case waits: reaching the wait proves nothing
+    trace, proved = walk(eventful(), AUTO)
+    assert trace.case_status != "completed" and "signed" in trace.activities
+    assert not {"event:signed", "wait:signed"} & set(proved)
+
+
+def test_a_remind_wait_proves_its_timer_or_its_event_not_both() -> None:
+    from .test_sandbox_unit import eventful
+
+    remind = eventful(timeout="P2D", on_timeout="remind")
+    _, proved = walk(remind, AUTO, {"advance": "P3D"})
+    assert "wait:signed" in proved and "event:signed" not in proved
+    _, proved = walk(remind, AUTO, SIGNED, AUTO)
+    assert "event:signed" in proved and "wait:signed" not in proved
+
+
+@pytest.mark.parametrize(("budget", "fires"), [(6_000_000, True), (500, False)])
+def test_a_watch_is_proved_when_a_submitted_value_fires_it(budget: int, fires: bool) -> None:
+    from .test_sandbox_unit import eventful
+
+    bd = {"task": "bd_task", "values": {"bud_total": budget}}
+    trace, proved = walk(eventful(), bd)
+    assert ("cfo_ok" in [t.task for t in trace.open_tasks]) is fires
+    assert ("watch:bud_high" in proved) is fires
+
+
+def test_a_broadcast_proves_its_stage_only_while_the_case_is_in_it() -> None:
+    from .test_sandbox_unit import eventful
+
+    recheck = {"broadcast": "fssai", "stage": "legal"}
+    bd = {"task": "bd_task", "values": {}}
+    trace, proved = walk(eventful(), bd, recheck)
+    assert trace.refused == []
+    assert "fssai_recheck" in [t.task for t in trace.open_tasks]
+    assert "broadcast:fssai:legal" in proved and trace.broadcasts == ["fssai:legal"]
+    # sent while the case is still in BD: refused, and the run goes on
+    trace, proved = walk(eventful(), recheck, bd)
+    assert [r.model_dump() for r in trace.refused] == [
+        {"step": 1, "why": "fssai opened nowhere: the case isn't in legal"}
+    ]
+    assert [s.task for s in trace.steps] == ["bd_task"]
+    assert "broadcast:fssai:legal" not in proved
+
+
+def test_an_event_nothing_waits_for_yet_is_refused_and_the_run_goes_on() -> None:
+    from .test_sandbox_unit import eventful
+
+    trace, proved = walk(eventful(), SIGNED, AUTO)
+    assert [r.model_dump() for r in trace.refused] == [
+        {"step": 1, "why": "nothing waits for vendor_signed"}
+    ]
+    assert [s.task for s in trace.steps] == ["bd_task"]  # the `auto` after it ran
+    assert "event:signed" not in proved

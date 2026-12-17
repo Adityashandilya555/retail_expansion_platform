@@ -23,16 +23,17 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from zm_api import settings, tasks
-from zm_api.errors import ApiError, BadRequest, EngineMessage
+from zm_api import hooks, settings, tasks
+from zm_api.errors import ApiError, BadRequest, EngineMessage, FormInvalid
 from zm_api.operaton import OperatonClient, OperatonError
-from zm_compiler import Release
+from zm_compiler import Release, event_message
 from zm_compiler.compile import connector_error, connector_topic
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.conditions import engine_value
 from zm_schema.connectors import input_fields
+from zm_schema.semantics import BROADCAST_PREFIX, broadcast_message
 
 _log = logging.getLogger(__name__)
 SOURCE = "zm-sandbox"
@@ -139,37 +140,54 @@ def _all_required(schema: dict[str, Any]) -> None:
 
 class ScriptStep(BaseModel):
     """One move of a simulated case: complete an open task, run the open tasks on their first
-    outcome until none is left (`auto`), or let time pass (`advance`)."""
+    outcome until none is left (`auto`), let time pass (`advance`), send an event (`event`) or
+    a broadcast to a stage (`broadcast` with `stage`)."""
 
     model_config = ConfigDict(
         extra="forbid", use_attribute_docstrings=True, json_schema_extra=_all_required
     )
 
     task: str | None = None
-    """The task (or approval step) id to complete; null with `auto` or `advance`."""
+    """The task (or approval step) id to complete; null with another move."""
     values: dict[str, Any] = Field(default_factory=dict)
-    """What its form sends."""
+    """What its form sends, or the event's values by field id (the fields its `sets` fill)."""
     outcome: str | None = None
     """Its button; null = its first (an approval step: `approve`). A connector's step: null = it
     works, `refused` = the other side refused the data."""
     auto: bool = False
     advance: str | None = None
     """An ISO duration, e.g. `P2D`: timers due by then fire."""
+    event: str | None = None
+    """An event's key: the case receives it, as from the webhook (issue 391)."""
+    broadcast: str | None = None
+    """A broadcast's key, sent to the case in `stage` (issue 391)."""
+    stage: str | None = None
+    """The stage a `broadcast` goes to; null with another move."""
 
     @model_validator(mode="after")
     def _one_move(self) -> "ScriptStep":
         moves = [
             name
-            for name, on in (("task", self.task), ("auto", self.auto), ("advance", self.advance))
+            for name, on in (
+                ("task", self.task),
+                ("auto", self.auto),
+                ("advance", self.advance),
+                ("event", self.event),
+                ("broadcast", self.broadcast),
+            )
             if on
         ]
         if len(moves) != 1:
             raise ValueError(
-                "a step is exactly one of `task`, `auto` or `advance`"
+                "a step is exactly one of `task`, `auto`, `advance`, `event` or `broadcast`"
                 + (f" (got {' and '.join(moves)})" if moves else "")
             )
-        if self.task is None and (self.values or self.outcome is not None):
-            raise ValueError("`values` and `outcome` belong to a `task` step")
+        if self.task is None and self.outcome is not None:
+            raise ValueError("`outcome` belongs to a `task` step")
+        if self.task is None and self.event is None and self.values:
+            raise ValueError("`values` belong to a `task` or an `event` step")
+        if (self.broadcast is None) != (self.stage is None):
+            raise ValueError("`broadcast` and `stage` go together")
         return self
 
 
@@ -191,6 +209,12 @@ class Traced(BaseModel):
     outcome: str | None
 
 
+class Refused(BaseModel):
+    step: int
+    """The script step, from 1."""
+    why: str
+
+
 class Trace(BaseModel):
     steps: list[Traced]
     """Each task completed, in order, with whom it was offered to."""
@@ -204,6 +228,13 @@ class Trace(BaseModel):
     case_status: str | None
     stages: dict[str, str]
     """Stage key → `in progress` / `done`, as the case reads them."""
+    refused: list[Refused] = []
+    """The moves the engine didn't take (issue 391): nothing waited for the event, or the case
+    wasn't in the broadcast's stage. The run went on."""
+    ended: list[str] = []
+    """Wait events that ended, not cancelled: a timer that fired, an event received."""
+    broadcasts: list[str] = []
+    """Each broadcast's step opened, as `<key>:<stage>`."""
 
 
 def _duration(iso: str) -> timedelta:
@@ -237,13 +268,13 @@ class _Case:
         self.offset = timedelta()
         """Time passed so far: `advance` adds to it, so P1D then P1D reaches a 2-day timer."""
         self.began = time.monotonic()
-        self.connectors = {
-            i["id"]: i
-            for flow in tasks.flat_flows(workflow)
-            for st in flow["stages"]
+        steps = [
+            i for flow in tasks.flat_flows(workflow) for st in flow["stages"]
             for i in steps_in(st["tasks"])
-            if "integration" in i
-        }
+        ]  # fmt: skip
+        self.connectors = {i["id"]: i for i in steps if "integration" in i}
+        self.waited = {e for i in steps if (e := (i.get("wait") or {}).get("event"))}
+        """The events some wait step takes."""
 
     def check_budget(self) -> None:
         if time.monotonic() - self.began > BUDGET_SECONDS:
@@ -335,6 +366,44 @@ class _Case:
             task["id"], SOURCE, connector_error(it["connector"]), "Refused in the simulation"
         )
 
+    async def send_event(self, event: str, values: Mapping[str, Any]) -> str | None:
+        """Event `event` with `values`, as `hooks.deliver` sends it: why the engine didn't take
+        it, or None. One the flow has no wait for is the script's mistake."""
+        found = hooks.event_def(self.workflow, event)
+        if found is None or event not in self.waited:
+            raise BadRequest(f"No step of the flow waits for event '{event}'")
+        try:
+            checked = hooks.check_values(self.workflow, found, values)
+        except FormInvalid as e:
+            said = "; ".join(f"{x.path}: {x.message}" for x in e.errors or [])
+            raise BadRequest(f"Event '{event}': {said}") from None
+        sent = tasks.event_routing(self.workflow, self.release.routing_vars, event, checked)
+        if await self._correlate(event_message(event), sent):
+            return None
+        return f"nothing waits for {event}"
+
+    async def send_broadcast(self, flow: Mapping[str, Any], key: str, stage: str) -> str | None:
+        """Broadcast `key` to this case in `stage`, as `bulk` sends it: why the engine didn't take
+        it, or None."""
+        found = next((b for b in flow.get("broadcasts", []) if b["key"] == key), None)
+        if found is None:
+            raise BadRequest(f"The flow has no broadcast '{key}'")
+        if stage not in found.get("stages", []):
+            said = ", ".join(found.get("stages", [])) or "none"
+            raise BadRequest(f"Broadcast '{key}' doesn't go to stage '{stage}' (it goes to {said})")
+        if await self._correlate(broadcast_message(flow["key"], key, stage), {}):
+            return None
+        return f"{key} opened nowhere: the case isn't in {stage}"
+
+    async def _correlate(self, message: str, values: Mapping[str, Any]) -> int:
+        """How many executions took `message`: a refusal (4xx) is none, as in production."""
+        try:
+            return await self.engine.correlate_all(message, self.key, values)
+        except OperatonError as e:
+            if e.upstream_status is None or e.upstream_status >= 500:
+                raise
+            return 0
+
     async def advance(self, by: timedelta, definitions: Sequence[str]) -> None:
         self.offset += by
         due = (
@@ -381,6 +450,7 @@ async def simulate(
         }
         key = f"SIM-{uuid.uuid4().hex[:12]}"
         n = 0  # the script step being run, from 1 (0 = the start)
+        refused: list[Refused] = []
         try:
             instance = await engine.start(main["id"], business_key=key, values=values)
             case = _Case(engine, workflow, release, key)
@@ -397,6 +467,12 @@ async def simulate(
                         moves += 1
                         await case.settle(definitions)
                     continue
+                elif step.event:
+                    if why := await case.send_event(step.event, step.values):
+                        refused.append(Refused(step=n, why=why))
+                elif step.broadcast and step.stage:
+                    if why := await case.send_broadcast(flow, step.broadcast, step.stage):
+                        refused.append(Refused(step=n, why=why))
                 elif step.task:
                     matching = [
                         t for t in await case.open_tasks() if t["taskDefinitionKey"] == step.task
@@ -419,7 +495,9 @@ async def simulate(
                 for v in await engine.history_variables([instance["id"]], names)
             }
             n = 0  # the reads below are no step's
-            path, activities = await _path(engine, key)
+            path, activities, ended, broadcasts = await _path(
+                engine, key, release.process_keys[flow_key]
+            )
         except OperatonError as e:
             if e.upstream_message is None and e.upstream_status is None:
                 raise  # the sandbox itself didn't answer: a 502, not the draft's fault
@@ -441,6 +519,9 @@ async def simulate(
             stages=stages,
             path=path,
             activities=activities,
+            refused=refused,
+            ended=ended,
+            broadcasts=broadcasts,
         )
 
 
@@ -461,20 +542,51 @@ PATH_KINDS = (
 )
 WAIT_KINDS = ("intermediateTimer", "intermediateMessageCatch")
 """A wait step's event (#354): in the activity ids, not the named path."""
+START_KINDS = ("conditionalStartEvent", "messageStartEvent")
+"""A watch's start and a broadcast's (issue 391): in the activity ids too."""
 
 
-async def _path(engine: OperatonClient, key: str) -> tuple[list[str], list[str]]:
-    """Every activity of the case and its stages, by start time: named, then by id (waits too)."""
+async def _path(
+    engine: OperatonClient, key: str, process_key: str
+) -> tuple[list[str], list[str], list[str], list[str]]:
+    """Every activity of the case and its stages, by start time: named, then by id (waits and
+    event subprocess starts too); the wait events that ended uncancelled (a timer fired, an event
+    received); and each broadcast's start, as `<key>:<stage>` by the stage process it ran in."""
     acts: list[Json] = []
-    waits: list[Json] = []
+    others: list[Json] = []
+    broadcasts: list[str] = []
+    stage_of = f"{process_key}__"
     for inst in await engine.history_instances(key):
         for kind in PATH_KINDS:
             acts += await engine.history_activities(inst["id"], kind)
-        for kind in WAIT_KINDS:
-            waits += await engine.history_activities(inst["id"], kind)
+        for kind in (*WAIT_KINDS, *START_KINDS):
+            found = await engine.history_activities(inst["id"], kind)
+            others += found
+            if kind != "messageStartEvent":
+                continue
+            stage = (inst.get("processDefinitionKey") or "").removeprefix(stage_of)
+            for a in found:
+                bc = (a.get("activityId") or "").removeprefix(BROADCAST_PREFIX)
+                if bc != a.get("activityId") and bc.endswith("__start"):
+                    broadcasts.append(f"{bc.removesuffix('__start')}:{stage}")
     acts.sort(key=lambda a: (a.get("startTime") or "", a.get("id") or ""))
-    ids = list(dict.fromkeys(a["activityId"] for a in [*acts, *waits] if a.get("activityId")))
-    return [a.get("activityName") or a["activityId"] for a in acts], ids
+    ids = list(dict.fromkeys(a["activityId"] for a in [*acts, *others] if a.get("activityId")))
+    ended = list(
+        dict.fromkeys(
+            a["activityId"]
+            for a in others
+            if a.get("activityType") in WAIT_KINDS
+            and a.get("endTime")
+            and not a.get("canceled")
+            and a.get("activityId")
+        )
+    )
+    return (
+        [a.get("activityName") or a["activityId"] for a in acts],
+        ids,
+        ended,
+        list(dict.fromkeys(broadcasts)),
+    )
 
 
 # --- rule tables (issue 228) ---------------------------------------------------------------------

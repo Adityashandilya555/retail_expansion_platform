@@ -4522,11 +4522,50 @@ def test_a_missing_path_comes_with_a_skeleton_that_run_clears_it(
     filled = {**skeleton["script"], "start": {k: "x" for k in skeleton["script"]["start"]}}
     assert call(held, "simulate_case", {"flow": skeleton["flow"], "script": filled})["ok"]
     assert ran[0][1]["steps"] == [
-        {"task": None, "values": {}, "outcome": None, "auto": True, "advance": None}
+        {
+            "task": None,
+            "values": {},
+            "outcome": None,
+            "auto": True,
+            "advance": None,
+            "event": None,
+            "broadcast": None,
+            "stage": None,
+        }
     ]
     assert "flow:store_launch:normal" not in {
         s["id"] for s in call(held, "next_steps", {})["scripts"]
     }
+
+
+def test_watch_event_and_broadcast_paths_have_scripts_and_a_run_proves_them(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 391: `next_steps` offers a skeleton for each; `simulate_case` answers what the
+    engine refused and the paths the run proved from the waits that ended and the starts."""
+    from ..test_sandbox_unit import eventful
+
+    held.doc = eventful()
+    scripts = {s["id"]: s for s in call(held, "next_steps", {})["scripts"]}
+    assert {"watch:bud_high", "event:signed", "broadcast:fssai:legal"} <= set(scripts)
+    trace = COMPLETED.model_copy(
+        update={
+            "activities": ["signed", "watch__bud_high-start", "zm_bc__fssai__start"],
+            "ended": ["signed"],
+            "broadcasts": ["fssai:legal"],
+            "refused": [sandbox.Refused(step=1, why="nothing waits for vendor_signed")],
+        }
+    )
+    fake_sandbox(monkeypatch, trace)
+    skeleton = scripts["event:signed"]
+    result = call(held, "simulate_case", {"flow": "store_launch", "script": skeleton["script"]})
+    assert result["ok"], result
+    assert result["data"]["refused"] == [{"step": 1, "why": "nothing waits for vendor_signed"}]
+    assert {"watch:bud_high", "event:signed", "broadcast:fssai:legal"} <= set(
+        result["data"]["proved"]
+    )
+    left = {s["id"] for s in call(held, "next_steps", {})["scripts"]}
+    assert not {"watch:bud_high", "event:signed", "broadcast:fssai:legal"} & left
 
 
 def test_a_failed_simulation_is_recorded_and_proves_nothing(
