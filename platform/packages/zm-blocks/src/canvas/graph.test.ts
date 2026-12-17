@@ -168,8 +168,10 @@ it("reads a milestone as its stage and names the step it waits for (#409)", () =
   };
   const wf = read(doc);
   const [flow] = wf.flows;
-  const fit = flow.stages[1];
+  if (!flow) throw new Error("no flow");
+  const [legal, fit] = flow.stages;
+  if (!legal || !fit) throw new Error("no stages");
   expect(fit.after).toEqual(["legal"]);
   expect(describeStage(wf, flow, fit).find(([k]) => k === "Starts after")?.[1]).toBe("Legal (Sign LOI)");
-  expect(describeStage(wf, flow, flow.stages[0]).find(([k]) => k === "Starts after")?.[1]).toBe("The start form");
+  expect(describeStage(wf, flow, legal).find(([k]) => k === "Starts after")?.[1]).toBe("The start form");
 });
