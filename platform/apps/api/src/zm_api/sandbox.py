@@ -295,6 +295,7 @@ class _Case:
     ) -> None:
         self.engine, self.workflow, self.release, self.key = engine, workflow, release, key
         self.main_id, self.flow_key = main_id, flow_key
+        self.held = False  # by a script's `hold`: the only way a sandbox case is held
         self.done: list[Traced] = []
         self.timers: list[str] = []
         self.offset = timedelta()
@@ -443,14 +444,17 @@ class _Case:
             if held:
                 return "the case is already on hold"
             await case_controls.suspend_case(self.engine, self.key, self.main_id, instances)
+            self.held = True
             return None
         if kind == "resume":
             if not held:
                 return "the case isn't on hold"
             await case_controls.activate_case(self.engine, self.main_id, instances)
+            self.held = False
             await self.advance(timedelta(), definitions)  # the time that passed meanwhile
             return None
         await case_controls.set_suspended(self.engine, instances, False)
+        self.held = False
         message = withdraw_message(self.release.process_keys[self.flow_key])
         values = case_controls.withdraw_values("Simulated", INITIATOR)
         if await self.engine.correlate(message, self.main_id, values):
@@ -570,7 +574,7 @@ async def simulate(
                     # a held case's connector steps aren't handed out, so nothing looked open
                     stopped = moves >= MAX_STEPS
                     if held or (
-                        case.connectors and not open_now and not stopped and await case.held_at()
+                        case.held and not open_now and not stopped and await case.held_at()
                     ):
                         refused.append(Refused(step=n, why=HELD_WHY))
                     continue
