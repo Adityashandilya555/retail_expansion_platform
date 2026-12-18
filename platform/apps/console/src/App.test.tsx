@@ -81,9 +81,10 @@ const STEPS = [
   "operaton_health",
   "seed_draft",
 ];
+// no default among them (templates not synced, #439): the picker has its placeholder and asks for a pick
 const TEMPLATES = [
-  { key: "matrix-retail", name: "Matrix Retail: gated retail store launch" },
-  { key: "qsr", name: "QSR store launch (local isolation)" },
+  { key: "matrix-retail", name: "Retail store launch (example)" },
+  { key: "shop_v2", name: "Shop v2", origin: "client" },
 ];
 
 /** Step i's status by index; the rest pending. */
@@ -296,6 +297,31 @@ test("the form checks its fields before sending, and a taken workspace code show
   expect(calls.filter((c) => c === "POST /owner/clients")).toHaveLength(1);
 });
 
+test("#439: the picker starts on the default, Blank, and sends it untouched; no placeholder to pick", async () => {
+  let sent: unknown;
+  signedInApi({
+    "GET /owner/templates": () =>
+      json([
+        { key: "blank", name: "Blank: one flow, one stage, one task", origin: "disk", default: true },
+        { key: "matrix-retail", name: "Retail store launch (example)", origin: "disk", default: false },
+      ]),
+    "POST /owner/clients": async (r) => {
+      sent = await r.json();
+      return json(detail(), 201);
+    },
+    [`GET /owner/clients/${ID}`]: () => json(detail()),
+  });
+  renderAt("/clients/new");
+  const user = userEvent.setup();
+  const picker = await screen.findByLabelText<HTMLSelectElement>(/^Template/);
+  await waitFor(() => expect(picker.value).toBe("blank"));
+  expect(within(picker).queryByRole("option", { name: "Select a template…" })).toBeNull();
+  expect(within(picker).getAllByRole("option").map((o) => o.textContent)).toEqual(["Blank: one flow, one stage, one task", "Retail store launch (example)"]);
+  await user.type(screen.getByLabelText(/^Name/), "Acme Works");
+  await user.click(screen.getByRole("button", { name: "Create client" }));
+  await waitFor(() => expect(sent).toMatchObject({ name: "Acme Works", template_key: "blank" }));
+});
+
 test("templates that fail to load say so on the field, not 'Choose a template'", async () => {
   signedInApi({ "GET /owner/templates": () => problem(502) });
   renderAt("/clients/new");
@@ -345,7 +371,7 @@ test("the form and the client page pass axe", async () => {
       json(detail({ status: "ready", steps: steps({ ...allDone, 2: "needs_human" }, "Dashboard → Data API → off") })),
   });
   const { unmount } = renderAt("/clients/new");
-  await screen.findByRole("option", { name: "Matrix Retail: gated retail store launch" });
+  await screen.findByRole("option", { name: "Retail store launch (example)" });
   await expectNoAxeViolations();
   unmount();
   renderAt(`/clients/${ID}`);

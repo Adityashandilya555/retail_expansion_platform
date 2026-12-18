@@ -182,9 +182,13 @@ def cache_overview(api: TestClient) -> Any:
 
 @pytest.mark.integration
 def test_templates_come_from_the_platform_table(api: TestClient) -> None:
-    found = {t["key"]: t["name"] for t in api.get("/owner/templates").json()}
+    listed = api.get("/owner/templates").json()
+    found = {t["key"]: t["name"] for t in listed}
     assert found["matrix-retail"] == templates.TEMPLATE_NAMES["matrix-retail"]
-    assert "qsr" in found
+    # #439: Blank first and the default; qsr is a test fixture, not offered
+    assert (listed[0]["key"], listed[0]["default"]) == ("blank", True)
+    assert not any(t["default"] for t in listed[1:])
+    assert "qsr" not in found
 
 
 @pytest.mark.integration
