@@ -25,8 +25,9 @@
    ship the client's approved change requests whose edits a release carries (S2-24b,
    `cr_review.ship`): `shipped`, with the first release that carried them as
    `shipped_in_version`. A retried publish ships what the failed one didn't.
-   The release records the owner's "Move running sites" choice (`move_running`, issue 333): the
-   worker then moves the running sites of older releases to it (`migration.auto_move`).
+   The release records the owner's "Move running sites" choice (`move_running`, issue 333);
+   checked, it opens a release change with the defaults (issue 434, `release_change`), which the
+   worker carries out.
 6. Mirror the people the moves moved into Operaton and apply the planned task changes; either
    failing is a warning, not a failed publish (the reconciler finishes both), and publishing
    again finishes the task changes too. People still in a department or level the release lacks

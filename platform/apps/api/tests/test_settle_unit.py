@@ -379,6 +379,14 @@ def test_a_case_activity_records_each_settle_choice() -> None:
     for e in (kept, reopened):
         cases_routes.EventOut.model_validate(e, from_attributes=True)
     assert "settled" in cases.EventKind.__args__
+    # issue 434: a keep in a client admin's release change is theirs; a redo is the owner's
+    in_change = [
+        SimpleNamespace(**{**r.__dict__, "by_change": True, "change_as": who})
+        for r, who in ((rows[0], "admin"), (rows[1], "admin"))
+    ]
+    assert [e.by_name for e in cases.settled_events(in_change)] == ["Client admin", "Owner"]
+    published = SimpleNamespace(**{**rows[0].__dict__, "by_change": True, "change_as": None})
+    assert cases.settled_events([published])[0].by_name == "Release change"
 
 
 async def no_missing(*_: Any) -> list[Any]:

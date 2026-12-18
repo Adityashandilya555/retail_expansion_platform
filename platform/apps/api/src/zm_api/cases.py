@@ -977,16 +977,27 @@ class Event:
     # reopen, `label` the release it moved to, `stage` the one reopened, `reason` how that went
 
 
+def _settled_by(m: Any) -> str:
+    """Who settled it: a redo is always the owner's; a keep in a release change (issue 434) is
+    whoever opened it, or the client admin's choice in it."""
+    if m.settled.get("choice") == "reopen" or not getattr(m, "by_change", False):
+        return "Owner"
+    return {"owner": "Owner", "admin": "Client admin"}.get(
+        getattr(m, "change_as", None) or "", "Release change"
+    )
+
+
 def settled_events(moves: Iterable[Any]) -> list[Event]:
     """#367 review: each finished move that settled this case's changed decisions, as the owner
-    chose (`app.case_migrations.rechecks`), so a Keep is on record as a Reopen is."""
+    or the client admin chose (`app.case_migrations.rechecks`), so a Keep is on record as a
+    Reopen is."""
     return [
         Event(
             "settled",
             m.at,
             stage=m.settled.get("stage"),
             by=m.started_by,
-            by_name="Owner",
+            by_name=_settled_by(m),
             action=m.settled.get("choice"),
             label=f"v{m.to_version}",
             reason=m.settled.get("outcome"),
@@ -1472,7 +1483,9 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             await conn.execute(
                 text(
                     "select to_version, finished_at as at, started_by,"
-                    " rechecks -> cast(:k as text) as settled"
+                    " rechecks -> cast(:k as text) as settled, (select rc.started_as from"
+                    " app.release_changes rc where rc.id = change_id) as change_as,"
+                    " change_id is not null as by_change"
                     # a failed move moved some cases: those not moved are marked (`moved` false)
                     " from app.case_migrations where status in ('done', 'failed')"
                     " and rechecks -> cast(:k as text) is not null"
