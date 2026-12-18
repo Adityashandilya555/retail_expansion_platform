@@ -3,3 +3,11 @@ packages:
   - apps/console
   - packages/*
   - e2e
+
+# Patched versions of transitive dev dependencies (Dependabot alerts): cross-spawn via eslint,
+# undici via jsdom, minimatch via openapi-typescript's @redocly/openapi-core. Drop an entry once
+# its parent depends on a fixed version itself.
+overrides:
+  cross-spawn: ^7.1.1
+  undici: ^8.12.2
+  "minimatch@>=7.4.0 <11.0.8": ^11.0.8
