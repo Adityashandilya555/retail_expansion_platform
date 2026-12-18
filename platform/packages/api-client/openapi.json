@@ -14256,7 +14256,7 @@
     },
     "/app/admin/release-change/preview": {
       "post": {
-        "description": "What moving these sites with these choices does now; changes nothing. 422 for a redo or\na per-site choice.",
+        "description": "What moving these sites with these choices does now; changes nothing. 422 for a redo or\na per-site choice. The owner's redos and per-site choices in the open change still apply.",
         "operationId": "post_preview_app_admin_release_change_preview_post",
         "requestBody": {
           "content": {

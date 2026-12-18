@@ -578,6 +578,17 @@ async def preview(ctx: ClientContext, body: ChangeIn, change: Change | None = No
     )
 
 
+def with_owners(body: ChangeIn, change: Change | None) -> ChangeIn:
+    """`body` as a client admin sent it, with what only the owner chooses in the open change:
+    its redos (which the admin can't change) and its per-site choices."""
+    if change is None:
+        return body
+    redo = {k: e["choice"] for k, e in change.changed.items() if e.get("choice") == "reopen"}
+    return body.model_copy(
+        update={"changed": {**body.changed, **redo}, "sites": change.site_choices}
+    )
+
+
 def _admin_may(body: ChangeIn | ChangePatch, change: Change | None = None) -> None:
     """A client admin chooses only leave or keep, per rule: 422 otherwise."""
     if body.sites or "reopen" in body.changed.values():
@@ -818,11 +829,11 @@ async def get_change(ctx: ClientCtx) -> OverviewOut:
 @routes.post(ADMIN + "/preview")
 async def post_preview(body: ChangeIn, ctx: ClientCtx) -> PreviewOut:
     """What moving these sites with these choices does now; changes nothing. 422 for a redo or
-    a per-site choice."""
+    a per-site choice. The owner's redos and per-site choices in the open change still apply."""
     _admin_may(body)
     async with ctx.db.connect() as conn:
         change = await _open(conn)
-    return await preview(ctx, body, change)
+    return await preview(ctx, with_owners(body, change), change)
 
 
 @routes.post(ADMIN, status_code=201)

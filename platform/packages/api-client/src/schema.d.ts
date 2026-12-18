@@ -784,7 +784,7 @@ export interface paths {
         /**
          * Post Preview
          * @description What moving these sites with these choices does now; changes nothing. 422 for a redo or
-         *     a per-site choice.
+         *     a per-site choice. The owner's redos and per-site choices in the open change still apply.
          */
         post: operations["post_preview_app_admin_release_change_preview_post"];
         delete?: never;

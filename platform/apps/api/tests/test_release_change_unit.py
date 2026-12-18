@@ -139,6 +139,22 @@ def test_a_client_admin_chooses_only_leave_or_keep_per_rule() -> None:
     release_change._admin_may(ChangePatch(changed={"x:y:z": "keep"}), owners)
 
 
+def test_a_client_admins_preview_keeps_the_owners_redos_and_site_choices() -> None:
+    fin = "approval:finance:fin_ok"
+    owners = change(
+        changed={
+            fin: {"choice": "reopen", "by": str(OWNER), "as": "owner"},
+            "route:bd_loi:bd_route": {"choice": "keep", "by": str(ADMIN), "as": "admin"},
+        },
+        sites={"MX-9": {"choice": "leave", "by": str(OWNER), "as": "owner"}},
+    )
+    body = ChangeIn(changed={fin: "keep", "route:bd_loi:bd_route": "leave"})
+    out = release_change.with_owners(body, owners)
+    assert out.changed == {fin: "reopen", "route:bd_loi:bd_route": "leave"}
+    assert out.sites == {"MX-9": "leave"}
+    assert release_change.with_owners(body, None) is body
+
+
 # --- the worker carries it out ------------------------------------------------------------------
 
 
