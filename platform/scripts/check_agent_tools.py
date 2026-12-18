@@ -47,6 +47,10 @@ report("ok" if r.returncode == 0 else "FAIL", "gh can read the repo" if r.return
 
 print("REA MCP server")
 pin = next(a for a in json.load(open(".mcp.json"))["mcpServers"]["rea"]["args"] if a.startswith("rea-agents@"))
+# only a package spec reaches npx: never an option or a path, whatever .mcp.json holds
+if not re.fullmatch(r"rea-agents@[0-9A-Za-z][0-9A-Za-z.+-]*", pin):
+    report("FAIL", f"unexpected rea pin in .mcp.json: {pin[:60]!r}")
+    raise SystemExit(1)
 hello = "\n".join(json.dumps(x) for x in (
     {"jsonrpc": "2.0", "id": 1, "method": "initialize",
      "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "check", "version": "0"}}},

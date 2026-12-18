@@ -40,6 +40,9 @@ from zm_schema.models import RuleTable, after_keys
 from zm_schema.rules import default_row
 
 PER_FLOW = 40
+MAX_PER_FLOW = 500
+"""The most cases per flow a dataset makes: the rehearsal's sample sites ask for up to 50, the
+preview tests up to 400 (for shares that hold only over many cases)."""
 """Cases per flow."""
 OVERDUE = 0.15
 """The share of open cases past their stage's `sla_days`."""
@@ -744,7 +747,9 @@ def dataset(
     slug: str, workflow: Mapping[str, Any], seed: int, day: date,
     per_flow: int = PER_FLOW,
 ) -> Dataset:  # fmt: skip
-    """The mock dataset of `workflow`, remembered per API process by its content."""
+    """The mock dataset of `workflow`, remembered per API process by its content. `per_flow` is
+    held to 1..`MAX_PER_FLOW` here too, whatever the caller checked: it bounds the work."""
+    per_flow = max(1, min(per_flow, MAX_PER_FLOW))
     digest = hashlib.sha256(json.dumps(workflow, sort_keys=True, default=str).encode()).digest()
     key = (slug, digest, seed, day, per_flow)
     found = _MADE.get(key)
