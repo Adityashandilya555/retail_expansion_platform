@@ -9,9 +9,9 @@ due-soon reminders (#219, `zm_worker.reminders`) after the working-day deadlines
 `zm_worker.working_days`), notifications from the engine's history and the outbox
 (#231, `zm_worker.notify`), reopens the stages an owner chose to reopen on a finished move of
 running sites (#367, `zm_api.migration.finish_reopens`), then records a move of running cases
-Operaton finished (#66, `zm_api.migration.settle`) and, with none running, starts the next move of
-running sites to a release published with "Move running sites" (issue 333,
-`zm_api.migration.auto_move`). One
+Operaton finished (#66, `zm_api.migration.settle`) and, with none running, carries out the open
+release change: the next move of running sites to the active release (issue 434,
+`zm_api.release_change.carry_out`). One
 client failing (vault or engine down) is logged and doesn't stop the others. Needs
 PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY, like the API.
 """
@@ -22,7 +22,7 @@ from collections import Counter
 
 import sentry_sdk
 
-from zm_api import migration, org_moves, tasks, unreachable, users
+from zm_api import migration, org_moves, release_change, tasks, unreachable, users
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.registry import ready_clients
 from zm_worker import invites, notify, reminders, working_days
@@ -67,9 +67,9 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     # #367: "Reopen the stage" for the cases a finished move took
                     out[row.slug] += await migration.finish_reopens(ctx)
                     if not await migration.settle(ctx):
-                        # issue 333: a release published with "Move running sites" moves them
-                        # here, one move per pass, once the running one is recorded
-                        out[row.slug] += await migration.auto_move(ctx)
+                        # issue 434: the open release change moves its sites here, one move per
+                        # pass, once the running one is recorded
+                        out[row.slug] += await release_change.carry_out(ctx)
                 except Exception:
                     log.exception("reconcile failed", extra={"client": row.slug})
                     out[row.slug] = Counter(error=1)

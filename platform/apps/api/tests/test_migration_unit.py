@@ -300,12 +300,17 @@ def test_a_case_parked_at_a_rule_step_moves_or_is_listed() -> None:
     assert found.instances == {"p1": MAIN, "s1": STAGE}
     gone = assess(RuleParkedOperaton(kept=False))
     assert not gone.moves and gone.problems == ["Pick the approver isn't in v2"]
+    # issue 434: it clears once the site is past that step
+    assert gone.blocked == "later"
+    assert gone.blocks == [("later", "moves once it is past Pick the approver")]
 
 
 def test_a_removed_step_or_stage_stops_the_case() -> None:
     assert assess(FakeOperaton(v2_task=False)).problems == ["Fill DD checklist isn't in v2"]
     stage = "Stage Legal - Due diligence isn't in v2"
-    assert assess(FakeOperaton(v2_stage=False)).problems == [stage]
+    gone = assess(FakeOperaton(v2_stage=False))
+    assert gone.problems == [stage]
+    assert gone.blocks == [("later", "moves once it is past Legal - Due diligence")]
 
 
 def test_a_case_whose_main_process_moved_already_isnt_offered_again() -> None:
@@ -316,6 +321,7 @@ def test_a_case_whose_main_process_moved_already_isnt_offered_again() -> None:
     assert found.problems == [
         "It doesn't run on v1 any more; look again once the running move finished"
     ]
+    assert found.blocked == "later"
 
 
 def test_a_field_required_of_running_sites_is_a_note() -> None:
@@ -501,6 +507,7 @@ def test_a_case_at_an_unmapped_join_is_told_to_wait_for_its_other_lane() -> None
     assert found.problems == [
         "A step is waiting for its other lane; move it once that lane finishes"
     ]
+    assert found.blocks == [("later", "moves once its other lane finishes")]
     old_doc = v3_of(release(2).workflow)
     assert assess(AtJoin(), old_doc=old_doc).problems == []  # renamed: it moves
 
@@ -602,6 +609,7 @@ def test_a_closing_case_isnt_moved() -> None:
     found = assess(DoneOperaton(set(), "closing:legal"), release(2, old), old_doc=old)
     assert not found.moves
     assert "It is closing; it ends once its cleanup is done" in found.problems
+    assert found.blocked == "finishes"  # issue 434: it runs to its end on v1
     assert assess(DoneOperaton(set()), release(2, old), old_doc=old).moves
 
 

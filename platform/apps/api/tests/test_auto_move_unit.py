@@ -1,6 +1,7 @@
 """Running sites follow a publish (issue 333), without a stack: the steps a moved case skips, the
-worker's move on publish (`migration.auto_move`) against stand-ins for the vault and the impact,
-and publish recording the owner's choice. `test_migration.py` runs the moves on the stack."""
+worker's move checking its release change under publish's lock, and publish recording the owner's
+choice. `test_release_change_unit.py` has the worker's passes (issue 434); `test_migration.py` runs
+the moves on the stack."""
 
 import asyncio
 import copy
@@ -228,126 +229,9 @@ class Rows:
         return self.value or []
 
 
-class Vault:
-    """The client database as `auto_move` reads it: the active release with its flag, failed
-    moves on publish, the releases cases were last on. Every statement is recorded."""
-
-    def __init__(self, active: int | None, older: list[int], failed: bool = False) -> None:
-        self.active, self.older, self.failed = active, older, failed
-        self.sql: list[tuple[str, dict[str, Any]]] = []
-
-    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Rows:
-        sql = str(statement)
-        self.sql.append((sql, params or {}))
-        if "where active and move_running" in sql:
-            return Rows(self.active)
-        if "from app.case_migrations" in sql:
-            return Rows((1,) if self.failed else None)
-        if "distinct release_version" in sql:
-            return Rows(self.older)
-        if sql.startswith("update app.releases set move_running = false"):
-            self.active = None
-            return Rows(None)
-        raise AssertionError(sql)
-
-    @asynccontextmanager
-    async def connect(self):  # noqa: ANN202
-        yield self
-
-    begin = connect
-
-
-def running(code: str, moves: bool = True) -> migration.Running:
-    return migration.Running(code, FLOW, problems=[] if moves else ["Step X isn't in v3"])
-
-
-def moving(
-    monkeypatch: pytest.MonkeyPatch,
-    by_version: dict[int, list[migration.Running]],
-    to: int = 3,
-    refuse: bool = False,
-) -> list[tuple[int, list[str], Any]]:
-    """`impact` answers `by_version`; each `start` is recorded (or refused)."""
-    started: list[tuple[int, list[str], Any]] = []
-
-    async def impact(ctx: Any, *, from_version: int | None = None, codes: Any = None) -> Any:
-        cases = by_version.get(from_version or 0, [])
-        groups = [migration.FromRelease(from_version, cases)] if cases else []
-        return migration.Impact(to, groups)  # type: ignore[arg-type]
-
-    async def start(
-        ctx: Any, version: int, codes: list[str], by: Any, *, to_version: Any = None
-    ) -> Any:
-        if refuse:
-            raise Conflict("A move is still running; wait for it to finish")
-        assert to_version == to  # the worker names the release it moves to
-        started.append((version, codes, by))
-        by_version[version] = [c for c in by_version[version] if c.code not in codes]
-        return SimpleNamespace(cases=len(codes))
-
-    monkeypatch.setattr(migration, "impact", impact)
-    monkeypatch.setattr(migration, "start", start)
-    return started
-
-
-def test_nothing_moves_without_the_choice(monkeypatch: pytest.MonkeyPatch) -> None:
-    started = moving(monkeypatch, {1: [running("MX-1")]})
-    vault = Vault(active=None, older=[1])
-    assert asyncio.run(migration.auto_move(SimpleNamespace(db=vault))) == Counter()  # type: ignore[arg-type]
-    assert started == [] and len(vault.sql) == 1
-
-
-def test_the_oldest_releases_clean_cases_move_first_one_move_per_pass(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Sites on v1 and v2, v3 published with the box checked: v1's clean sites, then v2's, then
-    the flag is cleared and later passes compute no impact."""
-    cases = {1: [running("MX-1"), running("MX-2", moves=False)], 2: [running("MX-3")]}
-    started = moving(monkeypatch, cases)
-    vault = Vault(active=3, older=[1, 2])
-    ctx: Any = SimpleNamespace(db=vault)
-    assert asyncio.run(migration.auto_move(ctx)) == Counter(auto_moving=1)
-    assert started == [(1, ["MX-1"], None)]  # by nobody: "Moved automatically on publish"
-    assert asyncio.run(migration.auto_move(ctx)) == Counter(auto_moving=1)
-    assert started[-1] == (2, ["MX-3"], None)  # MX-2 can't move: it stays on v1
-    assert asyncio.run(migration.auto_move(ctx)) == Counter(auto_move_done=1)
-    assert vault.sql[-1][1] == {"v": 3}  # only the release it moved to
-    assert vault.active is None
-    asked = len(vault.sql)
-    assert asyncio.run(migration.auto_move(ctx)) == Counter()
-    assert len(vault.sql) == asked + 1  # one read of the flag; no impact
-    assert len(started) == 2
-
-
-def test_a_move_on_publish_that_operaton_stopped_isnt_retried(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    started = moving(monkeypatch, {1: [running("MX-1")]})
-    vault = Vault(active=3, older=[1], failed=True)
-    assert asyncio.run(migration.auto_move(SimpleNamespace(db=vault))) == Counter(auto_move_done=1)  # type: ignore[arg-type]
-    assert started == [] and vault.active is None
-
-
-def test_a_refused_start_waits_for_the_next_pass(monkeypatch: pytest.MonkeyPatch) -> None:
-    moving(monkeypatch, {1: [running("MX-1")]}, refuse=True)
-    vault = Vault(active=3, older=[1])
-    out = asyncio.run(migration.auto_move(SimpleNamespace(db=vault)))  # type: ignore[arg-type]
-    assert out == Counter(auto_move_waiting=1)
-    assert vault.active == 3  # still on: the next pass tries again
-
-
-def test_a_publish_meanwhile_leaves_the_flag_to_its_own_release(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    started = moving(monkeypatch, {1: [running("MX-1")]}, to=4)
-    vault = Vault(active=3, older=[1])
-    assert asyncio.run(migration.auto_move(SimpleNamespace(db=vault))) == Counter()  # type: ignore[arg-type]
-    assert started == [] and vault.active == 3
-
-
 class LockVault:
-    """`start`'s lock connection: the advisory locks it takes, and the release that moves
-    running sites now (None: a publish since chose not to)."""
+    """`start`'s lock connection: the advisory locks it takes, and the active release its open
+    release change moves to (None: none is open, or it moves to a release no longer active)."""
 
     def __init__(self, chosen: int | None) -> None:
         self.chosen = chosen
@@ -358,7 +242,7 @@ class LockVault:
         if "pg_advisory_xact_lock" in sql:
             self.locks.append((params or {})["k"])
             return Rows(None)
-        if "where active and move_running" in sql:
+        if "join app.release_changes" in sql:
             return Rows(self.chosen)
         raise AssertionError(sql)
 
@@ -368,21 +252,21 @@ class LockVault:
 
 
 @pytest.mark.parametrize("chosen", [None, 4])
-def test_the_workers_move_checks_its_release_under_publishs_lock(
+def test_the_workers_move_checks_its_release_change_under_publishs_lock(
     monkeypatch: pytest.MonkeyPatch, chosen: int | None
 ) -> None:
-    """v3 was chosen to move running sites; v4 is published (unchecked: None; checked: 4)
-    between `auto_move`'s look and `start`: nothing moves to v3, nor to v4 on v3's say."""
+    """A change to v3 was open; v4 is published (the change superseded: None; a new change to
+    v4: 4) between the worker's look and `start`: nothing moves to v3, nor to v4 on v3's say."""
 
     async def never(*_: Any, **__: Any) -> Any:
-        raise AssertionError("nothing is looked at once the choice is gone")
+        raise AssertionError("nothing is looked at once the change is gone")
 
     monkeypatch.setattr(migration, "settle", never)
     monkeypatch.setattr(migration, "impact", never)
     vault = LockVault(chosen)
     ctx: Any = SimpleNamespace(db=vault, client=SimpleNamespace(slug="pilot-local"))
-    with pytest.raises(Conflict, match="v3 no longer moves running sites"):
-        asyncio.run(migration.start(ctx, 1, ["MX-1"], None, to_version=3))
+    with pytest.raises(Conflict, match="release change to v3 is no longer open"):
+        asyncio.run(migration.start(ctx, 1, ["MX-1"], None, to_version=3, change_id=uuid.uuid4()))
     assert vault.locks == ["zm_migrate:pilot-local", "zm_publish:pilot-local"]
 
 
@@ -609,6 +493,9 @@ def test_publish_stores_the_choice_on_the_release(
     result = asyncio.run(publish.publish(publishing["ctx"], Platform(), None, choice))  # type: ignore[arg-type]
     written = [p for sql, p in db.sql if "set move_running" in sql]
     assert written == [{"m": choice, "v": result.version}]
+    # issue 434: checked, a release change with the defaults replaces an open one
+    opened = [(sql.split()[0], p) for sql, p in db.sql if "app.release_changes" in sql]
+    assert opened == ([("update", None), ("insert", {"v": result.version})] if choice else [])
     db.sql.clear()
     asyncio.run(publish.publish(publishing["ctx"], Platform(), None))  # type: ignore[arg-type]
     assert [p for sql, p in db.sql if "set move_running" in sql] == [{"m": False, "v": 2}]

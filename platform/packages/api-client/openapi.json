@@ -470,6 +470,28 @@
         "title": "Asked",
         "type": "object"
       },
+      "AskedOut": {
+        "description": "A field asked of the moving sites as missing details once they moved (issue 424).",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "sites": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sites",
+            "type": "array"
+          }
+        },
+        "required": [
+          "label",
+          "sites"
+        ],
+        "title": "AskedOut",
+        "type": "object"
+      },
       "AssistantOut": {
         "description": "An assistant an owner approved (S3-06): it reaches `/mcp` until revoked.",
         "properties": {
@@ -1738,6 +1760,70 @@
         "title": "ChangeDrafts",
         "type": "object"
       },
+      "ChangeIn": {
+        "additionalProperties": false,
+        "description": "What to move: `codes` (null: every site on an older release), per changed rule group\n(`\"{kind}:{stage}:{rule}\"`, from the preview) a choice, and the owner's per-site choices.",
+        "properties": {
+          "changed": {
+            "additionalProperties": {
+              "enum": [
+                "leave",
+                "keep",
+                "reopen"
+              ],
+              "type": "string"
+            },
+            "default": {},
+            "description": "A group not named: `leave`.",
+            "maxProperties": 200,
+            "propertyNames": {
+              "maxLength": 300,
+              "minLength": 1
+            },
+            "title": "Changed",
+            "type": "object"
+          },
+          "codes": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 100,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codes"
+          },
+          "sites": {
+            "additionalProperties": {
+              "enum": [
+                "leave",
+                "keep",
+                "reopen"
+              ],
+              "type": "string"
+            },
+            "default": {},
+            "description": "Owner only: a site's own choice, beating its groups'.",
+            "maxProperties": 500,
+            "propertyNames": {
+              "maxLength": 100,
+              "minLength": 1
+            },
+            "title": "Sites",
+            "type": "object"
+          }
+        },
+        "title": "ChangeIn",
+        "type": "object"
+      },
       "ChangeOut": {
         "properties": {
           "after_sha256": {
@@ -1827,6 +1913,76 @@
           "after_sha256"
         ],
         "title": "ChangeOut",
+        "type": "object"
+      },
+      "ChangePatch": {
+        "additionalProperties": false,
+        "description": "Changes to the open release change: `codes` when given (null: all sites); each named\ngroup's choice; each named site's choice (`rule`: follow its groups again).",
+        "properties": {
+          "changed": {
+            "additionalProperties": {
+              "enum": [
+                "leave",
+                "keep",
+                "reopen"
+              ],
+              "type": "string"
+            },
+            "default": {},
+            "maxProperties": 200,
+            "propertyNames": {
+              "maxLength": 300,
+              "minLength": 1
+            },
+            "title": "Changed",
+            "type": "object"
+          },
+          "codes": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 100,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 500,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codes"
+          },
+          "sites": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "leave",
+                    "keep",
+                    "reopen"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "const": "rule",
+                  "type": "string"
+                }
+              ]
+            },
+            "default": {},
+            "maxProperties": 500,
+            "propertyNames": {
+              "maxLength": 100,
+              "minLength": 1
+            },
+            "title": "Sites",
+            "type": "object"
+          }
+        },
+        "title": "ChangePatch",
         "type": "object"
       },
       "ChangeRequestIn": {
@@ -3584,6 +3740,63 @@
         "title": "EngineMessage",
         "type": "object"
       },
+      "EntryOut": {
+        "properties": {
+          "as": {
+            "anyOf": [
+              {
+                "enum": [
+                  "owner",
+                  "admin"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As"
+          },
+          "at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
+          "choice": {
+            "enum": [
+              "leave",
+              "keep",
+              "reopen"
+            ],
+            "title": "Choice",
+            "type": "string"
+          }
+        },
+        "required": [
+          "choice"
+        ],
+        "title": "EntryOut",
+        "type": "object"
+      },
       "EscalateIn": {
         "additionalProperties": false,
         "properties": {
@@ -4546,6 +4759,96 @@
           "reason"
         ],
         "title": "GiveIn",
+        "type": "object"
+      },
+      "GroupOut": {
+        "description": "One changed rule and the sites whose past decisions it would make differently.",
+        "properties": {
+          "can_reopen": {
+            "description": "Some site of it can have its stage redone.",
+            "title": "Can Reopen",
+            "type": "boolean"
+          },
+          "choice": {
+            "enum": [
+              "leave",
+              "keep",
+              "reopen"
+            ],
+            "title": "Choice",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "description": "`decision`, `route`, `skip_if`, `run_if`, `approval` or `rule_table`.",
+            "title": "Kind",
+            "type": "string"
+          },
+          "pairs": {
+            "description": "What it decided \u2192 what it would decide now, with how many sites.",
+            "items": {
+              "$ref": "#/components/schemas/PairOut"
+            },
+            "title": "Pairs",
+            "type": "array"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "rule_name": {
+            "description": "The rule's step or stage, by name.",
+            "title": "Rule Name",
+            "type": "string"
+          },
+          "set_by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "owner",
+                  "admin"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who chose it; null: the default.",
+            "title": "Set By"
+          },
+          "sites": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sites",
+            "type": "array"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "stage_name": {
+            "title": "Stage Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "kind",
+          "rule",
+          "rule_name",
+          "stage",
+          "stage_name",
+          "sites",
+          "pairs",
+          "choice",
+          "can_reopen"
+        ],
+        "title": "GroupOut",
         "type": "object"
       },
       "Health": {
@@ -6250,6 +6553,36 @@
             "title": "Cases",
             "type": "integer"
           },
+          "change_by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "owner",
+                  "admin",
+                  "publish"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who opened that release change.",
+            "title": "Change By"
+          },
+          "change_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The release change it carries out (issue 434); null: an owner's move of chosen sites.",
+            "title": "Change Id"
+          },
           "finished_at": {
             "anyOf": [
               {
@@ -6542,6 +6875,33 @@
         "title": "NewOwnerToken",
         "type": "object"
       },
+      "NotRunOut": {
+        "description": "New steps of a stage that sites moving now pass by; redoing the stage runs them.",
+        "properties": {
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          },
+          "stage_name": {
+            "title": "Stage Name",
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/StepSitesOut"
+            },
+            "title": "Steps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "stage",
+          "stage_name",
+          "steps"
+        ],
+        "title": "NotRunOut",
+        "type": "object"
+      },
       "NotificationOut": {
         "properties": {
           "at": {
@@ -6648,6 +7008,24 @@
           "stages"
         ],
         "title": "OfferOut",
+        "type": "object"
+      },
+      "OlderOut": {
+        "properties": {
+          "sites": {
+            "title": "Sites",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "sites"
+        ],
+        "title": "OlderOut",
         "type": "object"
       },
       "OpenTaskOut": {
@@ -6826,6 +7204,57 @@
         "title": "OutboxMail",
         "type": "object"
       },
+      "OverviewOut": {
+        "properties": {
+          "change": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReleaseChangeOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The open release change, else the last one."
+          },
+          "moves": {
+            "description": "The moves of that change, newest first.",
+            "items": {
+              "$ref": "#/components/schemas/MoveOut"
+            },
+            "title": "Moves",
+            "type": "array"
+          },
+          "older": {
+            "description": "Running sites per older release, oldest first.",
+            "items": {
+              "$ref": "#/components/schemas/OlderOut"
+            },
+            "title": "Older",
+            "type": "array"
+          },
+          "to_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The active release; null before the first publish.",
+            "title": "To Version"
+          }
+        },
+        "required": [
+          "to_version",
+          "older",
+          "change",
+          "moves"
+        ],
+        "title": "OverviewOut",
+        "type": "object"
+      },
       "OwnerLoginIn": {
         "properties": {
           "email": {
@@ -6994,6 +7423,29 @@
           "layout"
         ],
         "title": "Page",
+        "type": "object"
+      },
+      "PairOut": {
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "integer"
+          },
+          "now": {
+            "title": "Now",
+            "type": "string"
+          },
+          "was": {
+            "title": "Was",
+            "type": "string"
+          }
+        },
+        "required": [
+          "was",
+          "now",
+          "count"
+        ],
+        "title": "PairOut",
         "type": "object"
       },
       "PastImport": {
@@ -7361,6 +7813,77 @@
           "as"
         ],
         "title": "PreviewIn",
+        "type": "object"
+      },
+      "PreviewOut": {
+        "properties": {
+          "asked": {
+            "items": {
+              "$ref": "#/components/schemas/AskedOut"
+            },
+            "title": "Asked",
+            "type": "array"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "propertyNames": {
+              "enum": [
+                "moves",
+                "moves_keeping",
+                "moves_reopening",
+                "stays",
+                "later",
+                "fix",
+                "finishes"
+              ]
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/GroupOut"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "not_run": {
+            "items": {
+              "$ref": "#/components/schemas/NotRunOut"
+            },
+            "title": "Not Run",
+            "type": "array"
+          },
+          "sites": {
+            "items": {
+              "$ref": "#/components/schemas/SiteOut"
+            },
+            "title": "Sites",
+            "type": "array"
+          },
+          "to_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Version"
+          }
+        },
+        "required": [
+          "to_version",
+          "counts",
+          "groups",
+          "sites",
+          "not_run",
+          "asked"
+        ],
+        "title": "PreviewOut",
         "type": "object"
       },
       "PreviewPersonaOut": {
@@ -8064,6 +8587,163 @@
           "note"
         ],
         "title": "RejectIn",
+        "type": "object"
+      },
+      "ReleaseChangeOut": {
+        "properties": {
+          "changed": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EntryOut"
+            },
+            "title": "Changed",
+            "type": "object"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "codes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codes"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "What the worker's last pass found, per outcome.",
+            "title": "Counts",
+            "type": "object"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "moved": {
+            "description": "Sites its finished moves took to `to_version`.",
+            "title": "Moved",
+            "type": "integer"
+          },
+          "moving": {
+            "description": "Sites in its running move.",
+            "title": "Moving",
+            "type": "integer"
+          },
+          "next_check_at": {
+            "format": "date-time",
+            "title": "Next Check At",
+            "type": "string"
+          },
+          "sites": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EntryOut"
+            },
+            "title": "Sites",
+            "type": "object"
+          },
+          "started_as": {
+            "anyOf": [
+              {
+                "enum": [
+                  "owner",
+                  "admin"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null: opened by a publish with \"Move running sites\".",
+            "title": "Started As"
+          },
+          "started_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started By"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "done",
+              "stopped",
+              "superseded"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "to_version": {
+            "title": "To Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "to_version",
+          "codes",
+          "changed",
+          "sites",
+          "started_by",
+          "started_as",
+          "status",
+          "next_check_at",
+          "counts",
+          "checked_at",
+          "created_at",
+          "closed_at",
+          "moved",
+          "moving"
+        ],
+        "title": "ReleaseChangeOut",
         "type": "object"
       },
       "ReleaseOut": {
@@ -8824,6 +9504,23 @@
       },
       "RunningOut": {
         "properties": {
+          "blocked": {
+            "anyOf": [
+              {
+                "enum": [
+                  "finishes",
+                  "fix",
+                  "later"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Issue 434: the most severe kind of its problems: `later` clears by itself, `fix` needs a\nperson, `finishes` runs to its end on its release; null: it moves cleanly.",
+            "title": "Blocked"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -9194,6 +9891,151 @@
         "title": "SignedUrl",
         "type": "object"
       },
+      "SiteOut": {
+        "properties": {
+          "blocked": {
+            "anyOf": [
+              {
+                "enum": [
+                  "finishes",
+                  "fix",
+                  "later"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked"
+          },
+          "choice": {
+            "anyOf": [
+              {
+                "enum": [
+                  "leave",
+                  "keep",
+                  "reopen"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The choice it follows, when it has changed decisions.",
+            "title": "Choice"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "groups": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "keep_only": {
+            "default": false,
+            "title": "Keep Only",
+            "type": "boolean"
+          },
+          "notes": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Notes",
+            "type": "array"
+          },
+          "open_steps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Open Steps",
+            "type": "array"
+          },
+          "outcome": {
+            "enum": [
+              "moves",
+              "moves_keeping",
+              "moves_reopening",
+              "stays",
+              "later",
+              "fix",
+              "finishes"
+            ],
+            "title": "Outcome",
+            "type": "string"
+          },
+          "own": {
+            "anyOf": [
+              {
+                "enum": [
+                  "leave",
+                  "keep",
+                  "reopen"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The owner's choice for it alone.",
+            "title": "Own"
+          },
+          "problems": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "skipped": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SkippedStepOut"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "stages": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Stages",
+            "type": "array"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "code",
+          "version",
+          "flow",
+          "stages",
+          "open_steps",
+          "outcome",
+          "reason"
+        ],
+        "title": "SiteOut",
+        "type": "object"
+      },
       "SitesIn": {
         "properties": {
           "count": {
@@ -9549,6 +10391,32 @@
           "updated_at"
         ],
         "title": "StepOut",
+        "type": "object"
+      },
+      "StepSitesOut": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "sites": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sites",
+            "type": "array"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "name",
+          "sites"
+        ],
+        "title": "StepSitesOut",
         "type": "object"
       },
       "SubmitIn": {
@@ -13271,6 +14139,182 @@
           }
         },
         "summary": "People Settings",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/release-change": {
+      "get": {
+        "description": "Sites on an older release and the release change, for the client admin.",
+        "operationId": "get_change_app_admin_release_change_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OverviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Change",
+        "tags": [
+          "app"
+        ]
+      },
+      "patch": {
+        "operationId": "patch_change_app_admin_release_change_patch",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseChangeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Patch Change",
+        "tags": [
+          "app"
+        ]
+      },
+      "post": {
+        "operationId": "post_change_app_admin_release_change_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseChangeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Change",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/release-change/preview": {
+      "post": {
+        "description": "What moving these sites with these choices does now; changes nothing. 422 for a redo or\na per-site choice. The owner's redos and per-site choices in the open change still apply.",
+        "operationId": "post_preview_app_admin_release_change_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Preview",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/release-change/stop": {
+      "post": {
+        "operationId": "post_stop_app_admin_release_change_stop_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Stop",
         "tags": [
           "app"
         ]
@@ -20688,6 +21732,243 @@
           }
         },
         "summary": "Release Client",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/release-change": {
+      "get": {
+        "description": "The active release, the running sites per older release, and the release change.",
+        "operationId": "get_owner_change_owner_clients__client_id__release_change_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OverviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Owner Change",
+        "tags": [
+          "owner"
+        ]
+      },
+      "patch": {
+        "operationId": "patch_owner_change_owner_clients__client_id__release_change_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangePatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseChangeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Patch Owner Change",
+        "tags": [
+          "owner"
+        ]
+      },
+      "post": {
+        "description": "Open a release change: the worker moves the sites from its next pass.",
+        "operationId": "post_owner_change_owner_clients__client_id__release_change_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseChangeOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Owner Change",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/release-change/preview": {
+      "post": {
+        "description": "What a release change with these choices does now; changes nothing.",
+        "operationId": "post_owner_preview_owner_clients__client_id__release_change_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Owner Preview",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/release-change/stop": {
+      "post": {
+        "operationId": "post_owner_stop_owner_clients__client_id__release_change_stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Owner Stop",
         "tags": [
           "owner"
         ]

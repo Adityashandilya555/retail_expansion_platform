@@ -1,4 +1,4 @@
-// Versions in a rehearsal (#362): Running sites (impact and Move, as for any client) and the rehearsal log: releases,
+// Versions in a rehearsal (#362): Running sites (the release change and its moves, as for any client) and the rehearsal log: releases,
 // sample batches and imports, moves with their changed decisions (#366/#367, once moves record them) and the purge
 // (#363), newest first. Made for the Rehearsal tab (#359); until it exists the client page shows it while not live.
 import { Button, List, Stack, Text, Title } from "@mantine/core";
@@ -77,7 +77,7 @@ export function RehearsalLog({ clientId }: { clientId: string }) {
   );
 }
 
-/** What the Rehearsal tab shows for versions: Running sites (impact, Move) and the log. */
+/** What the Rehearsal tab shows for versions: Running sites (the release change, moves) and the log. */
 export function RehearsalVersions({ clientId }: { clientId: string }) {
   return (
     <Stack gap="xl">

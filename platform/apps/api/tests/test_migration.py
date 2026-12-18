@@ -18,7 +18,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import migration
+from zm_api import migration, release_change
 
 from .test_publish import engine_client, vault_sql
 from .test_publish_flow import V1_LABEL, V2_LABEL, Site, draft, env, site  # noqa: F401 (fixtures)
@@ -137,23 +137,23 @@ def test_a_running_site_moves_to_the_newest_release_after_the_owners_decisions(
 
 def worker_pass(s: Site) -> Counter[str]:
     """What the worker's reconcile pass does about moves: record the running one, then, with
-    none running, `auto_move`."""
+    none running, carry out the open release change (issue 434)."""
 
     async def go() -> Counter[str]:
         async with Stack() as stack:
             ctx = await stack.ctx(s.slug)
             if await migration.settle(ctx):
                 return Counter(move_running=1)
-            return await migration.auto_move(ctx)
+            return await release_change.carry_out(ctx)
 
     return asyncio.run(go())
 
 
 def passes_until_done(s: Site, limit: float = 120) -> list[Counter[str]]:
-    """Worker passes until one finds nothing more to move (`auto_move_done`)."""
+    """Worker passes until the release change is done (`release_change_done`)."""
     seen: list[Counter[str]] = []
     deadline = time.monotonic() + limit
-    while not seen or not seen[-1]["auto_move_done"]:
+    while not seen or not seen[-1]["release_change_done"]:
         assert time.monotonic() < deadline, seen
         seen.append(worker_pass(s))
         if seen[-1]["move_running"]:
@@ -229,22 +229,25 @@ def test_running_sites_follow_a_publish_with_the_box_checked(moving: Site) -> No
         (1, False),
         (2, True),
     ]
+    # issue 434: the publish opened a release change with the defaults
+    sql = "select to_version, started_as, status from app.release_changes"
+    assert vault_sql("pilot", sql) == [(2, None, "open")]
     # pass 1 starts the move; Operaton runs it before pass 2, which records it and finds
-    # nothing more to move: both sites are on v2 within two passes
-    assert worker_pass(s) == Counter(auto_moving=2)
+    # nothing more to move now: both sites are on v2 within two passes; the third waits until
+    # it is past Review site draft, so the change stays open and looks again in 10 minutes
+    assert worker_pass(s) == Counter(release_change_moving=2)
     wait_for_operaton(s)
-    assert worker_pass(s) == Counter(auto_move_done=1)
+    assert worker_pass(s) == Counter(release_change_later=1)
     assert (release_of(a), release_of(b), release_of(stuck)) == (2, 2, 1)
     for moved in (a, b):
         form = site_details(s, moved)["form"]["schema"]["properties"]["carpet_area"]
         assert form["title"] == V2_LABEL, moved
-    assert vault_sql("pilot", "select move_running from app.releases where version = 2") == [
-        (False,)
-    ]
+    assert vault_sql("pilot", "select status from app.release_changes") == [("open",)]
 
     [move] = owner(s, "GET", "/migration/moves").json()
     assert (move["from_version"], move["status"], move["moved"]) == (1, "done", 2)
     assert move["started_by"] is None  # "Moved automatically on publish"
+    assert move["change_by"] == "publish"
     fire_noc = {
         "stage": "bd_qualification",
         "stage_name": "BD - Site qualification",
@@ -260,7 +263,8 @@ def test_running_sites_follow_a_publish_with_the_box_checked(moving: Site) -> No
     [left] = group["cases"]
     assert (left["code"], left["moves"]) == (stuck, False)
     assert left["problems"] == ["Review site draft isn't in v2"]
-    assert worker_pass(s) == Counter()  # the flag is off: no impact computed
+    assert left["blocked"] == "later"
+    assert worker_pass(s) == Counter()  # not due for 10 minutes: no impact computed
 
 
 def test_the_oldest_release_moves_first_and_no_body_moves_nothing(moving: Site) -> None:
@@ -283,13 +287,12 @@ def test_the_oldest_release_moves_first_and_no_body_moves_nothing(moving: Site) 
     )
     assert publish_with(s, {"move_running": True})["version"] == 3
     seen = passes_until_done(s)
-    assert [c for c in seen if c["auto_moving"]] == [Counter(auto_moving=1)] * 2
+    assert [c for c in seen if c["release_change_moving"]] == [Counter(release_change_moving=1)] * 2
     sql = "select from_version, to_version, started_by from app.case_migrations order by started_at"
     assert vault_sql("pilot", sql) == [(1, 3, None), (2, 3, None)]
     assert (release_of(on_v1), release_of(on_v2)) == (3, 3)
-    assert vault_sql("pilot", "select move_running from app.releases where version = 3") == [
-        (False,)
-    ]
+    sql = "select to_version, status from app.release_changes order by created_at"
+    assert vault_sql("pilot", sql) == [(3, "done")]
 
 
 # --- #424: missing details --------------------------------------------------------------------

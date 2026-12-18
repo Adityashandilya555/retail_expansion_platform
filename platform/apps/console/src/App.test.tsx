@@ -48,6 +48,7 @@ const signedInApi = (routes: Record<string, Handler>) =>
     [`GET /owner/clients/${ID}/draft/moves`]: () => json({ moves: [], problems: [] }),
     [`GET /owner/clients/${ID}/migration`]: () => json({ to_version: null, releases: [] }),
     [`GET /owner/clients/${ID}/migration/moves`]: () => json([]),
+    [`GET /owner/clients/${ID}/release-change`]: () => json({ to_version: null, older: [], change: null, moves: [] }),
     [`GET /owner/clients/${ID}/events`]: () => json([]),
     [`GET /owner/clients/${ID}/events/deliveries`]: () => json([]),
     ...routes,
@@ -933,61 +934,61 @@ test("a type change waits for the owner's confirmation in the Publish dialog, an
 });
 
 const v2 = { version: 2, deployment_id: "dep-2", published_at: AT, published_by: OWNER.id };
-const IMPACT = {
+// issue 434: one release change moves the running sites of older releases
+const OLDER = { to_version: 2, older: [{ version: 1, sites: 2 }], change: null, moves: [] };
+const runningSite = (code: string, over: Record<string, unknown>) => ({
+  code,
+  version: 1,
+  flow: "store_launch",
+  stages: ["Legal"],
+  open_steps: ["Fill DD checklist"],
+  outcome: "moves",
+  reason: "moves as it is",
+  groups: [],
+  keep_only: false,
+  notes: [],
+  problems: [],
+  skipped: [],
+  ...over,
+});
+const SORTED = {
   to_version: 2,
-  releases: [
-    {
-      version: 1,
-      cases: [
-        { code: "MX-0001", flow: "store_launch", stages: ["Legal"], open_steps: ["Fill DD checklist"], moves: true, problems: [], notes: ["DD notes is now required: it is asked on its next form"] },
-        { code: "MX-0002", flow: "store_launch", stages: ["Fit-out"], open_steps: ["Snag list"], moves: false, problems: ["Snag list isn't in v2"], notes: [] },
-      ],
-    },
-  ],
+  counts: { moves: 1, moves_keeping: 0, moves_reopening: 0, stays: 0, later: 1, fix: 0, finishes: 0 },
+  groups: [],
+  sites: [runningSite("MX-0001", {}), runningSite("MX-0002", { stages: ["Fit-out"], open_steps: ["Snag list"], outcome: "later", reason: "moves once it is past Snag list", blocked: "later" })],
+  not_run: [],
+  asked: [{ label: "DD notes", sites: ["MX-0001"] }],
 };
+const WITH_FIX = { ...SORTED, counts: { ...SORTED.counts, moves: 0, fix: 1 }, sites: [runningSite("MX-0001", { outcome: "fix", reason: "Legal needs an approver above Ravi", blocked: "fix" }), SORTED.sites[1]] };
 
-test("running sites on an older release show their impact, and the owner moves the ones that move cleanly", async () => {
-  let moved: unknown = null;
-  let polls = 0;
-  const move = (status: string, completed: number) => ({
-    id: "m1",
-    from_version: 1,
-    to_version: 2,
-    cases: 1,
-    status,
-    batches: [{ id: "b1", process: "zm_matrix_retail__store_launch", total: 2, completed, failed: 0, finished: status !== "running" }],
-    moved: status === "running" ? null : 1,
-    started_at: AT,
-    finished_at: status === "running" ? null : AT,
-  });
+test("running sites on an older release are sorted, and the owner starts moving them after a confirmation", async () => {
+  let opened: unknown = null;
+  const change = { id: "c1", to_version: 2, codes: null, changed: {}, sites: {}, started_by: OWNER.id, started_as: "owner", status: "open", next_check_at: AT, counts: { moves: 1, later: 1 }, checked_at: AT, created_at: AT, closed_at: null, moved: 0, moving: 1 };
   const calls = signedInApi({
     [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 2, releases: [v2, v1] })),
-    [`GET /owner/clients/${ID}/migration`]: () => json(moved ? { to_version: 2, releases: [] } : IMPACT),
-    [`GET /owner/clients/${ID}/migration/moves`]: () => json(moved ? [move(++polls > 1 ? "done" : "running", polls > 1 ? 2 : 0)] : []),
-    [`POST /owner/clients/${ID}/migration`]: async (r) => {
-      moved = await r.json();
-      return json(move("running", 0), 201);
+    [`GET /owner/clients/${ID}/release-change`]: () => json(opened ? { ...OLDER, change } : OLDER),
+    [`POST /owner/clients/${ID}/release-change/preview`]: () => json(SORTED),
+    [`POST /owner/clients/${ID}/release-change`]: async (r) => {
+      opened = await r.json();
+      return json(change, 201);
     },
   });
   renderAt(`/clients/${ID}`);
   const user = userEvent.setup();
 
-  const table = await screen.findByRole("table", { name: "Running sites on v1" });
-  expect(within(table).getByText("DD notes is now required: it is asked on its next form")).toBeDefined();
-  expect(within(table).getByText("Snag list isn't in v2")).toBeDefined();
-  expect(within(table).getByRole("checkbox", { name: "Move MX-0002" })).toHaveProperty("disabled", true);
+  expect(await screen.findByText("v2 is live. 2 sites run on older releases (v1: 2).")).toBeDefined();
+  expect(await screen.findByText("1 site is asked for DD notes: MX-0001")).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "1 moves later" }));
+  const table = await screen.findByRole("table", { name: "Sites: moves later" });
+  expect(within(table).getByText("moves once it is past Snag list")).toBeDefined();
   await expectNoAxeViolations();
 
-  await user.click(within(table).getByRole("checkbox", { name: "Move MX-0001" }));
-  await user.click(screen.getByRole("button", { name: "Move 1 to v2" }));
-  const dialog = await screen.findByRole("dialog", { name: "Move 1 to v2?" });
-  expect(calls).not.toContain(`POST /owner/clients/${ID}/migration`); // nothing moves before the confirm
-  await user.click(within(dialog).getByRole("button", { name: "Move" }));
-
-  await waitFor(() => expect(moved).toEqual({ from_version: 1, codes: ["MX-0001"], settle: {} }));
-  // polled until it finished, then the running sites are checked again
-  expect(await screen.findByText("Moved v1 → v2, 1 site: 1 on v2 now", {}, { timeout: 8000 })).toBeDefined();
-  expect(await screen.findByText("Every running site is on the active release.")).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Start moving" }));
+  const dialog = await screen.findByRole("dialog", { name: "Start moving to v2?" });
+  expect(calls).not.toContain(`POST /owner/clients/${ID}/release-change`); // nothing moves before the confirm
+  await user.click(within(dialog).getByRole("button", { name: "Start moving" }));
+  await waitFor(() => expect(opened).toEqual({ changed: {}, sites: {} }));
+  expect(await screen.findByText("0 moved · 1 moving · 1 move later")).toBeDefined();
 }, 20000);
 
 test("the owner repairs a running site: pick a stage, see what is cancelled, give a reason", async () => {
@@ -995,7 +996,8 @@ test("the owner repairs a running site: pick a stage, see what is cancelled, giv
   const stages = [{ key: "legal", name: "Legal" }, { key: "design", name: "Design" }];
   const calls = signedInApi({
     [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 2, releases: [v2, v1] })),
-    [`GET /owner/clients/${ID}/migration`]: () => json(IMPACT),
+    [`GET /owner/clients/${ID}/release-change`]: () => json(OLDER),
+    [`POST /owner/clients/${ID}/release-change/preview`]: () => json(WITH_FIX),
     [`GET /owner/clients/${ID}/cases/MX-0001/repair/stages`]: () => json(stages),
     [`GET /owner/clients/${ID}/cases/MX-0001/repair/preview`]: () =>
       json({ cancels: [{ task_id: "t-dd", name: "Fill DD checklist", stage: "legal" }], starts: ["design"] }),
@@ -1006,6 +1008,7 @@ test("the owner repairs a running site: pick a stage, see what is cancelled, giv
   });
   renderAt(`/clients/${ID}`);
   const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "1 needs a fix" }));
   await user.click(await screen.findByRole("button", { name: "Repair MX-0001" }));
   await user.click(await screen.findByRole("menuitem", { name: "Move to stage", hidden: true }, { timeout: 5000 }));
   const dialog = await screen.findByRole("dialog", { name: "Move to stage: MX-0001" });
@@ -1024,7 +1027,8 @@ test("a refused owner repair shows the reason and keeps the dialog open", async 
   const stages = [{ key: "legal", name: "Legal" }];
   signedInApi({
     [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 2, releases: [v2, v1] })),
-    [`GET /owner/clients/${ID}/migration`]: () => json(IMPACT),
+    [`GET /owner/clients/${ID}/release-change`]: () => json(OLDER),
+    [`POST /owner/clients/${ID}/release-change/preview`]: () => json(WITH_FIX),
     [`GET /owner/clients/${ID}/cases/MX-0001/repair/stages`]: () => json(stages),
     [`GET /owner/clients/${ID}/cases/MX-0001/repair/preview`]: () => json({ cancels: [], starts: ["legal"] }),
     [`POST /owner/clients/${ID}/cases/MX-0001/repair`]: () =>
@@ -1032,6 +1036,7 @@ test("a refused owner repair shows the reason and keeps the dialog open", async 
   });
   renderAt(`/clients/${ID}`);
   const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "1 needs a fix" }));
   await user.click(await screen.findByRole("button", { name: "Repair MX-0001" }));
   await user.click(await screen.findByRole("menuitem", { name: "Reopen", hidden: true }, { timeout: 5000 }));
   const dialog = await screen.findByRole("dialog", { name: "Reopen: MX-0001" });

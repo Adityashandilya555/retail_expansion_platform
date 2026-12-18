@@ -2,17 +2,14 @@
 
 import asyncio
 import copy
-from collections import Counter
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
-import pytest
-
 from zm_api import migration, recheck
 from zm_schema.rules import ROW
 
-from .test_auto_move_unit import FLOW, SkippingOperaton, Vault, moving, running, stage, task, v1
+from .test_auto_move_unit import FLOW, SkippingOperaton, stage, task, v1
 from .test_migration_unit import CASE, MAIN, release
 
 AT = datetime(2026, 12, 1, tzinfo=UTC)
@@ -206,15 +203,6 @@ def test_a_changed_rule_table_shows_both_outputs() -> None:
     assert recheck.recheck(changed[0], facts) == recheck.Recheck(
         "rule_table", "legal_rule", "legal", "approver: legal__L2", "approver: management__L1"
     )
-
-
-def test_auto_move_leaves_a_case_with_a_recheck(monkeypatch: pytest.MonkeyPatch) -> None:
-    held = running("MX-2")
-    held.rechecks = [recheck.Recheck("decision", "ca_route", "bd_loi", "Finance L3", "Otherwise")]
-    started = moving(monkeypatch, {1: [running("MX-1"), held]})
-    ctx: Any = SimpleNamespace(db=Vault(active=3, older=[1]))
-    assert asyncio.run(migration.auto_move(ctx)) == Counter(auto_moving=1)
-    assert started == [(1, ["MX-1"], None)]
 
 
 def test_a_rule_on_an_outcome_reads_the_submission_and_one_on_an_engine_variable_is_left() -> None:

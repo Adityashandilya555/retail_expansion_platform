@@ -25,8 +25,9 @@
    ship the client's approved change requests whose edits a release carries (S2-24b,
    `cr_review.ship`): `shipped`, with the first release that carried them as
    `shipped_in_version`. A retried publish ships what the failed one didn't.
-   The release records the owner's "Move running sites" choice (`move_running`, issue 333): the
-   worker then moves the running sites of older releases to it (`migration.auto_move`).
+   The release records the owner's "Move running sites" choice (`move_running`, issue 333);
+   checked, it opens a release change with the defaults (issue 434, `release_change`), which the
+   worker carries out.
 6. Mirror the people the moves moved into Operaton and apply the planned task changes; either
    failing is a warning, not a failed publish (the reconciler finishes both), and publishing
    again finishes the task changes too. People still in a department or level the release lacks
@@ -50,7 +51,17 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from zm_api import cr_review, decisions, drafts, org_moves, releases, sandbox, users, versioning
+from zm_api import (
+    cr_review,
+    decisions,
+    drafts,
+    org_moves,
+    release_change,
+    releases,
+    sandbox,
+    users,
+    versioning,
+)
 from zm_api.clients import forget_overview
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import (
@@ -377,12 +388,13 @@ async def publish(
             await conn.execute(
                 text("update app.drafts set base_version = :v where id = 1"), {"v": row.version}
             )
-            # issue 333: the worker moves the running sites to it (`migration.auto_move`); written
-            # on every publish, so publishing again unchecked (or with no body) stops it
+            # issue 333: the release's record of the choice, written on every publish
             await conn.execute(
                 text("update app.releases set move_running = :m where version = :v"),
                 {"m": move_running, "v": row.version},
             )
+            if move_running:  # issue 434: a release change with the defaults, in place of one open
+                await release_change.open_on_publish(conn, row.version)
             # read on every publish, not only a new release: a retry after the control plane
             # failed still ships them (`ship` only touches approved requests)
             shipping = await cr_review.carried(conn)

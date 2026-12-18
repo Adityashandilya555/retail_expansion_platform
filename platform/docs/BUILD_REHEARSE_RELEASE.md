@@ -405,7 +405,7 @@ explicit.
    - each release's `workflow.json` holds its rules, so comparing two releases shows which changed;
    - the branch a case took is in `app.submissions` and the `m_<stage>` variables;
    - a rule table's outputs are in Operaton's decision history (history level `full`).
-3. **Re-check before the move.** For cases about to move (`migration.impact`, `auto_move`), evaluate
+3. **Re-check before the move.** For cases about to move (`migration.impact`, `release_change.carry_out`, which replaced `auto_move` in #434), evaluate
    the target release's *changed* rules on each case's current values (`zm_schema.conditions.evaluate`;
    rule tables through the engine's decision evaluation):
    - a decision it passed now gives another outcome: flag "decision changed: was A, now B" on
