@@ -3973,7 +3973,7 @@ export interface components {
         };
         /**
          * AskedOut
-         * @description A field asked of the moving sites as missing details once they moved (#424).
+         * @description A field asked of the moving sites as missing details once they moved (issue 424).
          */
         AskedOut: {
             /** Label */
@@ -4611,6 +4611,49 @@ export interface components {
             sites: {
                 [key: string]: "leave" | "keep" | "reopen";
             };
+        };
+        /** ChangeOut */
+        ChangeOut: {
+            /**
+             * After Sha256
+             * @description The sha256 of the draft it left, over jsonb's text form.
+             */
+            after_sha256: string;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * Author Owner Id
+             * Format: uuid
+             */
+            author_owner_id: string;
+            /** Change Request Id */
+            change_request_id: string | null;
+            /** Conversation Id */
+            conversation_id: string | null;
+            /** Id */
+            id: number;
+            /**
+             * Patch
+             * @description The RFC 6902 operations applied to the draft.
+             */
+            patch: {
+                [key: string]: unknown;
+            }[];
+            /** Summary */
+            summary: string;
+            /**
+             * Tool
+             * @description What made the change: an agent tool's name, `set_theme` or `undo`.
+             */
+            tool: string;
+            /**
+             * Undoes
+             * @description On an undo's row, the change it undid.
+             */
+            undoes: number | null;
         };
         /**
          * ChangePatch
@@ -6757,7 +6800,7 @@ export interface components {
         /** OverviewOut */
         OverviewOut: {
             /** @description The open release change, else the last one. */
-            change: components["schemas"]["zm_api__release_change__ChangeOut"] | null;
+            change: components["schemas"]["ReleaseChangeOut"] | null;
             /**
              * Moves
              * @description The moves of that change, newest first.
@@ -7310,6 +7353,66 @@ export interface components {
         RejectIn: {
             /** Note */
             note: string;
+        };
+        /** ReleaseChangeOut */
+        ReleaseChangeOut: {
+            /** Changed */
+            changed: {
+                [key: string]: components["schemas"]["EntryOut"];
+            };
+            /** Checked At */
+            checked_at: string | null;
+            /** Closed At */
+            closed_at: string | null;
+            /** Codes */
+            codes: string[] | null;
+            /**
+             * Counts
+             * @description What the worker's last pass found, per outcome.
+             */
+            counts: {
+                [key: string]: number;
+            };
+            /** Created At */
+            created_at: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Moved
+             * @description Sites its finished moves took to `to_version`.
+             */
+            moved: number;
+            /**
+             * Moving
+             * @description Sites in its running move.
+             */
+            moving: number;
+            /**
+             * Next Check At
+             * Format: date-time
+             */
+            next_check_at: string;
+            /** Sites */
+            sites: {
+                [key: string]: components["schemas"]["EntryOut"];
+            };
+            /**
+             * Started As
+             * @description null: opened by a publish with "Move running sites".
+             */
+            started_as: ("owner" | "admin") | null;
+            /** Started By */
+            started_by: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "done" | "stopped" | "superseded";
+            /** To Version */
+            to_version: number;
         };
         /** ReleaseOut */
         ReleaseOut: {
@@ -8779,109 +8882,6 @@ export interface components {
             /** Theme */
             theme: string;
         };
-        /** ChangeOut */
-        zm_api__drafts__ChangeOut: {
-            /**
-             * After Sha256
-             * @description The sha256 of the draft it left, over jsonb's text form.
-             */
-            after_sha256: string;
-            /**
-             * At
-             * Format: date-time
-             */
-            at: string;
-            /**
-             * Author Owner Id
-             * Format: uuid
-             */
-            author_owner_id: string;
-            /** Change Request Id */
-            change_request_id: string | null;
-            /** Conversation Id */
-            conversation_id: string | null;
-            /** Id */
-            id: number;
-            /**
-             * Patch
-             * @description The RFC 6902 operations applied to the draft.
-             */
-            patch: {
-                [key: string]: unknown;
-            }[];
-            /** Summary */
-            summary: string;
-            /**
-             * Tool
-             * @description What made the change: an agent tool's name, `set_theme` or `undo`.
-             */
-            tool: string;
-            /**
-             * Undoes
-             * @description On an undo's row, the change it undid.
-             */
-            undoes: number | null;
-        };
-        /** ChangeOut */
-        zm_api__release_change__ChangeOut: {
-            /** Changed */
-            changed: {
-                [key: string]: components["schemas"]["EntryOut"];
-            };
-            /** Checked At */
-            checked_at: string | null;
-            /** Closed At */
-            closed_at: string | null;
-            /** Codes */
-            codes: string[] | null;
-            /**
-             * Counts
-             * @description What the worker's last pass found, per outcome.
-             */
-            counts: {
-                [key: string]: number;
-            };
-            /** Created At */
-            created_at: string | null;
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /**
-             * Moved
-             * @description Sites its finished moves took to `to_version`.
-             */
-            moved: number;
-            /**
-             * Moving
-             * @description Sites in its running move.
-             */
-            moving: number;
-            /**
-             * Next Check At
-             * Format: date-time
-             */
-            next_check_at: string;
-            /** Sites */
-            sites: {
-                [key: string]: components["schemas"]["EntryOut"];
-            };
-            /**
-             * Started As
-             * @description null: opened by a publish with "Move running sites".
-             */
-            started_as: ("owner" | "admin") | null;
-            /** Started By */
-            started_by: string | null;
-            /**
-             * Status
-             * @enum {string}
-             */
-            status: "open" | "done" | "stopped" | "superseded";
-            /** To Version */
-            to_version: number;
-        };
     };
     responses: never;
     parameters: never;
@@ -10234,7 +10234,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["zm_api__release_change__ChangeOut"];
+                    "application/json": components["schemas"]["ReleaseChangeOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -10267,7 +10267,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["zm_api__release_change__ChangeOut"];
+                    "application/json": components["schemas"]["ReleaseChangeOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -13918,7 +13918,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["zm_api__drafts__ChangeOut"][];
+                    "application/json": components["schemas"]["ChangeOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -15057,7 +15057,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["zm_api__release_change__ChangeOut"];
+                    "application/json": components["schemas"]["ReleaseChangeOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -15092,7 +15092,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["zm_api__release_change__ChangeOut"];
+                    "application/json": components["schemas"]["ReleaseChangeOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

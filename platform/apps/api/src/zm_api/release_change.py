@@ -401,7 +401,7 @@ class NotRunOut(BaseModel):
 
 
 class AskedOut(BaseModel):
-    """A field asked of the moving sites as missing details once they moved (#424)."""
+    """A field asked of the moving sites as missing details once they moved (issue 424)."""
 
     label: str
     sites: list[str]
@@ -427,7 +427,7 @@ class EntryOut(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
 
-class ChangeOut(BaseModel):
+class ReleaseChangeOut(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
     id: UUID
@@ -463,7 +463,7 @@ class OverviewOut(BaseModel):
     """The active release; null before the first publish."""
     older: list[OlderOut]
     """Running sites per older release, oldest first."""
-    change: ChangeOut | None
+    change: ReleaseChangeOut | None
     """The open release change, else the last one."""
     moves: list[MoveOut]
     """The moves of that change, newest first."""
@@ -606,7 +606,7 @@ def _entry(choice: str, by: UUID, as_: As) -> dict[str, Any]:
     return {"choice": choice, "by": str(by), "as": as_, "at": datetime.now(UTC).isoformat()}
 
 
-async def open_change(ctx: ClientContext, body: ChangeIn, by: UUID, as_: As) -> ChangeOut:
+async def open_change(ctx: ClientContext, body: ChangeIn, by: UUID, as_: As) -> ReleaseChangeOut:
     """Opens the change after sorting once more (what the confirmation showed): 409 when one is
     open, or when nothing runs on an older release."""
     if as_ == "admin":
@@ -650,7 +650,7 @@ async def open_change(ctx: ClientContext, body: ChangeIn, by: UUID, as_: As) -> 
     return _change_out(_change(row), 0, 0)
 
 
-async def edit_change(ctx: ClientContext, body: ChangePatch, by: UUID, as_: As) -> ChangeOut:
+async def edit_change(ctx: ClientContext, body: ChangePatch, by: UUID, as_: As) -> ReleaseChangeOut:
     """Edits the open change's scope or choices; the worker looks at it on its next pass."""
     async with ctx.db.begin() as conn:
         change = await _open(conn, lock=True)
@@ -705,8 +705,8 @@ async def stop(ctx: ClientContext) -> None:
         )
 
 
-def _change_out(change: Change, moved: int, moving: int) -> ChangeOut:
-    return ChangeOut(
+def _change_out(change: Change, moved: int, moving: int) -> ReleaseChangeOut:
+    return ReleaseChangeOut(
         **{
             **change.__dict__,
             "changed": {k: EntryOut.model_validate(v) for k, v in change.changed.items()},
@@ -796,7 +796,7 @@ async def post_owner_preview(client_id: UUID, body: ChangeIn, ctx: OwnedClient) 
 @owner_routes.post(OWNER, status_code=201)
 async def post_owner_change(
     client_id: UUID, body: ChangeIn, ctx: OwnedClient, owner: OwnerCtx
-) -> ChangeOut:
+) -> ReleaseChangeOut:
     """Open a release change: the worker moves the sites from its next pass."""
     return await open_change(ctx, body, owner.owner_id, "owner")
 
@@ -804,7 +804,7 @@ async def post_owner_change(
 @owner_routes.patch(OWNER)
 async def patch_owner_change(
     client_id: UUID, body: ChangePatch, ctx: OwnedClient, owner: OwnerCtx
-) -> ChangeOut:
+) -> ReleaseChangeOut:
     return await edit_change(ctx, body, owner.owner_id, "owner")
 
 
@@ -837,12 +837,12 @@ async def post_preview(body: ChangeIn, ctx: ClientCtx) -> PreviewOut:
 
 
 @routes.post(ADMIN, status_code=201)
-async def post_change(body: ChangeIn, ctx: ClientCtx, uid: AdminId) -> ChangeOut:
+async def post_change(body: ChangeIn, ctx: ClientCtx, uid: AdminId) -> ReleaseChangeOut:
     return await open_change(ctx, body, uid, "admin")
 
 
 @routes.patch(ADMIN)
-async def patch_change(body: ChangePatch, ctx: ClientCtx, uid: AdminId) -> ChangeOut:
+async def patch_change(body: ChangePatch, ctx: ClientCtx, uid: AdminId) -> ReleaseChangeOut:
     return await edit_change(ctx, body, uid, "admin")
 
 

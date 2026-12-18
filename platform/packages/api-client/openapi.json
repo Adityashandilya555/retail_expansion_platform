@@ -471,7 +471,7 @@
         "type": "object"
       },
       "AskedOut": {
-        "description": "A field asked of the moving sites as missing details once they moved (#424).",
+        "description": "A field asked of the moving sites as missing details once they moved (issue 424).",
         "properties": {
           "label": {
             "title": "Label",
@@ -1822,6 +1822,97 @@
           }
         },
         "title": "ChangeIn",
+        "type": "object"
+      },
+      "ChangeOut": {
+        "properties": {
+          "after_sha256": {
+            "description": "The sha256 of the draft it left, over jsonb's text form.",
+            "title": "After Sha256",
+            "type": "string"
+          },
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "author_owner_id": {
+            "format": "uuid",
+            "title": "Author Owner Id",
+            "type": "string"
+          },
+          "change_request_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change Request Id"
+          },
+          "conversation_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversation Id"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "patch": {
+            "description": "The RFC 6902 operations applied to the draft.",
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Patch",
+            "type": "array"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "tool": {
+            "description": "What made the change: an agent tool's name, `set_theme` or `undo`.",
+            "title": "Tool",
+            "type": "string"
+          },
+          "undoes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On an undo's row, the change it undid.",
+            "title": "Undoes"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "author_owner_id",
+          "conversation_id",
+          "change_request_id",
+          "tool",
+          "patch",
+          "summary",
+          "undoes",
+          "after_sha256"
+        ],
+        "title": "ChangeOut",
         "type": "object"
       },
       "ChangePatch": {
@@ -7118,7 +7209,7 @@
           "change": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/zm_api__release_change__ChangeOut"
+                "$ref": "#/components/schemas/ReleaseChangeOut"
               },
               {
                 "type": "null"
@@ -8496,6 +8587,163 @@
           "note"
         ],
         "title": "RejectIn",
+        "type": "object"
+      },
+      "ReleaseChangeOut": {
+        "properties": {
+          "changed": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EntryOut"
+            },
+            "title": "Changed",
+            "type": "object"
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "closed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closed At"
+          },
+          "codes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codes"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "What the worker's last pass found, per outcome.",
+            "title": "Counts",
+            "type": "object"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "moved": {
+            "description": "Sites its finished moves took to `to_version`.",
+            "title": "Moved",
+            "type": "integer"
+          },
+          "moving": {
+            "description": "Sites in its running move.",
+            "title": "Moving",
+            "type": "integer"
+          },
+          "next_check_at": {
+            "format": "date-time",
+            "title": "Next Check At",
+            "type": "string"
+          },
+          "sites": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/EntryOut"
+            },
+            "title": "Sites",
+            "type": "object"
+          },
+          "started_as": {
+            "anyOf": [
+              {
+                "enum": [
+                  "owner",
+                  "admin"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "null: opened by a publish with \"Move running sites\".",
+            "title": "Started As"
+          },
+          "started_by": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started By"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "done",
+              "stopped",
+              "superseded"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "to_version": {
+            "title": "To Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "to_version",
+          "codes",
+          "changed",
+          "sites",
+          "started_by",
+          "started_as",
+          "status",
+          "next_check_at",
+          "counts",
+          "checked_at",
+          "created_at",
+          "closed_at",
+          "moved",
+          "moving"
+        ],
+        "title": "ReleaseChangeOut",
         "type": "object"
       },
       "ReleaseOut": {
@@ -12071,254 +12319,6 @@
         ],
         "title": "WorkspaceOut",
         "type": "object"
-      },
-      "zm_api__drafts__ChangeOut": {
-        "properties": {
-          "after_sha256": {
-            "description": "The sha256 of the draft it left, over jsonb's text form.",
-            "title": "After Sha256",
-            "type": "string"
-          },
-          "at": {
-            "format": "date-time",
-            "title": "At",
-            "type": "string"
-          },
-          "author_owner_id": {
-            "format": "uuid",
-            "title": "Author Owner Id",
-            "type": "string"
-          },
-          "change_request_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Change Request Id"
-          },
-          "conversation_id": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Conversation Id"
-          },
-          "id": {
-            "title": "Id",
-            "type": "integer"
-          },
-          "patch": {
-            "description": "The RFC 6902 operations applied to the draft.",
-            "items": {
-              "additionalProperties": true,
-              "type": "object"
-            },
-            "title": "Patch",
-            "type": "array"
-          },
-          "summary": {
-            "title": "Summary",
-            "type": "string"
-          },
-          "tool": {
-            "description": "What made the change: an agent tool's name, `set_theme` or `undo`.",
-            "title": "Tool",
-            "type": "string"
-          },
-          "undoes": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "On an undo's row, the change it undid.",
-            "title": "Undoes"
-          }
-        },
-        "required": [
-          "id",
-          "at",
-          "author_owner_id",
-          "conversation_id",
-          "change_request_id",
-          "tool",
-          "patch",
-          "summary",
-          "undoes",
-          "after_sha256"
-        ],
-        "title": "ChangeOut",
-        "type": "object"
-      },
-      "zm_api__release_change__ChangeOut": {
-        "properties": {
-          "changed": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/EntryOut"
-            },
-            "title": "Changed",
-            "type": "object"
-          },
-          "checked_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Checked At"
-          },
-          "closed_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Closed At"
-          },
-          "codes": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Codes"
-          },
-          "counts": {
-            "additionalProperties": {
-              "type": "integer"
-            },
-            "description": "What the worker's last pass found, per outcome.",
-            "title": "Counts",
-            "type": "object"
-          },
-          "created_at": {
-            "anyOf": [
-              {
-                "format": "date-time",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Created At"
-          },
-          "id": {
-            "format": "uuid",
-            "title": "Id",
-            "type": "string"
-          },
-          "moved": {
-            "description": "Sites its finished moves took to `to_version`.",
-            "title": "Moved",
-            "type": "integer"
-          },
-          "moving": {
-            "description": "Sites in its running move.",
-            "title": "Moving",
-            "type": "integer"
-          },
-          "next_check_at": {
-            "format": "date-time",
-            "title": "Next Check At",
-            "type": "string"
-          },
-          "sites": {
-            "additionalProperties": {
-              "$ref": "#/components/schemas/EntryOut"
-            },
-            "title": "Sites",
-            "type": "object"
-          },
-          "started_as": {
-            "anyOf": [
-              {
-                "enum": [
-                  "owner",
-                  "admin"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "null: opened by a publish with \"Move running sites\".",
-            "title": "Started As"
-          },
-          "started_by": {
-            "anyOf": [
-              {
-                "format": "uuid",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Started By"
-          },
-          "status": {
-            "enum": [
-              "open",
-              "done",
-              "stopped",
-              "superseded"
-            ],
-            "title": "Status",
-            "type": "string"
-          },
-          "to_version": {
-            "title": "To Version",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "id",
-          "to_version",
-          "codes",
-          "changed",
-          "sites",
-          "started_by",
-          "started_as",
-          "status",
-          "next_check_at",
-          "counts",
-          "checked_at",
-          "created_at",
-          "closed_at",
-          "moved",
-          "moving"
-        ],
-        "title": "ChangeOut",
-        "type": "object"
       }
     }
   },
@@ -14192,7 +14192,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/zm_api__release_change__ChangeOut"
+                  "$ref": "#/components/schemas/ReleaseChangeOut"
                 }
               }
             },
@@ -14231,7 +14231,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/zm_api__release_change__ChangeOut"
+                  "$ref": "#/components/schemas/ReleaseChangeOut"
                 }
               }
             },
@@ -19994,7 +19994,7 @@
               "application/json": {
                 "schema": {
                   "items": {
-                    "$ref": "#/components/schemas/zm_api__drafts__ChangeOut"
+                    "$ref": "#/components/schemas/ChangeOut"
                   },
                   "title": "Response List Changes Owner Clients  Client Id  Draft Changes Get",
                   "type": "array"
@@ -21809,7 +21809,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/zm_api__release_change__ChangeOut"
+                  "$ref": "#/components/schemas/ReleaseChangeOut"
                 }
               }
             },
@@ -21861,7 +21861,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/zm_api__release_change__ChangeOut"
+                  "$ref": "#/components/schemas/ReleaseChangeOut"
                 }
               }
             },
