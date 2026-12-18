@@ -835,3 +835,13 @@ def test_regions_and_roles_are_personas_by_header_and_listed_for_the_owner(
     for bad in ("legal:2@north", "legal:2+nobody", "legal:2@West"):
         out = api.get("/app/me", headers={**preview_, "X-Preview-As": bad})
         assert out.status_code == 422, bad
+
+
+def test_a_dataset_never_makes_more_than_its_cap_per_flow() -> None:
+    """Whatever a caller asks (the rehearsal's sample sites check 1..50 themselves), the work is
+    bounded here too."""
+    doc = preview.build("pilot-local", matrix_retail()).workflow
+    flows = len(tasks.flat_flows(doc))
+    big = preview_mock.dataset("pilot-local", doc, 0, DAY.date(), 10_000)
+    assert len(big.cases) == flows * preview_mock.MAX_PER_FLOW
+    assert len(preview_mock.dataset("pilot-local", doc, 0, DAY.date(), -5).cases) == flows
