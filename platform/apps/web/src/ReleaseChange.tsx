@@ -243,7 +243,7 @@ function Section({ overview, open }: { overview: Overview; open: Change | null }
         </Group>
       </Radio.Group>
       {mode === "choose" && (
-        <MultiSelect label="Sites" placeholder={known.size > 0 ? "Pick sites" : "Loading the sites…"} data={[...known].sort()} value={picked} onChange={setPicked} searchable clearable maw={520} />
+        <MultiSelect label="Sites" placeholder={known.size > 0 ? "Pick sites" : "Loading the sites…"} data={[...known].sort((a, b) => a.localeCompare(b))} value={picked} onChange={setPicked} searchable clearable maw={520} />
       )}
       {!reviewed ? (
         <Group>
