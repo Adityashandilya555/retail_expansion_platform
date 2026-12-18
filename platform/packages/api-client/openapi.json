@@ -205,6 +205,9 @@
             "title": "Flows",
             "type": "array"
           },
+          "locale": {
+            "$ref": "#/components/schemas/UiLocale"
+          },
           "nav": {
             "items": {
               "$ref": "#/components/schemas/NavItem"
@@ -228,7 +231,8 @@
           "release",
           "nav",
           "pages",
-          "flows"
+          "flows",
+          "locale"
         ],
         "title": "AppUi",
         "type": "object"
@@ -1571,6 +1575,25 @@
         "title": "CaseIn",
         "type": "object"
       },
+      "CaseNouns": {
+        "description": "What the client calls its cases, lower case, for the console's words about them (\"running\nsites\"): its one flow's labels, or \"case\"/\"cases\" with several (`case_nouns`).",
+        "properties": {
+          "many": {
+            "title": "Many",
+            "type": "string"
+          },
+          "one": {
+            "title": "One",
+            "type": "string"
+          }
+        },
+        "required": [
+          "one",
+          "many"
+        ],
+        "title": "CaseNouns",
+        "type": "object"
+      },
       "CaseOut": {
         "properties": {
           "code": {
@@ -2481,6 +2504,16 @@
       "ClientOverview": {
         "description": "Counts and status only (PRODUCT.md, owner step 8): never a person's name or email, nor a\nform value. The console names the client from `GET /owner/clients`.",
         "properties": {
+          "case_nouns": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CaseNouns"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "cases_in_progress": {
             "anyOf": [
               {
@@ -2567,6 +2600,7 @@
           "cases_in_progress",
           "needs_attention",
           "last_release",
+          "case_nouns",
           "health"
         ],
         "title": "ClientOverview",
@@ -6706,6 +6740,76 @@
       "NavItem": {
         "additionalProperties": false,
         "properties": {
+          "icon": {
+            "anyOf": [
+              {
+                "enum": [
+                  "badge-check",
+                  "banknote",
+                  "boxes",
+                  "briefcase",
+                  "building-2",
+                  "calendar",
+                  "camera",
+                  "car",
+                  "chart-column",
+                  "clipboard-check",
+                  "factory",
+                  "file-check",
+                  "file-signature",
+                  "file-text",
+                  "flag",
+                  "folder",
+                  "gavel",
+                  "globe",
+                  "graduation-cap",
+                  "hammer",
+                  "handshake",
+                  "hard-hat",
+                  "heart-pulse",
+                  "house",
+                  "inbox",
+                  "key",
+                  "landmark",
+                  "layout-dashboard",
+                  "leaf",
+                  "list-checks",
+                  "mail",
+                  "map-pin",
+                  "package",
+                  "paint-roller",
+                  "palette",
+                  "pen-tool",
+                  "phone",
+                  "plane",
+                  "receipt",
+                  "rocket",
+                  "ruler",
+                  "scale",
+                  "search",
+                  "settings",
+                  "shield-check",
+                  "shopping-cart",
+                  "stethoscope",
+                  "store",
+                  "truck",
+                  "user-check",
+                  "users",
+                  "utensils",
+                  "wallet",
+                  "warehouse",
+                  "wrench",
+                  "zap"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its menu icon, picked for what the page shows; unset: the label's initial when the menu is\ncollapsed.",
+            "title": "Icon"
+          },
           "label": {
             "maxLength": 200,
             "minLength": 1,
@@ -11267,6 +11371,10 @@
             "title": "Case Label",
             "type": "string"
           },
+          "case_label_plural": {
+            "title": "Case Label Plural",
+            "type": "string"
+          },
           "document_fields": {
             "default": [],
             "items": {
@@ -11274,6 +11382,10 @@
             },
             "title": "Document Fields",
             "type": "array"
+          },
+          "icon": {
+            "title": "Icon",
+            "type": "string"
           },
           "key": {
             "title": "Key",
@@ -11320,12 +11432,43 @@
           "key",
           "name",
           "case_label",
+          "case_label_plural",
+          "icon",
           "case_code",
           "stages",
           "start_fields",
           "start_form"
         ],
         "title": "UiFlow",
+        "type": "object"
+      },
+      "UiLocale": {
+        "description": "How the client writes money, numbers and dates (`org.locale`, defaults filled in) and the\ntimezone its dates are in (`org.calendar`): the app formats with these, never its own.",
+        "properties": {
+          "country": {
+            "title": "Country",
+            "type": "string"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "number_format": {
+            "title": "Number Format",
+            "type": "string"
+          },
+          "timezone": {
+            "title": "Timezone",
+            "type": "string"
+          }
+        },
+        "required": [
+          "currency",
+          "number_format",
+          "country",
+          "timezone"
+        ],
+        "title": "UiLocale",
         "type": "object"
       },
       "UiOption": {
@@ -16024,7 +16167,7 @@
     },
     "/app/kpis": {
       "get": {
-        "description": "The active release's KPIs the user may see (each KPI's `visible_to`; without one, every\nuser), those named in `keys` only when given, over `range`: `12m` is this month and the 11\nbefore, `8w` this week and the 7 before, months and weeks in `tz` (the client's,\nAsia/Kolkata). Over whose cases (`scope`) is what the client's `kpi_scope` allows, 403\notherwise: `viewer` (the default), `mine` only, the cases the user's scope admits (S3-D4), as\ntheir case list; `client`, every case only; `switchable`, any of `mine` (the default),\n`department` (the cases that reached one of the user's departments) and `client`. A KPI's own\n`scope` pins it. Counts and durations only, from the client's stage history, read at most\nonce per 5 minutes per client and cut to the user on every request: nothing of one user's is\nkept. Under a preview token (S2-08): the draft's KPIs over the mock cases' history (S3-42),\ncut to the persona as its case list is.",
+        "description": "The active release's KPIs the user may see (each KPI's `visible_to`; without one, every\nuser), those named in `keys` only when given, over `range`: `12m` is this month and the 11\nbefore, `8w` this week and the 7 before, months and weeks in `tz`, else the client's\n(`org.calendar.timezone`, DEFAULT_TIMEZONE unset). Over whose cases (`scope`) is what the\nclient's `kpi_scope` allows, 403 otherwise: `viewer` (the default), `mine` only, the cases the\nuser's scope admits (S3-D4), as their case list; `client`, every case only; `switchable`, any of\n`mine` (the default), `department` (the cases that reached one of the user's departments) and\n`client`. A KPI's own `scope` pins it. Counts and durations only, from the client's stage\nhistory, read at most once per 5 minutes per client and cut to the user on every request:\nnothing of one user's is kept. Under a preview token (S2-08): the draft's KPIs over the mock\ncases' history (S3-42), cut to the persona as its case list is.",
         "operationId": "get_kpis_app_kpis_get",
         "parameters": [
           {
@@ -16057,16 +16200,22 @@
             }
           },
           {
-            "description": "IANA time zone of the months.",
+            "description": "IANA time zone of the months; none: the client's.",
             "in": "query",
             "name": "tz",
             "required": false,
             "schema": {
-              "default": "Asia/Kolkata",
-              "description": "IANA time zone of the months.",
-              "maxLength": 64,
-              "title": "Tz",
-              "type": "string"
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "IANA time zone of the months; none: the client's.",
+              "title": "Tz"
             }
           },
           {

@@ -1,19 +1,18 @@
 import { Text } from "@mantine/core";
 import { useEffect, useRef } from "react";
+import { moneyFormat, numberFormat } from "./locale";
 import { motionOff, useMotionLevel } from "./motion";
 import { MOTION } from "./theme";
 
-/** Indian grouping (12,34,567); `currency` adds ₹; `compact` shortens for cards (S3-40): ₹1.2Cr,
- * ₹12.5L, one decimal at most. Empty values render as an em dash. */
+/** In the client's number format (`locale.ts`: 12,34,567 for en-IN); `currency` adds its currency; `compact` shortens
+ * for cards (S3-40): ₹1.2Cr, ₹12.5L under en-IN, $1.2M under en-US, one decimal at most. Empty values render as an em
+ * dash. */
 export function formatNum(value: number | null | undefined, { currency = false, decimals = 0, compact = false } = {}): string {
   if (value === null || value === undefined || Number.isNaN(value)) return "—";
-  return new Intl.NumberFormat("en-IN", {
-    style: currency ? "currency" : "decimal",
-    currency: "INR",
-    ...(compact
-      ? { notation: "compact", maximumFractionDigits: 1 }
-      : { minimumFractionDigits: decimals, maximumFractionDigits: decimals }),
-  }).format(value);
+  const options: Intl.NumberFormatOptions = compact
+    ? { notation: "compact", maximumFractionDigits: 1 }
+    : { minimumFractionDigits: decimals, maximumFractionDigits: decimals };
+  return (currency ? moneyFormat(options) : numberFormat(options)).format(value);
 }
 
 const isNumber = (value: number | null | undefined): value is number => typeof value === "number" && !Number.isNaN(value);

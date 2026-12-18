@@ -138,13 +138,19 @@ function publishing(overview: unknown) {
 
 const overview = [
   { id: "other", slug: "other", status: "ready", cases_in_progress: [{ flow: "store_launch", count: 9 }] },
-  { id: CLIENT, slug: "shop", status: "ready", cases_in_progress: [{ flow: "store_launch", count: 2 }, { flow: "kiosk", count: 1 }] },
+  {
+    id: CLIENT,
+    slug: "shop",
+    status: "ready",
+    cases_in_progress: [{ flow: "store_launch", count: 2 }, { flow: "kiosk", count: 1 }],
+    case_nouns: { one: "site", many: "sites" },
+  },
 ];
 
 test("issue 333: Move running sites is checked by default, says how many run, and is sent with Publish", async () => {
   const posted = publishing(overview);
   const dialog = await screen.findByRole("dialog", { name: "Publish v3?" });
-  const box = within(dialog).getByRole("checkbox", { name: "Move running sites to this release" }) as HTMLInputElement;
+  const box = await within(dialog).findByRole("checkbox", { name: "Move running sites to this release" }) as HTMLInputElement;
   expect(box.checked).toBe(true);
   expect(
     await within(dialog).findByText("3 running sites; any that can't move stay on their release and are listed under Running sites."),
@@ -160,8 +166,9 @@ test("issue 333: unchecked, Publish leaves running sites on their release", asyn
   const posted = publishing(null);
   const dialog = await screen.findByRole("dialog", { name: "Publish v3?" });
   const user = userEvent.setup();
-  await user.click(within(dialog).getByRole("checkbox", { name: "Move running sites to this release" }));
-  expect(within(dialog).getByText(/Running sites stay on their release/)).toBeDefined();
+  // the overview didn't answer: the client's nouns aren't known, so neutral words
+  await user.click(await within(dialog).findByRole("checkbox", { name: "Move running cases to this release" }));
+  expect(within(dialog).getByText(/Running cases stay on their release/)).toBeDefined();
   const publish = within(dialog).getByRole("button", { name: "Publish" }) as HTMLButtonElement;
   await waitFor(() => expect(publish.disabled).toBe(false));
   await user.click(publish);
@@ -169,8 +176,11 @@ test("issue 333: unchecked, Publish leaves running sites on their release", asyn
 });
 
 test("issue 333: the note without a count, and no box before the first release", () => {
-  expect(moveNote(null)).toBe("Running sites that move cleanly follow it; any that can't move stay on their release and are listed under Running sites.");
-  expect(moveNote(1)).toBe("1 running site; any that can't move stay on their release and are listed under Running sites.");
+  const sites = { one: "site", many: "sites" };
+  expect(moveNote(null, sites)).toBe("Running sites that move cleanly follow it; any that can't move stay on their release and are listed under Running sites.");
+  expect(moveNote(1, sites)).toBe("1 running site; any that can't move stay on their release and are listed under Running sites.");
+  // a client whose nouns aren't known yet, or with several flows: neutral words, never "sites"
+  expect(moveNote(2)).toBe("2 running cases; any that can't move stay on their release and are listed under Running cases.");
   expect(runningSites(undefined, CLIENT)).toBeNull();
   expect(runningSites([{ ...overview[1], cases_in_progress: null }] as never, CLIENT)).toBeNull();
 });

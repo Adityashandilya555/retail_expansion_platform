@@ -16,6 +16,7 @@ from jsonschema import Draft202012Validator
 from pydantic import TypeAdapter
 
 from zm_schema.conditions import evaluate
+from zm_schema.countries import INDIA
 from zm_schema.models import Condition
 
 _CONDITION: TypeAdapter[Any] = TypeAdapter(Condition)
@@ -51,8 +52,13 @@ def submission_errors(
                 out.setdefault(_pointer([*at, p]), "Not a field of this form")
         elif e.validator in ("minLength", "minItems") and e.validator_value == 1:
             out.setdefault(_pointer(at), "Required")
-        elif e.validator == "pattern" and at[-1:] == ["pin"]:  # an address's PIN (S3-55)
-            out.setdefault(_pointer(at), "Enter a 6-digit PIN code")
+        elif e.validator == "pattern" and at[-1:] == ["pin"]:  # an address's postal code (S3-55)
+            # a form compiled before countries (S3-55's) has neither: an Indian PIN code
+            title = e.schema.get("title")
+            message = e.schema.get("x-zm-message") or (
+                f"Enter a valid {str(title).lower()}" if title else INDIA.postal_message
+            )
+            out.setdefault(_pointer(at), message)
         elif e.validator == "format" and e.validator_value == "date":
             out.setdefault(_pointer(at), "Enter a valid date")
         elif e.validator == "enum":

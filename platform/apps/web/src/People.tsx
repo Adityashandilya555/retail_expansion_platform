@@ -11,6 +11,7 @@ import { Plus, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useSearchParams } from "react-router";
 import { api } from "./session";
+import { caseNouns } from "./nouns";
 
 type UserOut = components["schemas"]["UserOut"];
 type InviteOut = components["schemas"]["InviteOut"];
@@ -155,7 +156,7 @@ function MembershipsInput({
               <Group gap="xs">
                 <StatusPill tone="warning">Not in the live release</StatusPill>
                 <Text size="xs" c="dimmed">
-                  Kept until you remove it: open steps of sites still on an older release stay theirs.
+                  {`Kept until you remove it: open steps of ${caseNouns().many} still on an older release stay theirs.`}
                 </Text>
               </Group>
             )}

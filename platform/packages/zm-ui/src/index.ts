@@ -18,7 +18,8 @@ export { PresetPicker } from "./PresetPicker";
 export { PRESET_DESCRIPTIONS } from "./presetCopy";
 export { RepairDialog, type RepairPreview } from "./RepairDialog";
 export { StageIcon, StageTracker, type Stage, type StageState } from "./StageTracker";
-export { STAGE_ICONS, stageIcon } from "./stageIcons";
+export { ICONS, STAGE_ICONS, iconFor, stageIcon } from "./stageIcons";
+export { DEFAULT_LOCALE, currencySymbol, dateFormat, getLocale, moneyFormat, numberFormat, setLocale, usesLakh, type Locale } from "./locale";
 export { CountPill, StatusPill, type StatusTone } from "./StatusPill";
 export {
   ACCENTS,

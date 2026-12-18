@@ -36,20 +36,34 @@ export type FormSchema = {
 export type FieldError = { path: string; message: string };
 
 /** Shared with @zm/blocks (manifest props). `strictTypes` off: compiled `then` branches carry `minLength` without `type`. */
-export const ajv = new Ajv2020({ allErrors: true, strictTypes: false });
+export const ajv = new Ajv2020({
+  allErrors: true,
+  strictTypes: false,
+  verbose: true,
+}); // verbose: an error's schema, for `x-zm-message`
 addFormats(ajv);
-ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit"]);
+ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit", "x-zm-message", "x-zm-numeric"]);
 
 const escape = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
+
+/** What a postal code that doesn't match its country's pattern is told: the compiled schema's message, else "Enter a
+ * valid <its name>", else (a form compiled before countries) India's, as `zm_schema.forms` says it. */
+function postalMessage(schema: unknown): string {
+  const s = (schema ?? {}) as { title?: string; "x-zm-message"?: string };
+  return s["x-zm-message"] ?? (s.title ? `Enter a valid ${s.title.toLowerCase()}` : "Enter a 6-digit PIN code");
+}
 
 function toFieldError(e: ErrorObject): FieldError | null {
   const p = e.params as { missingProperty?: string; additionalProperty?: string; limit?: number };
   if (e.keyword === "if") return null; // the failing `then` branch is reported on its own
   if (e.keyword === "required") return { path: `${e.instancePath}/${escape(p.missingProperty ?? "")}`, message: "Required" };
   if (e.keyword === "additionalProperties")
-    return { path: `${e.instancePath}/${escape(p.additionalProperty ?? "")}`, message: "Not a field of this form" };
+    return {
+      path: `${e.instancePath}/${escape(p.additionalProperty ?? "")}`,
+      message: "Not a field of this form",
+    };
   if ((e.keyword === "minLength" || e.keyword === "minItems") && p.limit === 1) return { path: e.instancePath, message: "Required" };
-  if (e.keyword === "pattern" && e.instancePath.endsWith("/pin")) return { path: e.instancePath, message: "Enter a 6-digit PIN code" }; // an address's (S3-55)
+  if (e.keyword === "pattern" && e.instancePath.endsWith("/pin")) return { path: e.instancePath, message: postalMessage(e.parentSchema) }; // an address's (S3-55)
   if (e.keyword === "format" && e.params.format === "date") return { path: e.instancePath, message: "Enter a valid date" };
   if (e.keyword === "enum") return { path: e.instancePath, message: "Choose one of the options" };
   return { path: e.instancePath, message: e.message ?? "Invalid" };

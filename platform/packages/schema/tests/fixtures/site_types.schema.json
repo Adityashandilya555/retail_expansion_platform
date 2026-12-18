@@ -95,7 +95,10 @@
         },
         "pin": {
           "pattern": "^[1-9][0-9]{5}$",
-          "type": "string"
+          "title": "PIN code",
+          "type": "string",
+          "x-zm-message": "Enter a 6-digit PIN code",
+          "x-zm-numeric": true
         },
         "state": {
           "enum": [
@@ -136,6 +139,7 @@
             "Lakshadweep",
             "Puducherry"
           ],
+          "title": "State",
           "type": "string"
         },
         "text": {

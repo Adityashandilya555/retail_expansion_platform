@@ -39,6 +39,7 @@ const OVERVIEW: ClientOverview[] = [
     ],
     needs_attention: 2,
     last_release: { version: 3, published_at: AT },
+    case_nouns: { one: "site", many: "sites" },
     health: { operaton: up(12.5), db: up(3.1) },
   },
   {
@@ -49,9 +50,10 @@ const OVERVIEW: ClientOverview[] = [
     cases_in_progress: null,
     needs_attention: null,
     last_release: null,
+    case_nouns: null,
     health: { operaton: down, db: up(2) },
   },
-  { id: ids.newco, slug: "new-co", status: "provisioning", users: null, cases_in_progress: null, needs_attention: null, last_release: null, health: null },
+  { id: ids.newco, slug: "new-co", status: "provisioning", users: null, cases_in_progress: null, needs_attention: null, last_release: null, case_nouns: null, health: null },
 ];
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });

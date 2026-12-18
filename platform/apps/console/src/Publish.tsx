@@ -9,6 +9,7 @@ import type { components } from "@zm/api-client";
 import { Notice, notifyError, notifyInfo } from "@zm/ui";
 import { useState } from "react";
 import { api, must } from "./session";
+import { CASES, cap, nounsOf, useCaseNouns, type CaseNouns } from "./nouns";
 
 type DraftDiff = components["schemas"]["DraftDiff"];
 type KeyChanges = components["schemas"]["KeyChanges"];
@@ -41,16 +42,18 @@ export function summary(diff: DraftDiff): string[] {
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** The client's running sites, from the dashboard's overview (issue 333); null when it doesn't know. */
+/** The client's running cases, from the dashboard's overview (issue 333); null when it doesn't know. */
 export function runningSites(overview: ClientOverview[] | undefined, clientId: string): number | null {
   const flows = (Array.isArray(overview) ? overview : []).find((c) => c.id === clientId)?.cases_in_progress;
   return flows ? flows.reduce((n, f) => n + f.count, 0) : null;
 }
 
 /** The note under "Move running sites to this release": the exact result is the move itself (plans need the release). */
-export function moveNote(running: number | null): string {
-  const rest = "any that can't move stay on their release and are listed under Running sites";
-  return running === null ? `Running sites that move cleanly follow it; ${rest}.` : `${count(running, "running site", "running sites")}; ${rest}.`;
+export function moveNote(running: number | null, nouns: CaseNouns = CASES): string {
+  const rest = `any that can't move stay on their release and are listed under Running ${nouns.many}`;
+  return running === null
+    ? `Running ${nouns.many} that move cleanly follow it; ${rest}.`
+    : `${count(running, `running ${nouns.one}`, `running ${nouns.many}`)}; ${rest}.`;
 }
 
 /** One line per level the draft's org moves take somewhere (#332): who moves now and the open tasks that follow. */
@@ -65,6 +68,7 @@ export function moveLines(found: MovesOut): string[] {
 /** The owner's decisions the draft asks for (#66): a type change to confirm, and who a newly required field binds. */
 function Decisions({ clientId, decisions, next }: { clientId: string; decisions: FieldDecisionOut[]; next: number }) {
   const queries = useQueryClient();
+  const nouns = useCaseNouns(clientId);
   const [saving, setSaving] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
 
@@ -105,13 +109,13 @@ function Decisions({ clientId, decisions, next }: { clientId: string; decisions:
           <Radio.Group
             key={`${d.field}/required`}
             label={`${d.label} becomes required`}
-            description={`Sites started before v${next} that move to it later are asked for it only if it binds them too.`}
+            description={`${cap(nouns.many)} started before v${next} that move to it later are asked for it only if it binds them too.`}
             value={d.choice ?? d.default ?? "new_cases"}
             onChange={(v) => void decide(d, v as Choice)}
           >
             <Group mt="xs">
-              <Radio value="new_cases" label="New sites only" disabled={saving !== null} />
-              <Radio value="running_cases" label="Running sites too" disabled={saving !== null} />
+              <Radio value="new_cases" label={`New ${nouns.many} only`} disabled={saving !== null} />
+              <Radio value="running_cases" label={`Running ${nouns.many} too`} disabled={saving !== null} />
             </Group>
           </Radio.Group>
         ),
@@ -166,8 +170,9 @@ export function PublishDialog({
   const overview = useQuery({
     queryKey: ["clients", "overview"],
     queryFn: () => must(api.GET("/owner/clients/overview")),
-    enabled: opened && next > 1,
+    enabled: opened,
   });
+  const nouns = nounsOf(overview.data, clientId);
   const [moveRunning, setMoveRunning] = useState(true);
   const moved = moves.data ? moveLines(moves.data) : [];
   const stuck = moves.data?.problems ?? [];
@@ -251,15 +256,17 @@ export function PublishDialog({
         <Text size="sm">The draft is compiled and deployed to {clientName}'s own Operaton as release v{next}.</Text>
         {live > 0 ? (
           <Checkbox
-            label="Move running sites to this release"
-            description={moveNote(runningSites(overview.data, clientId))}
+            label={`Move running ${nouns.many} to this release`}
+            description={moveNote(runningSites(overview.data, clientId), nouns)}
             checked={moveRunning}
             onChange={(e) => setMoveRunning(e.currentTarget.checked)}
           />
         ) : null}
         <Text size="sm">
-          New sites start on v{next}.{" "}
-          {live > 0 && !moveRunning ? "Running sites stay on their release; they can be moved to it afterwards, under Running sites." : null}
+          {`New ${nouns.many} start on v${next}.`}{" "}
+          {live > 0 && !moveRunning
+            ? `Running ${nouns.many} stay on their release; they can be moved to it afterwards, under Running ${nouns.many}.`
+            : null}
         </Text>
 
         {diff.isError && (

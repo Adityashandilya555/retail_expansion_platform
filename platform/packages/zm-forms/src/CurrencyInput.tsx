@@ -1,15 +1,22 @@
-// A currency input (issue 338): Mantine's NumberInput with ₹ and lakh grouping that also takes the shorthand people
-// write (25 L, 2.5 cr, 50k), typed or pasted, and says the amount in words under the box. The value stays a number in
-// rupees, so what is stored and sent is unchanged. A currency field and a line item's amount both use it.
+// A currency input (issue 338): Mantine's NumberInput with the client's currency and digit grouping (`@zm/ui`
+// locale.ts: ₹ and lakh for en-IN) that also takes the shorthand people write (25 L, 2.5 cr, 50k), typed or pasted, and
+// says the amount in words under the box. The value stays a plain number in the client's currency, so what is stored
+// and sent is unchanged. A currency field and a line item's amount both use it.
 import { NumberInput, Text, type NumberInputProps } from "@mantine/core";
 import { Fragment, useRef, useState, type ClipboardEvent, type KeyboardEvent, type ReactNode } from "react";
+import { currencySymbol, usesLakh } from "@zm/ui";
 import { amountOf, amountWords, isScaleStart } from "./format";
 
 /** What a refused paste says. */
 export const AMOUNT_ERROR = "Enter an amount, like 25,00,000 or 25 L";
 
-/** How the box shows rupees: ₹ 25,00,000. */
-export const RUPEES = { prefix: "₹ ", thousandSeparator: ",", thousandsGroupStyle: "lakh" } as const;
+/** How the box shows an amount in the client's currency: "₹ 25,00,000" (INR, en-IN), "AED 2,500,000". */
+export const moneyBox = () =>
+  ({
+    prefix: `${currencySymbol()} `,
+    thousandSeparator: ",",
+    thousandsGroupStyle: usesLakh() ? "lakh" : "thousand",
+  }) as const;
 
 /** The input's description under it, help first: the parts screen readers announce with the field (not a live
  * region). Nothing when there is none, so the input isn't described by an empty element. */
@@ -80,7 +87,7 @@ export function CurrencyInput({ value, onChange, help, error, readOnly, onKeyDow
   return (
     <NumberInput
       {...props}
-      {...RUPEES}
+      {...moneyBox()}
       {...describedBy(
         help,
         amount !== null && (

@@ -13,6 +13,7 @@ import { Download, Upload } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { must } from "./People";
 import { api, type AppUi } from "./session";
+import { caseNouns } from "./nouns";
 
 type ImportOut = components["schemas"]["ImportOut"];
 type ImportMapping = components["schemas"]["ImportMapping"];
@@ -82,7 +83,10 @@ function PickFile({ ui, onDone }: { ui: AppUi | null; onDone: (found: ImportOut)
   const [what, setWhat] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const choices = [
-    ...(ui?.flows ?? []).map((f) => ({ value: `cases:${f.key}`, label: `${f.case_label}s (${f.name})` })),
+    ...(ui?.flows ?? []).map((f) => ({
+      value: `cases:${f.key}`,
+      label: `${f.case_label_plural} (${f.name})`,
+    })),
     { value: "people:", label: "People" },
     ...(lists.data ?? []).map((l) => ({ value: `list:${l.key}`, label: `List: ${l.label}` })),
   ];
@@ -500,7 +504,7 @@ function whatOf(ui: AppUi | null, i: PastImport): string {
   if (i.kind === "people") return "People";
   if (i.kind === "list") return `List: ${i.target ?? ""}`;
   const flow = ui?.flows.find((f) => f.key === i.target);
-  return flow ? `${flow.case_label}s` : (i.target ?? "");
+  return flow ? flow.case_label_plural : (i.target ?? "");
 }
 
 /** The latest imports (issue 346), each with Undo for a sites or list import that ran or was cut off midway, after a
@@ -755,7 +759,7 @@ export function Import({ ui }: { ui: AppUi | null }) {
     <Stack gap="md">
       <PageHeader
         title="Import"
-        description="Bring in sites already under way, people or list rows from a sheet. A dry run shows what each row will become; nothing is written until you import."
+        description={`Bring in ${caseNouns().many} already under way, people or list rows from a sheet. A dry run shows what each row will become; nothing is written until you import.`}
         actions={found && <Button variant="default" onClick={restart}>Start over</Button>}
       />
       <Stepper active={active} onStepClick={(to) => !locked && go(to)} allowNextStepsSelect={false} size="sm">

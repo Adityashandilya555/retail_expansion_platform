@@ -41,6 +41,9 @@ const signedInApi = (routes: Record<string, Handler>) =>
   api({
     "POST /owner/auth/refresh": () => json(TOKEN),
     "GET /owner/me": () => json(OWNER),
+    // what the client calls its cases (zm_schema.locale.case_nouns), from the dashboard's overview
+    "GET /owner/clients/overview": () =>
+      json([{ id: ID, slug: "matrix-retail", status: "ready", users: null, cases_in_progress: null, needs_attention: null, last_release: null, case_nouns: { one: "site", many: "sites" }, health: null }]),
     [`GET /owner/clients/${ID}/draft`]: () => json(draft({ theme: "quartz" })),
     [`GET /owner/clients/${ID}/draft/diff`]: () => json(NO_DIFF),
     [`GET /owner/clients/${ID}/draft/validate`]: () => json([]),

@@ -5,25 +5,16 @@
 from typing import Any
 
 from zm_compiler.release import FormSpec
+from zm_schema.countries import INDIA, address_rules
 from zm_schema.models import FieldDef, Form, ListSource, Outcome, WorkflowV1
 from zm_schema.semantics import many_files
 
 DIALECT = "https://json-schema.org/draft/2020-12/schema"
 _DATE = {"type": "string", "format": "date"}
-PIN = "^[1-9][0-9]{5}$"
+PIN = INDIA.postal_pattern
 """An Indian PIN code: six digits, the first not 0 (S3-55)."""
-STATES = [
-    *("Andhra Pradesh", "Arunachal Pradesh", "Assam", "Bihar", "Chhattisgarh", "Goa", "Gujarat"),
-    *("Haryana", "Himachal Pradesh", "Jharkhand", "Karnataka", "Kerala", "Madhya Pradesh"),
-    *("Maharashtra", "Manipur", "Meghalaya", "Mizoram", "Nagaland", "Odisha", "Punjab"),
-    *("Rajasthan", "Sikkim", "Tamil Nadu", "Telangana", "Tripura", "Uttar Pradesh"),
-    *("Uttarakhand", "West Bengal"),
-    # the union territories
-    *("Andaman and Nicobar Islands", "Chandigarh"),
-    *("Dadra and Nagar Haveli and Daman and Diu", "Delhi", "Jammu and Kashmir", "Ladakh"),
-    *("Lakshadweep", "Puducherry"),
-]
-"""India's 28 states and 8 union territories, an address's `state` (S3-55)."""
+STATES = list(INDIA.regions)
+"""India's 28 states and 8 union territories (S3-55); other countries: `zm_schema.countries`."""
 PERCENT = {"min": 0, "max": 100}
 """A percent's bounds when its `validate` sets none (S3-55)."""
 
@@ -40,7 +31,28 @@ def percent_checks(checks: dict[str, Any] | None) -> dict[str, Any]:
     return out
 
 
-def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
+def _region(country: str) -> dict[str, Any]:
+    """An address's `state` part as `country` names it, with its list when it has one."""
+    rules = address_rules(country)
+    return {"type": "string", "title": rules.region_label} | (
+        {"enum": list(rules.regions)} if rules.regions else {}
+    )
+
+
+def _postal(country: str) -> dict[str, Any]:
+    """An address's `pin` part (its postal code) as `country` writes it."""
+    rules = address_rules(country)
+    s: dict[str, Any] = {"type": "string", "title": rules.postal_label}
+    if rules.postal_pattern:
+        s["pattern"] = rules.postal_pattern
+    if rules.postal_message:
+        s["x-zm-message"] = rules.postal_message
+    if rules.postal_numeric:
+        s["x-zm-numeric"] = True
+    return s
+
+
+def field_schema(key: str, f: FieldDef, country: str = "IN") -> dict[str, Any] | None:
     """JSON Schema for one field value; `None` for display-only fields (`info`)."""
     opts = [o.id for o in f.options or []]
     t = f.type
@@ -92,8 +104,8 @@ def field_schema(key: str, f: FieldDef) -> dict[str, Any] | None:
                 "line1": {"type": "string"},
                 "line2": {"type": "string"},
                 "city": {"type": "string"},
-                "state": {"type": "string", "enum": STATES},
-                "pin": {"type": "string", "pattern": PIN},
+                "state": _region(country),
+                "pin": _postal(country),
             },
             "required": ["text"],
             "additionalProperties": False,
@@ -212,6 +224,7 @@ def build_form(
     props: dict[str, Any] = {}
     required: list[str] = []
     info: dict[str, Any] = {}  # S3-55: guidance the form shows, with no value
+    country = wf.org.locale.country if wf.org.locale else "IN"
     if form is not None:
         for section in form.sections:
             for row in section.rows:
@@ -219,7 +232,7 @@ def build_form(
                     f = wf.fields[cell.field]
                     if f.hidden or cell.field in props:
                         continue
-                    s = field_schema(cell.field, f)
+                    s = field_schema(cell.field, f, country)
                     if s is None:
                         info[cell.field] = {"title": f.label} | (
                             {"description": f.help} if f.help else {}

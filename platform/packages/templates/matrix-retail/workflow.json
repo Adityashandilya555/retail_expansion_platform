@@ -105,6 +105,7 @@
       "key": "store_launch",
       "name": "Matrix BD - Site lifecycle",
       "case_label": "Site",
+      "icon": "store",
       "case_code": {
         "pattern": "MX-{seq:4}"
       },
@@ -2319,6 +2320,7 @@
       {
         "page": "home",
         "label": "Home",
+        "icon": "layout-dashboard",
         "visible_to": [
           "*"
         ]
@@ -2326,6 +2328,7 @@
       {
         "page": "sites",
         "label": "Sites",
+        "icon": "store",
         "visible_to": [
           "*"
         ]
@@ -2333,6 +2336,7 @@
       {
         "page": "bd",
         "label": "Business development",
+        "icon": "handshake",
         "visible_to": [
           "bd",
           "management"
@@ -2341,6 +2345,7 @@
       {
         "page": "legal",
         "label": "Legal",
+        "icon": "scale",
         "visible_to": [
           "legal",
           "management"
@@ -2349,6 +2354,7 @@
       {
         "page": "design",
         "label": "Design",
+        "icon": "palette",
         "visible_to": [
           "design",
           "management"
@@ -2357,6 +2363,7 @@
       {
         "page": "pe",
         "label": "Project estimation",
+        "icon": "ruler",
         "visible_to": [
           "pe",
           "management"
@@ -2365,6 +2372,7 @@
       {
         "page": "project",
         "label": "Projects",
+        "icon": "hard-hat",
         "visible_to": [
           "project",
           "management"
@@ -2373,6 +2381,7 @@
       {
         "page": "nso",
         "label": "New store opening",
+        "icon": "clipboard-check",
         "visible_to": [
           "nso",
           "management"
@@ -2381,6 +2390,7 @@
       {
         "page": "management",
         "label": "Management",
+        "icon": "briefcase",
         "visible_to": [
           "management"
         ]

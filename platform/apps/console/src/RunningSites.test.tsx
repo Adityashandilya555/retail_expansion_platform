@@ -127,6 +127,8 @@ function draw(answers: Record<string, (r: Request, body: unknown) => Response | 
   const all: typeof answers = {
     "GET /migration/moves": () => json([]),
     "GET /release-change": () => json(nothingOlder),
+    // what this client calls its cases (zm_schema.locale.case_nouns), from the dashboard's overview
+    "GET /owner/clients/overview": () => json([{ id: CLIENT, case_nouns: { one: "site", many: "sites" } }]),
     "POST /release-change/preview": (_r, body) => json(sortFor(body as ChangeIn)),
     ...answers,
   };
@@ -156,8 +158,12 @@ const stages = () => json([{ key: "legal", name: "Legal" }, { key: "design", nam
 const repairPreview = { cancels: [{ task_id: "t1", name: "Upload 2D layout", stage: "design" }], starts: ["legal"], notes: [] };
 
 test("issue 434: the header counts the sites per older release", () => {
-  expect(headline(overview)).toBe("v5 is live. 4 sites run on older releases (v3: 3, v4: 1).");
-  expect(headline({ to_version: 5, older: [{ version: 3, sites: 1 }] })).toBe("v5 is live. 1 site runs on an older release (v3: 1).");
+  const sites = { one: "site", many: "sites" };
+  expect(headline(overview, sites)).toBe("v5 is live. 4 sites run on older releases (v3: 3, v4: 1).");
+  expect(headline({ to_version: 5, older: [{ version: 3, sites: 1 }] }, sites)).toBe("v5 is live. 1 site runs on an older release (v3: 1).");
+  // another client's words for its cases; "cases" when they aren't known
+  expect(headline(overview, { one: "work order", many: "work orders" })).toBe("v5 is live. 4 work orders run on older releases (v3: 3, v4: 1).");
+  expect(headline(overview)).toBe("v5 is live. 4 cases run on older releases (v3: 3, v4: 1).");
   expect(progress(openChange)).toBe("12 moved · 2 moving · 3 move later");
 });
 

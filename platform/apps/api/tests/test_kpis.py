@@ -583,3 +583,28 @@ def test_a_preview_role_switches_views_as_the_draft_allows(
     mine, dept, every = (opened(f"&scope={v}").json()[0] for v in ("mine", "department", "client"))
     assert mine["value"] < dept["value"] <= every["value"] == _open_cases(preview_state["draft"])
     assert dept["departments"] == ["Legal"]
+
+
+def test_without_tz_months_are_counted_in_the_client_s_calendar_zone(
+    api: TestClient,  # noqa: F811
+    vault: dict[str, Any],  # noqa: F811
+    loaded: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client's `org.calendar.timezone` (India's only by default); the reader's `tz` wins."""
+    zones: list[str] = []
+    real = kpis.answer
+
+    def answer(*args: Any) -> Any:
+        zones.append(str(args[-1]))
+        return real(*args)
+
+    monkeypatch.setattr(kpis, "answer", answer)
+    vault["levels"] = {"bd": 1}
+    assert api.get("/app/kpis", headers=bearer(token())).status_code == 200
+    wf = matrix_retail()
+    wf["org"]["calendar"] = {**(wf["org"].get("calendar") or {}), "timezone": "Europe/London"}
+    vault["release"] = release(workflow=wf)
+    assert api.get("/app/kpis", headers=bearer(token())).status_code == 200
+    assert api.get("/app/kpis?tz=Asia/Dubai", headers=bearer(token())).status_code == 200
+    assert zones == ["Asia/Kolkata", "Europe/London", "Asia/Dubai"]

@@ -1,16 +1,19 @@
 // trend_chart's numbers (S3-40), counted in the browser from GET /app/cases: cases per month that
 // reached the measure, and those planned to (a date start field ahead) in the months to come.
 import type { CaseRow, KpiValue } from "../../src/cases";
+import { dateFormat } from "@zm/ui";
 
 export type Measure = { stage_done: string } | { started: true } | { kpi: string };
 /** One month: `done` up to the current month, `planned` from it on (null where not drawn). */
 export type TrendPoint = { month: string; done: number | null; planned: number | null };
 export type Trend = { points: TrendPoint[]; total: number; planned: number; today: string };
 
-const LABEL = new Intl.DateTimeFormat("en-IN", { month: "short", year: "2-digit" });
 /** Months from `now`'s month to `at`'s: 0 this month, -1 last month, 1 next. */
 const offset = (now: Date, at: Date) => (at.getFullYear() - now.getFullYear()) * 12 + at.getMonth() - now.getMonth();
-const monthLabel = (now: Date, k: number) => LABEL.format(new Date(now.getFullYear(), now.getMonth() + k, 1));
+// in the client's number format (@zm/ui locale.ts), read when drawn: the shell sets it after this module loads
+// a month is named, not an instant: mid-month in UTC, so no timezone moves it into the next or last one
+const monthLabel = (now: Date, k: number) =>
+  dateFormat({ month: "short", year: "2-digit", timeZone: "UTC" }).format(new Date(Date.UTC(now.getFullYear(), now.getMonth() + k, 15)));
 
 /** When the case reached the measure, or null if it hasn't. */
 function reached(c: CaseRow, measure: Measure): Date | null {
@@ -63,6 +66,15 @@ export function caseTrend(cases: CaseRow[], measure: Measure, plannedField: stri
 export function kpiTrend(kpi: KpiValue | undefined, months: number, now: Date): Trend {
   const inRange = (k: number) => k <= 0 && k > -months;
   const series = (kpi?.series ?? []).filter((p) => inRange(offset(now, dateOf(p.period) ?? now)));
-  const points = series.map((p) => ({ month: LABEL.format(dateOf(p.period) ?? now), done: p.value, planned: null }));
-  return { points, total: series.reduce((a, p) => a + p.value, 0), planned: 0, today: monthLabel(now, 0) };
+  const points = series.map((p) => ({
+    month: monthLabel(now, offset(now, dateOf(p.period) ?? now)),
+    done: p.value,
+    planned: null,
+  }));
+  return {
+    points,
+    total: series.reduce((a, p) => a + p.value, 0),
+    planned: 0,
+    today: monthLabel(now, 0),
+  };
 }

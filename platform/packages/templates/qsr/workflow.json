@@ -13,6 +13,7 @@
       "key": "store_launch",
       "name": "QSR store launch",
       "case_label": "Store",
+      "icon": "store",
       "case_code": {"pattern": "QSR-{seq:4}"},
       "start": {"performers": [{"department": "bd", "level": 1, "or_above": true}], "form": "start"},
       "stages": [
@@ -128,12 +129,12 @@
   "apps": {
     "theme": "espresso",
     "nav": [
-      {"page": "home", "label": "Home", "visible_to": ["*"]},
-      {"page": "stores", "label": "Stores", "visible_to": ["*"]},
-      {"page": "bd", "label": "Business development", "visible_to": ["bd"]},
-      {"page": "legal", "label": "Legal & Statutory", "visible_to": ["legal"]},
-      {"page": "design", "label": "Design", "visible_to": ["design"]},
-      {"page": "budget", "label": "Budget", "visible_to": ["budget"]}
+      {"page": "home", "label": "Home", "icon": "layout-dashboard", "visible_to": ["*"]},
+      {"page": "stores", "label": "Stores", "icon": "store", "visible_to": ["*"]},
+      {"page": "bd", "label": "Business development", "icon": "handshake", "visible_to": ["bd"]},
+      {"page": "legal", "label": "Legal & Statutory", "icon": "scale", "visible_to": ["legal"]},
+      {"page": "design", "label": "Design", "icon": "palette", "visible_to": ["design"]},
+      {"page": "budget", "label": "Budget", "icon": "banknote", "visible_to": ["budget"]}
     ],
     "pages": [
       {"key": "home", "layout": "standard", "regions": {

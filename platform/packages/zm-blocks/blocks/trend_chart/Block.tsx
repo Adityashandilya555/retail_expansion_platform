@@ -30,7 +30,7 @@ export function TrendChart({ props, ui }: BlockProps) {
   const [months, setMonths] = useState(sorted[0] ?? 12);
   if (!flow) throw new Error("the release has no flow");
 
-  const plural = `${flow.case_label}s`;
+  const plural = flow.case_label_plural;
   const stage = "stage_done" in measure ? (flow.stages.find((s) => s.key === measure.stage_done)?.name ?? measure.stage_done) : null;
   const kpi = kpis.data?.find((k) => k.key === kpiKey);
   const heading = title ?? (stage ? `${plural} through ${stage}` : kpiKey ? (kpi?.label ?? kpiKey) : `${plural} opened`);

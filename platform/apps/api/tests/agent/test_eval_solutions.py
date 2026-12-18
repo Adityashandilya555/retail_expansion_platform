@@ -70,8 +70,10 @@ def run_if(flow: str, stage: str, when: Doc) -> tuple[str, Doc]:
     return "update_stage", {"flow": flow, "stage": stage, **keep, "run_if": when}
 
 
-def stage(key: str, name: str, department: str, after: list[str], *tasks: Doc) -> tuple[str, Doc]:
-    args = {"key": key, "name": name, "department": department, "after": after}
+def stage(
+    key: str, name: str, department: str, after: list[str], *tasks: Doc, icon: str = "flag"
+) -> tuple[str, Doc]:
+    args = {"key": key, "name": name, "department": department, "after": after, "icon": icon}
     return "add_stage", {"flow": "main", **args, "tasks": list(tasks)}
 
 
@@ -93,7 +95,12 @@ def from_blank(
     """A brief on the blank template: its flow becomes the brief's, its example stage and
     department go. Three calls, so well within the epic's 15 with the reads before."""
     named = {k: v for k, v in field("title", "text", title)[1].items() if k != "type"}
-    case = {"case_label": case_label, "case_code": code}
+    case = {
+        "case_label": case_label,
+        "case_label_plural": f"{case_label}s",
+        "icon": "folder",
+        "case_code": code,
+    }
     setup = [
         ("update_flow", {"flow": "main", "name": name, **case}),
         ("update_field", named),

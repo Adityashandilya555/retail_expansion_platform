@@ -82,6 +82,20 @@ def test_impact_lists_no_problems_for_additive_requests_and_says_what_they_do() 
     assert any("started on the next release" in n for n in required.notes)
 
 
+def test_the_notes_call_cases_what_the_client_does() -> None:
+    """ "sites" only because the template's flow says Site: another client's own words, and neutral
+    ones with several flows."""
+    draft = matrix_retail()
+    (note,) = cr_review.impact(draft, [draft["fields"]], NOC_UPLOAD).notes
+    assert "New sites fill it in; running sites keep" in note
+    draft["flows"][0] |= {"case_label": "Work order", "case_label_plural": "Work orders"}
+    (note,) = cr_review.impact(draft, [draft["fields"]], NOC_UPLOAD).notes
+    assert "New work orders fill it in; running work orders keep" in note
+    draft["flows"].append({**draft["flows"][0], "key": "refit", "name": "Refit"})
+    (note,) = cr_review._notes(NOC_UPLOAD, draft)
+    assert "New cases fill it in; running cases keep" in note
+
+
 def test_impact_names_what_the_draft_no_longer_has() -> None:
     draft = matrix_retail()
     del draft["fields"]["store_model"]

@@ -76,8 +76,9 @@ export function DateRangeField({ value, onChange, description, ...rest }: Common
 
 const PARTS = ["line1", "line2", "city", "state", "pin"] as const;
 
-/** An Indian address: line 1, line 2, city, state (the field's list of states and union territories) and PIN code. The
- * value keeps the one-line `text` they make, which stays required, and any `lat`/`lng` it had. An address stored as
+/** An address as the client's country writes it: line 1, line 2, city, its region (a list when the compiled schema
+ * names one: India's states, the UAE's emirates) and postal code, each labelled from the schema (`zm_schema.countries`:
+ * "State" and "PIN code" for India). The value keeps the one-line `text` they make, which stays required, and any `lat`/`lng` it had. An address stored as
  * `{text}` alone (before S3-55) shows that text in line 1. */
 export function AddressField(props: Common & { field: FieldSchema; value: unknown; onChange: (v: Address | undefined) => void }) {
   // a form compiled before S3-55 (a running case keeps its release's forms) takes only `{text, lat, lng}`
@@ -122,7 +123,12 @@ function AddressParts({ field, value, onChange, label, withAsterisk, error, read
   const where = usePlace(value);
   const hasParts = PARTS.some((p) => stored[p]);
   const shown: Record<(typeof PARTS)[number], string> = { line1: hasParts ? str(stored.line1) : str(stored.text), line2: str(stored.line2), city: str(stored.city), state: str(stored.state), pin: str(stored.pin) };
-  const states = ((field.properties as Record<string, { enum?: string[] }> | undefined)?.state?.enum ?? []).map(String);
+  const props = (field.properties ?? {}) as Record<string, { enum?: string[]; title?: string; "x-zm-numeric"?: boolean }>;
+  const regions = (props.state?.enum ?? []).map(String);
+  // a form compiled before countries names neither: it was India's
+  const regionLabel = props.state?.title ?? "State";
+  const postalLabel = props.pin?.title ?? "PIN code";
+  const numeric = props.pin?.["x-zm-numeric"] ?? props.pin?.title === undefined;
   const set = (part: (typeof PARTS)[number], v: string) => {
     const next = { ...shown, [part]: v.trim() === "" ? "" : v };
     const filled = Object.fromEntries(Object.entries(next).filter(([, s]) => s.trim()));
@@ -136,8 +142,16 @@ function AddressParts({ field, value, onChange, label, withAsterisk, error, read
         <TextInput {...input} label="Line 1" value={shown.line1} onChange={(e) => set("line1", e.currentTarget.value)} />
         <TextInput {...input} label="Line 2" value={shown.line2} onChange={(e) => set("line2", e.currentTarget.value)} />
         <TextInput {...input} label="City" value={shown.city} onChange={(e) => set("city", e.currentTarget.value)} />
-        <Select {...input} label="State" data={states} searchable clearable value={shown.state || null} onChange={(v) => set("state", v ?? "")} />
-        <TextInput {...input} label="PIN code" inputMode="numeric" maxLength={6} value={shown.pin} onChange={(e) => set("pin", e.currentTarget.value.replace(/\D/g, ""))} />
+        {regions.length > 0 ? (
+          <Select {...input} label={regionLabel} data={regions} searchable clearable value={shown.state || null} onChange={(v) => set("state", v ?? "")} />
+        ) : (
+          <TextInput {...input} label={regionLabel} value={shown.state} onChange={(e) => set("state", e.currentTarget.value)} />
+        )}
+        {numeric ? (
+          <TextInput {...input} label={postalLabel} inputMode="numeric" maxLength={6} value={shown.pin} onChange={(e) => set("pin", e.currentTarget.value.replace(/\D/g, ""))} />
+        ) : (
+          <TextInput {...input} label={postalLabel} maxLength={12} value={shown.pin} onChange={(e) => set("pin", e.currentTarget.value)} />
+        )}
       </SimpleGrid>
     </Input.Wrapper>
   );

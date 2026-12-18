@@ -32,7 +32,7 @@ from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_compiler.compile import _Compiler
 from zm_schema import WorkflowV1
-from zm_schema.models import Calendar, DeptLevel, Sla
+from zm_schema.models import DEFAULT_TIMEZONE, Calendar, DeptLevel, Sla
 from zm_schema.semantics import duration_seconds, stage_tasks
 from zm_schema.subflows import flat_stage_models
 from zm_schema.versioning import upgrade
@@ -51,7 +51,7 @@ class WorkCalendar:
     """A case's working days: the client's timezone and weekly offs, and the holidays that apply
     to it (company-wide, and its region's)."""
 
-    tz: ZoneInfo = field(default_factory=lambda: ZoneInfo("Asia/Kolkata"))
+    tz: ZoneInfo = field(default_factory=lambda: ZoneInfo(DEFAULT_TIMEZONE))
     weekly_off: frozenset[int] = frozenset({6})
     holidays: frozenset[date] = frozenset()
 

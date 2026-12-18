@@ -12,9 +12,9 @@ from pydantic import BaseModel, ConfigDict
 from zm_api import cases, kpis, preview, releases, scope, tasks
 from zm_api.context import ClientContext, ClientCtx, Preview, Viewer, client_router
 from zm_api.errors import FieldError, Forbidden, NotFound, UnprocessableContent
+from zm_schema.locale import timezone_of
 
 routes = client_router()
-TZ = "Asia/Kolkata"
 """The pilot's clients' time zone: months and weeks start at its midnight. shortcut: a client
 setting once a client works elsewhere."""
 
@@ -148,7 +148,10 @@ async def get_kpis(
     uid: Viewer,
     keys: Annotated[str | None, Query(description="Comma-separated KPI keys; none: all.")] = None,
     range_: Annotated[str, Query(alias="range", pattern=r"^[1-9][0-9]?[mw]$")] = "12m",
-    tz: Annotated[str, Query(max_length=64, description="IANA time zone of the months.")] = TZ,
+    tz: Annotated[
+        str | None,
+        Query(max_length=64, description="IANA time zone of the months; none: the client's."),
+    ] = None,
     scope_: Annotated[
         kpis.View | None,
         Query(alias="scope", description="mine, department or client; none: the client's default."),
@@ -156,21 +159,22 @@ async def get_kpis(
 ) -> list[KpiValue]:
     """The active release's KPIs the user may see (each KPI's `visible_to`; without one, every
     user), those named in `keys` only when given, over `range`: `12m` is this month and the 11
-    before, `8w` this week and the 7 before, months and weeks in `tz` (the client's,
-    Asia/Kolkata). Over whose cases (`scope`) is what the client's `kpi_scope` allows, 403
-    otherwise: `viewer` (the default), `mine` only, the cases the user's scope admits (S3-D4), as
-    their case list; `client`, every case only; `switchable`, any of `mine` (the default),
-    `department` (the cases that reached one of the user's departments) and `client`. A KPI's own
-    `scope` pins it. Counts and durations only, from the client's stage history, read at most
-    once per 5 minutes per client and cut to the user on every request: nothing of one user's is
-    kept. Under a preview token (S2-08): the draft's KPIs over the mock cases' history (S3-42),
-    cut to the persona as its case list is."""
-    zone = _zone(tz)
+    before, `8w` this week and the 7 before, months and weeks in `tz`, else the client's
+    (`org.calendar.timezone`, DEFAULT_TIMEZONE unset). Over whose cases (`scope`) is what the
+    client's `kpi_scope` allows, 403 otherwise: `viewer` (the default), `mine` only, the cases the
+    user's scope admits (S3-D4), as their case list; `client`, every case only; `switchable`, any of
+    `mine` (the default), `department` (the cases that reached one of the user's departments) and
+    `client`. A KPI's own `scope` pins it. Counts and durations only, from the client's stage
+    history, read at most once per 5 minutes per client and cut to the user on every request:
+    nothing of one user's is kept. Under a preview token (S2-08): the draft's KPIs over the mock
+    cases' history (S3-42), cut to the persona as its case list is."""
+    asked_zone = None if tz is None else _zone(tz)
     wanted = [k for k in keys.split(",") if k] if keys is not None else None
     now = _now()
     if isinstance(uid, Preview):
         view = await preview.open_view(ctx, uid, now)
         wf, levels = view.workflow, view.levels
+        zone = asked_zone or _zone(timezone_of(wf))
         asked = _asked(wf, scope_)
         shown = kpis.visible(wf.get("kpis", []), levels, wanted)
         made_up = preview.kpi_facts(view)
@@ -188,6 +192,7 @@ async def get_kpis(
     if release is None:
         raise NotFound("Nothing has been published yet")
     wf = release.workflow
+    zone = asked_zone or _zone(timezone_of(wf))
     asked = _asked(wf, scope_)
     shown = kpis.visible(wf.get("kpis", []), me.levels, wanted)
     if not shown:

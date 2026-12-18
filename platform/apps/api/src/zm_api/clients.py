@@ -43,6 +43,7 @@ from zm_api.errors import (
 )
 from zm_api.registry import Client, Stage
 from zm_schema import validate
+from zm_schema.locale import case_nouns
 from zm_schema.models import Id
 
 STEPS = (
@@ -192,6 +193,14 @@ class FlowCases(BaseModel):
     """Its cases still running, whichever release they started on."""
 
 
+class CaseNouns(BaseModel):
+    """What the client calls its cases, lower case, for the console's words about them ("running
+    sites"): its one flow's labels, or "case"/"cases" with several (`case_nouns`)."""
+
+    one: str
+    many: str
+
+
 class LastRelease(BaseModel):
     version: int
     published_at: datetime
@@ -227,6 +236,8 @@ class ClientOverview(BaseModel):
     """Failed steps holding cases up (#245); null when its vault or engine didn't answer."""
     last_release: LastRelease | None = None
     """The active release."""
+    case_nouns: CaseNouns | None = None
+    """From the active release; null before one."""
     health: Health | None = None
 
 
@@ -466,6 +477,8 @@ async def _overview(row: Client) -> ClientOverview:
         out.last_release = LastRelease(
             version=vault.active.version, published_at=vault.active.published_at
         )
+        one, many = case_nouns(vault.active.workflow)
+        out.case_nouns = CaseNouns(one=one, many=many)
     return out
 
 

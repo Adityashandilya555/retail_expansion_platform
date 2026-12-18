@@ -12,6 +12,7 @@ import pytest
 import respx
 
 from zm_api import connections, hooks
+from zm_schema.models import Locale
 from zm_worker import connectors, external_tasks, invites
 
 SYSTEM = uuid.uuid4()
@@ -675,3 +676,12 @@ def test_a_rehearsal_checks_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     answering(monkeypatch, "done")
     world = World(monkeypatch, GSTIN, stage="rehearsal")
     assert world.run() == "stood_in"
+
+
+def test_money_and_numbers_read_in_the_client_s_locale() -> None:
+    """India's grouping and rupees are the default only (`org.locale`)."""
+    uae = Locale(currency="AED", number_format="en-AE", country="AE")
+    assert connectors.grouped(1234567.5, uae) == "1,234,567.5"
+    money = {"type": "currency", "label": "Rent"}
+    assert connectors.shown(money, 150000, {}, uae) == "AED 150,000"
+    assert connectors.shown(money, 150000, {}) == "₹1,50,000"

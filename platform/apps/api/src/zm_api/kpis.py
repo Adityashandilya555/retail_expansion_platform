@@ -11,7 +11,7 @@ alike (`zm_api.preview.kpi_facts`, over `zm_api.preview_mock`).
 The range is the current month (or ISO week) and the ones before it: `12m` is this month and the
 11 before, up to now. The previous period ends as far into its last month (or week) as now is
 into the current one, so a partial current month is compared with the same part of a month, not
-a whole one. Months and weeks are those of a time zone (the client's: Asia/Kolkata unless
+a whole one. Months and weeks are those of a time zone (the client's calendar timezone unless
 `GET /app/kpis?tz=` says otherwise): a launch at 02:00 IST on the 1st is that month's.
 A series has a point per month or week of the range, oldest first; a period without data is 0.
 

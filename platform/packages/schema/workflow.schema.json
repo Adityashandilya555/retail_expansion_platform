@@ -1904,10 +1904,94 @@
           "type": "string"
         },
         "case_label": {
-          "description": "What one case is called, e.g. \"Site\".",
+          "description": "What one case is called, e.g. \"Site\", \"Work order\", \"Franchisee\".",
           "maxLength": 200,
           "minLength": 1,
           "type": "string"
+        },
+        "case_label_plural": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Its plural, e.g. \"Sites\", \"Branches\"; unset: `case_label` + \"s\" (`plural_label`)."
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "enum": [
+                "badge-check",
+                "banknote",
+                "boxes",
+                "briefcase",
+                "building-2",
+                "calendar",
+                "camera",
+                "car",
+                "chart-column",
+                "clipboard-check",
+                "factory",
+                "file-check",
+                "file-signature",
+                "file-text",
+                "flag",
+                "folder",
+                "gavel",
+                "globe",
+                "graduation-cap",
+                "hammer",
+                "handshake",
+                "hard-hat",
+                "heart-pulse",
+                "house",
+                "inbox",
+                "key",
+                "landmark",
+                "layout-dashboard",
+                "leaf",
+                "list-checks",
+                "mail",
+                "map-pin",
+                "package",
+                "paint-roller",
+                "palette",
+                "pen-tool",
+                "phone",
+                "plane",
+                "receipt",
+                "rocket",
+                "ruler",
+                "scale",
+                "search",
+                "settings",
+                "shield-check",
+                "shopping-cart",
+                "stethoscope",
+                "store",
+                "truck",
+                "user-check",
+                "users",
+                "utensils",
+                "wallet",
+                "warehouse",
+                "wrench",
+                "zap"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What its cases look like in tiles and lists, picked for what a case is (e.g. \"store\" for a\nsite, \"wrench\" for a work order); unset: \"folder\"."
         },
         "case_code": {
           "$ref": "#/$defs/CaseCode"
@@ -2811,6 +2895,33 @@
       "title": "ListSource",
       "type": "object"
     },
+    "Locale": {
+      "additionalProperties": false,
+      "description": "How the client writes money, numbers, dates and addresses: set by the agent (`set_locale`)\nfrom where the client works. Unset: India (INR, en-IN grouping with lakh and crore, Indian\naddresses), the platform's first market, so a workflow written before it reads as it did.",
+      "properties": {
+        "currency": {
+          "default": "INR",
+          "description": "ISO 4217 code of every currency field, e.g. \"INR\", \"AED\", \"GBP\".",
+          "pattern": "^[A-Z]{3}$",
+          "type": "string"
+        },
+        "number_format": {
+          "default": "en-IN",
+          "description": "BCP 47 tag numbers and dates are written in, e.g. \"en-IN\" (12,50,000; lakh and crore),\n\"en-AE\", \"en-GB\" (1,250,000).",
+          "maxLength": 35,
+          "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$",
+          "type": "string"
+        },
+        "country": {
+          "default": "IN",
+          "description": "ISO 3166-1 alpha-2 code: the address field's regions and postal code, sample data.",
+          "pattern": "^[A-Z]{2}$",
+          "type": "string"
+        }
+      },
+      "title": "Locale",
+      "type": "object"
+    },
     "ManagerApprover": {
       "additionalProperties": false,
       "properties": {
@@ -2883,6 +2994,76 @@
           "maxLength": 200,
           "minLength": 1,
           "type": "string"
+        },
+        "icon": {
+          "anyOf": [
+            {
+              "enum": [
+                "badge-check",
+                "banknote",
+                "boxes",
+                "briefcase",
+                "building-2",
+                "calendar",
+                "camera",
+                "car",
+                "chart-column",
+                "clipboard-check",
+                "factory",
+                "file-check",
+                "file-signature",
+                "file-text",
+                "flag",
+                "folder",
+                "gavel",
+                "globe",
+                "graduation-cap",
+                "hammer",
+                "handshake",
+                "hard-hat",
+                "heart-pulse",
+                "house",
+                "inbox",
+                "key",
+                "landmark",
+                "layout-dashboard",
+                "leaf",
+                "list-checks",
+                "mail",
+                "map-pin",
+                "package",
+                "paint-roller",
+                "palette",
+                "pen-tool",
+                "phone",
+                "plane",
+                "receipt",
+                "rocket",
+                "ruler",
+                "scale",
+                "search",
+                "settings",
+                "shield-check",
+                "shopping-cart",
+                "stethoscope",
+                "store",
+                "truck",
+                "user-check",
+                "users",
+                "utensils",
+                "wallet",
+                "warehouse",
+                "wrench",
+                "zap"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Its menu icon, picked for what the page shows; unset: the label's initial when the menu is\ncollapsed."
         },
         "visible_to": {
           "description": "`\"<dept>\"` (any level), `\"<dept>:<n>\"` (level n or above), or `\"*\"` for everyone (#56).",
@@ -3097,7 +3278,19 @@
             }
           ],
           "default": null,
-          "description": "Issue 257; unset: Asia/Kolkata, Sunday off."
+          "description": "Issue 257; unset: DEFAULT_TIMEZONE, Sunday off."
+        },
+        "locale": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Locale"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Currency, number and date format, country; unset: DEFAULT_LOCALE (India)."
         },
         "moves": {
           "default": [],
@@ -4259,20 +4452,34 @@
               "enum": [
                 "badge-check",
                 "banknote",
+                "boxes",
+                "briefcase",
                 "building-2",
                 "calendar",
                 "camera",
+                "car",
+                "chart-column",
                 "clipboard-check",
+                "factory",
                 "file-check",
                 "file-signature",
                 "file-text",
                 "flag",
+                "folder",
                 "gavel",
+                "globe",
+                "graduation-cap",
                 "hammer",
                 "handshake",
                 "hard-hat",
+                "heart-pulse",
+                "house",
+                "inbox",
                 "key",
                 "landmark",
+                "layout-dashboard",
+                "leaf",
+                "list-checks",
                 "mail",
                 "map-pin",
                 "package",
@@ -4280,15 +4487,25 @@
                 "palette",
                 "pen-tool",
                 "phone",
+                "plane",
+                "receipt",
                 "rocket",
                 "ruler",
                 "scale",
                 "search",
+                "settings",
                 "shield-check",
+                "shopping-cart",
+                "stethoscope",
                 "store",
                 "truck",
+                "user-check",
                 "users",
-                "wrench"
+                "utensils",
+                "wallet",
+                "warehouse",
+                "wrench",
+                "zap"
               ],
               "type": "string"
             },

@@ -59,7 +59,7 @@ test("line items start from the template rows; amounts, a new row and a removed 
   await user.type(screen.getByLabelText("Item 3"), "Signage");
   await user.type(screen.getByLabelText("Amount 3"), "250");
   await user.click(screen.getByRole("button", { name: "Remove item 2" }));
-  expect(screen.getByText("₹ 1,250")).toBeDefined();
+  expect(screen.getByText("₹1,250")).toBeDefined();
   // the computed field follows the form as it is typed
   await user.type(screen.getByLabelText("GST %"), "18");
   expect(screen.getByLabelText<HTMLInputElement>("Capex with GST").value).toBe("1,475");
@@ -107,7 +107,7 @@ test("issue 338: a line item's amount takes 25 L shorthand, shows it in words, a
   const { user, onSubmit } = render({ values: { capex: [{ label: "Civil" }] } });
   await user.type(screen.getByLabelText("Amount 1"), "3L");
   expect(screen.getByLabelText<HTMLInputElement>("Amount 1").value).toBe("₹ 3,00,000");
-  expect(screen.getByText("₹ 3,00,000", { selector: "th" })).toBeDefined(); // the total
+  expect(screen.getByText("₹3,00,000", { selector: "th" })).toBeDefined(); // the total
   expect(screen.getByText("₹3 lakh")).toBeDefined();
   await user.click(screen.getByLabelText("Amount 1"));
   await user.paste("about 2 lakh");

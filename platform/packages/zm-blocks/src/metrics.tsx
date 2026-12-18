@@ -16,7 +16,7 @@ export const isKpi = (t: Tile | KpiTile): t is KpiTile => t.kind === "kpi";
 export function tileLabel(t: Tile, flow: Flow): string {
   const at = t.stage && shortName(flow, t.stage);
   const named = {
-    open_cases: at ? `In ${at}` : `Open ${flow.case_label.toLowerCase()}s`,
+    open_cases: at ? `In ${at}` : `Open ${flow.case_label_plural.toLowerCase()}`,
     in_stage: `In ${at}`,
     awaiting_me: at ? `Awaiting me in ${at}` : "Awaiting me",
     overdue: at ? `Overdue in ${at}` : "Overdue",
@@ -59,8 +59,9 @@ export type Metric = {
   tile: Tile | KpiTile;
 };
 
-// in_stage draws its stage's own icon when the client gave it one
-const ICON: Record<Tile["kind"], string> = { open_cases: "store", in_stage: "map-pin", awaiting_me: "clipboard-check", overdue: "calendar", done: "badge-check" };
+// in_stage draws its stage's own icon when the client gave it one; open_cases the flow's, picked for what its cases are
+const ICON: Record<Exclude<Tile["kind"], "open_cases">, string> = { in_stage: "map-pin", awaiting_me: "clipboard-check", overdue: "calendar", done: "badge-check" };
+const tileIcon = (kind: Tile["kind"], flow: Flow) => (kind === "open_cases" ? flow.icon : ICON[kind]);
 
 /** The figures of a set of tiles over a flow's cases (as kpi_strip counts them: within the page's
  * case_table's `stages`), and the client's KPIs for the `kpi` tiles; a KPI the user may not see
@@ -71,7 +72,7 @@ export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined,
   const cases = useCases(flow?.key, undefined, tiles.some((t) => !isKpi(t)));
   const kpis = useKpis(keys, view);
   if (!flow) throw new Error("the release has no flow");
-  const noun = `${flow.case_label.toLowerCase()}s`;
+  const noun = flow.case_label_plural.toLowerCase();
   const scope = tableStages(page, ui, flow);
   const scoped = cases.data?.rows.filter((c) => inTableScope(c, scope));
   const byKey = new Map(kpis.data?.map((k) => [k.key, k]));
@@ -80,7 +81,7 @@ export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined,
     .map((t) => {
       if (!isKpi(t)) {
         const own = t.kind === "in_stage" ? flow.stages.find((s) => s.key === t.stage)?.icon : null;
-        return { tile: t, label: tileLabel(t, flow), value: scoped?.filter((c) => inTile(t, c, flow)).length, plus: cases.data?.truncated, icon: own ?? ICON[t.kind] };
+        return { tile: t, label: tileLabel(t, flow), value: scoped?.filter((c) => inTile(t, c, flow)).length, plus: cases.data?.truncated, icon: own ?? tileIcon(t.kind, flow) };
       }
       const k = byKey.get(t.kpi);
       return {

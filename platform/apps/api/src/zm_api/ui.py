@@ -25,6 +25,7 @@ from zm_api.releases import ReleaseRow
 from zm_api.tasks_routes import FormOut
 from zm_schema import WorkflowV1, audience, flat_stage_models, flat_stages, group_id
 from zm_schema.blocks import stage_steps, tasks_in
+from zm_schema.locale import flow_icon, locale_of, plural_label, timezone_of
 from zm_schema.models import Apps, NavItem, Page, after_keys
 from zm_schema.semantics import stage_tasks
 from zm_schema.versioning import upgrade
@@ -86,11 +87,25 @@ class UiStatus(BaseModel):
     label: str
 
 
+class UiLocale(BaseModel):
+    """How the client writes money, numbers and dates (`org.locale`, defaults filled in) and the
+    timezone its dates are in (`org.calendar`): the app formats with these, never its own."""
+
+    currency: str
+    number_format: str
+    country: str
+    timezone: str
+
+
 class UiFlow(BaseModel):
     key: str
     name: str
     case_label: str
     """What one case is called, e.g. "Site"."""
+    case_label_plural: str
+    """Its plural, e.g. "Sites": the workflow's, else `case_label` + "s"."""
+    icon: str
+    """A Lucide icon name for its cases, the workflow's, else "folder"."""
     case_code: str
     """The case code pattern, e.g. `MX-{seq:4}`: the shell finds a case's flow from its code."""
     stages: list[UiStage]
@@ -112,6 +127,7 @@ class AppUi(BaseModel):
     nav: list[NavItem]
     pages: list[Page]
     flows: list[UiFlow]
+    locale: UiLocale
 
 
 def form_fields(wf: WorkflowV1, form: str) -> list[UiField]:
@@ -231,6 +247,8 @@ def visible_ui(
             key=f.key,
             name=f.name,
             case_label=f.case_label,
+            case_label_plural=plural_label(flows_raw[f.key]),
+            icon=flow_icon(flows_raw[f.key]),
             case_code=f.case_code.pattern,
             stages=ui_stages(release.workflow, flows_raw[f.key]),
             start_fields=form_fields(wf, f.start.form),
@@ -251,6 +269,9 @@ def visible_ui(
         nav=nav,
         pages=[p for p in apps.pages if p.key in opens and (p.key in shown or p.key not in linked)],
         flows=flows,
+        locale=UiLocale(
+            **locale_of(release.workflow).model_dump(), timezone=timezone_of(release.workflow)
+        ),
     )
 
 

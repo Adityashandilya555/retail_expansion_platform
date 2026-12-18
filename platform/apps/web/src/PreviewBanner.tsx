@@ -6,6 +6,7 @@ import { Button, Group, NativeSelect, SegmentedControl, Stack, Text } from "@man
 import type { components } from "@zm/api-client";
 import { ACCENTS, Notice, PRESETS, accentLabel, type ZmLookOverride } from "@zm/ui";
 import type { PreviewAsk } from "./session";
+import { caseNouns } from "./nouns";
 
 type Studio = components["schemas"]["PreviewStudioOut"];
 
@@ -26,7 +27,7 @@ export default function PreviewBanner({
   return (
     <Notice tone="warning" title={`Preview — ${side} of ${clientName} as ${studio.role}`}>
       <Stack gap="xs">
-        <Text size="sm">Sample sites and tasks. Nothing here is live, and nothing can be changed.</Text>
+        <Text size="sm">{`Sample ${caseNouns().many} and tasks. Nothing here is live, and nothing can be changed.`}</Text>
         <Group gap="xs" align="flex-end" wrap="wrap">
           <NativeSelect
             size="xs"

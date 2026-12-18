@@ -1429,15 +1429,15 @@ export interface paths {
          * Get Kpis
          * @description The active release's KPIs the user may see (each KPI's `visible_to`; without one, every
          *     user), those named in `keys` only when given, over `range`: `12m` is this month and the 11
-         *     before, `8w` this week and the 7 before, months and weeks in `tz` (the client's,
-         *     Asia/Kolkata). Over whose cases (`scope`) is what the client's `kpi_scope` allows, 403
-         *     otherwise: `viewer` (the default), `mine` only, the cases the user's scope admits (S3-D4), as
-         *     their case list; `client`, every case only; `switchable`, any of `mine` (the default),
-         *     `department` (the cases that reached one of the user's departments) and `client`. A KPI's own
-         *     `scope` pins it. Counts and durations only, from the client's stage history, read at most
-         *     once per 5 minutes per client and cut to the user on every request: nothing of one user's is
-         *     kept. Under a preview token (S2-08): the draft's KPIs over the mock cases' history (S3-42),
-         *     cut to the persona as its case list is.
+         *     before, `8w` this week and the 7 before, months and weeks in `tz`, else the client's
+         *     (`org.calendar.timezone`, DEFAULT_TIMEZONE unset). Over whose cases (`scope`) is what the
+         *     client's `kpi_scope` allows, 403 otherwise: `viewer` (the default), `mine` only, the cases the
+         *     user's scope admits (S3-D4), as their case list; `client`, every case only; `switchable`, any of
+         *     `mine` (the default), `department` (the cases that reached one of the user's departments) and
+         *     `client`. A KPI's own `scope` pins it. Counts and durations only, from the client's stage
+         *     history, read at most once per 5 minutes per client and cut to the user on every request:
+         *     nothing of one user's is kept. Under a preview token (S2-08): the draft's KPIs over the mock
+         *     cases' history (S3-42), cut to the persona as its case list is.
          */
         get: operations["get_kpis_app_kpis_get"];
         put?: never;
@@ -3872,6 +3872,7 @@ export interface components {
             client: components["schemas"]["UiClient"];
             /** Flows */
             flows: components["schemas"]["UiFlow"][];
+            locale: components["schemas"]["UiLocale"];
             /** Nav */
             nav: components["schemas"]["NavItem"][];
             /** Pages */
@@ -4492,6 +4493,17 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /**
+         * CaseNouns
+         * @description What the client calls its cases, lower case, for the console's words about them ("running
+         *     sites"): its one flow's labels, or "case"/"cases" with several (`case_nouns`).
+         */
+        CaseNouns: {
+            /** Many */
+            many: string;
+            /** One */
+            one: string;
+        };
         /** CaseOut */
         CaseOut: {
             /**
@@ -4874,6 +4886,7 @@ export interface components {
          *     form value. The console names the client from `GET /owner/clients`.
          */
         ClientOverview: {
+            case_nouns: components["schemas"]["CaseNouns"] | null;
             /** Cases In Progress */
             cases_in_progress: components["schemas"]["FlowCases"][] | null;
             health: components["schemas"]["Health"] | null;
@@ -6585,6 +6598,12 @@ export interface components {
         };
         /** NavItem */
         NavItem: {
+            /**
+             * Icon
+             * @description Its menu icon, picked for what the page shows; unset: the label's initial when the menu is
+             *     collapsed.
+             */
+            icon?: ("badge-check" | "banknote" | "boxes" | "briefcase" | "building-2" | "calendar" | "camera" | "car" | "chart-column" | "clipboard-check" | "factory" | "file-check" | "file-signature" | "file-text" | "flag" | "folder" | "gavel" | "globe" | "graduation-cap" | "hammer" | "handshake" | "hard-hat" | "heart-pulse" | "house" | "inbox" | "key" | "landmark" | "layout-dashboard" | "leaf" | "list-checks" | "mail" | "map-pin" | "package" | "paint-roller" | "palette" | "pen-tool" | "phone" | "plane" | "receipt" | "rocket" | "ruler" | "scale" | "search" | "settings" | "shield-check" | "shopping-cart" | "stethoscope" | "store" | "truck" | "user-check" | "users" | "utensils" | "wallet" | "warehouse" | "wrench" | "zap") | null;
             /** Label */
             label: string;
             /** Page */
@@ -8499,11 +8518,15 @@ export interface components {
             case_code: string;
             /** Case Label */
             case_label: string;
+            /** Case Label Plural */
+            case_label_plural: string;
             /**
              * Document Fields
              * @default []
              */
             document_fields: components["schemas"]["UiField"][];
+            /** Icon */
+            icon: string;
             /** Key */
             key: string;
             /** Name */
@@ -8518,6 +8541,21 @@ export interface components {
              * @default []
              */
             statuses: components["schemas"]["UiStatus"][];
+        };
+        /**
+         * UiLocale
+         * @description How the client writes money, numbers and dates (`org.locale`, defaults filled in) and the
+         *     timezone its dates are in (`org.calendar`): the app formats with these, never its own.
+         */
+        UiLocale: {
+            /** Country */
+            country: string;
+            /** Currency */
+            currency: string;
+            /** Number Format */
+            number_format: string;
+            /** Timezone */
+            timezone: string;
         };
         /** UiOption */
         UiOption: {
@@ -11387,8 +11425,8 @@ export interface operations {
                 /** @description Comma-separated KPI keys; none: all. */
                 keys?: string | null;
                 range?: string;
-                /** @description IANA time zone of the months. */
-                tz?: string;
+                /** @description IANA time zone of the months; none: the client's. */
+                tz?: string | null;
                 /** @description mine, department or client; none: the client's default. */
                 scope?: ("mine" | "department" | "client") | null;
             };

@@ -40,6 +40,8 @@ from sqlalchemy import text
 from zm_api import connections, files, hooks, preview_mock, releases, tasks
 from zm_api.context import ClientContext
 from zm_schema.connectors import PLACEHOLDER, input_fields
+from zm_schema.locale import format_money, format_number, locale_of
+from zm_schema.models import DEFAULT_LOCALE, Locale
 from zm_worker import invites
 
 TIMEOUT_S = 25
@@ -65,13 +67,9 @@ class DataRefused(Exception):
 # --- inputs -----------------------------------------------------------------------------------
 
 
-def grouped(n: int | float) -> str:
-    """`1234567.5` -> `12,34,567.5`: Indian digit groups, two decimals at most, as @zm/forms."""
-    whole, _, part = f"{abs(n):.2f}".partition(".")
-    head, tail = whole[:-3], whole[-3:]
-    pairs = [head[max(i - 2, 0) : i] for i in range(len(head), 0, -2)][::-1]
-    part = part.rstrip("0")
-    return ("-" if n < 0 else "") + ",".join([*pairs, tail]) + (f".{part}" if part else "")
+def grouped(n: int | float, locale: Locale = DEFAULT_LOCALE) -> str:
+    """`1234567.5` -> `12,34,567.5` (en-IN) or `1,234,567.5`: two decimals at most, as @zm/forms."""
+    return format_number(n, locale)
 
 
 def day(iso: Any) -> str:
@@ -83,11 +81,17 @@ def day(iso: Any) -> str:
     return f"{d.day} {d:%b} {d.year}"
 
 
-def shown(field: Mapping[str, Any], value: Any, names: Mapping[str, str]) -> str:
-    """A stored value as a letter or an e-mail says it (@zm/forms `format.ts`)."""
+def shown(
+    field: Mapping[str, Any],
+    value: Any,
+    names: Mapping[str, str],
+    locale: Locale = DEFAULT_LOCALE,
+) -> str:
+    """A stored value as a letter or an e-mail says it (@zm/forms `format.ts`), money and
+    numbers in the client's locale (`org.locale`)."""
     kind = field.get("type")
     if isinstance(value, list) and kind != "line_items":
-        return ", ".join(shown(field, v, names) for v in value)
+        return ", ".join(shown(field, v, names, locale) for v in value)
     if kind == "user":
         return names.get(str(value), str(value))
     if kind in ("select", "multi_select"):
@@ -100,10 +104,10 @@ def shown(field: Mapping[str, Any], value: Any, names: Mapping[str, str]) -> str
     if isinstance(value, bool):
         return "Yes" if value else "No"
     if isinstance(value, int | float):
-        before, after = {"currency": ("₹", ""), "percent": ("", " %"), "rating": ("", "/5")}.get(
-            str(kind), ("", "")
-        )
-        return before + grouped(value) + after
+        if kind == "currency":
+            return format_money(value, locale)
+        after = {"percent": " %", "rating": "/5"}.get(str(kind), "")
+        return grouped(value, locale) + after
     if isinstance(value, dict) and kind == "lookup" and (value.get("label") or value.get("id")):
         return str(value.get("label") or value["id"])
     if isinstance(value, dict) and kind == "address":
@@ -137,7 +141,7 @@ class Step:
         value = self.values.get(field)
         if value is None or value == "" or value == []:
             raise Refused(f"'{d.get('label', field)}' has no value yet")
-        return shown(d, value, self.names)
+        return shown(d, value, self.names, locale_of(self.workflow))
 
     def written(self, given: Any) -> str:
         """An input as text: a field's value, or a text with its `{{field}}`s filled."""
