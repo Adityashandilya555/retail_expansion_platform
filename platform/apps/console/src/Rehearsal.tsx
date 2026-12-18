@@ -1,7 +1,7 @@
 // The Rehearsal tab (#359) of a client that isn't live yet: one self-contained section per concern, stacked.
-// Members (the cast, the test password of #358, "Open the app as") is the first, then the connector answers (#364),
+// Members (the cast, the test password of #358, "Open the app as") is the first, then sample sites (#360), the connector answers (#364),
 // the rehearsal outbox (#361), the versions and log (#362), and last Release to client (#363).
-import { Button, Checkbox, Code, CopyButton, Group, List, Modal, NativeSelect, Stack, Text, TextInput, Title } from "@mantine/core";
+import { Anchor, Button, Checkbox, Code, CopyButton, Group, List, Modal, NativeSelect, NumberInput, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { DataTable, notifyError } from "@zm/ui";
@@ -13,6 +13,7 @@ import { RehearsalVersions } from "./RehearsalLog";
 import { api, must } from "./session";
 
 type Member = components["schemas"]["UserOut"];
+type Batch = components["schemas"]["PastImport"];
 type Keyed = { key: string; name: string };
 type Org = { departments: (Keyed & { levels: { n: number; name?: string }[] })[]; roles?: Keyed[]; regions?: Keyed[] };
 
@@ -25,6 +26,7 @@ export function RehearsalTab({ clientId, workspaceCode }: { clientId: string; wo
   return (
     <Stack gap="xl">
       <Members clientId={clientId} workspaceCode={workspaceCode} />
+      <SampleSites clientId={clientId} workspaceCode={workspaceCode} />
       <RehearsalConnectors clientId={clientId} />
       <Outbox clientId={clientId} />
       <RehearsalVersions clientId={clientId} />
@@ -104,6 +106,107 @@ function Members({ clientId, workspaceCode }: { clientId: string; workspaceCode:
         ]}
       />
       <AddMember clientId={clientId} members={rows} opened={adding} onClose={() => setAdding(false)} onAdded={() => void queries.invalidateQueries({ queryKey: key })} />
+    </Stack>
+  );
+}
+
+/** #360: sample sites through the import path, each batch with Undo; a real sheet goes through the client app's Import. */
+export function SampleSites({ clientId, workspaceCode }: { clientId: string; workspaceCode: string }) {
+  const queries = useQueryClient();
+  const path = { params: { path: { client_id: clientId } } };
+  const key = ["rehearsal-sites", clientId];
+  const batches = useQuery({ queryKey: key, queryFn: () => must(api.GET("/owner/clients/{client_id}/rehearsal/sites", path)) });
+  const draft = useQuery({ queryKey: ["draft", clientId], queryFn: () => must(api.GET("/owner/clients/{client_id}/draft", path)) });
+  const members = useQuery({
+    queryKey: ["rehearsal-members", clientId],
+    queryFn: () => must(api.GET("/owner/clients/{client_id}/rehearsal/members", path)),
+  });
+  const flows = (draft.data?.workflow.flows ?? []) as Keyed[];
+  const admin = members.data?.find((m) => m.is_client_admin);
+  const [flow, setFlow] = useState("");
+  const [count, setCount] = useState<number | string>(20);
+  const [adding, setAdding] = useState(false);
+  const [undoing, setUndoing] = useState<string | null>(null);
+  const picked = flows.find((f) => f.key === flow) ?? flows[0];
+  const n = Number(count) || 0;
+
+  async function add() {
+    if (!picked) return;
+    setAdding(true);
+    try {
+      await must(api.POST("/owner/clients/{client_id}/rehearsal/sites", { ...path, body: { flow: picked.key, count: n } }));
+      void queries.invalidateQueries({ queryKey: key });
+    } catch (e) {
+      notifyError(message(e, "Couldn't add the sample sites."));
+    } finally {
+      setAdding(false);
+    }
+  }
+
+  async function undo(b: Batch) {
+    setUndoing(b.id);
+    try {
+      await must(api.POST("/owner/clients/{client_id}/rehearsal/sites/{import_id}/undo", { params: { path: { client_id: clientId, import_id: b.id } } }));
+      void queries.invalidateQueries({ queryKey: key });
+    } catch (e) {
+      notifyError(message(e, "Couldn't undo the batch."));
+    } finally {
+      setUndoing(null);
+    }
+  }
+
+  return (
+    <Stack gap="sm">
+      <Title order={2} size="h3">
+        Sample sites
+      </Title>
+      <Text size="sm">
+        Believable cases at mixed stages on the latest release, started by the test client admin through the import path: their steps land in the members&apos;
+        inboxes. Undo removes a batch from the app and the engine.
+        {admin && (
+          <>
+            {" "}
+            For a real sheet,{" "}
+            <Anchor href={openAs(workspaceCode, admin.email)} target="_blank" rel="noopener">
+              open the app as {admin.name}
+            </Anchor>{" "}
+            and use Import.
+          </>
+        )}
+      </Text>
+      <Group align="flex-end" gap="xs">
+        <NativeSelect label="Flow" value={picked?.key ?? ""} onChange={(e) => setFlow(e.currentTarget.value)} data={flows.map((f) => ({ value: f.key, label: f.name }))} />
+        <NumberInput label="How many" min={1} max={50} w={110} value={count} onChange={setCount} />
+        <Button loading={adding} disabled={!picked || n < 1 || n > 50} onClick={() => void add()}>
+          Add {n} sample {picked?.name ?? "sites"}
+        </Button>
+      </Group>
+      <DataTable
+        caption="Sample batches"
+        rows={batches.data ?? []}
+        rowKey={(b) => b.id}
+        loading={batches.isPending}
+        error={batches.isError ? "Couldn't load the sample batches." : null}
+        onRetry={() => void batches.refetch()}
+        emptyText="No sample sites yet"
+        columns={[
+          { key: "file_name", header: "Batch", render: (b) => b.file_name },
+          { key: "imported", header: "Sites", render: (b) => `${b.imported} of ${b.total}${b.failed ? ` (${b.failed} failed)` : ""}` },
+          { key: "status", header: "Status", render: (b) => (b.status === "undone" ? "Undone" : "Added") },
+          { key: "created_at", header: "Created", render: (b) => new Date(b.created_at).toLocaleString() },
+          {
+            key: "undo",
+            header: "Undo",
+            align: "right",
+            render: (b) =>
+              b.status === "undone" ? null : (
+                <Button variant="default" size="compact-sm" loading={undoing === b.id} onClick={() => void undo(b)} aria-label={`Undo ${b.file_name}`}>
+                  Undo
+                </Button>
+              ),
+          },
+        ]}
+      />
     </Stack>
   );
 }

@@ -195,3 +195,25 @@ def test_it_refuses_any_control_plane_but_this_machines(
     monkeypatch.setattr(module, "seed", lambda: pytest.fail("seeded a non-local control plane"))
     assert module.main([]) == 1
     assert not (tmp_path / "users.json").exists()
+
+
+def test_stage_sets_only_a_local_clients_stage(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = e2e_users()
+    db = FakeDb("platform.clients")
+
+    class Registry:
+        def engine(self) -> FakeDb:
+            return db
+
+        async def aclose(self) -> None:
+            pass
+
+    monkeypatch.setattr(module, "PlatformRegistry", Registry)
+    monkeypatch.delenv("LOCAL_ISO_CLIENT_SLUG", raising=False)
+    monkeypatch.setenv("PLATFORM_DATABASE_URL", "postgresql://postgres@127.0.0.1:5433/postgres")
+    assert module.main(["stage", "qsr", "rehearsal"]) == 0
+    assert db.updates == [{"sql": "update", "s": "rehearsal", "slug": "qsr-local"}]
+    assert module.main(["stage", "qsr", "releasing"]) == 2  # rehearsal or live only
+    monkeypatch.setenv("PLATFORM_DATABASE_URL", "postgresql://u@db.example.supabase.co/postgres")
+    assert module.main(["stage", "qsr", "live"]) == 1
+    assert len(db.updates) == 1
