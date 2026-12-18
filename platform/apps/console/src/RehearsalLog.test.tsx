@@ -26,7 +26,7 @@ function draw(log: LogEntryOut[], failFirst = false) {
         }
         return json(log);
       }
-      if (path === "/migration") return json({ to_version: 2, releases: [] });
+      if (path === "/release-change") return json({ to_version: 2, older: [], change: null, moves: [] });
       return json([]);
     }),
   );
@@ -62,7 +62,7 @@ test("#362: running sites and the log, newest first, with a move's changed decis
   expect(within(log).getByText("MX-0012: Finance L3 above 10 L was Finance L3, now Otherwise (keep)")).toBeDefined();
   expect(within(log).getByText("Undone")).toBeDefined();
   expect(await screen.findByRole("heading", { name: "Running sites" })).toBeDefined();
-  expect(asked).toContain("/migration");
+  expect(asked).toContain("/release-change");
   await expectNoAxeViolations(document.body);
 });
 
