@@ -574,3 +574,104 @@ def test_a_task_of_no_known_release_is_an_incident(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(releases, "release_for_task", release_for_task)
     assert world.run(processDefinitionId="elsewhere:1:x") == "refused"
     assert world.calls == [("failure", "No release for this process", 0, 0)]
+
+
+# --- gstin_verify, pan_verify, penny_drop ------------------------------------------------------
+
+GSTIN = {
+    "connector": "gstin_verify",
+    "connection": "erp",
+    "inputs": {"gstin": "{{site_name}}"},
+    "on_error": {"to": "fix_it"},
+}
+
+
+def verifying(monkeypatch: pytest.MonkeyPatch, integration: dict[str, Any], value: str) -> World:
+    monkeypatch.setitem(VALUES, "site_name", value)
+    return World(monkeypatch, integration)
+
+
+@respx.mock
+def test_a_valid_gstin_is_checked_with_the_clients_service_and_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = verifying(monkeypatch, GSTIN, " 27aapfu0939f1zv ")
+    route = erp(json={"valid": True})
+    assert world.run() == "ran"
+    request = route.calls.last.request
+    assert json.loads(request.content) == {
+        "case_code": "MX-0007",
+        "step": "create_vendor",
+        "check": "gstin",
+        "data": {"gstin": "27AAPFU0939F1ZV"},
+    }
+    assert hooks.authentic({"kind": "hmac", "secret": SECRET}, request.content, request.headers)
+    assert world.calls == [("complete", {})]
+
+
+@respx.mock
+def test_an_invalid_gstin_goes_to_on_error_not_an_incident(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = verifying(monkeypatch, GSTIN, "27AAPFU0939F1ZV")
+    erp(json={"valid": False, "reason": "GSTIN is cancelled"})
+    assert world.run() == "sent_back"
+    said = "erp.example.com says it isn't valid: GSTIN is cancelled"
+    assert world.calls == [("error", "ZM_gstin_verify_FAILED", said)]
+
+
+@respx.mock
+@pytest.mark.parametrize("typo", ["27AAPFU0939F1ZX", "27AAPFU0939F1Z", "not a gstin"])
+def test_a_malformed_gstin_goes_back_without_a_check(
+    monkeypatch: pytest.MonkeyPatch, typo: str
+) -> None:
+    world = verifying(monkeypatch, GSTIN, typo)
+    route = erp(json={"valid": True})
+    assert world.run() == "sent_back"
+    assert route.call_count == 0
+    assert world.calls == [("error", "ZM_gstin_verify_FAILED", f"'{typo}' isn't a valid GSTIN")]
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("answer", "outcome"),
+    [({"json": {"ok": 1}}, "refused"), ({"status_code": 503}, "retry")],
+)
+def test_a_service_that_cant_say_is_an_incident_or_tried_again(
+    monkeypatch: pytest.MonkeyPatch, answer: dict[str, Any], outcome: str
+) -> None:
+    world = verifying(monkeypatch, GSTIN, "27AAPFU0939F1ZV")
+    respx.post(f"https://{IP}/vendors?x=1").respond(**answer)
+    assert world.run() == outcome
+    assert world.calls[0][0] == "failure"
+
+
+@respx.mock
+def test_a_penny_drop_sends_the_account_and_a_pan_its_pan(monkeypatch: pytest.MonkeyPatch) -> None:
+    drop = {
+        "connector": "penny_drop",
+        "connection": "erp",
+        "inputs": {"account_number": "0012 3456 7890", "ifsc": "hdfc0001234", "name": "{{city}}"},
+    }
+    world = World(monkeypatch, drop)
+    route = erp(json={"valid": True})
+    assert world.run() == "ran"
+    assert json.loads(route.calls.last.request.content)["data"] == {
+        "account_number": "001234567890",
+        "ifsc": "HDFC0001234",
+        "name": "Pune",
+    }
+    world = World(monkeypatch, {**drop, "inputs": {**drop["inputs"], "ifsc": "HDFC1234"}})
+    assert world.run() == "refused"  # no on_error: the typo waits under Needs attention
+    assert "'HDFC1234' isn't a valid IFSC" in world.calls[0][1]
+
+    pan = {"connector": "pan_verify", "connection": "erp", "inputs": {"pan": "AAPFU0939F"}}
+    world = World(monkeypatch, pan)
+    assert world.run() == "ran"
+    assert json.loads(route.calls.last.request.content)["check"] == "pan"
+
+
+def test_a_rehearsal_checks_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    answering(monkeypatch, "done")
+    world = World(monkeypatch, GSTIN, stage="rehearsal")
+    assert world.run() == "stood_in"

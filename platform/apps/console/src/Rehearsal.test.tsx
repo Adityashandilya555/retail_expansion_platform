@@ -31,8 +31,23 @@ const ORG = {
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
+const BATCH = {
+  id: "b1",
+  kind: "cases",
+  target: "store_launch",
+  file_name: "Sample 5 Sites",
+  status: "done",
+  total: 5,
+  imported: 5,
+  skipped: 0,
+  failed: 0,
+  created_at: "2026-12-17T09:00:00Z",
+  by: "Management L1",
+};
+
 function draw(scheme?: "light" | "dark") {
   const sent: { call: string; body: unknown }[] = [];
+  const batches: (typeof BATCH)[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (r: Request) => {
@@ -40,7 +55,16 @@ function draw(scheme?: "light" | "dark") {
       sent.push({ call, body: r.method === "POST" ? await r.json().catch(() => null) : null });
       if (call === "GET /rehearsal/members") return json(MEMBERS);
       if (call === "GET /rehearsal/password") return json({ password: "test-pw" });
-      if (call === "GET /draft") return json({ workflow: { org: ORG }, sha256: "x", template_key: null, base_version: null, updated_at: null });
+      if (call === "GET /draft") return json({ workflow: { org: ORG, flows: [{ key: "store_launch", name: "Sites" }] }, sha256: "x", template_key: null, base_version: null, updated_at: null });
+      if (call === "GET /rehearsal/sites") return json(batches);
+      if (call === "POST /rehearsal/sites") {
+        batches.unshift(BATCH);
+        return json(BATCH, 201);
+      }
+      if (call === `POST /rehearsal/sites/${BATCH.id}/undo`) {
+        batches[0] = { ...BATCH, status: "undone" };
+        return json({ count: 5 });
+      }
       if (call === "POST /rehearsal/members") return json(member("m3", "Asha", "legal", 2), 201);
       return json({}, 404);
     }),
@@ -144,4 +168,18 @@ test("#363: Cancel releases nothing", async () => {
   await within(dialog).findByText("13 test users;");
   await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
   expect(sent).toEqual(["GET /release/preview"]);
+});
+
+test("the owner adds 5 sample sites of a flow and undoes the batch", async () => {
+  const sent = draw();
+  const user = userEvent.setup();
+  expect((await screen.findByRole("link", { name: "open the app as Management L1" })).getAttribute("href")).toContain("management.l1");
+  const count = screen.getByLabelText("How many");
+  await user.clear(count);
+  await user.type(count, "5");
+  await user.click(await screen.findByRole("button", { name: "Add 5 sample Sites" }));
+  expect(sent.find((s) => s.call === "POST /rehearsal/sites")?.body).toEqual({ flow: "store_launch", count: 5 });
+  await user.click(await screen.findByRole("button", { name: "Undo Sample 5 Sites" }));
+  await screen.findByText("Undone");
+  expect(sent.some((s) => s.call === "POST /rehearsal/sites/b1/undo")).toBe(true);
 });

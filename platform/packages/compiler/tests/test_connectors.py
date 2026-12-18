@@ -74,11 +74,21 @@ LETTER = {
     "outputs": {"file": "letter"},
 }
 
+GSTIN = {
+    "connector": "gstin_verify",
+    "connection": "kyc",
+    "inputs": {"gstin": {"field": "site_name"}},
+    "outputs": {},
+}
+
 
 @pytest.mark.parametrize(
     ("change", "at", "says"),
     [
         (LETTER, "", ""),
+        (GSTIN, "", ""),
+        ({**GSTIN, "connection": None}, "", "needs a `connection`"),
+        ({**GSTIN, "outputs": {"name": "vendor_code"}}, ".outputs.name", "has no 'name'"),
         ({"connection": None}, "", "needs a `connection`"),
         ({**LETTER, "connection": "erp"}, ".connection", "takes no connection"),
         ({**LETTER, "outputs": {}}, ".outputs", "needs 'file'"),

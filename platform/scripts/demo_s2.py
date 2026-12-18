@@ -4,14 +4,16 @@
     railway run uv run python scripts/demo_s2.py --client <workspace code> --reset --owner <email>
 
 The first starts a site on the live release, through the public API as BD L1 (the users file is
-demo_s1.py's). It refuses when that release already asks for State or District: the demo shows
+demo_s1.py's). Run again, it starts none while an open Indiranagar site runs on that release
+(`unchanged`). It refuses when that release already asks for State or District: the demo shows
 them being added, so reset and publish first.
 
 `--reset` gets a client ready for another run. It needs PLATFORM_DATABASE_URL and
 SECRETS_ENCRYPTION_KEY, as `zm-api` does, and a client made from the matrix-retail template. It
 - puts the draft back to the template, as the owner's change (the console can undo it);
 - removes the two people the demo invites (INVITED) and the change requests they sent.
-Releases, cases and every other person stay. The run-book is platform/docs/demo-sprint-2.md.
+Releases, cases and every other person stay; a second reset says `unchanged`. The run-book is
+platform/docs/demo-sprint-2.md.
 """
 
 import argparse
@@ -39,8 +41,9 @@ INVITED = ("client.admin@matrix-retail.demo", "priya@matrix-retail.demo")
 """The people the run-book invites. The seeded cast (demo-users.json) is never removed."""
 
 
-def seed(http: httpx.Client, code: str, people: list[dict[str, Any]]) -> tuple[str, int]:
-    """Start the demo's site; returns its code and the release it runs on."""
+def seed(http: httpx.Client, code: str, people: list[dict[str, Any]]) -> tuple[str, int, bool]:
+    """Start the demo's site, unless an open one already runs on the live release; returns its
+    code, that release, and whether it was started now."""
     s: Session = sign_in(http, code, people)
     ui = s.ok("bd1", "GET", "/app/ui")
     flow = next((f for f in ui["flows"] if f["key"] == FLOW), None)
@@ -51,7 +54,11 @@ def seed(http: httpx.Client, code: str, people: list[dict[str, Any]]) -> tuple[s
             f"v{version}'s site form must ask for City and not yet for State or District:"
             " run --reset, then publish the draft"
         )
-    return start(s, SITE), version
+    sites = s.ok("bd1", "GET", "/app/cases", params={"flow": FLOW, "status": "open"})
+    for site in sites:
+        if site["title"] == SITE and site["release_version"] == version:
+            return site["code"], version, False
+    return start(s, SITE), version, True
 
 
 async def reset(code: str, owner: str, confirm: Callable[[str], str] | None) -> str:
@@ -74,7 +81,9 @@ async def reset(code: str, owner: str, confirm: Callable[[str], str] | None) -> 
             raise DemoError("nothing changed")
         ctx = await resolver.context(client)
         source = ResetSource(template=TEMPLATE, client=None, version=None)
-        await reset_draft(ctx, by, ResetDraft(source=source, confirmed=True, draft_sha256=None))
+        done = await reset_draft(
+            ctx, by, ResetDraft(source=source, confirmed=True, draft_sha256=None)
+        )
         async with ctx.db.connect() as conn:
             ids = await conn.execute(
                 text("select id from app.users where email = any(:e)"), {"e": list(INVITED)}
@@ -95,9 +104,16 @@ async def reset(code: str, owner: str, confirm: Callable[[str], str] | None) -> 
         raise DemoError("someone the demo invited wrote a comment or covers for someone") from e
     finally:
         await resolver.aclose()
+    return said(client.slug, done["summary"] != "Nothing changed", len(invited), sent.rowcount)
+
+
+def said(slug: str, drafted: bool, people: int, requests: int) -> str:
+    """What the reset did; `unchanged` when a run before it already did everything."""
+    if not (drafted or people or requests):
+        return f"{slug}: unchanged: the draft is template {TEMPLATE} and nobody invited is left"
     return (
-        f"{client.slug}: the draft is template {TEMPLATE}; removed {len(invited)} invited people"
-        f" and {sent.rowcount} change requests. Publish the draft before the next run."
+        f"{slug}: the draft is template {TEMPLATE}; removed {people} invited people"
+        f" and {requests} change requests. Publish the draft before the next run."
     )
 
 
@@ -120,11 +136,11 @@ def main(
             return 0
         people = json.loads(users_file().read_text())["users"]
         with httpx.Client(base_url=api_url(), timeout=60, transport=transport) as http:
-            case, version = seed(http, args.client, people)
+            case, version, started = seed(http, args.client, people)
     except (DemoError, ApiError) as e:
         print(f"demo_s2: {getattr(e, 'detail', None) or e}", file=sys.stderr)
         return 1
-    print(f"{case} ({SITE}) runs on v{version}, with City only")
+    print(f"{'' if started else 'unchanged: '}{case} ({SITE}) runs on v{version}, with City only")
     return 0
 
 

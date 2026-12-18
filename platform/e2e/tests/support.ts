@@ -193,10 +193,10 @@ export async function complete(page: Page, code: string, task: string, button: s
   await expect(page.getByText(`${task} is done.`)).toBeVisible();
 }
 
-type TaskRow = { id: string; case_code: string; name: string };
+export type TaskRow = { id: string; case_code: string; name: string };
 
 /** The rows of the person's own inbox (`My work`, GET /app/tasks), as its page loaded them. */
-async function myWork(page: Page): Promise<TaskRow[]> {
+export async function myWork(page: Page): Promise<TaskRow[]> {
   // leave the last page first: a refetch it started mustn't be taken for this page's request
   await page.goto("about:blank");
   const loaded = page.waitForResponse((r: Response) => {
