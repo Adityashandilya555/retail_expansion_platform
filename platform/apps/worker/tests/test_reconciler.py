@@ -159,15 +159,15 @@ def tasks_moved(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 @pytest.fixture(autouse=True)
 def auto_moved(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """Each client's move of running sites on publish (issue 333, `migration.auto_move`; its own
-    tests), instead of a database and an engine."""
+    """Each client's release change (issue 434, `release_change.carry_out`; its own tests),
+    instead of a database and an engine."""
     seen: list[str] = []
 
     async def fake_auto_move(ctx: SimpleNamespace) -> Counter[str]:
         seen.append(ctx.slug)
         return Counter()
 
-    monkeypatch.setattr(reconcile.migration, "auto_move", fake_auto_move)
+    monkeypatch.setattr(reconcile.release_change, "carry_out", fake_auto_move)
     return seen
 
 
@@ -294,7 +294,7 @@ def test_an_unconfigured_reconciler_is_reported_once(
 def test_running_sites_move_on_publish_only_once_no_move_is_running(
     monkeypatch: pytest.MonkeyPatch, auto_moved: list[str], reopened: list[str]
 ) -> None:
-    """Issue 333: `auto_move` runs right after `settle`, and only where no move is running. The
+    """Issue 434: `carry_out` runs right after `settle`, and only where no move is running. The
     reopens of #367 run for every client, a move running or not."""
 
     async def fake_ready(conn: object) -> list[SimpleNamespace]:
@@ -308,7 +308,7 @@ def test_running_sites_move_on_publish_only_once_no_move_is_running(
 
     async def fake_auto_move(ctx: SimpleNamespace) -> Counter[str]:
         auto_moved.append(ctx.slug)
-        return Counter(auto_moving=2)
+        return Counter(release_change_moving=2)
 
     monkeypatch.setattr(reconcile, "PlatformRegistry", lambda: SimpleNamespace(engine=FakeEngine))
     monkeypatch.setattr(reconcile, "Resolver", FakeResolver)
@@ -316,9 +316,9 @@ def test_running_sites_move_on_publish_only_once_no_move_is_running(
     monkeypatch.setattr(reconcile.tasks, "reconcile", nothing)
     monkeypatch.setattr(reconcile.users, "resync", nothing)
     monkeypatch.setattr(reconcile.migration, "settle", fake_settle)
-    monkeypatch.setattr(reconcile.migration, "auto_move", fake_auto_move)
+    monkeypatch.setattr(reconcile.release_change, "carry_out", fake_auto_move)
 
     out = asyncio.run(reconcile.reconcile_all())
     assert auto_moved == ["pilot"]
     assert reopened == ["pilot", "qsr"]
-    assert out == {"pilot": Counter(auto_moving=2), "qsr": Counter()}
+    assert out == {"pilot": Counter(release_change_moving=2), "qsr": Counter()}

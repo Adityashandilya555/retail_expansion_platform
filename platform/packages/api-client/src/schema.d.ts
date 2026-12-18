@@ -750,6 +750,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/release-change": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Change
+         * @description Sites on an older release and the release change, for the client admin.
+         */
+        get: operations["get_change_app_admin_release_change_get"];
+        put?: never;
+        /** Post Change */
+        post: operations["post_change_app_admin_release_change_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Change */
+        patch: operations["patch_change_app_admin_release_change_patch"];
+        trace?: never;
+    };
+    "/app/admin/release-change/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Preview
+         * @description What moving these sites with these choices does now; changes nothing. 422 for a redo or
+         *     a per-site choice.
+         */
+        post: operations["post_preview_app_admin_release_change_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/admin/release-change/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Stop */
+        post: operations["post_stop_app_admin_release_change_stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/roles": {
         parameters: {
             query?: never;
@@ -3451,6 +3511,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/release-change": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Owner Change
+         * @description The active release, the running sites per older release, and the release change.
+         */
+        get: operations["get_owner_change_owner_clients__client_id__release_change_get"];
+        put?: never;
+        /**
+         * Post Owner Change
+         * @description Open a release change: the worker moves the sites from its next pass.
+         */
+        post: operations["post_owner_change_owner_clients__client_id__release_change_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Patch Owner Change */
+        patch: operations["patch_owner_change_owner_clients__client_id__release_change_patch"];
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/release-change/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Owner Preview
+         * @description What a release change with these choices does now; changes nothing.
+         */
+        post: operations["post_owner_preview_owner_clients__client_id__release_change_preview_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/release-change/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Post Owner Stop */
+        post: operations["post_owner_stop_owner_clients__client_id__release_change_stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/release/preview": {
         parameters: {
             query?: never;
@@ -3848,6 +3970,16 @@ export interface components {
              *     again.
              */
             unanswered: boolean;
+        };
+        /**
+         * AskedOut
+         * @description A field asked of the moving sites as missing details once they moved (#424).
+         */
+        AskedOut: {
+            /** Label */
+            label: string;
+            /** Sites */
+            sites: string[];
         };
         /**
          * AssistantOut
@@ -4455,48 +4587,53 @@ export interface components {
              */
             reply: string | null;
         };
-        /** ChangeOut */
-        ChangeOut: {
+        /**
+         * ChangeIn
+         * @description What to move: `codes` (null: every site on an older release), per changed rule group
+         *     (`"{kind}:{stage}:{rule}"`, from the preview) a choice, and the owner's per-site choices.
+         */
+        ChangeIn: {
             /**
-             * After Sha256
-             * @description The sha256 of the draft it left, over jsonb's text form.
+             * Changed
+             * @description A group not named: `leave`.
+             * @default {}
              */
-            after_sha256: string;
+            changed: {
+                [key: string]: "leave" | "keep" | "reopen";
+            };
+            /** Codes */
+            codes?: string[] | null;
             /**
-             * At
-             * Format: date-time
+             * Sites
+             * @description Owner only: a site's own choice, beating its groups'.
+             * @default {}
              */
-            at: string;
+            sites: {
+                [key: string]: "leave" | "keep" | "reopen";
+            };
+        };
+        /**
+         * ChangePatch
+         * @description Changes to the open release change: `codes` when given (null: all sites); each named
+         *     group's choice; each named site's choice (`rule`: follow its groups again).
+         */
+        ChangePatch: {
             /**
-             * Author Owner Id
-             * Format: uuid
+             * Changed
+             * @default {}
              */
-            author_owner_id: string;
-            /** Change Request Id */
-            change_request_id: string | null;
-            /** Conversation Id */
-            conversation_id: string | null;
-            /** Id */
-            id: number;
+            changed: {
+                [key: string]: "leave" | "keep" | "reopen";
+            };
+            /** Codes */
+            codes?: string[] | null;
             /**
-             * Patch
-             * @description The RFC 6902 operations applied to the draft.
+             * Sites
+             * @default {}
              */
-            patch: {
-                [key: string]: unknown;
-            }[];
-            /** Summary */
-            summary: string;
-            /**
-             * Tool
-             * @description What made the change: an agent tool's name, `set_theme` or `undo`.
-             */
-            tool: string;
-            /**
-             * Undoes
-             * @description On an undo's row, the change it undid.
-             */
-            undoes: number | null;
+            sites: {
+                [key: string]: ("leave" | "keep" | "reopen") | "rule";
+            };
         };
         /** ChangeRequestIn */
         ChangeRequestIn: {
@@ -5165,6 +5302,20 @@ export interface components {
              */
             resource: string;
         };
+        /** EntryOut */
+        EntryOut: {
+            /** As */
+            as?: ("owner" | "admin") | null;
+            /** At */
+            at?: string | null;
+            /** By */
+            by?: string | null;
+            /**
+             * Choice
+             * @enum {string}
+             */
+            choice: "leave" | "keep" | "reopen";
+        };
         /** EscalateIn */
         EscalateIn: {
             /**
@@ -5534,6 +5685,52 @@ export interface components {
              * Format: uuid
              */
             user_id: string;
+        };
+        /**
+         * GroupOut
+         * @description One changed rule and the sites whose past decisions it would make differently.
+         */
+        GroupOut: {
+            /**
+             * Can Reopen
+             * @description Some site of it can have its stage redone.
+             */
+            can_reopen: boolean;
+            /**
+             * Choice
+             * @enum {string}
+             */
+            choice: "leave" | "keep" | "reopen";
+            /** Key */
+            key: string;
+            /**
+             * Kind
+             * @description `decision`, `route`, `skip_if`, `run_if`, `approval` or `rule_table`.
+             */
+            kind: string;
+            /**
+             * Pairs
+             * @description What it decided → what it would decide now, with how many sites.
+             */
+            pairs: components["schemas"]["PairOut"][];
+            /** Rule */
+            rule: string;
+            /**
+             * Rule Name
+             * @description The rule's step or stage, by name.
+             */
+            rule_name: string;
+            /**
+             * Set By
+             * @description Who chose it; null: the default.
+             */
+            set_by?: ("owner" | "admin") | null;
+            /** Sites */
+            sites: string[];
+            /** Stage */
+            stage: string;
+            /** Stage Name */
+            stage_name: string;
         };
         /** Health */
         Health: {
@@ -6263,6 +6460,16 @@ export interface components {
             batches: components["schemas"]["BatchOut"][];
             /** Cases */
             cases: number;
+            /**
+             * Change By
+             * @description Who opened that release change.
+             */
+            change_by?: ("owner" | "admin" | "publish") | null;
+            /**
+             * Change Id
+             * @description The release change it carries out (issue 434); null: an owner's move of chosen sites.
+             */
+            change_id?: string | null;
             /** Finished At */
             finished_at: string | null;
             /** From Version */
@@ -6402,6 +6609,18 @@ export interface components {
             /** Token */
             token: string;
         };
+        /**
+         * NotRunOut
+         * @description New steps of a stage that sites moving now pass by; redoing the stage runs them.
+         */
+        NotRunOut: {
+            /** Stage */
+            stage: string;
+            /** Stage Name */
+            stage_name: string;
+            /** Steps */
+            steps: components["schemas"]["StepSitesOut"][];
+        };
         /** NotificationOut */
         NotificationOut: {
             /**
@@ -6448,6 +6667,13 @@ export interface components {
             rule: string;
             /** Stages */
             stages: string[];
+        };
+        /** OlderOut */
+        OlderOut: {
+            /** Sites */
+            sites: number;
+            /** Version */
+            version: number;
         };
         /** OpenTaskOut */
         OpenTaskOut: {
@@ -6528,6 +6754,26 @@ export interface components {
             /** To */
             to: string;
         };
+        /** OverviewOut */
+        OverviewOut: {
+            /** @description The open release change, else the last one. */
+            change: components["schemas"]["zm_api__release_change__ChangeOut"] | null;
+            /**
+             * Moves
+             * @description The moves of that change, newest first.
+             */
+            moves: components["schemas"]["MoveOut"][];
+            /**
+             * Older
+             * @description Running sites per older release, oldest first.
+             */
+            older: components["schemas"]["OlderOut"][];
+            /**
+             * To Version
+             * @description The active release; null before the first publish.
+             */
+            to_version: number | null;
+        };
         /** OwnerLoginIn */
         OwnerLoginIn: {
             /** Email */
@@ -6594,6 +6840,15 @@ export interface components {
              * @description Who may open the page (#56), as a nav item's; absent = whoever its nav items show to.
              */
             visible_to?: string[] | null;
+        };
+        /** PairOut */
+        PairOut: {
+            /** Count */
+            count: number;
+            /** Now */
+            now: string;
+            /** Was */
+            was: string;
         };
         /** PastImport */
         PastImport: {
@@ -6734,6 +6989,23 @@ export interface components {
         /** PreviewIn */
         PreviewIn: {
             as: components["schemas"]["PreviewAs"];
+        };
+        /** PreviewOut */
+        PreviewOut: {
+            /** Asked */
+            asked: components["schemas"]["AskedOut"][];
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Groups */
+            groups: components["schemas"]["GroupOut"][];
+            /** Not Run */
+            not_run: components["schemas"]["NotRunOut"][];
+            /** Sites */
+            sites: components["schemas"]["SiteOut"][];
+            /** To Version */
+            to_version: number | null;
         };
         /** PreviewPersonaOut */
         PreviewPersonaOut: {
@@ -7367,6 +7639,12 @@ export interface components {
         };
         /** RunningOut */
         RunningOut: {
+            /**
+             * Blocked
+             * @description Issue 434: the most severe kind of its problems: `later` clears by itself, `fix` needs a
+             *     person, `finishes` runs to its end on its release; null: it moves cleanly.
+             */
+            blocked?: ("finishes" | "fix" | "later") | null;
             /** Code */
             code: string;
             /** Flow */
@@ -7540,6 +7818,63 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** SiteOut */
+        SiteOut: {
+            /** Blocked */
+            blocked?: ("finishes" | "fix" | "later") | null;
+            /**
+             * Choice
+             * @description The choice it follows, when it has changed decisions.
+             */
+            choice?: ("leave" | "keep" | "reopen") | null;
+            /** Code */
+            code: string;
+            /** Flow */
+            flow: string;
+            /**
+             * Groups
+             * @default []
+             */
+            groups: string[];
+            /**
+             * Keep Only
+             * @default false
+             */
+            keep_only: boolean;
+            /**
+             * Notes
+             * @default []
+             */
+            notes: string[];
+            /** Open Steps */
+            open_steps: string[];
+            /**
+             * Outcome
+             * @enum {string}
+             */
+            outcome: "moves" | "moves_keeping" | "moves_reopening" | "stays" | "later" | "fix" | "finishes";
+            /**
+             * Own
+             * @description The owner's choice for it alone.
+             */
+            own?: ("leave" | "keep" | "reopen") | null;
+            /**
+             * Problems
+             * @default []
+             */
+            problems: string[];
+            /** Reason */
+            reason: string;
+            /**
+             * Skipped
+             * @default []
+             */
+            skipped: components["schemas"]["SkippedStepOut"][];
+            /** Stages */
+            stages: string[];
+            /** Version */
+            version: number;
+        };
         /** SitesIn */
         SitesIn: {
             /**
@@ -7694,6 +8029,15 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** StepSitesOut */
+        StepSitesOut: {
+            /** Name */
+            name: string;
+            /** Sites */
+            sites: string[];
+            /** Task */
+            task: string;
         };
         /** SubmitIn */
         SubmitIn: {
@@ -8434,6 +8778,109 @@ export interface components {
             client_name: string;
             /** Theme */
             theme: string;
+        };
+        /** ChangeOut */
+        zm_api__drafts__ChangeOut: {
+            /**
+             * After Sha256
+             * @description The sha256 of the draft it left, over jsonb's text form.
+             */
+            after_sha256: string;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * Author Owner Id
+             * Format: uuid
+             */
+            author_owner_id: string;
+            /** Change Request Id */
+            change_request_id: string | null;
+            /** Conversation Id */
+            conversation_id: string | null;
+            /** Id */
+            id: number;
+            /**
+             * Patch
+             * @description The RFC 6902 operations applied to the draft.
+             */
+            patch: {
+                [key: string]: unknown;
+            }[];
+            /** Summary */
+            summary: string;
+            /**
+             * Tool
+             * @description What made the change: an agent tool's name, `set_theme` or `undo`.
+             */
+            tool: string;
+            /**
+             * Undoes
+             * @description On an undo's row, the change it undid.
+             */
+            undoes: number | null;
+        };
+        /** ChangeOut */
+        zm_api__release_change__ChangeOut: {
+            /** Changed */
+            changed: {
+                [key: string]: components["schemas"]["EntryOut"];
+            };
+            /** Checked At */
+            checked_at: string | null;
+            /** Closed At */
+            closed_at: string | null;
+            /** Codes */
+            codes: string[] | null;
+            /**
+             * Counts
+             * @description What the worker's last pass found, per outcome.
+             */
+            counts: {
+                [key: string]: number;
+            };
+            /** Created At */
+            created_at: string | null;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Moved
+             * @description Sites its finished moves took to `to_version`.
+             */
+            moved: number;
+            /**
+             * Moving
+             * @description Sites in its running move.
+             */
+            moving: number;
+            /**
+             * Next Check At
+             * Format: date-time
+             */
+            next_check_at: string;
+            /** Sites */
+            sites: {
+                [key: string]: components["schemas"]["EntryOut"];
+            };
+            /**
+             * Started As
+             * @description null: opened by a publish with "Move running sites".
+             */
+            started_as: ("owner" | "admin") | null;
+            /** Started By */
+            started_by: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "done" | "stopped" | "superseded";
+            /** To Version */
+            to_version: number;
         };
     };
     responses: never;
@@ -9727,6 +10174,161 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PeopleSettings"];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_change_app_admin_release_change_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_change_app_admin_release_change_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["zm_api__release_change__ChangeOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patch_change_app_admin_release_change_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangePatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["zm_api__release_change__ChangeOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_preview_app_admin_release_change_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_stop_app_admin_release_change_stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {
@@ -13316,7 +13918,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ChangeOut"][];
+                    "application/json": components["schemas"]["zm_api__drafts__ChangeOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -14391,6 +14993,171 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ClientDetail"];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_owner_change_owner_clients__client_id__release_change_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_owner_change_owner_clients__client_id__release_change_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["zm_api__release_change__ChangeOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patch_owner_change_owner_clients__client_id__release_change_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangePatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["zm_api__release_change__ChangeOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_owner_preview_owner_clients__client_id__release_change_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_owner_stop_owner_clients__client_id__release_change_stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {

@@ -29,13 +29,13 @@ so does the next move, so this happens with the console closed too. A requiremen
 still binds only cases started from its release, unless the owner decided otherwise
 (`tasks.binding`).
 
-A release published with "Move running sites" (issue 333, `app.releases.move_running`, client
-migration 0038) has the worker move them instead of the owner (`auto_move`): each pass, once no
-move runs, the oldest older release's cases that move cleanly, until none is left; the rest stay,
-listed with their problems. Operaton moves a case's current position and never replays what came
-before it, so the impact lists, per case, the new steps it will never reach (`skipped_steps`),
-and the move keeps them (`app.case_migrations.skipped`) for Running sites to offer reopening
-their stage.
+A release change (issue 434, `release_change`, client migration 0047) has the worker move them
+instead of a person: the owner or the client admin opens one, or a publish with "Move running
+sites" (issue 333) does; each pass, once no move runs, the oldest older release's cases it sorts
+as moving, until none is left that would move later; the rest stay, listed with their problems.
+Operaton moves a case's current position and never replays what came before it, so the impact
+lists, per case, the new steps it will never reach (`skipped_steps`), and the move keeps them
+(`app.case_migrations.skipped`) for Running sites to offer reopening their stage.
 """
 
 import asyncio
@@ -394,6 +394,12 @@ async def open_gates(
 # --- impact -----------------------------------------------------------------------------------
 
 
+Blocked = Literal["finishes", "fix", "later"]
+BLOCKED: tuple[Blocked, ...] = ("finishes", "fix", "later")
+"""Issue 434, most severe first: `finishes` runs to its end on its release, `fix` needs a person
+(People, or our repair), `later` clears by itself."""
+
+
 @dataclass
 class Running:
     """One running case on an older release, as the impact screen shows it."""
@@ -421,10 +427,29 @@ class Running:
     """Changed rules it passed that would decide otherwise now (issue 366); auto-move leaves it."""
     keep_only: bool = False
     """The stage "Reopen the stage" would reopen is one its rule now skips (#367): only Keep."""
+    reopen_why: str | None = None
+    """Why its stage can't be reopened, when `keep_only`."""
+    blocks: list[tuple[Blocked, str]] = field(default_factory=list)
+    """Issue 434: per problem, whether it clears by itself and what that means for the site."""
+    asks: list[str] = field(default_factory=list)
+    """#424: the labels of the fields asked as missing details once it moved."""
 
     @property
     def moves(self) -> bool:
         return not self.problems
+
+    @property
+    def blocked(self) -> Blocked | None:
+        """The most severe kind of its problems (issue 434); None: it moves cleanly."""
+        kinds = {k for k, _ in self.blocks}
+        return next((k for k in BLOCKED if k in kinds), "later" if self.problems else None)
+
+    def block(self, kind: Blocked, problem: str, reason: str | None = None) -> None:
+        """A problem (`problems`), its kind, and what it means for the site (`reason`, default
+        the problem)."""
+        if problem not in self.problems:
+            self.problems.append(problem)
+            self.blocks.append((kind, reason or problem))
 
 
 @dataclass(frozen=True)
@@ -567,16 +592,16 @@ async def _release(conn: AsyncConnection, version: int) -> ReleaseRow:
     return ReleaseRow(**dict(row))
 
 
-def _required_notes(
+def _required(
     old: Mapping[str, Any],
     new: Mapping[str, Any],
     started: int,
     has: set[str],
     later: Iterable[str] = (),
-) -> list[str]:
+) -> list[tuple[str, bool]]:
     """The fields the new release requires of this case that the old didn't, and it has no value
-    for: it is asked for them on the next form that places them, or, for those in `later` (no
-    step ahead places them), as missing details once it moved (#424)."""
+    for, by label: it is asked for them on the next form that places them, or, for those in
+    `later` (True: no step ahead places them), as missing details once it moved (#424)."""
     later = set(later)
     out = []
     for key, f in new.items():
@@ -586,13 +611,23 @@ def _required_notes(
             continue
         if (old.get(key) or {}).get("required"):
             continue
-        how = (
-            "asked as missing details after the move"
-            if key in later
-            else "it is asked on its next form"
-        )
-        out.append(f"{f.get('label', key)} is now required: {how}")
+        out.append((f.get("label", key), key in later))
     return out
+
+
+def _required_note(label: str, asked: bool) -> str:
+    how = "asked as missing details after the move" if asked else "it is asked on its next form"
+    return f"{label} is now required: {how}"
+
+
+def _required_notes(
+    old: Mapping[str, Any],
+    new: Mapping[str, Any],
+    started: int,
+    has: set[str],
+    later: Iterable[str] = (),
+) -> list[str]:
+    return [_required_note(*x) for x in _required(old, new, started, has, later)]
 
 
 def _rule_approvers(workflow: Mapping[str, Any], flow: Any) -> dict[str, tuple[str, str]]:
@@ -710,17 +745,27 @@ async def _assess(
         ]
         children = [*children, *inner]
     if main_key is None or main_key not in plans.target:
-        out.problems.append(f"The {flow.get('name', case.flow)} flow isn't in v{new.version}")
+        out.block(
+            "finishes",
+            f"The {flow.get('name', case.flow)} flow isn't in v{new.version}",
+            f"finishes on v{old.version}: its flow isn't in v{new.version}",
+        )
     if instance.get("definitionId") not in plans.key_of:  # moved, and not recorded yet
-        out.problems.append(
-            f"It doesn't run on v{old.version} any more; look again once the running move finished"
+        out.block(
+            "later",
+            f"It doesn't run on v{old.version} any more; look again once the running move finished",
+            "moves once the running move is recorded",
         )
     out.instances[case.process_instance_id] = main_key or ""
     instances = [(case.process_instance_id, main_key, trees[0])]
     for child, tree in zip(children, trees[1:], strict=True):
         key = plans.key_of.get(child.get("definitionId", ""))
         if key is None:  # a stage of another release: a move that half failed (see refresh)
-            out.problems.append("A stage of it runs on another release; move it from Operaton")
+            out.block(
+                "fix",
+                "A stage of it runs on another release; move it from Operaton",
+                "a stage of it runs on another release: the Z-Matrix team fixes it",
+            )
             continue
         out.instances[child["id"]] = key
         instances.append((child["id"], key, tree))
@@ -746,19 +791,26 @@ async def _assess(
             if plan is None:
                 if key and key != main_key:
                     stage = key.rsplit("__", 1)[-1]
-                    problem = f"Stage {stage_names.get(stage, stage)} isn't in v{new.version}"
-                    if problem not in out.problems:
-                        out.problems.append(problem)
+                    name = stage_names.get(stage, stage)
+                    out.block(
+                        "later",
+                        f"Stage {name} isn't in v{new.version}",
+                        f"moves once it is past {name}",
+                    )
                 continue
             if a.get("activityId") not in plan.mapped:
                 if kind == "parallelGateway":  # its id means nothing to the owner
-                    out.problems.append(
-                        "A step is waiting for its other lane; move it once that lane finishes"
+                    out.block(
+                        "later",
+                        "A step is waiting for its other lane; move it once that lane finishes",
+                        "moves once its other lane finishes",
                     )
                 else:
-                    out.problems.append(f"{name} isn't in v{new.version}")
+                    out.block(
+                        "later", f"{name} isn't in v{new.version}", f"moves once it is past {name}"
+                    )
             for why in plan.failures.get(a.get("activityId"), []):
-                out.problems.append(f"{name}: {why}")
+                out.block("later", f"{name}: {why}", f"moves once it is past {name}")
     out.skipped = await _skipped(operaton, plans, old, new, case, children, subflows, at)
     changed = recheck.changed_rules(old.workflow, new.workflow, case.flow)
     if changed or out.skipped:  # issue 366: what the changed rules it passed would decide now
@@ -786,7 +838,8 @@ async def _assess(
                 ),
             )
         out.rechecks = [x for r in changed if (x := recheck.recheck(r, facts))]
-        out.keep_only = reopen_target(new.workflow, case.flow, out.rechecks)[1] is not None
+        out.reopen_why = reopen_target(new.workflow, case.flow, out.rechecks)[1]
+        out.keep_only = out.reopen_why is not None
         out.skipped = [
             replace(x, would_run=recheck.would_run(new.workflow, case.flow, x.stage, x.task, facts))
             for x in out.skipped
@@ -804,13 +857,15 @@ async def _assess(
             if await operaton.variable(case.process_instance_id, f"m_{st}") == "done"
         }
     later = [f for fs in missing_details.wanted(at_new, behind, finished).values() for f in fs]
-    out.notes = _required_notes(
+    required = _required(
         old.workflow.get("fields", {}),
         new.workflow.get("fields", {}),
         case.started_version,
         has,
         later,
     )
+    out.notes = [_required_note(label, asked) for label, asked in required]
+    out.asks = [label for label, asked in required if asked]
     if main_key:  # #410: the stages that now wait for a step, and that the move opens
         async with gate:
             opening = await gates(
@@ -833,14 +888,18 @@ async def _assess(
                 new.workflow, new_flow, [g for g in str(have or "").split(",") if g]
             )
         except UnprocessableContent as e:
-            out.problems.append(e.detail or str(e))
+            out.block("fix", e.detail or str(e))
     # a rule approver (#228) whose table no step of this case looked up yet: had it passed that
     # step, its approvals go to the table's default row. A rule step sets its variable in its
     # stage's own process, which hands it to the case's only when the stage ends
     if any(s.get("cleanup") for s in flow.get("stages", [])):  # issue 247
         status = str(await operaton.variable(case.process_instance_id, "case_status") or "")
         if status.startswith("closing"):  # its compensation is under way: nothing to map it to
-            out.problems.append("It is closing; it ends once its cleanup is done")
+            out.block(
+                "finishes",
+                "It is closing; it ends once its cleanup is done",
+                f"finishes on v{old.version}: it is closing",
+            )
     for k, (name, lost) in cleanup_changes(flow, new_flow).items():
         if await operaton.variable(case.process_instance_id, f"m_{k}") != "done":
             continue  # not finished: the new release's cleanup applies once it is
@@ -934,7 +993,11 @@ async def impact(
         )
         for r in assessed:
             if r.code in pending:  # a later move first, and the old reopen would restart its work
-                r.problems.append("Its stage reopens from the last move first: move it once it has")
+                r.block(
+                    "later",
+                    "Its stage reopens from the last move first: move it once it has",
+                    "moves once its stage reopened from the last move",
+                )
         out.append(FromRelease(version, list(assessed)))
     return Impact(new.version, out)
 
@@ -987,12 +1050,17 @@ class Move:
     skipped: dict[str, list[Skipped]] = field(default_factory=dict)
     """Case code → the steps of `to_version` it never reaches (issue 333), as the move started."""
     rechecks: dict[str, dict[str, Any]] = field(default_factory=dict)
+    change_id: UUID | None = None
+    """Issue 434: the release change it carries out."""
+    change_by: str | None = None
+    """Who opened that change: `owner`, `admin` or `publish`."""
     """Case code → its changed decisions as the owner settled them (#367, `settled`)."""
 
 
 _MOVE_COLUMNS = (
     "id, from_version, to_version, case_ids, batches, status, moved, started_at, finished_at,"
-    " started_by, skipped, rechecks"
+    " started_by, skipped, rechecks, change_id, (select coalesce(rc.started_as, 'publish') from"
+    " app.release_changes rc where rc.id = change_id) as change_by"
 )
 Choice = Literal["keep", "reopen"]
 
@@ -1014,6 +1082,8 @@ def _move(row: Mapping[str, Any]) -> Move:
             for code, steps in (row.get("skipped") or {}).items()
         },
         rechecks=row.get("rechecks") or {},
+        change_id=row.get("change_id"),
+        change_by=row.get("change_by"),
     )
 
 
@@ -1097,14 +1167,16 @@ async def start(
     *,
     to_version: int | None = None,
     choices: Mapping[str, Choice] | None = None,
+    change_id: UUID | None = None,
 ) -> Move:
     """Move `codes` (cases of `from_version`) to the active release: each must still move
     cleanly (409 otherwise, naming why), and no other move may be running (409). `by` is the
-    owner who confirmed it, or None for the worker's move on publish (`auto_move`), which names
-    the release it moves to (`to_version`): 409 unless that release is still the active one and
-    still chosen to move running sites. A case with changed decisions (issue 366) moves only once
-    `choices` holds the owner's choice for it (#367): keep what was decided, or reopen the stage
-    once the move finished (`refresh`)."""
+    owner who confirmed it or whose release change it carries out, or None. The worker's move for
+    a release change (issue 434, `release_change.carry_out`) names it (`change_id`) and the
+    release it moves to (`to_version`): 409 unless that release is still the active one and the
+    change still open. A case with changed decisions (issue 366) moves only once `choices` holds
+    the choice for it (#367): keep what was decided, or reopen the stage once the move finished
+    (`refresh`)."""
     codes = sorted(set(codes))
     choices = choices or {}
     if not codes:
@@ -1115,20 +1187,25 @@ async def start(
         await lock.execute(
             text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"zm_migrate:{slug}"}
         )
-        if to_version is not None:
+        if to_version is not None or change_id is not None:
             # the worker's move holds publish's lock too (taken after this one; publish never
-            # takes the move lock): no publish changes the active release or its choice until
-            # this move is recorded
+            # takes the move lock): no publish changes the active release or supersedes the
+            # change until this move is recorded
             await lock.execute(
                 text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"zm_publish:{slug}"}
             )
             chosen = (
                 await lock.execute(
-                    text("select version from app.releases where active and move_running")
+                    text(
+                        "select r.version from app.releases r join app.release_changes c"
+                        " on c.to_version = r.version where r.active and c.id = :id"
+                        " and c.status = 'open'"
+                    ),
+                    {"id": change_id},
                 )
             ).scalar_one_or_none()
-            if chosen != to_version:
-                raise Conflict(f"v{to_version} no longer moves running sites")
+            if chosen is None or chosen != to_version:
+                raise Conflict(f"The release change to v{to_version} is no longer open")
         if await settle(ctx):
             raise Conflict("A move is still running; wait for it to finish")
         found = await impact(ctx, from_version=from_version, codes=codes)
@@ -1191,8 +1268,9 @@ async def start(
                     await lock.execute(
                         text(
                             "insert into app.case_migrations (from_version, to_version, case_ids,"
-                            " batches, started_by, skipped, rechecks) values (:f, :t, :ids,"
-                            " cast(:b as jsonb), :by, cast(:s as jsonb), cast(:r as jsonb))"
+                            " batches, started_by, skipped, rechecks, change_id) values (:f, :t,"
+                            " :ids, cast(:b as jsonb), :by, cast(:s as jsonb), cast(:r as jsonb),"
+                            " :ch)"
                             f" returning {_MOVE_COLUMNS}"
                         ),
                         {
@@ -1203,6 +1281,7 @@ async def start(
                             "by": by,
                             "s": json.dumps(skipped_of(running.values())),
                             "r": json.dumps(rechecks),
+                            "ch": change_id,
                         },
                     )
                 )
@@ -1234,72 +1313,6 @@ async def settle(ctx: ClientContext) -> bool:
             .one_or_none()  # one at most: case_migrations_one_running
         )
     return row is not None and (await refresh(ctx, _move(row))).status == "running"
-
-
-async def _older_versions(conn: AsyncConnection, below: int) -> list[int]:
-    """The releases older than `below` that cases were last recorded on, oldest first (some of
-    those cases may have ended: `impact` keeps the running ones)."""
-    rows = await conn.execute(
-        text(
-            "select distinct release_version from app.cases where release_version < :v"
-            " order by release_version"
-        ),
-        {"v": below},
-    )
-    return list(rows.scalars())
-
-
-async def _stop_moving(conn: AsyncConnection, version: int) -> None:
-    """Later passes skip the release: the next publish's choice applies to its own release."""
-    await conn.execute(
-        text("update app.releases set move_running = false where version = :v and move_running"),
-        {"v": version},
-    )
-
-
-async def auto_move(ctx: ClientContext) -> Counter[str]:
-    """Issue 333: one step of moving running sites to the active release published with "Move
-    running sites" (`app.releases.move_running`). The worker calls it each pass once `settle`
-    says no move is running: of the older releases with running cases, the oldest that has some
-    that move cleanly has those moved (`start`, by nobody: "Moved automatically on publish").
-    One move per pass, as only one runs at a time (`case_migrations_one_running`). A pass that
-    finds none to move clears the flag, and so does a move of this kind that Operaton stopped
-    (it would only fail again: the owner looks at it under Running sites). Cases that can't move
-    stay on their release, listed there with their problems, and so do cases with a changed rule
-    that would decide otherwise now (issue 366): a person settles those (#367)."""
-    async with ctx.db.connect() as conn:
-        active = (
-            await conn.execute(
-                text("select version from app.releases where active and move_running")
-            )
-        ).scalar_one_or_none()
-        if active is None:
-            return Counter()
-        stopped = (
-            await conn.execute(
-                text(
-                    "select 1 from app.case_migrations where to_version = :v"
-                    " and started_by is null and status = 'failed' limit 1"
-                ),
-                {"v": active},
-            )
-        ).first()
-        older = [] if stopped else await _older_versions(conn, active)
-    for version in older:
-        found = await impact(ctx, from_version=version)
-        if found.to_version != active:  # a publish meanwhile: its own flag decides
-            return Counter()
-        clean = [r.code for g in found.releases for r in g.cases if r.moves and not r.rechecks]
-        if not clean:
-            continue
-        try:
-            move = await start(ctx, version, clean, None, to_version=active)
-        except Conflict:  # a move started or a case changed meanwhile: the next pass looks again
-            return Counter(auto_move_waiting=1)
-        return Counter(auto_moving=move.cases)
-    async with ctx.db.begin() as conn:
-        await _stop_moving(conn, active)
-    return Counter(auto_move_done=1)
 
 
 async def _poll(operaton: OperatonClient, batch: Batch) -> Batch:
@@ -1638,6 +1651,9 @@ class RunningOut(BaseModel):
     keep_only: bool = False
     """The stage "Reopen the stage" would reopen is one its rule now skips (issue 367): offer only
     Keep."""
+    blocked: Blocked | None = None
+    """Issue 434: the most severe kind of its problems: `later` clears by itself, `fix` needs a
+    person, `finishes` runs to its end on its release; null: it moves cleanly."""
 
 
 class FromReleaseOut(BaseModel):
@@ -1720,6 +1736,10 @@ class MoveOut(BaseModel):
     rechecks: dict[str, SettledOut] = {}
     """Case code → its changed decisions and the owner's choice (issue 367); only the cases with
     any."""
+    change_id: UUID | None = None
+    """The release change it carries out (issue 434); null: an owner's move of chosen sites."""
+    change_by: Literal["owner", "admin", "publish"] | None = None
+    """Who opened that release change."""
 
 
 def _impact_out(found: Impact) -> MigrationImpactOut:
@@ -1740,6 +1760,7 @@ def _impact_out(found: Impact) -> MigrationImpactOut:
                         skipped=_skipped_out(r.skipped),
                         rechecks=[RecheckOut(**x.__dict__) for x in r.rechecks],
                         keep_only=r.keep_only,
+                        blocked=r.blocked,
                     )
                     for r in g.cases
                 ],
