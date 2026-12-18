@@ -1,7 +1,7 @@
 """Connector steps (#245): the client's connections, and what a step's run leaves on its case.
 
-An `http_post` step names a *connection* (`erp`); a platform owner sets its URL and secret in the
-console (`app.connections`, sealed with `zm_api.secrets`). The worker runs the steps
+An `http_post` or verification step names a *connection* (`erp`); a platform owner sets its URL and
+secret in the console (`app.connections`, sealed with `zm_api.secrets`). The worker runs the steps
 (`zm_worker.connectors`); a client admin can do a failed one by hand (`attention`). Either way the
 values are saved first, as a submission whose `operaton_task_id` is the external task's id (one
 per run, so a run repeated after a crash finds it), then the engine gets the few a rule reads (D5).

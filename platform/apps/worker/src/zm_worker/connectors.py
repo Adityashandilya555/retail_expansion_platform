@@ -3,7 +3,7 @@
 Each reads its inputs from the case and returns the values it fills; `external_tasks` saves them and
 moves the case on (`handle_connector`). How it fails decides what happens next:
 
-- `Busy`, or anything unexpected: tried again after 1 and 10 minutes, then an incident;
+- `Busy`, or anything unexpected: tried again after 1 and 10 minutes, then an incident (ADR-004);
 - `DataRefused` (the other side read the data and said no): the step's `on_error`; without one, an
   incident;
 - `Refused` (set up wrong, or an answer that can't be used): an incident at once.
@@ -22,6 +22,7 @@ import io
 import ipaddress
 import json
 import random
+import re
 import socket
 import time
 import uuid
@@ -276,6 +277,66 @@ async def http_post(step: Step) -> dict[str, Any]:
     return out
 
 
+# --- gstin_verify, pan_verify, penny_drop -----------------------------------------------------
+
+BASE36 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+FORMATS = {
+    "gstin": (re.compile(r"\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]"), "GSTIN"),
+    "pan": (re.compile(r"[A-Z]{5}\d{4}[A-Z]"), "PAN"),
+    "ifsc": (re.compile(r"[A-Z]{4}0[A-Z0-9]{6}"), "IFSC"),
+    "account_number": (re.compile(r"\d{9,18}"), "account number"),
+}
+CHECKS = {"gstin_verify": "gstin", "pan_verify": "pan", "penny_drop": "bank_account"}
+
+
+def gstin_check_digit(gstin: str) -> str:
+    """The 15th character of a GSTIN: a base-36 Luhn-style sum of the first 14."""
+    total = 0
+    for i, c in enumerate(gstin[:14]):
+        v = BASE36.index(c) * (2 if i % 2 else 1)
+        total += v // 36 + v % 36
+    return BASE36[-total % 36]
+
+
+def well_formed(key: str, value: str) -> str:
+    """The value as the provider gets it (upper case, no spaces); `DataRefused` when it can't be
+    one, so a typo goes back to a person without a paid check."""
+    clean = "".join(value.split()).upper()
+    pattern, what = FORMATS[key]
+    if not pattern.fullmatch(clean) or (key == "gstin" and clean[14] != gstin_check_digit(clean)):
+        raise DataRefused(f"'{value[:40]}' isn't a valid {what}")
+    return clean
+
+
+async def verify(step: Step) -> dict[str, Any]:
+    """Every verification behind one interface: the connection gets `{case_code, step, check,
+    data}` and answers `{"valid": true}` or `{"valid": false, "reason": ...}`."""
+    connector = str(step.integration["connector"])
+    data = {
+        k: (well_formed(k, step.written(v)) if k in FORMATS else step.written(v).strip())
+        for k, v in step.integration["inputs"].items()
+    }
+    key = str(step.integration["connection"])
+    async with step.ctx.db.connect() as conn:
+        connection = await connections.load(conn, key)
+    if connection is None:
+        raise Refused(f"The connection '{key}' isn't set up: a platform owner sets it")
+    payload = {"case_code": step.case.code, "step": step.id, "check": CHECKS[connector]}
+    status, body = await post(connection, {**payload, "data": data}, step.task_id)
+    try:
+        answer = json.loads(body)
+    except ValueError:
+        answer = None
+    host = httpx.URL(connection["url"]).host
+    judge(host, status, answer)
+    valid = answer.get("valid") if isinstance(answer, dict) else None
+    if valid is True:
+        return {}
+    if valid is False:
+        raise DataRefused(f"{host} says it isn't valid{why(answer)}")
+    raise Refused(f"{host} answered without 'valid': true or false")
+
+
 # --- email ------------------------------------------------------------------------------------
 
 
@@ -398,12 +459,15 @@ CONNECTORS: dict[str, Callable[[Step], Awaitable[dict[str, Any]]]] = {
     "http_post": http_post,
     "email": email,
     "pdf_letter": pdf_letter,
+    "gstin_verify": verify,
+    "pan_verify": verify,
+    "penny_drop": verify,
 }
 
 
 # --- a rehearsal (#364) ------------------------------------------------------------------------
 
-STANDS_IN = {"http_post", "email"}
+STANDS_IN = {"http_post", "email", "gstin_verify", "pan_verify", "penny_drop"}
 """The connectors that reach another system; `pdf_letter` only makes a file, so it runs as usual."""
 
 

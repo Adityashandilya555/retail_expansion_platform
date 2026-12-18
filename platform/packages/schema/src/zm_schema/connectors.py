@@ -52,7 +52,31 @@ CONNECTORS: dict[str, Connector] = {
         inputs={"title": "Text; also the file's name", "body": "Text, as in `email`"},
         outputs={"file": "document"},
     ),
+    "gstin_verify": Connector(
+        "Checks a GSTIN with the client's verification service (the `connection`). A GSTIN that"
+        " is malformed, or that the service says isn't valid, takes the case to `on_error`.",
+        inputs={"gstin": "The GSTIN: a text field"},
+        connection=True,
+    ),
+    "pan_verify": Connector(
+        "Checks a PAN with the client's verification service, as `gstin_verify`.",
+        inputs={"pan": "The PAN: a text field"},
+        connection=True,
+    ),
+    "penny_drop": Connector(
+        "Checks a bank account by a penny drop through the client's verification service: the"
+        " account must exist and be in `name`. If not, the case goes to `on_error`.",
+        inputs={
+            "account_number": "The account number: a text field",
+            "ifsc": "The branch's IFSC: a text field",
+            "name": "The name the account must be in, e.g. the vendor's",
+        },
+        connection=True,
+    ),
 }
+VERIFIERS = ("gstin_verify", "pan_verify", "penny_drop")
+"""One interface for every verification (#245): the worker sends the check to the connection,
+which answers `{"valid": true|false, "reason": ...}`, so the provider is the client's choice."""
 
 
 def placeholders(text: str) -> list[str]:
