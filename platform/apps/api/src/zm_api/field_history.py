@@ -212,11 +212,14 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
         where = " and field = :f" if field is not None else ""
         params: dict[str, Any] = {"c": case.id, **({"f": field} if field is not None else {})}
         values = [
-            ValueRow(r.field, r.value, r.at, r.submission_id, r.correction_id)
+            # #424: filled-in missing details count as a submission of the step that asked
+            ValueRow(
+                r.field, r.value, r.at, r.submission_id or r.missing_details_id, r.correction_id
+            )
             for r in await conn.execute(
                 text(
-                    "select field, value, at, submission_id, correction_id from app.case_values"
-                    f" where case_id = :c{where} order by at, id"
+                    "select field, value, at, submission_id, correction_id, missing_details_id"
+                    f" from app.case_values where case_id = :c{where} order by at, id"
                 ),
                 params,
             )
@@ -227,6 +230,15 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
             for r in await conn.execute(
                 text(
                     "select id, submitted_by, task_def_key from app.submissions where case_id = :c"
+                ),
+                {"c": case.id},
+            )
+        } | {
+            r.id: Submission(r.done_by, r.step)
+            for r in await conn.execute(
+                text(
+                    "select id, done_by, step from app.missing_details"
+                    " where case_id = :c and status = 'done'"
                 ),
                 {"c": case.id},
             )

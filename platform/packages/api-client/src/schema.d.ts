@@ -90,6 +90,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/attention/missing-details": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Missing Attention
+         * @description Missing details nobody can fill in, and those open more than five working days.
+         */
+        get: operations["get_missing_attention_app_admin_attention_missing_details_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/attention/unreachable": {
         parameters: {
             query?: never;
@@ -1445,6 +1465,70 @@ export interface paths {
          */
         put: operations["set_preferences_app_me_preferences_put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/missing-details/{md_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Missing Details
+         * @description A request asked of you (or any, for a client admin); 404 otherwise.
+         */
+        get: operations["get_missing_details_app_missing_details__md_id__get"];
+        put?: never;
+        /**
+         * Post Missing Details
+         * @description Fill the request in: every field of its form. 409 once it is filled or waived.
+         */
+        post: operations["post_missing_details_app_missing_details__md_id__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/missing-details/{md_id}/give": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Give Details
+         * @description Ask one active person instead of the step's people (client admins).
+         */
+        post: operations["post_give_details_app_missing_details__md_id__give_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/missing-details/{md_id}/waive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Waive
+         * @description Waive it for this site, with a reason (client admins).
+         */
+        post: operations["post_waive_app_missing_details__md_id__waive_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5143,9 +5227,10 @@ export interface components {
             /**
              * Action
              * @description `repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
-             *     on a move with changed decisions, `keep` or `reopen` (of `stage`).
+             *     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
+             *     missing details `filled` in or `waived` (with its `reason`), `label` their fields.
              */
-            action?: ("move" | "skip" | "reopen" | "keep") | null;
+            action?: ("move" | "skip" | "reopen" | "keep" | "filled" | "waived") | null;
             /**
              * At
              * Format: date-time
@@ -5178,7 +5263,7 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed" | "escalated" | "broadcast" | "settled";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -5429,6 +5514,14 @@ export interface components {
             cases: components["schemas"]["RunningOut"][];
             /** Version */
             version: number;
+        };
+        /** GiveDetailsIn */
+        GiveDetailsIn: {
+            /**
+             * User Id
+             * Format: uuid
+             */
+            user_id: string;
         };
         /** GiveIn */
         GiveIn: {
@@ -6061,6 +6154,91 @@ export interface components {
              * @description The active release, which cases move to; null before the first publish.
              */
             to_version: number | null;
+        };
+        /** MissingDetailsAttention */
+        MissingDetailsAttention: {
+            request: components["schemas"]["MissingDetailsOut"];
+            /**
+             * Why
+             * @description `nobody`: no active person can fill it in; `late`: open more than five working days.
+             * @enum {string}
+             */
+            why: "nobody" | "late";
+            /** Working Days */
+            working_days: number;
+        };
+        /** MissingDetailsIn */
+        MissingDetailsIn: {
+            /** Values */
+            values: {
+                [key: string]: components["schemas"]["JsonValue"];
+            };
+        };
+        /** MissingDetailsOut */
+        MissingDetailsOut: {
+            /**
+             * Asked
+             * @description Whom it is asked of, e.g. "Legal · L1"; null: nobody can fill it in now.
+             */
+            asked: string | null;
+            /** Case Code */
+            case_code: string;
+            /** Fields */
+            fields: components["schemas"]["MissingField"][];
+            /** Flow */
+            flow: string;
+            /** @description The step's live form with only these fields, every one required. */
+            form: components["schemas"]["MissingForm"];
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Reason
+             * @description Why it was waived.
+             */
+            reason: string | null;
+            /**
+             * Release Version
+             * @description The release that asked for them.
+             */
+            release_version: number;
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "open" | "done" | "waived";
+            /** Step */
+            step: string;
+            /**
+             * Step Name
+             * @description The step that places the fields, or "Start" for the start form.
+             */
+            step_name: string;
+        };
+        /** MissingField */
+        MissingField: {
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+        };
+        /** MissingForm */
+        MissingForm: {
+            /** Layout */
+            layout: {
+                [key: string]: unknown;
+            }[];
+            /** Schema */
+            schema: {
+                [key: string]: unknown;
+            };
         };
         /** MoveIn */
         MoveIn: {
@@ -7679,6 +7857,14 @@ export interface components {
              * @description The item the task is for inside a for-each block (a store, a vendor); null outside one.
              */
             item?: string | null;
+            /**
+             * Kind
+             * @description `missing_details` (issue 424): a request for details a release requires of a moved case; `id`
+             *     is the request's (`GET /app/missing-details/{id}`), not a task's.
+             * @default step
+             * @enum {string}
+             */
+            kind: "step" | "missing_details";
             /** Name */
             name: string;
             /**
@@ -7687,6 +7873,11 @@ export interface components {
              * @default 50
              */
             priority: number;
+            /**
+             * Release Version
+             * @description A missing-details request's: the release that asked for them.
+             */
+            release_version?: number | null;
             /**
              * Stage
              * @description Key of the stage the task belongs to.
@@ -7738,6 +7929,14 @@ export interface components {
              * @description The item the task is for inside a for-each block (a store, a vendor); null outside one.
              */
             item?: string | null;
+            /**
+             * Kind
+             * @description `missing_details` (issue 424): a request for details a release requires of a moved case; `id`
+             *     is the request's (`GET /app/missing-details/{id}`), not a task's.
+             * @default step
+             * @enum {string}
+             */
+            kind: "step" | "missing_details";
             /** Name */
             name: string;
             /**
@@ -7746,6 +7945,11 @@ export interface components {
              * @default 50
              */
             priority: number;
+            /**
+             * Release Version
+             * @description A missing-details request's: the release that asked for them.
+             */
+            release_version?: number | null;
             /**
              * Stage
              * @description Key of the stage the task belongs to.
@@ -8003,6 +8207,11 @@ export interface components {
             /** Flow */
             flow?: string | null;
             /**
+             * Missing Details
+             * @description A missing-details request (issue 424) asked of the user: its form holds the field.
+             */
+            missing_details?: string | null;
+            /**
              * Name
              * @description The file's name; its extension must be one the field accepts.
              */
@@ -8168,6 +8377,11 @@ export interface components {
             cases: number;
             /** Version */
             version: number;
+        };
+        /** WaiveIn */
+        WaiveIn: {
+            /** Reason */
+            reason: string;
         };
         /** WebhookOut */
         WebhookOut: {
@@ -8369,6 +8583,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AttentionItem"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_missing_attention_app_admin_attention_missing_details_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissingDetailsAttention"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -10693,6 +10936,136 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Preferences"];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_missing_details_app_missing_details__md_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                md_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MissingDetailsOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_missing_details_app_missing_details__md_id__post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                md_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MissingDetailsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_give_details_app_missing_details__md_id__give_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                md_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GiveDetailsIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_waive_app_missing_details__md_id__waive_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                md_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WaiveIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {

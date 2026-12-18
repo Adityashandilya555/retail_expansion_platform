@@ -215,6 +215,19 @@ async def start_slot(ctx: ClientContext, user_id: UUID, flow_key: str, field: st
     return Slot(flow_key, START, field, _rule(form, field), None, prefix)
 
 
+async def missing_slot(ctx: ClientContext, user_id: UUID, md_id: UUID, field: str) -> Slot:
+    """A document field of an open missing-details request asked of the user (issue 424), keyed
+    under the step that places it."""
+    from zm_api import missing_details  # a cycle at import: it reads people, which reads auth
+
+    found = await missing_details._load(ctx, user_id, md_id)
+    r = found.row
+    if r.status != "open":
+        raise NotFound("No such request")
+    rule = _rule(found.form, field)
+    return Slot(r.flow, r.step, field, rule, r.case_id, f"cases/{r.code}/{r.step}/{field}")
+
+
 COMMENT = "comment"  # the task_def_key and field of a comment's attachments (#250)
 
 
@@ -420,6 +433,8 @@ class UploadIn(_Model):
     flow: str | None = None
     case: str | None = None
     """A case code: the upload is for a comment on it."""
+    missing_details: UUID | None = None
+    """A missing-details request (issue 424) asked of the user: its form holds the field."""
     field: str
     name: Annotated[str, StringConstraints(min_length=1, max_length=255)]
     """The file's name; its extension must be one the field accepts."""
@@ -466,9 +481,11 @@ async def upload_file(body: UploadIn, ctx: ClientCtx, uid: UserId) -> UploadOut:
     of a flow they may start: the type and size must fit the field's rule. PUT the file to
     `upload_url`, then confirm it. A user with 20 uploads started and not finished is 409."""
     storage = storage_of(ctx)
-    if [body.task_id, body.flow, body.case].count(None) != 2:
-        raise BadRequest("Send either task_id, flow or case")
-    if body.case is not None:
+    if [body.task_id, body.flow, body.case, body.missing_details].count(None) != 3:
+        raise BadRequest("Send either task_id, flow, case or missing_details")
+    if body.missing_details is not None:
+        slot = await missing_slot(ctx, uid, body.missing_details, body.field)
+    elif body.case is not None:
         slot = await comment_slot(ctx, uid, body.case)
     elif body.task_id is not None:
         slot = await task_slot(ctx, uid, body.task_id, body.field)

@@ -32,7 +32,7 @@ from uuid import UUID
 import httpx
 from sqlalchemy import text
 
-from zm_api import approvals, notifications, sandbox, tasks, unreachable
+from zm_api import approvals, missing_details, notifications, sandbox, tasks, unreachable
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import OperatonError, time_of
@@ -446,6 +446,9 @@ def title(workflow: Mapping[str, Any], case: Mapping[str, Any], event: Mapping[s
         "follow_up_due": f"Back on your list: {name} ({code})",
         "watch_fired": f"{code}: {_watch_words(workflow, case, event)}",
         unreachable.KIND: _nobody(event["payload"] or {}),
+        missing_details.OPENED: "Missing details: "
+        + ", ".join((event["payload"] or {}).get("fields") or [])
+        + f" ({code})",
     }.get(kind, f"{code}: {kind}")
 
 
@@ -509,6 +512,11 @@ async def _wanted(
         pairs = [({"user": payload["user"]}, "in_app"), ({"user": payload["user"]}, "email")]
     elif kind == unreachable.KIND:  # #423: the client admins, whatever the flow's rules
         pairs = [({"client_admins": True}, "in_app"), ({"client_admins": True}, "email")]
+    elif kind == missing_details.OPENED:  # #424: the people it is asked of
+        targets = [{"user": u} for u in payload.get("users") or []] + [
+            t for g in payload.get("groups") or [] if (t := reminders.group_target(g))
+        ]
+        pairs = [(t, channel) for t in targets for channel in ("in_app", "email")]
     elif kind == "watch_fired":  # whom the watch names, not the flow's rules (issue 249)
         then = _watch(flow, case["workflow"], payload.get("watch", "")).get("then") or {}
         pairs = [(n["to"], n["channel"]) for n in then.get("notify") or []]
@@ -527,6 +535,14 @@ async def _wanted(
             if uid != actor:
                 out.setdefault((uid, channel), email)
     return out
+
+
+def _link(event: Mapping[str, Any], case: Mapping[str, Any]) -> str:
+    if event["kind"] == unreachable.KIND:
+        return ATTENTION
+    if event["kind"] == missing_details.OPENED:  # #424: the request's own page
+        return f"/app/missing-details/{(event['payload'] or {}).get('id')}"
+    return f"/app/cases/{case['code']}"
 
 
 async def fan_out(ctx: ClientContext, out: Counter[str]) -> None:
@@ -577,9 +593,7 @@ async def fan_out(ctx: ClientContext, out: Counter[str]) -> None:
                         "channel": channel,
                         "case": case["id"],
                         "title": title(workflow, case, event),
-                        "link": ATTENTION
-                        if event["kind"] == unreachable.KIND
-                        else f"/app/cases/{case['code']}",
+                        "link": _link(event, case),
                     },
                 )
                 out[f"notified_{channel}"] += 1

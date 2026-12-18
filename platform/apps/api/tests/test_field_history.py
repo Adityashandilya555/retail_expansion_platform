@@ -198,7 +198,8 @@ class FakeConn:
 
     async def execute(self, statement: object, params: object = None) -> _Rows:
         sql = str(statement)
-        for table, rows in self.tables.items():
+        tables = {"missing_details": [], **self.tables}  # #424: none filled in, unless given
+        for table, rows in tables.items():
             if f"from app.{table}" in sql:
                 return _Rows(rows)
         raise AssertionError(sql)
@@ -241,8 +242,22 @@ def world(monkeypatch: pytest.MonkeyPatch, *, found: bool = True, admits: bool =
     tables = {
         "releases": [release],
         "case_values": [
-            SimpleNamespace(field="rent", value=1, at=T0, submission_id=None, correction_id=None),
-            SimpleNamespace(field="secret", value=2, at=T0, submission_id=None, correction_id=None),
+            SimpleNamespace(
+                field="rent",
+                value=1,
+                at=T0,
+                submission_id=None,
+                correction_id=None,
+                missing_details_id=None,
+            ),
+            SimpleNamespace(
+                field="secret",
+                value=2,
+                at=T0,
+                submission_id=None,
+                correction_id=None,
+                missing_details_id=None,
+            ),
         ],
         "submissions": [],
         "value_corrections": [],
@@ -375,7 +390,14 @@ def test_history_reads_a_corrections_author_and_reason(monkeypatch: pytest.Monke
     tables = ctx.db.conn.tables
     later = T0 + timedelta(days=1)
     tables["case_values"].append(
-        SimpleNamespace(field="rent", value=9, at=later, submission_id=None, correction_id=4)
+        SimpleNamespace(
+            field="rent",
+            value=9,
+            at=later,
+            submission_id=None,
+            correction_id=4,
+            missing_details_id=None,
+        )
     )
     tables["value_corrections"] += [
         SimpleNamespace(id=4, by_user=SUP, by_kind="client", reason="typo", name="Asha"),
@@ -390,3 +412,25 @@ def test_history_reads_a_corrections_author_and_reason(monkeypatch: pytest.Monke
         "Asha",
         "typo",
     )
+
+
+def test_filled_in_missing_details_credit_who_filled_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#424: a value a missing-details request wrote reads as a submission of its step, by the
+    person who filled it in."""
+    ctx = world(monkeypatch)
+    tables = ctx.db.conn.tables
+    request = uuid4()
+    tables["case_values"].append(
+        SimpleNamespace(
+            field="rent",
+            value=9,
+            at=T0 + timedelta(days=1),
+            submission_id=None,
+            correction_id=None,
+            missing_details_id=request,
+        )
+    )
+    tables["missing_details"] = [SimpleNamespace(id=request, done_by=SUP, step="bd_review")]
+    found = asyncio.run(field_history.history(ctx, BD, "MX-1", "rent"))
+    filled = next(e for e in found if e.new == 9)
+    assert (filled.source, filled.by, filled.step) == ("submission", SUP, "bd_review")

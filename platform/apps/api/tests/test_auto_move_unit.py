@@ -473,10 +473,18 @@ def test_a_finished_move_keeps_the_skipped_steps_of_the_cases_that_moved_only(
     }
     cases = [
         SimpleNamespace(
-            id=row["case_ids"][0], code="MX-1", flow_key="store_launch", process_instance_id="i1"
+            id=row["case_ids"][0],
+            code="MX-1",
+            flow_key="store_launch",
+            process_instance_id="i1",
+            started_version=1,
         ),
         SimpleNamespace(
-            id=row["case_ids"][1], code="MX-2", flow_key="store_launch", process_instance_id="i2"
+            id=row["case_ids"][1],
+            code="MX-2",
+            flow_key="store_launch",
+            process_instance_id="i2",
+            started_version=1,
         ),
     ]
 
@@ -492,6 +500,7 @@ def test_a_finished_move_keeps_the_skipped_steps_of_the_cases_that_moved_only(
             return [{"id": "i1", "definitionId": "def-v2"}, {"id": "i2", "definitionId": "def-v1"}]
 
     monkeypatch.setattr(migration, "_release", release_of)
+    monkeypatch.setattr(migration.missing_details, "to_open", no_missing)  # #424: none
     monkeypatch.setattr(migration.org_moves, "follow", no_follow)
     vault = FinishingVault(cases, row)
     ctx: Any = SimpleNamespace(db=vault, operaton=Engine())
@@ -521,9 +530,27 @@ def test_a_site_that_moved_then_closed_before_the_pass_keeps_its_skipped_steps(
         "skipped": {"MX-1": [step], "MX-2": [step], "MX-3": [step]},
     }
     cases = [
-        SimpleNamespace(id=ids[0], code="MX-1", flow_key="store_launch", process_instance_id="i1"),
-        SimpleNamespace(id=ids[1], code="MX-2", flow_key="store_launch", process_instance_id="i2"),
-        SimpleNamespace(id=ids[2], code="MX-3", flow_key="store_launch", process_instance_id="i3"),
+        SimpleNamespace(
+            id=ids[0],
+            code="MX-1",
+            flow_key="store_launch",
+            process_instance_id="i1",
+            started_version=1,
+        ),
+        SimpleNamespace(
+            id=ids[1],
+            code="MX-2",
+            flow_key="store_launch",
+            process_instance_id="i2",
+            started_version=1,
+        ),
+        SimpleNamespace(
+            id=ids[2],
+            code="MX-3",
+            flow_key="store_launch",
+            process_instance_id="i3",
+            started_version=1,
+        ),
     ]
 
     async def release_of(conn: Any, version: int) -> Any:
@@ -544,6 +571,7 @@ def test_a_site_that_moved_then_closed_before_the_pass_keeps_its_skipped_steps(
             return {"processDefinitionId": "def-v2" if instance_id == "i2" else "def-v1"}
 
     monkeypatch.setattr(migration, "_release", release_of)
+    monkeypatch.setattr(migration.missing_details, "to_open", no_missing)  # #424: none
     monkeypatch.setattr(migration.org_moves, "follow", no_follow)
     vault = FinishingVault(cases, row)
     ctx: Any = SimpleNamespace(db=vault, operaton=Engine())
@@ -608,3 +636,7 @@ def test_the_publish_route_passes_the_box_and_no_body_means_false(
         response = api.post(url, headers=owner, json=body)
         assert response.status_code == 200, response.text
     assert seen == [True, False, False, False]
+
+
+async def no_missing(*_: Any) -> list[Any]:
+    return []

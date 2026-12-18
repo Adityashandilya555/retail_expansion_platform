@@ -3715,7 +3715,9 @@
                   "move",
                   "skip",
                   "reopen",
-                  "keep"
+                  "keep",
+                  "filled",
+                  "waived"
                 ],
                 "type": "string"
               },
@@ -3723,7 +3725,7 @@
                 "type": "null"
               }
             ],
-            "description": "`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice\non a move with changed decisions, `keep` or `reopen` (of `stage`).",
+            "description": "`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice\non a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):\nmissing details `filled` in or `waived` (with its `reason`), `label` their fields.",
             "title": "Action"
           },
           "at": {
@@ -3815,7 +3817,8 @@
               "resumed",
               "escalated",
               "broadcast",
-              "settled"
+              "settled",
+              "details"
             ],
             "title": "Kind",
             "type": "string"
@@ -4496,6 +4499,21 @@
           "cases"
         ],
         "title": "FromReleaseOut",
+        "type": "object"
+      },
+      "GiveDetailsIn": {
+        "additionalProperties": false,
+        "properties": {
+          "user_id": {
+            "format": "uuid",
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id"
+        ],
+        "title": "GiveDetailsIn",
         "type": "object"
       },
       "GiveIn": {
@@ -5992,6 +6010,187 @@
           "releases"
         ],
         "title": "MigrationImpactOut",
+        "type": "object"
+      },
+      "MissingDetailsAttention": {
+        "properties": {
+          "request": {
+            "$ref": "#/components/schemas/MissingDetailsOut"
+          },
+          "why": {
+            "description": "`nobody`: no active person can fill it in; `late`: open more than five working days.",
+            "enum": [
+              "nobody",
+              "late"
+            ],
+            "title": "Why",
+            "type": "string"
+          },
+          "working_days": {
+            "title": "Working Days",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "request",
+          "why",
+          "working_days"
+        ],
+        "title": "MissingDetailsAttention",
+        "type": "object"
+      },
+      "MissingDetailsIn": {
+        "additionalProperties": false,
+        "properties": {
+          "values": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/JsonValue"
+            },
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "values"
+        ],
+        "title": "MissingDetailsIn",
+        "type": "object"
+      },
+      "MissingDetailsOut": {
+        "properties": {
+          "asked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whom it is asked of, e.g. \"Legal \u00b7 L1\"; null: nobody can fill it in now.",
+            "title": "Asked"
+          },
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/MissingField"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "form": {
+            "$ref": "#/components/schemas/MissingForm",
+            "description": "The step's live form with only these fields, every one required."
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it was waived.",
+            "title": "Reason"
+          },
+          "release_version": {
+            "description": "The release that asked for them.",
+            "title": "Release Version",
+            "type": "integer"
+          },
+          "since": {
+            "format": "date-time",
+            "title": "Since",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "open",
+              "done",
+              "waived"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "step": {
+            "title": "Step",
+            "type": "string"
+          },
+          "step_name": {
+            "description": "The step that places the fields, or \"Start\" for the start form.",
+            "title": "Step Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "case_code",
+          "flow",
+          "step",
+          "step_name",
+          "release_version",
+          "status",
+          "fields",
+          "asked",
+          "form",
+          "reason",
+          "since"
+        ],
+        "title": "MissingDetailsOut",
+        "type": "object"
+      },
+      "MissingField": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "label"
+        ],
+        "title": "MissingField",
+        "type": "object"
+      },
+      "MissingForm": {
+        "properties": {
+          "layout": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Layout",
+            "type": "array"
+          },
+          "schema": {
+            "additionalProperties": true,
+            "title": "Schema",
+            "type": "object"
+          }
+        },
+        "required": [
+          "schema",
+          "layout"
+        ],
+        "title": "MissingForm",
         "type": "object"
       },
       "MoveIn": {
@@ -9709,6 +9908,16 @@
             "description": "The item the task is for inside a for-each block (a store, a vendor); null outside one.",
             "title": "Item"
           },
+          "kind": {
+            "default": "step",
+            "description": "`missing_details` (issue 424): a request for details a release requires of a moved case; `id`\nis the request's (`GET /app/missing-details/{id}`), not a task's.",
+            "enum": [
+              "step",
+              "missing_details"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -9718,6 +9927,18 @@
             "description": "Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent.",
             "title": "Priority",
             "type": "integer"
+          },
+          "release_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A missing-details request's: the release that asked for them.",
+            "title": "Release Version"
           },
           "stage": {
             "anyOf": [
@@ -9842,6 +10063,16 @@
             "description": "The item the task is for inside a for-each block (a store, a vendor); null outside one.",
             "title": "Item"
           },
+          "kind": {
+            "default": "step",
+            "description": "`missing_details` (issue 424): a request for details a release requires of a moved case; `id`\nis the request's (`GET /app/missing-details/{id}`), not a task's.",
+            "enum": [
+              "step",
+              "missing_details"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -9851,6 +10082,18 @@
             "description": "Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent.",
             "title": "Priority",
             "type": "integer"
+          },
+          "release_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A missing-details request's: the release that asked for them.",
+            "title": "Release Version"
           },
           "stage": {
             "anyOf": [
@@ -10572,6 +10815,19 @@
             ],
             "title": "Flow"
           },
+          "missing_details": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A missing-details request (issue 424) asked of the user: its form holds the field.",
+            "title": "Missing Details"
+          },
           "name": {
             "description": "The file's name; its extension must be one the field accepts.",
             "maxLength": 255,
@@ -11022,6 +11278,22 @@
         "title": "VersionCases",
         "type": "object"
       },
+      "WaiveIn": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "WaiveIn",
+        "type": "object"
+      },
       "WebhookOut": {
         "properties": {
           "key": {
@@ -11398,6 +11670,42 @@
           }
         },
         "summary": "Get Attention",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/attention/missing-details": {
+      "get": {
+        "description": "Missing details nobody can fill in, and those open more than five working days.",
+        "operationId": "get_missing_attention_app_admin_attention_missing_details_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/MissingDetailsAttention"
+                  },
+                  "title": "Response Get Missing Attention App Admin Attention Missing Details Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Missing Attention",
         "tags": [
           "app"
         ]
@@ -14997,6 +15305,189 @@
           }
         },
         "summary": "Set Preferences",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/missing-details/{md_id}": {
+      "get": {
+        "description": "A request asked of you (or any, for a client admin); 404 otherwise.",
+        "operationId": "get_missing_details_app_missing_details__md_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "md_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Md Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MissingDetailsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Missing Details",
+        "tags": [
+          "app"
+        ]
+      },
+      "post": {
+        "description": "Fill the request in: every field of its form. 409 once it is filled or waived.",
+        "operationId": "post_missing_details_app_missing_details__md_id__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "md_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Md Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MissingDetailsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Missing Details",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/missing-details/{md_id}/give": {
+      "post": {
+        "description": "Ask one active person instead of the step's people (client admins).",
+        "operationId": "post_give_details_app_missing_details__md_id__give_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "md_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Md Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GiveDetailsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Give Details",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/missing-details/{md_id}/waive": {
+      "post": {
+        "description": "Waive it for this site, with a reason (client admins).",
+        "operationId": "post_waive_app_missing_details__md_id__waive_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "md_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Md Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WaiveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Waive",
         "tags": [
           "app"
         ]

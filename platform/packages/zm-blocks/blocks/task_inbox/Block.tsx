@@ -63,13 +63,39 @@ export function TaskInbox({ props, ui }: BlockProps) {
   const mine = (tasks.data?.scope ?? scope) === "mine";
 
   const taskName = (t: TaskItem) => (t.item ? `${t.name} · ${t.item}` : t.name);
+  // issue 424: details a newer release requires of a moved case, asked apart from its steps
+  const missing = (t: TaskItem) => t.kind === "missing_details";
+  const asked = (t: TaskItem) =>
+    missing(t) ? (
+      <Group component="span" gap={4} wrap="nowrap">
+        <StatusPill tone="warning">Missing details</StatusPill>
+        {t.release_version != null && (
+          <Text span size="xs" c="dimmed">
+            Asked by release v{t.release_version}
+          </Text>
+        )}
+      </Group>
+    ) : null;
   // ponytail: no case title in the header until GET /app/tasks sends one (#91 defines it)
   const stageName = (t: TaskItem) =>
     ui.flows.find((f) => f.key === t.flow)?.stages.find((s) => s.key === t.stage)?.name ?? t.stage;
   const all: Record<ColumnKey, Column<TaskItem>> = {
     case: { key: "case", header: "Case", render: (t) => <Code style={{ whiteSpace: "nowrap" }}>{t.case_code}</Code>, sortValue: (t) => t.case_code },
     // issue 218: a for-each step's tasks differ only by their item
-    task: { key: "task", header: "Task", render: (t) => taskName(t), sortValue: (t) => taskName(t) },
+    task: {
+      key: "task",
+      header: "Task",
+      render: (t) =>
+        missing(t) ? (
+          <Stack gap={2}>
+            {asked(t)}
+            {taskName(t)}
+          </Stack>
+        ) : (
+          taskName(t)
+        ),
+      sortValue: (t) => taskName(t),
+    },
     stage: { key: "stage", header: "Stage", render: (t) => stageName(t) ?? "—" },
     created: { key: "created", header: "Created", render: (t) => dayText(t.created), sortValue: (t) => Date.parse(t.created) },
     due: {
@@ -139,7 +165,8 @@ export function TaskInbox({ props, ui }: BlockProps) {
   const shown = (keys.includes("case") || (columns && !grouped) ? keys : (["case", ...keys] as const)).map((k) => all[k]);
   if (!columns && mine && rows.some((t) => t.assignee)) shown.push(actions); // `columns` is taken as written
 
-  const taskPath = (t: TaskItem) => `/app/cases/${encodeURIComponent(t.case_code)}?tab=tasks&task=${encodeURIComponent(t.id)}`;
+  const taskPath = (t: TaskItem) =>
+    missing(t) ? `/app/missing-details/${encodeURIComponent(t.id)}` : `/app/cases/${encodeURIComponent(t.case_code)}?tab=tasks&task=${encodeURIComponent(t.id)}`;
   const table = (
     <DataTable
       caption={<VisuallyHidden>{title}</VisuallyHidden>}
@@ -173,6 +200,7 @@ export function TaskInbox({ props, ui }: BlockProps) {
           <Text span display="block" size="xs" c="dimmed">
             {[grouped ? null : t.case_code, stageName(t)].filter(Boolean).join(" · ")}
           </Text>
+          {asked(t)}
         </UnstyledButton>
       </li>
     );

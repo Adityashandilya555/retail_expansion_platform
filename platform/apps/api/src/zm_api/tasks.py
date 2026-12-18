@@ -1257,6 +1257,10 @@ class TaskItem:
     """Until when the holder put it aside (#250); None: no follow-up."""
     item: str | None = None
     """The item it is for, inside a for-each block (issue 218): a store, a vendor; else None."""
+    kind: Literal["step", "missing_details"] = "step"
+    """#424: a request for missing details (`zm_api.missing_details`) has the request's id."""
+    release_version: int | None = None
+    """A missing-details request's: the release that asked for them."""
 
 
 def priority_label(priority: int) -> str:
@@ -1443,6 +1447,13 @@ async def list_tasks(
             found.setdefault(t["id"], t)
     ordered = sorted(found.values(), key=lambda t: (t["created"], t["id"]))
     items = [item for item, _, _ in await _items(ctx, ordered, flow)]
+    from zm_api import missing_details  # it reads this module
+
+    # #424: the missing details asked of them, beside their steps
+    if scope == "team":
+        items += await missing_details.items(ctx, groups, map(str, members), flow, case)
+    else:
+        items += await missing_details.items(ctx, me.groups, [str(user_id)], flow, case)
     # most urgent first, then the earlier due date (none last), then the oldest (#250)
     never = datetime.max.replace(tzinfo=UTC)
     return sorted(items, key=lambda i: (-i.priority, i.due or never, i.created, i.id))
@@ -1993,6 +2004,9 @@ async def submit(
         raise Forbidden(view.read_only_reason)
     if not view.editable:
         raise NotFound("No such task")
+    from zm_api import missing_details  # it reads this module
+
+    await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow)  # #424
     key = view.form_key
     merged, outcome, comment, uploads = await check(
         ctx, view, user_id, values, outcome, comment, reason

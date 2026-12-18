@@ -224,3 +224,20 @@ test("issue 367 review: a move's settled decisions read as kept, or as the stage
   ]);
 });
 
+
+test("issue 424: missing details read as filled in, or as waived by whom and why", async () => {
+  const details = { kind: "details" as const, by: "u-1", by_name: "Asha", label: "Fire NOC number" };
+  drawPage(activityPage, {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () =>
+        sampleCase({
+          events: [
+            { ...details, at: "2026-12-16T09:00:00Z", action: "filled" },
+            { ...details, at: "2026-12-17T09:00:00Z", label: "Trade licence number", action: "waived", reason: "Not needed in this state" },
+          ],
+        }),
+    },
+  });
+  expect(titles(await items())).toEqual(["Missing details filled in: Fire NOC number", "Trade licence number waived by Asha: Not needed in this state"]);
+});

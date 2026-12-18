@@ -53,7 +53,7 @@ export function CaseActivity({ ui, page }: BlockProps) {
     // issue 423: a step the client admin gave someone or offered to a team carries the admin's reason
     if (e.kind === "reassigned")
       return `${e.task_name ?? e.task} reassigned${e.to_name ? ` ${e.from_name ? `from ${e.from_name} ` : ""}to ${e.to_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
-    if (e.kind === "repaired") return `${REPAIRS[e.action ?? "move"]} ${stageName(e.stage)}${e.reason ? `: ${e.reason}` : ""}`;
+    if (e.kind === "repaired") return `${REPAIRS[e.action === "skip" || e.action === "reopen" || e.action === "keep" ? e.action : "move"]} ${stageName(e.stage)}${e.reason ? `: ${e.reason}` : ""}`;
     // S3-61: "Rent corrected from 120000 to 12000 by Asha: typo in LOI"; no values when the field is hidden from the user
     if (e.kind === "corrected") {
       const key = e.field ?? "";
@@ -78,6 +78,11 @@ export function CaseActivity({ ui, page }: BlockProps) {
       if (e.reason === "Reopened") return `${moved}: ${stageName(e.stage)} reopened for its changed decisions`;
       return `${moved}: reopening ${stageName(e.stage)} asked for its changed decisions${e.reason ? ` (${e.reason})` : ""}`;
     }
+    // issue 424: details a newer release required of the moved case, filled in or waived
+    if (e.kind === "details")
+      return e.action === "waived"
+        ? `${e.label ?? "Missing details"} waived${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`
+        : `Missing details filled in: ${e.label ?? ""}`;
     if (e.kind === "broadcast") return `${e.label ?? "A step"} sent to ${stageName(e.stage)}${e.by_name ? ` by ${e.by_name}` : ""}`;
     // issue 247: a finished stage's cleanup, run as the case closes
     if (e.kind === "cleanup_started" || e.kind === "cleanup_done") return `Cleanup of ${stageName(e.stage)} ${e.kind === "cleanup_done" ? "done" : "started"}`;

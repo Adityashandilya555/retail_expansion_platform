@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
-from zm_api import unreachable
+from zm_api import missing_details, unreachable
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
 from zm_worker import notify
@@ -524,3 +524,18 @@ def test_steps_no_one_can_take_reach_the_client_admins_in_the_bell_and_by_mail()
     ]
     assert {n["title"] for n in db.notifications} == {"No one can take 3 steps: Audit · L1"}
     assert {n["link"] for n in db.notifications} == {notify.ATTENTION}
+
+
+def test_missing_details_reach_the_people_asked_and_open_the_request() -> None:
+    """#424: the step's level and the people named, whatever the flow's rules, in the bell and by
+    mail, opening the request's own page."""
+    db = Db()
+    payload = {"id": "r1", "fields": ["Fire NOC number"], "groups": ["bd__L1"], "users": [CFO]}
+    seed(db, missing_details.OPENED, payload=payload)
+    cycle(db, Engine())
+    assert sorted((n["user"], n["channel"]) for n in db.notifications) == sorted(
+        [(EXEC, "email"), (EXEC, "in_app"), (CFO, "email"), (CFO, "in_app")]
+    )
+    code = db.cases[0]["code"]
+    assert {n["title"] for n in db.notifications} == {f"Missing details: Fire NOC number ({code})"}
+    assert {n["link"] for n in db.notifications} == {"/app/missing-details/r1"}
