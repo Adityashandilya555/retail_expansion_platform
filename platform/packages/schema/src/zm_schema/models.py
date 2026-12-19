@@ -151,6 +151,12 @@ class Calendar(_Model):
     holiday then moves only the deadlines of cases in that region. None: company-wide only."""
 
 
+LANGUAGE_TAG = r"^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$"
+"""A BCP 47 tag as language, optional script and optional region ("en-IN", "zh-Hant-TW",
+"es-419"). Stricter than BCP 47's own grammar on purpose: `Intl` throws on a malformed tag, and
+every amount and date the app draws goes through it, so a tag like "en-12" is refused here."""
+
+
 class Locale(_Model):
     """How the client writes money, numbers, dates and addresses: set by the agent (`set_locale`)
     from where the client works. Unset: India (INR, en-IN grouping with lakh and crore, Indian
@@ -158,11 +164,10 @@ class Locale(_Model):
 
     currency: Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")] = "INR"
     """ISO 4217 code of every currency field, e.g. "INR", "AED", "GBP"."""
-    number_format: Annotated[
-        str, StringConstraints(pattern=r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$", max_length=35)
-    ] = "en-IN"
+    number_format: Annotated[str, StringConstraints(pattern=LANGUAGE_TAG, max_length=16)] = "en-IN"
     """BCP 47 tag numbers and dates are written in, e.g. "en-IN" (12,50,000; lakh and crore),
-    "en-AE", "en-GB" (1,250,000)."""
+    "en-AE", "en-GB" (1,250,000): a language, then an optional script and region, as browsers
+    take them (`LANGUAGE_TAG`)."""
     country: Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")] = "IN"
     """ISO 3166-1 alpha-2 code: the address field's regions and postal code, sample data."""
 

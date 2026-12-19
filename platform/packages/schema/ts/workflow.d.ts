@@ -172,7 +172,8 @@ export interface Locale {
   currency?: string;
   /**
    * BCP 47 tag numbers and dates are written in, e.g. "en-IN" (12,50,000; lakh and crore),
-   * "en-AE", "en-GB" (1,250,000).
+   * "en-AE", "en-GB" (1,250,000): a language, then an optional script and region, as browsers
+   * take them (`LANGUAGE_TAG`).
    */
   number_format?: string;
   /**

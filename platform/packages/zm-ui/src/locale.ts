@@ -25,7 +25,30 @@ let current: Locale = DEFAULT_LOCALE;
 
 /** The client's locale from now on; missing parts (or none) are the default's. */
 export function setLocale(next: Partial<Locale> | null | undefined): void {
-  current = { ...DEFAULT_LOCALE, ...(next ?? {}) };
+  current = usable({ ...DEFAULT_LOCALE, ...(next ?? {}) });
+}
+
+/** Whether `make` runs: `Intl` throws a RangeError on a tag, currency or timezone it can't use. */
+function works(make: () => unknown): boolean {
+  try {
+    make();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The locale with each part this browser can't use put back to the default's, so one bad value in a release
+ * (the server checks the shape, not what each browser knows) can't make every amount and date on the page throw.
+ */
+function usable(l: Locale): Locale {
+  const number_format = works(() => new Intl.NumberFormat(l.number_format)) ? l.number_format : DEFAULT_LOCALE.number_format;
+  const currency = works(() => new Intl.NumberFormat(number_format, { style: "currency", currency: l.currency }))
+    ? l.currency
+    : DEFAULT_LOCALE.currency;
+  const timezone = works(() => new Intl.DateTimeFormat(number_format, { timeZone: l.timezone })) ? l.timezone : DEFAULT_LOCALE.timezone;
+  return { ...l, number_format, currency, timezone };
 }
 
 export const getLocale = (): Locale => current;

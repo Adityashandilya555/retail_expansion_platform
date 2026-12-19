@@ -162,3 +162,18 @@ def test_no_product_code_writes_india_s_locale_itself() -> None:
                 f"{rel}:{n}: {line.strip()}" for n, line in _code(path) if HARDCODED.search(line)
             ]
     assert found == [], "\n".join(found)
+
+
+@pytest.mark.parametrize("tag", ["en-IN", "en-AE", "de-CH", "zh-Hant-TW", "es-419", "fil-PH", "en"])
+def test_a_number_format_browsers_take_is_accepted(tag: str) -> None:
+    assert Locale(number_format=tag).number_format == tag
+
+
+@pytest.mark.parametrize(
+    "tag", ["en-12", "en-a1", "en-x1", "en-in", "EN-IN", "en_IN", "en-IN-x", ""]
+)
+def test_a_number_format_intl_would_throw_on_is_refused(tag: str) -> None:
+    """`Intl.NumberFormat` throws a RangeError on the first three, and every amount the app draws
+    goes through it."""
+    with pytest.raises(ValidationError):
+        Locale(number_format=tag)

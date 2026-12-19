@@ -2907,9 +2907,9 @@
         },
         "number_format": {
           "default": "en-IN",
-          "description": "BCP 47 tag numbers and dates are written in, e.g. \"en-IN\" (12,50,000; lakh and crore),\n\"en-AE\", \"en-GB\" (1,250,000).",
-          "maxLength": 35,
-          "pattern": "^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$",
+          "description": "BCP 47 tag numbers and dates are written in, e.g. \"en-IN\" (12,50,000; lakh and crore),\n\"en-AE\", \"en-GB\" (1,250,000): a language, then an optional script and region, as browsers\ntake them (`LANGUAGE_TAG`).",
+          "maxLength": 16,
+          "pattern": "^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$",
           "type": "string"
         },
         "country": {

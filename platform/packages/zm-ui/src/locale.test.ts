@@ -50,4 +50,11 @@ describe("icons", () => {
     expect(iconFor("nope", ICONS.folder)).toBe(ICONS.folder);
     expect(iconFor(undefined, ICONS.flag)).toBe(ICONS.flag);
   });
+
+  test("a part this browser can't use falls back to the default's, so formatting never throws", () => {
+    setLocale({ currency: "AED", number_format: "en-12", country: "AE", timezone: "Mars/Olympus" });
+    expect(getLocale()).toEqual({ currency: "AED", number_format: "en-IN", country: "AE", timezone: "Asia/Kolkata" });
+    expect(() => moneyFormat().format(2500000)).not.toThrow();
+    expect(() => dateFormat().format(new Date(0))).not.toThrow();
+  });
 });
