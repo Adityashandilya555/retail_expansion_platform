@@ -72,7 +72,7 @@ from zm_schema.conditions import (
 from zm_schema.connectors import CONNECTORS
 from zm_schema.errors import loc_to_path
 from zm_schema.forms import submission_errors
-from zm_schema.locale import DEFAULT_FLOW_ICON, locale_of, plural_label
+from zm_schema.locale import DEFAULT_FLOW_ICON, flow_icon, locale_of, plural_label
 from zm_schema.models import (
     Approver,
     BriefPart,
@@ -3794,6 +3794,9 @@ def overview(doc: Doc) -> Doc:
                 "key": f["key"],
                 "name": f["name"],
                 "case_label": f["case_label"],
+                # update_flow sets all of these: shown as they are, or a rename re-picks them
+                "case_label_plural": plural_label(f),
+                "icon": flow_icon(f),
                 "case_code": f["case_code"]["pattern"],
                 "starters": [
                     f"{p['department']} L{p['level']}{'+' if p.get('or_above') else ''}"

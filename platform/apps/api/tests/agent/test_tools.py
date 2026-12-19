@@ -2839,6 +2839,30 @@ def test_overview_lists_each_flow_with_starters_and_case_code(held: SimpleNamesp
     )["flows"][0]["starters"] == ["bd L2", '{"initiator":true}']
 
 
+def test_overview_shows_a_flows_plural_and_icon_so_a_rename_keeps_them(
+    held: SimpleNamespace,
+) -> None:
+    """update_flow sets all of them (PR 438 review): get_overview's values, sent back, keep them."""
+    held.doc["flows"][0] |= {"case_label_plural": "Branches", "icon": "store"}
+    flow = tools.overview(held.doc)["flows"][0]
+    assert (flow["case_label_plural"], flow["icon"]) == ("Branches", "store")
+    renamed = {k: flow[k] for k in ("case_label", "case_label_plural", "icon", "case_code")}
+    args = {"flow": flow["key"], "name": "Store openings", **renamed}
+    assert call(held, "update_flow", sent("update_flow", args))["ok"]
+    after = held.doc["flows"][0]
+    assert (after["name"], after["case_label_plural"], after["icon"]) == (
+        "Store openings",
+        "Branches",
+        "store",
+    )
+    # unset, it shows what the app shows: the label + "s" and the generic icon
+    plain = {
+        k: v for k, v in held.doc["flows"][0].items() if k not in ("case_label_plural", "icon")
+    }
+    shown = tools.overview({**held.doc, "flows": [plain]})["flows"][0]
+    assert (shown["case_label_plural"], shown["icon"]) == ("Sites", "folder")
+
+
 def test_a_new_flow_compiles_with_its_starters_as_candidate_starter_groups(
     held: SimpleNamespace,
 ) -> None:

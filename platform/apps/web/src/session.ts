@@ -215,7 +215,24 @@ export async function currentUser(): Promise<Me | null> {
 /** The active release's screens for this user (#27); null before the client's first publish. */
 export async function loadUi(): Promise<AppUi | null> {
   const { data, response } = await api.GET("/app/ui");
-  if (data) return data;
+  if (data) return completeUi(data);
   if (response.status === 404) return null;
   throw new Error(`GET /app/ui answered ${response.status}`);
+}
+
+type UiFlow = components["schemas"]["UiFlow"];
+/** A flow as an API older than this app sends it, without what #438 added. */
+type OlderFlow = Omit<UiFlow, "case_label_plural" | "icon"> & Partial<Pick<UiFlow, "case_label_plural" | "icon">>;
+
+/**
+ * The release with what an older API leaves out filled in as the API fills it (`zm_schema.locale`: the label + "s",
+ * "folder"). The app and the API deploy separately, so for a few minutes a new app can talk to the old API; without
+ * this every block that writes a flow's plural would throw. `locale` needs nothing: `setLocale` takes none.
+ */
+export function completeUi(ui: AppUi): AppUi {
+  const flows: readonly OlderFlow[] = ui.flows;
+  return {
+    ...ui,
+    flows: flows.map((f) => ({ ...f, case_label_plural: f.case_label_plural ?? `${f.case_label}s`, icon: f.icon ?? "folder" })),
+  };
 }
