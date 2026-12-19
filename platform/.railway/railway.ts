@@ -51,12 +51,15 @@ export default defineRailway((ctx) => {
     },
     healthcheck: "/healthz",
     // Before each deploy (WORKDIR /app), in order: control-plane migrations (S1-04) on
-    // PLATFORM_DATABASE_URL, then every ready client's vault migrations, so this version never
-    // serves a vault without the columns it reads, then the live-release gate (S2-09, #43): every
-    // client's active release must still validate and compile with this build. If any fails, the
-    // running version stays.
+    // PLATFORM_DATABASE_URL, then the starter templates this build ships (packages/templates →
+    // platform.templates, #18), so the new-client picker offers what the code expects (Blank as
+    // the default, #439) without a manual `zm-api templates sync`; then every ready client's vault
+    // migrations, so this version never serves a vault without the columns it reads, then the
+    // live-release gate (S2-09, #43): every client's active release must still validate and
+    // compile with this build. If any fails, the running version stays.
     preDeploy: [
       "alembic -c apps/api/alembic.ini -x db=platform upgrade head",
+      "python -m zm_api.cli templates sync",
       "python -m zm_worker vault-migrate --ready",
       "python -m zm_worker compat-live",
     ],

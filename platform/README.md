@@ -158,7 +158,7 @@ The API checks the same schema with `zm_schema.submission_errors(schema, values)
 A template is only a starting point (D14). Provisioning copies it into a new client's draft once, and later template changes never reach existing clients.
 ```bash
 uv run zm-schema validate packages/templates/matrix-retail/workflow.json
-PLATFORM_DATABASE_URL=… uv run zm-api templates sync   # validate + upsert into platform.templates (key, version)
+PLATFORM_DATABASE_URL=… uv run zm-api templates sync   # validate + upsert into platform.templates (key, version); the api deploy runs it too (Railway preDeploy)
 ```
 `matrix-retail/demo-users.json` lists the demo accounts (emails only; passwords are generated at seed time). `matrix-retail/optional-fields.json` is its optional catalogue (S2-25): fields and document types (`state`, `district`, `gst_no`, `landlord_pan`, `gst_certificate`) that a draft can take as they are when a client asks for them.
 
