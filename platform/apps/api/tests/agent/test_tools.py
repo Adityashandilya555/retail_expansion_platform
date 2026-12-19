@@ -1091,7 +1091,7 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "list_templates",
         {},
         lambda r: [t["key"] for t in r["data"]],
-        ["blank", "matrix-retail", "qsr"],
+        ["blank", "matrix-retail"],  # #439: qsr is a test fixture, not offered
     ),
     ("validate_draft", {}, lambda r: (r["ok"], "errors" in r), (True, False)),
     (  # #350: the template misses nothing Publish needs
@@ -3918,10 +3918,13 @@ def test_list_templates_shows_client_templates(held: SimpleNamespace) -> None:
         key="shop_v2", name="Shop v2", origin="client", source_client="shop", source_version=2
     )
     plain = call(held, "list_templates", {})
-    assert {t["key"] for t in plain["data"]} == {"blank", "matrix-retail", "qsr"}
+    assert [t["key"] for t in plain["data"]] == ["blank", "matrix-retail"]
     assert all(t["origin"] == "disk" and t["source"] is None for t in plain["data"])
+    assert [t.get("default", False) for t in plain["data"]] == [True, False]  # #439
     held.ctx.sources = FakeSources(rows=[row])
-    found = {t["key"]: t for t in call(held, "list_templates", {})["data"]}
+    listed = call(held, "list_templates", {})["data"]
+    assert [t["key"] for t in listed] == ["blank", "matrix-retail", "shop_v2"]  # client ones last
+    found = {t["key"]: t for t in listed}
     assert found["shop_v2"] == {
         "key": "shop_v2",
         "name": "Shop v2",

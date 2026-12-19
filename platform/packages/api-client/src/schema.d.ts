@@ -3723,7 +3723,9 @@ export interface paths {
         };
         /**
          * List Templates
-         * @description Starter templates for a new client (`zm-api templates sync` fills them).
+         * @description Starter templates for a new client (`zm-api templates sync` fills them), as offered
+         *     (issue 439): Blank first and marked default, then the examples, then client-saved templates;
+         *     test-only ones (qsr) are left out but can still be created from by key.
          */
         get: operations["list_templates_owner_templates_get"];
         put?: never;
@@ -8433,6 +8435,11 @@ export interface components {
         };
         /** TemplateOut */
         TemplateOut: {
+            /**
+             * Default
+             * @default false
+             */
+            default: boolean;
             /** Key */
             key: string;
             /** Name */

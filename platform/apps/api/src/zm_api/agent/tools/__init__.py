@@ -4093,14 +4093,21 @@ async def list_connectors(ctx: ClientContext, _: NoArgs) -> Result:
 
 
 async def list_templates(ctx: ClientContext, _: NoArgs) -> Result:
-    found = [
-        {"key": t.key, "name": t.name, "origin": "disk", "source": None}
-        for t in templates.load_templates()
+    """The templates the owner is offered (#439): Blank first and marked default; test-only ones
+    are left out (`reset_draft` still takes them by key)."""
+    rows = [
+        templates.TemplateRow(t.key, t.name, "disk", t.workflow) for t in templates.load_templates()
     ]
     if ctx.sources is not None:
-        for row in await ctx.sources.templates():
-            source = f"{row.source_client} v{row.source_version}" if row.source_client else None
-            found.append({"key": row.key, "name": row.name, "origin": row.origin, "source": source})
+        rows += await ctx.sources.templates()
+    found = []
+    for row in templates.offered(rows):
+        source = f"{row.source_client} v{row.source_version}" if row.source_client else None
+        default = row.origin == "disk" and row.key == templates.DEFAULT_TEMPLATE
+        found.append(
+            {"key": row.key, "name": row.name, "origin": row.origin, "source": source}
+            | ({"default": True} if default else {})
+        )
     return _ok("Templates", found)
 
 
@@ -4666,7 +4673,10 @@ TOOLS: dict[str, Tool] = {
         read=list_connectors,
     ),
     "list_templates": Tool(
-        "The starter templates load_template takes.", NoArgs, read=list_templates
+        "The starter templates load_template takes, Blank (the default) first; an example is a"
+        " finished flow to change, not a client's own.",
+        NoArgs,
+        read=list_templates,
     ),
     "load_template": Tool(
         "Replace the draft with a starter template. Only while the draft is still an unchanged"

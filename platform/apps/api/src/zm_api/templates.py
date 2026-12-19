@@ -6,9 +6,10 @@ and later template changes never reach existing clients.
 
 import json
 import os
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -18,9 +19,14 @@ TEMPLATES_DIR = Path(__file__).resolve().parents[4] / "packages" / "templates"
 TEMPLATE_VERSION = 1
 TEMPLATE_NAMES = {
     "blank": "Blank: one flow, one stage, one task",
-    "matrix-retail": "Matrix Retail: gated retail store launch",
-    "qsr": "QSR store launch (local isolation)",
+    "matrix-retail": "Retail store launch (example)",
+    "qsr": "QSR store launch (local tests only)",
 }
+DEFAULT_TEMPLATE = "blank"
+"""What a new client starts from unless the owner picks another (#439): listed first."""
+TEST_ONLY = frozenset({"qsr"})
+"""Disk templates kept for the second local client (isolation tests, e2e) and never offered to
+an owner or the agent; still usable by key (`POST /owner/clients`, `reset_draft`, the CLI)."""
 
 _UPSERT = text(
     "insert into platform.templates (key, version, name, workflow_json) "
@@ -58,6 +64,21 @@ class TemplateRow:
 
 class TemplateError(ValueError):
     pass
+
+
+class _Listed(Protocol):
+    @property
+    def key(self) -> str: ...
+    @property
+    def origin(self) -> str: ...
+
+
+def offered[R: _Listed](rows: Iterable[R]) -> list[R]:
+    """The templates an owner and the agent are offered (#439): the default first, then the other
+    disk templates by key, then those saved from a client's release by key; test-only ones left
+    out."""
+    shown = [r for r in rows if not (r.origin == "disk" and r.key in TEST_ONLY)]
+    return sorted(shown, key=lambda r: (r.key != DEFAULT_TEMPLATE, r.origin != "disk", r.key))
 
 
 def load_templates() -> list[Template]:

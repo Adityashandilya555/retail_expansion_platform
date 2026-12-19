@@ -91,6 +91,8 @@ class TemplateOut(BaseModel):
     origin: Literal["disk", "client"] = "disk"
     source_client: str | None = None
     source_version: int | None = None
+    default: bool = False
+    """What a new client starts from unless the owner picks another (issue 439)."""
 
 
 class TemplateIn(BaseModel):
@@ -530,7 +532,9 @@ def _platform(request: Request) -> Any:
 
 @routes.get("/templates")
 async def list_templates(request: Request) -> list[TemplateOut]:
-    """Starter templates for a new client (`zm-api templates sync` fills them)."""
+    """Starter templates for a new client (`zm-api templates sync` fills them), as offered
+    (issue 439): Blank first and marked default, then the examples, then client-saved templates;
+    test-only ones (qsr) are left out but can still be created from by key."""
     async with _platform(request).connect() as conn:
         rows = await conn.execute(
             text(
@@ -538,7 +542,11 @@ async def list_templates(request: Request) -> list[TemplateOut]:
                 " from platform.templates order by key, version desc"
             )
         )
-        return [TemplateOut(**r) for r in rows.mappings()]
+        found = [TemplateOut(**r) for r in rows.mappings()]
+    return [
+        t.model_copy(update={"default": t.origin == "disk" and t.key == templates.DEFAULT_TEMPLATE})
+        for t in templates.offered(found)
+    ]
 
 
 @routes.post("/clients/{client_id}/templates", status_code=201)

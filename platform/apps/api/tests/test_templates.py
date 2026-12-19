@@ -52,3 +52,30 @@ def test_sync_refuses_a_disk_key_a_client_template_has() -> None:
     free = Conn([])
     asyncio.run(templates.sync(free, found))  # type: ignore[arg-type]
     assert free.ran == len(found)
+
+
+# --- what an owner and the agent are offered (#439) -------------------------------------------
+
+
+def _row(key: str, origin: str = "disk") -> templates.TemplateRow:
+    return templates.TemplateRow(key, key, origin, {})
+
+
+def test_blank_is_offered_first_then_examples_then_client_templates() -> None:
+    rows = [_row("shop_v2", "client"), _row("qsr"), _row("matrix-retail"), _row("blank")]
+    assert [r.key for r in templates.offered(rows)] == ["blank", "matrix-retail", "shop_v2"]
+
+
+def test_a_client_template_is_never_taken_for_a_test_only_or_default_one() -> None:
+    """Only disk rows are hidden or put first: the keys can't collide (sync refuses), but the
+    rule is the origin's, not the key's alone."""
+    rows = [_row("qsr", "client"), _row("zeta")]
+    assert [r.key for r in templates.offered(rows)] == ["zeta", "qsr"]
+
+
+def test_the_default_and_test_only_templates_are_on_disk() -> None:
+    disk = {t.key for t in templates.load_templates()}
+    assert templates.DEFAULT_TEMPLATE in disk
+    assert templates.TEST_ONLY <= disk
+    assert templates.DEFAULT_TEMPLATE not in templates.TEST_ONLY
+    assert templates.TEMPLATE_NAMES["matrix-retail"] == "Retail store launch (example)"

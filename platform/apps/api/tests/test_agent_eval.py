@@ -329,10 +329,10 @@ def answer(result: str, session: str = "s1", cost: float = 0.5, **more: Any) -> 
 
 def test_a_case_resumes_its_session_for_each_turn_and_sums_the_cost() -> None:
     c = case("06-template-not-named")
-    qsr = ev.start_doc(case("18-approvals-remove"))
-    claude = FakeClaude(answer("Which template?"), answer("Loaded QSR."))
+    retail = ev.start_doc(case("02-brief-on-matrix-retail"))
+    claude = FakeClaude(answer("Which template?"), answer("Loaded the retail example."))
     result = asyncio.run(
-        ev.run_case(c, FakeVault(qsr, ["load_template"]), ev.ClaudeCode(claude), "pilot-local")
+        ev.run_case(c, FakeVault(retail, ["load_template"]), ev.ClaudeCode(claude), "pilot-local")
     )  # type: ignore[arg-type]
     assert result.passed, result.failures
     (first, none), (second, session) = claude.said

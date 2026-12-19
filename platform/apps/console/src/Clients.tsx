@@ -134,7 +134,8 @@ export function NewClient() {
   const [name, setName] = useState("");
   const [slugTyped, setSlug] = useState<string | null>(null); // null: follows the name
   const [codeTyped, setCode] = useState<string | null>(null); // null: follows the slug
-  const [template, setTemplate] = useState("");
+  const [picked, setTemplate] = useState<string | null>(null); // null: the default (#439), once the list is read
+  const template = picked ?? templates.data?.find((t) => t.default)?.key ?? "";
   const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
   const [pending, setPending] = useState(false);
   const slug = slugTyped ?? slugify(name);
@@ -195,11 +196,16 @@ export function NewClient() {
           />
           <NativeSelect
             label="Template"
+            description="Blank starts with one flow to build on; an example is a finished flow you change."
             required
             value={template}
             onChange={(e) => setTemplate(e.currentTarget.value)}
             error={templates.isError ? "Couldn't load the templates. Reload the page to try again." : errors.template_key}
-            data={[{ value: "", label: "Select a template…" }, ...(templates.data ?? []).map((t) => ({ value: t.key, label: t.name }))]}
+            data={[
+              // a placeholder only without a default (templates not synced): Blank is the start otherwise
+              ...(templates.data?.some((t) => t.default) ? [] : [{ value: "", label: "Select a template…" }]),
+              ...(templates.data ?? []).map((t) => ({ value: t.key, label: t.name })),
+            ]}
           />
           <Group>
             <Button type="submit" loading={pending}>
