@@ -1,3 +1,4 @@
+import { setLocale } from "@zm/ui";
 import { expect, test } from "vitest";
 import amounts from "../../schema/tests/fixtures/amount_cases.json";
 import workflowSchema from "../../schema/workflow.schema.json";
@@ -104,4 +105,18 @@ test("issue 339: every unit the schema lists reads as words; one a later release
   expect(listed.length).toBe(12);
   for (const u of listed) expect(unitWord(u, 2)).not.toContain("_");
   expect(unitWord("cubic_ft", 2)).toBe("cubic ft");
+});
+
+test("another client's currency: its sign, Western grouping and words, and its sign read back", () => {
+  setLocale({ currency: "AED", number_format: "en-AE", country: "AE", timezone: "Asia/Dubai" });
+  try {
+    expect(currencyText(2500000)).toMatch(/^AED\s2,500,000$/);
+    expect(amountWords(2500000)).toBe("AED 2.5 million");
+    expect(amountWords(50000)).toBe("AED 50 thousand");
+    expect(amountWords(1200000000)).toBe("AED 1.2 billion");
+    expect(amountOf("AED 1,500")).toBe(1500);
+  } finally {
+    setLocale(null);
+  }
+  expect(amountWords(2500000)).toBe("₹25 lakh");
 });

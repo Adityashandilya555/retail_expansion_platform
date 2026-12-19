@@ -1866,7 +1866,7 @@ test("S3-58: with no regions the Holidays page has no region column; a holiday i
   renderAt("/app/admin/holidays");
   const table = await screen.findByRole("table", { name: "Holidays" });
   expect(await within(table).findByText("Diwali")).toBeDefined();
-  expect(within(table).getByText("Sun, 8 Nov 2026")).toBeDefined();
+  expect(within(table).getByText("Sun, 8 Nov, 2026")).toBeDefined();
   expect(within(table).queryByRole("columnheader", { name: /Region/ })).toBeNull();
   expect(screen.queryByLabelText("Region")).toBeNull();
   expect(screen.getByText(/in Asia\/Kolkata time/)).toBeDefined();

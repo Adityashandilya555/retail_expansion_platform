@@ -184,6 +184,39 @@ describe("address", () => {
     expect(onSubmit).toHaveBeenCalledWith({ where: { lat: 12.97, lng: 77.64, text: "14th Main, Indiranagar" } });
   });
 
+  test("another country's parts come from its compiled form: Emirate from a list, a P.O. Box as typed", async () => {
+    // packages/compiler field_schema("where", address, "AE"): the names and lists are the client's country's
+    const where = {
+      type: "object",
+      title: "Shop address",
+      "x-zm-type": "address",
+      additionalProperties: false,
+      required: ["text"],
+      properties: {
+        text: { type: "string" },
+        line1: { type: "string" },
+        line2: { type: "string" },
+        city: { type: "string" },
+        state: { type: "string", title: "Emirate", enum: ["Abu Dhabi", "Dubai", "Sharjah"] },
+        pin: { type: "string", title: "P.O. Box" },
+      },
+    };
+    const schema: FormSchema = { type: "object", additionalProperties: false, properties: { where } };
+    const onSubmit = vi.fn<ZmFormProps["onSubmit"]>(async () => undefined);
+    renderWithZm(<ZmForm schema={schema} layout={[{ key: "s", title: "Shop", rows: [[{ field: "where" }]] }]} values={{}} onSubmit={onSubmit} />);
+    const user = userEvent.setup();
+    const address = group(/Shop address/);
+    expect(within(address).queryByLabelText("PIN code")).toBeNull();
+    await user.type(within(address).getByLabelText("Line 1"), "Shop 4, Al Wasl Road");
+    await user.click(within(address).getByLabelText("Emirate", { selector: "input" }));
+    await user.click(await screen.findByRole("option", { name: "Dubai" }));
+    await user.type(within(address).getByLabelText("P.O. Box"), "PO-123");
+    await submit(user);
+    expect(onSubmit).toHaveBeenCalledWith({
+      where: { line1: "Shop 4, Al Wasl Road", state: "Dubai", pin: "PO-123", text: "Shop 4, Al Wasl Road, Dubai PO-123" },
+    });
+  });
+
   test("read-only", () => {
     renderForm({ readOnly: true, values: { ...BASE, site_address: { text: "x", line1: "12 SV Road", pin: "400058" } } });
     const pin = within(group(/Site address/)).getByLabelText("PIN code") as HTMLInputElement;

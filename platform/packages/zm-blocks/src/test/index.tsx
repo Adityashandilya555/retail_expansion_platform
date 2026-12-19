@@ -60,6 +60,12 @@ export const sampleStartForm: FormOut = {
 export const sampleUi: AppUi = {
   client: { name: "Matrix Retail", theme: "quartz", accent: "teal" },
   release: { version: 1 },
+  locale: {
+    currency: "INR",
+    number_format: "en-IN",
+    country: "IN",
+    timezone: "Asia/Kolkata",
+  },
   nav: [
     { page: "home", label: "Home", visible_to: ["*"] },
     { page: "legal", label: "Legal", visible_to: ["legal", "management"] },
@@ -93,6 +99,8 @@ export const sampleUi: AppUi = {
       key: "store_launch",
       name: "Store launch",
       case_label: "Site",
+      case_label_plural: "Sites",
+      icon: "store",
       case_code: "MX-{seq:4}",
       stages: [
         { key: "bd_qualification", name: "BD qualification", department: "bd", after: [] },

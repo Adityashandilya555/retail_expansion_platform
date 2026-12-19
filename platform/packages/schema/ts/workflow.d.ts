@@ -56,9 +56,13 @@ export interface Org {
    */
   regions?: Region[];
   /**
-   * Issue 257; unset: Asia/Kolkata, Sunday off.
+   * Issue 257; unset: DEFAULT_TIMEZONE, Sunday off.
    */
   calendar?: Calendar | null;
+  /**
+   * Currency, number and date format, country; unset: DEFAULT_LOCALE (India).
+   */
+  locale?: Locale | null;
   /**
    * Issue 332: people (and their open tasks) to move when this draft is published; a
    * department or level that goes needs one while people are in it.
@@ -157,6 +161,27 @@ export interface Calendar {
   region_field?: string | null;
 }
 /**
+ * How the client writes money, numbers, dates and addresses: set by the agent (`set_locale`)
+ * from where the client works. Unset: India (INR, en-IN grouping with lakh and crore, Indian
+ * addresses), the platform's first market, so a workflow written before it reads as it did.
+ */
+export interface Locale {
+  /**
+   * ISO 4217 code of every currency field, e.g. "INR", "AED", "GBP".
+   */
+  currency?: string;
+  /**
+   * BCP 47 tag numbers and dates are written in, e.g. "en-IN" (12,50,000; lakh and crore),
+   * "en-AE", "en-GB" (1,250,000): a language, then an optional script and region, as browsers
+   * take them (`LANGUAGE_TAG`).
+   */
+  number_format?: string;
+  /**
+   * ISO 3166-1 alpha-2 code: the address field's regions and postal code, sample data.
+   */
+  country?: string;
+}
+/**
  * Issue 332: where the people of a department (or one level of it) go when a release changes
  * the org. `from` names the live release's org, `to` the draft's. Publish moves their
  * memberships and rewrites their open tasks' candidate groups; the release carries the moves
@@ -181,9 +206,77 @@ export interface Flow {
   key: string;
   name: string;
   /**
-   * What one case is called, e.g. "Site".
+   * What one case is called, e.g. "Site", "Work order", "Franchisee".
    */
   case_label: string;
+  /**
+   * Its plural, e.g. "Sites", "Branches"; unset: `case_label` + "s" (`plural_label`).
+   */
+  case_label_plural?: string | null;
+  /**
+   * What its cases look like in tiles and lists, picked for what a case is (e.g. "store" for a
+   * site, "wrench" for a work order); unset: "folder".
+   */
+  icon?:
+    | (
+        | "badge-check"
+        | "banknote"
+        | "boxes"
+        | "briefcase"
+        | "building-2"
+        | "calendar"
+        | "camera"
+        | "car"
+        | "chart-column"
+        | "clipboard-check"
+        | "factory"
+        | "file-check"
+        | "file-signature"
+        | "file-text"
+        | "flag"
+        | "folder"
+        | "gavel"
+        | "globe"
+        | "graduation-cap"
+        | "hammer"
+        | "handshake"
+        | "hard-hat"
+        | "heart-pulse"
+        | "house"
+        | "inbox"
+        | "key"
+        | "landmark"
+        | "layout-dashboard"
+        | "leaf"
+        | "list-checks"
+        | "mail"
+        | "map-pin"
+        | "package"
+        | "paint-roller"
+        | "palette"
+        | "pen-tool"
+        | "phone"
+        | "plane"
+        | "receipt"
+        | "rocket"
+        | "ruler"
+        | "scale"
+        | "search"
+        | "settings"
+        | "shield-check"
+        | "shopping-cart"
+        | "stethoscope"
+        | "store"
+        | "truck"
+        | "user-check"
+        | "users"
+        | "utensils"
+        | "wallet"
+        | "warehouse"
+        | "wrench"
+        | "zap"
+      )
+    | null;
   case_code: CaseCode;
   start: Start;
   /**
@@ -304,20 +397,34 @@ export interface Stage {
     | (
         | "badge-check"
         | "banknote"
+        | "boxes"
+        | "briefcase"
         | "building-2"
         | "calendar"
         | "camera"
+        | "car"
+        | "chart-column"
         | "clipboard-check"
+        | "factory"
         | "file-check"
         | "file-signature"
         | "file-text"
         | "flag"
+        | "folder"
         | "gavel"
+        | "globe"
+        | "graduation-cap"
         | "hammer"
         | "handshake"
         | "hard-hat"
+        | "heart-pulse"
+        | "house"
+        | "inbox"
         | "key"
         | "landmark"
+        | "layout-dashboard"
+        | "leaf"
+        | "list-checks"
         | "mail"
         | "map-pin"
         | "package"
@@ -325,15 +432,25 @@ export interface Stage {
         | "palette"
         | "pen-tool"
         | "phone"
+        | "plane"
+        | "receipt"
         | "rocket"
         | "ruler"
         | "scale"
         | "search"
+        | "settings"
         | "shield-check"
+        | "shopping-cart"
+        | "stethoscope"
         | "store"
         | "truck"
+        | "user-check"
         | "users"
+        | "utensils"
+        | "wallet"
+        | "warehouse"
         | "wrench"
+        | "zap"
       )
     | null;
   department: string;
@@ -1715,6 +1832,70 @@ export interface Apps {
 export interface NavItem {
   page: string;
   label: string;
+  /**
+   * Its menu icon, picked for what the page shows; unset: the label's initial when the menu is
+   * collapsed.
+   */
+  icon?:
+    | (
+        | "badge-check"
+        | "banknote"
+        | "boxes"
+        | "briefcase"
+        | "building-2"
+        | "calendar"
+        | "camera"
+        | "car"
+        | "chart-column"
+        | "clipboard-check"
+        | "factory"
+        | "file-check"
+        | "file-signature"
+        | "file-text"
+        | "flag"
+        | "folder"
+        | "gavel"
+        | "globe"
+        | "graduation-cap"
+        | "hammer"
+        | "handshake"
+        | "hard-hat"
+        | "heart-pulse"
+        | "house"
+        | "inbox"
+        | "key"
+        | "landmark"
+        | "layout-dashboard"
+        | "leaf"
+        | "list-checks"
+        | "mail"
+        | "map-pin"
+        | "package"
+        | "paint-roller"
+        | "palette"
+        | "pen-tool"
+        | "phone"
+        | "plane"
+        | "receipt"
+        | "rocket"
+        | "ruler"
+        | "scale"
+        | "search"
+        | "settings"
+        | "shield-check"
+        | "shopping-cart"
+        | "stethoscope"
+        | "store"
+        | "truck"
+        | "user-check"
+        | "users"
+        | "utensils"
+        | "wallet"
+        | "warehouse"
+        | "wrench"
+        | "zap"
+      )
+    | null;
   /**
    * `"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `"*"` for everyone (#56).
    *

@@ -1,6 +1,6 @@
 import { Badge, Box, Group, Paper, SimpleGrid, Skeleton, Stack, Text, Title } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { TONE_COLORS } from "@zm/ui";
+import { TONE_COLORS, dateFormat } from "@zm/ui";
 import type { CSSProperties } from "react";
 import { tasksQuery, useBlocksApi } from "../../src/api";
 import { useBrandImage } from "../../src/brand";
@@ -51,7 +51,11 @@ export function WelcomeHero({ props, ui, page }: BlockProps) {
   const src = useBrandImage(image);
   const now = new Date();
   const first = me.data?.name.trim().split(/\s+/)[0];
-  const date = new Intl.DateTimeFormat("en-IN", { weekday: "long", day: "numeric", month: "long" }).format(now);
+  const date = dateFormat({
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  }).format(now);
   const fetching = me.isFetching || tasks.isFetching;
 
   let told = null;

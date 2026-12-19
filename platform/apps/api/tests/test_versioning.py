@@ -618,3 +618,86 @@ def test_an_empty_visible_to_in_arrange_form_is_refused_or_kept() -> None:
     assert "visible_to" in str(refused.value) or "visible_to" in repr(
         getattr(refused.value, "errors", "")
     )
+
+
+# --- an address's country (#438): a locale change mustn't break saved addresses ----------------
+
+
+def _address_draft(country: str | None, hidden: bool = False) -> dict[str, Any]:
+    field = {"type": "address", "label": "Site address"} | ({"hidden": True} if hidden else {})
+    org = (
+        {"locale": {"currency": "AED", "number_format": "en-AE", "country": country}}
+        if country
+        else {}
+    )
+    return {"org": org, "fields": {"site_address": field}}
+
+
+def test_a_release_before_locales_compiled_its_addresses_for_india() -> None:
+    marked = versioning.with_country(
+        {"site_address": {"type": "address"}, "n": {"type": "number"}}, None
+    )
+    assert marked == {
+        "site_address": {"type": "address", "_country": "IN"},
+        "n": {"type": "number"},
+    }
+
+
+def test_moving_a_published_address_to_another_country_is_refused() -> None:
+    published = [versioning.with_country({"site_address": {"type": "address", "label": "A"}}, None)]
+    found = versioning.errors(published, _address_draft("AE"))
+    assert [
+        (e.path, "site_address is an address published with IN" in e.message) for e in found
+    ] == [("org.locale.country", True)]
+
+
+@pytest.mark.parametrize(
+    ("then", "now", "hidden"),
+    [
+        ("IN", None, False),  # unchanged: no locale is India
+        ("AE", "AE", False),  # the same country
+        ("ZZ", "QQ", False),  # two countries with the same free-text rules
+        ("IN", "AE", True),  # hidden: its values are only read, never checked again
+    ],
+)
+def test_an_address_whose_rules_stay_the_same_or_that_is_hidden_passes(
+    then: str, now: str | None, hidden: bool
+) -> None:
+    published = [versioning.with_country({"site_address": {"type": "address", "label": "A"}}, then)]
+    assert versioning.errors(published, _address_draft(now, hidden)) == []
+
+
+def test_no_release_yet_any_country_goes() -> None:
+    assert versioning.errors([], _address_draft("AE")) == []
+
+
+def test_the_agent_cant_set_a_locale_that_breaks_a_published_address(
+    held: SimpleNamespace,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    address = {"type": "address", "label": "Site address"}
+
+    async def published(_conn: Any) -> list[Doc]:
+        return [versioning.with_country({"site_address": address}, None)]
+
+    held.doc, _ = drafts.patched(
+        held.doc, [{"op": "add", "path": "/fields/site_address", "value": address}]
+    )
+    monkeypatch.setattr(releases, "published_fields", published)
+    uae = {"currency": "AED", "number_format": "en-AE", "country": "AE"}
+    refused, kept = asyncio.run(
+        agent(
+            held.ctx,
+            OWNER,
+            [
+                ("set_locale", sent("set_locale", uae)),
+                ("set_locale", sent("set_locale", uae | {"country": "IN"})),
+            ],
+        )
+    )
+    assert not refused["ok"] and "site_address is an address published with IN" in json.dumps(
+        refused
+    )
+    assert (
+        kept["ok"] and held.doc["org"]["locale"]["currency"] == "AED"
+    )  # money may change; addresses stay

@@ -23,6 +23,7 @@ from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_compiler.compile import _Compiler
 from zm_schema import WorkflowV1
+from zm_schema.models import DEFAULT_TIMEZONE
 from zm_schema.semantics import (
     LEVEL_GROUP,
     REGION_GROUP,
@@ -182,7 +183,7 @@ async def send(
         """The due date in the client's timezone (issue 257), e.g. `15 Dec 2026 17:00 IST`."""
         found = await release_for(task)
         calendar = found[1].calendar if found else None
-        tz = ZoneInfo(calendar.timezone if calendar else "Asia/Kolkata")
+        tz = ZoneInfo(calendar.timezone if calendar else DEFAULT_TIMEZONE)
         return f"{due.astimezone(tz):%d %b %Y %H:%M %Z}"
 
     # every task with a due still ahead: which windows apply depends on its release

@@ -300,6 +300,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "name": "Handover",
             "department": "management",
             "after": ["closure"],
+            "icon": "key",
             "tasks": [
                 {
                     "id": "handover_accept",
@@ -325,6 +326,8 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "key": "vendor_onboarding",
             "name": "Vendor onboarding",
             "case_label": "Vendor",
+            "case_label_plural": "Vendors",
+            "icon": "truck",
             "case_code": "VN-{seq:4}",
             "start_performers": [MANAGER],
             "start_form": "vendor_start",
@@ -332,6 +335,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
                 "key": "vetting",
                 "name": "Vetting",
                 "department": "management",
+                "icon": "search",
                 "tasks": [
                     {
                         "id": "vet_vendor",
@@ -352,9 +356,19 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ),
     (
         "update_flow",
-        {"flow": "store_launch", "name": "Sites", "case_label": "Plot", "case_code": "PL-{seq:3}"},
-        lambda d: [d["flows"][0][k] for k in ("name", "case_label", "case_code")],
-        ["Sites", "Plot", {"pattern": "PL-{seq:3}"}],
+        {
+            "flow": "store_launch",
+            "name": "Sites",
+            "case_label": "Plot",
+            "case_label_plural": "Plots of land",
+            "icon": "map-pin",
+            "case_code": "PL-{seq:3}",
+        },
+        lambda d: [
+            d["flows"][0][k]
+            for k in ("name", "case_label", "case_label_plural", "icon", "case_code")
+        ],
+        ["Sites", "Plot", "Plots of land", "map-pin", {"pattern": "PL-{seq:3}"}],
     ),
     (
         "set_flow_start",
@@ -890,18 +904,29 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "set_nav",
         {
             "items": [
-                {"page": "home", "label": "Home", "visible_to": ["*"]},
-                {"page": "nso", "label": "Openings", "visible_to": ["nso", "management"]},
+                {"page": "home", "label": "Home", "icon": "layout-dashboard", "visible_to": ["*"]},
+                {
+                    "page": "nso",
+                    "label": "Openings",
+                    "icon": "rocket",
+                    "visible_to": ["nso", "management"],
+                },
             ]
         },
-        lambda d: [(n["page"], n["label"]) for n in d["apps"]["nav"]],
-        [("home", "Home"), ("nso", "Openings")],
+        lambda d: [(n["page"], n["label"], n["icon"]) for n in d["apps"]["nav"]],
+        [("home", "Home", "layout-dashboard"), ("nso", "Openings", "rocket")],
     ),
     (
         "add_nav_item",
-        {"page": "bd", "label": "Pipeline", "visible_to": None, "index": 1},
+        {"page": "bd", "label": "Pipeline", "icon": "handshake", "visible_to": None, "index": 1},
         lambda d: d["apps"]["nav"][1],
-        {"page": "bd", "label": "Pipeline", "visible_to": ["*"]},
+        {"page": "bd", "label": "Pipeline", "icon": "handshake", "visible_to": ["*"]},
+    ),
+    (
+        "set_locale",
+        {"currency": "AED", "number_format": "en-AE", "country": "AE"},
+        lambda d: d["org"]["locale"],
+        {"currency": "AED", "number_format": "en-AE", "country": "AE"},
     ),
     (
         "remove_nav_item",
@@ -2471,11 +2496,17 @@ def test_update_document_slot_changes_only_the_given_rule_members(held: SimpleNa
 
 def test_add_and_remove_nav_item_keep_the_rest_of_the_menu(held: SimpleNamespace) -> None:
     menu = copy.deepcopy(held.doc["apps"]["nav"])
-    args = {"page": "bd", "label": "Pipeline", "visible_to": ["bd"], "index": None}
+    args = {
+        "page": "bd",
+        "label": "Pipeline",
+        "icon": "handshake",
+        "visible_to": ["bd"],
+        "index": None,
+    }
     assert call(held, "add_nav_item", sent("add_nav_item", args))["ok"]
     assert held.doc["apps"]["nav"] == [
         *menu,
-        {"page": "bd", "label": "Pipeline", "visible_to": ["bd"]},
+        {"page": "bd", "label": "Pipeline", "icon": "handshake", "visible_to": ["bd"]},
     ]
     assert call(held, "remove_nav_item", sent("remove_nav_item", {"page": "bd"}))["ok"]
     assert held.doc["apps"]["nav"] == [n for n in menu if n["page"] != "bd"]
@@ -2484,7 +2515,7 @@ def test_add_and_remove_nav_item_keep_the_rest_of_the_menu(held: SimpleNamespace
 def test_add_nav_item_refuses_an_empty_audience_and_defaults_only_null_to_everyone(
     held: SimpleNamespace,
 ) -> None:
-    args = {"page": "bd", "label": "Pipeline", "visible_to": [], "index": None}
+    args = {"page": "bd", "label": "Pipeline", "icon": "handshake", "visible_to": [], "index": None}
     assert "can't be empty" in refused(held, "add_nav_item", args)
     assert call(held, "add_nav_item", sent("add_nav_item", {**args, "visible_to": None}))["ok"]
     assert held.doc["apps"]["nav"][-1]["visible_to"] == ["*"]
@@ -2726,7 +2757,10 @@ def with_vendor_flow(held: SimpleNamespace) -> None:
         {"key": "vendor", "layout": "case", "department": None, "flow": "vendor_onboarding"},
         {"key": "vendors", "layout": "standard", "department": None, "flow": "vendor_onboarding"},
     ]
-    nav = [*held.doc["apps"]["nav"], {"page": "vendors", "label": "Vendors", "visible_to": ["*"]}]
+    nav = [
+        *held.doc["apps"]["nav"],
+        {"page": "vendors", "label": "Vendors", "icon": "truck", "visible_to": ["*"]},
+    ]
     calls = [("add_flow", flow_args())]
     calls += [("set_page", {**ARGS["set_page"], **p}) for p in pages]
     calls.append(("set_nav", sent("set_nav", {"items": nav})))
@@ -2803,6 +2837,30 @@ def test_overview_lists_each_flow_with_starters_and_case_code(held: SimpleNamesp
             ],
         }
     )["flows"][0]["starters"] == ["bd L2", '{"initiator":true}']
+
+
+def test_overview_shows_a_flows_plural_and_icon_so_a_rename_keeps_them(
+    held: SimpleNamespace,
+) -> None:
+    """update_flow sets all of them (PR 438 review): get_overview's values, sent back, keep them."""
+    held.doc["flows"][0] |= {"case_label_plural": "Branches", "icon": "store"}
+    flow = tools.overview(held.doc)["flows"][0]
+    assert (flow["case_label_plural"], flow["icon"]) == ("Branches", "store")
+    renamed = {k: flow[k] for k in ("case_label", "case_label_plural", "icon", "case_code")}
+    args = {"flow": flow["key"], "name": "Store openings", **renamed}
+    assert call(held, "update_flow", sent("update_flow", args))["ok"]
+    after = held.doc["flows"][0]
+    assert (after["name"], after["case_label_plural"], after["icon"]) == (
+        "Store openings",
+        "Branches",
+        "store",
+    )
+    # unset, it shows what the app shows: the label + "s" and the generic icon
+    plain = {
+        k: v for k, v in held.doc["flows"][0].items() if k not in ("case_label_plural", "icon")
+    }
+    shown = tools.overview({**held.doc, "flows": [plain]})["flows"][0]
+    assert (shown["case_label_plural"], shown["icon"]) == ("Sites", "folder")
 
 
 def test_a_new_flow_compiles_with_its_starters_as_candidate_starter_groups(
@@ -4365,6 +4423,17 @@ def test_set_calendar_sets_the_working_week(held: SimpleNamespace) -> None:
     assert call(held, "set_calendar", sent("set_calendar", bad))["ok"] is False
 
 
+def test_set_locale_takes_iso_codes_only(held: SimpleNamespace) -> None:
+    """Currency, number format and country are the client's, set on demand; a name instead of
+    a code is refused and the draft keeps what it had."""
+    uk = {"currency": "GBP", "number_format": "en-GB", "country": "GB"}
+    assert call(held, "set_locale", sent("set_locale", uk))["ok"]
+    assert held.doc["org"]["locale"] == uk
+    for bad in ({**uk, "currency": "pounds"}, {**uk, "country": "United Kingdom"}):
+        assert call(held, "set_locale", sent("set_locale", bad))["ok"] is False
+    assert held.doc["org"]["locale"] == uk
+
+
 # --- rules: skip_if, routes, test_condition (#214) -----------------------------------------------
 
 
@@ -4751,6 +4820,7 @@ def test_add_flow_brings_its_pages_and_one_undo_takes_them_all(held: SimpleNames
     assert held.doc["apps"]["nav"][2] == {
         "page": "vendors",
         "label": "Vendors",
+        "icon": "truck",  # add_flow's icon for its cases
         "visible_to": ["*"],
     }
     assert len(held.log) == 1  # one change
@@ -4807,7 +4877,13 @@ def test_add_object_views_adds_only_a_missing_menu_item(held: SimpleNamespace) -
     pages = copy.deepcopy(held.doc["apps"]["pages"])
     assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
     assert held.doc["apps"]["pages"] == pages
-    assert held.doc["apps"]["nav"][1] == {"page": "sites", "label": "Sites", "visible_to": ["*"]}
+    # the flow's own plural and icon, never a fixed word
+    assert held.doc["apps"]["nav"][1] == {
+        "page": "sites",
+        "label": "Sites",
+        "icon": "store",
+        "visible_to": ["*"],
+    }
 
 
 def test_import_fragment_of_a_flow_brings_its_pages(held: SimpleNamespace) -> None:
@@ -4859,7 +4935,7 @@ def test_add_department_page_twice_adds_one_page_and_one_menu_item(held: SimpleN
         },
     }
     assert [n for n in apps["nav"] if n["page"] == "legal"] == [
-        {"page": "legal", "label": "Legal", "visible_to": ["legal"]}
+        {"page": "legal", "label": "Legal", "icon": "scale", "visible_to": ["legal"]}
     ]
     assert not [g for g in coverage(held.doc) if g.rule == "department_page"]
 

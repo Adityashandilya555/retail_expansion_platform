@@ -3,7 +3,8 @@
 import { ActionIcon, Button, Group, Input, Radio, Stack, Table, Text, TextInput, VisuallyHidden } from "@mantine/core";
 import { useId, type ReactNode } from "react";
 import { CurrencyInput } from "./CurrencyInput";
-import { unitText } from "./format";
+import { numberFormat } from "@zm/ui";
+import { currencyText, unitText } from "./format";
 import type { FieldSchema } from "./validate";
 
 type Common = { label: string; withAsterisk: boolean; error?: ReactNode; readOnly: boolean };
@@ -44,7 +45,8 @@ export function ChecklistField({ field, value, onChange, label, withAsterisk, er
 
 export type LineItem = { label: string; amount?: number };
 
-const money = (n: number) => new Intl.NumberFormat("en-IN", { minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(n);
+// a computed value in the client's digit grouping, without a currency: it need not be money
+const money = (n: number) => numberFormat({ minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(n);
 
 /** Rows of a label and an amount, with their total; rows can be added and removed. Amounts are numbers (typed as 3 L
  * too, issue 338); a row left without one fails the form's check, so a template row must be filled or removed. */
@@ -90,7 +92,7 @@ export function LineItemsField({ value, onChange, label, withAsterisk, error, re
         <Table.Tfoot>
           <Table.Tr>
             <Table.Th>Total</Table.Th>
-            <Table.Th aria-live="polite">₹ {money(total)}</Table.Th>
+            <Table.Th aria-live="polite">{currencyText(total)}</Table.Th>
             {!readOnly && <Table.Td />}
           </Table.Tr>
         </Table.Tfoot>

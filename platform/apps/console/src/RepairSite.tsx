@@ -62,7 +62,7 @@ export function RepairSite({ clientId, code, label = "Repair", disabled = false 
     try {
       const { data, error } = await api.POST("/owner/clients/{client_id}/cases/{code}/repair", { params: { path }, body: { action, stage, reason } });
       if (!data) {
-        const message = error?.detail ?? "Couldn't repair this site.";
+        const message = error?.detail ?? "Couldn't repair this case.";
         setRefused(message);
         notifyError(message);
         return;

@@ -12,6 +12,7 @@ import { useState } from "react";
 import { CHANGED, ReleaseChange } from "./ReleaseChange";
 import { invalidateSites, RepairSite } from "./RepairSite";
 import { api, must } from "./session";
+import { CASES, cap, useCaseNouns, type CaseNouns } from "./nouns";
 
 type MoveOut = components["schemas"]["MoveOut"];
 type SkippedStepOut = components["schemas"]["SkippedStepOut"];
@@ -28,8 +29,8 @@ export function shownSteps(steps: SkippedStepOut[], all: boolean): SkippedStepOu
 }
 
 /** One line for a move, as the owner reads it. */
-export function moveLine(m: MoveOut): string {
-  const what = `v${m.from_version} → v${m.to_version}, ${m.cases} ${m.cases === 1 ? "site" : "sites"}`;
+export function moveLine(m: MoveOut, nouns: CaseNouns = CASES): string {
+  const what = `v${m.from_version} → v${m.to_version}, ${m.cases} ${m.cases === 1 ? nouns.one : nouns.many}`;
   if (m.status === "running") {
     const total = m.batches.reduce((n, b) => n + b.total, 0);
     const done = m.batches.reduce((n, b) => n + b.completed, 0);
@@ -142,6 +143,7 @@ function ReopenStage({ clientId, code, stage, stageName }: { clientId: string; c
 /** The recent moves' sites that skipped new steps, each stage with "Reopen stage" (issue 333). Nothing reopens on its
  * own. */
 function SkippedSteps({ clientId, moves, all }: { clientId: string; moves: MoveOut[]; all: boolean }) {
+  const nouns = useCaseNouns(clientId);
   const sites = moves
     .filter((m) => m.status !== "running")
     .flatMap((m) =>
@@ -157,11 +159,11 @@ function SkippedSteps({ clientId, moves, all }: { clientId: string; moves: MoveO
   return (
     <Stack gap="xs">
       <Title order={3} size="h4">
-        Steps moved sites skipped
+        {`Steps moved ${nouns.many} skipped`}
       </Title>
       <Text size="sm">
-        These sites had passed the place of these new steps before they moved, so the steps don't run for them. Reopening the
-        stage runs it again; check what it cancels first.
+        {`These ${nouns.many} had passed the place of these new steps before they moved, so the steps don't run for them. `}
+        Reopening the stage runs it again; check what it cancels first.
       </Text>
       <Stack component="ul" gap="xs" m={0} p={0} style={{ listStyle: "none" }} aria-label="Skipped steps">
         {sites.map((site) => (
@@ -198,20 +200,20 @@ function RepairByCode({ clientId }: { clientId: string }) {
 /** A move's "Reopen the stage" the worker hasn't run yet (#367). */
 const reopening = (m: MoveOut): boolean => Object.values(m.rechecks ?? {}).some((s) => s.choice === "reopen" && s.outcome == null);
 
-function MoveItem({ move }: { move: MoveOut }) {
+function MoveItem({ move, nouns }: { move: MoveOut; nouns: CaseNouns }) {
   const settled = Object.entries(move.rechecks ?? {});
   const by = startedBy(move);
   return (
     <li>
       {move.status === "failed" ? (
         <Notice tone="error" title="Move stopped">
-          <Text size="sm">{moveLine(move)}</Text>
+          <Text size="sm">{moveLine(move, nouns)}</Text>
           {by && <Text size="sm">{by}</Text>}
         </Notice>
       ) : (
         <Group gap="xs">
           <StatusPill tone={move.status === "running" ? "open" : "done"}>{move.status === "running" ? "Moving" : "Moved"}</StatusPill>
-          <Text size="sm">{moveLine(move)}</Text>
+          <Text size="sm">{moveLine(move, nouns)}</Text>
           {by && (
             <Text size="sm" c="dimmed">
               {by}
@@ -234,6 +236,7 @@ function MoveItem({ move }: { move: MoveOut }) {
 
 export function RunningSites({ clientId }: { clientId: string }) {
   const queries = useQueryClient();
+  const nouns = useCaseNouns(clientId);
   const moves = useQuery({
     queryKey: ["moves", clientId],
     queryFn: () => must(api.GET("/owner/clients/{client_id}/migration/moves", { params: { path: { client_id: clientId } } })),
@@ -254,11 +257,11 @@ export function RunningSites({ clientId }: { clientId: string }) {
   return (
     <Stack gap="sm">
       <Title order={2} size="h3">
-        Running sites
+        {`Running ${nouns.many}`}
       </Title>
       <Text size="sm">
-        Running sites finish on the release they started on until a release change moves them. Sites that move continue on
-        the active release from the step they are on.
+        {`Running ${nouns.many} finish on the release they started on until a release change moves them. ${cap(nouns.many)} that `}
+        move continue on the active release from the step they are on.
       </Text>
       <ReleaseChange clientId={clientId} />
       <RepairByCode clientId={clientId} />
@@ -269,7 +272,7 @@ export function RunningSites({ clientId }: { clientId: string }) {
           </Title>
           <Stack component="ul" gap="xs" m={0} p={0} style={{ listStyle: "none" }} aria-label="Moves">
             {moves.data.map((m) => (
-              <MoveItem key={m.id} move={m} />
+              <MoveItem key={m.id} move={m} nouns={nouns} />
             ))}
           </Stack>
           {byRule && <Switch label="Show steps skipped by their rule" checked={allSkipped} onChange={(e) => setAllSkipped(e.currentTarget.checked)} />}

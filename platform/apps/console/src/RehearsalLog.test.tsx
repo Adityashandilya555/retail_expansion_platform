@@ -27,6 +27,7 @@ function draw(log: LogEntryOut[], failFirst = false) {
         return json(log);
       }
       if (path === "/release-change") return json({ to_version: 2, older: [], change: null, moves: [] });
+      if (path === "/owner/clients/overview") return json([{ id: CLIENT, case_nouns: { one: "site", many: "sites" } }]);
       return json([]);
     }),
   );
@@ -68,7 +69,7 @@ test("#362: running sites and the log, newest first, with a move's changed decis
 
 test("#362: an empty rehearsal says what will show", async () => {
   draw([]);
-  expect(await screen.findByText("Nothing yet: releases, sample sites and moves show here.")).toBeDefined();
+  expect(await screen.findByText("Nothing yet: releases, sample cases and moves show here.")).toBeDefined();
 });
 
 test("#362: a failed load says so, and Retry reads the log again", async () => {

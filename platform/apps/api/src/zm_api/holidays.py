@@ -15,6 +15,7 @@ from zm_api import releases
 from zm_api.context import ClientCtx, client_context
 from zm_api.errors import FieldError, FormInvalid, NotFound
 from zm_api.people import client_admin
+from zm_schema.models import DEFAULT_TIMEZONE
 
 
 class HolidayRegion(BaseModel):
@@ -50,7 +51,7 @@ async def _calendar(ctx: ClientCtx) -> tuple[list[HolidayRegion], str]:
         release = await releases.active_release(conn)
     org: dict[str, Any] = release.workflow.get("org", {}) if release else {}
     regions = [HolidayRegion(key=r["key"], name=r["name"]) for r in org.get("regions", [])]
-    return regions, (org.get("calendar") or {}).get("timezone", "Asia/Kolkata")
+    return regions, (org.get("calendar") or {}).get("timezone", DEFAULT_TIMEZONE)
 
 
 routes = APIRouter(

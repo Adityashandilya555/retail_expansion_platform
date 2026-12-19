@@ -7,8 +7,10 @@ import { Check, X } from "lucide-react";
 import { useState } from "react";
 import { must } from "./People";
 import { api, assistantUrl } from "./session";
+import { caseNouns } from "./nouns";
 
-const RULES = [
+// a function, so the client's case nouns are read when drawn, after the shell set them
+const rules = () => [
   {
     title: "It can",
     icon: Check,
@@ -26,7 +28,7 @@ const RULES = [
     color: "gray",
     items: [
       "Change the live workflow",
-      "See your sites, files or anything people typed",
+      `See your ${caseNouns().many}, files or anything people typed`,
       "See or change people, or change departments and roles",
       "Reach any other company's workspace",
     ],
@@ -46,7 +48,7 @@ export function Assistants({ client }: { client: string }) {
       <PageHeader title="AI assistants" description="Connect your own Claude, so you can ask for workflow changes from there." />
       <Stack gap="xl" maw={980}>
         <SimpleGrid cols={{ base: 1, sm: 2 }}>
-          {RULES.map(({ title, icon: Icon, color, items }) => (
+          {rules().map(({ title, icon: Icon, color, items }) => (
             <Paper key={title} withBorder radius="lg" p="lg">
               <Title order={2} size="h5" mb="sm">
                 {title}

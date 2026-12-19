@@ -41,6 +41,9 @@ const signedInApi = (routes: Record<string, Handler>) =>
   api({
     "POST /owner/auth/refresh": () => json(TOKEN),
     "GET /owner/me": () => json(OWNER),
+    // what the client calls its cases (zm_schema.locale.case_nouns), from the dashboard's overview
+    "GET /owner/clients/overview": () =>
+      json([{ id: ID, slug: "matrix-retail", status: "ready", users: null, cases_in_progress: null, needs_attention: null, last_release: null, case_nouns: { one: "site", many: "sites" }, health: null }]),
     [`GET /owner/clients/${ID}/draft`]: () => json(draft({ theme: "quartz" })),
     [`GET /owner/clients/${ID}/draft/diff`]: () => json(NO_DIFF),
     [`GET /owner/clients/${ID}/draft/validate`]: () => json([]),
@@ -1008,7 +1011,7 @@ test("the owner repairs a running site: pick a stage, see what is cancelled, giv
   });
   renderAt(`/clients/${ID}`);
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "1 needs a fix" }));
+  await user.click(await screen.findByRole("button", { name: "1 needs a fix" }, { timeout: 5000 })); // after the page, overview and preview load
   await user.click(await screen.findByRole("button", { name: "Repair MX-0001" }));
   await user.click(await screen.findByRole("menuitem", { name: "Move to stage", hidden: true }, { timeout: 5000 }));
   const dialog = await screen.findByRole("dialog", { name: "Move to stage: MX-0001" });
@@ -1036,7 +1039,7 @@ test("a refused owner repair shows the reason and keeps the dialog open", async 
   });
   renderAt(`/clients/${ID}`);
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "1 needs a fix" }));
+  await user.click(await screen.findByRole("button", { name: "1 needs a fix" }, { timeout: 5000 })); // after the page, overview and preview load
   await user.click(await screen.findByRole("button", { name: "Repair MX-0001" }));
   await user.click(await screen.findByRole("menuitem", { name: "Reopen", hidden: true }, { timeout: 5000 }));
   const dialog = await screen.findByRole("dialog", { name: "Reopen: MX-0001" });

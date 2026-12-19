@@ -124,6 +124,10 @@ class Region(_Model):
 Weekday = Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 
 
+DEFAULT_TIMEZONE = "Asia/Kolkata"
+"""The timezone of a client whose workflow sets no `org.calendar`: the one place it is written."""
+
+
 def _timezone(v: str) -> str:
     from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -138,13 +142,37 @@ class Calendar(_Model):
     """Issue 257: the client's working week, for `count: working` SLAs and the dates people see.
     Holidays are data (`app.holidays`), not part of the workflow."""
 
-    timezone: Annotated[str, AfterValidator(_timezone)] = "Asia/Kolkata"
+    timezone: Annotated[str, AfterValidator(_timezone)] = DEFAULT_TIMEZONE
     """IANA name: deadlines and the times people see are in it."""
     weekly_off: Annotated[list[Weekday], Field(max_length=6)] = ["sun"]
     """The days nobody works, e.g. ["sat", "sun"]."""
     region_field: str | None = None
     """With regions set: a `select` field whose option ids are the region keys; a regional
     holiday then moves only the deadlines of cases in that region. None: company-wide only."""
+
+
+LANGUAGE_TAG = r"^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$"
+"""A BCP 47 tag as language, optional script and optional region ("en-IN", "zh-Hant-TW",
+"es-419"). Stricter than BCP 47's own grammar on purpose: `Intl` throws on a malformed tag, and
+every amount and date the app draws goes through it, so a tag like "en-12" is refused here."""
+
+
+class Locale(_Model):
+    """How the client writes money, numbers, dates and addresses: set by the agent (`set_locale`)
+    from where the client works. Unset: India (INR, en-IN grouping with lakh and crore, Indian
+    addresses), the platform's first market, so a workflow written before it reads as it did."""
+
+    currency: Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")] = "INR"
+    """ISO 4217 code of every currency field, e.g. "INR", "AED", "GBP"."""
+    number_format: Annotated[str, StringConstraints(pattern=LANGUAGE_TAG, max_length=16)] = "en-IN"
+    """BCP 47 tag numbers and dates are written in, e.g. "en-IN" (12,50,000; lakh and crore),
+    "en-AE", "en-GB" (1,250,000): a language, then an optional script and region, as browsers
+    take them (`LANGUAGE_TAG`)."""
+    country: Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")] = "IN"
+    """ISO 3166-1 alpha-2 code: the address field's regions and postal code, sample data."""
+
+
+DEFAULT_LOCALE = Locale()
 
 
 class OrgPlace(_Model):
@@ -173,7 +201,9 @@ class Org(_Model):
     """Issue 256, opt-in: set only for region-wise groups (`region_from` approvers); none, and
     no region group, column or approver exists."""
     calendar: Calendar | None = None
-    """Issue 257; unset: Asia/Kolkata, Sunday off."""
+    """Issue 257; unset: DEFAULT_TIMEZONE, Sunday off."""
+    locale: Locale | None = None
+    """Currency, number and date format, country; unset: DEFAULT_LOCALE (India)."""
     moves: list[OrgMove] = []
     """Issue 332: people (and their open tasks) to move when this draft is published; a
     department or level that goes needs one while people are in it."""
@@ -1075,23 +1105,37 @@ class StageStatuses(_Model):
     end: Id | None = None
 
 
-StageIcon = Literal[
+Icon = Literal[
     "badge-check",
     "banknote",
+    "boxes",
+    "briefcase",
     "building-2",
     "calendar",
     "camera",
+    "car",
+    "chart-column",
     "clipboard-check",
+    "factory",
     "file-check",
     "file-signature",
     "file-text",
     "flag",
+    "folder",
     "gavel",
+    "globe",
+    "graduation-cap",
     "hammer",
     "handshake",
     "hard-hat",
+    "heart-pulse",
+    "house",
+    "inbox",
     "key",
     "landmark",
+    "layout-dashboard",
+    "leaf",
+    "list-checks",
     "mail",
     "map-pin",
     "package",
@@ -1099,17 +1143,32 @@ StageIcon = Literal[
     "palette",
     "pen-tool",
     "phone",
+    "plane",
+    "receipt",
     "rocket",
     "ruler",
     "scale",
     "search",
+    "settings",
     "shield-check",
+    "shopping-cart",
+    "stethoscope",
     "store",
     "truck",
+    "user-check",
     "users",
+    "utensils",
+    "wallet",
+    "warehouse",
     "wrench",
+    "zap",
 ]
-"""The Lucide icons a stage may show (S3-40): the case cards' stage strip draws them."""
+"""The Lucide icons the agent picks from for what it creates: a stage (S3-40, the case cards'
+stage strip), a flow (its cases' tiles and pages) and a nav item. One vocabulary, chosen from
+what the client does: `@zm/ui`'s ICONS draws each."""
+
+StageIcon = Icon
+"""A stage's icon: the shared list (kept as a name for S3-40's callers)."""
 
 
 class StepRef(_Model):
@@ -1300,7 +1359,12 @@ class Flow(_Model):
     key: Id
     name: Text
     case_label: Text
-    """What one case is called, e.g. "Site"."""
+    """What one case is called, e.g. "Site", "Work order", "Franchisee"."""
+    case_label_plural: Text | None = None
+    """Its plural, e.g. "Sites", "Branches"; unset: `case_label` + "s" (`plural_label`)."""
+    icon: Icon | None = None
+    """What its cases look like in tiles and lists, picked for what a case is (e.g. "store" for a
+    site, "wrench" for a work order); unset: "folder"."""
     case_code: CaseCode
     start: Start
     stages: list[StageEntry] = Field(min_length=1)
@@ -1527,6 +1591,9 @@ class BlockRef(_Model):
 class NavItem(_Model):
     page: str
     label: Text
+    icon: Icon | None = None
+    """Its menu icon, picked for what the page shows; unset: the label's initial when the menu is
+    collapsed."""
     visible_to: Audience = Field(min_length=1)
     """`"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `"*"` for everyone (#56)."""
 

@@ -1,10 +1,12 @@
 // How a stored value reads (S3-55), by its field's compiled schema: the form's case data panel and @zm/blocks'
 // case_fields, case_table, case_header and activity all draw values with these.
+import { currencySymbol, getLocale, moneyFormat, numberFormat, usesLakh } from "@zm/ui";
 import type { FieldSchema } from "./validate";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-const number = (n: number) => new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2 }).format(n);
+// money and numbers in the client's locale (`@zm/ui` locale.ts): 25,00,000 under en-IN, 2,500,000 under en-AE
+const number = (n: number) => numberFormat({ maximumFractionDigits: 2 }).format(n);
 
 /** `YYYY-MM-DD` as its parts, or null for anything else. */
 function parts(iso: unknown): [number, number, number] | null {
@@ -61,8 +63,8 @@ export const ratingText = (n: number) => `★ ${n}/5`;
 /** A percent as stored (12.5 means 12.5 %): "12.5 %". */
 export const percentText = (n: number) => `${number(n)} %`;
 
-/** A currency as stored (rupees): "₹25,00,000". */
-export const currencyText = (n: number) => `₹${number(n)}`;
+/** A currency as stored, in the client's currency: "₹25,00,000" (INR), "AED 250,000" (AED). */
+export const currencyText = (n: number) => moneyFormat({ minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(n);
 
 // --- amounts as people write them (issue 338) -----------------------------------------------
 // A port of zm_api.sheets.number() for text: both are held to packages/schema/tests/fixtures/amount_cases.json.
@@ -81,13 +83,15 @@ export const SCALE: Readonly<Record<string, number>> = {
 };
 const AMOUNT = /^(-?\d+(?:\.\d+)?)\s*([a-z]*)$/;
 
-/** An amount in rupees from text as people write it: "2,20,000", "₹ 2,20,000", "Rs. 1.5 L", "25 lakh", "2.5 cr",
- * "50k", "(500)"; null when it isn't one (never part of it: "about 25 lakhs" is null, not 25). */
+/** An amount from text as people write it: "2,20,000", "₹ 2,20,000", "Rs. 1.5 L", "25 lakh", "2.5 cr", "50k",
+ * "(500)", and the client's own currency sign or code ("AED 1,500"); null when it isn't one (never part of it: "about 25
+ * lakhs" is null, not 25). */
 export function amountOf(text: string): number | null {
   let s = text.trim().toLowerCase();
   const negative = s.startsWith("(") && s.endsWith(")");
   s = s.replace(/^[()]+|[()]+$/g, "");
-  for (const sign of ["₹", "rs.", "rs", "inr"]) if (s.startsWith(sign)) s = s.slice(sign.length).trim();
+  const own = [currencySymbol().toLowerCase(), getLocale().currency.toLowerCase()];
+  for (const sign of [...own, "₹", "rs.", "rs", "inr"]) if (s.startsWith(sign)) s = s.slice(sign.length).trim();
   s = s.replaceAll(",", "").replaceAll(" ", "");
   const m = AMOUNT.exec(s);
   const word = m?.[2] ?? "";
@@ -105,15 +109,24 @@ const UNITS: [number, string][] = [
   [100_000, "lakh"],
   [1_000, "thousand"],
 ];
-// two decimals at most, cut rather than rounded, so the words never say more than the amount is
-const words = new Intl.NumberFormat("en-IN", { maximumFractionDigits: 2, roundingMode: "trunc" });
+const WESTERN: [number, string][] = [
+  [1_000_000_000, "billion"],
+  [1_000_000, "million"],
+  [1_000, "thousand"],
+];
 
-/** An amount in words, as a currency field says it under its box: "₹25 lakh", "₹2.5 crore", "₹50 thousand", and
- * "₹25" below ₹1,000. */
+/** An amount in words, as a currency field says it under its box, in the client's currency and number words: "₹25
+ * lakh", "₹2.5 crore", "₹50 thousand" (en-IN), "AED 2.5 million" (others), and "₹25" below 1,000. */
 export function amountWords(n: number): string {
   const size = Math.abs(n);
-  const [unit, name] = UNITS.find(([u]) => size >= u) ?? [1, ""];
-  return `${n < 0 ? "-" : ""}₹${words.format(size / unit)}${name && ` ${name}`}`;
+  const [unit, name] = (usesLakh() ? UNITS : WESTERN).find(([u]) => size >= u) ?? [1, ""];
+  // two decimals at most, cut rather than rounded, so the words never say more than the amount is
+  const words = numberFormat({
+    maximumFractionDigits: 2,
+    roundingMode: "trunc",
+  });
+  const sign = currencySymbol();
+  return `${n < 0 ? "-" : ""}${sign}${/^[A-Z]+$/.test(sign) ? " " : ""}${words.format(size / unit)}${name && ` ${name}`}`;
 }
 
 // --- units (issue 339): display only, the value stays a plain number ---------------------------

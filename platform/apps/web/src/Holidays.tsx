@@ -4,7 +4,7 @@
 import { Button, Group, Select, Stack, TextInput } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { DataTable, notifyError, PageHeader, type Column } from "@zm/ui";
+import { DataTable, dateFormat, notifyError, PageHeader, type Column } from "@zm/ui";
 import { Plus, Trash2 } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { must, save, type Errors } from "./People";
@@ -14,9 +14,10 @@ type HolidayOut = components["schemas"]["HolidayOut"];
 
 const COMPANY = "";
 
-/** `2026-11-08` as `Sun, 8 Nov 2026`: a calendar day, so read in UTC, never shifted by the browser's zone. */
+/** `2026-11-08` as `Sun, 8 Nov, 2026` (en-IN) in the client's date format (`@zm/ui` locale.ts): a calendar day, so read in
+ * UTC, never shifted by the browser's zone or the client's. */
 export function dayLabel(day: string): string {
-  return new Date(`${day}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  return dateFormat({ weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${day}T00:00:00Z`));
 }
 
 export function Holidays() {

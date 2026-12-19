@@ -277,6 +277,8 @@ def test_matrix_retail_shows_5_1_1_its_cases_per_flow_and_its_release(world: Wor
         {"flow": "refit", "count": 0},
     ]
     assert pilot["last_release"] == {"version": 3, "published_at": "2026-11-02T09:30:00Z"}
+    # what the console calls its cases: the release's flows are two, so the neutral words
+    assert pilot["case_nouns"] == {"one": "case", "many": "cases"}
     health = pilot["health"]
     assert health["operaton"]["up"] is True and health["operaton"]["ms"] >= 0
     assert health["db"]["up"] is True and health["db"]["ms"] >= 0
@@ -303,6 +305,7 @@ def test_a_client_without_a_release_has_no_cases_yet(world: World) -> None:
     world.vaults["qsr-local"].release = None
     qsr = world.overview()["qsr-local"]
     assert qsr["last_release"] is None
+    assert qsr["case_nouns"] is None
     assert qsr["cases_in_progress"] == []
     assert world.engines["qsr-local"].calls == ["/health?"]
 
@@ -369,6 +372,7 @@ def test_a_client_not_ready_shows_its_provisioning_status_unprobed(world: World)
         "cases_in_progress": None,
         "needs_attention": None,
         "last_release": None,
+        "case_nouns": None,
         "health": None,
     }
 

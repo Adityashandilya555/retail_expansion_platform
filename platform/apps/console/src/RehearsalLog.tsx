@@ -45,7 +45,7 @@ export function RehearsalLog({ clientId }: { clientId: string }) {
       )}
       {log.data?.length === 0 && (
         <Text size="sm" c="dimmed">
-          Nothing yet: releases, sample sites and moves show here.
+          Nothing yet: releases, sample cases and moves show here.
         </Text>
       )}
       {!!log.data?.length && (

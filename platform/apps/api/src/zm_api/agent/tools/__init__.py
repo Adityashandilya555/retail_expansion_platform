@@ -72,6 +72,7 @@ from zm_schema.conditions import (
 from zm_schema.connectors import CONNECTORS
 from zm_schema.errors import loc_to_path
 from zm_schema.forms import submission_errors
+from zm_schema.locale import DEFAULT_FLOW_ICON, flow_icon, locale_of, plural_label
 from zm_schema.models import (
     Approver,
     BriefPart,
@@ -79,6 +80,7 @@ from zm_schema.models import (
     Condition,
     FieldDef,
     FieldType,
+    Icon,
     Id,
     NotifyRule,
     RuleTable,
@@ -254,12 +256,23 @@ class Regions(_Edit):
 
 class CalendarIn(_Edit):
     timezone: str
-    """IANA name, e.g. `Asia/Kolkata` (the default)."""
+    """IANA name of where the client works, e.g. `Asia/Kolkata` (the default), `Asia/Dubai`."""
     weekly_off: list[Literal["mon", "tue", "wed", "thu", "fri", "sat", "sun"]]
     """The days nobody works, e.g. ["sat", "sun"]; the default is ["sun"]."""
     region_field: str | None
     """With regions set: the `select` field (options = the region keys) saying a case's region,
     so a regional holiday moves only its cases' deadlines. Null: holidays are company-wide."""
+
+
+class LocaleIn(_Edit):
+    currency: str
+    """ISO 4217 code of the client's money, e.g. "INR", "AED", "GBP", "USD"."""
+    number_format: str
+    """BCP 47 tag numbers and dates are written in, e.g. "en-IN" (lakh, crore), "en-AE", "en-GB",
+    "en-US"."""
+    country: str
+    """ISO 3166-1 alpha-2 code of where the client works, e.g. "IN", "AE", "GB": the address
+    field's regions and postal code."""
 
 
 class NewDateRule(_Edit):
@@ -643,6 +656,10 @@ class NewStage(_Edit):
     """Stage keys that must finish first; empty = it starts with the case."""
     tasks: list[NewTask]
     """At least one, in order."""
+    icon: Icon
+    """Pick the icon that fits what this stage does, from the list (e.g. "scale" for a legal review,
+    "hard-hat" for construction, "banknote" for a payment); "folder" or "flag" when nothing fits
+    better. Never copy one from a template or another client."""
 
 
 StartPerformer = LevelPerformer | RolePerformer
@@ -655,12 +672,23 @@ class FirstStage(_Args):
     department: str
     tasks: list[NewTask]
     """At least one, in order."""
+    icon: Icon
+    """Pick the icon that fits what this stage does, from the list (e.g. "search" for a first
+    review, "handshake" for a deal); "folder" or "flag" when nothing fits better. Never copy one
+    from a template or another client."""
 
 
 class NewFlow(_Edit):
     key: str
     name: str
     case_label: str
+    """What one case is called, in the client's words, e.g. "Site", "Work order", "Franchisee"."""
+    case_label_plural: str
+    """Its plural as the client says it, e.g. "Sites", "Branches", "Work orders"."""
+    icon: Icon
+    """Pick the icon that fits what this flow's cases are, from the list (e.g. "store" for a site,
+    "wrench" for a work order, "user-check" for an onboarding); "folder" or "flag" when nothing fits
+    better. Never copy one from a template or another client."""
     case_code: str
     """e.g. `VN-{seq:4}`; must contain `{seq:N}`."""
     start_performers: list[StartPerformer]
@@ -675,6 +703,10 @@ class FlowChanges(_Edit):
     flow: str
     name: str
     case_label: str
+    case_label_plural: str
+    """As add_flow's."""
+    icon: Icon
+    """As add_flow's."""
     case_code: str
 
 
@@ -1281,6 +1313,10 @@ class NavItem(_Args):
     page: str
     """Page key, from get_overview."""
     label: str
+    icon: Icon
+    """Pick the icon that fits what this page shows, from the list (e.g. "layout-dashboard" for a
+    home page, the flow's icon for its list, "inbox" for tasks); "folder" or "flag" when nothing
+    fits better. Never copy one from a template or another client."""
     visible_to: list[str]
     """Who sees the item: `"<dept>"` (any level), `"<dept>:<n>"` (level n or above), or `["*"]`
     for everyone."""
@@ -1304,9 +1340,9 @@ class StageChanges(_Edit):
     short: str | None
     """A short name (at most 12 characters, e.g. "LOI") the case cards' stage strip shows;
     null keeps it, "" removes it."""
-    icon: str | None
-    """A Lucide icon for the stage, one of the schema's stage icons (e.g. "scale", "rocket");
-    null keeps it, "" removes it."""
+    icon: Icon | Literal[""] | None
+    """The stage's icon from the list, picked for what it does (e.g. "scale", "rocket"); null
+    keeps it, "" removes it."""
     run_if: dict[str, Any] | None
     """The stage runs only when this rule holds, else it is skipped and the stages after it go
     on: a rule as a task's skip_if, or a result of a stage it runs after, e.g. `{"stage":
@@ -1403,6 +1439,10 @@ class NavItemAt(_Edit):
     page: str
     """Page key, from get_overview."""
     label: str
+    icon: Icon
+    """Pick the icon that fits what this page shows, from the list (e.g. "layout-dashboard" for a
+    home page, the flow's icon for its list, "inbox" for tasks); "folder" or "flag" when nothing
+    fits better. Never copy one from a template or another client."""
     visible_to: list[str] | None
     """As a menu item's `visible_to`; null = everyone."""
     index: int | None
@@ -1937,6 +1977,12 @@ def set_calendar(doc: Doc, a: CalendarIn) -> Patch:
     return [{"op": "add", "path": "/org/calendar", "value": value}]
 
 
+def set_locale(doc: Doc, a: LocaleIn) -> Patch:
+    """`org.locale`: money, numbers, dates and addresses as the client writes them."""
+    value = {"currency": a.currency, "number_format": a.number_format, "country": a.country}
+    return [{"op": "add", "path": "/org/locale", "value": value}]
+
+
 def explain_regions(doc: Doc, a: Regions) -> str:
     """The `region_from` fields whose options would no longer be the region keys."""
     keys = [r.key for r in a.regions]
@@ -2139,6 +2185,8 @@ def add_flow(doc: Doc, a: NewFlow) -> Patch:
         "key": a.key,
         "name": a.name,
         "case_label": a.case_label,
+        **_plural(a.case_label, a.case_label_plural),
+        **({"icon": a.icon} if a.icon else {}),
         "case_code": {"pattern": a.case_code},
         "start": {
             "performers": [p.model_dump() for p in a.start_performers],
@@ -2175,13 +2223,31 @@ async def get_brief(ctx: ClientContext, _: NoArgs) -> Result:
     return _ok(summary, {"items": items}, draft_sha256=sha)
 
 
+def _plural(label: str, plural: str) -> Doc:
+    """`case_label_plural` only when it isn't the label + "s", which is what unset means."""
+    plural = plural.strip()
+    return {} if not plural or plural == f"{label}s" else {"case_label_plural": plural}
+
+
 def update_flow(doc: Doc, a: FlowChanges) -> Patch:
-    at = _ptr("flows", _flow(doc, a.flow))
-    return [
+    i = _flow(doc, a.flow)
+    at, flow = _ptr("flows", i), doc["flows"][i]
+    patch: Patch = [
         {"op": "replace", "path": f"{at}/name", "value": a.name},
         {"op": "replace", "path": f"{at}/case_label", "value": a.case_label},
         {"op": "replace", "path": f"{at}/case_code", "value": {"pattern": a.case_code}},
     ]
+    if plural := _plural(a.case_label, a.case_label_plural):
+        patch.append({"op": "add", "path": f"{at}/case_label_plural", **_value(plural)})
+    elif "case_label_plural" in flow:
+        patch.append({"op": "remove", "path": f"{at}/case_label_plural"})
+    patch.append({"op": "add", "path": f"{at}/icon", "value": a.icon})
+    return patch
+
+
+def _value(one: Doc) -> Doc:
+    """`{"case_label_plural": x}` → `{"value": x}`, for a patch op."""
+    return {"value": next(iter(one.values()))}
 
 
 def set_flow_start(doc: Doc, a: FlowStart) -> Patch:
@@ -3471,6 +3537,7 @@ def add_nav_item(doc: Doc, a: NavItemAt) -> Patch:
     item = {
         "page": a.page,
         "label": a.label,
+        **({"icon": a.icon} if a.icon else {}),
         "visible_to": ["*"] if a.visible_to is None else a.visible_to,
     }
     return [{"op": "add", "path": _ptr("apps", "nav", at), "value": item}]
@@ -3484,7 +3551,8 @@ def remove_nav_item(doc: Doc, a: NavRef) -> Patch:
 
 
 def set_nav(doc: Doc, a: Nav) -> Patch:
-    return [{"op": "add", "path": "/apps/nav", "value": a.model_dump()["items"]}]
+    items = [i.model_dump(exclude_none=True) for i in a.items]
+    return [{"op": "add", "path": "/apps/nav", "value": items}]
 
 
 # --- #351: a flow's pages and a department's page, from the templates' recipes -------------------
@@ -3556,8 +3624,7 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
     title = next((f for f in shown if doc["fields"][f]["type"] == "text"), None)
     others = [f for f in shown if f != title]
     noun = _slug(flow.get("case_label", "")) or _slug(flow_key)
-    plural = flow.get("case_label", flow_key).strip()
-    plural = plural if plural.endswith("s") else f"{plural}s"
+    plural = plural_label(flow) if flow.get("case_label") else f"{flow_key}s"
     patch: Patch = []
     added: list[str] = []  # page keys this patch adds, so a later one can't take them (#371 review)
     lists = _list_pages(doc, flow_key)
@@ -3580,7 +3647,8 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
         # after the last item opening a page that isn't a department's: lists come before those
         plain = {p["key"] for p in pages if p.get("department") is None} | {lists[0]}
         at = max((i + 1 for i, n in enumerate(nav) if n["page"] in plain), default=len(nav))
-        item = {"page": lists[0], "label": plural, "visible_to": ["*"]}
+        icon = flow.get("icon") or DEFAULT_FLOW_ICON
+        item = {"page": lists[0], "label": plural, "icon": icon, "visible_to": ["*"]}
         patch.append({"op": "add", "path": _ptr("apps", "nav", at), "value": item})
     header: Doc = {"fields": others[:2]}
     if title is not None:
@@ -3673,7 +3741,18 @@ def add_department_page(doc: Doc, a: DepartmentRef) -> Patch:
         patch.append({"op": "add", "path": "/apps/pages/-", "value": page})
         own = [page["key"]]
     if not {n["page"] for n in apps.get("nav", [])} & set(own):
-        item = {"page": own[0], "label": dept["name"], "visible_to": [a.key]}
+        # the icon of the first of its stages that has one: what the department does
+        icons = [
+            s["icon"]
+            for s in flat_stages(doc, doc["flows"][_flow(doc, flow)])
+            if s.get("icon") and s.get("department") == a.key
+        ]
+        item = {
+            "page": own[0],
+            "label": dept["name"],
+            "icon": icons[0] if icons else "users",
+            "visible_to": [a.key],
+        }
         patch.append({"op": "add", "path": "/apps/nav/-", "value": item})
     return patch
 
@@ -3715,6 +3794,9 @@ def overview(doc: Doc) -> Doc:
                 "key": f["key"],
                 "name": f["name"],
                 "case_label": f["case_label"],
+                # update_flow sets all of these: shown as they are, or a rename re-picks them
+                "case_label_plural": plural_label(f),
+                "icon": flow_icon(f),
                 "case_code": f["case_code"]["pattern"],
                 "starters": [
                     f"{p['department']} L{p['level']}{'+' if p.get('or_above') else ''}"
@@ -4301,7 +4383,8 @@ async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:
     # a value no form could hold (text in a number) would answer "no", as if the rule said so;
     # a document or a user is only ever tested for being there
     held = {k: v for k, v in given.items() if types.get(k, "user") not in ("document", "user")}
-    props = {k: field_schema(k, FieldDef.model_validate(fields[k])) for k in held}
+    country = locale_of(doc).country
+    props = {k: field_schema(k, FieldDef.model_validate(fields[k]), country) for k in held}
     schema = {"type": "object", "properties": {k: v for k, v in props.items() if v is not None}}
     if errors := [FieldError(**e) for e in submission_errors(schema, held)]:
         at = errors[0].path.lstrip("/")
@@ -4664,6 +4747,16 @@ TOOLS: dict[str, Tool] = {
         ),
         strict=False,
     ),
+    "set_locale": Tool(
+        "Set how the client writes money, numbers, dates and addresses: its currency, number"
+        " format and country, from where it works (a Dubai chain: AED, en-AE, AE). Set it while"
+        " creating a client outside India; unset means INR, en-IN (lakh, crore) and Indian"
+        " addresses. A currency change re-labels amounts already entered, it never converts them.",
+        LocaleIn,
+        edit=set_locale,
+        summary=lambda a: f"Set the locale: {a.currency}, {a.number_format}, {a.country}",
+        strict=False,
+    ),
     "add_date_rule": Tool(
         "Add a date rule: when a case's date field plus an offset comes due, the platform starts"
         " a case of another flow by itself, once per date, copying the fields you name. A due"
@@ -4800,7 +4893,7 @@ TOOLS: dict[str, Tool] = {
     ),
     # flow
     "add_stage": Tool(
-        "Add a stage to a flow, with its first tasks.",
+        "Add a stage to a flow, with its first tasks and the icon that fits what it does.",
         NewStage,
         edit=add_stage,
         summary=lambda a: f"Added stage: {a.name}",
@@ -4860,7 +4953,8 @@ TOOLS: dict[str, Tool] = {
     ),
     "add_flow": Tool(
         "Add a flow (its own kind of case, case code and starters) with its first stage; add more"
-        " with add_stage.",
+        " with add_stage. Name its cases in the client's words (case_label and its plural) and"
+        " pick the icon that fits what one case is: the app's tiles, lists and menu use them.",
         NewFlow,
         edit=add_flow,
         summary=lambda a: f"Added flow: {a.name}, with its list page, menu item and case page",
@@ -4898,7 +4992,8 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "update_flow": Tool(
-        "Set a flow's name, case label and case code, all of them (start from get_overview).",
+        "Set a flow's name, case label and its plural, icon and case code, all of them (start"
+        " from get_overview).",
         FlowChanges,
         edit=update_flow,
         summary=lambda a: (

@@ -94,12 +94,12 @@ CASES: list[tuple[str, Doc, str | None]] = [
     ),
     (
         "set_nav",
-        {"items": [{"page": "nope", "label": "Nope", "visible_to": ["*"]}]},
+        {"items": [{"page": "nope", "label": "Nope", "icon": "store", "visible_to": ["*"]}]},
         "apps.nav[0].page: unknown page 'nope'",
     ),
     (
         "set_nav",
-        {"items": [{"page": "site", "label": "Site", "visible_to": ["*"]}]},
+        {"items": [{"page": "site", "label": "Site", "icon": "store", "visible_to": ["*"]}]},
         "apps.nav[0].page: page 'site' is a case page: it opens on a case, not from the menu",
     ),
     (

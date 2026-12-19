@@ -3,7 +3,8 @@
 import { ActionIcon, Alert, Anchor, Box, Button, Center, Group, Indicator, Loader, Menu, Popover, Stack, Switch, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, casePageFor, tasksQuery } from "@zm/blocks";
-import { AppFrame, ZmProvider } from "@zm/ui";
+import { AppFrame, ZmProvider, iconFor, setLocale } from "@zm/ui";
+import { setCaseNouns } from "./nouns";
 import { Bell, Bot, CalendarOff, CircleAlert, FilePen, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
@@ -239,6 +240,9 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
     body = <Screen label="Loading your workspace" />;
   } else {
     const release = ui.data;
+    // how this client writes money and dates and names its cases, before any page draws with them
+    setLocale(release?.locale);
+    setCaseNouns(release?.flows);
     const home = release?.nav[0]?.page;
     const admin = me.data.is_client_admin;
     const lead = !me.data.preview && me.data.memberships.some((m) => m.level >= 2);
@@ -249,7 +253,13 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
       const dept = release?.pages.find((p) => p.key === page)?.department;
       return dept ? mine.data?.rows.filter((t) => department(t.flow, t.stage) === dept).length : undefined;
     };
-    const nav = (release?.nav ?? []).map((n) => ({ key: n.page, label: n.label, badge: open(n.page) }));
+    // the client's icons, picked by its agent for what each page shows; none: the label's initial when collapsed
+    const nav = (release?.nav ?? []).map((n) => ({
+      key: n.page,
+      label: n.label,
+      icon: n.icon ? iconFor(n.icon) : undefined,
+      badge: open(n.page),
+    }));
     body = (
       <AppFrame
         clientName={release?.client.name ?? me.data.client.name}

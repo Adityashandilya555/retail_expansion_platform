@@ -180,7 +180,13 @@ async def test_propose_import_mapping_maps_headers_and_never_imports(app, monkey
             "city": {"type": "text", "label": "City"},
             "monthly_rent": {"type": "currency", "label": "Monthly rent"},
         },
-        "flows": [{"key": "site", "stages": [{"key": "bd", "name": "BD", "after": []}]}],
+        "flows": [
+            {
+                "key": "site",
+                "case_label": "Site",  # "Site ID" is found as the case label's id column
+                "stages": [{"key": "bd", "name": "BD", "after": []}],
+            }
+        ],
     }
 
     @asynccontextmanager

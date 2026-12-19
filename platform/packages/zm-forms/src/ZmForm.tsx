@@ -1,5 +1,6 @@
 import { Alert, Anchor, Box, Button, CloseButton, Fieldset, Grid, Group, Input, MultiSelect, NumberInput, Paper, Radio, Select, SimpleGrid, Skeleton, Stack, Text, TextInput, Textarea, Title, type MultiSelectProps, type SelectProps, type TextInputProps } from "@mantine/core";
 import { useForm, type UseFormReturnType } from "@mantine/form";
+import { numberFormat } from "@zm/ui";
 import { Suspense, lazy, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ApprovalBar, type ApprovalChoices } from "./ApprovalBar";
 import { CurrencyInput, describedBy } from "./CurrencyInput";
@@ -29,7 +30,7 @@ export type ZmFormProps = {
   /** The flow's `case_label`, e.g. "Site": titles the panel of `x-zm-show` values. */
   caseLabel?: string;
   /** The `x-zm-show` values with their labels, keyed by field; with its field's type, a value reads as that type does
-   * (a currency with ₹, issue 338), and with its unit, "1,200 sq ft" (issue 339). */
+   * (a currency in the client's, issue 338), and with its unit, "1,200 sq ft" (issue 339). */
   caseData?: Record<string, { label: string; value: unknown; type?: string; unit?: string }>;
   /** Gets values that passed the schema (unanswered fields left out), and a rejection's reason on an approval step;
    * resolves with the API's 422 errors, if any. */
@@ -64,7 +65,7 @@ const fieldOf = (path: string) => (path.split("/")[1] ?? "").replaceAll("~1", "/
 function display(v: unknown): string {
   if (v === null || v === undefined || v === "") return "—";
   if (typeof v === "boolean") return v ? "Yes" : "No";
-  if (typeof v === "number") return new Intl.NumberFormat("en-IN").format(v);
+  if (typeof v === "number") return numberFormat().format(v);
   if (Array.isArray(v)) return v.map(display).join(", ");
   if (typeof v !== "object") return String(v);
   const o = v as Record<string, unknown>;

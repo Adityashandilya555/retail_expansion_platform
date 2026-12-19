@@ -10,6 +10,7 @@ import { DataTable, Notice, notifyError, notifyInfo, StatusPill, type StatusTone
 import { useState } from "react";
 import { RepairSite } from "./RepairSite";
 import { api, must } from "./session";
+import { CASES, cap, useCaseNouns, type CaseNouns } from "./nouns";
 
 type RecheckOut = components["schemas"]["RecheckOut"];
 type OverviewOut = components["schemas"]["OverviewOut"];
@@ -51,11 +52,11 @@ const SITE_CHOICES: Record<Choice, string> = { leave: "Leave", keep: "Keep", reo
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-/** "v5 is live. 23 sites run on older releases (v3: 15, v4: 8)." */
-export function headline(o: Pick<OverviewOut, "to_version" | "older">): string {
+/** "v5 is live. 23 sites run on older releases (v3: 15, v4: 8)." in the client's nouns. */
+export function headline(o: Pick<OverviewOut, "to_version" | "older">, nouns: CaseNouns = CASES): string {
   const total = o.older.reduce((n, g) => n + g.sites, 0);
   const per = o.older.map((g) => `v${g.version}: ${g.sites}`).join(", ");
-  const runs = total === 1 ? "1 site runs on an older release" : `${total} sites run on older releases`;
+  const runs = total === 1 ? `1 ${nouns.one} runs on an older release` : `${total} ${nouns.many} run on older releases`;
   return `v${o.to_version} is live. ${runs} (${per}).`;
 }
 
@@ -84,7 +85,19 @@ function CountLines({ preview }: { preview: PreviewOut }) {
   );
 }
 
-function RuleCard({ group, choice, disabled, onChoose }: { group: GroupOut; choice: Choice; disabled: boolean; onChoose: (c: Choice) => void }) {
+function RuleCard({
+  group,
+  choice,
+  disabled,
+  onChoose,
+  nouns,
+}: {
+  group: GroupOut;
+  choice: Choice;
+  disabled: boolean;
+  onChoose: (c: Choice) => void;
+  nouns: CaseNouns;
+}) {
   const title = `${CHANGED[group.kind as RecheckOut["kind"]] ?? "Rule changed"}: ${group.rule_name} in ${group.stage_name}`;
   return (
     <Paper withBorder p="sm" role="group" aria-label={title}>
@@ -92,16 +105,16 @@ function RuleCard({ group, choice, disabled, onChoose }: { group: GroupOut; choi
         <Text size="sm" fw={600}>
           {title}
         </Text>
-        <Text size="sm">{`${plural(group.sites.length, "site", "sites")}: ${group.sites.join(", ")}`}</Text>
+        <Text size="sm">{`${plural(group.sites.length, nouns.one, nouns.many)}: ${group.sites.join(", ")}`}</Text>
         <Stack component="ul" gap={0} m={0} pl="md">
           {group.pairs.map((p) => (
             <Text component="li" size="sm" key={`${p.was}→${p.now}`}>
-              {`was ${p.was} → now ${p.now}: ${plural(p.count, "site", "sites")}`}
+              {`was ${p.was} → now ${p.now}: ${plural(p.count, nouns.one, nouns.many)}`}
             </Text>
           ))}
         </Stack>
         <SegmentedControl
-          aria-label={`What happens to the sites of ${group.rule_name}`}
+          aria-label={`What happens to the ${nouns.many} of ${group.rule_name}`}
           value={choice}
           disabled={disabled}
           onChange={(v) => onChoose(v as Choice)}
@@ -110,7 +123,7 @@ function RuleCard({ group, choice, disabled, onChoose }: { group: GroupOut; choi
         />
         {!group.can_reopen && (
           <Text size="xs" c="dimmed">
-            The stage can't be redone: the new rule skips it for every one of these sites.
+            {`The stage can't be redone: the new rule skips it for every one of these ${nouns.many}.`}
           </Text>
         )}
         {group.set_by === "admin" && (
@@ -146,6 +159,7 @@ function SiteMenu({ site, disabled, onChoose }: { site: SiteOut; disabled: boole
 type Pending = { changed: Record<string, Choice>; sites: Record<string, Choice>; patch: ChangePatch; preview: PreviewOut };
 
 export function ReleaseChange({ clientId }: { clientId: string }) {
+  const nouns = useCaseNouns(clientId);
   const queries = useQueryClient();
   const path = { params: { path: { client_id: clientId } } };
   const overview = useQuery({
@@ -211,8 +225,10 @@ export function ReleaseChange({ clientId }: { clientId: string }) {
       setChanged(next.changed);
       setSites(next.sites);
       setPending(null);
-      notifyInfo("Changed", "The next pass moves the sites by the new choices.");
-      await queries.invalidateQueries({ queryKey: ["release-change", clientId] });
+      notifyInfo("Changed", `The next pass moves the ${nouns.many} by the new choices.`);
+      await queries.invalidateQueries({
+        queryKey: ["release-change", clientId],
+      });
     } catch (e) {
       notifyError(e instanceof Error && e.message !== "Request failed" ? e.message : "Couldn't change the release change.");
     } finally {
@@ -234,8 +250,10 @@ export function ReleaseChange({ clientId }: { clientId: string }) {
     try {
       await must(api.POST("/owner/clients/{client_id}/release-change", { ...path, body: changeIn(changed, sites) }));
       setConfirming(false);
-      notifyInfo("Moving", `The sites move to v${overview.data?.to_version} pass after pass, starting within a minute.`);
-      await queries.invalidateQueries({ queryKey: ["release-change", clientId] });
+      notifyInfo("Moving", `The ${nouns.many} move to v${overview.data?.to_version} pass after pass, starting within a minute.`);
+      await queries.invalidateQueries({
+        queryKey: ["release-change", clientId],
+      });
     } catch (e) {
       notifyError(e instanceof Error && e.message !== "Request failed" ? e.message : "Couldn't start moving.");
     } finally {
@@ -260,12 +278,12 @@ export function ReleaseChange({ clientId }: { clientId: string }) {
 
   if (overview.isError)
     return (
-      <Notice tone="error" title="Couldn't read the running sites">
+      <Notice tone="error" title={`Couldn't read the running ${nouns.many}`}>
         <Text size="sm">{overview.error.message}</Text>
       </Notice>
     );
   if (!overview.data) return null;
-  if (!older && !open) return <Text size="sm">Every running site is on the active release.</Text>;
+  if (!older && !open) return <Text size="sm">{`Every running ${nouns.one} is on the active release.`}</Text>;
 
   const p = preview.data;
   const shown = (p?.sites ?? []).filter((s) => filter === null || s.outcome === filter);
@@ -280,13 +298,13 @@ export function ReleaseChange({ clientId }: { clientId: string }) {
           Check again
         </Button>
       </Group>
-      {older && <Text size="sm">{headline(overview.data)}</Text>}
+      {older && <Text size="sm">{headline(overview.data, nouns)}</Text>}
       {preview.isError && (
-        <Notice tone="error" title="Couldn't check the sites">
+        <Notice tone="error" title={`Couldn't check the ${nouns.many}`}>
           <Text size="sm">{preview.error.message}</Text>
         </Notice>
       )}
-      {!p && preview.isFetching && <Text size="sm">Checking each site…</Text>}
+      {!p && preview.isFetching && <Text size="sm">{`Checking each ${nouns.one}…`}</Text>}
       {p && (
         <>
           <Group gap="xs" role="group" aria-label="Outcomes">
@@ -319,7 +337,14 @@ export function ReleaseChange({ clientId }: { clientId: string }) {
                 These sites passed a rule the new release decides differently. By default they stay on their release.
               </Text>
               {p.groups.map((g) => (
-                <RuleCard key={g.key} group={g} choice={changed[g.key] ?? "leave"} disabled={sending} onChoose={(c) => chooseGroup(g.key, c)} />
+                <RuleCard
+                  key={g.key}
+                  group={g}
+                  choice={changed[g.key] ?? "leave"}
+                  disabled={sending}
+                  onChoose={(c) => chooseGroup(g.key, c)}
+                  nouns={nouns}
+                />
               ))}
             </Stack>
           )}
@@ -333,14 +358,14 @@ export function ReleaseChange({ clientId }: { clientId: string }) {
                 <Stack component="ul" gap={2} m={0} pl="md" aria-label="Missing details asked">
                   {p.asked.map((a) => (
                     <Text component="li" size="sm" key={a.label}>
-                      {`${plural(a.sites.length, "site is", "sites are")} asked for ${a.label}: ${a.sites.join(", ")}`}
+                      {`${plural(a.sites.length, `${nouns.one} is`, `${nouns.many} are`)} asked for ${a.label}: ${a.sites.join(", ")}`}
                     </Text>
                   ))}
                 </Stack>
               )}
               {p.not_run.length > 0 && (
                 <>
-                  <Text size="sm">New steps these sites won't run, since they are past them. Once a site moved, its stage can be reopened under Moves.</Text>
+                  <Text size="sm">{`New steps these ${nouns.many} won't run, since they are past them. Once a ${nouns.one} moved, its stage can be reopened under Moves.`}</Text>
                   <Stack component="ul" gap={2} m={0} pl="md" aria-label="New steps not run">
                     {p.not_run.flatMap((st) =>
                       st.steps.map((s) => (
@@ -357,7 +382,7 @@ export function ReleaseChange({ clientId }: { clientId: string }) {
 
           <Group gap="xs">
             <Button variant="subtle" size="compact-sm" aria-expanded={showSites} onClick={() => setShowSites(!showSites)}>
-              {showSites ? "Hide the sites" : `Show all ${plural(p.sites.length, "site", "sites")}`}
+              {showSites ? `Hide the ${nouns.many}` : `Show all ${plural(p.sites.length, nouns.one, nouns.many)}`}
             </Button>
             {filterLabel && (
               <Button variant="subtle" size="compact-sm" onClick={() => setFilter(null)}>
@@ -367,13 +392,21 @@ export function ReleaseChange({ clientId }: { clientId: string }) {
           </Group>
           {showSites && (
             <DataTable<SiteOut>
-              caption={filterLabel ? `Sites: ${filterLabel.count}` : "Sites on older releases"}
+              caption={filterLabel ? `${cap(nouns.many)}: ${filterLabel.count}` : `${cap(nouns.many)} on older releases`}
               rows={shown}
               rowKey={(s) => s.code}
               columns={[
-                { key: "code", header: "Site" },
-                { key: "version", header: "Release", render: (s) => `v${s.version}` },
-                { key: "stages", header: "Stage", render: (s) => s.stages.join(", ") || "—" },
+                { key: "code", header: cap(nouns.one) },
+                {
+                  key: "version",
+                  header: "Release",
+                  render: (s) => `v${s.version}`,
+                },
+                {
+                  key: "stages",
+                  header: "Stage",
+                  render: (s) => s.stages.join(", ") || "—",
+                },
                 {
                   key: "outcome",
                   header: "Outcome",
@@ -419,11 +452,11 @@ export function ReleaseChange({ clientId }: { clientId: string }) {
         <Stack>
           {p && <CountLines preview={p} />}
           <Text size="sm">
-            Sites that move continue on v{overview.data.to_version}'s forms, labels and stages from the step they are on. Sites that
-            can't move yet are picked up once they can. Moves can't be undone; to go back, publish the old configuration again.
+            {`${cap(nouns.many)} that move continue on v${overview.data.to_version}'s forms, labels and stages from the step they are on. `}
+            {`${cap(nouns.many)} that can't move yet are picked up once they can. Moves can't be undone; to go back, publish the old configuration again.`}
           </Text>
           {(p?.counts.moves_reopening ?? 0) > 0 && (
-            <Text size="sm">Once a site moved, its stage with the changed rule starts again from its first step, and its open steps there are cancelled.</Text>
+            <Text size="sm">{`Once a ${nouns.one} moved, its stage with the changed rule starts again from its first step, and its open steps there are cancelled.`}</Text>
           )}
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setConfirming(false)}>
@@ -436,10 +469,10 @@ export function ReleaseChange({ clientId }: { clientId: string }) {
         </Stack>
       </Modal>
 
-      <Modal opened={pending !== null} onClose={() => setPending(null)} title="Move more sites?">
+      <Modal opened={pending !== null} onClose={() => setPending(null)} title={`Move more ${nouns.many}?`}>
         {pending && (
           <Stack>
-            <Text size="sm">{`With this choice ${plural(moving(pending.preview), "site moves", "sites move")} now, ${moving(pending.preview) - (p ? moving(p) : 0)} more than before:`}</Text>
+            <Text size="sm">{`With this choice ${plural(moving(pending.preview), `${nouns.one} moves`, `${nouns.many} move`)} now, ${moving(pending.preview) - (p ? moving(p) : 0)} more than before:`}</Text>
             <CountLines preview={pending.preview} />
             <Text size="sm">Moves can't be undone.</Text>
             <Group justify="flex-end">

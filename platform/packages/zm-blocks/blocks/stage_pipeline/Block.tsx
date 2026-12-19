@@ -28,7 +28,7 @@ export function StagePipeline({ props, ui, page }: BlockProps) {
       .map(([state, n]) => `${n}${plus} ${state}`)
       .join(" · ");
   const done = rows.filter((c) => c.status === "completed").length;
-  const noun = (n: number) => `${n}${plus} ${flow.case_label.toLowerCase()}${n === 1 && !plus ? "" : "s"}`;
+  const noun = (n: number) => `${n}${plus} ${(n === 1 && !plus ? flow.case_label : flow.case_label_plural).toLowerCase()}`;
   const stages = flow.stages.map((s) => ({ ...s, count: open(s.key) }));
   const most = Math.max(1, ...stages.map((s) => s.count));
   const line = (key: string, label: string, n: number, icon?: string | null, ended?: string) => {
@@ -63,7 +63,7 @@ export function StagePipeline({ props, ui, page }: BlockProps) {
   return (
     <Paper withBorder p="md">
       <Stack gap="sm">
-        <Title order={3} size="h4">{`${flow.case_label}s by stage`}</Title>
+        <Title order={3} size="h4">{`${flow.case_label_plural} by stage`}</Title>
         <ol style={LIST} aria-label={`${flow.name} pipeline`}>
           {runsOf(stages).flatMap((run) => {
             const lines = run.stages.map((s) => line(s.key, s.name, s.count, s.icon, ended(s.key)));

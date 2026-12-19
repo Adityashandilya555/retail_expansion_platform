@@ -123,6 +123,42 @@ def test_client_look_release_version_and_flows() -> None:
     assert flow.start_fields[0].type == "text" and flow.start_fields[0].label
 
 
+def test_the_shell_gets_the_client_s_locale_nouns_and_icons() -> None:
+    """India, "Sites" and the store icon are the template's choices, not the platform's: another
+    client's workflow sends its own."""
+    out = ui.visible_ui("M", release(), {"bd": 1})
+    assert out.locale.model_dump() == {
+        "currency": "INR",
+        "number_format": "en-IN",
+        "country": "IN",
+        "timezone": "Asia/Kolkata",
+    }
+    (flow,) = out.flows
+    assert (flow.case_label_plural, flow.icon) == ("Sites", "store")
+    assert {n.page: n.icon for n in out.nav}["home"] == "layout-dashboard"
+
+    wf = matrix_retail()
+    wf["org"]["locale"] = {"currency": "AED", "number_format": "en-AE", "country": "AE"}
+    wf["org"]["calendar"] = {**(wf["org"].get("calendar") or {}), "timezone": "Asia/Dubai"}
+    wf["flows"][0] |= {"case_label": "Work order", "case_label_plural": "Work orders"}
+    wf["flows"][0]["icon"] = "wrench"
+    out = ui.visible_ui("M", release(workflow=wf), {"bd": 1})
+    assert (out.locale.currency, out.locale.country, out.locale.timezone) == (
+        "AED",
+        "AE",
+        "Asia/Dubai",
+    )
+    assert (out.flows[0].case_label_plural, out.flows[0].icon) == ("Work orders", "wrench")
+
+
+def test_a_flow_without_a_plural_or_icon_gets_label_s_and_the_generic_icon() -> None:
+    wf = matrix_retail()
+    wf["flows"][0].pop("icon", None)
+    wf["flows"][0].pop("case_label_plural", None)
+    (flow,) = ui.visible_ui("M", release(workflow=wf), {"bd": 1}).flows
+    assert (flow.case_label_plural, flow.icon) == ("Sites", "folder")
+
+
 def test_a_new_release_changes_the_page_with_no_frontend_change() -> None:
     wf = matrix_retail()
     legal = next(p for p in wf["apps"]["pages"] if p["key"] == "legal")

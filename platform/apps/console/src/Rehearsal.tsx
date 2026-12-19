@@ -137,7 +137,7 @@ export function SampleSites({ clientId, workspaceCode }: { clientId: string; wor
       await must(api.POST("/owner/clients/{client_id}/rehearsal/sites", { ...path, body: { flow: picked.key, count: n } }));
       void queries.invalidateQueries({ queryKey: key });
     } catch (e) {
-      notifyError(message(e, "Couldn't add the sample sites."));
+      notifyError(message(e, "Couldn't add the sample cases."));
     } finally {
       setAdding(false);
     }
@@ -178,7 +178,7 @@ export function SampleSites({ clientId, workspaceCode }: { clientId: string; wor
         <NativeSelect label="Flow" value={picked?.key ?? ""} onChange={(e) => setFlow(e.currentTarget.value)} data={flows.map((f) => ({ value: f.key, label: f.name }))} />
         <NumberInput label="How many" min={1} max={50} w={110} value={count} onChange={setCount} />
         <Button loading={adding} disabled={!picked || n < 1 || n > 50} onClick={() => void add()}>
-          Add {n} sample {picked?.name ?? "sites"}
+          Add {n} sample {picked?.name ?? "cases"}
         </Button>
       </Group>
       <DataTable
@@ -188,12 +188,24 @@ export function SampleSites({ clientId, workspaceCode }: { clientId: string; wor
         loading={batches.isPending}
         error={batches.isError ? "Couldn't load the sample batches." : null}
         onRetry={() => void batches.refetch()}
-        emptyText="No sample sites yet"
+        emptyText="No sample cases yet"
         columns={[
           { key: "file_name", header: "Batch", render: (b) => b.file_name },
-          { key: "imported", header: "Sites", render: (b) => `${b.imported} of ${b.total}${b.failed ? ` (${b.failed} failed)` : ""}` },
-          { key: "status", header: "Status", render: (b) => (b.status === "undone" ? "Undone" : "Added") },
-          { key: "created_at", header: "Created", render: (b) => new Date(b.created_at).toLocaleString() },
+          {
+            key: "imported",
+            header: "Cases",
+            render: (b) => `${b.imported} of ${b.total}${b.failed ? ` (${b.failed} failed)` : ""}`,
+          },
+          {
+            key: "status",
+            header: "Status",
+            render: (b) => (b.status === "undone" ? "Undone" : "Added"),
+          },
+          {
+            key: "created_at",
+            header: "Created",
+            render: (b) => new Date(b.created_at).toLocaleString(),
+          },
           {
             key: "undo",
             header: "Undo",

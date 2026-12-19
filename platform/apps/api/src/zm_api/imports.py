@@ -381,10 +381,16 @@ def done_headers(stages: list[Mapping[str, Any]]) -> dict[str, str]:
 def suggest_cases(
     workflow: Mapping[str, Any], headers: list[str], flow_key: str | None = None
 ) -> ImportMapping:
-    """A first mapping of a sites sheet: columns by header similarity, the ID and status
+    """A first mapping of a cases sheet: columns by header similarity, the ID and status
     columns by name, and with `flow_key` a "<stage> done" column as the date that stage ended
     (the template sheet's). Also the agent's `propose_import_mapping`; it never imports."""
-    id_column = _guess(headers, ["id", "site id", "code", "ref", "reference"])
+    # "<case> id" for the flow's case label ("Site ID"), or any flow's when none is named
+    labels = [
+        f["case_label"].lower()
+        for f in workflow["flows"]
+        if f.get("case_label") and (not flow_key or f["key"] == flow_key)
+    ]
+    id_column = _guess(headers, ["id", "code", "ref", "reference", *(f"{x} id" for x in labels)])
     status_column = _guess(headers, ["status", "stage", "state"])
     by_name = {
         h.lower(): k
@@ -436,14 +442,14 @@ def _value(
 
 
 def _mapping_errors(
-    mapping: ImportMapping, headers: list[str], flow: list[Mapping[str, Any]]
+    mapping: ImportMapping, headers: list[str], flow: list[Mapping[str, Any]], noun: str = "case"
 ) -> list[str]:
     stages = [s["key"] for s in flow]
     errors = [f"No column {h!r} in the sheet" for h in mapping.columns if h not in headers]
     if mapping.id_column is None:
-        errors.append("Pick the column with each site's ID")
+        errors.append(f"Pick the column with each {noun}'s ID")
     if mapping.status_column is None:
-        errors.append("Pick the column with each site's status")
+        errors.append(f"Pick the column with each {noun}'s status")
     for col in (mapping.id_column, mapping.status_column):
         if col is not None and col not in headers:
             errors.append(f"No column {col!r} in the sheet")
@@ -486,7 +492,8 @@ def plan_cases(
     `required`: the fields a row can't come in without (`start_required`)."""
     stages = flow_stages(workflow, flow_key)
     keys = [s["key"] for s in stages]
-    if errors := _mapping_errors(mapping, headers, stages):
+    flow = next(f for f in workflow["flows"] if f["key"] == flow_key)
+    if errors := _mapping_errors(mapping, headers, stages, flow["case_label"].lower()):
         raise UnprocessableContent(errors[0])
     defs = workflow.get("fields", {})
     seen: dict[str, int] = {}

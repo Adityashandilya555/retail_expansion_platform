@@ -365,3 +365,33 @@ def test_a_draft_without_units_compiles_to_the_same_form_specs() -> None:
     after = _forms_json(with_unit)
     assert after.count(b'"x-zm-unit": "sq_ft"') >= 1
     assert after.replace(b', "x-zm-unit": "sq_ft"', b"") == before
+
+
+@pytest.mark.parametrize(
+    ("country", "region", "postal", "regions"),
+    [
+        ("IN", "State", "PIN code", True),
+        ("AE", "Emirate", "P.O. Box", True),
+        ("US", "State", "ZIP code", False),
+        ("ZZ", "Region", "Postal code", False),
+    ],
+)
+def test_an_address_takes_its_parts_from_the_client_s_country(
+    country: str, region: str, postal: str, regions: bool
+) -> None:
+    schema = field_schema("x", FieldDef(type="address", label="Address"), country)
+    assert schema is not None
+    parts = schema["properties"]
+    assert (parts["state"]["title"], parts["pin"]["title"]) == (region, postal)
+    assert ("enum" in parts["state"]) is regions
+
+
+def test_a_zip_code_is_checked_with_its_own_message_and_a_p_o_box_is_not() -> None:
+    us = field_schema("x", FieldDef(type="address", label="Address"), "US")
+    ae = field_schema("x", FieldDef(type="address", label="Address"), "AE")
+    assert us is not None and ae is not None
+    assert us["properties"]["pin"]["x-zm-message"] == "Enter a 5-digit ZIP code"
+    assert not list(Draft202012Validator(us).iter_errors({"text": "x", "pin": "94103"}))
+    assert list(Draft202012Validator(us).iter_errors({"text": "x", "pin": "400058x"}))
+    assert not list(Draft202012Validator(ae).iter_errors({"text": "x", "pin": "12345"}))
+    assert "pattern" not in ae["properties"]["pin"]

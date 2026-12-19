@@ -92,7 +92,7 @@ export function CaseTable({ props, ui }: BlockProps) {
   if (!flow) throw new Error("the release has no flow");
 
   const label = flow.case_label;
-  const plural = `${label.toLowerCase()}s`;
+  const plural = flow.case_label_plural.toLowerCase();
   const plus = cases.data?.truncated ? "+" : "";
   const choices = flow.stages.filter((s) => !only || only.includes(s.key));
   const picked = params.getAll("stage");
@@ -220,7 +220,7 @@ export function CaseTable({ props, ui }: BlockProps) {
         </Suspense>
       ) : (
         <DataTable
-          caption={<VisuallyHidden>{`${label}s`}</VisuallyHidden>}
+          caption={<VisuallyHidden>{flow.case_label_plural}</VisuallyHidden>}
           columns={shown}
           rows={rows}
           rowKey={(c) => c.code}

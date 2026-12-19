@@ -39,6 +39,7 @@ from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import Conflict, FieldError, NotFound
 from zm_api.rebase import Moved, rebased
 from zm_api.registry import get_client
+from zm_schema.locale import case_nouns
 from zm_schema.versioning import upgrade
 
 Doc = dict[str, Any]
@@ -185,27 +186,33 @@ def dry_run(doc: Doc, payload: Mapping[str, Any], base: Doc | None = None) -> Do
     return jsonpatch.apply_patch(copy.deepcopy(doc), proposal(doc, payload))
 
 
-def _notes(payload: Mapping[str, Any]) -> list[str]:
-    """What the request does to sites, by S2-25's rules (additive changes only)."""
+def _notes(payload: Mapping[str, Any], draft: Mapping[str, Any] | None = None) -> list[str]:
+    """What the request does to cases, by S2-25's rules (additive changes only), in the draft's
+    own words for them (`case_nouns`: "sites" for a site flow)."""
+    _, many = case_nouns(draft)
+    new, running = f"New {many}", f"running {many}"
     match payload["kind"]:
         case "add_field" | "add_document_type":
             return [
-                f"{summary(payload)}. New sites fill it in; running sites keep their release's"
+                f"{summary(payload)}. {new} fill it in; {running} keep their release's"
                 " form, and their records show it empty."
             ]
         case "rename_field_label":
             return [f"{summary(payload)}. The stored key and values stay; only the label changes."]
         case "set_required" if payload["required"]:
             return [
-                f"{summary(payload)}. It binds only sites started on the next release or later;"
-                " running sites aren't asked for it."
+                f"{summary(payload)}. It binds only {many} started on the next release or later;"
+                f" {running} aren't asked for it."
             ]
         case "set_required":
-            return [f"{summary(payload)}. Sites started on the next release may leave it empty."]
+            return [
+                f"{summary(payload)}. {many.capitalize()} started on the next release may leave"
+                " it empty."
+            ]
         case "add_select_option":
             return [f"{summary(payload)}. Values already stored keep their option."]
         case "change_flow":
-            return ["Running cases stay on the release they started on."]
+            return [f"Running {many} stay on the release they started on."]
     return []
 
 
@@ -230,7 +237,7 @@ def impact(
     except (jsonpatch.JsonPatchException, jsonpointer.JsonPointerException):
         # the draft moved on in some other way since the request was checked against the release
         return Impact([FieldError(path="/payload", message="It no longer fits the draft")], [])
-    return Impact(drafts._errors(drafts.problems(after, published)), _notes(payload))
+    return Impact(drafts._errors(drafts.problems(after, published)), _notes(payload, draft))
 
 
 IN_FULL = "The block below is the request as the client's admin wrote it"
