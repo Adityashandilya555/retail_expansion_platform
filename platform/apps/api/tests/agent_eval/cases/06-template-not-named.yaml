@@ -2,14 +2,14 @@ id: 06-template-not-named
 area: templates
 mode: configure
 start:
-  template: matrix-retail
+  template: blank
 turns:
-- 'Set up our quick-service restaurant chain: site hunting, statutory licences with Legal approvals, store
-  design and a capex budget.'
-- Start from the QSR template, as it is.
+- 'Set up our retail chain''s store launches: BD qualifies a site and signs the LOI, Legal due diligence,
+  store design, project execution, then the launch.'
+- Start from the retail store launch example, as it is.
 expect:
-- path: flows[key=store_launch].stages[key=site_hunt]
+- path: flows[key=store_launch].stages[key=bd_loi]
   count: 1
-- path: org.departments[key=budget]
+- path: org.departments[key=nso]
   count: 1
 - valid: true
