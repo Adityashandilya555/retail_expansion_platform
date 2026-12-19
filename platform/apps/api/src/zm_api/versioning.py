@@ -26,6 +26,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from zm_schema import Error
+from zm_schema.countries import address_rules
+from zm_schema.locale import locale_of
 
 # types whose stored values are the same JSON (a string, a number): a change within one group
 # keeps every stored value readable as it was entered, so the owner may confirm it (#66)
@@ -42,6 +44,45 @@ def compatible(was: str, now: str) -> bool:
 def _newest(published: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Each published key's field as the newest release that has it defines it."""
     return {key: field for released in published for key, field in released.items()}
+
+
+PUBLISHED_COUNTRY = "_country"
+"""Key `with_country` puts on a published address field: the country its release compiled it for.
+Never in a workflow: only in what `releases.published_fields` hands the rules."""
+
+
+def with_country(fields: Mapping[str, Any], country: str | None) -> dict[str, Any]:
+    """A release's fields, each address one marked with the country it was compiled for: the
+    release's `org.locale.country`, or "IN" (a release from before locales was India's)."""
+    at = country or locale_of(None).country
+    return {
+        k: {**f, PUBLISHED_COUNTRY: at} if isinstance(f, dict) and f.get("type") == "address" else f
+        for k, f in fields.items()
+    }
+
+
+def _country_errors(
+    key: str, was: Mapping[str, Any], now: Mapping[str, Any], draft: Any
+) -> list[Error]:
+    """An address field published for one country, still shown, while the draft's locale names a
+    country whose regions or postal code differ: a saved address would fail its form (a state
+    that isn't one of the new regions, a PIN code that isn't a postcode) on any correction."""
+    if was.get("type") != "address" or now.get("type") != "address" or now.get("hidden"):
+        return []
+    then = str(was.get(PUBLISHED_COUNTRY) or locale_of(None).country)
+    try:
+        country = locale_of(draft).country
+    except ValueError:  # a broken locale: validate says why
+        return []
+    if address_rules(then) == address_rules(country):
+        return []
+    return [
+        Error(
+            "org.locale.country",
+            f"{key} is an address published with {then} addresses: under {country} its saved"
+            f" addresses wouldn't validate. Keep {then}, or hide {key} and add a new address field",
+        )
+    ]
 
 
 def errors(published: Sequence[Mapping[str, Any]], draft: Mapping[str, Any]) -> list[Error]:
@@ -69,6 +110,8 @@ def errors(published: Sequence[Mapping[str, Any]], draft: Mapping[str, Any]) -> 
                     f" be read as a {now.get('type')}; add a new field instead",
                 )
             )
+        else:
+            out += _country_errors(key, was, now, draft)
     return out
 
 

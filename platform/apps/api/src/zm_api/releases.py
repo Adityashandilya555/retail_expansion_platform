@@ -15,7 +15,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import templates
+from zm_api import templates, versioning
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 
@@ -92,11 +92,15 @@ async def workflow_of(conn: AsyncConnection, version: int) -> dict[str, Any] | N
 
 async def published_fields(conn: AsyncConnection) -> list[dict[str, Any]]:
     """Every release's `fields`, oldest first: what S2-25's rules check a draft against
-    (`zm_api.versioning`), active or not."""
+    (`zm_api.versioning`), active or not. Each address field carries the country its release
+    compiled it for (`versioning.with_country`), so a locale change can't break saved addresses."""
     result = await conn.execute(
-        text("select coalesce(workflow->'fields', '{}') from app.releases order by version")
+        text(
+            "select coalesce(workflow->'fields', '{}'), workflow->'org'->'locale'->>'country'"
+            " from app.releases order by version"
+        )
     )
-    return list(result.scalars())
+    return [versioning.with_country(fields, country) for fields, country in result.all()]
 
 
 async def release_by_deployment(conn: AsyncConnection, deployment_id: str) -> ReleaseRow | None:
