@@ -525,6 +525,55 @@ def test_a_second_put_to_the_same_signed_url_is_refused_and_the_first_file_stays
     assert confirmed.json()["sha256"] == hashlib.sha256(first).hexdigest()
 
 
+def test_a_colleagues_uploads_go_in_with_the_owners_submit(world: World) -> None:
+    """Asking a colleague (#232): the files of their answer are the owner's to submit, and the
+    storage cleanup keeps them until then; a file they replaced before answering is neither."""
+    started = world.http.post(
+        "/app/cases", json={"flow": "store_launch", "values": START}, headers=world.auth("bd1")
+    )
+    assert started.status_code == 201, started.text
+    code = started.json()["code"]
+    for user, task, body in TO_LEGAL_FROM_L1:
+        world.do(user, task, code, **body)
+    tid = task_id(world, "legal1", code)
+
+    def send(user: str, path: str, body: dict[str, Any]) -> httpx.Response:
+        headers = {**world.auth(user), "Idempotency-Key": str(uuid.uuid4())}
+        return world.http.post(f"/app/tasks/{tid}/{path}", json=body, headers=headers)
+
+    assert send("legal1", "claim", {}).status_code == 200
+    asked = send("legal1", "delegate", {"to": str(world.users["legal2"])})
+    assert asked.status_code == 200, asked.text
+    slot = {"task_id": tid, "field": "dd_report"}
+    replaced = confirmed_value(world, "legal2", "replaced.pdf", pdf(1024), **slot)
+    answer = confirmed_value(world, "legal2", "answer.pdf", pdf(2048), **slot)
+    answered = send("legal2", "submit", {"values": {"dd_report": answer}})
+    assert answered.status_code == 200 and answered.json()["status"] == "resolved", answered.text
+    assert world.get("legal1", f"/app/tasks/{tid}")["prefill"]["dd_report"] == answer
+
+    refused = send("legal1", "submit", {"values": {"dd_report": replaced}})
+    assert refused.status_code == 422, refused.text  # never handed over
+    vault_sql(
+        "pilot",
+        "update app.files set created_at = now() - interval '2 days' where key = any(%s)",
+        [answer["key"], replaced["key"]],
+    )
+    asyncio.run(storage_cleanup.clean_all(world.slug))
+    kept = vault_sql(
+        "pilot",
+        "select key from app.files where case_id = %s and field = 'dd_report'",
+        started.json()["id"],
+    )
+    assert kept == [(answer["key"],)]
+
+    sent = send("legal1", "submit", {"values": {"dd_report": answer}})
+    assert sent.status_code == 200, sent.text
+    listed = world.get("legal1", f"/app/cases/{code}/files", field="dd_report")
+    assert [(v["version"], v["name"], v["uploaded_by"]) for v in listed] == [
+        (1, "answer.pdf", str(world.users["legal2"]))
+    ]
+
+
 def test_the_storage_cleanup_keeps_committed_versions_and_removes_the_rest(
     world: World, case: dict
 ) -> None:

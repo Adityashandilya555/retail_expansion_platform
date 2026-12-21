@@ -8,7 +8,8 @@ For each ready client with Storage (qsr-local has none, D11), in its vault and i
    submitted). Pending and rejected rows aren't kept for audit: nothing reads them once their
    upload URL has expired. An upload a live (`pending`/`completed`) submission holds stays:
    its commit, maybe the reconciler's, versions it. So does one a comment attaches (#250,
-   `app.comments.file_ids`): comment files never get a version.
+   `app.comments.file_ids`): comment files never get a version. And so does one in a colleague's
+   answer (`app.task_delegations.values`) until the step's owner has submitted it.
 2. objects under `cases/` and `start/` older than GRACE that match no `app.files.key`
    (`orphans`): a deleted case's (its rows go with it, `on delete cascade`), an object whose
    delete above failed, anything written outside the API. Skipped while another ready client
@@ -61,6 +62,10 @@ async def clean(ctx: ClientContext, now: datetime, sweep: bool = True) -> Counte
                     " where s.status in ('pending', 'completed')"
                     " and s.values -> f.field ->> 'key' = f.key)"
                     " and not exists (select 1 from app.comments c where f.id = any(c.file_ids))"
+                    " and not exists (select 1 from app.task_delegations d"
+                    " where d.case_id = f.case_id and strpos(cast(d.values as text), f.key) > 0"
+                    " and not exists (select 1 from app.submissions s where"
+                    " s.operaton_task_id = d.operaton_task_id and s.status = 'committed'))"
                     " returning f.key, f.status"
                 ),
                 {"cutoff": cutoff},
