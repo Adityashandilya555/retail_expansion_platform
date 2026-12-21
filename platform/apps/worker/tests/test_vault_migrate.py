@@ -204,3 +204,30 @@ def test_edited_migration_fails_clearly(port: int, tmp_path: Path) -> None:
     edited.write_text(edited.read_text() + "\n-- edited after it was applied\n")
     with pytest.raises(vault_migrate.MigrationChangedError, match=f"{first.name} was already"):
         vault_migrate.apply(url(port), secrets_for(port), tmp_path)
+
+
+def test_the_newest_files_versions_index_lets_a_slots_files_share_a_version() -> None:
+    """Issue 221: a slot's new files share one version at commit, so the last migration that
+    defines `files_versions` must not make it unique (0012's did, and two photos failed)."""
+    defined = [
+        line
+        for path in sorted(vault_migrate.MIGRATIONS_DIR.glob("*.sql"))
+        for line in path.read_text().splitlines()
+        if "index files_versions" in line and not line.lstrip().startswith("--")
+    ]
+    assert defined, "no migration defines files_versions"
+    assert "unique" not in defined[-1].lower(), defined[-1]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("port", VAULT_PORTS)
+def test_a_slots_files_can_share_a_version(port: int) -> None:
+    """Issue 221 on a migrated vault: `files_versions` exists and isn't unique."""
+    vault_migrate.apply(url(port), secrets_for(port))
+    with connect(port) as conn:
+        row = conn.execute(
+            "select indexdef from pg_indexes where schemaname = 'app'"
+            " and indexname = 'files_versions'"
+        ).fetchone()
+    assert row is not None
+    assert "UNIQUE" not in row[0], row[0]
