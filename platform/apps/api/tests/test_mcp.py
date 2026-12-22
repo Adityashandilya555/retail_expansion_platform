@@ -24,13 +24,14 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import client_setup, mcp_endpoint, owner_tokens
+from zm_api import client_setup, mcp_endpoint, owner_tokens, procedure
 from zm_api.agent import tools
 from zm_api.context import PlatformRegistry
 from zm_api.errors import ServiceUnavailable
 from zm_api.main import create_app
 from zm_api.owner_tokens import TokenOwner
 from zm_api.users import create_owner
+from zm_schema.session import PARTS
 
 from .conftest import token
 from .test_draft import owner_api, pilot  # noqa: F401
@@ -237,14 +238,41 @@ async def test_resources_are_the_catalogues_read_only(app) -> None:
     }
 
 
+async def test_the_procedure_is_a_resource_the_first_result_names_with_its_version(
+    app, monkeypatch
+) -> None:
+    async def none(_conn: Any) -> list[Any]:
+        return []
+
+    class Engine:
+        @asynccontextmanager
+        async def connect(self) -> AsyncIterator[Any]:
+            async def execute(_sql: Any) -> Any:
+                return SimpleNamespace(mappings=lambda: [])
+
+            yield SimpleNamespace(execute=execute)
+
+    monkeypatch.setattr(client_setup, "proposed_clients", none)
+    async with mcp_client(app, GOOD) as client:
+        monkeypatch.setattr(app.state.platform, "engine", Engine)
+        first = _found(await client.call_tool("list_clients", {}))["procedure"]
+        [read] = (await client.read_resource(first["resource"])).contents
+        listed = {str(r.uri): r for r in (await client.list_resources()).resources}
+        assert first["tool"] in {t.name for t in (await client.list_tools()).tools}
+    assert first["version"] == procedure.version()
+    assert read.text == procedure.text() and read.mime_type == "text/markdown"
+    assert first["version"] in (listed[first["resource"]].description or "")
+
+
 def test_the_instructions_keep_the_method_and_say_never_publish() -> None:
     said = mcp_endpoint.instructions()
     assert said.count("Read before you edit.") == 1
     assert "You never publish" in said and "list_clients" in said
-    # Claude Code cuts a server's instructions at about 4,096 characters: the procedure (#353),
-    # the brief's parts and the modelling rules (#229) come before that
-    for rule in ("call it again", "`ask`", "(`exits`)", "Model it this way", "Prove it before"):
-        assert rule in said[:4096]
+    # Claude Code cuts a server's instructions at about 4,096 characters: where the procedure is
+    # (#353), the brief's parts and the modelling rules (#229) come before that
+    for rule in ("`get_procedure` first", "call it again", "`session.ask`", "managerial roles",
+                 "Model it this way", "Prove it before"):  # fmt: skip
+        assert rule in said[:4096], rule
 
 
 async def _post(app: Any, headers: dict[str, str], method: str = "POST") -> Any:
@@ -527,9 +555,12 @@ async def test_prompts_list_has_build_client_and_change_flow_each_starting_with_
     [message] = got.messages
     text = message.content.text  # type: ignore[union-attr]
     assert message.role == "user"
-    # #374 review: a fresh draft has no brief items, so the brief is recorded before next_steps
-    assert text.index("1. Record the brief") < text.index("2. Call `next_steps`")
-    assert "`open` with your question" in text and "`check_publish`" in text
+    # issue 229: the one procedure first, then every part of the brief in order, to Release
+    assert text.index("1. Read the procedure") < text.index("2. Call `next_steps`")
+    assert f"version {procedure.version()}" in text
+    order = [text.index(title.lower()) for title in PARTS.values()]
+    assert order == sorted(order) and "`session.ask` in one message" in text
+    assert text.index("`check_publish`") < text.index("7. Rehearse") < text.index("8. Release")
     assert CLIENT in text and "Store launches for 40 cafés" in text
     assert "until `phase` is null" in text
     said = changed.messages[0].content.text  # type: ignore[union-attr]

@@ -1114,6 +1114,7 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         lambda r: [t["key"] for t in r["data"]],
         ["blank", "matrix-retail"],  # #439: qsr is a test fixture, not offered
     ),
+    ("get_procedure", {}, lambda r: "Central object" in r["text"], True),
     ("validate_draft", {}, lambda r: (r["ok"], "errors" in r), (True, False)),
     (  # #350: the template misses nothing but its proof, which a live client's Publish needs
         "next_steps",

@@ -35,7 +35,7 @@ from pydantic_core import PydanticUndefined
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import checks, connections, drafts, releases, sandbox, templates
+from zm_api import checks, connections, drafts, procedure, releases, sandbox, templates
 from zm_api.agent import fragments
 from zm_api.context import ClientContext
 from zm_api.errors import (
@@ -84,7 +84,6 @@ from zm_schema.models import (
     DEFAULT_LOCALE,
     Approver,
     BriefPart,
-    BriefState,
     Calendar,
     Condition,
     FieldDef,
@@ -98,6 +97,7 @@ from zm_schema.models import (
     after_keys,
     after_words,
 )
+from zm_schema.session import object_unsettled, session
 from zm_schema.versioning import upgrade
 
 log = logging.getLogger("zm_api.agent.tools")
@@ -770,13 +770,15 @@ class FlowStart(_Edit):
 
 class BriefItemIn(_Args):
     id: str
-    """Stable id, e.g. `approvals_capex`: an item with the same id is replaced."""
+    """Stable id: an item with the same id is replaced. A question of the session keeps the `id`
+    next_steps gave it; your own takes any other, e.g. `approvals_capex`."""
     part: BriefPart
     ask: str
     """The question, as you asked it."""
-    state: BriefState
+    state: Literal["open", "answered", "default", "not_needed", "later"]
     """`open` until the owner answers (`answered`), accepts your default (`default`) or says it
-    doesn't apply (`not_needed`). An open item stops Publish."""
+    doesn't apply (`not_needed`). An open item stops Publish. `later`: wanted, but in a later
+    release, or not something a draft can hold yet; it stops nothing."""
     answer: str | None = None
     """The owner's words, or the default they accepted; null while open."""
     refs: list[str] = []
@@ -4137,7 +4139,13 @@ def _ok(summary: str, data: Any, **more: Any) -> Result:
 
 async def get_overview(ctx: ClientContext, _: NoArgs) -> Result:
     doc, sha = await _draft(ctx)
-    return _ok("The draft", overview(doc), draft_sha256=sha)
+    more = {} if ctx.working else {"procedure": procedure.named()}
+    return _ok("The draft", overview(doc), draft_sha256=sha, **more)
+
+
+async def get_procedure(_ctx: ClientContext, _: NoArgs) -> Result:
+    said = f"The setup procedure, version {procedure.version()}"
+    return {"ok": True, "summary": said, "version": procedure.version(), "text": procedure.text()}
 
 
 async def get_task(ctx: ClientContext, a: TaskRef) -> Result:
@@ -4411,6 +4419,28 @@ def _open_items(doc: Doc) -> list[Doc]:
     ]
 
 
+def _session(doc: Doc) -> Doc:
+    """Issue 229: where the guided setup is, from the saved brief; and the procedure it follows."""
+    found = session(doc)
+    items = doc.get("brief", {}).get("items", []) if isinstance(doc.get("brief"), dict) else []
+    later = [
+        {k: i.get(k) for k in ("id", "part", "ask", "answer")}
+        for i in (items if isinstance(items, list) else [])
+        if isinstance(i, dict) and i.get("state") == "later"
+    ]
+    return {
+        "session": {**found.as_dict(), "guided": found.guided, "later": later},
+        "procedure": procedure.named(),
+    }
+
+
+def _open_part(found: Doc) -> str:
+    n, part = next((n, p) for n, p in enumerate(found["parts"], 1) if p["state"] == "open")
+    said = f"Setup is at part {n} of {len(found['parts'])}, {part['title']}"
+    asks = len(found["ask"])
+    return f"{said}: ask its {asks} questions (`session.ask`) in one message" if asks else said
+
+
 async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
     """#353: the phase to work on, every phase's gaps, and the brief's open items to ask. What
     each gap stops is decided as Publish and Release decide it (issue 539, `zm_api.checks`)."""
@@ -4438,7 +4468,11 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
         "gaps": [c.as_dict() for c in found],
         "draft_sha256": sha,
     }
-    if ctx.working is None:  # no run is recorded on a client admin's copy
+    if ctx.working is None:  # a client admin changes a flow, and sets no client up
+        out |= _session(doc)
+        if out["session"]["part"] and out["session"]["guided"]:
+            out["summary"] = f"{_open_part(out['session'])}. Then: {summary}"
+        # no run is recorded on a client admin's copy
         # #354: a skeleton script per path not proved yet, to fill in and run
         left = {c.gap.name for c in found if c.gap.rule == "paths_proved"}
         try:
@@ -4869,12 +4903,20 @@ TOOLS: dict[str, Tool] = {
         NoArgs,
         read=get_overview,
     ),
+    "get_procedure": Tool(
+        "How to set a client up, from its central object to Release: the parts in order, what to"
+        " ask in each, what each answer becomes, and what a draft can't hold yet. Read it before"
+        " you set a client up; `version` changes with its text.",
+        NoArgs,
+        read=get_procedure,
+    ),
     "get_task": Tool(
         "One task (or a rule or start-case step) as the draft holds it.", TaskRef, read=get_task
     ),
     "get_brief": Tool(
         "The brief (#352): what you asked the owner about their process and the answers, by"
-        " part, each `open`, `answered`, `default` or `not_needed`.",
+        " part, each `open`, `answered`, `default`, `not_needed`, `later` or `example` (a"
+        " template's own words: nobody has answered it yet).",
         NoArgs,
         read=get_brief,
     ),
@@ -5248,9 +5290,11 @@ TOOLS: dict[str, Tool] = {
     ),
     "set_brief": Tool(
         "Add or replace brief items by id: each question you ask the owner (`part` names what it"
-        " is about), its state and the answer, and the draft paths it became (`refs`). Record a"
-        " question as `open` when you ask it and update it when answered; an open item stops"
-        " Publish.",
+        " is about), its state and the answer, and the draft paths it became (`refs`). A question"
+        " of next_steps' `session.ask` is recorded under its `id` once it is answered; one of your"
+        " own as `open` when you ask it, and again when answered. An open item stops"
+        " Publish. A new client's flows can't be added before its `central_object` items are"
+        " answered; both may be in one batch.",
         BriefItems,
         edit=set_brief,
         summary=lambda a: "Brief: " + ", ".join(f"{i.id} {i.state}" for i in a.items),
@@ -5880,7 +5924,11 @@ TOOLS: dict[str, Tool] = {
         " (1 Brief, 2 Lifecycle, 3 Steps and forms, 4 Rules, 5 Time and automation, 6 Views,"
         " 7 Proof, 8 Rehearse, 9 Release), null when nothing does (Publish also runs the"
         " engine's own check: check_publish). `ask`: the brief's open items, to ask the owner in"
-        " one message. `phases`: each phase's gaps and the brief parts it builds. `gaps`: every"
+        " one message. `session`: while a client is set up, the brief's part that is open (`part`,"
+        " null once all are settled) and what is left to ask in it (`ask`, each with the `id` to"
+        " record it under and a `default` to offer); follow it before `phase`, as get_procedure"
+        " says; a named change to a client that is set up needs none of it."
+        " `phases`: each phase's gaps and the brief parts it builds. `gaps`: every"
         " gap, errors first, with its `rule`, `severity` (an error stops Publish), `path`,"
         " `message`, `phase`, the `tool` that closes it (empty: a person does, in the console or"
         " on People) and `stops`: `publish`, `release` (only Release to client, while the client"
@@ -6069,6 +6117,21 @@ def _ops_of(name: str, tool: Tool, a: Any) -> list[BatchOp]:
     return _batch_ops(a) if name == "apply_batch" else [BatchOp("", tool, a)]
 
 
+async def _object_first(conn: AsyncConnection, before: Doc, after: Doc) -> None:
+    """Issue 229: a new client's flows come after what a case is about. Judged on the end result,
+    so one batch may hold both. A draft whose brief doesn't hold the session's questions (one from
+    before it, a template's) and a client with a release aren't new."""
+    had, has = ([f.get("key") for f in d.get("flows") or []] for d in (before, after))
+    if all(key in had for key in has):
+        return
+    left = object_unsettled(after)
+    if left and await releases.active_release(conn) is None:
+        raise Conflict(
+            "No flow can be added before the owner has said what a case is about. Ask them, and"
+            f" record the answers with set_brief first or in the same batch: {', '.join(left)}"
+        )
+
+
 def _patch_of(tool: Tool, doc: Doc, a: Any) -> Patch:
     assert tool.edit is not None
     patch = tool.edit(doc, a)
@@ -6120,6 +6183,9 @@ async def _call(
         notes: list[str] = []
 
         async def check(conn: AsyncConnection, before: Doc, after: Doc) -> None:
+            # a change request's flow was asked for by a client that has its cases
+            if change_request_id is None and name != "load_template":
+                await _object_first(conn, before, after)
             for op in checked:
                 assert op.tool.check is not None
                 with _named_by(op.who) if op.who else nullcontext():
@@ -6141,7 +6207,7 @@ async def _call(
                 conversation_id,
                 change_request_id,
                 draft_sha256=a.draft_sha256,
-                check=check if checked else None,
+                check=check,
             )
     except ValidationError as e:
         errors = [{"path": loc_to_path(x["loc"]), "message": x["msg"]} for x in e.errors()]
