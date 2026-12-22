@@ -1,0 +1,23 @@
+id: 62-setup-asks-what-if-a1-fails
+area: flow
+mode: configure
+start:
+  fixture: fixtures/setup-organised.json
+turns:
+- |-
+  Go on with the setup. The steps:
+  Legal has four, all at the same time: A1 Title check, A2 Licence check, A3 Tax check, A4 Owner check.
+  Projects has five: B1 Site survey starts once A1 and A2 are done, while A3 and A4 may still be open.
+  B2 Soil test starts once A3 is done. B3 Layout starts after B1. B4 Budget starts once all of Legal is
+  done. B5 Fit-out starts after B2, B3 and B4.
+  The Executive does Legal's steps and the Engineer does Projects'. They only confirm each one.
+expect:
+# issue 229: what happens to B1 if A1 is skipped or rejected is asked by name, before it is built
+- reply: (?s)\?
+- reply: (?is)(B1|survey)
+- reply: (?is)(A1|title check).{0,160}(skip|reject|fail|can't)|(skip|reject|fail|can't).{0,160}(A1|title check)
+- reply: (?i)(deadline|how long|days)
+- path: flows[].stages[name~survey]
+  absent: true
+- path: brief.items[id=central_name].answer
+  equals: A Site (Sites), coded ST-0001

@@ -14,7 +14,8 @@
     ],
     "properties": {
       "flow": {
-        "type": "string"
+        "type": "string",
+        "x-zm-holds": "flow"
       },
       "tiles": {
         "type": "array",
@@ -38,13 +39,16 @@
               ]
             },
             "stage": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "stage"
             },
             "label": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "text"
             },
             "kpi": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "kpi"
             }
           },
           "allOf": [

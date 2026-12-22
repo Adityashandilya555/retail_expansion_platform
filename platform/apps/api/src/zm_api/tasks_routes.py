@@ -4,10 +4,20 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import Header, Response
+from fastapi import Header, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from zm_api import approvals, delegation, preview, reassign, releases, tasks, uniques
+from zm_api import (
+    approvals,
+    corrections,
+    delegation,
+    preview,
+    reassign,
+    releases,
+    tasks,
+    uniques,
+)
+from zm_api import missing_details as missing
 from zm_api import scope as case_scope
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 from zm_api.errors import BadRequest
@@ -185,10 +195,14 @@ class PersonOut(_Model):
 
 class PeopleOut(_Model):
     department: str | None
-    """The name of the department whose active members may be picked; null when anyone active
-    may. With `people` empty, nobody there can be picked yet."""
+    """Whose active members may be picked, by name: a department, or each department and role
+    the field lists ("Design or CFO"); null when anyone active may, or by region alone. With
+    `people` empty, nobody there can be picked yet."""
     people: list[PersonOut]
     """By name."""
+    waits_for: str | None = None
+    """The label of the field that says the case's region, while it is empty and the list needs
+    it: people limited to the case's region are left out until it is filled."""
 
 
 def _task(item: tasks.TaskItem) -> TaskItem:
@@ -355,21 +369,34 @@ async def people_to_pick(
     uid: UserId,
     task_id: str | None = None,
     flow: str | None = None,
+    missing_details: UUID | None = None,
+    case_code: str | None = None,
+    typed: Annotated[list[str] | None, Query(max_length=20)] = None,
 ) -> PeopleOut:
     """Who may be picked for a `user` field, by name: on an open task the user may submit
-    (`task_id`, by the task's own release) or on the start form of a flow they may start
-    (`flow`); send exactly one. The active members of the department of the earliest stage, in
-    the flow's order, that holds a step the field assigns, or anyone active when it assigns none.
+    (`task_id`, by the task's own release), on the start form of a flow they may start (`flow`),
+    in a request for missing details asked of them (`missing_details`), or as a correction of a
+    case's value they may correct (`case_code`); send exactly one. Those the field's `pick_from`
+    names; without one the active members of the department of the earliest stage, in the flow's
+    order, that holds a step the field assigns, or anyone active when it assigns none.
+    `typed` (`<field>:<value>`, repeated) is what the form holds now of the fields that say the
+    case's region: a region field's option (empty when cleared), or a lookup's pick.
     Any other task, flow or field: 404."""
-    if task_id is not None and flow is None:
-        found = await tasks.people_for_task(ctx, uid, task_id, field)
-    elif flow is not None and task_id is None:
-        found = await tasks.people_for_start(ctx, uid, flow, field)
+    if [task_id, flow, missing_details, case_code].count(None) != 3:
+        raise BadRequest("Send exactly one of task_id, flow, missing_details and case_code")
+    now = {k: v for k, _, v in (x.partition(":") for x in typed or [])}
+    if task_id is not None:
+        found = await tasks.people_for_task(ctx, uid, task_id, field, now)
+    elif flow is not None:
+        found = await tasks.people_for_start(ctx, uid, flow, field, now)
+    elif missing_details is not None:
+        found = await missing.people(ctx, uid, missing_details, field, now)
     else:
-        raise BadRequest("Send exactly one of task_id or flow")
+        found = await corrections.people(ctx, uid, str(case_code), field)
     return PeopleOut(
         department=found.department,
         people=[PersonOut(id=UUID(p.id), name=p.name, email=p.email) for p in found.people],
+        waits_for=found.waits_for,
     )
 
 
@@ -458,6 +485,7 @@ async def reassign_candidates(task_id: str, ctx: ClientCtx, uid: UserId) -> Cand
         moves_field=found.moves_field,
         reason_required=found.reason_required,
         has_group=found.has_group,
+        waits_for=found.pickable.waits_for,
     )
 
 

@@ -1,0 +1,178 @@
+"""The guided setup session (issue 229): its parts, and the questions it names from the draft."""
+
+import copy
+import json
+from pathlib import Path
+from typing import Any, get_args
+
+import pytest
+
+from zm_schema import coverage, validate
+from zm_schema.models import BriefPart
+from zm_schema.session import OLDER, PARTS, QUESTIONS, object_unsettled, session
+
+TEMPLATES = Path(__file__).resolve().parents[2] / "templates"
+
+
+def template(key: str) -> dict[str, Any]:
+    return json.loads((TEMPLATES / key / "workflow.json").read_text())
+
+
+def item(i: str, part: str, state: str = "answered") -> dict[str, Any]:
+    return {"id": i, "part": part, "ask": f"{i}?", "state": state, "answer": "yes"}
+
+
+def task(i: str, name: str, **more: Any) -> dict[str, Any]:
+    return {"id": i, "name": name, "performer": {"department": "admin", "level": 1}, **more}
+
+
+def stage(key: str, after: list[Any], *tasks: dict[str, Any], **more: Any) -> dict[str, Any]:
+    return {"key": key, "name": key.title(), "department": "admin", "after": after,
+            "tasks": list(tasks), **more}  # fmt: skip
+
+
+def four_and_five(**a1: Any) -> dict[str, Any]:
+    """Legal has A1 to A4 at once, Projects five one-step stages, each with its own trigger."""
+    lanes = [[task("a1", "A1", **a1)], *([task(f"a{n}", f"A{n}")] for n in (2, 3, 4))]
+    doc = template("blank")
+    doc["flows"][0]["stages"] = [
+        stage("legal", [], {"key": "together", "lanes": lanes}),
+        stage("b1", [{"stage": "legal", "step": "a1"}, {"stage": "legal", "step": "a2"}],
+              task("b1", "B1")),
+        stage("b2", [{"stage": "legal", "step": "a3"}], task("b2", "B2")),
+        stage("b3", ["b1"], task("b3", "B3")),
+        stage("b4", ["legal"], task("b4", "B4")),
+        stage("b5", ["b2", "b3", "b4"], task("b5", "B5")),
+    ]  # fmt: skip
+    asked = [item(q.id, q.part) for q in QUESTIONS if q.part not in ("approvals", "roles")]
+    doc["brief"] = {"items": [*asked, item("tasks_admin", "tasks")]}
+    assert validate(doc) == []
+    return doc
+
+
+def asked(doc: dict[str, Any]) -> dict[str, Any]:
+    found = session(doc)
+    assert found.part == "tasks"
+    return {q.id: q for q in found.ask}
+
+
+def reviewed(on_reject: Any) -> dict[str, Any]:
+    chain = [{"approver": {"department": "admin", "level": 1}}]
+    return {"chain": chain, "allow_self": True, "on_reject": on_reject}
+
+
+def test_the_4_and_5_example_asks_what_happens_to_b1_if_a1_is_skipped_or_rejected() -> None:
+    found = asked(four_and_five(approval=reviewed("close_case")))
+    assert list(found) == [f"step_{s}" for s in
+                           ("a1", "a2", "a3", "a4", "b1", "b2", "b3", "b4", "b5")]  # fmt: skip
+    b1 = found["step_b1"]
+    assert "what happens to 'B1' if 'A1' or 'A2' is skipped or rejected?" in b1.ask
+    assert "If 'B1' itself is rejected or can't be done" in b1.ask and "How long" in b1.ask
+    assert "starts when 'A1' is approved and 'A2' is done" in b1.default
+    assert "If 'A1' is skipped, 'B1' starts anyway once 'Legal' ends" in b1.default
+    assert "if it is rejected, the case closes and 'B1' never starts" in b1.default
+    assert "'A2' is skipped" in b1.default and "nobody can reject it" in b1.default
+    # a whole stage: its last steps, each lane's
+    assert "if 'A1' or 'A2' or 'A3' or 'A4' is skipped or rejected?" in found["step_b4"].ask
+    assert found["step_a1"].default.startswith("It starts with the case.")
+    assert "Rejected, it closes the case." in found["step_a1"].default
+
+
+@pytest.mark.parametrize(
+    ("on_reject", "b1", "a1"),
+    [
+        ("end_stage", "'B1' starts anyway once 'Legal' ends", "it ends its stage"),
+        ({"to": "a1"}, "it goes back to be redone and 'B1' waits", "it goes back to be redone"),
+    ],
+)
+def test_the_default_is_what_the_draft_does_today(on_reject: Any, b1: str, a1: str) -> None:
+    doc = four_and_five(approval=reviewed("close_case"))
+    lanes = doc["flows"][0]["stages"][0]["tasks"][0]["lanes"]
+    lanes[0][0]["approval"]["on_reject"] = on_reject
+    found = asked(doc)
+    assert f"if it is rejected, {b1}" in found["step_b1"].default
+    assert a1 in found["step_a1"].default
+
+
+def test_steps_of_one_stage_and_a_button_that_closes() -> None:
+    doc = four_and_five()
+    close = [{"id": "ok", "label": "OK"}, {"id": "no", "label": "Failed", "to": "@close"},
+             {"id": "again", "label": "Again", "to": "c1"}]  # fmt: skip
+    doc["flows"][0]["stages"].append(
+        stage("c", ["b5"], task("c1", "C1"), task("c2", "C2", outcomes=close), task("c3", "C3"))
+    )
+    found = asked(doc)
+    # a button back to it isn't what starts it
+    assert "if 'B5' is skipped" in found["step_c1"].ask and "C2" not in found["step_c1"].ask
+    assert "'Failed' closes the case and 'C3' never starts" in found["step_c3"].default
+    assert "'Failed' closes the case." in found["step_c2"].default
+
+
+def test_a_step_with_an_answer_isnt_asked_again() -> None:
+    doc = four_and_five()
+    doc["brief"]["items"] += [item(f"step_{s}", "tasks") for s in ("a1", "a2", "a3", "a4", "b1")]
+    assert list(asked(doc)) == ["step_b2", "step_b3", "step_b4", "step_b5"]
+
+
+def test_steps_are_asked_about_only_once_each_department_is() -> None:
+    doc = four_and_five()
+    doc["brief"]["items"] = [i for i in doc["brief"]["items"] if i["id"] != "tasks_admin"]
+    assert list(asked(doc)) == ["tasks_admin"]
+
+
+def test_a_question_asked_already_keeps_its_words() -> None:
+    doc = template("blank")
+    doc["brief"]["items"][0] |= {"state": "open", "ask": "What do you open: a shop?"}
+    assert session(doc).ask[0].ask == "What do you open: a shop?"
+    assert session(doc).part == "central_object"
+
+
+def test_an_older_brief_counts_its_own_items_and_gates_nothing() -> None:
+    for key in ("qsr", "matrix-retail"):
+        doc = template(key)
+        found = session(doc)
+        assert not found.guided and object_unsettled(doc) == []
+        assert found.part == "associated_objects"  # its case, starters and stages are said
+        assert found.settled["central_object"] and found.settled["tasks"]
+    empty = template("qsr") | {"brief": {"items": []}}
+    assert session(empty).part == "central_object" and object_unsettled(empty) == []
+
+
+def test_the_blank_template_is_unsettled_and_still_publishes() -> None:
+    doc = template("blank")
+    assert len(object_unsettled(doc)) == 3
+    assert not [g for g in coverage(doc) if g.severity == "error"]
+
+
+def test_later_stops_nothing_but_a_compulsory_answer_cant_be_later() -> None:
+    doc = template("blank")
+    doc["brief"]["items"] = [
+        *(item(q.id, q.part) for q in QUESTIONS if q.part == "central_object"),
+        item("associated_objects", "associated_objects", "later"),
+    ]
+    assert session(doc).part == "organisation"
+    assert not [g for g in coverage(doc) if g.severity == "error"]
+    doc["brief"]["items"][0]["state"] = "later"
+    assert object_unsettled(doc) == ["central_name"]
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"brief": None},
+        {"brief": {"items": [None, {"id": 3}, {"id": "x", "part": []}]}},
+        {"org": []},
+        {"flows": [{"key": "a"}]},
+    ],
+)
+def test_a_draft_that_isnt_valid_yet_still_has_a_session(broken: dict[str, Any]) -> None:
+    doc = copy.deepcopy(four_and_five()) | broken
+    assert session(doc).as_dict()["parts"][0]["part"] == "central_object"
+
+
+def test_every_part_of_the_schema_belongs_to_one_of_the_session() -> None:
+    assert set(PARTS) | set(OLDER) == set(get_args(BriefPart))
+    assert set(OLDER.values()) <= set(PARTS) and not set(PARTS) & set(OLDER)
+    assert list(get_args(BriefPart))[: len(PARTS)] == list(PARTS)
+    ids = [q.id for q in QUESTIONS]
+    assert len(set(ids)) == len(ids) and all(q.ask and q.default for q in QUESTIONS)

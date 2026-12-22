@@ -12,7 +12,7 @@ export function Outbox({ clientId }: { clientId: string }) {
     queryFn: () => must(api.GET("/owner/clients/{client_id}/rehearsal/outbox", { params: { path: { client_id: clientId } } })),
   });
   return (
-    <Stack gap="sm">
+    <Stack gap="sm" id="outbox" tabIndex={-1}>
       <Title order={2} size="h3">
         Outbox
       </Title>

@@ -1,0 +1,327 @@
+"""Issue 490: a path per way through (routes, buttons that jump, skip rules, conditional stages,
+send-backs, step triggers), and none for a way no case can take."""
+
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from zm_schema import coverage
+from zm_schema.paths import Run, paths, taken
+
+BLANK = Path(__file__).resolve().parents[2] / "templates" / "blank" / "workflow.json"
+ME = {"department": "ops", "level": 1}
+
+
+SENIOR = {"initiator_at_least": {"department": "ops", "level": 2}}
+
+
+def over(n: int, op: str = "gt") -> dict[str, Any]:
+    return {"field": "amount", "op": op, "value": n}
+
+
+def task(tid: str, **more: Any) -> dict[str, Any]:
+    return {"id": tid, "name": tid, "performer": ME, **more}
+
+
+def approval(**more: Any) -> dict[str, Any]:
+    return {"chain": [{"approver": {"department": "ops", "level": 2}}], **more}
+
+
+def stage(key: str, *tasks: Any, **more: Any) -> dict[str, Any]:
+    return {"key": key, "name": key, "department": "ops", "tasks": list(tasks), **more}
+
+
+FIELDS = {
+    "amount": {"type": "currency", "label": "Amount", "required": True, "validate": {"min": 0}},
+    "note": {"type": "text", "label": "Note"},
+    "size": {
+        "type": "select",
+        "label": "Size",
+        "required": True,
+        "options": [{"id": "s", "label": "S"}, {"id": "l", "label": "L"}],
+    },
+    "later": {"type": "number", "label": "Later", "required": True},
+}
+
+
+def doc(*stages: dict[str, Any], **flow: Any) -> dict[str, Any]:
+    out = json.loads(BLANK.read_text())
+    levels = [{"n": n, "name": f"L{n}"} for n in (1, 2, 3)]
+    out["org"]["departments"] = [{"key": "ops", "name": "Ops", "levels": levels}]
+    out["fields"] |= copy.deepcopy(FIELDS)
+
+    def form(*fields: str) -> dict[str, Any]:
+        rows = [[{"field": f}] for f in fields]
+        return {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+
+    out["forms"] = {"start": form("title", "amount", "size", "note"), "more": form("later")}
+    start = {"performers": [{**ME, "or_above": True}], "form": "start"}
+    out["flows"][0] |= {"start": start, "stages": list(stages), **flow}
+    return out
+
+
+def ids(d: dict[str, Any], *kinds: str) -> list[str]:
+    from zm_schema import validate
+
+    assert validate(d) == [], "the test's draft must be a valid one"
+    found = [p.id for p in paths(d)]
+    return [i for i in found if not kinds or i.startswith(tuple(f"{k}:" for k in kinds))]
+
+
+# --- the new paths --------------------------------------------------------------------------------
+
+
+def test_each_route_and_the_way_on_are_paths_told_apart_by_the_gateway() -> None:
+    d = doc(
+        stage(
+            "s",
+            task("t", route=[{"when": over(9), "to": "z", "label": "A"},
+                             {"when": over(5), "to": "z", "label": "B"}]),
+            task("u"),
+            task("z"),
+        )
+    )  # fmt: skip
+    assert ids(d, "route") == ["route:t:0", "route:t:1", "route:t:otherwise"]
+    # both routes lead to `z`: only the way out of the gateway says which
+    assert taken(d, Run("main", ["t", "z"], ways=["t_gw:1"])) == ["route:t:1"]
+    assert taken(d, Run("main", ["t", "u"], ways=["t_gw:2"])) == ["route:t:otherwise"]
+
+
+def test_a_route_on_a_step_with_buttons_is_never_read_so_it_is_no_path() -> None:
+    d = doc(
+        stage(
+            "s",
+            task("t", outcomes=[{"id": "ok", "label": "Ok"},
+                                {"id": "no", "label": "No", "to": "@close"}],
+                 route=[{"when": over(9), "to": "z", "label": "A"}]),
+            task("z"),
+        )
+    )  # fmt: skip
+    assert ids(d, "route", "outcome") == ["outcome:t:no"]  # `ok` goes on: the normal way
+    assert taken(d, Run("main", [], [("t", "no")])) == ["outcome:t:no"]
+
+
+def test_a_skip_rule_and_a_conditional_stage_are_two_paths_each() -> None:
+    d = doc(
+        stage("a", task("t", skip_if=over(9)), task("u")),
+        stage("b", task("v"), after=["a"], run_if=over(5)),
+    )
+    assert ids(d, "skip", "stage") == [
+        "skip:t:skipped",
+        "skip:t:done",
+        "stage:main:b:runs",
+        "stage:main:b:skipped",
+    ]
+    run = Run("main", [], ways=["t_skip:1", "run_b:0"])
+    assert taken(d, run) == ["skip:t:skipped", "stage:main:b:runs"]
+
+
+def test_a_send_back_is_a_path_per_target() -> None:
+    d = doc(
+        stage("s", task("t"), task("u", approval=approval(send_back_to=["t", "u"]))),
+        stage("z", task("v", approval=approval()), after=["s"]),
+    )
+    assert ids(d, "send_back") == ["send_back:u:t", "send_back:u:u", "send_back:v:v"]
+    appr = "u__appr_ops_L2"
+    assert taken(d, Run("main", [], [(appr, "send_back__t")])) == ["send_back:u:t"]
+    assert taken(d, Run("main", [], [("v__appr_ops_L2", "send_back")])) == ["send_back:v:v"]
+    script = {p.id: p.script for p in paths(d)}["send_back:u:t"]
+    assert (script["steps"][0]["task"], script["steps"][0]["outcome"]) == (appr, "send_back__t")
+
+
+def test_the_steps_a_watch_adds_and_a_cleanup_have_their_paths() -> None:
+    watch = {"key": "w", "when": over(5), "then": {"add_step": task("extra", skip_if=over(9))}}
+    d = doc(
+        stage("a", task("t"), watch=[watch], cleanup=[task("undo", skip_if=over(9))]),
+        stage("b", task("u"), after=["a"]),
+        controls={"withdraw": {"who": [ME]}},
+    )
+    assert ids(d, "skip") == [
+        "skip:extra:skipped", "skip:extra:done", "skip:undo:skipped", "skip:undo:done",
+    ]  # fmt: skip
+    del d["flows"][0]["controls"]  # nothing closes the case any more: no cleanup ever runs
+    assert ids(d, "skip") == ["skip:extra:skipped", "skip:extra:done"]
+
+
+def test_a_conditional_stage_of_a_subflow_is_proved_by_any_flow_using_it() -> None:
+    d = doc({"use": "vet", "key": "vetting"})
+    d["subflows"] = {"vet": {"name": "Vet", "stages": [stage("a", task("t"), run_if=SENIOR)]}}
+    assert ids(d, "stage") == ["stage:subflows.vet:a:runs", "stage:subflows.vet:a:skipped"]
+    assert taken(d, Run("main", [], ways=["run_a:1"])) == ["stage:subflows.vet:a:skipped"]
+    assert taken(d, Run("other", [], ways=["run_a:1"])) == []
+
+
+# --- step triggers ------------------------------------------------------------------------------
+
+
+def triggered(*tasks: Any, outcome: str | None = None, **source: Any) -> dict[str, Any]:
+    """`fit` starts after step `sign` of `legal`."""
+    ref = {"stage": "legal", "step": "sign"} | ({"outcome": outcome} if outcome else {})
+    return doc(stage("legal", *tasks, **source), stage("fit", task("build"), after=[ref]))
+
+
+OPEN, NOT_MET = "trigger:main:fit:legal:sign:open", "trigger:main:fit:legal:sign:not_met"
+
+
+def test_a_trigger_has_two_paths_and_the_normal_case_leaves_not_met_unproved() -> None:
+    d = triggered(task("sign", skip_if=over(9)), task("file"))
+    assert ids(d, "trigger") == [OPEN, NOT_MET]
+    normal = Run("main", ["sign", "file", "build"], [("sign", None)], "completed",
+                 ways=["sign_skip:0"], triggers=["fit:legal:sign:open"])  # fmt: skip
+    proved = taken(d, normal)
+    assert OPEN in proved and "flow:main:normal" in proved
+    left = [g.message for g in coverage(d, set(proved)) if g.rule == "paths_proved"]
+    assert f"path {NOT_MET} isn't simulated on this draft" in left
+    assert taken(d, Run("main", [], triggers=["fit:legal:sign:not_met"])) == [NOT_MET]
+    assert taken(d, Run("other", [], triggers=["fit:legal:sign:not_met"])) == []
+
+
+@pytest.mark.parametrize(
+    ("tasks", "more", "want"),
+    [
+        ([task("sign"), task("file")], {}, [OPEN]),  # every case signs
+        ([task("sign", skip_if=over(9))], {}, [NOT_MET]),  # the stage's last step
+        ([task("sign")], {}, []),
+        # a reject that closes the case never starts the other stage; one that ends the stage does
+        ([task("sign", approval=approval()), task("file")], {}, [OPEN]),
+        ([task("sign", approval=approval(on_reject="end_stage")), task("file")], {},
+         [OPEN, NOT_MET]),
+        ([task("sign"), task("file")], {"run_if": over(5)}, [OPEN, NOT_MET]),
+        ([task("a", outcomes=[{"id": "x", "label": "X"}, {"id": "y", "label": "Y", "to": "file"}]),
+          task("sign"), task("file")], {}, [OPEN, NOT_MET]),
+        # sent back, a case still signs before it ends
+        ([task("a"), task("b", approval=approval(send_back_to="a")), task("sign")], {}, []),
+        ([{"key": "p", "lanes": [[task("sign")], [task("file")]]}], {}, [OPEN]),
+        ([{"key": "d", "name": "D", "branches": [
+            {"label": "Big", "when": over(9), "steps": [task("sign")]}]}], {}, [NOT_MET]),
+    ],
+)  # fmt: skip
+def test_a_trigger_lists_only_what_its_stage_can_do(
+    tasks: list[Any], more: dict[str, Any], want: list[str]
+) -> None:
+    assert ids(triggered(*tasks, **more), "trigger") == want
+
+
+def test_a_trigger_on_an_outcome_isnt_met_by_another_button() -> None:
+    buttons = [{"id": "signed", "label": "Signed"}, {"id": "later", "label": "Later"}]
+    d = triggered(task("sign", outcomes=buttons), task("file"), outcome="signed")
+    tid = "trigger:main:fit:legal:sign:signed"
+    assert ids(d, "trigger") == [f"{tid}:open", f"{tid}:not_met"]
+
+
+def test_a_trigger_whose_stage_must_end_first_never_starts_beside_it() -> None:
+    ref = {"stage": "legal", "step": "sign"}
+    d = doc(
+        stage("legal", task("sign", skip_if=over(9)), task("file")),
+        stage("mid", task("m"), after=["legal"]),
+        stage("fit", task("build"), after=["mid", ref]),
+    )
+    assert ids(d, "trigger") == [NOT_MET]
+
+
+# --- ways no case can take ----------------------------------------------------------------------
+
+
+def test_what_the_start_form_always_fills_leaves_no_way_for_the_rest() -> None:
+    def pick(when: Any, tid: str) -> dict[str, Any]:
+        return {"label": tid, "when": when, "steps": [task(tid)]}
+
+    def size(v: str) -> dict[str, Any]:
+        return {"field": "size", "op": "eq", "value": v}
+
+    split = {"key": "d", "name": "D", "branches": [pick(size("s"), "a"), pick(size("l"), "b")],
+             "otherwise": [task("c", skip_if=over(9))]}  # fmt: skip
+    d = doc(stage("s", split, task("z")))
+    assert ids(d, "decision", "skip") == ["decision:main:s:d:0", "decision:main:s:d:1"]
+    d["fields"]["size"]["required"] = False  # now it may be empty
+    assert ids(d, "decision", "skip") == [
+        "decision:main:s:d:0", "decision:main:s:d:1", "decision:main:s:d:otherwise",
+        "skip:c:skipped", "skip:c:done",
+    ]  # fmt: skip
+
+
+def test_a_route_an_earlier_one_always_wins_is_no_path() -> None:
+    routes = [
+        {"when": over(5), "to": "z", "label": "A"},
+        {"when": over(9), "to": "z", "label": "B"},
+    ]
+    assert ids(doc(stage("s", task("t", route=routes), task("u"), task("z"))), "route") == [
+        "route:t:0",
+        "route:t:otherwise",
+    ]
+
+
+def test_a_rule_inside_a_branch_that_already_answers_it_has_one_side() -> None:
+    inner = task("t", skip_if=over(50))
+    branch = {"label": "Big", "when": over(100), "steps": [inner]}
+    d = doc(stage("s", {"key": "d", "name": "D", "branches": [branch]}, task("z")))
+    assert ids(d, "skip") == ["skip:t:skipped"]
+    # once a step in between may change the amount, both are possible again
+    branch["steps"] = [task("edit", form="start"), inner]
+    assert ids(d, "skip") == ["skip:t:skipped", "skip:t:done"]
+
+
+def test_the_fields_own_limits_and_the_starters_level_count() -> None:
+    d = doc(stage("s", task("t", skip_if=over(0, "gte")), task("z")))
+    assert ids(d, "skip") == ["skip:t:skipped"]  # required, and never under 0
+    d = doc(stage("s", task("t", skip_if=SENIOR), task("z")))
+    assert ids(d, "skip") == ["skip:t:skipped", "skip:t:done"]
+    d["flows"][0]["start"]["performers"] = [{"department": "ops", "level": 2, "or_above": True}]
+    assert ids(d, "skip") == ["skip:t:skipped"]
+    for f in d["fields"].values():
+        f["required"] = False
+    d["flows"][0]["schedule"] = {"every": "P1M"}  # started by itself: it has no such level
+    assert ids(d, "skip") == ["skip:t:skipped", "skip:t:done"]
+
+
+def test_an_outcome_that_closes_the_case_is_never_read_later() -> None:
+    buttons = [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No", "to": "@close"}]
+    said = {"outcome": {"task": "ask", "is": "yes"}}
+    d = doc(stage("s", task("ask", outcomes=buttons), task("t", skip_if=said), task("z")))
+    assert ids(d, "skip") == ["skip:t:skipped"]
+    buttons.append({"id": "maybe", "label": "Maybe"})
+    assert ids(d, "skip") == ["skip:t:skipped", "skip:t:done"]
+
+
+def test_a_stage_that_cant_be_rejected_never_runs_its_rejected_branch() -> None:
+    gone = {"stage": "a", "is": "rejected"}
+    d = doc(
+        stage("a", task("t", approval=approval())),
+        stage("b", task("u", outcomes=[{"id": "x", "label": "X", "to": "@close"}]),
+              after=["a"], run_if=gone),
+    )  # fmt: skip
+    assert ids(d, "stage", "outcome") == ["stage:main:b:skipped"]
+    d["flows"][0]["stages"][0]["tasks"][0]["approval"]["on_reject"] = "end_stage"
+    assert ids(d, "stage", "outcome") == [
+        "stage:main:b:runs", "stage:main:b:skipped", "outcome:u:x",
+    ]  # fmt: skip
+
+
+def test_an_approval_no_button_leads_to_has_no_paths() -> None:
+    buttons = [{"id": "a", "label": "A", "to": "z"}, {"id": "b", "label": "B", "to": "@close"}]
+    d = doc(stage("s", task("t", outcomes=buttons, approval=approval()), task("z")))
+    assert ids(d, "reject", "send_back") == []
+
+
+def test_what_it_cant_decide_stays_listed() -> None:
+    many = {"any": [{"field": f"f{i}", "op": "is_true"} for i in range(12)]}
+    d = doc(stage("s", task("t", form="yn"), task("u", skip_if=many), task("z")))
+    d["fields"] |= {f"f{i}": {"type": "yes_no", "label": "F"} for i in range(12)}
+    rows = [[{"field": f"f{i}"}] for i in range(12)]
+    d["forms"]["yn"] = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+    assert ids(d, "skip") == ["skip:u:skipped", "skip:u:done"]
+    broken = copy.deepcopy(d)
+    del broken["org"]
+    assert "skip:u:done" in [p.id for p in paths(broken)]
+
+
+def test_a_draft_with_none_of_these_keeps_the_ids_it_had() -> None:
+    """Proofs already recorded name paths by id: a kind added beside them renames none."""
+    lanes = {"key": "p", "lanes": [[task("a")], [task("b")]]}
+    d = doc(stage("s", lanes, task("t", approval=approval())))
+    assert set(ids(d)) - set(ids(d, "send_back")) == {
+        "flow:main:normal", "lane:main:s:p:0", "lane:main:s:p:1", "reject:t:close_case",
+    }  # fmt: skip

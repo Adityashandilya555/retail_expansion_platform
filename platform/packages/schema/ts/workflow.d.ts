@@ -280,9 +280,9 @@ export interface Flow {
   case_code: CaseCode;
   start: Start;
   /**
-   * @minItems 1
+   * Empty only in a draft (issue 536): Publish refuses a flow with no stage.
    */
-  stages: [Stage | SubflowUse, ...(Stage | SubflowUse)[]];
+  stages: (Stage | SubflowUse)[];
   /**
    * Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
    * user in the department of an entry at its level or above. Unset: the top level of the
@@ -464,12 +464,9 @@ export interface Stage {
    */
   after?: (string | StepRef)[];
   /**
-   * @minItems 1
+   * Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none.
    */
-  tasks: [
-    Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | IntegrationStep | RuleStep,
-    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | IntegrationStep | RuleStep)[]
-  ];
+  tasks: (Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | IntegrationStep | RuleStep)[];
   /**
    * Days a case may spend in this stage; longer shows it as overdue (S2-29).
    */
@@ -1784,9 +1781,13 @@ export interface FieldDef {
       )
     | null;
   /**
-   * user: who may be picked; unset, the department of the step it assigns, else anyone.
+   * user: who may be picked, one entry or a list (anyone who fits any of them): a department's
+   * level, a role's holders, or the people in the case's region; unset, the department of the step
+   * it assigns, else anyone.
    */
-  pick_from?: PickFrom | null;
+  pick_from?:
+    | (PickFrom | PickRole | PickRegion | [PickFrom | PickRole | PickRegion, ...(PickFrom | PickRole | PickRegion)[]])
+    | null;
   /**
    * user: several people (a list of user ids), for a `people_from_field` performer (#250).
    */
@@ -1874,12 +1875,38 @@ export interface FieldValidate {
   message?: string | null;
 }
 /**
- * Who a `user` field may pick (#221): members of `department` at `level` (or above).
+ * Members of `department` at `level` (or above), #221.
  */
 export interface PickFrom {
   department: string;
   level?: number;
+  /**
+   * Also the levels above `level`; false: that level only.
+   */
   or_above?: boolean;
+  /**
+   * Issue 508: only those of them in the case's region, as `PickRegion` reads it.
+   */
+  region_from?: string | null;
+}
+/**
+ * Whoever holds the role (issue 508).
+ */
+export interface PickRole {
+  /**
+   * An `org.roles` key.
+   */
+  role: string;
+}
+/**
+ * Members of any department in the same region as the case (issue 508).
+ */
+export interface PickRegion {
+  /**
+   * The `select` field that says the case's region: its option ids are the `org.regions` keys.
+   * While it is empty, nobody fits.
+   */
+  region_from: string;
 }
 export interface ListSource {
   /**
@@ -2395,11 +2422,18 @@ export interface BriefItem {
    * Which part of the process the question is about.
    */
   part:
+    | "central_object"
+    | "associated_objects"
+    | "organisation"
+    | "tasks"
+    | "approvals"
+    | "roles"
+    | "deadlines"
+    | "pages"
     | "objects"
     | "actors"
     | "lifecycle"
     | "steps"
-    | "approvals"
     | "conditions"
     | "repeats"
     | "time"
@@ -2414,9 +2448,11 @@ export interface BriefItem {
   ask: string;
   /**
    * `open` until the owner answers (`answered`), accepts the agent's default (`default`) or
-   * says it doesn't apply (`not_needed`). An open item stops Publish.
+   * says it doesn't apply (`not_needed`). An open item stops Publish. `later`: wanted, but left
+   * for a later release, or not something a draft can hold yet; it stops nothing. `example`: a
+   * template's own words, which nobody has answered yet.
    */
-  state?: "open" | "answered" | "default" | "not_needed";
+  state?: "open" | "answered" | "default" | "not_needed" | "later" | "example";
   /**
    * The owner's words, or the default they accepted.
    */

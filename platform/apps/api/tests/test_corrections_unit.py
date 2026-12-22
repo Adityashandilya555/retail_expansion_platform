@@ -258,7 +258,7 @@ def world(
     async def instances(conn: Any, case: Any) -> list[str]:
         return ["pi-1"]
 
-    async def people_for(ctx: Any, flow: Any, form: Any) -> dict[str, set[str]]:
+    async def people_for(ctx: Any, flow: Any, form: Any, *_: Any) -> dict[str, set[str]]:
         return {f: people or set() for f in tasks.user_fields(form)}
 
     monkeypatch.setattr(tasks, "people_for", people_for)

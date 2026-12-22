@@ -1,5 +1,13 @@
 {
   "schema_version": 6,
+  "brief": {
+    "items": [
+      {"id": "case", "part": "objects", "ask": "What is a case, and what names it?", "state": "default", "answer": "One store to open, named by the store's name."},
+      {"id": "starter", "part": "actors", "ask": "Who starts a case?", "state": "default", "answer": "BD, level 1 or above."},
+      {"id": "stages", "part": "lifecycle", "ask": "Which stages does it go through, and which run at once?", "state": "default", "answer": "Site hunt; then licences and store design at the same time; then the capex budget."},
+      {"id": "approvals", "part": "approvals", "ask": "Who approves what?", "state": "default", "answer": "The BD head the site, Legal levels 2 and 3 the licences, the design head the layout, Budget level 2 the capex."}
+    ]
+  },
   "org": {
     "departments": [
       {"key": "bd", "name": "Business development", "levels": [{"n": 1, "name": "BD Manager"}, {"n": 2, "name": "BD Head"}]},
@@ -208,6 +216,9 @@
         ],
         "tasks": [
           {"block": "case_tasks"}
+        ],
+        "activity": [
+          {"block": "case_comments"}
         ]
       }}
     ]
