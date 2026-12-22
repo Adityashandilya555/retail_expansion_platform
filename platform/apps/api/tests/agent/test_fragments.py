@@ -586,3 +586,30 @@ def test_an_imported_flow_keeps_its_unique_rules_on_its_renamed_fields(
     assert rule["fields"][0] in held.doc["fields"]
     form = held.doc["forms"][held.doc["flows"][1]["start"]["form"]]
     assert rule["fields"][0] in str(form)
+
+
+def test_a_person_fields_limit_brings_what_it_names_and_follows_the_rename() -> None:
+    """Issue 508: the level, role and region field of a copied field's `pick_from`."""
+    src = {
+        "org": {
+            "departments": [{"key": "legal", "name": "Legal", "levels": [{"n": 1, "name": "L"}]}],
+            "roles": [{"key": "cfo", "name": "CFO"}],
+        },
+        "fields": {
+            "zone": {"type": "select", "label": "Zone"},
+            "lead": {
+                "type": "user",
+                "label": "Lead",
+                "pick_from": [{"department": "legal", "region_from": "zone"}, {"role": "cfo"}],
+            },
+        },
+    }
+    needs = fragments._Needs(src)
+    needs.field("lead")
+    needs.close_fields()
+    assert (needs.fields, needs.roles) == (["lead", "zone"], ["cfo"])
+    assert needs.levels == [("legal", 1)]
+    maps = fragments._Maps({"zone": "x_zone"}, {}, {}, {}, {}, {}, {})
+    renamed = fragments._rename_field(src["fields"]["lead"], maps)
+    assert renamed["pick_from"][0]["region_from"] == "x_zone"
+    assert src["fields"]["lead"]["pick_from"][0]["region_from"] == "zone"

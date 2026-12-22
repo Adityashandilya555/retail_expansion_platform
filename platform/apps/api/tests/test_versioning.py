@@ -53,6 +53,7 @@ NONE = {
     "required_if": None,
     "lookup": None,
     "options_from": None,
+    "pick_from": None,
 }
 """The field tools' line-items and computed arguments (#53), unused by these fields."""
 

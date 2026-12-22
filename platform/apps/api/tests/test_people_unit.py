@@ -318,7 +318,7 @@ def test_the_system_user_is_not_listed_or_pickable() -> None:
 
     ctx = SimpleNamespace(db=Db())
     form = {"schema": {"properties": {"lead": {"x-zm-type": "user"}}}}
-    asyncio.run(tasks.people_for(ctx, {"stages": []}, form))  # type: ignore[arg-type]
+    asyncio.run(tasks.people_for(ctx, {"stages": []}, form, {}))  # type: ignore[arg-type]
     assert "not u.is_system" in conn.sql[-1]
     asyncio.run(reassign.people(ctx))  # type: ignore[arg-type]
     assert "not u.is_system" in conn.sql[-1]
