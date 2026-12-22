@@ -39,7 +39,10 @@ export default defineRailway((ctx) => {
       `railway.ts: unknown environment ${ctx.environment ?? "(none)"}; expected test or production`,
     );
   }
-  const source = github(REPO, { branch, rootDirectory: "platform" });
+  // Wait for CI (#560): a commit on main deploys once its GitHub Actions runs have passed; a failed one
+  // keeps the running version. Not on release: Railway waits for runs of the push, and nothing runs on
+  // a push there (.github/workflows/zm-platform.yml), since the promotion PR has tested the commit.
+  const source = github(REPO, { branch, rootDirectory: "platform", checkSuites: branch === "main" });
 
   const api = service("api", {
     source,
