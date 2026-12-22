@@ -42,15 +42,21 @@ def test_every_checks_default_per_stage() -> None:
         "live": (None, "publish", "publish"),
         None: (None, None, None),
     }
-    assert at == {rule: kinds[found.stop] for rule, found in RULES.items()}
+    going = {rule for rule, found in RULES.items() if found.release_only}
+    assert {r: s for r, s in at.items() if r not in going} == {
+        rule: kinds[found.stop] for rule, found in RULES.items() if rule not in going
+    }
+    # issue 542: what only going live needs never stops a Publish
+    assert {at[rule] for rule in going} == {("release",) * 3, (None,) * 3}
 
 
 def test_a_setting_turns_a_check_up_or_down_but_never_one_that_cant_be_passed() -> None:
-    kept = Kept({r: "warn" for r in RULES} | {"home_hero": "stop"})
+    kept = Kept({r: "warn" for r in RULES} | {"home_hero": "stop", "email_unchecked": "stop"})
     assert checks.stops_at("home_hero", kept, "rehearsal") == "publish"
+    assert checks.stops_at("email_unchecked", kept, "rehearsal") == "release"
     for rule, found in RULES.items():
-        if rule != "home_hero":
-            want = None if found.passable else "publish"
+        if rule not in ("home_hero", "email_unchecked"):
+            want = None if found.passable else "release" if found.release_only else "publish"
             assert checks.stops_at(rule, kept, "live") == want, rule
 
 

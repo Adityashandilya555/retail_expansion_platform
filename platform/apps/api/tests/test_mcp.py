@@ -24,7 +24,7 @@ from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import mcp_endpoint, owner_tokens
+from zm_api import client_setup, mcp_endpoint, owner_tokens
 from zm_api.agent import tools
 from zm_api.context import PlatformRegistry
 from zm_api.errors import ServiceUnavailable
@@ -87,11 +87,13 @@ def _found(result: Any) -> dict:
 async def test_an_owner_sees_the_draft_tools_each_taking_client_id_and_no_publish(app) -> None:
     async with mcp_client(app, GOOD) as client:
         listed = {t.name: t for t in (await client.list_tools()).tools}
-    assert set(listed) == {"list_clients", *mcp_endpoint.OWN, *tools.TOOLS}
+    setup = set(client_setup.TOOLS)  # #559
+    assert set(listed) == {"list_clients", *mcp_endpoint.OWN, *tools.TOOLS, *setup}
     # check_publish (#226) only tries the draft on the sandbox engine; nothing here publishes
     assert [n for n in listed if "publish" in n] == ["check_publish"]
     assert tools.TOOLS["check_publish"].edit is None
-    for name in [*tools.TOOLS, *mcp_endpoint.OWN]:
+    assert "client_id" not in listed["propose_client"].input_schema["properties"]
+    for name in [*tools.TOOLS, *mcp_endpoint.OWN, *(setup - {"propose_client"})]:
         schema = listed[name].input_schema
         assert "client_id" in schema["required"], name
         assert schema["properties"]["client_id"]["type"] == "string"

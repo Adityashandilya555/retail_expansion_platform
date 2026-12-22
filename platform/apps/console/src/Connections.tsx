@@ -133,7 +133,7 @@ export function Connections({ clientId }: { clientId: string }) {
   });
   if (found.data?.length === 0) return null; // no step of the draft or the live release names one
   return (
-    <Stack gap="sm">
+    <Stack gap="sm" id="connections" tabIndex={-1}>
       <Title order={2} size="h3">
         Connections
       </Title>

@@ -235,7 +235,9 @@ it (phase 1), a start form that asks nothing (2), a step whose person may be nob
 may be left empty (3), a flow with no list page reached from the menu, no case page, or a case page
 with no place for its tasks or comments (6). A template's brief is its own defaults: replace them
 with this client's answers. Each check may be set to stop or only warn for a client; that, and
-passing one with a reason, is the owner's, in the console: name what is left and what it would do. `validate_draft`'s
+passing one with a reason, is the owner's, in the console: name what is left and what it would do.
+Phases 8 and 9 (`release_phase`) are the owner's work after Publish: a full case run in the app,
+secrets, real people. Name what is left; `email_unchecked` never means that email works. `validate_draft`'s
 `warnings` also name a page that is a single table with no hero, and a stage with no short name.
 Fix the ones your edits brought in before you hand over.
 

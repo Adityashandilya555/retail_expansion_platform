@@ -116,7 +116,9 @@ First rules (since #539 every rule, its phase and what it stops by default are i
 | a home page with a hero; every KPI shown by some tile | warning |
 | every flow has business statuses, and something sets them | warning |
 | every lookup's source and every `options_from` list exists | error (#539) |
-| every connector step's connection is set in the console, and its last test worked (`connections.py`, #533); every event's secret too (`hooks.py`, not built) | stops Release to client (a rehearsal never calls out, C2), and a live client's Publish (#539) |
+| every connector step's connection is set in the console, and its last test worked (`connections.py`, #533) | stops Release to client (a rehearsal never calls out, C2), and a live client's Publish (#539) |
+| every event's secret is set in the console (`hooks.py`) | stops Release to client, never a Publish (#542) |
+| a release is published and the draft has nothing left to publish; one full case was run to its end on it; every level and role a step needs has a real person (`ready.py`) | stops Release to client, never a Publish (#542) |
 | every path was proved (A4) | stops Release to client, and a live client's Publish (#539) |
 
 The two page rules can be errors at once, because all three templates already pass them.
