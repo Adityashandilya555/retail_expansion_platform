@@ -58,6 +58,7 @@ export const sampleStartForm: FormOut = {
 /** Legal L1's `GET /app/ui` on release v1 (the API has already dropped other departments' pages,
  * and Legal may not start a site, so the flow has no start form). */
 export const sampleUi: AppUi = {
+  archive: false,
   client: { name: "Matrix Retail", theme: "quartz", accent: "teal" },
   release: { version: 1 },
   locale: {
@@ -165,7 +166,7 @@ const AT = "2026-10-20T09:00:00Z";
 function stages(...states: StageOut["state"][]): StageOut[] {
   return STAGES.map((s, i) => {
     const state = states[i] ?? "queued";
-    return { ...s, state, started_at: state === "queued" ? null : AT, ended_at: state === "done" ? AT : null };
+    return { ...s, state, started_at: state === "queued" ? null : AT, ended_at: state === "done" ? AT : null, paused_seconds: 0 };
   });
 }
 
@@ -203,6 +204,8 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
     can_withdraw: false,
     withdraw_reason_required: false,
     can_close: false,
+    can_archive: false,
+    can_restore: false,
     can_hold: false,
     start_rules: false,
     receivable: [],

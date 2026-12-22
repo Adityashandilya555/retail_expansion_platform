@@ -28,7 +28,7 @@ def test_the_cases_cover_the_areas_the_issue_names() -> None:
     counts = {a: sum(c.area == a for c in CASES) for a in ev.AREAS}
     assert counts == {
         "org": 5,
-        "flow": 20,
+        "flow": 21,
         "approvals": 10,
         "forms": 7,
         "ui": 6,

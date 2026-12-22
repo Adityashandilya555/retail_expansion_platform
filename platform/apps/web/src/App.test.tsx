@@ -2213,3 +2213,37 @@ test("a client admin connects their own Claude: the token shows once, in the com
   await vi.waitFor(() => expect(screen.queryByDisplayValue("zmcat_s3cret")).toBeNull());
   expect(screen.queryByText(/zmcat_s3cret/)).toBeNull(); // a dead token isn't offered
 });
+
+// issue 555: the Archive page
+test("issue 555: whoever may archive finds the Archive page, with who, when and why, and restores a case", async () => {
+  const gone = { code: "MX-0009", flow: "store_launch", title: "Whitefield", status: "completed", archived_at: "2026-12-01T09:00:00Z", by_name: "Priya", reason: "Opened twice" };
+  let rows = [
+    { ...gone, can_restore: true },
+    { ...gone, code: "MX-0008", title: "Hebbal", by_name: null, reason: "Ended more than 90 days ago", can_restore: false },
+  ];
+  const calls = signedInApi({ ...sampleUi, archive: true }, {
+    "GET /app/archive": () => json(rows),
+    "POST /app/cases/MX-0009/restore": () => {
+      rows = rows.slice(1);
+      return json({ code: "MX-0009", archived: false });
+    },
+  });
+  renderAt("/app");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Archive" }));
+  const table = await screen.findByRole("table", { name: "Archived cases" });
+  const row = (await within(table).findByRole("link", { name: "MX-0009" })).closest("tr");
+  expect(row?.textContent).toMatch(/Whitefield.*Completed.*Priya.*2026.*Opened twice/);
+  expect(within(table).getByText("By itself")).toBeDefined();
+  expect(within(table).queryByRole("button", { name: "Restore MX-0008" })).toBeNull();
+  await user.click(within(table).getByRole("button", { name: "Restore MX-0009" }));
+  await waitFor(() => expect(within(table).queryByText("MX-0009")).toBeNull());
+  expect(calls).toContain("POST /app/cases/MX-0009/restore");
+});
+
+test("issue 555: nobody else sees the Archive page", async () => {
+  signedInApi(sampleUi);
+  renderAt("/app/admin/archive");
+  expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+});

@@ -252,3 +252,14 @@ test("issue 526: a close says why, and a move to another flow where from and to"
   drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => ended } });
   expect(titles(await items())).toEqual(["Moved from Old to Launch, Legal: one process now", "Closed: Landlord backed out"]);
 });
+
+test("issue 555: archived and restored, with the reason", async () => {
+  const back = sampleCase({
+    events: [
+      { kind: "archived", at: "2026-10-18T09:00:00Z", by: "o", by_name: "Boss", reason: "Opened twice" },
+      { kind: "restored", at: "2026-10-19T09:00:00Z", by: "o", by_name: "Boss", reason: null },
+    ],
+  });
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => back } });
+  expect(titles(await items())).toEqual(["Archived: Opened twice", "Restored"]);
+});

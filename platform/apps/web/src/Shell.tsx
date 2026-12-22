@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BlocksApi, PageRenderer, casePageFor, tasksQuery } from "@zm/blocks";
 import { AppFrame, ZmProvider, iconFor, setLocale } from "@zm/ui";
 import { setCaseNouns } from "./nouns";
-import { Bell, Bot, CalendarOff, CircleAlert, FilePen, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
+import { Archive as ArchiveIcon, Bell, Bot, CalendarOff, CircleAlert, FilePen, Layers, ListTree, LogOut, UsersRound, Users, Workflow as FlowIcon } from "lucide-react";
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
 import { Link, Navigate, Route, Routes, useNavigate, useParams } from "react-router";
 import { Team } from "./Team";
@@ -27,6 +27,7 @@ function adminPage<P extends object>(pick: (pages: typeof import("./admin")) => 
     );
   };
 }
+const Archive = adminPage((pages) => pages.Archive);
 const Assistants = adminPage((pages) => pages.Assistants);
 const Attention = adminPage((pages) => pages.Attention);
 const Bulk = adminPage((pages) => pages.Bulk);
@@ -50,6 +51,9 @@ const IMPORT = "admin/import";
 // the lead's page (S3-34): level 2 and above anywhere
 const TEAM = "team";
 const TEAM_NAV = { key: TEAM, label: "Team", icon: UsersRound };
+// issue 555: whoever some flow lets archive or restore cases, as `GET /app/ui` says (client admins by default)
+const ARCHIVE = "admin/archive";
+const ARCHIVE_NAV = { key: ARCHIVE, label: "Archive", icon: ArchiveIcon };
 const ADMIN_NAV = [
   { key: ATTENTION, label: "Needs attention", icon: CircleAlert },
   { key: PEOPLE, label: "People", icon: Users },
@@ -264,8 +268,8 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
       <AppFrame
         clientName={release?.client.name ?? me.data.client.name}
         brand={brand ?? { seed: me.data.client.slug }}
-        nav={[...nav, ...(lead ? [TEAM_NAV] : []), ...(admin ? ADMIN_NAV.map((n) => (n.key === ATTENTION ? { ...n, badge: stuck.data?.length } : n)) : [])]}
-        activeKey={path === TEAM || ADMIN_NAV.some((n) => n.key === path) ? path : (section ?? home)}
+        nav={[...nav, ...(lead ? [TEAM_NAV] : []), ...(release?.archive ? [ARCHIVE_NAV] : []), ...(admin ? ADMIN_NAV.map((n) => (n.key === ATTENTION ? { ...n, badge: stuck.data?.length } : n)) : [])]}
+        activeKey={path === TEAM || path === ARCHIVE || ADMIN_NAV.some((n) => n.key === path) ? path : (section ?? home)}
         onNavigate={(key) => navigate(`/app/${key}`)}
         user={{ name: me.data.name, email: me.data.email }}
         notifications={me.data.preview ? undefined : <NotificationsBell me={me.data} />}
@@ -306,6 +310,8 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
           <BlocksApi value={api}>
             <Team />
           </BlocksApi>
+        ) : release?.archive && path === ARCHIVE ? (
+          <Archive ui={release} />
         ) : admin && path === ATTENTION ? (
           <Attention />
         ) : admin && path === PEOPLE ? (
