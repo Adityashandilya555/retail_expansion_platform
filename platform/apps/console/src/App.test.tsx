@@ -129,6 +129,7 @@ test("an owner signs in with the keyboard only and lands on the clients list", a
     "POST /owner/auth/login": () => json(TOKEN),
     "GET /owner/me": (r) => (r.headers.get("authorization") === "Bearer o1" ? json(OWNER) : problem(401)),
     "GET /owner/clients": () => json([]),
+    "GET /owner/client-proposals": () => json([]),
   });
   renderAt("/");
   expect(await screen.findByRole("heading", { level: 1, name: "Owner console" })).toBeDefined();
@@ -139,7 +140,9 @@ test("an owner signs in with the keyboard only and lands on the clients list", a
   await user.keyboard("long-password{Enter}");
   expect(await screen.findByRole("heading", { name: "Clients" })).toBeDefined();
   expect(await screen.findByText("No clients yet")).toBeDefined();
-  expect(calls).toEqual(["POST /owner/auth/refresh", "POST /owner/auth/login", "GET /owner/me", "GET /owner/clients", "GET /owner/change-requests"]);
+  // the proposals' part of the page loads by itself, so it asks last
+  const asked = ["POST /owner/auth/refresh", "POST /owner/auth/login", "GET /owner/me", "GET /owner/clients", "GET /owner/change-requests", "GET /owner/client-proposals"];
+  await waitFor(() => expect(calls).toEqual(asked));
 });
 
 test("a wrong password shows a generic error", async () => {
