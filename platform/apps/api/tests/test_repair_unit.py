@@ -51,7 +51,9 @@ class RefusingEngine:
 
 
 def test_an_engine_failure_records_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    case = SimpleNamespace(id=uuid.uuid4(), code="MX-0001", process_instance_id="pi-1")
+    case = SimpleNamespace(
+        id=uuid.uuid4(), code="MX-0001", process_instance_id="pi-1", archived_at=None
+    )
     found = repair.Plan("move", "design", "pi-1", None, [], [], [], ["design"])
 
     async def case_for(*_: Any) -> Any:

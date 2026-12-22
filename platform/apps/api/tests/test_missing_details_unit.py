@@ -333,7 +333,7 @@ def test_only_the_people_asked_see_the_request_in_their_inbox(
 
     assert inbox(["legal__L1"], [str(BOB)]) == ["missing_details MX-1 Fire NOC number"]
     assert inbox(["bd__L1", "legal__L2"], [str(ASHA)]) == []  # not Legal L1, not asked by name
-    assert seen[0] == "d.status = 'open'"
+    assert seen[0] == md.LISTED
     row.assignee = BOB  # given to Bob: his alone
     assert inbox(["legal__L1"], [str(ASHA)]) == []
     assert inbox([], [str(BOB)]) == ["missing_details MX-1 Fire NOC number"]
@@ -478,6 +478,7 @@ def request(status: str = "open") -> Any:
         status=status,
         created_by=ASHA,
         assignee=None,
+        archived_at=None,
     )
 
 

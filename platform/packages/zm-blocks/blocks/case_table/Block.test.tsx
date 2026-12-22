@@ -113,6 +113,16 @@ test("five days in Legal is not overdue", async () => {
   vi.useRealTimers();
 });
 
+test("issue 555: the days a site was archived while it ran are not in its days in stage, nor overdue", async () => {
+  vi.useFakeTimers({ now: new Date("2026-11-01T09:00:00Z"), toFake: ["Date"] }); // 12 days in Legal, 10 of them away
+  const away = sampleCases.map((c) => ({ ...c, stages: c.stages.map((s) => (s.state === "open" ? { ...s, paused_seconds: 10 * 86_400 } : s)) }));
+  drawPage(sitesPage({ columns: ["code", "age", "status"], stages: ["legal"] }), { routes: { "GET /app/cases": () => away }, ui: legalSla5 });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-0001");
+  expect(cells(table)).toEqual([["MX-0001", "2", "Open"]]);
+  vi.useRealTimers();
+});
+
 test("parallel stages: a late second open stage is overdue, named in the pill, and Days in stage counts it", async () => {
   vi.useFakeTimers({ now: new Date("2026-10-26T09:00:01Z"), toFake: ["Date"] });
   const [first] = sampleCases;
@@ -345,7 +355,7 @@ const longCases: Row[] = HELD.flatMap(([at, n]) =>
     ...MX1,
     code: `MX-${at}-${j}`,
     title: `Site ${at}.${j}`,
-    stages: LONG.map((s, i) => ({ ...s, state: (i + 1 < at ? "done" : i + 1 === at ? "open" : "queued") as State, started_at: null, ended_at: null })),
+    stages: LONG.map((s, i) => ({ ...s, state: (i + 1 < at ? "done" : i + 1 === at ? "open" : "queued") as State, started_at: null, ended_at: null, paused_seconds: 0 })),
   })),
 );
 
@@ -374,7 +384,7 @@ test("S3-36: the Stage dropdown lists a parallel stage held only by cases open i
     ...MX1,
     code: "MX-P",
     title: "Parallel",
-    stages: LONG.map((s, i) => ({ ...s, state: (i === 0 ? "done" : i === 1 || i === 6 ? "open" : "queued") as State, started_at: null, ended_at: null })),
+    stages: LONG.map((s, i) => ({ ...s, state: (i === 0 ? "done" : i === 1 || i === 6 ? "open" : "queued") as State, started_at: null, ended_at: null, paused_seconds: 0 })),
   };
   drawPage(sitesPage(SITES), { path: "/app/sites", routes: { "GET /app/cases": () => [...longCases, parallel] }, ui: longUi });
   const table = await screen.findByRole("table", { name: "Sites" });

@@ -13,10 +13,12 @@ trace of what ran. `explain_flow`: the flow in words, no engine.
 
 import asyncio
 import contextlib
+import dataclasses
 import logging
 import re
 import time
 import uuid
+import xml.etree.ElementTree as ET
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -26,14 +28,23 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from zm_api import case_controls, cases, hooks, settings, tasks
 from zm_api.errors import ApiError, BadRequest, EngineMessage, FormInvalid
 from zm_api.operaton import OperatonClient, OperatonError
+from zm_api.words import approver_words, rule_words, who_words
 from zm_compiler import Release, event_message, withdraw_message
-from zm_compiler.compile import connector_error, connector_topic
+from zm_compiler.compile import (
+    START_CASE_TOPIC,
+    child_done_message,
+    connector_error,
+    connector_topic,
+    milestone_flag,
+)
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.conditions import engine_value
 from zm_schema.connectors import input_fields
-from zm_schema.models import after_words
+from zm_schema.models import StepRef, after_words
+from zm_schema.paths import Run
+from zm_schema.reach import trigger_id
 from zm_schema.semantics import BROADCAST_PREFIX, broadcast_message
 
 _log = logging.getLogger(__name__)
@@ -47,12 +58,19 @@ BUDGET_SECONDS = 60.0
 """One simulation's whole time on the engine; a script that needs more is refused."""
 PUBLISH_TIMEOUT = 10.0
 """Each call of the publish path: a slow sandbox mustn't hold Publish (and its lock) for long."""
+PING_TIMEOUT = 5.0
 ORPHAN_AGE = timedelta(minutes=15)
 """A sandbox deployment older than this belongs to a call that never cleaned up."""
+UNSET = "The sandbox engine isn't set up, so the engine check can't run"
+DOWN = "The sandbox engine isn't answering, so the engine check can't run"
+
+
+class Unavailable(Exception):
+    """No check could run: `UNSET` or `DOWN`, in words an owner reads."""
 
 
 def client(timeout: float = 30.0) -> OperatonClient | None:
-    """The sandbox engine, or None while `SANDBOX_OPERATON_URL` isn't set."""
+    """The sandbox engine, or None while its `SANDBOX_OPERATON_*` aren't all set."""
     found = settings.sandbox_operaton()
     if found is None:
         return None
@@ -116,37 +134,112 @@ async def _delete(engine: Any, deployment_id: str) -> None:
             await asyncio.sleep(0.2 * (attempt + 1))
 
 
-async def check_release(
-    slug: str, release: Release, *, fail_open: bool = False
-) -> list[EngineMessage]:
-    """The engine's objections to `release` ([] = it deploys). Empty while no sandbox is set:
-    Publish then goes on as before.
-
-    `fail_open` is the publish path: short timeouts, and a sandbox that is down, slow or
-    refuses our credentials (an OperatonError with no parse report) is logged and answered with
-    [], so Publish goes on; the client's own engine still refuses bad BPMN, atomically."""
-    engine = client(PUBLISH_TIMEOUT if fail_open else 30.0)
+async def unavailable() -> str | None:
+    """Why no check can run now; None when the sandbox answers a signed-in query."""
+    engine = client(PING_TIMEOUT)
     if engine is None:
-        return []
+        return UNSET
+    try:
+        await engine.count("deployment")
+        return None
+    except ApiError:  # an OperatonError, or the NotFound of a URL with no engine behind it
+        return DOWN
+    finally:
+        await engine.aclose()
+
+
+async def check_release(
+    slug: str, release: Release, *, per_call: float = 30.0
+) -> list[EngineMessage]:
+    """The engine's objections to `release` ([] = it deploys). `Unavailable` when it couldn't be
+    asked: no sandbox is set, or it is down, slow, refuses our credentials (an OperatonError with
+    no parse report) or isn't at that URL (NotFound). Never [] then: nobody may take "not checked"
+    for "fine" (#531).
+    `per_call`: the seconds each call to it may take."""
+    engine = client(per_call)
+    if engine is None:
+        raise Unavailable(UNSET)
     try:
         async with deployed(engine, slug, release):
             return []
     except BadRequest as e:
         return list(e.engine or [])
-    except OperatonError as e:
-        if not fail_open:
-            raise
-        _log.warning(
-            "sandbox: unavailable, publishing without its check (%s, status %s)",
-            e.op,
-            e.upstream_status,
-        )
-        return []
+    except ApiError as e:  # the client has logged the call and its status
+        _log.warning("sandbox: unavailable (%s)", type(e).__name__)
+        raise Unavailable(DOWN) from e
     finally:
         await engine.aclose()
 
 
 # --- simulate ------------------------------------------------------------------------------------
+
+WAY = "zm_way__"
+"""The start of the variables that record a simulated case's ways (issue 490)."""
+BPMN = "http://www.omg.org/spec/BPMN/20100524/MODEL"
+OPERATON = "http://operaton.org/schema/1.0/bpmn"
+PREFIXES = {
+    "bpmn": BPMN,
+    "operaton": OPERATON,
+    "bpmndi": "http://www.omg.org/spec/BPMN/20100524/DI",
+    "dc": "http://www.omg.org/spec/DD/20100524/DC",
+    "di": "http://www.omg.org/spec/DD/20100524/DI",
+    "xsi": "http://www.w3.org/2001/XMLSchema-instance",
+}
+
+
+def _gateways(workflow: Mapping[str, Any]) -> set[str]:
+    """The gateways of the draft's skip rules, routes and stage `run_if`s, as the compiler names
+    them (issue 490)."""
+    out: set[str] = set()
+    for flow in tasks.flat_flows(workflow):
+        for st in flow["stages"]:
+            if st.get("run_if"):
+                out.add(f"run_{st['key']}")
+            for t in tasks_in(stage_steps(st)):
+                if t.get("skip_if"):
+                    out.add(f"{t['id']}_skip")
+                if t.get("route") and not t.get("outcomes"):
+                    out.add(f"{t['id']}_gw")
+    return out
+
+
+def with_ways(release: Release, gateways: set[str]) -> tuple[Release, list[str]]:
+    """The release with a listener on each flow out of `gateways` that records it was taken, and
+    the variables they set. The engine's history holds no sequence flow, and two routes may lead to
+    one step, so nothing else tells which was taken. Only a simulation deploys this; Publish and
+    `check_publish` deploy the release as it is."""
+    if not gateways:
+        return release, []
+    for prefix, uri in PREFIXES.items():
+        ET.register_namespace(prefix, uri)
+    names: list[str] = []
+    files = dict(release.bpmn)
+    for file, xml in release.bpmn.items():
+        if not file.endswith(".bpmn"):
+            continue
+        root = ET.fromstring(xml)
+        here = {g.get("id") for g in root.iter(f"{{{BPMN}}}exclusiveGateway")} & gateways
+        if not here:
+            continue
+        count: dict[str, int] = {}
+        for flow in root.iter(f"{{{BPMN}}}sequenceFlow"):
+            gateway = flow.get("sourceRef", "")
+            if gateway not in here:
+                continue
+            n = count[gateway] = count.get(gateway, -1) + 1
+            name = f"{WAY}{gateway}__{n}"
+            names.append(name)
+            extra = flow.find(f"{{{BPMN}}}extensionElements")
+            if extra is None:
+                extra = ET.Element(f"{{{BPMN}}}extensionElements")
+                flow.insert(0, extra)  # the schema wants it first
+            attrs = {
+                "event": "take",
+                "expression": f"${{execution.setVariable('{name}', 'true')}}",
+            }
+            ET.SubElement(extra, f"{{{OPERATON}}}executionListener", attrs)
+        files[file] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+    return dataclasses.replace(release, bpmn=files), names
 
 
 def _all_required(schema: dict[str, Any]) -> None:
@@ -170,7 +263,8 @@ class ScriptStep(BaseModel):
     """What its form sends, or the event's values by field id (the fields its `sets` fill)."""
     outcome: str | None = None
     """Its button; null = its first (an approval step: `approve`). A connector's step: null = it
-    works, `refused` = the other side refused the data."""
+    works, `refused` = the other side refused the data. A step that opens a case and waits for it:
+    how that case ended, null = completed, or `rejected` or `withdrawn`."""
     auto: bool = False
     advance: str | None = None
     """An ISO duration, e.g. `P2D`: timers due by then fire."""
@@ -229,6 +323,8 @@ class Traced(BaseModel):
     outcome: str | None
 
 
+CASE_ENDS = ("completed", "rejected", "withdrawn")
+"""How a case another one opened can end (#223)."""
 HELD_WHY = "the case is on hold"
 CLOSING_WHY = "the case is closing: its cleanup is running"
 """Why a hold or withdraw is refused while a close's cleanup runs, as production refuses both."""
@@ -260,6 +356,26 @@ class Trace(BaseModel):
     """Wait events that ended, not cancelled: a timer that fired, an event received."""
     broadcasts: list[str] = []
     """Each broadcast's step opened, as `<key>:<stage>`."""
+    ways: list[str] = []
+    """The ways taken out of a skip rule's, a route's or a stage condition's gateway, as
+    `<gateway>:<n>` (issue 490)."""
+    triggers: list[str] = []
+    """How each step trigger started its stage: `<stage>:<from>:<step>[:<outcome>]:open`, the
+    other stage still open, or `:not_met`, it had ended without that step."""
+
+
+def run_of(flow: str, trace: Trace) -> Run:
+    """What `zm_schema.paths` reads of a simulated case."""
+    return Run(
+        flow=flow,
+        activities=trace.activities,
+        outcomes=[(s.task, s.outcome) for s in trace.steps],
+        case_status=trace.case_status,
+        ended=trace.ended,
+        broadcasts=trace.broadcasts,
+        ways=trace.ways,
+        triggers=trace.triggers,
+    )
 
 
 def _duration(iso: str) -> timedelta:
@@ -305,7 +421,8 @@ class _Case:
             i for flow in tasks.flat_flows(workflow) for st in flow["stages"]
             for i in steps_in(st["tasks"])
         ]  # fmt: skip
-        self.connectors = {i["id"]: i for i in steps if "integration" in i}
+        self.connectors = {i["id"]: i for i in steps if "integration" in i or "start_case" in i}
+        """The steps a worker runs: a connector's, and one that opens another flow's case."""
         own = tasks._flow(workflow, flow_key) or {"stages": []}
         self.waited = {
             e
@@ -314,6 +431,14 @@ class _Case:
             if (e := (i.get("wait") or {}).get("event"))
         }
         """The events some wait step of the simulated flow takes (its sub-flows' included)."""
+        self.pending = [
+            (st["key"], StepRef.model_validate(a))
+            for st in own["stages"]
+            for a in st.get("after") or []
+            if isinstance(a, dict)
+        ]
+        """The step triggers (#409) whose stage hasn't started yet."""
+        self.triggers: list[str] = []
 
     def check_budget(self) -> None:
         if time.monotonic() - self.began > BUDGET_SECONDS:
@@ -324,6 +449,30 @@ class _Case:
     async def settle(self, definitions: Sequence[str]) -> None:
         """Runs the async continuations (a stage's start, #261) until none is left, so the open
         tasks are those a person would see."""
+        await self._continue(definitions)
+        if self.pending:
+            await self.watch_triggers()
+
+    async def watch_triggers(self) -> None:
+        """Issue 490: what each stage waiting for a step sees as it starts, read once the case is
+        at rest: the other stage's state then is what a person would see."""
+        names = {n for key, ref in self.pending
+                 for n in (f"m_{key}", f"m_{ref.stage}", milestone_flag(ref))}  # fmt: skip
+        found = await self.engine.history_variables([self.main_id], sorted(names))
+        held = {v["name"]: v.get("value") for v in found}
+        for key, ref in list(self.pending):
+            if held.get(f"m_{key}") is None:
+                continue
+            self.pending.remove((key, ref))
+            done, other = held.get(milestone_flag(ref)) == "true", held.get(f"m_{ref.stage}")
+            end = "open" if done and other == "in progress" else ""
+            if not done and other in ("done", "skipped"):
+                end = "not_met"
+            if end:
+                tid = trigger_id("", key, ref.stage, ref.step, ref.outcome)
+                self.triggers.append(f"{tid.removeprefix('trigger::')}:{end}")
+
+    async def _continue(self, definitions: Sequence[str]) -> None:
         for _ in range(50):
             found = [
                 j
@@ -363,13 +512,19 @@ class _Case:
         found = await self.engine.all_tasks({"processInstanceBusinessKey": self.key})
         if not self.connectors:
             return found
-        topics = {connector_topic(s["integration"]["connector"]) for s in self.connectors.values()}
+        topics = {
+            connector_topic(s["integration"]["connector"])
+            if "integration" in s
+            else START_CASE_TOPIC
+            for s in self.connectors.values()
+        }
         waiting = await self.engine.fetch_and_lock(SOURCE, sorted(topics), 1, 50, self.key)
         return found + [
             {
                 "id": t["id"],
                 "taskDefinitionKey": t["activityId"],
                 "name": self.connectors[t["activityId"]]["name"],
+                "processInstanceId": t.get("processInstanceId"),
             }
             for t in waiting
         ]
@@ -406,6 +561,8 @@ class _Case:
     async def answer(self, task: Json, values: Mapping[str, Any], outcome: str | None) -> None:
         """What the other system said to a connector's step: it worked, or `refused`."""
         key = task["taskDefinitionKey"]
+        if "start_case" in self.connectors[key]:
+            return await self.open_case(task, outcome)
         it = self.connectors[key]["integration"]
         self.done.append(await self.traced(task, outcome))
         if outcome is None:
@@ -422,6 +579,24 @@ class _Case:
         await self.engine.external_bpmn_error(
             task["id"], SOURCE, connector_error(it["connector"]), "Refused in the simulation"
         )
+
+    async def open_case(self, task: Json, outcome: str | None) -> None:
+        """A step that opens another flow's case (#223), as the worker completes it: no case is
+        opened here, the script says how it ended when the step waits for it."""
+        key = task["taskDefinitionKey"]
+        waits = bool(self.connectors[key]["start_case"].get("wait"))
+        if outcome not in ((None, *CASE_ENDS) if waits else (None,)):
+            raise BadRequest(
+                f"'{key}' opens a case: its outcome is null"
+                + (f" or {', '.join(f'`{e}`' for e in CASE_ENDS)}" if waits else " (no wait)")
+            )
+        self.done.append(await self.traced(task, outcome))
+        await self.engine.complete_external(task["id"], SOURCE, {f"{key}_child": "SIM-child"})
+        if waits:
+            result = {f"{key}_result": outcome or "completed"}
+            stage = str(task["processInstanceId"])
+            if not await self.engine.correlate(child_done_message(key), stage, result):
+                raise BadRequest(f"'{key}' didn't wait for the case it opened")
 
     async def control(
         self, kind: str, flow: Mapping[str, Any], definitions: Sequence[str]
@@ -530,11 +705,12 @@ async def simulate(
     script: Script,
 ) -> Trace:
     """Walks one case of `flow_key` by `script` on the sandbox; the deployment goes afterwards."""
-    flow = next((f for f in workflow["flows"] if f["key"] == flow_key), None)
+    flow = tasks._flow(workflow, flow_key)  # its sub-flows' stages in place, as a start reads it
     if flow is None:
         raise BadRequest(f"No flow '{flow_key}'")
     groups = script.initiator_groups or _starter_groups(flow)
-    async with deployed(engine, slug, release) as deployment:
+    recorded, way_names = with_ways(release, _gateways(workflow))
+    async with deployed(engine, slug, recorded) as deployment:
         definitions = [d["id"] for d in await engine.definitions_in(deployment["id"])]
         main = await engine.definition_in(deployment["id"], release.process_keys[flow_key])
         start_key = f"start:{flow_key}"
@@ -622,6 +798,7 @@ async def simulate(
             path, activities, ended, broadcasts = await _path(
                 engine, key, release.process_keys[flow_key]
             )
+            ways = await _ways(engine, key, way_names)
         except OperatonError as e:
             if e.upstream_message is None and e.upstream_status is None:
                 raise  # the sandbox itself didn't answer: a 502, not the draft's fault
@@ -646,7 +823,18 @@ async def simulate(
             refused=refused,
             ended=ended,
             broadcasts=broadcasts,
+            ways=ways,
+            triggers=case.triggers,
         )
+
+
+async def _ways(engine: OperatonClient, key: str, names: list[str]) -> list[str]:
+    """The ways of `with_ways` the case took, in the draft's order."""
+    if not names:
+        return []
+    ids = [i["id"] for i in await engine.history_instances(key)]
+    took = {v["name"] for v in await engine.history_variables(ids, names)}
+    return [":".join(n.removeprefix(WAY).rsplit("__", 1)) for n in names if n in took]
 
 
 def _starter_groups(flow: Mapping[str, Any]) -> list[str]:
@@ -736,117 +924,6 @@ async def test_rule(
 
 
 # --- explain -------------------------------------------------------------------------------------
-
-_OPS = {
-    "eq": "is",
-    "ne": "is not",
-    "gt": "is more than",
-    "gte": "is at least",
-    "lt": "is less than",
-    "lte": "is at most",
-    "between": "is between",
-    "contains": "contains",
-    "in": "is one of",
-    "not_in": "is none of",
-    "contains_any": "has any of",
-    "contains_all": "has all of",
-}
-_UNARY = {
-    "is_set": "is filled",
-    "is_empty": "is empty",
-    "is_true": "is ticked",
-    "is_false": "isn't ticked",
-    "is_uploaded": "is uploaded",
-}
-
-
-def rule_words(
-    rule: Any,
-    fields: Mapping[str, Any],
-    names: Mapping[str, str] = {},  # noqa: B006
-    steps: Mapping[str, str] = {},  # noqa: B006
-) -> str:
-    """A condition (schema v2+) in plain words; `names`: department key → name, `steps`: task id
-    → name."""
-    if not isinstance(rule, dict):
-        return str(rule)
-
-    def label(key: str) -> str:
-        return (fields.get(key) or {}).get("label") or key
-
-    if "all" in rule:
-        return " and ".join(f"({rule_words(r, fields, names, steps)})" for r in rule["all"])
-    if "any" in rule:
-        return " or ".join(f"({rule_words(r, fields, names, steps)})" for r in rule["any"])
-    if "not" in rule:
-        return f"not ({rule_words(rule['not'], fields, names, steps)})"
-    if "outcome" in rule:
-        task = rule["outcome"]["task"]
-        return f"{steps.get(task, task)} chose {rule['outcome']['is']}"
-    if "stage" in rule:
-        return f"stage {rule['stage']} was {rule['is']}"
-    if "initiator_at_least" in rule:
-        at = rule["initiator_at_least"]
-        dept = names.get(at["department"], at["department"])
-        return f"the initiator is at least {dept} L{at['level']}"
-    if "initiator_in" in rule:
-        return f"the initiator is in {rule['initiator_in']}"
-    if "rule" in rule:  # issue 228: an output of a rule table
-        return f"rule table {rule['rule']} gave {rule['output']} {rule['is']}"
-    if "legacy" in rule:
-        return f"`{rule['legacy']}`"
-    op = rule.get("op", "")
-    if "sum" in rule:  # a line_items field's rows
-        what = f"the total of {label(rule['sum'])}"
-    elif "count" in rule:
-        what = f"the number of rows in {label(rule['count'])}"
-    else:
-        what = label(rule["field"])
-    if op in _UNARY:
-        return f"{what} {_UNARY[op]}"
-    value = rule.get("value")
-    if isinstance(value, dict) and "field" in value:
-        value = label(value["field"])
-    return f"{what} {_OPS.get(op, op)} {value}"
-
-
-def _who(p: Mapping[str, Any], fields: Mapping[str, Any], names: Mapping[str, str]) -> str:
-    if p.get("initiator"):
-        return "whoever started the case"
-    if "from_field" in p:
-        return (
-            f"the person in {(fields.get(p['from_field']) or {}).get('label') or p['from_field']}"
-        )
-    if "people_from_field" in p:  # #251: any one of several people
-        key = p["people_from_field"]
-        return f"one of the people in {(fields.get(key) or {}).get('label') or key}"
-    if "role" in p:
-        return f"the {p['role']} role"
-    return f"{names.get(p['department'], p['department'])} L{p['level']}" + (
-        " or above" if p.get("or_above") else ""
-    )
-
-
-def _approver(link: Mapping[str, Any], fields: Mapping[str, Any], names: Mapping[str, str]) -> str:
-    a = policy.approver(link)
-    if "relative" in a:
-        return f"{a['up']} level{'s' if a['up'] > 1 else ''} above the initiator"
-    if "rule" in a:
-        return f"the {a['output']} rule table {a['rule']} gives"
-    if "manager_of" in a:  # issue 256
-        whose = a["manager_of"]
-        whose = (
-            "the initiator"
-            if whose == "initiator"
-            else f"the person in {(fields.get(whose) or {}).get('label') or whose}"
-        )
-        boss = "manager" if a.get("up", 1) == 1 else "manager's manager"
-        return f"the {boss} of {whose}"
-    if "region_from" in a:  # issue 256
-        key = a["region_from"]
-        label = (fields.get(key) or {}).get("label") or key
-        return f"{_who(a, fields, names)} of the region in {label}"
-    return _who(a, fields, names)
 
 
 def _items(
@@ -953,7 +1030,7 @@ def _task(
     steps: Mapping[str, str] = {},  # noqa: B006
     version: int = policy.ALLOW_SELF_FROM,
 ) -> list[str]:
-    out = [f"{pad}- {t['name']}: {_who(t['performer'], fields, names)}"]
+    out = [f"{pad}- {t['name']}: {who_words(t['performer'], fields, names)}"]
     if t.get("skip_if"):
         out.append(f"{pad}  skipped if {rule_words(t['skip_if'], fields, names, steps)}")
     for o in t.get("outcomes") or []:
@@ -969,7 +1046,7 @@ def _task(
     if approval:
         approvers = []
         for link in approval["chain"]:
-            words = _approver(link, fields, names)
+            words = approver_words(link, fields, names)
             mode = link.get("mode", "one")
             # issue 218; a draft isn't checked here, so a count may be missing
             of, k = link.get("of", "?"), link.get("k", "?")
@@ -1003,14 +1080,31 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
     version = workflow.get("schema_version") or policy.ALLOW_SELF_FROM
     stages = flat_stages(workflow, flow)
     steps = {t["id"]: t["name"] for st in stages for t in steps_in(stage_steps(st))}
-    starters = ", ".join(_who(p, fields, names) for p in flow["start"]["performers"])
+    starters = ", ".join(who_words(p, fields, names) for p in flow["start"]["performers"])
     lines = [f"{flow['name']}: started by {starters}."]
-    for kind, verb in (("withdraw", "withdrawn"), ("hold", "put on hold and resumed")):
+    for kind, verb in (
+        ("withdraw", "withdrawn"),
+        ("hold", "put on hold and resumed"),
+        ("close", "closed"),
+    ):
         control = (flow.get("controls") or {}).get(kind)
         if control:  # issue 220
-            who = ", ".join(_who(p, fields, names) for p in control["who"])
-            why = " with a reason" if control.get("reason_required") else ""
+            who = ", ".join(who_words(p, fields, names) for p in control["who"])
+            asks = control.get("reason_required") or kind == "close"  # a close always asks
+            why = " with a reason" if asks else ""
             lines.append(f"A case may be {verb} by {who}{why}.")
+    delete = (flow.get("controls") or {}).get("delete")
+    if delete:  # issue 556
+        who = ", ".join(who_words(p, fields, names) for p in delete["who"])
+        second = " once a second of them agrees" if delete.get("second_person") else ""
+        days = delete.get("after_days")
+        alone = f"; by itself after {days} days there" if days else ""
+        lines.append(f"A case in Junk may be deleted for good by {who}{second}{alone}.")
+    for r in flow.get("unique") or []:  # #481
+        what = " + ".join((fields.get(f) or {}).get("label") or f for f in r["fields"])
+        others = f", {', '.join(r['across'])} cases included" if r.get("across") else ""
+        then = "refused" if r.get("on_clash") != "warn" else "allowed once an approver accepts it"
+        lines.append(f"No two cases may have the same {what}{others}: a second one is {then}.")
     lines += _start_rules(flow, stages, fields, names, steps)
     for st in stages:
         after = [after_words(a) for a in st.get("after") or []]
@@ -1051,7 +1145,7 @@ def _start_rules(
         return (by_key.get(key) or {}).get("name") or key
 
     def who(p: Mapping[str, Any]) -> str:  # a department entry admits that level or above
-        return _who({**p, "or_above": True} if "department" in p else p, fields, names)
+        return who_words({**p, "or_above": True} if "department" in p else p, fields, names)
 
     out = ["Out of the normal order, on one case:"]
     for r in rules:
@@ -1109,7 +1203,7 @@ def _watch(
             *_task(then["add_step"], fields, names, pad + "  ", steps, version),
         ]
     who = [
-        "the initiator" if n["to"] == "initiator" else _who(n["to"], fields, names)
+        "the initiator" if n["to"] == "initiator" else who_words(n["to"], fields, names)
         for n in then.get("notify") or []
     ]
     return [f"{head}, notifies {', '.join(who)}"]

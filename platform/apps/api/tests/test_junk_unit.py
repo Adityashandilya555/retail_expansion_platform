@@ -1,0 +1,69 @@
+"""Junk and deleting for good (#556): who may, the counts reports keep, and what other cases keep of
+one. `test_junk_integration.py` runs it against a real engine."""
+
+import uuid
+from datetime import UTC, date, datetime
+from typing import Any
+
+import pytest
+
+from zm_api import archives, junk, kpis
+from zm_api.archives import Actor
+from zm_api.kpis import CaseSpan, Counted, Facts, Run
+
+ASHA = uuid.uuid4()
+NOW = datetime(2026, 12, 20, 9, tzinfo=UTC)
+THEN = datetime(2026, 12, 19, 9, tzinfo=UTC)
+
+
+def person(admin: bool = False, held: set[str] | None = None, **levels: int) -> Actor:
+    return Actor(ASHA, admin, levels, {"cfo", *(held or set())}, held or set())
+
+
+def doc(**controls: Any) -> dict[str, Any]:
+    return {"fields": {}, "flows": [{"key": "f", "stages": [], "controls": controls}]}
+
+
+@pytest.mark.parametrize("workflow", [doc(), {"flows": [{"key": "f"}]}, {"flows": []}])
+def test_nobody_deletes_until_the_flow_says_who(workflow: dict[str, Any]) -> None:
+    for who in (person(admin=True), person(bd=9), person(held={"cfo"})):
+        assert not junk.may_delete(workflow, "f", who)
+
+
+def test_only_those_named_delete_a_client_admin_included() -> None:
+    wf = doc(delete={"who": [{"role": "cfo"}, {"department": "bd", "level": 2}]})
+    assert junk.may_delete(wf, "f", person(held={"cfo"}))
+    assert junk.may_delete(wf, "f", person(bd=3))
+    assert not junk.may_delete(wf, "f", person(bd=1))
+    assert not junk.may_delete(wf, "f", person(admin=True))  # `cfo` only as someone's cover
+    assert archives.ever(wf, person(held={"cfo"})) and not archives.ever(wf, person(bd=1))
+
+
+def test_who_moves_to_junk_is_its_own_setting() -> None:
+    wf = doc(archive={"who": [{"department": "bd", "level": 1}]})
+    assert archives.may(wf, "f", "archive", person(bd=1), None, {})
+    assert not archives.may(wf, "f", "junk", person(bd=1), None, {})
+    assert archives.may(wf, "f", "junk", person(admin=True), None, {})
+
+
+def test_reports_count_a_deleted_case_in_the_view_of_every_case_only() -> None:
+    facts = Facts(
+        [CaseSpan("x", "f", NOW, None)],
+        [Run("x", "f", "a", THEN, THEN, "completed")],
+        deleted=[Counted("f", "a", date(2026, 12, 1), 2), Counted("g", "a", date(2026, 12, 1), 5)],
+    )
+    kpi = [{"key": "k", "label": "K", "type": "count", "to": "a", "flow": "f"}]
+    figure = lambda found: kpis.compute(doc(), kpi, found, NOW)[0].value  # noqa: E731
+    assert figure(facts) == 3
+    assert figure(facts.only({"x"})) == 1
+    assert figure(facts.kept(doc(archive={"in_kpis": False}))) == 1
+
+
+def test_another_cases_pick_keeps_the_code_alone() -> None:
+    pick = {"source": "flow:f", "id": "F-1", "label": "Secret"}
+    other = {**pick, "id": "F-2"}
+    row = {"source": "list:x", "id": "F-1", "label": "A list's row"}
+    value = {"a": pick, "rows": [{"b": pick}, other], "c": row, "d": "F-1"}
+    bare = {**pick, "label": "F-1"}
+    want = {"a": bare, "rows": [{"b": bare}, other], "c": row, "d": "F-1"}
+    assert junk._unlabel(value, "F-1") == want

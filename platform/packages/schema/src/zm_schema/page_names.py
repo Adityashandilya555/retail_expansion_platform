@@ -1,0 +1,90 @@
+"""The names a page's blocks use (issue 469): fields, flows, stages, statuses, lists, KPIs, images.
+
+A block draws nothing for a name that doesn't exist, without telling why, so validation refuses it
+here. What a prop names is said by the block's own manifest (`x-zm-holds`, listed in
+`packages/zm-blocks/manifest.schema.json`), so a new block is checked without a change here.
+"""
+
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from difflib import get_close_matches
+from typing import Any
+
+from jsonschema import Draft202012Validator
+
+from zm_schema import catalogue
+
+FIELDS = frozenset({"start_field", "start_date", "document"})
+"""The kinds that name a field."""
+IN_FLOW = {
+    "stage": "a stage of",
+    "status": "a status of",
+    "start_field": "a field on the start form of",
+    "start_date": "a date field on the start form of",
+    "start_section": "a section on the start form of",
+    "document": "a document field of",
+}
+"""The kinds that belong to the block's flow, as a refusal says them."""
+IN_DOC = {"flow": "a flow", "kpi": "a KPI", "list": "a list", "image": "a brand image"}
+"""The kinds the whole document has one set of."""
+
+
+@dataclass(frozen=True)
+class Named:
+    """One name in a block's props: where under `props`, what kind (`x-zm-holds`), the name, and
+    the other values the prop takes (`x-zm-or`), which the name isn't one of."""
+
+    at: tuple[str | int, ...]
+    holds: str
+    name: str
+    others: tuple[str, ...] = ()
+
+
+def did_you_mean(name: str, known: Iterable[str]) -> str:
+    """`; did you mean 'ca_code'?` for the known name nearest to `name`, else nothing."""
+    by_lower = {k.lower(): k for k in known}
+    near = get_close_matches(name.lower(), by_lower, 1)
+    return f"; did you mean '{by_lower[near[0]]}'?" if near else ""
+
+
+def _walk(schema: Any, value: Any, at: tuple[str | int, ...]) -> Iterator[Named]:
+    if not isinstance(schema, dict):
+        return
+    if isinstance(value, str):
+        holds, others = schema.get("x-zm-holds"), tuple(schema.get("x-zm-or", ()))
+        if holds not in (None, "text") and value not in others:
+            yield Named(at, holds, value, others)
+    elif isinstance(value, dict):
+        for key, sub in schema.get("properties", {}).items():
+            if key in value:
+                yield from _walk(sub, value[key], (*at, key))
+    elif isinstance(value, list):
+        for i, item in enumerate(value):
+            yield from _walk(schema.get("items"), item, (*at, i))
+    for branch in (*schema.get("oneOf", ()), *schema.get("anyOf", ())):
+        yield from _walk(branch, value, at)
+
+
+def manifest_of(block: str, props: Any) -> dict[str, Any] | None:
+    """The manifest the shell draws `props` with: the newest version that takes them, else (a
+    draft that isn't valid) the newest; None for an unknown block."""
+    versions = catalogue.load()["blocks"].get(block) or {}
+    newest_first = sorted(versions.values(), key=lambda m: m["version"], reverse=True)
+    takes = (m for m in newest_first if Draft202012Validator(m["props"]).is_valid(props))
+    return next(takes, newest_first[0] if newest_first else None)
+
+
+def names_in(block: str, props: Any) -> list[Named]:
+    """Every name in a block's props, in the manifest's order."""
+    manifest = manifest_of(block, props)
+    return [] if manifest is None else list(dict.fromkeys(_walk(manifest["props"], props, ())))
+
+
+def flow_of(block: str, props: Any, page_flow: str | None, first: str | None) -> str | None:
+    """The flow a block shows, as the shell picks it (cases.tsx `flowOf`): its `flow` prop, else
+    the release's first; a block without that prop shows its page's flow."""
+    manifest = manifest_of(block, props)
+    if manifest is not None and "flow" in manifest["props"].get("properties", {}):
+        named = props.get("flow") if isinstance(props, dict) else None
+        return first if named is None else named
+    return page_flow or first

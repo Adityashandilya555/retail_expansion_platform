@@ -101,6 +101,8 @@ async def items(ctx: ClientContext, *, engine_messages: bool) -> list[AttentionI
         case, activity = cases.get(str(instance.get("businessKey"))), str(i.get("activityId") or "")
         if case is None and not engine_messages:
             continue
+        if case is not None and case.archived_at is not None:  # issue 555: paused, out of the way
+            continue
         stage, step = (
             (None, activity)
             if case is None
@@ -160,6 +162,7 @@ async def do_by_hand(
         case = (await tasks._cases_by_code(conn, [code])).get(code)
         if case is None:
             raise Conflict("This can't be done by hand")
+        tasks.refuse_archived(case)
         workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
         held = await hooks._held(conn, case.id)
     fields = by_hand(workflow, case.flow, step)

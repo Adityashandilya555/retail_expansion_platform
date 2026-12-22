@@ -222,7 +222,7 @@ async def missing_slot(ctx: ClientContext, user_id: UUID, md_id: UUID, field: st
 
     found = await missing_details._load(ctx, user_id, md_id)
     r = found.row
-    if r.status != "open":
+    if r.status != "open" or r.archived_at is not None:
         raise NotFound("No such request")
     rule = _rule(found.form, field)
     return Slot(r.flow, r.step, field, rule, r.case_id, f"cases/{r.code}/{r.step}/{field}")
@@ -235,7 +235,7 @@ async def comment_slot(ctx: ClientContext, user_id: UUID, code: str) -> Slot:
     """An attachment of a comment on a case the user may see; 404 for any other case."""
     from zm_api import comments  # comments imports cases, which imports this module's peers
 
-    _, case = await comments._open_case(ctx, user_id, code)
+    _, case = await comments._open_case(ctx, user_id, code, write=True)
     rule = {"accept": sorted(STORED_TYPES), "max_mb": 25}
     return Slot(case.flow, COMMENT, COMMENT, rule, case.id, f"cases/{code}/{COMMENT}/{COMMENT}")
 

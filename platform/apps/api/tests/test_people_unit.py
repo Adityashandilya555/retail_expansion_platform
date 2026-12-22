@@ -76,7 +76,7 @@ def test_an_invite_token_for_no_client_is_404() -> None:
         assert response.json()["detail"] == "This invite link is invalid or has expired"
 
 
-def test_only_the_two_invite_posts_answer_an_invite_link() -> None:
+def test_only_the_invite_posts_answer_an_invite_link() -> None:
     """No GET (the people list included) can carry a token: only these POSTs answer InviteOut."""
     doc = create_app().openapi()
     answering = [
@@ -88,6 +88,8 @@ def test_only_the_two_invite_posts_answer_an_invite_link() -> None:
     assert sorted(answering) == [
         ("POST", "/app/admin/users"),
         ("POST", "/owner/clients/{client_id}/client-admin"),
+        # #559: an owner adds someone an assistant proposed
+        ("POST", "/owner/clients/{client_id}/people-proposals/{proposal_id}/confirm"),
     ]
     schemas = doc["components"]["schemas"]
     embedding = [n for n, s in schemas.items() if "InviteOut" in json.dumps(s)]
@@ -319,7 +321,7 @@ def test_the_system_user_is_not_listed_or_pickable() -> None:
 
     ctx = SimpleNamespace(db=Db())
     form = {"schema": {"properties": {"lead": {"x-zm-type": "user"}}}}
-    asyncio.run(tasks.people_for(ctx, {"stages": []}, form))  # type: ignore[arg-type]
+    asyncio.run(tasks.people_for(ctx, {"stages": []}, form, {}))  # type: ignore[arg-type]
     assert "not u.is_system" in conn.sql[-1]
     asyncio.run(reassign.people(ctx))  # type: ignore[arg-type]
     assert "not u.is_system" in conn.sql[-1]

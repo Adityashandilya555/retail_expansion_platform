@@ -439,7 +439,9 @@ def title(workflow: Mapping[str, Any], case: Mapping[str, Any], event: Mapping[s
         "stage_started": f"{code}: {stage} started",
         "stage_completed": f"{code}: {stage} completed",
         "case_completed": f"{code} is complete",
-        "case_withdrawn": f"{code} was withdrawn",
+        "case_withdrawn": f"{code} was closed"
+        if (event["payload"] or {}).get("closed")
+        else f"{code} was withdrawn",
         "due_soon": f"Due soon: {name} ({code})",
         "escalated": f"Escalated to you: {name} ({code})",
         "mentioned": f"You were mentioned on {code}",
@@ -565,7 +567,8 @@ async def fan_out(ctx: ClientContext, out: Counter[str]) -> None:
                 await conn.execute(
                     text(
                         "select id, code, flow_key, release_version, created_by from app.cases"
-                        " where id = any(:ids)"
+                        # an archived case (issue 555) tells nobody: its events just go
+                        " where archived_at is null and id = any(:ids)"
                     ),
                     {"ids": sorted({e["case_id"] for e in events})},
                 )

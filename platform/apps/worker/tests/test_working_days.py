@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from zm_api import releases
+from zm_api import pauses, releases
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
 from zm_schema.models import Calendar
@@ -354,3 +354,18 @@ def test_a_job_of_another_release_is_left_alone() -> None:
         j["processDefinitionId"] = "elsewhere"
     engine.tasks.clear()
     assert run(Db(), engine, FRIDAY) == Counter()
+
+
+def test_a_date_worked_out_after_a_restore_leaves_the_time_away_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 555: the case was archived before its dates were worked out, for a week."""
+    back = FRIDAY + timedelta(days=7)
+
+    async def still(*_: Any) -> dict[str, list[pauses.Pause]]:
+        return {i: [pauses.Pause(FRIDAY, back)] for i in ("p1", "pi", "pi1", "i1")}
+
+    monkeypatch.setattr(pauses, "of_instances", still)
+    engine = Engine(FRIDAY)
+    run(Db(), engine, back)
+    assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 22, 17, 0))

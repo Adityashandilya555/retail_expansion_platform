@@ -22,7 +22,7 @@ Have two browser windows ready: the owner console, and a private window for the 
 | 2 | Owner | Same tab | Click **Undo last change** (top right). Ask the agent to make that change again. | An **Undone** chip names the change, then a new chip appears. |
 | 3 | Owner | **Overview** → **Theme preset** | Pick **Espresso**. | The draft's look changes. Nothing is live yet. |
 | 4 | Owner | **Configure** → **Preview as** → pick Legal L1 → **Preview** | Look around. | A new tab: `Preview — draft of Matrix Retail as Legal L1`, with sample sites. Legal L3 is in the persona list. |
-| 5 | Owner | **Publish** → **Publish** | Read the changes and confirm. | `Release v1 is live.`, or **Published, with warnings** listing paths not proved yet. Both mean v1 is live. |
+| 5 | Owner | **Publish** → **Publish** | Read the changes, **Pass…** each check that stops it with a reason (the paths not proved yet), and confirm. | `Release v1 is live.`, or **Published, with warnings** listing what was passed. Both mean v1 is live. |
 | 6 | You | Terminal | Run the [seed](#seed-the-site). | It prints the site's code, for example `MX-0001 (Indiranagar) runs on v1`. |
 | 7 | Owner | **Overview** → **Invite client admin** | Email `client.admin@matrix-retail.demo`, name `Client admin`. Click **Copy link**. | The link shows once. |
 | 8 | Client admin | Private window: the link | Set a password (12 characters or more). | Signed in, with **People** and **Change requests** in the menu. |

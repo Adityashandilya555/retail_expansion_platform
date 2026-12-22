@@ -32,8 +32,8 @@ test("without title_field the case's own title heads the page", async () => {
 
 test("a case opened by another links back to it, and shows the cases it opened", async () => {
   const linked = sampleCase({
-    started_from: { id: "c-7", code: "MX-0007", step: "open_vendor", result: null },
-    linked: [{ id: "c-9", code: "VN-0001", step: "open_vendor", result: "completed" }],
+    started_from: { id: "c-7", code: "MX-0007", step: "open_vendor", result: null, archived: false },
+    linked: [{ id: "c-9", code: "VN-0001", step: "open_vendor", result: "completed", archived: false }],
   });
   drawPage(header(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => linked } });
   const from = await screen.findByRole("link", { name: "MX-0007" });
@@ -45,7 +45,7 @@ test("a case opened by another links back to it, and shows the cases it opened",
 test("S3-48: started automatically", async () => {
   const auto = sampleCase({
     started_automatically: { kind: "schedule", key: "audit", label: "Every P3M" },
-    started_from: { id: "c-7", code: "ST-0007", step: "schedule:audit", result: null },
+    started_from: { id: "c-7", code: "ST-0007", step: "schedule:audit", result: null, archived: false },
   });
   drawPage(header(), { path: PATH, routes: { "GET /app/cases/MX-0001": () => auto } });
   expect(await screen.findByText("Started automatically: Every P3M")).toBeDefined();
@@ -243,7 +243,7 @@ test("the dialog opens with an empty reason each time", async () => {
 
 test("S3-54: a sub-flow's stages group under its name in the tracker", async () => {
   const base = sampleCase();
-  const stage = (key: string, name: string, via?: string) => ({ key, name, department: "legal", state: "queued" as const, started_at: null, ended_at: null, ...(via ? { via, via_name: "KYC" } : {}) });
+  const stage = (key: string, name: string, via?: string) => ({ key, name, department: "legal", state: "queued" as const, started_at: null, ended_at: null, paused_seconds: 0, ...(via ? { via, via_name: "KYC" } : {}) });
   drawPage(header(), {
     path: PATH,
     routes: { "GET /app/cases/MX-0001": () => sampleCase({ stages: [stage("bd", "BD"), stage("id_check", "ID check", "kyc_step"), stage("aml", "AML", "kyc_step"), ...base.stages.slice(2)] }) },
@@ -425,4 +425,98 @@ test("issue 394: an open case whose start-rule list is empty shows no Start menu
   await vi.waitFor(() => expect(asked).toBe(1)); // the list was read, and it is empty
   await new Promise((r) => setTimeout(r, 0));
   expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+});
+
+test("issue 526: someone who may close a case does so with a reason; a refusal keeps the dialog open", async () => {
+  const user = userEvent.setup();
+  let refuse = true;
+  const calls = drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ can_close: true }),
+      "GET /app/cases/MX-0001/close/preview": () => ({ tasks: ["Fill DD checklist"], cleanup: [], cleaning: false, linked: 0 }),
+      "POST /app/cases/MX-0001/close": () => (refuse ? problem(409) : { code: "MX-0001", status: "closed" }),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Case" }));
+  expect(screen.queryByRole("menuitem", { name: "Withdraw" })).toBeNull();
+  await user.click(await screen.findByRole("menuitem", { name: "Close case" }));
+  const dialog = await screen.findByRole("dialog", { name: "Close MX-0001" });
+  expect(await within(dialog).findByText("Fill DD checklist")).toBeDefined();
+  expect(within(dialog).queryByRole("checkbox")).toBeNull(); // no clean-up to skip
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Landlord backed out");
+  await user.click(within(dialog).getByRole("button", { name: "Close case" }));
+  expect(await within(dialog).findByText("Can't close it")).toBeDefined();
+  refuse = false;
+  await user.click(within(dialog).getByRole("button", { name: "Close case" }));
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const posts = calls.filter((c) => c.method === "POST");
+  expect(await posts[1]?.clone().json()).toEqual({ reason: "Landlord backed out", skip_cleanup: false });
+});
+
+test("issue 526: a case whose clean-up runs can only be ended by skipping it; a closed one offers nothing", async () => {
+  const user = userEvent.setup();
+  drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ status: "closing", can_close: true, can_hold: true, can_withdraw: true }),
+      "GET /app/cases/MX-0001/close/preview": () => ({ tasks: ["Refund"], cleanup: [], cleaning: true, linked: 0 }),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Case" }));
+  expect((await screen.findAllByRole("menuitem")).map((m) => m.textContent)).toEqual(["Close case"]);
+  await user.click(screen.getByRole("menuitem", { name: "Close case" }));
+  const dialog = await screen.findByRole("dialog", { name: "Close MX-0001" });
+  await user.type(await within(dialog).findByRole("textbox", { name: /Reason/ }), "x");
+  const confirm = within(dialog).getByRole("button", { name: "Close case" });
+  expect(confirm.hasAttribute("disabled")).toBe(true);
+  await user.click(await within(dialog).findByRole("checkbox"));
+  expect(confirm.hasAttribute("disabled")).toBe(false);
+});
+
+test("issue 555: a case is archived with a reason; a refusal stays in the dialog", async () => {
+  const user = userEvent.setup();
+  let refuse = true;
+  const calls = drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ status: "completed", can_archive: true }),
+      "POST /app/cases/MX-0001/archive": () => (refuse ? problem(409) : { code: "MX-0001", archived: true }),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Case" }));
+  expect((await screen.findAllByRole("menuitem")).map((m) => m.textContent)).toEqual(["Archive"]);
+  await user.click(screen.getByRole("menuitem", { name: "Archive" }));
+  const dialog = await screen.findByRole("dialog", { name: "Archive MX-0001" });
+  const send = within(dialog).getByRole("button", { name: "Archive" });
+  expect(send.hasAttribute("disabled")).toBe(true); // no reason yet
+  expect(within(dialog).queryByText(/It is paused/)).toBeNull(); // it has ended
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), " Opened twice ");
+  await user.click(send);
+  await vi.waitFor(() => expect(within(dialog).getByRole("textbox", { name: /Reason/ }).getAttribute("aria-invalid")).toBe("true"));
+  refuse = false;
+  await user.click(send);
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(await calls.filter((c) => c.method === "POST")[1]?.clone().json()).toEqual({ reason: "Opened twice" });
+});
+
+test("issue 555: an archived case says who, when and why, and is restored by those who may", async () => {
+  const user = userEvent.setup();
+  let archived: { at: string; by_name: string; reason: string } | null = { at: "2026-12-01T09:00:00Z", by_name: "Boss", reason: "Opened twice" };
+  const calls = drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ status: "completed", archived, can_restore: archived !== null }),
+      "POST /app/cases/MX-0001/restore": () => {
+        archived = null;
+        return { code: "MX-0001", archived: false };
+      },
+    },
+  });
+  const notice = await screen.findByRole("alert");
+  expect(notice.textContent).toMatch(/By Boss, .*2026.*: Opened twice/);
+  expect(screen.queryByRole("button", { name: "Case" })).toBeNull();
+  await user.click(within(notice).getByRole("button", { name: "Restore" }));
+  await vi.waitFor(() => expect(screen.queryByText("Archived")).toBeNull());
+  expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
 });

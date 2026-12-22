@@ -1,6 +1,9 @@
+from collections import Counter
+
 import pytest
 
 import zm_worker.__main__ as worker_main
+from zm_api import archives, junk, pauses
 from zm_worker import away, external_tasks, history_size, relay, schedules
 
 
@@ -30,6 +33,27 @@ def no_external(monkeypatch: pytest.MonkeyPatch) -> None:
     """The worker starts the external task loop (#223): never against a real registry in these
     tests (test_external_tasks.py calls the handlers itself)."""
     monkeypatch.setattr(external_tasks, "run_once", lambda: {})
+
+
+@pytest.fixture(autouse=True)
+def no_archives(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake databases hold no case that was archived (#555)."""
+    if request.node.get_closest_marker("integration"):
+        return
+
+    async def none(*_: object) -> dict[str, object]:
+        return {}
+
+    async def nothing(*_: object) -> int:
+        return 0
+
+    async def counted(*_: object) -> Counter[str]:
+        return Counter()
+
+    monkeypatch.setattr(pauses, "of_instances", none)
+    monkeypatch.setattr(archives, "sweep", nothing)
+    monkeypatch.setattr(junk, "sweep", nothing)  # nor one in Junk (#556)
+    monkeypatch.setattr(junk, "carry_on", counted)
 
 
 @pytest.fixture(autouse=True)

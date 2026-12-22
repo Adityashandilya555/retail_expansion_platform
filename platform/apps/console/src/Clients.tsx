@@ -18,10 +18,11 @@ import {
   type StatusTone,
   timeText,
 } from "@zm/ui";
-import { useId, useRef, useState, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { Dock } from "./agent/Dock";
 import { Brand } from "./Brand";
+import { BuildChecks, type Place } from "./Checks";
 import { ClientCards } from "./ClientCards";
 import { EngineHistory } from "./EngineHistory";
 import { Attention } from "./Attention";
@@ -36,7 +37,12 @@ import { RehearsalTab } from "./Rehearsal";
 import { RunningSites } from "./RunningSites";
 import { api, must } from "./session";
 
+// what assistants proposed (#559): most visits have nothing waiting
+const ProposedClients = lazy(() => import("./Proposals").then((m) => ({ default: m.ProposedClients })));
+const ProposedPeople = lazy(() => import("./Proposals").then((m) => ({ default: m.ProposedPeople })));
+
 type ClientOut = components["schemas"]["ClientOut"];
+type ClientProposal = components["schemas"]["ClientProposal"];
 type StepOut = components["schemas"]["StepOut"];
 type ReleaseOut = components["schemas"]["ReleaseOut"];
 type ThemeIn = components["schemas"]["ThemeIn"];
@@ -80,6 +86,9 @@ export function ClientsList() {
   return (
     <>
       <PageHeader title="Clients" actions={<Button onClick={() => navigate("/clients/new")}>New client</Button>} />
+      <Suspense fallback={null}>
+        <ProposedClients />
+      </Suspense>
       {clients.data?.length ? <ClientCards clients={clients.data} /> : null}
       <DataTable
         caption="Clients"
@@ -127,15 +136,39 @@ const slugify = (name: string) =>
 
 type Field = "name" | "slug" | "workspace_code" | "template_key";
 
+/** `/clients/new`, or `?proposal=<id>`: the same form filled with what an assistant proposed (#559). Nothing of it
+ * exists until the owner creates it here. */
 export function NewClient() {
+  const id = useSearchParams()[0].get("proposal");
+  const proposals = useQuery({ queryKey: ["client-proposals"], queryFn: () => must(api.GET("/owner/client-proposals")), enabled: id !== null });
+  if (id === null) return <NewClientForm />;
+  if (proposals.isPending) return null;
+  const proposal = proposals.data?.find((p) => p.id === id);
+  if (!proposal) {
+    return (
+      <Notice tone={proposals.isError ? "error" : "warning"} title={proposals.isError ? "Couldn't load this proposal." : "This proposal isn't waiting any more"}>
+        {proposals.isError ? (
+          <Button mt="sm" variant="default" onClick={() => void proposals.refetch()}>
+            Retry
+          </Button>
+        ) : (
+          <Text size="sm">It was confirmed, dismissed, or replaced by a newer one: look on Clients.</Text>
+        )}
+      </Notice>
+    );
+  }
+  return <NewClientForm key={proposal.id} proposal={proposal} />;
+}
+
+function NewClientForm({ proposal }: { proposal?: ClientProposal }) {
   const navigate = useNavigate();
   const queries = useQueryClient();
   const templates = useQuery({ queryKey: ["templates"], queryFn: () => must(api.GET("/owner/templates")) });
   const [suffix] = useState(() => Array.from(crypto.getRandomValues(new Uint8Array(4)), (b) => ALPHABET[b % 36]).join(""));
-  const [name, setName] = useState("");
-  const [slugTyped, setSlug] = useState<string | null>(null); // null: follows the name
-  const [codeTyped, setCode] = useState<string | null>(null); // null: follows the slug
-  const [picked, setTemplate] = useState<string | null>(null); // null: the default (#439), once the list is read
+  const [name, setName] = useState(proposal?.name ?? "");
+  const [slugTyped, setSlug] = useState<string | null>(proposal?.slug ?? null); // null: follows the name
+  const [codeTyped, setCode] = useState<string | null>(proposal?.workspace_code ?? null); // null: follows the slug
+  const [picked, setTemplate] = useState<string | null>(proposal?.template_key ?? null); // null: the default (#439), once the list is read
   const template = picked ?? templates.data?.find((t) => t.default)?.key ?? "";
   const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
   const [pending, setPending] = useState(false);
@@ -155,10 +188,13 @@ export function NewClient() {
     setPending(true);
     try {
       const body = { name: name.trim(), slug, workspace_code: code, template_key: template };
-      const { data, error } = await api.POST("/owner/clients", { body });
+      const { data, error } = proposal
+        ? await api.POST("/owner/client-proposals/{proposal_id}/confirm", { params: { path: { proposal_id: proposal.id } }, body })
+        : await api.POST("/owner/clients", { body });
       if (data) {
         queries.setQueryData(["client", data.id], data);
         void queries.invalidateQueries({ queryKey: ["clients"] });
+        if (proposal) void queries.invalidateQueries({ queryKey: ["client-proposals"], refetchType: "none" });
         return navigate(`/clients/${data.id}`);
       }
       if (error.errors?.length) {
@@ -174,7 +210,15 @@ export function NewClient() {
 
   return (
     <>
-      <PageHeader title="New client" onBack={() => navigate("/")} backLabel="Back to clients" />
+      <PageHeader title={proposal ? "Confirm a new client" : "New client"} onBack={() => navigate("/")} backLabel="Back to clients" />
+      {proposal && (
+        <Notice tone="warning" title={`${proposal.via} proposed this client`}>
+          <Text size="sm">
+            For {proposal.proposed_by}, {timeText(proposal.created_at)}. Nothing exists yet. Creating it sets up its database and workflow engine, which costs
+            money. Check and change anything first.
+          </Text>
+        </Notice>
+      )}
       <form onSubmit={submit} noValidate>
         <Stack maw={480}>
           <TextInput label="Name" required value={name} onChange={(e) => setName(e.currentTarget.value)} error={errors.name} autoFocus />
@@ -458,6 +502,17 @@ export function ClientPage() {
   const [tab, setTab] = useState<string | null>(applying ? "configure" : "overview");
   const [actions, setActions] = useState<HTMLDivElement | null>(null); // the dock's Undo, Preview and Publish go here
   const waiting = useId();
+  // issue 542: a link of Release to client; its section shows once its tab does
+  const [place, setPlace] = useState<Place | null>(null);
+  useEffect(() => {
+    const section = place?.id ? document.getElementById(place.id) : null;
+    section?.scrollIntoView({ block: "start" });
+    section?.focus({ preventScroll: true });
+  }, [place]);
+  const go = (to: Place) => {
+    setTab(to.tab);
+    setPlace({ ...to });
+  };
 
   if (client.isPending) return null;
   if (!client.data) {
@@ -586,7 +641,7 @@ export function ClientPage() {
             {c.status === "ready" && <KpiScopes clientId={id} />}
 
             {c.status === "ready" && (
-              <Stack gap="sm">
+              <Stack gap="sm" id="releases" tabIndex={-1}>
                 <Group justify="space-between">
                   <Title order={2} size="h3">
                     Releases
@@ -609,18 +664,46 @@ export function ClientPage() {
                     { key: "version", header: "Version", render: (r) => `v${r.version}` },
                     { key: "published_at", header: "Published", render: (r) => timeText(r.published_at) },
                     { key: "deployment_id", header: "Deployment", render: (r) => <Code>{r.deployment_id}</Code> },
+                    // issue 531: a release that went out unchecked, and why; no column while there is none
+                    ...(c.releases.some((r) => r.engine_check_skipped)
+                      ? [{ key: "engine_check", header: "Engine check", render: (r: ReleaseOut) => (r.engine_check_skipped ? `Not run: ${r.engine_check_skipped}` : "") }]
+                      : []),
+                    // issue 539: the build checks a person passed to let it through, and why
+                    ...(c.releases.some((r) => r.checks_passed?.length)
+                      ? [
+                          {
+                            key: "checks_passed",
+                            header: "Passed checks",
+                            render: (r: ReleaseOut) =>
+                              (r.checks_passed ?? []).map((p, i) => (
+                                <Text size="sm" key={i}>
+                                  {`${p.title}${p.step === "release" ? " (at Release to client)" : ""}: ${p.reason} (${p.by_name})`}
+                                </Text>
+                              )),
+                          },
+                        ]
+                      : []),
                     { key: "template", header: "Template", render: (r) => <SaveAsTemplate clientId={id} version={r.version} /> },
                   ]}
                 />
               </Stack>
             )}
 
-            {/* an older release can have running sites to move (#66) */}
+            {c.status === "ready" && <BuildChecks clientId={id} />}
+
+            {/* an older release can have running sites to move (#66); on any, one can be repaired or closed (#526) */}
             {/* #362: before go-live they are in the Rehearsal tab, with the rehearsal log */}
-            {c.status === "ready" && c.stage === "live" && c.releases.length > 1 && <RunningSites clientId={id} />}
+            {c.status === "ready" && c.stage === "live" && c.releases.length > 0 && <RunningSites clientId={id} />}
 
             {/* webhooks of the live release's events (issue 244): the owner sets their secrets */}
             {c.status === "ready" && c.releases.length > 0 && <Events clientId={id} />}
+
+            {/* people an assistant proposed (#559): no account or email until confirmed here */}
+            {c.status === "ready" && (
+              <Suspense fallback={null}>
+                <ProposedPeople clientId={id} stage={c.stage} />
+              </Suspense>
+            )}
 
             {/* the endpoints the connector steps name (#245); a draft's too, so they're set up before Publish */}
             {c.status === "ready" && <Connections clientId={id} />}
@@ -639,7 +722,7 @@ export function ClientPage() {
         </Tabs.Panel>
         {rehearsing && (
           <Tabs.Panel value="rehearsal">
-            <RehearsalTab clientId={id} workspaceCode={c.workspace_code} />
+            <RehearsalTab clientId={id} workspaceCode={c.workspace_code} go={go} />
           </Tabs.Panel>
         )}
         {/* the agent dock (#41); kept mounted, so a conversation survives a look at the overview */}

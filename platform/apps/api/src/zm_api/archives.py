@@ -1,0 +1,598 @@
+"""Archive a case, and restore it (issue 555).
+
+An archived case (`app.cases.archived_at`) is in no list, queue, search or open count, and nothing
+of it is deleted: its steps, files, comments and history stay, its page still opens by its link.
+Who may archive and who may restore are the flow's `controls.archive` and `controls.restore`, read
+from the live release like `controls.close`, so a change reaches every case. Unset: client admins,
+and only cases that have ended.
+
+A case archived while it runs is paused as a hold does (`case_controls.suspend_case`), and its due
+dates are written down. Restoring moves each due date on by the time it was away, so nothing is
+overdue because of it, then wakes the case; one that was on hold before stays on hold. The dates
+are counted from those written down, so a restore that failed half-way can simply be tried again.
+A wait until a date in the outside world (a lease's start) isn't moved.
+
+Archive, restore, repair and close hold the case's one lock (`endings.locked`): never two at once.
+
+Every write on a case calls `tasks.refuse_archived`. A list that forgets archived cases is the risk:
+the queries that leave them out read `archived_at is null`.
+"""
+
+import logging
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+from uuid import UUID
+
+from fastapi import Response
+from pydantic import BaseModel, ConfigDict
+from sqlalchemy import bindparam, text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from zm_api import case_controls, cases, endings, hooks, releases, start_rules, tasks, uniques
+from zm_api.context import ClientContext, ClientCtx, UserId, client_router
+from zm_api.errors import ApiError, Conflict, Forbidden, NotFound
+from zm_api.operaton import Json, time_of, time_or_none
+
+_log = logging.getLogger(__name__)
+
+Kind = Literal["archive", "restore", "junk"]
+SAID = {
+    "archive": "archive this case",
+    "restore": "restore this case",
+    "junk": "move this case to Junk",
+}
+IN_JUNK = "The case is in Junk: take it out first"
+ONLY_ENDED = "Only a case that has ended can be archived here: close it first"
+CLOSING = "The case is closing: its clean-up is running"
+DORMANT = timedelta(days=3000)
+"""A due date further off than this isn't set yet: a working-day SLA the worker still has to work
+out (`zm_worker.working_days`)."""
+PARKED = timedelta(hours=1)
+SWEEP = 200
+"""Cases one automatic pass archives at most."""
+
+
+# --- who may (pure) ------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Actor:
+    """Someone of the client, as the rules read them."""
+
+    id: UUID
+    admin: bool
+    levels: Mapping[str, int]
+    roles: Collection[str]
+    held: Collection[str] = ()
+    """The roles that are their own, not those of someone they cover for (issue 556)."""
+
+
+def control(workflow: Mapping[str, Any], flow: str, kind: str) -> Mapping[str, Any]:
+    """The flow's `controls.<kind>`; empty when it says nothing."""
+    found = tasks._flow(workflow, flow) or {}
+    return (found.get("controls") or {}).get(kind) or {}
+
+
+def named(rule: Mapping[str, Any], who: Actor, initiator: UUID | None) -> bool:
+    """The rule names the person: as a client admin (unless it says not), or in its `who`."""
+    if who.admin and rule.get("admins", True):
+        return True
+    return start_rules.admits(
+        rule.get("who") or [],
+        user_id=who.id,
+        initiator=initiator,
+        memberships=who.levels,
+        roles=who.roles,
+    )
+
+
+def may(
+    workflow: Mapping[str, Any],
+    flow: str,
+    kind: str,
+    who: Actor,
+    initiator: UUID | None,
+    values: Mapping[str, Any],
+) -> bool:
+    """Whether the flow's `controls.<kind>` lets the person act on a case with these values."""
+    rule = control(workflow, flow, kind)
+    return named(rule, who, initiator) and start_rules.holds(rule, workflow, values)
+
+
+def ever(workflow: Mapping[str, Any], who: Actor) -> bool:
+    """Whether the Archive page has anything for the person: some flow lets them archive, restore,
+    move to Junk or delete (issue 556), if only the cases they started."""
+    from zm_api import junk  # which imports this module
+
+    return any(
+        junk.may_delete(workflow, f["key"], who)
+        or any(named(control(workflow, f["key"], kind), who, who.id) for kind in SAID)
+        for f in workflow["flows"]
+    )
+
+
+async def actor(conn: AsyncConnection, user_id: UUID, me: tasks.Person | None = None) -> Actor:
+    me = me or await tasks.person(conn, user_id)
+    admin = await conn.execute(
+        text("select is_client_admin from app.users where id = :u"), {"u": user_id}
+    )
+    held = await conn.execute(
+        text("select role from app.role_holders where user_id = :u"), {"u": user_id}
+    )
+    return Actor(
+        user_id,
+        bool(admin.scalar_one_or_none()),
+        me.levels,
+        me.roles,
+        frozenset(held.scalars()),
+    )
+
+
+# --- the case ------------------------------------------------------------------------------------
+
+
+async def in_scope(ctx: ClientContext, user_id: UUID, code: str) -> tuple[tasks.Case, tasks.Person]:
+    """The case and the person; 404 when it isn't theirs to see."""
+    async with ctx.db.connect() as conn:
+        case = (await tasks._cases_by_code(conn, [code])).get(code)
+        if case is None:
+            raise NotFound("No such case")
+        me = await tasks.person(conn, user_id)
+    if not await cases.visible(ctx, user_id, case, me.levels):
+        raise NotFound("No such case")
+    return case, me
+
+
+async def _for(
+    ctx: ClientContext, user_id: UUID, kind: Kind, code: str
+) -> tuple[tasks.Case, Mapping[str, Any]]:
+    """The case and its flow's rule, for someone who may. Out of scope is 404 before any 403."""
+    case, me = await in_scope(ctx, user_id, code)
+    async with ctx.db.connect() as conn:
+        who = await actor(conn, user_id, me)
+        rules = await _rules(conn, case)
+        initiator = (
+            await conn.execute(
+                text("select created_by from app.cases where id = :c"), {"c": case.id}
+            )
+        ).scalar_one()
+        values = await uniques._current(conn, case.id)
+    if not may(rules, case.flow, kind, who, initiator, values):
+        raise Forbidden(f"You can't {SAID[kind]}")
+    return case, control(rules, case.flow, kind)
+
+
+async def _rules(conn: AsyncConnection, case: tasks.Case) -> Mapping[str, Any]:
+    own = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
+    live = await releases.active_release(conn)
+    return endings.rules_from(live and live.workflow, own, case.flow)
+
+
+# --- archive -------------------------------------------------------------------------------------
+
+
+class ArchiveIn(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    reason: case_controls.Reason
+    """Shown on the Archive page and in the case's activity."""
+
+
+class RestoreIn(BaseModel):
+    reason: case_controls.Reason | None = None
+
+
+class ArchiveOut(BaseModel):
+    code: str
+    archived: bool
+
+
+async def archive(ctx: ClientContext, user_id: UUID, code: str, body: ArchiveIn) -> ArchiveOut:
+    """Archive the case for someone who may: 404/403 as `_for`, 409 for one the flow doesn't let
+    be archived now."""
+    _, rule = await _for(ctx, user_id, "archive", code)
+    await archive_case(ctx, code, body.reason, by=user_id, running=bool(rule.get("open")))
+    return ArchiveOut(code=code, archived=True)
+
+
+async def archive_case(
+    ctx: ClientContext, code: str, reason: str, *, by: UUID | None, running: bool
+) -> None:
+    """Archive the case, without a permission check (`by` None: the system). `running`: one that
+    hasn't ended may be too, and is paused. A failure after the pause takes it back."""
+    woken: tuple[str, list[Json]] | None = None
+    try:
+        async with ctx.db.begin() as conn:
+            case = await endings.locked(conn, code)
+            tasks.refuse_archived(case)
+            open_now = await ctx.operaton.find_instances({"businessKey": code})
+            state: dict[str, Any] | None = None
+            if any(i["id"] == case.process_instance_id for i in open_now):
+                await _may_pause(ctx, case, running)
+                held = await hooks._held(conn, case.id)
+                if not held:
+                    woken = (case.process_instance_id, open_now)
+                await case_controls.suspend_case(
+                    ctx.operaton, code, case.process_instance_id, open_now
+                )
+                state = {"held": held, **await _dues(ctx, code)}
+            await conn.execute(
+                text(
+                    "update app.cases set archived_at = now(), archive_state = :s where id = :c"
+                ).bindparams(bindparam("s", type_=JSONB(none_as_null=True))),
+                {"s": state, "c": case.id},
+            )
+            await endings.record_control(conn, case.id, "archive", reason, by, "client")
+            await conn.execute(  # mail not sent yet is settled: an archived case tells nobody
+                text(
+                    "update app.notifications set sent_at = now(), suppressed_at = now()"
+                    " where case_id = :c and channel = 'email' and sent_at is null"
+                ),
+                {"c": case.id},
+            )
+    except BaseException:
+        if woken is not None:
+            await _wake_again(ctx, code, woken[0])
+        raise
+
+
+async def _may_pause(ctx: ClientContext, case: tasks.Case, running: bool) -> None:
+    status = await cases.status_of(ctx, case)
+    if status != "open":  # closed by a person reads `closed` while its clean-up still runs
+        raise Conflict(CLOSING)
+    if not running:
+        raise Conflict(ONLY_ENDED)
+
+
+async def _wake_again(ctx: ClientContext, code: str, main: str) -> None:
+    """The archive didn't happen: the case runs on."""
+    try:
+        found = await ctx.operaton.find_instances({"businessKey": code})
+        await case_controls.activate_case(ctx.operaton, main, found)
+    except ApiError:
+        _log.exception("archive: couldn't wake a case after a failed archive")
+
+
+async def _timers(ctx: ClientContext, code: str) -> list[Json]:
+    out: list[Json] = []
+    for i in await ctx.operaton.find_instances({"businessKey": code}):
+        out += await ctx.operaton.all_jobs({"processInstanceId": i["id"], "timers": "true"})
+    return out
+
+
+async def _tasks(ctx: ClientContext, code: str) -> list[Json]:
+    return await ctx.operaton.all_tasks({"processInstanceBusinessKey": code})
+
+
+async def _dues(ctx: ClientContext, code: str) -> dict[str, dict[str, str]]:
+    """Every due date of the case now, by timer and by task."""
+    return {
+        "jobs": {j["id"]: j["dueDate"] for j in await _timers(ctx, code) if j.get("dueDate")},
+        "tasks": {t["id"]: t["due"] for t in await _tasks(ctx, code) if t.get("due")},
+    }
+
+
+# --- restore -------------------------------------------------------------------------------------
+
+
+async def restore(ctx: ClientContext, user_id: UUID, code: str, body: RestoreIn) -> ArchiveOut:
+    """Bring the case back for someone who may: 404/403 as `_for`, 409 when it isn't archived, 422
+    when another case took one of its unique values meanwhile."""
+    await _for(ctx, user_id, "restore", code)
+    await restore_case(ctx, code, body.reason, by=user_id)
+    return ArchiveOut(code=code, archived=False)
+
+
+async def restore_case(
+    ctx: ClientContext, code: str, reason: str | None, *, by: UUID | None
+) -> None:
+    """Bring the case back as it was, without a permission check."""
+    async with uniques.said(ctx, by, (), "/code"), ctx.db.begin() as conn:
+        case = await endings.locked(conn, code)
+        if case.archived_at is None:
+            raise Conflict("The case isn't archived")
+        if case.junked_at is not None:
+            raise Conflict(IN_JUNK)
+        status = await uniques.ending(conn, case.id)
+        await uniques.recheck(conn, case.id, status)
+        state = (
+            await conn.execute(
+                text("select archive_state from app.cases where id = :c"), {"c": case.id}
+            )
+        ).scalar_one()
+        if state is not None:
+            await _wake(ctx, conn, case, state, datetime.now(UTC))
+            await conn.execute(
+                text(
+                    "insert into app.case_pauses (case_id, started_at, ended_at)"
+                    " values (:c, :a, greatest(now(), :a))"
+                ),
+                {"c": case.id, "a": case.archived_at},
+            )
+        await conn.execute(
+            text("update app.cases set archived_at = null, archive_state = null where id = :c"),
+            {"c": case.id},
+        )
+        await endings.record_control(conn, case.id, "restore", reason, by, "client")
+        await uniques.settle(conn, case.id, state=status)
+
+
+def moved(
+    was: str | None, now_due: str | None, created: str | None, archived: datetime, now: datetime
+) -> datetime | None:
+    """A due date moved on by the time the case was away: `was` as written down at the archive,
+    else what it is now (a timer a migration made since, moved by its own share). None: none set."""
+    for due in (was, now_due):
+        at = time_or_none(due)
+        if at is not None and at - now < DORMANT:
+            since = archived if due is was or created is None else max(archived, time_of(created))
+            return at + max(now - since, timedelta(0))
+    return None
+
+
+def date_waits(workflow: Mapping[str, Any]) -> set[str]:
+    """The ids of the wait steps that wait until a date field's date."""
+    found: set[str] = set()
+    todo: list[Any] = [workflow.get("flows", []), workflow.get("subflows", [])]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, list):
+            todo += node
+        elif isinstance(node, dict):
+            if isinstance(node.get("wait"), dict) and node["wait"].get("until"):
+                found.add(str(node.get("id")))
+            todo += node.values()
+    return found
+
+
+async def _wake(
+    ctx: ClientContext,
+    conn: AsyncConnection,
+    case: tasks.Case,
+    state: Mapping[str, Any],
+    now: datetime,
+) -> None:
+    """The paused case runs on, each due date later by the time it was away. Its timers move while
+    it is still paused, so none fires for that time; a task takes a new date only once awake."""
+    engine, main, archived = ctx.operaton, case.process_instance_id, case.archived_at
+    assert archived is not None
+    instances = await engine.find_instances({"businessKey": case.code})
+    if not any(i["id"] == main for i in instances):
+        return  # an owner ended it meanwhile
+    workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
+    waits = date_waits(workflow)
+    jobs: dict[str, datetime] = {}
+    for j in await _timers(ctx, case.code):
+        if await _activity(ctx, j) in waits:
+            continue
+        due = moved(
+            state["jobs"].get(j["id"]), j.get("dueDate"), j.get("createTime"), archived, now
+        )
+        if due is not None:
+            jobs[j["id"]] = due
+    dues = {
+        t["id"]: due
+        for t in await _tasks(ctx, case.code)
+        if (due := moved(state["tasks"].get(t["id"]), t.get("due"), t["created"], archived, now))
+    }
+    held = bool(state["held"])
+    # on hold before: awake only while its tasks take their dates, with no timer due in between
+    parked = {k: max(d, now + PARKED) for k, d in jobs.items()} if held and dues else jobs
+    for job, due in parked.items():
+        await _set_job(ctx, job, due)
+    if held and not dues:
+        return
+    await case_controls.activate_case(engine, main, instances)
+    try:
+        for task, due in dues.items():
+            await engine.set_task_due(task, due)
+    except BaseException:
+        await case_controls.suspend_case(engine, case.code, main, await _running(ctx, case.code))
+        raise
+    if held:
+        await case_controls.suspend_case(engine, case.code, main, await _running(ctx, case.code))
+        for job, due in jobs.items():
+            await _set_job(ctx, job, due)
+
+
+async def _running(ctx: ClientContext, code: str) -> list[Json]:
+    return await ctx.operaton.find_instances({"businessKey": code})
+
+
+async def _activity(ctx: ClientContext, job: Mapping[str, Any]) -> str | None:
+    """The step a timer belongs to."""
+    if not job.get("jobDefinitionId"):
+        return None
+    return (await ctx.operaton.job_definition(job["jobDefinitionId"])).get("activityId")
+
+
+async def _set_job(ctx: ClientContext, job: str, due: datetime) -> None:
+    try:
+        await ctx.operaton.set_job_due(job, due)
+    except NotFound:
+        pass  # gone meanwhile: nothing left to move
+
+
+# --- by itself -----------------------------------------------------------------------------------
+
+
+async def sweep(ctx: ClientContext, now: datetime | None = None) -> int:
+    """Archive the cases of each flow with `after_days` that ended that long ago (the worker's
+    pass); counted again from a restore, so a case brought back stays that long."""
+    now = now or datetime.now(UTC)
+    done = 0
+    async with ctx.db.connect() as conn:
+        live = await releases.active_release(conn)
+    if live is None:
+        return 0
+    for flow in live.workflow["flows"]:
+        rule = control(live.workflow, flow["key"], "archive")
+        days = rule.get("after_days")
+        if not days:
+            continue
+        ended = await _ended(ctx, flow["key"], now - timedelta(days=days), bool(rule.get("when")))
+        ripe = [c for c, v in ended.items() if start_rules.holds(rule, live.workflow, v)]
+        for code in ripe[:SWEEP]:
+            try:
+                await archive_case(
+                    ctx, code, f"Ended more than {days} days ago", by=None, running=False
+                )
+                done += 1
+            except (Conflict, NotFound):
+                continue  # reopened, archived or deleted meanwhile
+            except ApiError:
+                _log.exception("archive: couldn't archive a case by itself; tried again next pass")
+                return done
+    return done
+
+
+async def _ended(
+    ctx: ClientContext, flow: str, before: datetime, values: bool
+) -> dict[str, dict[str, Any]]:
+    """The flow's cases that ended (or came back from the archive) before `before`, oldest first,
+    with their latest values when a condition reads them."""
+    latest = (
+        "(select jsonb_object_agg(field, value) from (select distinct on (field) field, value"
+        " from app.case_values where case_id = c.id order by field, at desc, id desc) v)"
+    )
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                f"select c.code, {latest if values else 'null::jsonb'} as latest from app.cases c"
+                " join operaton.act_hi_procinst p on p.id_ = c.process_instance_id"
+                " where c.flow_key = :f and c.archived_at is null"
+                " and p.end_time_ at time zone 'UTC' < :b and not exists ("
+                "select 1 from app.case_controls r where r.case_id = c.id"
+                " and r.action = 'restore' and r.at >= :b) order by p.end_time_"
+            ),
+            {"f": flow, "b": before},
+        )
+        return {r.code: r.latest or {} for r in rows}
+
+
+# --- the Archive page ----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Record:
+    """The case's last archiving, or move to Junk (issue 556)."""
+
+    at: datetime
+    by_name: str | None
+    reason: str | None
+
+
+async def records(
+    conn: AsyncConnection, codes: Collection[str], kind: Literal["archive", "junk"] = "archive"
+) -> dict[str, Record]:
+    """Who archived each of the archived cases (or moved it to Junk), when and why, by code."""
+    at = "c.archived_at" if kind == "archive" else "c.junked_at"
+    rows = await conn.execute(
+        text(
+            f"select distinct on (c.id) c.code, {at} as at, u.name, r.reason from app.cases c"
+            " join app.case_controls r on r.case_id = c.id and r.action = :kind"
+            " left join app.users u on u.id = r.by_user"
+            f" where {at} is not null and c.code = any(:codes)"
+            " order by c.id, r.at desc, r.id desc"
+        ),
+        {"codes": sorted(codes), "kind": kind},
+    )
+    return {r.code: Record(r.at, r.name, r.reason) for r in rows}
+
+
+class ArchivedOut(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    code: str
+    flow: str
+    title: str
+    status: cases.CaseStatus
+    """How it ended; `open`: it still ran, and is paused."""
+    archived_at: datetime
+    by_name: str | None
+    """Null: archived by itself, some days after it ended."""
+    reason: str | None
+    can_restore: bool
+    can_junk: bool
+    """The user may move it to Junk (issue 556)."""
+
+
+async def listed(ctx: ClientContext, user_id: UUID) -> tuple[list[ArchivedOut], bool]:
+    """The archived cases in the user's scope, last archived first, of the flows whose cases they
+    may archive, restore or move to Junk; and whether there are more than the list's cap."""
+    async with ctx.db.connect() as conn:
+        who = await actor(conn, user_id)
+        live = await releases.active_release(conn)
+    if live is None or not ever(live.workflow, who):
+        return [], False
+    rows, more = await cases.list_cases(ctx, user_id, archived=True)
+    out = []
+    async with ctx.db.connect() as conn:
+        found = await records(conn, [r.code for r in rows])
+        by_code = await tasks._cases_by_code(conn, [r.code for r in rows])
+        owners = await conn.execute(
+            text("select code, created_by from app.cases where code = any(:c)"),
+            {"c": sorted(by_code)},
+        )
+        starters = {r.code: r.created_by for r in owners}
+        own = await tasks._workflows(conn, {c.release_version for c in by_code.values()})
+        for r in rows:
+            case, record = by_code.get(r.code), found.get(r.code)
+            if case is None or record is None:  # restored meanwhile
+                continue
+            rules = endings.rules_from(live.workflow, own[case.release_version], case.flow)
+            if not any(named(control(rules, r.flow, k), who, starters[r.code]) for k in SAID):
+                continue
+            rule = control(rules, r.flow, "restore")
+            values = await uniques._current(conn, case.id) if rule.get("when") else {}
+            out.append(
+                ArchivedOut(
+                    code=r.code,
+                    flow=r.flow,
+                    title=r.title,
+                    status=r.status,
+                    archived_at=record.at,
+                    by_name=record.by_name,
+                    reason=record.reason,
+                    can_restore=may(rules, r.flow, "restore", who, starters[r.code], values),
+                    can_junk=may(rules, r.flow, "junk", who, starters[r.code], values),
+                )
+            )
+    return out, more
+
+
+routes = client_router()
+
+
+@routes.get(
+    "/archive",
+    responses={
+        200: {"headers": {"X-Truncated": {"description": "`true`: more than 500 are archived."}}}
+    },
+)
+async def get_archive(ctx: ClientCtx, uid: UserId, response: Response) -> list[ArchivedOut]:
+    """The archived cases the user may see, last archived first, with who archived each, when and
+    why. Empty for someone no flow lets archive or restore."""
+    found, more = await listed(ctx, uid)
+    if more:
+        response.headers["X-Truncated"] = "true"
+    return found
+
+
+@routes.post("/cases/{code}/archive")
+async def post_archive(code: str, body: ArchiveIn, ctx: ClientCtx, uid: UserId) -> ArchiveOut:
+    """Take the case out of every list, queue, search and open count, with a reason; nothing of it
+    is deleted. 403 unless the live release's `controls.archive` admits the user, 409 for a case
+    that still runs when the flow archives ended cases only."""
+    return await archive(ctx, uid, code, body)
+
+
+@routes.post("/cases/{code}/restore")
+async def post_restore(code: str, body: RestoreIn, ctx: ClientCtx, uid: UserId) -> ArchiveOut:
+    """Bring an archived case back as it was, its deadlines later by the time it was away. 403
+    unless the live release's `controls.restore` admits the user, 422 when another case took one
+    of its unique values meanwhile."""
+    return await restore(ctx, uid, code, body)

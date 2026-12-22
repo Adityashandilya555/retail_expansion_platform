@@ -40,7 +40,7 @@ from zm_api import settings
 from zm_api.auth import RateLimit
 from zm_api.context import OwnerCtx, PlatformRegistry, owner_router
 from zm_api.errors import BadRequest, NotFound, ServiceUnavailable, TooManyRequests, Unauthorized
-from zm_api.owner_tokens import TokenOwner
+from zm_api.owner_tokens import MayCreateIn, TokenOwner
 
 SCOPE = "mcp"
 ACCESS_PREFIX = "zmoat_"
@@ -128,6 +128,8 @@ class AssistantOut(BaseModel):
     """Where its sign-ins return to, e.g. `claude.ai`."""
     created_at: datetime
     last_used_at: datetime | None
+    may_create_clients: bool = False
+    """It may create a client without asking (issue 559); off until the owner turns it on."""
 
 
 class Store(Protocol):
@@ -143,6 +145,7 @@ class Store(Protocol):
     async def verify(self, access_hash: str) -> TokenOwner | None: ...
     async def assistants(self, owner_id: UUID) -> list[AssistantOut]: ...
     async def revoke_for_owner(self, owner_id: UUID, grant_id: UUID) -> bool: ...
+    async def let_create(self, owner_id: UUID, grant_id: UUID, may: bool) -> bool: ...
 
 
 _TOKENS = "platform.mcp_oauth_tokens"
@@ -296,8 +299,9 @@ class SqlStore:
             row = (
                 await conn.execute(
                     text(
-                        "select g.id, o.id, o.email::text"
+                        "select g.id, o.id, o.email::text, c.name, g.may_create_clients"
                         f" from {_TOKENS} t join {_GRANTS} g on g.id = t.grant_id"
+                        " join platform.mcp_oauth_clients c on c.id = g.client_id"
                         " join platform.owners o on o.id = g.owner_id"
                         " where t.token_hash = :hash and t.kind = 'access'"
                         " and t.expires_at > now() and g.revoked_at is null"
@@ -315,13 +319,14 @@ class SqlStore:
                 ),
                 {"id": row[0]},
             )
-        return TokenOwner(row[1], row[2], row[0])
+        return TokenOwner(row[1], row[2], row[0], row[3], row[4])
 
     async def assistants(self, owner_id: UUID) -> list[AssistantOut]:
         async with self.platform.engine().connect() as conn:
             rows = await conn.execute(
                 text(
-                    "select g.id, c.name, c.redirect_uris, g.created_at, g.last_used_at"
+                    "select g.id, c.name, c.redirect_uris, g.created_at, g.last_used_at,"
+                    " g.may_create_clients"
                     f" from {_GRANTS} g join platform.mcp_oauth_clients c on c.id = g.client_id"
                     " where g.owner_id = :owner and g.revoked_at is null"
                     " order by g.created_at desc"
@@ -335,6 +340,7 @@ class SqlStore:
                     redirect_hosts=_hosts(r[2]),
                     created_at=r[3],
                     last_used_at=r[4],
+                    may_create_clients=r[5],
                 )
                 for r in rows
             ]
@@ -347,6 +353,17 @@ class SqlStore:
                     " and owner_id = :owner and revoked_at is null returning id"
                 ),
                 {"id": grant_id, "owner": owner_id},
+            )
+            return found.first() is not None
+
+    async def let_create(self, owner_id: UUID, grant_id: UUID, may: bool) -> bool:
+        async with self.platform.engine().begin() as conn:
+            found = await conn.execute(
+                text(
+                    f"update {_GRANTS} set may_create_clients = :may where id = :id"
+                    " and owner_id = :owner and revoked_at is null returning id"
+                ),
+                {"may": may, "id": grant_id, "owner": owner_id},
             )
             return found.first() is not None
 
@@ -648,6 +665,21 @@ async def decide(
 async def list_assistants(request: Request, owner: OwnerCtx) -> list[AssistantOut]:
     """The assistants the calling owner approved and hasn't revoked, newest first."""
     return await store(request).assistants(owner.owner_id)
+
+
+@routes.patch("/assistants/{grant_id}", status_code=204)
+async def set_assistant_right(
+    grant_id: UUID, body: MayCreateIn, request: Request, owner: OwnerCtx
+) -> None:
+    """Whether a signed-in assistant may create clients without asking (issue 559); it goes with
+    the sign-in, so allowing the assistant again after signing it out starts at off."""
+    if not await store(request).let_create(owner.owner_id, grant_id, body.may_create_clients):
+        raise NotFound("No such assistant")
+    _log.info(
+        "mcp oauth assistant may%s create clients",
+        "" if body.may_create_clients else " not",
+        extra={"owner": str(owner.owner_id), "grant": str(grant_id)},
+    )
 
 
 @routes.delete("/assistants/{grant_id}", status_code=204)

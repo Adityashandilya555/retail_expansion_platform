@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
-from zm_api import cases, tasks
+from zm_api import cases, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonError, variables
@@ -563,6 +563,7 @@ async def preview(
 ) -> RepairPreviewOut:
     """The confirmation screen: what would be cancelled and started. Changes nothing."""
     case = await _case_for(ctx, actor, kind, code)
+    tasks.refuse_archived(case)
     found = await plan(ctx, case, action, stage, branches)
     return RepairPreviewOut(cancels=found.cancels, starts=found.starts, notes=found.notes)
 
@@ -580,7 +581,8 @@ async def repair(
     with its message and nothing recorded. One at a time per case: the case is read again once
     the lock is held, so a second submit sees what the first did."""
     case = await _case_for(ctx, actor, kind, code)
-    async with ctx.db.begin() as conn:
+    who = actor if kind == "client" else None
+    async with uniques.said(ctx, who, (), "/stage"), ctx.db.begin() as conn:
         await conn.execute(
             text("select pg_advisory_xact_lock(hashtext('zm_repair:' || cast(:c as text)))"),
             {"c": str(case.id)},  # asyncpg binds `cast(.. as text)` as str
@@ -588,14 +590,18 @@ async def repair(
         case = (await tasks._cases_by_code(conn, [code])).get(code)
         if case is None:
             raise NotFound("No such case")
+        tasks.refuse_archived(case)
         found = await plan(
             ctx, case, body.action, body.stage, body.branches, restart_running=restart_running
         )
+        if found.action == "reopen":  # #481: another case may have taken its values meanwhile
+            await uniques.recheck(conn, case.id)
         annotation = f"Repaired by {kind} {actor}: {body.reason}"[:500]
         now = case.process_instance_id
         try:
             if found.action == "reopen":
                 now = await _reopen(ctx, case, found)
+                await uniques.settle(conn, case.id, locked=True)
             else:
                 await ctx.operaton.modify(found.instance_id, found.instructions, annotation)
         except OperatonError as e:

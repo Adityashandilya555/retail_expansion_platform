@@ -33,7 +33,7 @@ function api(routes: Record<string, Handler>): string[] {
 }
 
 const NO_CHANGES = { added: [], removed: [], changed: [] };
-const NO_DIFF = { stages: NO_CHANGES, tasks: NO_CHANGES, fields: NO_CHANGES, rules: NO_CHANGES, brief: NO_CHANGES, blocks: [], theme: null, accent: null };
+const NO_DIFF = { groups: [], stages: NO_CHANGES, tasks: NO_CHANGES, fields: NO_CHANGES, rules: NO_CHANGES, brief: NO_CHANGES, blocks: [], theme: null, accent: null };
 
 /** An owner signed in with the refresh cookie, a quartz draft for the client (valid, unchanged vs
  * live), plus `routes`. */
@@ -48,7 +48,10 @@ const signedInApi = (routes: Record<string, Handler>) =>
     [`GET /owner/clients/${ID}/draft/diff`]: () => json(NO_DIFF),
     [`GET /owner/clients/${ID}/draft/validate`]: () => json([]),
     [`GET /owner/clients/${ID}/draft/decisions`]: () => json([]),
+    [`GET /owner/clients/${ID}/draft/unique-clashes`]: () => json([]),
+    [`GET /owner/clients/${ID}/draft/dropped-flows`]: () => json({ flows: [], targets: [], can_delete: false }),
     [`GET /owner/clients/${ID}/draft/moves`]: () => json({ moves: [], problems: [] }),
+    [`GET /owner/clients/${ID}/checks`]: () => json({ checks: [], settings: [] }),
     [`GET /owner/clients/${ID}/migration`]: () => json({ to_version: null, releases: [] }),
     [`GET /owner/clients/${ID}/migration/moves`]: () => json([]),
     [`GET /owner/clients/${ID}/release-change`]: () => json({ to_version: null, older: [], change: null, moves: [] }),
@@ -128,6 +131,7 @@ test("an owner signs in with the keyboard only and lands on the clients list", a
     "POST /owner/auth/login": () => json(TOKEN),
     "GET /owner/me": (r) => (r.headers.get("authorization") === "Bearer o1" ? json(OWNER) : problem(401)),
     "GET /owner/clients": () => json([]),
+    "GET /owner/client-proposals": () => json([]),
   });
   renderAt("/");
   expect(await screen.findByRole("heading", { level: 1, name: "Owner console" })).toBeDefined();
@@ -138,7 +142,9 @@ test("an owner signs in with the keyboard only and lands on the clients list", a
   await user.keyboard("long-password{Enter}");
   expect(await screen.findByRole("heading", { name: "Clients" })).toBeDefined();
   expect(await screen.findByText("No clients yet")).toBeDefined();
-  expect(calls).toEqual(["POST /owner/auth/refresh", "POST /owner/auth/login", "GET /owner/me", "GET /owner/clients", "GET /owner/change-requests"]);
+  // the proposals' part of the page loads by itself, so it asks last
+  const asked = ["POST /owner/auth/refresh", "POST /owner/auth/login", "GET /owner/me", "GET /owner/clients", "GET /owner/change-requests", "GET /owner/client-proposals"];
+  await waitFor(() => expect(calls).toEqual(asked));
 });
 
 test("a wrong password shows a generic error", async () => {
@@ -412,6 +418,29 @@ test("when ready, Publish v1 asks first, then v1 appears in the releases list", 
   expect(calls.filter((c) => c === `POST /owner/clients/${ID}/publish`)).toHaveLength(1);
 });
 
+test("issue 531: a release published without the engine check says why in the releases list", async () => {
+  const release = (version: number, why: string | null) =>
+    ({ version, deployment_id: `dep-${version}`, published_at: AT, published_by: OWNER.id, engine_check_skipped: why });
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () =>
+      json(detail({ status: "ready", steps: steps(allDone), last_release: 2, releases: [release(2, "Launch is today"), release(1, null)] })),
+  });
+  renderAt(`/clients/${ID}`);
+  const releases = await screen.findByRole("table", { name: "Releases" });
+  expect(within(releases).getByRole("columnheader", { name: "Engine check" })).toBeDefined();
+  expect(within(releases).getAllByText(/^Not run/).map((e) => e.textContent)).toEqual(["Not run: Launch is today"]);
+});
+
+test("issue 539: a release a check was passed for keeps who passed it and why in the releases list", async () => {
+  const passed = { step: "release" as const, rule: "paths_proved", title: "Paths not proved", summary: "1 path", problems: 1, reason: "Tried by hand", by_name: "Adi", passed_at: AT };
+  const release = { version: 1, deployment_id: "dep-1", published_at: AT, published_by: OWNER.id, checks_passed: [passed] };
+  signedInApi({ [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 1, releases: [release] })) });
+  renderAt(`/clients/${ID}`);
+  const releases = await screen.findByRole("table", { name: "Releases" });
+  expect(within(releases).getByRole("columnheader", { name: "Passed checks" })).toBeDefined();
+  expect(within(releases).getByText("Paths not proved (at Release to client): Tried by hand (Adi)")).toBeDefined();
+});
+
 test("publishing an unchanged draft says so, not as an error", async () => {
   const v1 = { version: 1, deployment_id: "dep-1", published_at: AT, published_by: OWNER.id };
   signedInApi({
@@ -505,25 +534,25 @@ test("the Publish dialog says what changes against the live release, and offers 
     [`GET /owner/clients/${ID}/draft/diff`]: () =>
       json({
         ...NO_DIFF,
-        fields: { added: ["store_size"], removed: ["fax"], changed: ["site_name"] },
-        stages: { added: [], removed: [], changed: ["store_launch.bd_qualification"] },
-        blocks: ["home"],
-        theme: { live: "quartz", draft: "warm" },
+        // issue 538: every change in the API's words, by group
+        groups: [
+          { key: "people", title: "People and access", lines: ["Role “COO”: department BD → Legal", "Flow “Sites”: withdraw: allowed to Legal L2 → the COO role"] },
+          { key: "forms", title: "Forms", lines: ["Field added: Store size"] },
+        ],
+        fields: { added: ["store_size"], removed: [], changed: [] },
       }),
   });
   renderAt(`/clients/${ID}`);
   const { dialog } = await openPublish();
 
-  const changes = await within(dialog).findByRole("list", { name: "Changes since v1" });
-  const lines = within(changes)
-    .getAllByRole("listitem")
-    .map((li) => li.textContent);
-  expect(lines).toEqual([
-    "Fields: added store_size; changed site_name; removed fax",
-    "Stages: changed store_launch.bd_qualification",
-    "Pages with changed blocks: home",
-    "Theme: quartz → warm",
-  ]);
+  const changes = await within(dialog).findByRole("group", { name: "Changes since v1" });
+  const lines = (title: string) =>
+    within(within(changes).getByRole("list", { name: title }))
+      .getAllByRole("listitem")
+      .map((li) => li.textContent);
+  expect(lines("People and access")).toEqual(["Role “COO”: department BD → Legal", "Flow “Sites”: withdraw: allowed to Legal L2 → the COO role"]);
+  expect(lines("Forms")).toEqual(["Field added: Store size"]);
+  expect(within(changes).queryByRole("list", { name: "Deadlines" })).toBeNull();
   expect(within(dialog).getByText(/^New sites start on v2\./)).toBeDefined();
   // issue 333: running sites follow the release unless the owner unchecks it
   expect(within(dialog).getByRole("checkbox", { name: "Move running sites to this release" })).toHaveProperty("checked", true);
@@ -1133,3 +1162,20 @@ test("the owner repairs any case by its code, with the stages of the case's own 
   await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
   await waitFor(() => expect(sent).toEqual({ action: "reopen", stage: "legal", reason: "Closed by mistake" }));
 }, 20000);
+
+test("issue 542: a check that stops Release opens the section it is fixed in", async () => {
+  const check = { rule: "event_secret_unset", title: "Events with no secret", phase: 9, phase_name: "Release", stops: true, passable: true, problems: ["The event \"Signed\" has no secret"], seen: "s", passed: [] };
+  const release = { version: 1, deployment_id: "dep-1", published_at: AT, published_by: OWNER.id };
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", stage: "rehearsal", steps: steps(allDone), releases: [release] })),
+    [`GET /owner/clients/${ID}/checks`]: () => json({ checks: [check], settings: [] }),
+    [`GET /owner/clients/${ID}/events`]: () => json([{ key: "signed", label: "Signed", path: "/hooks/x/signed", secret_kind: null, secret_set_at: null }]),
+  });
+  const user = userEvent.setup();
+  renderAt(`/clients/${ID}`);
+  await user.click(await screen.findByRole("tab", { name: "Rehearsal" }));
+  await user.click(await screen.findByRole("button", { name: "Release…" }));
+  await user.click(await screen.findByRole("button", { name: "Open Events" }));
+  await vi.waitFor(() => expect(document.activeElement?.id).toBe("events"));
+  expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+});

@@ -1,0 +1,431 @@
+"""What Release to client asks besides the build checks (issue 542), for `zm_api.checks`.
+
+`gaps` finds, on a client still in rehearsal: nothing published, a draft Publish would make a new
+version of, no full case run on the published release, a level or role a step needs that no real
+person has, and an event nobody can send. They stop only Release (`Rule.release_only`): a Publish
+never waits for them, and a live client has none.
+
+- **Unpublished**: the draft is compiled as Publish would and its digest compared with the live
+  release's. A change that alone makes no new version (some settings, issue 573) can't be
+  published, so it never stops Release; it is named as advice.
+- **A full case**: started by a person on the published release, and `completed` in the engine
+  without a repair. Not counted: sample and imported cases (placed part of the way), cases moved
+  from an older release, those another case or a schedule opened, and closed or withdrawn ones.
+- **Real people**: anyone not marked `rehearsal` and not deactivated; Release removes the rest.
+- **Email**: the worker reports which of its mail settings are missing (issue 472). With them set,
+  a rehearsal still sends nothing, so that is said, never that email works.
+
+A failed read raises, so Release is refused; only `strict=False` (what an agent or the console's
+draft page reads) answers without the engine.
+"""
+
+import hashlib
+import json
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from zm_api import drafts, hooks, outbox, releases
+from zm_api.context import ClientContext
+from zm_api.errors import ApiError
+from zm_api.operaton import OperatonError
+from zm_schema import Gap, flat_stages, picks
+from zm_schema import approvals as policy
+from zm_schema.blocks import stage_steps, tasks_in
+from zm_schema.groups import REGION_SEP
+
+Doc = Mapping[str, Any]
+BATCH = 500
+"""Cases whose status one engine call reads."""
+SHOWN = 3
+"""Uses or changes a message spells out before it counts the rest."""
+
+
+def _gap(rule: str, path: str, message: str, name: str = "", about: str = "") -> Gap:
+    return Gap(rule, "warning", path, message, "", name, about)
+
+
+async def gaps(
+    conn: AsyncConnection,
+    ctx: ClientContext,
+    live: releases.ReleaseRow | None,
+    doc: Doc,
+    draft: dict[str, Any] | None,
+    *,
+    strict: bool,
+) -> list[Gap]:
+    """`doc`: the live release's workflow, as the checks read it."""
+    if live is None:
+        return [
+            _gap("not_published", "", "Nothing is published yet, so the client would have no app")
+        ]
+    found = _unpublished(ctx.client.slug, live, draft, await releases.published_fields(conn))
+    try:
+        ran = await full_case(conn, ctx, live.version)
+        why = f"No case started on v{live.version} was run to its end"
+    except OperatonError:
+        if strict:
+            raise
+        ran, why = False, "The engine didn't answer, so no full case can be seen now"
+    if not ran:
+        found.append(
+            _gap(
+                "rehearsal_case",
+                "",
+                f"{why}. Start one in the app as a test user and finish every step; sample,"
+                " imported, repaired, closed and withdrawn cases don't count",
+            )
+        )
+    found += needs(doc, await real_people(conn))
+    for event in doc.get("events") or []:
+        if await hooks._sealed(conn, event["key"]) is None:
+            found.append(
+                _gap(
+                    "event_secret_unset",
+                    f"events.{event['key']}",
+                    f'The event "{event["label"]}" has no secret, so whatever sends it is refused',
+                    event["label"],
+                )
+            )
+    found.append(_email(await outbox.missing_settings(conn)))
+    return found
+
+
+def _email(missing: list[str] | None) -> Gap:
+    """`missing`: what the worker lacks to send mail; None until its first pass (issue 472)."""
+    if missing:
+        return _gap(
+            "email_unset",
+            "",
+            f"Email isn't set up: the worker lacks {', '.join(missing)}. Invites and notices wait"
+            " unsent; each invite's link is shown once, to pass on by hand",
+            ", ".join(missing),
+        )
+    return _gap(
+        "email_unchecked",
+        "",
+        "Whether email works can't be seen from here: a rehearsal sends none. After Release,"
+        " check that the first invite arrives; its link is also shown once, to pass on by hand",
+    )
+
+
+# --- the draft ------------------------------------------------------------------------------------
+
+
+def _unpublished(
+    slug: str,
+    live: releases.ReleaseRow,
+    draft: dict[str, Any] | None,
+    published: list[dict[str, Any]],
+) -> list[Gap]:
+    from zm_api import preview  # it reads publish, which reads the checks
+
+    if draft is None:
+        return []
+    try:
+        _, release = preview._compiled(slug, draft, published)
+        if release.digest() == live.sha256:
+            return _only_settings(live, draft)
+        why, about = "Publish them, or undo them", release.digest()
+    except (ApiError, AttributeError, KeyError, TypeError, ValueError):  # a draft in no shape
+        why = "They can't be published as they are: fix them, or undo them"
+        about = hashlib.sha256(json.dumps(draft, sort_keys=True).encode()).hexdigest()
+    message = f"The draft has changes that v{live.version} doesn't. {why}"
+    return [_gap("draft_unpublished", "", message, about=about)]
+
+
+def _only_settings(live: releases.ReleaseRow, draft: dict[str, Any]) -> list[Gap]:
+    """The draft makes the same release, but isn't the same document. The brief never is: it is
+    not compiled, and the checks read the draft's."""
+    same = {**draft, "brief": live.workflow.get("brief") or {}}
+    lines = [line for g in drafts.diff(live.workflow, same).groups for line in g.lines]
+    if not lines:
+        return []
+    more = f"; and {len(lines) - SHOWN} more" if len(lines) > SHOWN else ""
+    return [
+        _gap(
+            "draft_settings",
+            "",
+            "Publish makes no new version for these changes alone, so the client starts without"
+            f" them: {'; '.join(lines[:SHOWN])}{more}",
+        )
+    ]
+
+
+# --- the rehearsal --------------------------------------------------------------------------------
+
+
+async def full_case(conn: AsyncConnection, ctx: ClientContext, version: int) -> bool:
+    rows = await conn.execute(
+        text(
+            "select c.process_instance_id from app.cases c"
+            " where c.release_version = :v and c.started_version = :v"
+            " and c.import_id is null and c.imported_ref is null"
+            " and not exists (select 1 from app.case_repairs r where r.case_id = c.id)"
+            " and not exists (select 1 from app.case_links l where l.child_case_id = c.id)"
+            " and not exists (select 1 from app.users u where u.id = c.created_by and u.is_system)"
+            " order by c.created_at"
+        ),
+        {"v": version},
+    )
+    ids = [str(i) for i in rows.scalars()]
+    for at in range(0, len(ids), BATCH):
+        said = await ctx.operaton.history_variables(ids[at : at + BATCH], ["case_status"])
+        if any(v.get("value") == "completed" for v in said):
+            return True
+    return False
+
+
+# --- real people ----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Person:
+    id: UUID
+    levels: Mapping[str, tuple[int, str | None]]
+    """Department -> level and region."""
+    roles: frozenset[str] = frozenset()
+    manager: UUID | None = None
+
+
+Fits = Callable[[Person], bool]
+
+
+async def real_people(conn: AsyncConnection) -> list[Person]:
+    """Who is still there after Release: someone invited counts, since they hold their level once
+    they accept."""
+    real = "u.status <> 'deactivated' and not u.rehearsal and not u.is_system"
+    levels: dict[UUID, dict[str, tuple[int, str | None]]] = {}
+    for row in await conn.execute(
+        text(
+            "select m.user_id, m.department, m.level, m.region from app.memberships m"
+            f" join app.users u on u.id = m.user_id where {real}"
+        )
+    ):
+        levels.setdefault(row.user_id, {})[row.department] = (row.level, row.region)
+    roles: dict[UUID, set[str]] = {}
+    for row in await conn.execute(
+        text(
+            "select h.user_id, h.role from app.role_holders h"
+            f" join app.users u on u.id = h.user_id where {real}"
+        )
+    ):
+        roles.setdefault(row.user_id, set()).add(row.role)
+    people = await conn.execute(text(f"select u.id, u.reports_to from app.users u where {real}"))
+    return [
+        Person(p.id, levels.get(p.id, {}), frozenset(roles.get(p.id, ())), p.reports_to)
+        for p in people
+    ]
+
+
+@dataclass
+class _Need:
+    fits: Fits
+    count: int = 1
+    uses: list[str] = field(default_factory=list)
+
+
+class _Needs:
+    """Who the workflow's steps go to, by a name people know."""
+
+    def __init__(self, doc: Doc, people: Sequence[Person]) -> None:
+        self.doc, self.people = doc, people
+        org = doc["org"]
+        self.departments = {d["key"]: d for d in org["departments"]}
+        self.regions = {r["key"]: r["name"] for r in org.get("regions") or []}
+        self.roles = {r["key"]: r["name"] for r in org.get("roles") or []}
+        self.by_id = {p.id: p for p in people}
+        self.found: dict[str, _Need] = {}
+
+    def want(self, who: tuple[str, Fits], use: str, count: int = 1) -> None:
+        name, fits = who
+        need = self.found.setdefault(name, _Need(fits))
+        need.count = max(need.count, count)
+        if use not in need.uses:
+            need.uses.append(use)
+
+    # who
+
+    def level(
+        self, department: str, n: int, above: bool = False, region: str | None = None
+    ) -> tuple[str, Fits]:
+        d = self.departments.get(department, {"name": department, "levels": []})
+        more = above and any(lv["n"] > n for lv in d["levels"])
+        name = f"{d['name']} L{n}" + (" or above" if more else "")
+        name += f" in {self.regions.get(region, region)}" if region else ""
+
+        def fits(p: Person) -> bool:
+            at, where = p.levels.get(department, (0, None))
+            return (at == n or (above and at > n)) and (region is None or where == region)
+
+        return name, fits
+
+    def role(self, key: str) -> tuple[str, Fits]:
+        return f'Role "{self.roles.get(key, key)}"', lambda p: key in p.roles
+
+    def group(self, group: str) -> tuple[str, Fits]:
+        """A rule table's `group` output: a level or a role."""
+        if group.startswith("role__"):
+            return self.role(group.removeprefix("role__"))
+        base, _, region = group.partition(REGION_SEP)
+        department, _, n = base.rpartition("__L")
+        return self.level(department, int(n), region=region or None)
+
+    def any_of(self, who: Iterable[tuple[str, Fits]]) -> tuple[str, Fits]:
+        each = list(dict(who).items())
+        return " or ".join(n for n, _ in each), lambda p: any(f(p) for _, f in each)
+
+    def managed(self, who: tuple[str, Fits], up: int) -> tuple[str, Fits]:
+        name, fits = who
+
+        def has(p: Person) -> bool:
+            at: Person | None = p
+            for _ in range(up):
+                at = self.by_id.get(at.manager) if at and at.manager else None
+            return at is not None and fits(p)
+
+        return f"{name} with a {'manager' if up == 1 else 'manager who has a manager'}", has
+
+    def entry(self, entry: Doc) -> tuple[str, Fits]:
+        """One entry of who a field may pick. In the case's region: any region will do."""
+        if "role" in entry:
+            return self.role(entry["role"])
+        if "department" not in entry:
+            return "Somebody in a region", lambda p: any(r for _, r in p.levels.values())
+        key = entry["department"]
+        name, fits = self.level(key, entry.get("level", 1), entry.get("or_above", True))
+        if not entry.get("region_from"):
+            return name, fits
+        return f"{name} in a region", lambda p: fits(p) and bool(p.levels[key][1])
+
+    # what
+
+    def performer(self, p: Doc, use: str) -> None:
+        """A step done by the case's starter or by a picked person needs what those need."""
+        if "department" in p:
+            self.want(self.level(p["department"], p["level"], p.get("or_above", False)), use)
+        elif "role" in p:
+            self.want(self.role(p["role"]), use)
+
+    def deadlines(self, sla: Any, at: tuple[str, int] | None, use: str) -> None:
+        """`at`: the step's own level, for `next_level`."""
+        for late in (sla or {}).get("escalate") or []:
+            self.escalation(late["to"], at, f"the deadline of {use}")
+
+    def escalation(
+        self, to: Any, at: tuple[str, int] | None, use: str, above: bool = False
+    ) -> None:
+        """`above`: by hand, a level's escalation goes to the levels above it too."""
+        if to == "next_level":
+            levels = self.departments[at[0]]["levels"] if at and at[0] in self.departments else []
+            up = min((lv["n"] for lv in levels if at and lv["n"] > at[1]), default=None)
+            if at and up is not None:
+                self.want(self.level(at[0], up, above), use)
+        elif to == "holders_manager":
+            self.want(self.managed(("Somebody", lambda _: True), 1), use)
+        elif isinstance(to, Mapping):
+            self.performer({**to, "or_above": above}, use)
+
+    def approver(self, flow: Doc, link: Doc, use: str) -> None:
+        a, count = policy.approver(link), policy.needed(link)
+        starts = self.any_of(self.starters(flow))
+        if "region_from" in a:
+            for region in self.regions:
+                self.want(self.level(a["department"], a["level"], region=region), use, count)
+        elif "department" in a:
+            self.want(self.level(a["department"], a["level"]), use, count)
+        elif "relative" in a:
+            department = policy.start_department(flow)
+            if department is not None:
+                for n in self.above_starters(flow, department, a["up"]):
+                    self.want(self.level(department, n), use, count)
+        elif "rule" in a:
+            for row in self.doc["rules"][a["rule"]]["rows"]:
+                self.want(self.group(str(row["then"][a["output"]])), use, count)
+        elif "manager_of" in a:
+            if back := a.get("fallback"):
+                self.want(self.level(back["department"], back["level"]), use, count)
+            else:
+                who = starts if a["manager_of"] == "initiator" else self.picked(a["manager_of"])
+                self.want(self.managed(who, a.get("up", 1)), use)
+
+    def picked(self, key: str) -> tuple[str, Fits]:
+        entries = picks.entries(self.doc["fields"].get(key, {}).get("pick_from"))
+        return self.any_of(map(self.entry, entries)) if entries else ("Somebody", lambda _: True)
+
+    def starters(self, flow: Doc) -> list[tuple[str, Fits]]:
+        return [
+            self.level(p["department"], p["level"], p.get("or_above", False))
+            if "department" in p
+            else self.role(p["role"])
+            for p in flow["start"]["performers"]
+            if "department" in p or "role" in p
+        ]
+
+    def above_starters(self, flow: Doc, department: str, up: int) -> list[int]:
+        """The levels `up` above whoever starts the flow: the levels it names, and those its real
+        starters have."""
+        levels = {lv["n"] for lv in self.departments[department]["levels"]}
+        starts = self.any_of(self.starters(flow))[1]
+        mine = {p["level"] for p in flow["start"]["performers"] if "department" in p}
+        mine |= {
+            p.levels[department][0] for p in self.people if department in p.levels and starts(p)
+        }
+        return sorted({n + up for n in mine} & levels)
+
+    def flow(self, flow: Doc) -> None:
+        if starters := self.starters(flow):  # any of them will do
+            self.want(self.any_of(starters), f"starting {flow['name']}")
+        steps = [t for s in flat_stages(self.doc, flow) for t in tasks_in(stage_steps(s))]
+        steps += [b["step"] for b in flow.get("broadcasts") or []]
+        by_hand = flow.get("escalate_to") or []
+        for t in steps:
+            use, p = f'step "{t["name"]}"', t["performer"]
+            self.performer(p, use)
+            own = (p["department"], p["level"]) if "department" in p else None
+            self.deadlines(t.get("sla"), own, use)
+            ranks = [own]
+            approval = t.get("approval") or {}
+            for link in approval.get("chain") or []:
+                self.approver(flow, link, f"approval of {use}")
+                fixed = policy.dept_level(link)
+                ranks.append((fixed["department"], fixed["level"]) if fixed else None)
+                self.deadlines(approval.get("sla"), ranks[-1], f"approval of {use}")
+            if "next_level" in by_hand:
+                for at in ranks:
+                    self.escalation("next_level", at, f"escalating {use}", above=True)
+        for to in by_hand:
+            if to != "next_level":
+                self.escalation(to, None, f"escalations in {flow['name']}", above=True)
+
+
+def needs(doc: Doc, people: Sequence[Person]) -> list[Gap]:
+    """`real_person`: each level and role the workflow's steps go to, by performer, approval,
+    escalation or a person field's choice, that no real person has. Who only may hold, withdraw,
+    repair, reassign or correct is left out: no case waits for them."""
+    all_ = _Needs(doc, people)
+    for flow in doc["flows"]:
+        all_.flow(flow)
+    for key, f in (doc.get("fields") or {}).items():
+        if f.get("pick_from") and not f.get("hidden"):
+            all_.want(all_.picked(key), f'picking "{f.get("label") or key}"')
+    out = []
+    for name, need in all_.found.items():
+        have = sum(need.fits(p) for p in people)
+        if have >= need.count:
+            continue
+        more = f" and {len(need.uses) - SHOWN} more" if len(need.uses) > SHOWN else ""
+        uses = ", ".join(need.uses[:SHOWN]) + more
+        lacks = (
+            "has no real person"
+            if need.count == 1
+            else f"needs {need.count} real people and has {have}"
+        )
+        # `about`: every use, so one behind the "and 2 more" asks again too
+        about = "\n".join(need.uses)
+        out.append(_gap("real_person", "people", f"{name} {lacks}: {uses}", name, about))
+    return out

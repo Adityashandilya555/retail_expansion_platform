@@ -15,7 +15,7 @@ lists the flow's lookups and list-backed selects read get sample rows under the 
 
 import random
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
@@ -39,6 +39,7 @@ from zm_api.errors import (
 from zm_api.people import Name, UserOut
 from zm_api.users import seed_users
 from zm_schema.blocks import stage_steps, tasks_in
+from zm_schema.uniques import Rule, fingerprint, rules_for
 
 NOT_REHEARSAL = "Only a client in rehearsal has a rehearsal cast"
 
@@ -306,6 +307,36 @@ def planned_site(
     return p
 
 
+def told_apart(
+    workflow: Mapping[str, Any],
+    planned: list[imports.Planned],
+    rules: Sequence[Rule],
+    taken: Mapping[tuple[str, str], str],
+) -> None:
+    """Made-up values repeat: a sample whose unique value (#481) another sample or a case already
+    has gets its own, by its ref in the rule's first text field, or goes without one."""
+    defs = workflow.get("fields", {})
+    for rule in rules:
+        if rule.on_clash != "refuse":
+            continue
+        used: set[str] = set()
+        for p in planned:
+            value = fingerprint(rule, p.values)
+            if value is None:
+                continue
+            if value in used or (rule.id, value) in taken:
+                words = next((f for f in rule.fields if defs[f]["type"] in TEXTS), None)
+                if words is None:
+                    p.values.pop(rule.fields[0])
+                    continue
+                p.values[words] = p.plan.ref
+                value = fingerprint(rule, p.values) or value
+            used.add(value)
+
+
+TEXTS = ("text", "textarea")
+
+
 class SitesIn(BaseModel):
     flow: str
     count: int = Field(20, ge=1, le=50)
@@ -404,6 +435,11 @@ async def add_samples(client_id: UUID, body: SitesIn, ctx: RehearsalClient) -> i
         for m in sorted(mocks, key=lambda c: c.n)
     ]
     imports.with_formulas(rel.forms, planned)
+    binding = rules_for(wf, body.flow)
+    if binding:
+        async with ctx.db.connect() as conn:
+            taken = await imports._taken(conn, planned, binding)
+        told_apart(wf, planned, binding, taken)
     imported = failed = 0
     errors: list[str] = []
     for p in planned:
@@ -427,7 +463,7 @@ async def add_samples(client_id: UUID, body: SitesIn, ctx: RehearsalClient) -> i
 @routes.post("/clients/{client_id}/rehearsal/sites/{import_id}/undo")
 async def undo_samples(client_id: UUID, import_id: UUID, ctx: RehearsalClient) -> lists.Count:
     """The batch's cases gone from the app and the engine, its list rows deactivated: the Sites
-    import's Undo, done as the test client admin (409 once a case has had a step done)."""
+    import's Undo, done as the test client admin, whatever was done on them since."""
     if not await sample_batches(ctx, import_id):
         raise NotFound("No such sample batch")
     admin = await test_admin(ctx)

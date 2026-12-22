@@ -27,7 +27,7 @@ export function Mail({ clientId }: { clientId: string }) {
   const unsent = found.data?.unsent ?? [];
   if (missing.length === 0 && unsent.length === 0) return null;
   return (
-    <Stack gap="sm">
+    <Stack gap="sm" id="email" tabIndex={-1}>
       <Title order={2} size="h3">
         Email
       </Title>

@@ -121,6 +121,7 @@ points to Retry. A step that writes a document can only be retried. The case pag
   tasks and unlocks them for the next one.
 - **What a text can read.** Every `email` and `pdf_letter` input, and any `{{field}}`: only `required` fields, and no
   `checklist` or `line_items`. Validation refuses the rest, as the step would fail on every try.
-- **Where it can send.** Only to a connection's URL, which a platform owner sets in the console. The worker refuses a
-  name that leads to a private address, connects to the address it checked, and follows no redirect.
+- **Where it can send.** Only to a connection's URL, which a platform owner sets in the console. One guard
+  (`zm_api.outbound`), for a step in the worker and for the owner's Test in the API (#533), refuses a name that leads to a
+  private address, connects to the address it checked, and follows no redirect.
 - **The sandbox has no worker.** `simulate_case` answers a connector's step from its script.
