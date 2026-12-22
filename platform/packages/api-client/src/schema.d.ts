@@ -2840,10 +2840,31 @@ export interface paths {
         get?: never;
         /**
          * Put Connection
-         * @description Set (or replace) where the connection sends and its secret.
+         * @description Set (or replace) where the connection sends and its secret. It has to be tested again.
          */
         put: operations["put_connection_owner_clients__client_id__connections__key__put"];
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/connections/{key}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Try Connection
+         * @description Send the connection a signed `HEAD` with no body and keep what came of it. Release to client
+         *     and a live client's Publish wait for one that worked; they never call out themselves.
+         */
+        post: operations["try_connection_owner_clients__client_id__connections__key__test_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5232,6 +5253,7 @@ export interface components {
             secret_kind: ("hmac" | "bearer") | null;
             /** Set At */
             set_at: string | null;
+            test?: components["schemas"]["TestOut"] | null;
             /** Used By */
             used_by: string[];
         };
@@ -8806,6 +8828,21 @@ export interface components {
             source_client?: string | null;
             /** Source Version */
             source_version?: number | null;
+        };
+        /**
+         * TestOut
+         * @description The connection's last test call (issue 533).
+         */
+        TestOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Ok */
+            ok: boolean;
+            /** Said */
+            said: string;
         };
         /** ThemeIn */
         ThemeIn: {
@@ -14285,6 +14322,38 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    try_connection_owner_clients__client_id__connections__key__test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestOut"];
+                };
             };
             /** @description Problem details (RFC 9457) */
             default: {

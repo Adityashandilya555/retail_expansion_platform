@@ -89,6 +89,7 @@ RULES: dict[str, Rule] = {
     "role_holder": Rule(8, "Roles nobody holds", "release"),
     "new_role": Rule(8, "New roles to assign after Publish"),
     "connection_unset": Rule(9, "Connections not set up", "release"),
+    "connection_test": Rule(9, "Connections with no test that worked", "release"),
 }
 """Every check. A new one is a row here and a `Gap` from `coverage` or an API source."""
 RULE_PHASE: dict[str, int] = {key: rule.phase for key, rule in RULES.items()}

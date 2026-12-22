@@ -11,7 +11,7 @@ import httpx
 import pytest
 import respx
 
-from zm_api import connections, hooks
+from zm_api import connections, hooks, outbound
 from zm_schema.models import Locale
 from zm_worker import connectors, external_tasks, invites
 
@@ -146,7 +146,7 @@ class World:
         monkeypatch.setattr(connectors, "load", load)
         monkeypatch.setattr(connections, "save_run", save_run)
         monkeypatch.setattr(connections, "load", found)
-        monkeypatch.setattr(connectors, "address_of", address_of)
+        monkeypatch.setattr(outbound, "address_of", address_of)
 
     def run(self, **task: Any) -> str:
         return asyncio.run(external_tasks.handle_connector(self.ctx, {**TASK, **task}))
@@ -236,7 +236,7 @@ def test_refused_data_goes_to_on_error_with_the_reason_else_it_is_an_incident(
         (200, {"json": {"vendor": {}}}, "answered without 'vendor.code'"),
         (200, {"text": "<html>"}, "answered without 'vendor.code'"),
         (200, {"json": {"vendor": {"code": ["V1"]}}}, "/vendor_code"),
-        (200, {"content": b"x" * (connectors.MAX_ANSWER + 1)}, "more than 1 MB"),
+        (200, {"content": b"x" * (outbound.MAX_ANSWER + 1)}, "more than 1 MB"),
         (302, {"headers": {"location": "https://10.0.0.1/"}}, "redirects aren't followed"),
         (401, {}, "check the connection's URL and secret"),
     ],
@@ -292,8 +292,8 @@ def test_a_slow_name_lookup_is_inside_the_time_limit(monkeypatch: pytest.MonkeyP
         await asyncio.sleep(60)
         return IP
 
-    monkeypatch.setattr(connectors, "address_of", never)
-    monkeypatch.setattr(connectors, "TIMEOUT_S", 0.01)
+    monkeypatch.setattr(outbound, "address_of", never)
+    monkeypatch.setattr(outbound, "TIMEOUT_S", 0.01)
     with pytest.raises(connectors.Busy, match="didn't answer"):
         asyncio.run(connectors.post({"url": "https://erp.example.com/"}, {}, "t1"))
 
