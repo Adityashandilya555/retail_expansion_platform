@@ -423,7 +423,7 @@ async def _reassign(
     if not sets_field and not held:
         return  # done already
     for t in held:
-        await ctx.operaton.set_assignee(t["id"], new)
+        await ctx.operaton.hand(t["id"], new)
         done.moved.append(t["id"])
     if sets_field:
         # every running instance of the case holds its own copy of the field (`operaton:in
@@ -445,6 +445,8 @@ async def _reassign(
                 ).bindparams(bindparam("v", type_=JSONB)),
                 {"c": view.case.id, "f": name, "v": new, "r": view.case.release_version},
             )
+        # #553: the other steps that moved with it leave their questions behind too
+        await end_questions(conn, view, [t["id"] for t in held if t["id"] != task_id], by)
         # the activity says who did it, from whom and to whom: the step's holder, or, when only
         # the field changed (its holder already the new person), whom the field named before
         if held or sets_field:
@@ -479,7 +481,7 @@ async def _hand(
     holder = done.holder = this.get("assignee")
     if holder == new:
         return  # done already
-    await ctx.operaton.set_assignee(task_id, new)
+    await ctx.operaton.hand(task_id, new)
     done.moved.append(task_id)
     async with conn.begin():
         await record(
@@ -532,6 +534,8 @@ async def record(
             "bk": by_kind,
         },
     )
+    if kind != "claim":  # #553: a step that changes hands takes no open question with it
+        await end_questions(conn, view, [task_id], by)
     # #231; #423: a step the client admin gave someone is news to them too
     if kind in ("reassign", "admin") and to_user is not None and to_user != by:
         await notifications.emit(
@@ -543,6 +547,46 @@ async def record(
             task_key=task_def_key,
             actor=by,
             payload={"user": str(to_user)},
+        )
+
+
+HELP_CANCELLED = "help_cancelled"
+"""The event telling a colleague their question was withdrawn (#553): the step changed hands."""
+
+
+async def end_questions(
+    conn: AsyncConnection, view: tasks.TaskView, task_ids: Iterable[str], by: UUID
+) -> None:
+    """Close the open Ask a colleague and away delegations of `task_ids`, in the caller's
+    transaction, once the engine handed the steps on (#553): the new holder may ask again, the
+    worker's away sweep never hands them back, and whatever the colleague answered stays in
+    `values`. Each colleague asked is told, unless they did it themselves."""
+    ids = list(task_ids)
+    if not ids:
+        return
+    ended = (
+        await conn.execute(
+            text(
+                "update app.task_delegations set resolved_at = now()"
+                " where operaton_task_id = any(:ids) and resolved_at is null"
+                " returning operaton_task_id, task_def_key, delegate, kind"
+            ),
+            {"ids": ids},
+        )
+    ).all()
+    for row in ended:
+        if row.kind != "ask" or row.delegate == by:
+            continue
+        await notifications.emit(
+            conn,
+            HELP_CANCELLED,
+            view.case.id,
+            f"{HELP_CANCELLED}:{row.operaton_task_id}:{row.delegate}"
+            f":{int(datetime.now(UTC).timestamp() * 1000)}",
+            task_id=row.operaton_task_id,
+            task_key=row.task_def_key,
+            actor=by,
+            payload={"user": str(row.delegate)},
         )
 
 

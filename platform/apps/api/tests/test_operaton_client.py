@@ -621,3 +621,52 @@ def test_set_follow_up_puts_the_whole_task_back(op: OperatonClient) -> None:
     }
     run(op.set_follow_up("t1", None))
     assert body(put)["followUp"] is None
+
+
+@respx.mock
+def test_hand_clears_an_earlier_askers_owner_and_keeps_everything_else(op: OperatonClient) -> None:
+    """#553: Operaton keeps a task's first owner (TaskEntity.delegate at v2.2.2), so a new holder
+    gets the task with no owner and no delegation; the rest of the task is sent back as read."""
+    held = {
+        "id": "t1",
+        "name": "Check",
+        "description": None,
+        "assignee": "bina",
+        "owner": "asha",
+        "delegationState": "PENDING",
+        "due": "2026-10-20T09:00:00.000+0000",
+        "followUp": "2026-10-19T09:00:00.000+0000",
+        "priority": 50,
+        "parentTaskId": None,
+        "caseInstanceId": None,
+        "tenantId": None,
+        "formKey": "zm:t1",
+    }
+    respx.get(f"{BASE}/task/t1").respond(200, json=held)
+    put = respx.put(f"{BASE}/task/t1").mock(return_value=httpx.Response(204))
+    run(op.hand("t1", "chitra"))
+    sent = body(put)
+    assert (sent["assignee"], sent["owner"], sent["delegationState"]) == ("chitra", None, None)
+    assert sent["due"] == held["due"] and sent["followUp"] == held["followUp"]
+    assert "formKey" not in sent
+    run(op.hand("t1", None))
+    assert body(put)["assignee"] is None
+
+
+@respx.mock
+def test_hand_without_an_owner_is_the_plain_assignee_call(op: OperatonClient) -> None:
+    respx.get(f"{BASE}/task/t1").respond(200, json={"id": "t1", "assignee": "asha"})
+    assignee = respx.post(f"{BASE}/task/t1/assignee").respond(204)
+    put = respx.put(f"{BASE}/task/t1")
+    run(op.hand("t1", None))
+    assert body(assignee) == {"userId": None} and not put.called
+
+
+@respx.mock
+def test_set_owner_changes_only_the_owner(op: OperatonClient) -> None:
+    held = {"id": "t1", "name": "Check", "assignee": "chitra", "owner": "asha", "priority": 50}
+    respx.get(f"{BASE}/task/t1").respond(200, json=held)
+    put = respx.put(f"{BASE}/task/t1").mock(return_value=httpx.Response(204))
+    run(op.set_owner("t1", "chitra"))
+    sent = body(put)
+    assert sent["owner"] == "chitra" and sent["assignee"] == "chitra" and sent["name"] == "Check"

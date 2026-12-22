@@ -479,6 +479,30 @@ class OperatonClient:
         path = f"task/{_id(task_id)}/assignee"
         await self._call("set_assignee", "POST", path, json={"userId": user_id})
 
+    async def hand(self, task_id: str, user_id: str | None) -> None:
+        """Give the task to `user_id` (None: back to its group) as a new holder: no owner and no
+        delegation left from an earlier Ask a colleague (#553). Operaton's `delegate` sets the
+        owner only when it is empty and `resolve` hands the task to that owner
+        (TaskEntity.java:398-409 at v2.2.2), so an owner kept past a release or a reassign would
+        take a later colleague's answer back to the old holder. A task with neither is handed with
+        `POST /task/{id}/assignee`; one with either with `PUT /task/{id}`, read first and sent back
+        with only the holder, the owner and the delegation changed (not atomic, as
+        `set_follow_up`; the assignee is replaced either way, as `set_assignee` does)."""
+        task = await self.get_task(task_id)
+        if not task.get("owner") and not task.get("delegationState"):
+            return await self.set_assignee(task_id, user_id)
+        body = {k: task.get(k) for k in _TASK_FIELDS} | {"followUp": task.get("followUp")}
+        body |= {"assignee": user_id, "owner": None, "delegationState": None}
+        await self._call("hand", "PUT", f"task/{_id(task_id)}", json=body)
+
+    async def set_owner(self, task_id: str, user_id: str) -> None:
+        """Make `user_id` the task's owner (#553), before a `delegate`, so the colleague's
+        `resolve` hands it back to them. `PUT /task/{id}`, read first, as `set_follow_up`."""
+        task = await self.get_task(task_id)
+        body = {k: task.get(k) for k in _TASK_FIELDS} | {"followUp": task.get("followUp")}
+        body["owner"] = user_id
+        await self._call("set_owner", "PUT", f"task/{_id(task_id)}", json=body)
+
     async def set_follow_up(self, task_id: str, at: datetime | None) -> None:
         """Set (or clear, with None) the task's follow-up date. `PUT /task/{id}` replaces every
         field `TaskDto.updateTask` reads (engine-rest at v2.2.2), so the task is read first and

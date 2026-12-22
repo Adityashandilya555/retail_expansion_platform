@@ -124,7 +124,7 @@ class FakeConn:
         self.open = True
         text_ = str(sql)
         self.db.log.append(("sql", text_.split("(")[0].split(" from ")[0][:40], params))
-        return SimpleNamespace(scalar_one_or_none=lambda: ASHA)
+        return SimpleNamespace(scalar_one_or_none=lambda: ASHA, all=lambda: [])
 
     async def commit(self) -> None:
         self.open = False
@@ -188,6 +188,9 @@ class RecordingEngine:
 
     async def set_assignee(self, task_id: str, user_id: str | None) -> None:
         self._call("assignee", task_id, user_id)
+
+    async def hand(self, task_id: str, user_id: str | None) -> None:  # #553: no owner here
+        await self.set_assignee(task_id, user_id)
 
     async def find_instances(self, query: Any) -> list[dict]:
         self._call("find_instances")
