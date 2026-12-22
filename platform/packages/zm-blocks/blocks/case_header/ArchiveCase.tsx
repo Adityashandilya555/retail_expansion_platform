@@ -86,13 +86,17 @@ export function Archived({ c }: { c: CaseDetail }) {
   if (!c.archived) return null;
   const { at, by_name, reason } = c.archived;
   return (
-    <Alert variant="light" color="gray" title="Archived">
+    <Alert variant="light" color="gray" title={c.junked ? "In Junk" : "Archived"}>
       <Stack gap="xs" align="flex-start">
         <Text size="sm">
           {by_name ? `By ${by_name}` : "By itself"}, <time dateTime={at}>{archivedAt(at)}</time>
           {reason && `: ${reason}`}
         </Text>
-        <Text size="sm">It is in no list or search, and nothing can be changed until it is restored.</Text>
+        <Text size="sm">
+          {c.junked
+            ? "Nothing can be changed. It has to be taken out of Junk, on the Archive page, before it can be restored."
+            : "It is in no list or search, and nothing can be changed until it is restored."}
+        </Text>
         {c.can_restore && (
           <Button size="xs" loading={busy !== null} onClick={() => void restore(c.code)}>
             Restore

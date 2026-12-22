@@ -263,3 +263,14 @@ test("issue 555: archived and restored, with the reason", async () => {
   drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => back } });
   expect(titles(await items())).toEqual(["Archived: Opened twice", "Restored"]);
 });
+
+test("issue 556: moved to Junk and taken out, with the reason", async () => {
+  const back = sampleCase({
+    events: [
+      { kind: "junked", at: "2026-10-18T09:00:00Z", by: "o", by_name: "Boss", reason: "Opened twice" },
+      { kind: "unjunked", at: "2026-10-19T09:00:00Z", by: "o", by_name: "Boss", reason: null },
+    ],
+  });
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => back } });
+  expect(titles(await items())).toEqual(["Moved to Junk: Opened twice", "Taken out of Junk"]);
+});
