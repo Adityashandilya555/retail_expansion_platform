@@ -229,6 +229,14 @@ class NewRole(_Edit):
     name: str
     department: str | None
     """The department it sits in, shown only; null = none."""
+    sees: str | dict[str, Any] | None
+    """Which cases its holders see beyond their levels': `all`, `own`, `{"region_from": <select
+    field of region keys>}` (the region the client admin gives each holder) or `{"when": <rule
+    over fields>}`; null = nothing more."""
+    may: list[Literal["withdraw", "hold"]]
+    """What its holders may do to any case they see, on every flow with that control; [] none."""
+    read_only: bool
+    """Its holders only look: no step, start, control or capability may name it."""
 
 
 class RoleChanges(_Edit):
@@ -236,6 +244,12 @@ class RoleChanges(_Edit):
     name: str
     department: str | None
     """Null = none."""
+    sees: str | dict[str, Any] | None
+    """As add_role's; null removes it."""
+    may: list[Literal["withdraw", "hold"]]
+    """As add_role's."""
+    read_only: bool
+    """As add_role's."""
 
 
 class RoleRef(_Edit):
@@ -1605,6 +1619,16 @@ def _role_uses(doc: Doc) -> dict[str, list[str]]:
     for _, t in _tasks(doc):
         if "role" in t["performer"]:
             out.setdefault(t["performer"]["role"], []).append(f"task {t['id']}")
+    apps = doc.get("apps", {})
+    for what, items, name in (
+        ("page", apps.get("pages", []), "key"),
+        ("menu item", apps.get("nav", []), "page"),
+        ("KPI", doc.get("kpis", []), "key"),
+    ):
+        for item in items:
+            for entry in item.get("visible_to") or []:
+                if (role := audience.role_of(entry)) is not None:
+                    out.setdefault(role, []).append(f"{what} '{item[name]}' (audience)")
     return out
 
 
@@ -1937,6 +1961,9 @@ def add_role(doc: Doc, a: NewRole) -> Patch:
         "key": a.key,
         "name": a.name,
         **({} if a.department is None else {"department": a.department}),
+        **({} if a.sees is None else {"sees": a.sees}),
+        **({"may": a.may} if a.may else {}),
+        **({"read_only": True} if a.read_only else {}),
     }
     if "roles" in doc["org"]:
         return [{"op": "add", "path": "/org/roles/-", "value": value}]
@@ -1946,9 +1973,10 @@ def add_role(doc: Doc, a: NewRole) -> Patch:
 def update_role(doc: Doc, a: RoleChanges) -> Patch:
     at = _role(doc, a.role)
     current = JsonPointer(at).resolve(doc)
+    reach = {"sees": a.sees, "may": a.may, "read_only": a.read_only or None}  # False: left out
     return [
         {"op": "replace", "path": f"{at}/name", "value": a.name},
-        *_set(at, current, {"department": a.department}),
+        *_set(at, current, {"department": a.department, **reach}),
     ]
 
 
@@ -4710,8 +4738,11 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "add_role": Tool(
-        "Add a role: a named position (e.g. CFO) a task can be given to. People are assigned to"
-        " roles on People by the client admin, never here.",
+        "Add a role: a named position (e.g. CFO) a task can be given to, or a role outside the"
+        " departments with its own reach (Observer, Business admin, Management): `sees` (which"
+        " cases), `may` (withdraw, hold) and `read_only`. Pages, menu items and KPIs show to it"
+        " with `role:<key>` in `visible_to`. People are assigned to roles (and a region role's"
+        " region) on People by the client admin, never here.",
         NewRole,
         edit=add_role,
         summary=lambda a: f"Added role: {a.name}",
@@ -4719,14 +4750,14 @@ TOOLS: dict[str, Tool] = {
     ),
     "update_role": Tool(
         "Set a role's name and department, both of them (its key stays); a null department"
-        " clears it.",
+        " clears it; likewise its `sees`, `may` and `read_only`, all of them.",
         RoleChanges,
         edit=update_role,
         summary=lambda a: f"Updated role: {a.role}",
         strict=False,
     ),
     "remove_role": Tool(
-        "Remove a role no task or flow start uses.",
+        "Remove a role no task, flow start, page, menu item or KPI uses.",
         RoleRef,
         edit=remove_role,
         summary=lambda a: f"Removed role: {a.role}",

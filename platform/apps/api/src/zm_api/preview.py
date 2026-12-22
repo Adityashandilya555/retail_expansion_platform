@@ -322,10 +322,18 @@ def _admits(view: View, seen: _Seen) -> bool:
     case = seen.case
     if view.who.initiator:
         return case.initiator.id == view.me.id
-    sc = scope.scope_of(view.workflow, view.levels, admin=False)
+    held = holdings(view)
+    sc = scope.scope_of(view.workflow, view.levels, False, held)
     if sc == "all" or view.me.id in case.involved or any(t.can_act for _, t in seen.tasks):
         return True
+    if scope.role_admits(view.workflow, held, case.values):  # #510
+        return True
     return sc == "department" and view.who.department in scope.reached(case.stages)
+
+
+def holdings(view: View) -> dict[str, str | None]:
+    """The persona's role (#510), held for the persona's region."""
+    return {view.who.role: view.who.region} if view.who.role else {}
 
 
 def _seen(view: View) -> list[_Seen]:

@@ -107,12 +107,44 @@ class Department(_Model):
     """Contiguous from 1 (L1 = most junior)."""
 
 
+class SeesRegion(_Model):
+    """The cases of the holder's region (#510): those whose `region_from` field holds the region
+    the client admin gave the person with the role. A holder without one sees only their own."""
+
+    region_from: str
+    """A `select` field whose option ids are the `org.regions` keys."""
+
+
+class SeesWhen(_Model):
+    """The cases whose fields meet a typed condition (#510), e.g. every flagship store."""
+
+    when: "Condition"
+    """Over the case's latest field values: fields only, no outcome, stage or initiator."""
+
+
+RoleSees = Literal["own", "all"] | SeesRegion | SeesWhen
+"""Which cases a role's holders see besides their department levels' (#510)."""
+
+RoleCapability = Literal["withdraw", "hold"]
+"""What a role's holders may do to any case they see whose flow has that control (#510): end it
+(`withdraw`), or hold and resume it (`hold`). Grows additively (D14)."""
+
+
 class Role(_Model):
     key: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
     """Operaton group `role__<key>`."""
     name: Text
     department: str | None = None
     """Display only: the department it sits in, if any."""
+    sees: RoleSees | None = None
+    """Which cases its holders see (#510): `own`, `all`, `{region_from}` (their region's) or
+    `{when}` (those meeting a condition). The widest of a person's levels and roles wins. Unset:
+    the role adds no reach. A role that sets anything but `all` limits who sees what, as a level's
+    `scope` does: people with no membership and no such role then see their own cases only."""
+    may: list[RoleCapability] = []
+    """What its holders may do to a case they see, on every flow that has the control (#510)."""
+    read_only: bool = False
+    """Its holders only look (#510): no step, flow start, control or capability names it."""
 
 
 class Region(_Model):
@@ -527,6 +559,8 @@ Condition = Annotated[
     ),
 ]
 for _m in (AllOf, AnyOf, NotOf):
+    _m.model_rebuild()
+for _m in (SeesWhen, Role, Org):
     _m.model_rebuild()
 
 Rule = Condition

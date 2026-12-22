@@ -236,3 +236,80 @@ def test_a_group_listed_twice_is_accepted_and_collapsed_on_a_menu_item_a_page_an
     assert wf.apps.nav[0].visible_to == ["bd", "legal"]
     assert wf.apps.pages[0].visible_to == ["bd", "*"]
     assert wf.forms["start"].sections[0].visible_to == ["bd"]
+
+
+# ── #510: roles in an audience, and a role's own reach ──
+
+
+def test_a_role_entry_admits_its_holders_only() -> None:
+    assert audience.role_of("role:business_admin") == "business_admin"
+    assert audience.role_of("role:2") is None and audience.role_of("legal") is None
+    assert audience.admits(["role:observer"], {}, {"observer"})
+    assert not audience.admits(["role:observer"], {"legal": 5}, {"cfo"})
+    assert audience.admits(["legal:2", "role:observer"], {"legal": 2})
+    with pytest.raises(ValueError, match="names a role"):
+        audience.parse("role:observer")
+
+
+def with_roles(doc: dict[str, Any]) -> dict[str, Any]:
+    doc["org"]["roles"] = [
+        {"key": "observer", "name": "Observer", "sees": "all", "read_only": True},
+        {
+            "key": "admin",
+            "name": "Business admin",
+            "sees": {"when": {"field": "site_name", "op": "is_set"}},
+            "may": ["hold"],
+        },
+    ]
+    return doc
+
+
+def test_pages_menu_items_and_kpis_may_show_to_a_role(minimal: dict[str, Any]) -> None:
+    with_roles(minimal)
+    minimal["apps"] = {
+        "pages": [{"key": "home", "layout": "standard", "visible_to": ["role:admin"]}],
+        "nav": [{"page": "home", "label": "Home", "visible_to": ["role:observer", "role:nobody"]}],
+    }
+    errors = {e.path: e.message for e in validate(minimal)}
+    assert errors == {"apps.nav[0].visible_to[1]": "role 'nobody' is not in org.roles"}
+
+
+def test_a_section_names_departments_not_roles(minimal: dict[str, Any]) -> None:
+    with_roles(minimal)
+    minimal["forms"]["site_start"]["sections"][0]["visible_to"] = ["bd", "role:observer"]
+    errors = {e.path: e.message for e in validate(minimal)}
+    assert errors["forms.site_start.sections[0].visible_to[1]"] == (
+        "a section's audience names departments, not roles"
+    )
+
+
+def test_a_read_only_role_does_nothing(minimal: dict[str, Any]) -> None:
+    with_roles(minimal)
+    minimal["org"]["roles"][0]["may"] = ["withdraw"]
+    minimal["flows"][0]["start"]["performers"] = [{"role": "observer"}]
+    errors = {e.path: e.message for e in validate(minimal)}
+    assert errors["org.roles[0].may"] == "a read-only role may do nothing"
+    assert errors["flows[0].start.performers[0]"] == (
+        "role 'observer' is read-only: its holders only look"
+    )
+
+
+def test_what_a_role_sees_is_checked(minimal: dict[str, Any]) -> None:
+    with_roles(minimal)
+    minimal["org"]["roles"][1]["sees"] = {"when": {"field": "nope", "op": "is_set"}}
+    minimal["org"]["roles"].append(
+        {"key": "west", "name": "W", "sees": {"region_from": "site_name"}}
+    )
+    minimal["org"]["roles"].append(
+        {"key": "late", "name": "L", "sees": {"when": {"stage": "x", "is": "completed"}}}
+    )
+    errors = {e.path: e.message for e in validate(minimal)}
+    assert errors["org.roles[1].sees.when.field"] == "unknown field 'nope'"
+    assert errors["org.roles[2].sees.region_from"].startswith("Set regions first")
+    assert errors["org.roles[3].sees.when"] == (
+        "a role sees by fields only: no outcome, initiator or stage"
+    )
+
+
+def test_roles_with_reach_validate(minimal: dict[str, Any]) -> None:
+    assert validate(with_roles(minimal)) == []

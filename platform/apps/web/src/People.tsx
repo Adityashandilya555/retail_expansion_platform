@@ -18,10 +18,14 @@ type InviteOut = components["schemas"]["InviteOut"];
 type Membership = components["schemas"]["Membership"];
 type Department = components["schemas"]["Department"];
 type Region = components["schemas"]["Region"];
+type Role = components["schemas"]["Role"];
 type PeopleSettings = components["schemas"]["PeopleSettings"];
 type Filter = UserOut["status"] | "all" | "unassigned";
 /** JSON Pointer → message, from the API's 409 or 422 (`/email`, `/memberships/0`, …). */
 export type Errors = Record<string, string>;
+
+/** #510: a role whose holders see the cases of the region they hold it for. */
+const byRegion = (r: Role): boolean => typeof r.sees === "object" && r.sees !== null && "region_from" in r.sees;
 
 const STATUS: Record<UserOut["status"], [StatusTone, string]> = {
   invited: ["queued", "Invited"],
@@ -260,6 +264,9 @@ function EditPerson({
     ...released.map((r) => ({ value: r.key, label: r.name })),
     ...user.roles.filter((k) => !released.some((r) => r.key === k)).map((k) => ({ value: k, label: `${k} (removed)` })),
   ];
+  const [roleRegions, setRoleRegions] = useState<Record<string, string>>(user.role_regions ?? {});
+  // #510: a region per held role that sees by region, when the client set regions
+  const regional = regions.length > 0 ? released.filter(byRegion) : [];
   const [errors, setErrors] = useState<Errors>({});
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
@@ -333,6 +340,25 @@ function EditPerson({
           error={Object.entries(errors).find(([path]) => path.startsWith("/roles/"))?.[1]}
         />
       )}
+      {regional
+        .filter((r) => roles.includes(r.key))
+        .map((r) => (
+          <NativeSelect
+            key={r.key}
+            label={`${r.name}: region`}
+            description="They see this region's cases."
+            value={roleRegions[r.key] ?? ""}
+            onChange={(e) => {
+              const region = e.currentTarget.value;
+              setRoleRegions((was) => {
+                const next = Object.fromEntries(Object.entries(was).filter(([k]) => k !== r.key));
+                return region ? { ...next, [r.key]: region } : next;
+              });
+            }}
+            error={errors[`/role_regions/${r.key}`]}
+            data={[{ value: "", label: "No region" }, ...regions.map((g) => ({ value: g.key, label: g.name }))]}
+          />
+        ))}
       <Group justify="space-between">
         {user.status === "deactivated" ? (
           <Button variant="default" loading={pending} onClick={() => void patch({ status: "active" })}>
@@ -358,6 +384,8 @@ function EditPerson({
             void patch({
               memberships,
               ...(available.length > 0 ? { roles } : {}),
+              // only the held roles' regions: dropping a role drops its region
+              ...(regional.length > 0 ? { role_regions: Object.fromEntries(Object.entries(roleRegions).filter(([k]) => roles.includes(k))) } : {}),
               // only a change: leaving it out keeps the manager
               ...(manager !== (user.reports_to ?? null) ? { reports_to: manager } : {}),
             })

@@ -10,7 +10,11 @@ Someone in several departments gets the widest scope of their levels; a client a
 someone with no membership only their own, once any level restricts scope. The rules come from
 the active release's org. A case outside a user's scope doesn't exist for them: 404, like
 another client's code (`cases.get_case`). A release whose levels set no scope (or only `all`)
-keeps v1's "everyone sees every case".
+and whose roles set no `sees` but `all` keeps v1's "everyone sees every case".
+
+A role's holders (#510) also see what the role's `sees` gives: `all`, `own`, the cases of the
+region the client admin gave them with the role (`{region_from}`), or those meeting a condition
+(`{when}`), over each case's latest values. The widest of a person's levels and roles wins.
 """
 
 from collections.abc import Iterable, Mapping
@@ -18,10 +22,13 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 from uuid import UUID
 
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import releases
+from zm_schema.conditions import evaluate
+from zm_schema.models import Condition
 
 Scope = Literal["own", "department", "all"]
 WIDTH: dict[str, int] = {"own": 0, "department": 1, "all": 2}
@@ -41,23 +48,92 @@ def level_scopes(workflow: Mapping[str, Any], levels: Mapping[str, int]) -> dict
     return out
 
 
+Holdings = Mapping[str, str | None]
+"""Role key → the region the person holds it for (#510), or None."""
+
+
+def role_sees(workflow: Mapping[str, Any] | None, holdings: Holdings) -> dict[str, Any]:
+    """Each held role of `workflow`'s org that sets `sees` → its `sees`. A role the release no
+    longer has gives nothing: a lost rule never widens access."""
+    roles = {r["key"]: r for r in (workflow or {}).get("org", {}).get("roles") or []}
+    return {k: roles[k]["sees"] for k in holdings if roles.get(k, {}).get("sees") is not None}
+
+
 def _unrestricted(workflow: Mapping[str, Any]) -> bool:
-    """No level restricts anything: v1, everyone sees every case."""
+    """No level and no role restricts anything: v1, everyone sees every case."""
     return all(
         lv.get("scope", "all") == "all"
         for d in workflow["org"]["departments"]
         for lv in d["levels"]
-    )
+    ) and all(r.get("sees", "all") in (None, "all") for r in workflow["org"].get("roles") or [])
 
 
-def scope_of(workflow: Mapping[str, Any] | None, levels: Mapping[str, int], admin: bool) -> Scope:
-    """The widest scope among the user's levels in `workflow`'s org (unset = `all`)."""
+def scope_of(
+    workflow: Mapping[str, Any] | None,
+    levels: Mapping[str, int],
+    admin: bool,
+    holdings: Holdings | None = None,
+) -> Scope:
+    """The widest scope among the user's levels in `workflow`'s org (unset = `all`) and the
+    roles they hold (`holdings`, #510): a role that sees `all` gives `all`; one that sees a region
+    or a condition admits its cases on top of the scope (`role_admits`)."""
     if admin or workflow is None or _unrestricted(workflow):
+        return "all"
+    if "all" in role_sees(workflow, holdings or {}).values():
         return "all"
     found = level_scopes(workflow, levels).values()
     if not found:
         return "own"
     return max(found, key=lambda sc: WIDTH[sc])  # type: ignore[return-value]
+
+
+_CONDITION: TypeAdapter[Condition] = TypeAdapter(Condition)
+
+
+def role_reads(workflow: Mapping[str, Any] | None, holdings: Holdings) -> set[str]:
+    """The fields `role_admits` reads for these holdings: none when no held role sees by them."""
+    out: set[str] = set()
+    for key, sees in role_sees(workflow, holdings).items():
+        if isinstance(sees, Mapping) and "region_from" in sees and holdings.get(key):
+            out.add(sees["region_from"])
+        elif isinstance(sees, Mapping) and "when" in sees:
+            out |= _reads(sees["when"])
+    return out
+
+
+def _reads(node: Any) -> set[str]:
+    if isinstance(node, Mapping):
+        keys = ("field", "sum", "count")
+        found = {v for k, v in node.items() if k in keys and isinstance(v, str)}
+        return found.union(*(_reads(v) for v in node.values()))
+    if isinstance(node, list):
+        return set().union(*(_reads(v) for v in node))
+    return set()
+
+
+def role_admits(
+    workflow: Mapping[str, Any] | None, holdings: Holdings, values: Mapping[str, Any]
+) -> bool:
+    """Whether a held role's `sees` admits a case whose latest field values are `values`: its
+    region field holds the region the person holds the role for, or its condition holds. A
+    region role held with no region, or a condition that can't be read, admits nothing."""
+    types = {k: f.get("type", "text") for k, f in (workflow or {}).get("fields", {}).items()}
+    for key, sees in role_sees(workflow, holdings).items():
+        if sees == "all":
+            return True
+        if not isinstance(sees, Mapping):
+            continue
+        if "region_from" in sees:
+            region = holdings.get(key)
+            if region and values.get(sees["region_from"]) == region:
+                return True
+        elif "when" in sees:
+            try:
+                if evaluate(_CONDITION.validate_python(sees["when"]), values, types):
+                    return True
+            except (ValidationError, ValueError, TypeError):
+                continue  # refused by validation; never widens access
+    return False
 
 
 @dataclass(frozen=True)
@@ -69,20 +145,41 @@ class Viewer:
     """Case codes the user started or submitted in, plus those of their open tasks."""
     reached: frozenset[str] = field(default_factory=frozenset)
     """For `department`: codes of the cases that reached one of `departments` (`cases.viewer`)."""
+    granted: frozenset[str] = field(default_factory=frozenset)
+    """Codes a held role's `sees` admits (#510): its region's cases, or those meeting its rule."""
 
     @property
     def seen(self) -> frozenset[str]:
         """Every code a restricted scope admits."""
-        return self.own | (self.reached if self.scope == "department" else frozenset())
+        return (
+            self.own | (self.reached if self.scope == "department" else frozenset()) | self.granted
+        )
 
     def admits(self, code: str) -> bool:
         return self.scope == "all" or code in self.seen
 
 
+async def holdings(conn: AsyncConnection, user_id: UUID) -> dict[str, str | None]:
+    """The roles the user holds, each with its region (#510), and those of everyone they cover
+    today (an out-of-office window, #232), as `tasks.person` reads their roles."""
+    rows = await conn.execute(
+        text(
+            "select role, region from app.role_holders where user_id = :u or user_id in"
+            " (select user_id from app.away where cover = :u"
+            " and current_date between starts_on and ends_on) order by user_id = :u"
+        ),
+        {"u": user_id},
+    )
+    out: dict[str, str | None] = {}
+    for r in rows:  # their own holding last, so its region wins over a covered one's
+        out[r.role] = r.region
+    return out
+
+
 async def user_scope(
     conn: AsyncConnection, user_id: UUID, levels: Mapping[str, int]
 ) -> tuple[Scope, Mapping[str, Any] | None]:
-    """The user's scope and the active release's workflow it came from: two small reads, no
+    """The user's scope and the active release's workflow it came from: three small reads, no
     submissions and no tasks."""
     release = await releases.active_release(conn)
     admin = (
@@ -91,7 +188,32 @@ async def user_scope(
         )
     ).scalar_one_or_none()
     workflow = release.workflow if release else None
-    return scope_of(workflow, levels, bool(admin)), workflow
+    if admin or workflow is None or _unrestricted(workflow):
+        return "all", workflow
+    held = await holdings(conn, user_id)
+    return scope_of(workflow, levels, False, held), workflow
+
+
+async def granted(
+    conn: AsyncConnection, workflow: Mapping[str, Any] | None, held: Holdings
+) -> frozenset[str]:
+    """The codes of the cases a held role's `sees` admits (#510), from each case's latest value
+    of just the fields the roles read: one query, none when no held role sees by fields."""
+    reads = role_reads(workflow, held)
+    if not reads:
+        return frozenset()
+    rows = await conn.execute(
+        text(
+            "select distinct on (v.case_id, v.field) c.code, v.field, v.value"
+            " from app.case_values v join app.cases c on c.id = v.case_id"
+            " where v.field = any(:f) order by v.case_id, v.field, v.at desc, v.id desc"
+        ),
+        {"f": sorted(reads)},
+    )
+    values: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        values.setdefault(r.code, {})[r.field] = r.value
+    return frozenset(c for c, v in values.items() if role_admits(workflow, held, v))
 
 
 async def viewer(
@@ -117,7 +239,8 @@ async def viewer(
         {"u": user_id},
     )
     own = frozenset({r.code for r in rows} | set(open_codes))
-    return Viewer(scope, wide, own)
+    by_role = await granted(conn, workflow, await holdings(conn, user_id))
+    return Viewer(scope, wide, own, granted=by_role)
 
 
 class _Stage(Protocol):

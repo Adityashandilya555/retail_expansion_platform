@@ -174,6 +174,61 @@
         "title": "AddSelectOption",
         "type": "object"
       },
+      "AllOf": {
+        "additionalProperties": false,
+        "properties": {
+          "all": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/FieldCondition"
+                },
+                {
+                  "$ref": "#/components/schemas/SumCondition"
+                },
+                {
+                  "$ref": "#/components/schemas/CountCondition"
+                },
+                {
+                  "$ref": "#/components/schemas/AllOf"
+                },
+                {
+                  "$ref": "#/components/schemas/AnyOf"
+                },
+                {
+                  "$ref": "#/components/schemas/NotOf"
+                },
+                {
+                  "$ref": "#/components/schemas/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/components/schemas/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/components/schemas/OutcomeRule"
+                },
+                {
+                  "$ref": "#/components/schemas/StageRule"
+                },
+                {
+                  "$ref": "#/components/schemas/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/components/schemas/LegacyRule"
+                }
+              ]
+            },
+            "minItems": 1,
+            "title": "All",
+            "type": "array"
+          }
+        },
+        "required": [
+          "all"
+        ],
+        "title": "AllOf",
+        "type": "object"
+      },
       "AnswerIn": {
         "additionalProperties": false,
         "properties": {
@@ -191,6 +246,61 @@
           "answer"
         ],
         "title": "AnswerIn",
+        "type": "object"
+      },
+      "AnyOf": {
+        "additionalProperties": false,
+        "properties": {
+          "any": {
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/FieldCondition"
+                },
+                {
+                  "$ref": "#/components/schemas/SumCondition"
+                },
+                {
+                  "$ref": "#/components/schemas/CountCondition"
+                },
+                {
+                  "$ref": "#/components/schemas/AllOf"
+                },
+                {
+                  "$ref": "#/components/schemas/AnyOf"
+                },
+                {
+                  "$ref": "#/components/schemas/NotOf"
+                },
+                {
+                  "$ref": "#/components/schemas/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/components/schemas/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/components/schemas/OutcomeRule"
+                },
+                {
+                  "$ref": "#/components/schemas/StageRule"
+                },
+                {
+                  "$ref": "#/components/schemas/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/components/schemas/LegacyRule"
+                }
+              ]
+            },
+            "minItems": 1,
+            "title": "Any",
+            "type": "array"
+          }
+        },
+        "required": [
+          "any"
+        ],
+        "title": "AnyOf",
         "type": "object"
       },
       "AppUi": {
@@ -3124,6 +3234,63 @@
         "title": "Count",
         "type": "object"
       },
+      "CountCondition": {
+        "additionalProperties": false,
+        "description": "How many rows a line_items field has (0 until it is filled): `{count, op, value}`.",
+        "properties": {
+          "count": {
+            "title": "Count",
+            "type": "string"
+          },
+          "op": {
+            "enum": [
+              "eq",
+              "ne",
+              "gt",
+              "gte",
+              "lt",
+              "lte",
+              "between"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/components/schemas/FieldRef"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "count",
+          "op",
+          "value"
+        ],
+        "title": "CountCondition",
+        "type": "object"
+      },
       "Current": {
         "properties": {
           "columns": {
@@ -3445,6 +3612,26 @@
           "levels"
         ],
         "title": "Department",
+        "type": "object"
+      },
+      "DeptLevel": {
+        "additionalProperties": false,
+        "properties": {
+          "department": {
+            "title": "Department",
+            "type": "string"
+          },
+          "level": {
+            "minimum": 1.0,
+            "title": "Level",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "department",
+          "level"
+        ],
+        "title": "DeptLevel",
         "type": "object"
       },
       "DocumentValue": {
@@ -4306,6 +4493,88 @@
         "title": "FieldChangeOut",
         "type": "object"
       },
+      "FieldCondition": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "op": {
+            "enum": [
+              "eq",
+              "ne",
+              "gt",
+              "gte",
+              "lt",
+              "lte",
+              "between",
+              "is_set",
+              "is_empty",
+              "contains",
+              "in",
+              "not_in",
+              "contains_any",
+              "contains_all",
+              "is_true",
+              "is_false",
+              "before",
+              "after",
+              "on_or_before",
+              "on_or_after",
+              "is_uploaded"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/components/schemas/FieldRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,\n`contains_all`: option ids) or `{field}`; absent for the `is_*` ops.",
+            "title": "Value"
+          }
+        },
+        "required": [
+          "field",
+          "op"
+        ],
+        "title": "FieldCondition",
+        "type": "object"
+      },
       "FieldDecisionIn": {
         "properties": {
           "choice": {
@@ -4548,6 +4817,21 @@
           "since"
         ],
         "title": "FieldOut",
+        "type": "object"
+      },
+      "FieldRef": {
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "description": "Compare with another field's value instead of a literal.",
+            "title": "Field",
+            "type": "string"
+          }
+        },
+        "required": [
+          "field"
+        ],
+        "title": "FieldRef",
         "type": "object"
       },
       "FileOut": {
@@ -5461,6 +5745,34 @@
         "title": "ImportStage",
         "type": "object"
       },
+      "InitiatorAtLeastRule": {
+        "additionalProperties": false,
+        "properties": {
+          "initiator_at_least": {
+            "$ref": "#/components/schemas/DeptLevel"
+          }
+        },
+        "required": [
+          "initiator_at_least"
+        ],
+        "title": "InitiatorAtLeastRule",
+        "type": "object"
+      },
+      "InitiatorInRule": {
+        "additionalProperties": false,
+        "properties": {
+          "initiator_in": {
+            "description": "A department key: the person who started the case is in it, at any level.",
+            "title": "Initiator In",
+            "type": "string"
+          }
+        },
+        "required": [
+          "initiator_in"
+        ],
+        "title": "InitiatorInRule",
+        "type": "object"
+      },
       "InviteAcceptIn": {
         "properties": {
           "password": {
@@ -5591,6 +5903,15 @@
             ],
             "description": "Issue 256: their reporting manager, or null.",
             "title": "Reports To"
+          },
+          "role_regions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Role key \u2192 the region they hold it for (#510); a role held for no region isn't in it.",
+            "title": "Role Regions",
+            "type": "object"
           },
           "roles": {
             "items": {
@@ -5863,6 +6184,22 @@
           "published_at"
         ],
         "title": "LastRelease",
+        "type": "object"
+      },
+      "LegacyRule": {
+        "additionalProperties": false,
+        "properties": {
+          "legacy": {
+            "description": "A schema v1 rule the migration couldn't type: JUEL the compiler passes through, so live\nreleases keep working. A draft or Publish refuses it: the next release rewrites it.",
+            "minLength": 1,
+            "title": "Legacy",
+            "type": "string"
+          }
+        },
+        "required": [
+          "legacy"
+        ],
+        "title": "LegacyRule",
         "type": "object"
       },
       "Level": {
@@ -6979,6 +7316,57 @@
         "title": "NewOwnerToken",
         "type": "object"
       },
+      "NotOf": {
+        "additionalProperties": false,
+        "properties": {
+          "not": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FieldCondition"
+              },
+              {
+                "$ref": "#/components/schemas/SumCondition"
+              },
+              {
+                "$ref": "#/components/schemas/CountCondition"
+              },
+              {
+                "$ref": "#/components/schemas/AllOf"
+              },
+              {
+                "$ref": "#/components/schemas/AnyOf"
+              },
+              {
+                "$ref": "#/components/schemas/NotOf"
+              },
+              {
+                "$ref": "#/components/schemas/InitiatorAtLeastRule"
+              },
+              {
+                "$ref": "#/components/schemas/InitiatorInRule"
+              },
+              {
+                "$ref": "#/components/schemas/OutcomeRule"
+              },
+              {
+                "$ref": "#/components/schemas/StageRule"
+              },
+              {
+                "$ref": "#/components/schemas/RuleOutputRule"
+              },
+              {
+                "$ref": "#/components/schemas/LegacyRule"
+              }
+            ],
+            "title": "Not"
+          }
+        },
+        "required": [
+          "not"
+        ],
+        "title": "NotOf",
+        "type": "object"
+      },
       "NotRunOut": {
         "description": "New steps of a stage that sites moving now pass by; redoing the stage runs them.",
         "properties": {
@@ -7306,6 +7694,39 @@
           "suppressed_at"
         ],
         "title": "OutboxMail",
+        "type": "object"
+      },
+      "OutcomeRef": {
+        "additionalProperties": false,
+        "properties": {
+          "is": {
+            "description": "One of the task's outcome ids, or a waiting start-case step's result: completed, rejected or\nwithdrawn.",
+            "title": "Is",
+            "type": "string"
+          },
+          "task": {
+            "title": "Task",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task",
+          "is"
+        ],
+        "title": "OutcomeRef",
+        "type": "object"
+      },
+      "OutcomeRule": {
+        "additionalProperties": false,
+        "properties": {
+          "outcome": {
+            "$ref": "#/components/schemas/OutcomeRef"
+          }
+        },
+        "required": [
+          "outcome"
+        ],
+        "title": "OutcomeRule",
         "type": "object"
       },
       "OverviewOut": {
@@ -9407,11 +9828,52 @@
             "title": "Key",
             "type": "string"
           },
+          "may": {
+            "default": [],
+            "description": "What its holders may do to a case they see, on every flow that has the control (#510).",
+            "items": {
+              "enum": [
+                "withdraw",
+                "hold"
+              ],
+              "type": "string"
+            },
+            "title": "May",
+            "type": "array"
+          },
           "name": {
             "maxLength": 200,
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "read_only": {
+            "default": false,
+            "description": "Its holders only look (#510): no step, flow start, control or capability names it.",
+            "title": "Read Only",
+            "type": "boolean"
+          },
+          "sees": {
+            "anyOf": [
+              {
+                "enum": [
+                  "own",
+                  "all"
+                ],
+                "type": "string"
+              },
+              {
+                "$ref": "#/components/schemas/SeesRegion"
+              },
+              {
+                "$ref": "#/components/schemas/SeesWhen"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Which cases its holders see (#510): `own`, `all`, `{region_from}` (their region's) or\n`{when}` (those meeting a condition). The widest of a person's levels and roles wins. Unset:\nthe role adds no reach. A role that sets anything but `all` limits who sees what, as a level's\n`scope` does: people with no membership and no such role then see their own cases only.",
+            "title": "Sees"
           }
         },
         "required": [
@@ -9604,6 +10066,45 @@
           "per_page"
         ],
         "title": "RowsOut",
+        "type": "object"
+      },
+      "RuleOutputRule": {
+        "additionalProperties": false,
+        "description": "An output of a rule table (#228), as the table's `rule` step set it: `{rule, output, is}`.",
+        "properties": {
+          "is": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Is"
+          },
+          "output": {
+            "title": "Output",
+            "type": "string"
+          },
+          "rule": {
+            "description": "The key of a `rules` table; a `rule` step for it runs before this point.",
+            "title": "Rule",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "output",
+          "is"
+        ],
+        "title": "RuleOutputRule",
         "type": "object"
       },
       "RunningOut": {
@@ -9799,6 +10300,75 @@
           "fields"
         ],
         "title": "SectionOut",
+        "type": "object"
+      },
+      "SeesRegion": {
+        "additionalProperties": false,
+        "description": "The cases of the holder's region (#510): those whose `region_from` field holds the region\nthe client admin gave the person with the role. A holder without one sees only their own.",
+        "properties": {
+          "region_from": {
+            "description": "A `select` field whose option ids are the `org.regions` keys.",
+            "title": "Region From",
+            "type": "string"
+          }
+        },
+        "required": [
+          "region_from"
+        ],
+        "title": "SeesRegion",
+        "type": "object"
+      },
+      "SeesWhen": {
+        "additionalProperties": false,
+        "description": "The cases whose fields meet a typed condition (#510), e.g. every flagship store.",
+        "properties": {
+          "when": {
+            "description": "Over the case's latest field values: fields only, no outcome, stage or initiator.",
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/FieldCondition"
+              },
+              {
+                "$ref": "#/components/schemas/SumCondition"
+              },
+              {
+                "$ref": "#/components/schemas/CountCondition"
+              },
+              {
+                "$ref": "#/components/schemas/AllOf"
+              },
+              {
+                "$ref": "#/components/schemas/AnyOf"
+              },
+              {
+                "$ref": "#/components/schemas/NotOf"
+              },
+              {
+                "$ref": "#/components/schemas/InitiatorAtLeastRule"
+              },
+              {
+                "$ref": "#/components/schemas/InitiatorInRule"
+              },
+              {
+                "$ref": "#/components/schemas/OutcomeRule"
+              },
+              {
+                "$ref": "#/components/schemas/StageRule"
+              },
+              {
+                "$ref": "#/components/schemas/RuleOutputRule"
+              },
+              {
+                "$ref": "#/components/schemas/LegacyRule"
+              }
+            ],
+            "title": "When"
+          }
+        },
+        "required": [
+          "when"
+        ],
+        "title": "SeesWhen",
         "type": "object"
       },
       "SelectedOut": {
@@ -10331,6 +10901,31 @@
         "title": "StageOut",
         "type": "object"
       },
+      "StageRule": {
+        "additionalProperties": false,
+        "description": "A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:\nend_stage`, or a watch with `end_stage`, #392) or `skipped` (its `run_if` didn't hold).\nOnly a later stage's `run_if` reads it.",
+        "properties": {
+          "is": {
+            "enum": [
+              "completed",
+              "rejected",
+              "skipped"
+            ],
+            "title": "Is",
+            "type": "string"
+          },
+          "stage": {
+            "title": "Stage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage",
+          "is"
+        ],
+        "title": "StageRule",
+        "type": "object"
+      },
       "StandInRun": {
         "properties": {
           "at": {
@@ -10628,6 +11223,63 @@
           "release_version"
         ],
         "title": "SubmitOut",
+        "type": "object"
+      },
+      "SumCondition": {
+        "additionalProperties": false,
+        "description": "The total of a line_items field's amounts, compared as a number: `{sum, op, value}`.",
+        "properties": {
+          "op": {
+            "enum": [
+              "eq",
+              "ne",
+              "gt",
+              "gte",
+              "lt",
+              "lte",
+              "between"
+            ],
+            "title": "Op",
+            "type": "string"
+          },
+          "sum": {
+            "title": "Sum",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              },
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "number"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "$ref": "#/components/schemas/FieldRef"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "sum",
+          "op",
+          "value"
+        ],
+        "title": "SumCondition",
         "type": "object"
       },
       "TargetForm": {
@@ -12057,6 +12709,15 @@
             "description": "Issue 256: their reporting manager, or null.",
             "title": "Reports To"
           },
+          "role_regions": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Role key \u2192 the region they hold it for (#510); a role held for no region isn't in it.",
+            "title": "Role Regions",
+            "type": "object"
+          },
           "roles": {
             "items": {
               "type": "string"
@@ -12136,6 +12797,20 @@
               }
             ],
             "title": "Reports To"
+          },
+          "role_regions": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role Regions"
           },
           "roles": {
             "anyOf": [

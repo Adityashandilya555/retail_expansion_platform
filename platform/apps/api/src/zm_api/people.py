@@ -53,7 +53,7 @@ from zm_api.errors import (
 from zm_api.registry import Client, get_client
 from zm_api.users import sync_user
 from zm_schema import approvals as policy
-from zm_schema.models import Department, Region, Role
+from zm_schema.models import Department, Region, Role, SeesRegion
 
 Status = Literal["invited", "active", "deactivated"]
 TEST_PASSWORD = "rehearsal_password"
@@ -79,6 +79,10 @@ class UserPatch(BaseModel):
     """Replaces every membership; leave out to keep them."""
     roles: list[str] | None = None
     """Replaces the roles held (keys of the active release's `org.roles`); leave out to keep."""
+    role_regions: dict[str, str] | None = None
+    """Role key → the region (a key of `org.regions`) the person holds it for (#510): only for a
+    role that sees by region, which they hold (or get in `roles`). Replaces every role's region;
+    leave out to keep them."""
     reports_to: UUID | None = None
     """Issue 256: the person's reporting manager; null clears it, leave out to keep."""
     status: Literal["active", "deactivated"] | None = None
@@ -106,6 +110,8 @@ class UserOut(BaseModel):
     is_client_admin: bool
     memberships: list[MembershipOut]
     roles: list[str]
+    role_regions: dict[str, str] = {}
+    """Role key → the region they hold it for (#510); a role held for no region isn't in it."""
     reports_to: UUID | None = None
     """Issue 256: their reporting manager, or null."""
     created_at: datetime
@@ -141,7 +147,9 @@ _USERS = (
     " 'scope', m.scope, 'region', m.region) order by m.department)"
     " filter (where m.user_id is not null), '[]')"
     " as memberships, coalesce((select array_agg(h.role order by h.role) from app.role_holders h"
-    " where h.user_id = u.id), '{}') as roles"
+    " where h.user_id = u.id), '{}') as roles,"
+    " coalesce((select jsonb_object_agg(h.role, h.region) from app.role_holders h"
+    " where h.user_id = u.id and h.region is not null), '{}') as role_regions"
     " from app.users u left join app.memberships m on m.user_id = u.id"
 )
 
@@ -343,25 +351,52 @@ def role_errors(
     ]
 
 
-async def _set_roles(conn: AsyncConnection, user_id: UUID, roles: list[str]) -> None:
+def role_region_errors(
+    org: list[Role], regions: list[Region], roles: list[str], role_regions: dict[str, str]
+) -> list[FieldError]:
+    """#510: a region only for a held role that sees by region, and one the release has."""
+    by_region = {r.key for r in org if isinstance(r.sees, SeesRegion)}
+    region_keys = {r.key for r in regions}
+    out = []
+    for role, region in role_regions.items():
+        path = f"/role_regions/{role}"
+        if role not in roles:
+            out.append(FieldError(path=path, message=f"They don't hold {role}"))
+        elif role not in by_region:
+            out.append(FieldError(path=path, message=f"{role} doesn't see by region"))
+        elif region not in region_keys:
+            msg = f"{region} isn't a region in the published release"
+            out.append(FieldError(path=path, message=msg))
+    return out
+
+
+async def _set_roles(
+    conn: AsyncConnection,
+    user_id: UUID,
+    roles: list[str] | None,
+    role_regions: dict[str, str] | None = None,
+) -> None:
+    """`roles` None keeps the roles held; `role_regions` None keeps the region of each role still
+    held (#510)."""
     # a role already held but gone from the release can be kept or dropped, never newly given
-    held = (
-        (
-            await conn.execute(
-                text("select role from app.role_holders where user_id = :id"), {"id": user_id}
-            )
-        )
-        .scalars()
-        .all()
+    rows = await conn.execute(
+        text("select role, region from app.role_holders where user_id = :id"), {"id": user_id}
     )
-    errors = role_errors(await roles_of_release(conn), roles, set(held))
+    held = {r.role: r.region for r in rows}
+    roles = list(held) if roles is None else roles
+    org = await roles_of_release(conn)
+    errors = role_errors(org, roles, set(held))
+    if role_regions is None:
+        role_regions = {k: v for k, v in held.items() if v is not None and k in roles}
+    else:
+        errors += role_region_errors(org, await regions_of_release(conn), roles, role_regions)
     if errors:
         raise UnprocessableContent("Some roles are not valid", errors=errors)
     await conn.execute(text("delete from app.role_holders where user_id = :id"), {"id": user_id})
     for role in sorted(set(roles)):
         await conn.execute(
-            text("insert into app.role_holders (user_id, role) values (:id, :r)"),
-            {"id": user_id, "r": role},
+            text("insert into app.role_holders (user_id, role, region) values (:id, :r, :g)"),
+            {"id": user_id, "r": role, "g": role_regions.get(role)},
         )
 
 
@@ -625,8 +660,8 @@ async def update_user(
             raise NotFound("No such person")
         if body.memberships is not None:
             await _set_memberships(conn, user_id, body.memberships)
-        if body.roles is not None:
-            await _set_roles(conn, user_id, body.roles)
+        if body.roles is not None or body.role_regions is not None:
+            await _set_roles(conn, user_id, body.roles, body.role_regions)
         if "reports_to" in body.model_fields_set:
             await _set_manager(conn, user_id, body.reports_to)
         if body.status == "deactivated":

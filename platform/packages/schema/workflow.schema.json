@@ -3801,6 +3801,45 @@
           ],
           "default": null,
           "description": "Display only: the department it sits in, if any."
+        },
+        "sees": {
+          "anyOf": [
+            {
+              "enum": [
+                "own",
+                "all"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/SeesRegion"
+            },
+            {
+              "$ref": "#/$defs/SeesWhen"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Which cases its holders see (#510): `own`, `all`, `{region_from}` (their region's) or\n`{when}` (those meeting a condition). The widest of a person's levels and roles wins. Unset:\nthe role adds no reach. A role that sets anything but `all` limits who sees what, as a level's\n`scope` does: people with no membership and no such role then see their own cases only."
+        },
+        "may": {
+          "default": [],
+          "description": "What its holders may do to a case they see, on every flow that has the control (#510).",
+          "items": {
+            "enum": [
+              "withdraw",
+              "hold"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "read_only": {
+          "default": false,
+          "description": "Its holders only look (#510): no step, flow start, control or capability names it.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -4359,6 +4398,73 @@
         "rows"
       ],
       "title": "Section",
+      "type": "object"
+    },
+    "SeesRegion": {
+      "additionalProperties": false,
+      "description": "The cases of the holder's region (#510): those whose `region_from` field holds the region\nthe client admin gave the person with the role. A holder without one sees only their own.",
+      "properties": {
+        "region_from": {
+          "description": "A `select` field whose option ids are the `org.regions` keys.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "region_from"
+      ],
+      "title": "SeesRegion",
+      "type": "object"
+    },
+    "SeesWhen": {
+      "additionalProperties": false,
+      "description": "The cases whose fields meet a typed condition (#510), e.g. every flagship store.",
+      "properties": {
+        "when": {
+          "description": "Over the case's latest field values: fields only, no outcome, stage or initiator.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FieldCondition"
+            },
+            {
+              "$ref": "#/$defs/SumCondition"
+            },
+            {
+              "$ref": "#/$defs/CountCondition"
+            },
+            {
+              "$ref": "#/$defs/AllOf"
+            },
+            {
+              "$ref": "#/$defs/AnyOf"
+            },
+            {
+              "$ref": "#/$defs/NotOf"
+            },
+            {
+              "$ref": "#/$defs/InitiatorAtLeastRule"
+            },
+            {
+              "$ref": "#/$defs/InitiatorInRule"
+            },
+            {
+              "$ref": "#/$defs/OutcomeRule"
+            },
+            {
+              "$ref": "#/$defs/StageRule"
+            },
+            {
+              "$ref": "#/$defs/RuleOutputRule"
+            },
+            {
+              "$ref": "#/$defs/LegacyRule"
+            }
+          ]
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "title": "SeesWhen",
       "type": "object"
     },
     "Sla": {
