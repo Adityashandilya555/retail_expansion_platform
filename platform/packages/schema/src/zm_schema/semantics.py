@@ -82,12 +82,14 @@ from zm_schema.models import (
     SubflowUse,
     Task,
     TimeoutTo,
+    UniqueRule,
     WaitStep,
     Watch,
     WorkflowV1,
     after_key,
 )
 from zm_schema.subflows import flat_stage_models
+from zm_schema.uniques import UNIQUE_TYPES
 
 EVENT_TYPES = {
     "text",
@@ -2289,6 +2291,93 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if sched.for_each is None or each is not None:
             check_copy(each, flow, sched.copy_fields, join(sp, "copy_fields"))
         check_automatic(flow, sp)
+
+    # ── unique fields (#481) ──
+    def flow_fills(flow: Flow) -> set[str]:
+        """Every field a case of the flow can get: its forms', its connectors' and, as an event
+        reaches any flow that waits for it, the events it waits for."""
+        used = set(form_fields.get(flow.start.form, set()))
+        for st in flat_stage_models(doc, flow):
+            used |= stage_fills(doc, st)
+            for item, _, _ in stage_items(st.tasks, "", Place(())):
+                if isinstance(item, WaitStep) and item.wait.event is not None:
+                    used |= event_sets.get(item.wait.event, set())
+        for b in flow.broadcasts:
+            used |= form_fields.get(b.step.form or "", set())
+        return used
+
+    def each_fills(flow: Flow) -> set[str]:
+        """The fields a for-each block fills: one value per item, so none is the case's."""
+        out: set[str] = set()
+        for st in flat_stage_models(doc, flow):
+            for item, _, _ in stage_items(st.tasks, "", Place(())):
+                if isinstance(item, ForEachBlock):
+                    for t, _, _ in stage_items(item.steps, "", Place(())):
+                        if isinstance(t, Task):
+                            out |= form_fields.get(t.form or "", set())
+        return out
+
+    def last_approval_misses(flow: Flow, wanted: Sequence[str]) -> bool:
+        """No approval at, or in a stage after, the last place one of the fields is filled."""
+        stages = flat_stage_models(doc, flow)
+        filled = [i for i, st in enumerate(stages) if stage_fills(doc, st) & set(wanted)]
+        after = stages[filled[-1] if filled else 0 :]
+        return not any(t.approval for st in after for t, _, _ in stage_tasks(st, ""))
+
+    def copied(src: str, dst: str, rule: UniqueRule) -> bool:
+        """Some copy hands every field of the rule from a case of `src` to a new one of `dst`."""
+        pairs: list[set[str]] = []
+        for d in doc.date_rules:
+            if (d.flow, d.start_flow) == (src, dst):
+                pairs.append(set(d.copy_fields))
+        target = flows_by_key[dst].schedule
+        if target is not None and target.for_each is not None and target.for_each.flow == src:
+            pairs.append(set(target.copy_fields))
+        for st in flat_stage_models(doc, flows_by_key[src]):
+            for item, _, _ in stage_items(st.tasks, "", Place(())):
+                if isinstance(item, StartCaseStep) and item.start_case.flow == dst:
+                    pairs.append({k for k, v in item.start_case.map.items() if k == v})
+        return any(set(rule.fields) <= p for p in pairs)
+
+    for i, flow in enumerate(doc.flows):
+        for ri, rule in enumerate(flow.unique):
+            rp = join("flows", i, "unique", ri)
+            if any(r.key == rule.key for r in flow.unique[:ri]):
+                err(join(rp, "key"), f"duplicate unique rule key '{rule.key}'")
+            if len(set(rule.fields)) != len(rule.fields):
+                err(join(rp, "fields"), "a field is listed twice")
+            covered = [flow.key]
+            for ai, other in enumerate(rule.across):
+                if other not in flows_by_key:
+                    err(join(rp, "across", ai), f"unknown flow '{other}'")
+                elif other in covered:
+                    err(join(rp, "across", ai), f"'{other}' is already covered by this rule")
+                else:
+                    covered.append(other)
+            for fi, name in enumerate(rule.fields):
+                f = doc.fields.get(name)
+                fp = join(rp, "fields", fi)
+                if f is None:
+                    err(fp, f"unknown field '{name}'")
+                    continue
+                if f.type not in UNIQUE_TYPES or f.multiple:
+                    err(fp, f"'{name}' is a {f.type} field: it can't identify a case")
+                    continue
+                for k in covered:
+                    if name not in flow_fills(flows_by_key[k]):
+                        err(fp, f"'{name}' is not a field of '{k}'")
+                    elif name in each_fills(flows_by_key[k]):
+                        err(fp, f"'{name}' is filled once per item in '{k}', not once per case")
+            for k in covered:
+                if rule.on_clash == "warn" and last_approval_misses(flows_by_key[k], rule.fields):
+                    msg = f"'{k}' has no approval after these fields are filled: nobody could"
+                    err(join(rp, "on_clash"), f"{msg} accept a clash. Add one, or refuse clashes")
+                # a source case still holds the value it hands over, unless its state doesn't count
+                held = rule.on_clash == "refuse" and {"open", "completed"} <= set(rule.counts)
+                for other in covered:
+                    if held and copied(k, other, rule):
+                        msg = f"'{k}' copies these fields into a new '{other}' case, which would"
+                        err(rp, f"{msg} always be refused: its source holds them")
 
     # ── apps: the look and each page against the UI packages (catalogue.json, #37) ──
     flow_stages: dict[str, list[str]] = {}

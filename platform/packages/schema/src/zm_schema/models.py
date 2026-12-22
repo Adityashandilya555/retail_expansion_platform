@@ -1355,6 +1355,32 @@ class StartRule(_Model):
     """A step's only: how many of it may be open on the case at once; unset: one."""
 
 
+CaseState = Literal["open", "completed", "closed", "withdrawn", "archived"]
+"""A case's state, as a unique rule counts it. `closed`: rejected, or closed in a stage."""
+
+
+class UniqueRule(_Model):
+    """Values no two cases may both hold (#481): one field, or several taken together. Checked on
+    every write by the live release's rules, whichever release a case runs on."""
+
+    key: Id
+    label: Text | None = None
+    """What people see in the message, e.g. "Site address"; null: the fields' labels."""
+    fields: list[str] = Field(min_length=1, max_length=5)
+    """Together they are one value (address + city); it counts once every one is filled."""
+    counts: list[CaseState] = Field(
+        default=["open", "completed", "closed", "withdrawn", "archived"], min_length=1
+    )
+    """The states in which another case still holds its value. Unset: all of them; only a case
+    deleted for good gives its value back."""
+    match: Literal["exact", "normalised"] = "normalised"
+    """`normalised`: upper and lower case, spaces and punctuation don't count."""
+    on_clash: Literal["refuse", "warn"] = "refuse"
+    """`warn`: the value is taken, and the case's next approver must accept it with a reason."""
+    across: list[str] = []
+    """Other flows whose cases share the rule: they are checked too, by the same fields."""
+
+
 class Flow(_Model):
     key: Id
     name: Text
@@ -1397,6 +1423,8 @@ class Flow(_Model):
     """Steps the console or a client admin may send to many running cases at once (issue 248)."""
     start_rules: list[StartRule] = []
     """Who may start an on-demand step, or a held-up stage early, on one case (#394)."""
+    unique: list[UniqueRule] = []
+    """Fields that identify a case: no two cases may hold the same value (#481)."""
 
 
 # ── fields and forms ────────────────────────────────────────────────────────

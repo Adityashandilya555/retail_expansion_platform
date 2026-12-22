@@ -1623,4 +1623,5 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
         routing_vars=c.routing,
         process_keys=keys,
         subflow_keys=subflow_keys,
+        unique={f.key: [r.model_dump(mode="json") for r in f.unique] for f in wf.flows if f.unique},
     )
