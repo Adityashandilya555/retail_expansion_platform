@@ -101,6 +101,7 @@ export function ProposedPeople({ clientId, stage }: { clientId: string; stage: c
         if (data.invite_path) setAdded(data);
         else notifyInfo("Test user added", `${p.name} signs in with the test password.`);
         void queries.invalidateQueries({ queryKey: ["rehearsal-members", clientId] });
+        void queries.invalidateQueries({ queryKey: ["mail", clientId] }); // the invite may be listed as unsent now
       } else {
         const { error } = await api.DELETE("/owner/clients/{client_id}/people-proposals/{proposal_id}", path);
         if (error) notifyError(said(error, "Couldn't dismiss the proposal."));

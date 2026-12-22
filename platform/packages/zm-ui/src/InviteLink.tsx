@@ -6,13 +6,14 @@ import { Notice } from "./Notice";
 /** A one-time invite link (S3-01) for the inviter to copy and hand over, shown once, right after the
  * invite: the API never answers it again. Read-only, so it can still be selected by hand when the
  * browser has no clipboard (plain http) or refuses it, which the panel then says. With email not set
- * up (`emailed` false, issue 472) it says the invite wasn't sent: the link is the only way in. */
-export function InviteLink({ url, expiresAt, emailed }: { url: string; expiresAt: string; emailed: boolean }) {
+ * up (`emailed` false, issue 472) it says the invite wasn't sent: the link is the only way in. While
+ * nobody knows yet (`emailed` null) it promises neither. */
+export function InviteLink({ url, expiresAt, emailed }: { url: string; expiresAt: string; emailed: boolean | null }) {
   const clipboard = useClipboard();
   const until = timeText(expiresAt);
   return (
     <Stack gap="xs">
-      {!emailed && (
+      {emailed === false && (
         <Notice tone="warning" title="The email wasn't sent">
           <Text size="sm">Email isn't set up. Copy the link and send it to them yourself.</Text>
         </Notice>
@@ -22,7 +23,7 @@ export function InviteLink({ url, expiresAt, emailed }: { url: string; expiresAt
           flex={1}
           readOnly
           label="Invite link"
-          description={`Works once, until ${until}.${emailed ? " We're emailing it too." : ""}`}
+          description={`Works once, until ${until}.${emailed ? " We're emailing it too." : emailed === null ? " If no email reaches them, send it to them yourself." : ""}`}
           value={url}
           onFocus={(e) => e.currentTarget.select()}
         />

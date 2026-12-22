@@ -917,6 +917,19 @@ test("issue 472: with email not set up, the page and Invite say so, and the invi
   expect(within(await screen.findByRole("table", { name: "Unsent mail" })).getByText("ana@matrix.test")).toBeDefined();
 });
 
+test("issue 472: what the worker finds out later shows on a page that stays open", async () => {
+  const mail: { missing: string[]; unsent: unknown[] } = { missing: ["RESEND_API_KEY"], unsent: [] };
+  signedInApi({ [`GET /owner/clients/${ID}`]: ready, [`GET /owner/clients/${ID}/mail`]: () => json(mail) });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  renderAt(`/clients/${ID}`);
+  expect(await screen.findByRole("alert", { name: "Email isn't set up" })).toBeDefined();
+  mail.missing = [];
+  mail.unsent = [{ id: "invite-1", to: "ana@matrix.test", subject: "Invite", created_at: AT, reason: "The mail service answered 403" }];
+  await act(() => vi.advanceTimersByTimeAsync(15_000));
+  expect(await screen.findByText("The mail service answered 403")).toBeDefined();
+  expect(screen.queryByRole("alert", { name: "Email isn't set up" })).toBeNull();
+});
+
 test("the owner invites Ana as client admin and copies her one-time link; a taken email shows on the field", async () => {
   let taken = true;
   const sent: unknown[] = [];

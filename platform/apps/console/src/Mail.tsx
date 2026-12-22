@@ -5,10 +5,14 @@ import { useQuery } from "@tanstack/react-query";
 import { DataTable, Notice, timeText } from "@zm/ui";
 import { api, must } from "./session";
 
+/** The worker finds out later: a refused mail, or settings that were put right. */
+const POLL_MS = 15_000;
+
 export function useMail(clientId: string) {
   return useQuery({
     queryKey: ["mail", clientId],
     queryFn: () => must(api.GET("/owner/clients/{client_id}/mail", { params: { path: { client_id: clientId } } })),
+    refetchInterval: POLL_MS,
   });
 }
 

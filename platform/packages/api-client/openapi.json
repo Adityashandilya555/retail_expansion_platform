@@ -6404,9 +6404,16 @@
             "type": "string"
           },
           "emailed": {
-            "description": "The worker emails them the link too (issue 472). False while email isn't set up: the\ninviter hands the link over.",
-            "title": "Emailed",
-            "type": "boolean"
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The worker emails them the link too (issue 472). False while email isn't set up: the\ninviter hands the link over. Null until the worker's first pass over this client has said\nwhether it is.",
+            "title": "Emailed"
           },
           "id": {
             "format": "uuid",

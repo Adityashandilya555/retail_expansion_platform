@@ -32,6 +32,13 @@ test("issue 472: with email not set up, InviteLink says the email wasn't sent an
   await expectNoAxeViolations();
 });
 
+test("issue 472: while nobody knows whether email is set up, InviteLink claims neither", () => {
+  renderWithZm(<InviteLink url={LINK} expiresAt={EXPIRES} emailed={null} />);
+  expect(screen.queryByText("The email wasn't sent")).toBeNull();
+  expect(screen.queryByText(/We're emailing it too/)).toBeNull();
+  expect(screen.getByText(/If no email reaches them, send it to them yourself/)).toBeDefined();
+});
+
 test("InviteLink says to copy the link by hand when the browser refuses the clipboard", async () => {
   const user = userEvent.setup();
   vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new DOMException("Denied", "NotAllowedError"));

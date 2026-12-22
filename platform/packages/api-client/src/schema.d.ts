@@ -7094,9 +7094,10 @@ export interface components {
             /**
              * Emailed
              * @description The worker emails them the link too (issue 472). False while email isn't set up: the
-             *     inviter hands the link over.
+             *     inviter hands the link over. Null until the worker's first pass over this client has said
+             *     whether it is.
              */
-            emailed: boolean;
+            emailed: boolean | null;
             /**
              * Id
              * Format: uuid

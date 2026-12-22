@@ -221,6 +221,10 @@ def test_a_live_clients_unsent_mail_is_listed_with_its_reason(
                 unsent = got.json()["unsent"]
                 return got.json()["missing"], [(m["to"], m["subject"], m["reason"]) for m in unsent]
 
+            vault_sql(VAULT, "delete from app.mail_state")  # as before the worker's first pass
+            early = http.post(f"{path}/client-admin", headers=auth, json=body)
+            assert early.json()["emailed"] is None
+
             monkeypatch.delenv("RESEND_API_KEY", raising=False)
             asyncio.run(report())
             invited = http.post(f"{path}/client-admin", headers=auth, json=body)
