@@ -4420,6 +4420,7 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
     errors = sum(c.stop("publish") for c in found)
     later = sum(c.stop("release") for c in found) - errors
     phase, ask = current_phase(found), _open_items(doc)
+    before_release = min((c.phase for c in found if c.stop("release")), default=None)
     if not found:
         summary = "Nothing is missing"
     else:
@@ -4427,12 +4428,17 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
         summary += f" and {later} more stopping Release to client" if later else ""
     if phase is not None:
         summary += f"; work on phase {phase}, {PHASES[phase - 1]}"
+    elif before_release is not None:
+        summary += (
+            f"; Release to client waits for phase {before_release}, {PHASES[before_release - 1]}"
+        )
     if ask:
         summary += f"; ask the owner {len(ask)} open questions in one message"
     out: Result = {
         "ok": True,
         "summary": summary,
         "phase": phase,
+        "release_phase": before_release,
         "phases": phases(found),
         "ask": ask,
         "gaps": [c.as_dict() for c in found],
@@ -5879,14 +5885,15 @@ TOOLS: dict[str, Tool] = {
         "The build procedure's state. `phase`: the first phase with a gap that stops Publish"
         " (1 Brief, 2 Lifecycle, 3 Steps and forms, 4 Rules, 5 Time and automation, 6 Views,"
         " 7 Proof, 8 Rehearse, 9 Release), null when nothing does (Publish also runs the"
-        " engine's own check: check_publish). `ask`: the brief's open items, to ask the owner in"
-        " one message. `phases`: each phase's gaps and the brief parts it builds. `gaps`: every"
+        " engine's own check: check_publish). `release_phase`: the first phase that holds up"
+        " Release to client, null when none does. `ask`: the brief's open items, to ask the owner"
+        " in one message. `phases`: each phase's gaps and the brief parts it builds. `gaps`: every"
         " gap, errors first, with its `rule`, `severity` (an error stops Publish), `path`,"
         " `message`, `phase`, the `tool` that closes it (empty: a person does, in the console or"
         " on People) and `stops`: `publish`, `release` (only Release to client, while the client"
-        " is in rehearsal) or null. Publish and Release decide these the same way. A gap with"
-        " `passed` was let through by a person, for the reason it gives; only a person can, in the"
-        " console."
+        " is in rehearsal; most of phases 8 and 9 are a person's to close) or null. Publish and"
+        " Release decide these the same way. A gap with `passed` was let through by a person, for"
+        " the reason it gives; only a person can, in the console."
         " `paths_proved` gaps (phase 7) name the paths (branches, routes, buttons that jump, skip"
         " rules, conditional stages, rejects, send-backs, waits, events, watches, broadcasts,"
         " connectors, a stage started by another's step and what happens when that step can't,"
