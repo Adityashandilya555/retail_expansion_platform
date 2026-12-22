@@ -367,8 +367,7 @@ async def correct(
             ).scalar_one_or_none()
             if latest != old:
                 raise Conflict("The value changed meanwhile; reload")
-            rules = await uniques.live(conn, found.case.id)
-            await uniques.claim(conn, rules, found.case.id, written)
+            await uniques.claim(conn, found.case.id, written)
             if sent:
                 await _send(ctx, code, sent, done)
             row = (

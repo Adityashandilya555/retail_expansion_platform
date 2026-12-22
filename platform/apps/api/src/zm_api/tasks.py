@@ -942,7 +942,7 @@ async def save_step(
     ).scalar_one_or_none()
     if saved is not None:
         # refused before the engine hears of it (#481); `settle` once the values are in
-        await uniques.claim(conn, await uniques.live(conn, case.id), case.id, values)
+        await uniques.claim(conn, case.id, values)
         await _insert_values(conn, case.id, values, case.release_version, saved)
         await uniques.settle(conn, case.id)
         await _version_files(conn, case.id, values)
@@ -1140,8 +1140,7 @@ async def _start_case(
 
     # #481: refused before a number is taken or the engine starts anything; nobody else can take
     # the values until the case is recorded
-    rules = rules_for(release.workflow, flow_key)
-    async with uniques.guard(ctx, rules, values, user_id, held):
+    async with uniques.guard(ctx, flow_key, values, user_id, held):
         pattern = flow["case_code"]["pattern"]
         code = case_code(pattern, await _next_seq(ctx, counter_key(pattern)))
         engine_values = {
@@ -1875,7 +1874,6 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
         assert sub is not None
         if sub.status != "committed":
             await _insert_values(conn, sub.case_id, sub.values, sub.release_version, sub.id)
-            await uniques.settle(conn, sub.case_id, sub.id)
             await _version_files(conn, sub.case_id, sub.values)
             await conn.execute(
                 text(
@@ -1884,6 +1882,7 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
                 ),
                 {"id": sub.id},
             )
+            await uniques.settle(conn, sub.case_id)  # #481: no longer waiting, so as saved
             await _decided(conn, sub)
         return await _submission(conn, "id = :v", submission_id)  # type: ignore[return-value]
 
@@ -2076,7 +2075,7 @@ async def submit(
                 .one()
             )
             # before the engine hears of it: refused, nothing moved and the step stays open
-            await uniques.claim(conn, view.unique, view.case.id, merged, row["id"])
+            await uniques.claim(conn, view.case.id, merged, waits=True)
             if accepting and clash_reason is not None:
                 await uniques.accept(conn, accepting, user_id, clash_reason, row["id"])
     except IntegrityError:

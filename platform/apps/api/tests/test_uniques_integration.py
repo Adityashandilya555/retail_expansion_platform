@@ -76,6 +76,7 @@ def workflow(rules: list[dict[str, Any]] | None = None) -> dict[str, Any]:
                 "name": "Launch",
                 "case_label": "Site",
                 "case_code": {"pattern": "UQ-{seq:4}"},
+                "repair_by": [{"department": "bd", "level": 2}],
                 "start": {"performers": [{"department": "bd", "level": 1}], "form": "start"},
                 "stages": [
                     {
@@ -249,15 +250,16 @@ def cases() -> int:
     return vault_sql("qsr", "select count(*) from app.cases")[0][0]
 
 
-def holds(code: str, rule: str) -> list[tuple[bool, bool]]:
-    """The case's reservations of a rule: (a clash, still a submission's)."""
-    return vault_sql(
+def holds(code: str, rule: str) -> list[bool]:
+    """The case's reservations of a rule: whether each is a clash."""
+    rows = vault_sql(
         "qsr",
-        "select u.clash, u.submission_id is not null from app.unique_values u"
-        " join app.cases c on c.id = u.case_id where c.code = %s and u.rule = %s",
+        "select u.clash from app.unique_values u join app.cases c on c.id = u.case_id"
+        " where c.code = %s and u.rule = %s order by u.id",
         code,
         f"launch.{rule}",
     )
+    return [r[0] for r in rows]
 
 
 # --- 1: a start with a code in use ---------------------------------------------------------------
@@ -322,7 +324,7 @@ def test_two_steps_at_once_only_one_moves(world: World) -> None:
 
     assert together(*[lambda t=t: submit(t) for t in ids]) == [200, 422]
     held = [holds(c, "ca") for c in codes]
-    assert sorted(held) == [[], [(False, False)]]
+    assert sorted(held) == [[], [False]]
     # the one refused still has its step, and may send another code
     loser = ids[held.index([])]
     world.submit("asha", loser, values={"ca_code": "CA-9"})
@@ -371,7 +373,7 @@ def test_a_failed_submission_gives_the_value_back(
     if holds(code, "ca") == []:
         world.start(ca_code="B1")
     else:  # no clear answer: kept until the reconciler settles the submission
-        assert holds(code, "ca") == [(False, True)]
+        assert holds(code, "ca") == [False]
 
 
 # --- 3: a sheet ----------------------------------------------------------------------------------
@@ -438,7 +440,7 @@ def test_a_warning_goes_on_and_the_approver_accepts_it_with_a_reason(world: Worl
     [found] = world.call("asha", "POST", "/app/unique-check", 200, json=ask)
     assert found["refused"] is False
     world.submit("asha", task, values={"gstin": "29abc"})
-    assert holds(two, "gstin") == [(True, False)]
+    assert holds(two, "gstin") == [True]
 
     approval = world.task("head", two)
     [clash] = world.call("head", "GET", f"/app/tasks/{approval}", 200)["clashes"]
@@ -498,7 +500,7 @@ def test_an_event_with_a_number_in_use_is_kept_for_review(world: World) -> None:
     assert problem["errors"][0]["path"].endswith("agreement_no")
     # nothing waits any more on the first: its own value stays, a new one isn't kept
     assert world.run(lambda ctx, _: deliver(ctx, one, "AG/2", None)) is None
-    assert holds(one, "agreement") == [(False, False)]
+    assert holds(one, "agreement") == [False]
     assert world.run(lambda ctx, _: deliver(ctx, two, "AG/2", None))
 
 
@@ -533,9 +535,9 @@ def test_publishing_over_clashes_waits_for_the_owner(world: World) -> None:
     done = world.publish([RULES[0]])
     assert any("no other case can take it" in w for w in done.warnings)
     assert [holds(c, "ca") for c in (one, two, three)] == [
-        [(False, False)],
-        [(True, False)],
-        [(True, False)],
+        [False],
+        [True],
+        [True],
     ]
     world.start(422, ca_code="Z1")
     # the first gives the value up: the others still hold it
@@ -549,3 +551,155 @@ def test_a_removed_rule_binds_nothing(world: World) -> None:
     world.publish([])
     assert vault_sql("qsr", "select count(*) from app.unique_values") == [(0,)]
     world.start(ca_code="Q1")
+
+
+# --- writes and publishes that meet ---------------------------------------------------------------
+
+
+def waiting(code: str, values: dict[str, Any]) -> uuid.UUID:
+    """A submission of the case the engine hasn't answered yet, its values reserved."""
+    sub = vault_sql(
+        "qsr",
+        "insert into app.submissions (case_id, task_def_key, operaton_task_id, form_key,"
+        ' release_version, "values", status, submitted_by, idempotency_key)'
+        " select id, 'codes', gen_random_uuid()::text, 'codes', release_version, %s::jsonb,"
+        " 'pending', created_by, gen_random_uuid()::text from app.cases where code = %s"
+        " returning id",
+        json.dumps(values),
+        code,
+    )[0][0]
+    return uuid.UUID(str(sub))
+
+
+def reserve(world: World, code: str, values: dict[str, Any]) -> uuid.UUID:
+    sub = waiting(code, values)
+
+    async def go(ctx: ClientContext, _: Stack) -> None:
+        async with ctx.db.begin() as conn:
+            case = (await tasks._cases_by_code(conn, [code]))[code]
+            await uniques.claim(conn, case.id, values, waits=True)
+
+    try:
+        world.run(go)
+    except uniques.Taken:
+        vault_sql("qsr", "delete from app.submissions where id = %s", sub)
+        raise
+    return sub
+
+
+def end(world: World, sub: uuid.UUID, how: str) -> None:
+    if how == "commit":
+        world.run(lambda ctx, _: tasks.commit(ctx, sub))
+    else:
+        world.run(lambda ctx, _: tasks._set_status(ctx, sub, "failed", "no"))
+
+
+def place(world: World, address: str, city: str) -> str:
+    code = world.start()["code"]
+    end(world, reserve(world, code, {"address": address, "city": city}), "commit")
+    return code
+
+
+def test_steps_at_once_reserve_every_value_the_case_may_end_up_with(world: World) -> None:
+    mine, _ = place(world, "A", "X"), place(world, "B", "X")
+    city = reserve(world, mine, {"city": "Y"})
+    # if the city's step then fails, the case would hold B, X: the other site's
+    with pytest.raises(uniques.Taken):
+        reserve(world, mine, {"address": "B"})
+    end(world, city, "fail")
+    assert holds(mine, "place") == [False]
+
+
+@pytest.mark.parametrize("last", ["commit", "fail"])
+def test_what_can_no_longer_happen_is_free_again(world: World, last: str) -> None:
+    mine = place(world, "A", "X")
+    city, address = reserve(world, mine, {"city": "Y"}), reserve(world, mine, {"address": "B"})
+    assert holds(mine, "place") == [False] * 4  # A X, A Y, B X, B Y
+    end(world, address, "commit")
+    assert holds(mine, "place") == [False] * 2  # B X, B Y
+    end(world, city, last)
+    assert holds(mine, "place") == [False]
+    other = world.start()["code"]
+    now, gone = ("Y", "X") if last == "commit" else ("X", "Y")
+    with pytest.raises(uniques.Taken):
+        reserve(world, other, {"address": "B", "city": now})
+    end(world, reserve(world, other, {"address": "B", "city": gone}), "commit")
+
+
+def test_a_publish_keeps_what_a_waiting_step_reserved(world: World) -> None:
+    code = world.start()["code"]
+    sub = reserve(world, code, {"ca_code": "P1"})
+    world.publish([RULES[0] | {"counts": ["open", "completed"]}])
+    world.start(422, ca_code="p-1")
+    end(world, sub, "commit")
+    assert holds(code, "ca") == [False]
+
+
+def test_a_rule_published_while_a_step_is_submitted_binds_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.publish([])
+    world.start(ca_code="S1")
+    code = world.start()["code"]
+    task = world.task("asha", code)
+    real = tasks.refuse_self_approval
+
+    async def then_publish(*a: Any, **k: Any) -> None:
+        await real(*a, **k)
+        await asyncio.to_thread(world.publish, [RULES[0]])
+
+    with monkeypatch.context() as mp:
+        mp.setattr(tasks, "refuse_self_approval", then_publish)
+        world.submit("asha", task, 422, values={"ca_code": "s 1"})
+    assert holds(code, "ca") == []
+
+
+def test_a_clash_made_while_the_release_is_deployed_asks_the_owner(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from zm_api import sandbox
+
+    world.publish([])
+    world.start(ca_code="T1")
+    made = []
+
+    async def then_start(*_: Any, **__: Any) -> list[Any]:
+        if not made:
+            made.append(await asyncio.to_thread(world.start, ca_code="T-1"))
+        return []
+
+    live = "select max(version) from app.releases where active"
+    before = vault_sql("qsr", live)
+    with monkeypatch.context() as mp:
+        mp.setattr(sandbox, "check_release", then_start)
+        with pytest.raises(UnprocessableContent) as e:
+            world.publish([RULES[0]])
+    assert e.value.errors and "CA code" in e.value.errors[0].message
+    assert vault_sql("qsr", live) == before
+    vault_sql("qsr", "delete from app.cases where code = %s", made[0]["code"])
+    assert world.publish([RULES[0]]).version > before[0][0]
+
+
+def test_a_closed_case_is_reopened_with_its_value_unless_another_took_it(world: World) -> None:
+    world.publish([{"key": "ca", "fields": ["ca_code"], "counts": ["open", "completed"]}])
+
+    def closed(ca: str) -> str:
+        code = world.start(ca_code=ca)["code"]
+        world.submit("asha", world.task("asha", code), values={"ca_code": ca})
+        world.submit("head", world.task("head", code), outcome="reject", comment="No")
+        assert eventually(
+            lambda: world.call("admin", "GET", f"/app/cases/{code}", 200)["status"] == "closed"
+        )
+        return code
+
+    def reopen(code: str, status: int) -> Any:
+        body = {"action": "reopen", "stage": "bd", "reason": "Closed by mistake"}
+        return world.call("admin", "POST", f"/app/cases/{code}/repair", status, json=body)
+
+    code = closed("R1")
+    reopen(code, 200)
+    assert holds(code, "ca") == [False]
+    world.start(422, ca_code="R1")
+    code = closed("R2")
+    taker = world.start(ca_code="r2")["code"]
+    assert taker in str(reopen(code, 422))

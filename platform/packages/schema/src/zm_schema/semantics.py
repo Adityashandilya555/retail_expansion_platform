@@ -6,7 +6,7 @@
 
 import calendar
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -152,6 +152,19 @@ class Place:
         """True when a jump from here may go to a task at `other`: in this task's sequence or
         one around it, without leaving its lane (a token would leave a join waiting)."""
         return other.seqs[-1] in self.seqs[self.lane :]
+
+
+def comes_after(path: str, place: Place, other: str, there: Place) -> bool:
+    """True when the item at `path` only runs once the one at `other` is past: later in the last
+    sequence they share. Items of two lanes or branches of one block don't follow each other."""
+    shared = [s for s in place.seqs if s in there.seqs]
+    if not shared:
+        return False
+
+    def at(p: str) -> int:
+        return int(p[len(shared[-1]) + 1 :].split("]")[0])
+
+    return at(path) > at(other)
 
 
 RESERVED_BLOCK_KEYS = {"start", "done"}
@@ -2313,12 +2326,58 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             out |= form_fields.get(t.form or "", set())
         return out
 
-    def last_approval_misses(flow: Flow, wanted: Sequence[str]) -> bool:
-        """No approval at, or in a stage after, the last place one of the fields is filled."""
-        stages = flat_stage_models(doc, flow)
-        filled = [i for i, st in enumerate(stages) if stage_fills(doc, st) & set(wanted)]
-        after = stages[filled[-1] if filled else 0 :]
-        return not any(t.approval for st in after for t, _, _ in stage_tasks(st, ""))
+    def placed(flow: Flow) -> Iterator[tuple[int, Stage]]:
+        """The flow's stages, a shared subflow's in place of its use, each with its entry."""
+        for i, entry in enumerate(flow.stages):
+            if isinstance(entry, Stage):
+                yield i, entry
+            elif entry.use in doc.subflows:
+                yield from ((i, st) for st in doc.subflows[entry.use].stages)
+
+    def approval_misses(flow: Flow, wanted: Collection[str]) -> bool:
+        """A step fills one of the fields, and no approval comes after it: on the step itself,
+        later in its sequence, or in a stage that waits for its stage."""
+
+        def graph_of(stages: Sequence[Stage | SubflowUse]) -> dict[str, set[str]]:
+            keys = {s.key for s in stages}
+            order = {s.key: {after_key(a) for a in s.after} & keys for s in stages}
+            return fill_graph(stages, order)
+
+        outer = graph_of(flow.stages)
+        inner = {
+            i: graph_of(doc.subflows[u.use].stages)
+            for i, u in enumerate(flow.stages)
+            if isinstance(u, SubflowUse) and u.use in doc.subflows
+        }
+        fills: list[tuple[int, str, str, Place]] = []
+        approvals: list[tuple[int, str, str, Place]] = []
+        for i, st in placed(flow):
+            for item, path, place in stage_items(st.tasks, "tasks", Place(("tasks",))):
+                got: set[str] = set()
+                if isinstance(item, IntegrationStep):
+                    got = set(item.integration.outputs.values())
+                elif isinstance(item, WaitStep) and item.wait.event is not None:
+                    got = event_sets.get(item.wait.event, set())
+                elif isinstance(item, Task):
+                    got = form_fields.get(item.form or "", set())
+                    if item.approval:
+                        approvals.append((i, st.key, path, place))
+                if got & set(wanted):
+                    fills.append((i, st.key, path, place))
+            for t, path, place in watch_steps(st, ""):  # at any moment of the stage
+                if form_fields.get(t.form or "", set()) & set(wanted):
+                    fills.append((i, st.key, path, place))
+                    if t.approval:
+                        approvals.append((i, st.key, path, place))
+
+        def follows(a: tuple[int, str, str, Place], f: tuple[int, str, str, Place]) -> bool:
+            if a[0] != f[0]:
+                return flow.stages[f[0]].key in ancestors(outer, flow.stages[a[0]].key)
+            if a[1] != f[1]:
+                return f[1] in ancestors(inner.get(a[0], {}), a[1])
+            return a[2] == f[2] or comes_after(a[2], a[3], f[2], f[3])
+
+        return not approvals or any(not any(follows(a, f) for a in approvals) for f in fills)
 
     def copied(src: str, dst: str, rule: UniqueRule) -> bool:
         """Some copy hands every field of the rule from a case of `src` to a new one of `dst`."""
@@ -2365,7 +2424,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     elif name in each_fills(flows_by_key[k]):
                         err(fp, f"'{name}' is filled once per item in '{k}', not once per case")
             for k in covered:
-                if rule.on_clash == "warn" and last_approval_misses(flows_by_key[k], rule.fields):
+                if rule.on_clash == "warn" and approval_misses(flows_by_key[k], rule.fields):
                     msg = f"'{k}' has no approval after these fields are filled: nobody could"
                     err(join(rp, "on_clash"), f"{msg} accept a clash. Add one, or refuse clashes")
                 # a source case still holds the value it hands over, unless its state doesn't count

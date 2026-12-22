@@ -593,12 +593,13 @@ async def repair(
             ctx, case, body.action, body.stage, body.branches, restart_running=restart_running
         )
         if found.action == "reopen":  # #481: another case may have taken its values meanwhile
-            await uniques.reclaim(conn, case.id)
+            await uniques.recheck(conn, case.id)
         annotation = f"Repaired by {kind} {actor}: {body.reason}"[:500]
         now = case.process_instance_id
         try:
             if found.action == "reopen":
                 now = await _reopen(ctx, case, found)
+                await uniques.settle(conn, case.id, locked=True)
             else:
                 await ctx.operaton.modify(found.instance_id, found.instructions, annotation)
         except OperatonError as e:

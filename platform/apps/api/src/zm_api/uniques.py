@@ -4,8 +4,9 @@ Each case's value of each rule is one row of `app.unique_values` (0051), as a fi
 (`zm_schema.uniques`). The live release's rules bind every case, whichever release it runs on.
 
 - `claim` runs before the engine is told anything, in the transaction that records the write: it
-  refuses a value another case holds (`Taken`) and reserves the new one. A step's reservation names
-  its submission, so it goes if the submission fails (`release`).
+  refuses a value another case holds (`Taken`) and reserves the new one. While steps of one case
+  wait for the engine, any of them may still fail or finish first, so every value the case could
+  end up with is reserved (`_reachable`); what can't happen any more goes (`settle`, `release`).
 - `settle` runs where the values are written (`app.case_values`), in the same transaction: the
   case then holds exactly what its latest values say, and its old value is free. A value written
   past `claim` that clashes anyway is flagged, never lost: the engine has already moved.
@@ -17,7 +18,10 @@ unique index is the backstop. Publishing a rule takes `RULES` exclusively while 
 case's values, so a write either comes before it (and is read) or after it (and sees the rule).
 
 A holder whose state the rule doesn't count (`counts`) is found when someone else wants its value:
-nothing has to watch cases close. Its row goes then; if it is reopened, `repair` claims again.
+nothing has to watch cases close. Its row goes then; if it is reopened, `repair` checks again.
+
+A transaction holds `RULES` once. Never take it on a second connection while the first is open
+(`settle(locked=True)`): a publish waiting between the two would stop both for good.
 """
 
 import hashlib
@@ -26,6 +30,7 @@ from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequen
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from itertools import permutations
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -78,21 +83,35 @@ class UniqueRefused(UnprocessableContent):
 # --- the rules -----------------------------------------------------------------------------------
 
 
-async def live(conn: AsyncConnection, case_id: UUID) -> list[Rule]:
+_LIVE = (
+    "jsonb_build_object('flows', r.workflow->'flows', 'fields', r.workflow->'fields') as workflow"
+)
+
+
+async def live(conn: AsyncConnection, case_id: UUID, *, lock: bool = True) -> list[Rule]:
     """The live release's rules that bind the case. Read under `RULES`: a publish that adds a rule
     has either read this case's values already, or waits for this transaction."""
-    await _rules_lock(conn)
+    if lock:
+        await _rules_lock(conn)
     found = (
         await conn.execute(
             text(
-                "select c.flow_key, jsonb_build_object('flows', r.workflow->'flows', 'fields',"
-                " r.workflow->'fields') as workflow from app.releases r, app.cases c"
+                f"select c.flow_key, {_LIVE} from app.releases r, app.cases c"
                 " where r.active and c.id = :c"
             ),
             {"c": case_id},
         )
     ).one_or_none()
     return rules_for(found.workflow, found.flow_key) if found else []
+
+
+async def live_for(conn: AsyncConnection, flow: str) -> list[Rule]:
+    """The same for a case of `flow` about to start."""
+    await _rules_lock(conn)
+    workflow = (
+        await conn.execute(text(f"select {_LIVE} from app.releases r where r.active"))
+    ).scalar_one_or_none()
+    return rules_for(workflow, flow) if workflow else []
 
 
 async def _hold_case(conn: AsyncConnection, case_id: UUID) -> None:
@@ -119,9 +138,8 @@ def marked(form: Mapping[str, Any], rules: Iterable[Rule]) -> dict[str, Any]:
 # --- reads ---------------------------------------------------------------------------------------
 
 
-async def _current(conn: AsyncConnection, case_id: UUID | None, pending: bool) -> dict[str, Any]:
-    """The case's latest values, with `pending` also those of submissions the engine is taking:
-    two steps filling an address and its city at once must see each other."""
+async def _current(conn: AsyncConnection, case_id: UUID | None) -> dict[str, Any]:
+    """The case's latest saved values."""
     if case_id is None:
         return {}
     rows = await conn.execute(
@@ -131,18 +149,49 @@ async def _current(conn: AsyncConnection, case_id: UUID | None, pending: bool) -
         ),
         {"c": case_id},
     )
-    out = {r.field: r.value for r in rows}
-    if pending:
-        subs = await conn.execute(
-            text(
-                'select "values" from app.submissions where case_id = :c'
-                " and status in ('pending', 'completed') order by created_at, id"
-            ),
-            {"c": case_id},
-        )
-        for values in subs.scalars():
-            out |= values
-    return out
+    return {r.field: r.value for r in rows}
+
+
+_WAITING = "status in ('pending', 'completed')"
+"""A submission the engine is still taking: its values are not the case's yet, and may never be."""
+
+
+async def _waiting(conn: AsyncConnection, case_id: UUID | None) -> list[dict[str, Any]]:
+    """The values of the case's submissions the engine is still taking."""
+    if case_id is None:
+        return []
+    rows = await conn.execute(
+        text(
+            f'select "values" from app.submissions where case_id = :c and {_WAITING}'
+            " order by created_at, id"
+        ),
+        {"c": case_id},
+    )
+    return list(rows.scalars())
+
+
+MANY = 4
+"""More steps of one case than this, all changing one rule's fields at once, are not worked out."""
+
+
+def _reachable(
+    rule: Rule, saved: Mapping[str, Any], waiting: Iterable[Mapping[str, Any]]
+) -> list[str] | None:
+    """Every value of the rule the case may end up with, the present one first: each waiting
+    submission is saved whole or not at all, in any order. None when too many wait."""
+    parts = [{f: w[f] for f in rule.fields if f in w} for w in waiting]
+    parts = [p for p in parts if p]
+    if len(parts) > MANY:
+        return None
+    found: dict[str, None] = {}
+    for n in range(len(parts) + 1):
+        for order in permutations(parts, n):
+            after = dict(saved)
+            for p in order:
+                after |= p
+            if (value := fingerprint(rule, after)) is not None:
+                found[value] = None
+    return list(found)
 
 
 async def _others(
@@ -188,21 +237,40 @@ async def holders(conn: AsyncConnection, rule: Rule, values: Collection[str]) ->
     return {r.fingerprint: r.code for r in rows if r.state in rule.counts}
 
 
-async def reclaim(conn: AsyncConnection, case_id: UUID) -> None:
-    """A closed case is about to be reopened: it holds its values again, or `Taken` when a case
-    took one meanwhile (a rule that doesn't count closed cases)."""
-    current = await _current(conn, case_id, False)
-    await claim(conn, await live(conn, case_id), case_id, current)
+async def recheck(conn: AsyncConnection, case_id: UUID) -> None:
+    """A closed case is about to be reopened: `Taken` when another took one of its values
+    meanwhile (a rule that doesn't count closed cases). Only checks, holding the values' locks:
+    the reopening writes the case's row on a connection of its own. `settle` once it has."""
+    current = await _current(conn, case_id)
+    clashes = []
+    for rule in await live(conn, case_id):
+        value = fingerprint(rule, current)
+        if value is None:
+            continue
+        await _lock(conn, rule, value)
+        others = await _others(conn, rule, value, case_id)
+        if others and rule.on_clash == "refuse" and not await _holds(conn, rule, value, case_id):
+            clashes.append(Clash(rule, others[0]))
+    if clashes:
+        raise Taken(clashes)
 
 
 def _wanted(
-    rules: Iterable[Rule], current: Mapping[str, Any], values: Mapping[str, Any]
+    rules: Iterable[Rule],
+    saved: Mapping[str, Any],
+    waiting: Sequence[Mapping[str, Any]],
+    values: Mapping[str, Any],
 ) -> list[tuple[Rule, str]]:
-    """Each rule `values` touches, with the value the case would then hold; blanks left out. In
-    rule order, so two writers take their locks in the same order."""
-    after = {**current, **values}
-    found = [(r, fingerprint(r, after)) for r in rules if any(f in values for f in r.fields)]
-    return sorted(((r, v) for r, v in found if v is not None), key=lambda x: (x[0].id, x[1]))
+    """Each rule `values` touches, with every value the case may then hold. In one order, so two
+    writers take their locks in the same order."""
+    out = []
+    for rule in rules:
+        if any(f in values for f in rule.fields):
+            found = _reachable(rule, saved, waiting)
+            if found is None:
+                raise Conflict("Other steps of this case are still being saved; try again")
+            out += [(rule, v) for v in found]
+    return sorted(out, key=lambda x: (x[0].id, x[1]))
 
 
 async def _lock(conn: AsyncConnection, rule: Rule, value: str) -> None:
@@ -222,49 +290,41 @@ async def _rules_lock(conn: AsyncConnection, *, exclusive: bool = False) -> None
 # --- writes --------------------------------------------------------------------------------------
 
 
-async def _put(
-    conn: AsyncConnection,
-    rule: Rule,
-    value: str,
-    case_id: UUID,
-    submission: UUID | None,
-    clash: bool,
-) -> None:
+async def _put(conn: AsyncConnection, rule: Rule, value: str, case_id: UUID, clash: bool) -> None:
     await conn.execute(
         text(
-            "insert into app.unique_values (rule, fingerprint, case_id, submission_id, clash)"
-            " values (:r, :f, :c, :s, :x)"
+            "insert into app.unique_values (rule, fingerprint, case_id, clash)"
+            " values (:r, :f, :c, :x)"
         ),
-        {"r": rule.id, "f": value, "c": case_id, "s": submission, "x": clash},
+        {"r": rule.id, "f": value, "c": case_id, "x": clash},
     )
 
 
 async def claim(
-    conn: AsyncConnection,
-    rules: Sequence[Rule],
-    case_id: UUID | None,
-    values: Mapping[str, Any],
-    submission: UUID | None = None,
+    conn: AsyncConnection, case_id: UUID, values: Mapping[str, Any], *, waits: bool = False
 ) -> None:
-    """Reserve what `values` would make the case hold; `Taken` when a rule refuses it. Without a
-    case (`guard`): only check, holding the locks. Runs in the caller's transaction."""
+    """Reserve what `values` could make the case hold; `Taken` when a rule refuses it. Runs in the
+    caller's transaction. `waits`: they are a submission's, already recorded there, that the
+    engine is yet to take; else they are saved in this transaction."""
+    rules = await live(conn, case_id)
     if not any(f in values for r in rules for f in r.fields):
         return
-    if case_id is not None:
-        await _rules_lock(conn)
-        await _hold_case(conn, case_id)
+    await _hold_case(conn, case_id)
+    saved = await _current(conn, case_id)
+    if not waits:
+        saved |= values
     clashes = []
-    for rule, value in _wanted(rules, await _current(conn, case_id, True), values):
-        await _lock(conn, rule, value)
-        if case_id is not None and await _holds(conn, rule, value, case_id):
+    for rule, value in _wanted(rules, saved, await _waiting(conn, case_id), values):
+        if await _holds(conn, rule, value, case_id):
             continue  # already its own: writing the same value again never clashes anew
-        others = await _others(conn, rule, value, case_id, drop=case_id is not None)
+        await _lock(conn, rule, value)
+        others = await _others(conn, rule, value, case_id, drop=True)
         if others and rule.on_clash == "refuse":
             clashes.append(Clash(rule, others[0]))
-        elif case_id is not None:
-            await _put(conn, rule, value, case_id, submission, bool(others))
+        else:
+            await _put(conn, rule, value, case_id, bool(others))
     if clashes:
-        raise Taken(clashes)
+        raise Taken(list({(c.rule.id, c.holder.case_id): c for c in clashes}.values()))
 
 
 async def _holds(conn: AsyncConnection, rule: Rule, value: str, case_id: UUID) -> bool:
@@ -279,64 +339,41 @@ async def _holds(conn: AsyncConnection, rule: Rule, value: str, case_id: UUID) -
     ).scalar_one()
 
 
-async def settle(
-    conn: AsyncConnection,
-    case_id: UUID,
-    submission: UUID | None = None,
-    *,
-    locked: bool = False,
-) -> None:
-    """After the case's values are written, in the same transaction: it holds what they say now
-    and nothing older. `submission`: the one just committed, whose reservations become the case's.
-    `locked`: `guard` holds the values' locks on another connection."""
-    rules = await live(conn, case_id)
+async def settle(conn: AsyncConnection, case_id: UUID, *, locked: bool = False) -> None:
+    """After the case's values are written (or a submission's fate is known), in the same
+    transaction: it holds what they say now, what waiting submissions may still make of them, and
+    nothing older. `locked`: another connection holds `RULES` and the values' locks (`guard`)."""
+    rules = await live(conn, case_id, lock=not locked)
     if not rules:
         return
     await _hold_case(conn, case_id)
-    current = await _current(conn, case_id, False)
+    saved, waiting = await _current(conn, case_id), await _waiting(conn, case_id)
     mine = (
         await conn.execute(
-            text(
-                "select id, rule, fingerprint, submission_id from app.unique_values"
-                " where case_id = :c"
-            ),
+            text("select id, rule, fingerprint from app.unique_values where case_id = :c"),
             {"c": case_id},
         )
     ).all()
     for rule in rules:
-        value = fingerprint(rule, current)
+        possible = _reachable(rule, saved, waiting)
         held = [m for m in mine if m.rule == rule.id]
-        old = [
-            m.id
-            for m in held
-            # another submission's reservation is still waiting for the engine: leave it
-            if m.fingerprint != value and m.submission_id in (None, submission)
-        ]
+        old = [m.id for m in held if possible is not None and m.fingerprint not in possible]
         if old:
             await conn.execute(
                 text("delete from app.unique_values where id = any(:ids)"), {"ids": old}
             )
-        if value is None:
-            continue
-        same = next((m for m in held if m.fingerprint == value), None)
-        if same is not None:
-            if same.submission_id is not None:
-                await conn.execute(
-                    text("update app.unique_values set submission_id = null where id = :id"),
-                    {"id": same.id},
-                )
+        value = fingerprint(rule, saved)
+        if value is None or any(m.fingerprint == value for m in held):
             continue
         if not locked:
             await _lock(conn, rule, value)
         others = await _others(conn, rule, value, case_id, drop=True)
-        await _put(conn, rule, value, case_id, None, bool(others))
+        await _put(conn, rule, value, case_id, bool(others))
 
 
 async def release(conn: AsyncConnection, submission: UUID) -> None:
-    """The submission failed: its reservations go, and an acceptance it carried."""
-    await conn.execute(
-        text("delete from app.unique_values where submission_id = :s"), {"s": submission}
-    )
+    """The submission has just been marked failed: what only it could bring about is free again,
+    and an acceptance it carried goes."""
     await conn.execute(
         text(
             "update app.unique_values set accepted_by = null, accepted_reason = null,"
@@ -344,28 +381,40 @@ async def release(conn: AsyncConnection, submission: UUID) -> None:
         ),
         {"s": submission},
     )
+    case_id = (
+        await conn.execute(
+            text("select case_id from app.submissions where id = :s"), {"s": submission}
+        )
+    ).scalar_one_or_none()
+    if case_id is not None:
+        await settle(conn, case_id)
 
 
 @asynccontextmanager
 async def guard(
     ctx: ClientContext,
-    rules: Sequence[Rule],
+    flow: str,
     values: Mapping[str, Any],
     user_id: UUID | None,
     conn: AsyncConnection | None = None,
 ) -> AsyncIterator[None]:
-    """Around starting a case: its values are free, and stay so until the block has committed the
-    case with its rows (`settle(locked=True)`). `conn`: an open transaction to hold the locks on,
-    so a start doesn't take one more connection."""
-    if not any(f in values for r in rules for f in r.fields):
-        yield
-        return
+    """Around starting a case of `flow`: its values are free, and stay so until the block has
+    committed the case with its rows (`settle(locked=True)`). No rule is added meanwhile either.
+    `conn`: an open transaction to hold the locks on, so a start doesn't take one more
+    connection."""
     if conn is None:
-        async with ctx.db.begin() as own, guard(ctx, rules, values, user_id, own):
+        async with ctx.db.begin() as own, guard(ctx, flow, values, user_id, own):
             yield
         return
     async with said(ctx, user_id, values):
-        await claim(conn, rules, None, values)
+        clashes = []
+        for rule, value in _wanted(await live_for(conn, flow), values, (), values):
+            await _lock(conn, rule, value)
+            others = await _others(conn, rule, value, None)
+            if others and rule.on_clash == "refuse":
+                clashes.append(Clash(rule, others[0]))
+        if clashes:
+            raise Taken(clashes)
     yield
 
 
@@ -424,7 +473,8 @@ async def found_now(
     if not any(f in values for r in rules for f in r.fields):
         return []
     out = []
-    for rule, value in _wanted(rules, await _current(conn, case_id, True), values):
+    saved = await _current(conn, case_id) | values
+    for rule, value in _wanted(rules, saved, await _waiting(conn, case_id), values):
         if others := await _others(conn, rule, value, case_id):
             out.append(Clash(rule, others[0]))
     return out
@@ -604,29 +654,46 @@ def changed(old: Mapping[str, Any] | None, new: Mapping[str, Any]) -> tuple[list
 
 
 async def scan(conn: AsyncConnection, rules: Iterable[Rule]) -> list[Found]:
-    """Every counted case's value of each rule, the oldest case first."""
+    """Every counted case's value of each rule, the oldest case first; also what its waiting
+    submissions may still make of it, as `claim` reserves."""
     from zm_api.lookups import CASE_STATUS_SQL, STATE_SQL
 
+    waiting: dict[UUID, list[dict[str, Any]]] = {}
+    for w in await conn.execute(
+        text(f'select case_id, "values" as v from app.submissions where {_WAITING}')
+    ):
+        waiting.setdefault(w.case_id, []).append(w.v)
     out = []
     for rule in rules:
         rows = await conn.execute(
             text(
                 f"select c.id, c.code, {STATE_SQL} as state, l.found from app.cases c"
-                f" {CASE_STATUS_SQL} join lateral (select jsonb_object_agg(x.field, x.value) as"
-                " found from (select distinct on (field) field, value from app.case_values v"
+                f" {CASE_STATUS_SQL} left join lateral (select jsonb_object_agg(x.field, x.value)"
+                " as found from (select distinct on (field) field, value from app.case_values v"
                 " where v.case_id = c.id and v.field = any(:f) order by field, at desc, id desc) x"
-                ") l on l.found is not null"
-                " where c.flow_key = any(:flows) order by c.created_at, c.id"
+                ") l on true where c.flow_key = any(:flows) order by c.created_at, c.id"
             ),
             {"f": list(rule.fields), "flows": list(rule.flows)},
         )
-        held = [
-            Held(r.id, r.code, value)
-            for r in rows
-            if r.state in rule.counts and (value := fingerprint(rule, r.found)) is not None
-        ]
+        held = []
+        for r in rows:
+            if r.state in rule.counts:
+                saved = r.found or {}
+                values = _reachable(rule, saved, waiting.get(r.id, ()))
+                if values is None:
+                    raise Conflict(f"Steps of {r.code} are still being saved; publish again")
+                held += [Held(r.id, r.code, v) for v in values]
         out.append(Found(rule, held))
     return out
+
+
+async def _waits(conn: AsyncConnection, broken: Sequence[Found]) -> list[Found]:
+    """Those of `broken` the owner hasn't decided on as they are now."""
+    if not broken:
+        return []
+    rows = await conn.execute(text("select rule, clashes from app.unique_decisions"))
+    said_ = {r.rule: r.clashes for r in rows}
+    return [f for f in broken if said_.get(f.rule.id) != f.seen]
 
 
 async def undecided(
@@ -638,11 +705,16 @@ async def undecided(
     if not fresh:
         return [], []
     broken = [f for f in await scan(conn, fresh) if f.groups]
-    if not broken:
-        return [], []
-    rows = await conn.execute(text("select rule, clashes from app.unique_decisions"))
-    said_ = {r.rule: r.clashes for r in rows}
-    return broken, [f for f in broken if said_.get(f.rule.id) != f.seen]
+    return broken, await _waits(conn, broken)
+
+
+def refuse_undecided(waiting: Sequence[Found]) -> None:
+    if waiting:
+        raise UnprocessableContent(
+            "Cases already clash under a unique rule: correct their values, or decide to keep"
+            " them, in Publish",
+            errors=[FieldError(path=f"unique.{f.rule.id}", message=summary(f)) for f in waiting],
+        )
 
 
 SHOWN = 3
@@ -658,15 +730,24 @@ def summary(found: Found) -> str:
 
 
 async def apply(
-    conn: AsyncConnection, old: Mapping[str, Any] | None, new: Mapping[str, Any]
+    ctx: ClientContext,
+    conn: AsyncConnection,
+    old: Mapping[str, Any] | None,
+    new: Mapping[str, Any],
 ) -> tuple[str, ...]:
     """In the publish's transaction, once `new` is the live release: the changed rules'
     reservations made again from every case's values. The oldest case of a clash keeps the value;
-    the others keep theirs too, flagged. Returns a warning for each rule with clashes."""
+    the others keep theirs too, flagged. Returns a warning for each rule with clashes; 422 on a
+    live client for one the owner hasn't decided on, as one may have come while the release was
+    deployed (publishing again is safe: the same deployment is found)."""
     fresh, gone = changed(old, new)
     if not fresh and not gone:
         return ()
     await _rules_lock(conn, exclusive=True)
+    every = await scan(conn, fresh)
+    broken = [f for f in every if f.groups]
+    if broken and ctx.client.stage == "live":
+        refuse_undecided(await _waits(conn, broken))
     ids = gone + [r.id for r in fresh]
     kept = await conn.execute(
         text(
@@ -677,7 +758,7 @@ async def apply(
     )
     accepted = {(r.rule, r.fingerprint, r.case_id): r for r in kept if r.accepted_at is not None}
     warnings = []
-    for found in await scan(conn, fresh):
+    for found in every:
         first: set[str] = set()
         rows = []
         for h in found.held:
