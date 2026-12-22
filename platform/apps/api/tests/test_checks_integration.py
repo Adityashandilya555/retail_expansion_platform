@@ -244,6 +244,8 @@ def test_a_step_waits_for_its_connection_to_be_set_and_tested(
 
     warned = s.call("POST", "/publish")["warnings"]
     assert any("'erp' isn't set up" in w and "Create vendor" in w for w in warned)
+    for rule in ("rehearsal_case", "real_person"):  # what Release asks besides (issue 542)
+        s.pass_(rule, "Not what is tested here", "release")
     refused("connection_unset", "isn't set up")
     s.call("POST", "/connections/erp/test", 404)
 
