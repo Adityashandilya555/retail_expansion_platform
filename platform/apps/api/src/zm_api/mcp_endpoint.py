@@ -4,9 +4,10 @@ MCP Streamable HTTP, stateless, answering JSON. A platform owner signs in with a
 token (`zm_api.owner_tokens`) or, from a claude.ai or ChatGPT connector, an OAuth access token
 (`zm_api.mcp_oauth`, S3-06); anything else is 401 before any tool runs, and its WWW-Authenticate
 names the protected-resource metadata that starts the OAuth sign-in. The tools are
-`list_clients`, every tool in `agent.tools` with one more argument, `client_id`, and
-`preview_link`. A call goes through `agent.tools.call` as the dock's do, with the same validation,
-change log (its `tool` is `mcp:<tool>`, its author the owner) and undo. There is no publish tool:
+`list_clients`, every tool in `agent.tools` with one more argument, `client_id`, `preview_link`,
+and those that see and start a client's setup (`zm_api.client_setup`, issue 559). A call goes
+through `agent.tools.call` as the dock's do, with the same validation, change log (its `tool` is
+`mcp:<tool>`, its author the owner) and undo. There is no publish tool:
 publishing stays a person's click in the console (PRODUCT.md). Resources are the read-only
 catalogues the tools pick from: field types, layouts, blocks and the starter templates.
 """
@@ -18,7 +19,6 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, get_args
-from uuid import UUID
 
 import mcp_types as types
 from mcp.server.lowlevel import Server
@@ -28,6 +28,7 @@ from starlette.requests import Request
 from starlette.types import Receive, Scope, Send
 
 from zm_api import (
+    client_setup,
     drafts,
     imports,
     mcp_oauth,
@@ -40,9 +41,8 @@ from zm_api import (
 from zm_api.agent import tools
 from zm_api.auth import RateLimit
 from zm_api.context import ClientContext
-from zm_api.errors import ApiError, NotFound, TooManyRequests, Unauthorized
+from zm_api.errors import ApiError, TooManyRequests, Unauthorized
 from zm_api.owner_tokens import TokenOwner
-from zm_api.registry import get_client
 from zm_api.sources import PlatformSources
 from zm_schema import catalogue
 from zm_schema.models import FieldType
@@ -53,7 +53,7 @@ log = logging.getLogger("zm_api.mcp")
 PATH = "/mcp"
 VIA = "mcp"
 OWN = {"preview_link", "propose_import_mapping"}
-"""Tools this endpoint answers itself (besides list_clients), for a client."""
+"""Tools this endpoint answers itself (besides list_clients and the setup tools), for a client."""
 """The change log's `tool` of an edit made here is `mcp:<tool>`."""
 _OWNER = "zm_owner"  # the signed-in owner, in the ASGI scope's state
 
@@ -68,7 +68,7 @@ def instructions() -> str:
     prompt = _PROMPT.read_text()
     return (
         "Z-Matrix: configure a client's draft workflow.json for a platform owner. Call"
-        " list_clients first; every other tool takes the client's `client_id`, and one change"
+        " list_clients first; a tool about a client takes its `client_id`, and one change"
         " never mixes clients. Nothing you do is live until a person publishes it in the owner"
         " console; preview_link gives the console page where they preview and publish.\n\n"
         + prompt[max(prompt.find(_METHOD), 0) :].strip()
@@ -98,7 +98,8 @@ def tool_list() -> list[types.Tool]:
         types.Tool(
             name="list_clients",
             description="Every client: its `id` (the other tools' `client_id`), name, slug and"
-            " status. Only a `ready` client's draft can be read or changed.",
+            " status. Only a `ready` client's draft can be read or changed; get_client_setup says"
+            " how far another one is. `proposed`: clients an owner hasn't confirmed yet.",
             input_schema={"type": "object", "additionalProperties": False, "properties": {}},
         ),
         types.Tool(
@@ -131,6 +132,15 @@ def tool_list() -> list[types.Tool]:
             ),
         ),
     ]
+    setup = [
+        types.Tool(
+            name=name,
+            description=t.description,
+            input_schema=_with_client(schema) if t.for_client else schema,
+        )
+        for name, t in client_setup.TOOLS.items()
+        if (schema := tools._schema(t.args, False))
+    ]
     agent = [
         types.Tool(
             name=d["name"],
@@ -139,7 +149,7 @@ def tool_list() -> list[types.Tool]:
         )
         for d in tools.definitions()
     ]
-    return own + agent
+    return own + setup + agent
 
 
 def _result(found: dict[str, Any]) -> types.CallToolResult:
@@ -157,19 +167,16 @@ async def list_clients(request: Request) -> dict[str, Any]:
             text("select id, name, slug, status from platform.clients order by name, slug")
         )
         found = [{**r, "id": str(r["id"]), "status": str(r["status"])} for r in rows.mappings()]
-    return {"ok": True, "summary": f"{len(found)} clients", "data": found}
+        waiting = await client_setup.proposed_clients(conn)
+    said = f"{len(found)} clients"
+    if waiting:
+        said += f", {len(waiting)} more proposed: they don't exist until an owner confirms them"
+    return {"ok": True, "summary": said, "data": found, "proposed": waiting}
 
 
 async def client_context(request: Request, client_id: Any) -> ClientContext:
     """The ready client `client_id` names; NotFound or 503 (not ready) as a tool error."""
-    try:
-        cid = UUID(str(client_id))
-    except ValueError:
-        raise NotFound("No such client: use an `id` from list_clients") from None
-    async with request.app.state.platform.engine().connect() as conn:
-        row = await get_client(conn, "id", cid)
-    if row is None:
-        raise NotFound("No such client: use an `id` from list_clients")
+    row = await client_setup.find_client(request, client_id)
     ctx = await request.app.state.resolver.context(row)
     sources = PlatformSources(request.app.state.resolver, request.app.state.platform)
     # a copy sharing the engines (never closed): an owner may read other clients' releases
@@ -180,20 +187,24 @@ async def call_tool(request: Request, name: str, args: dict[str, Any]) -> types.
     owner: TokenOwner = request.scope["state"][_OWNER]
     if name == "list_clients":
         return _result(await list_clients(request))
-    if name not in OWN and name not in tools.TOOLS:
+    setup = client_setup.TOOLS.get(name)
+    if setup is None and name not in OWN and name not in tools.TOOLS:
         return _refused(f"No tool '{name}'")
+    if setup is not None and not setup.for_client:
+        return _result(await client_setup.call(request, owner, name, args))
     if "client_id" not in args:
         return _refused("Name the client: `client_id`, from list_clients")
+    if setup is not None:  # it reads a client that isn't ready too, so no context first
+        return _result(await client_setup.call(request, owner, name, args))
     rest = {k: v for k, v in args.items() if k != "client_id"}
     try:
         ctx = await client_context(request, args["client_id"])
     except ApiError as e:
         return _refused(e.detail or "Refused")
     if name == "preview_link":
-        base = settings.console_base_url()
-        if base is None:  # never a localhost link in a deployed environment
+        if settings.console_base_url() is None:
             return _refused("The console's address isn't set (CONSOLE_BASE_URL); open it yourself")
-        url = f"{base.rstrip('/')}/clients/{ctx.client.id}"
+        url = client_setup.console_page(f"/clients/{ctx.client.id}")
         return _result(
             {"ok": True, "summary": "Open it, pick Preview as, then Preview", "url": url}
         )
