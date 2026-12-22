@@ -160,14 +160,14 @@ async def check_release(
 
 WAY = "zm_way__"
 """The start of the variables that record a simulated case's ways (issue 490)."""
-BPMN = "http://www.omg.org/spec/BPMN/20100524/MODEL"
-OPERATON = "http://operaton.org/schema/1.0/bpmn"
+BPMN = "http://www.omg.org/spec/BPMN/20100524/MODEL"  # NOSONAR: an XML namespace
+OPERATON = "http://operaton.org/schema/1.0/bpmn"  # NOSONAR: an XML namespace
 PREFIXES = {
     "bpmn": BPMN,
     "operaton": OPERATON,
-    "bpmndi": "http://www.omg.org/spec/BPMN/20100524/DI",
-    "dc": "http://www.omg.org/spec/DD/20100524/DC",
-    "di": "http://www.omg.org/spec/DD/20100524/DI",
+    "bpmndi": "http://www.omg.org/spec/BPMN/20100524/DI",  # NOSONAR: an XML namespace
+    "dc": "http://www.omg.org/spec/DD/20100524/DC",  # NOSONAR: an XML namespace
+    "di": "http://www.omg.org/spec/DD/20100524/DI",  # NOSONAR: an XML namespace
     "xsi": "http://www.w3.org/2001/XMLSchema-instance",
 }
 
