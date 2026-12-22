@@ -534,6 +534,20 @@ SOLUTIONS: dict[str, Calls] = {
     ],
     # issue 390: the approver matrix is one rule table, read by the approval step
     "57-rule-table-approval-matrix": [*CAPEX],
+    # issue 536: the organisation in one batch, and a stage whose steps come later
+    "58-setup-org-in-one-batch": [
+        batch(
+            "Set up the organisation",
+            department("stores", "Stores", "Store Manager", "Area Manager"),
+            department("procurement", "Procurement", "Buyer", "Procurement Head"),
+            department("finance", "Finance", "Accountant", "Finance Controller"),
+            department("legal", "Legal", "Legal Executive", "Legal Head"),
+            department("projects", "Projects", "Site Engineer", "Project Head"),
+            ("add_role", {"key": "cfo", "name": "CFO", "department": "finance"}),
+            ("add_role", {"key": "cs", "name": "Company Secretary", "department": "legal"}),
+            stage("fit_out", "Fit-out", "projects", ["work"], icon="hard-hat"),
+        )
+    ],
 }
 
 

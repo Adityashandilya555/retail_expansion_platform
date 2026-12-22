@@ -28,7 +28,7 @@ import copy
 import json
 import re
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from datetime import datetime
 from typing import Annotated, Any, Literal, get_args
@@ -45,7 +45,15 @@ from zm_api import releases, versioning
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.registry import get_client
-from zm_schema import Error, SchemaVersionError, WorkflowV1, coverage, flat_stage_models, validate
+from zm_schema import (
+    Error,
+    SchemaVersionError,
+    WorkflowV1,
+    coverage,
+    flat_stage_models,
+    semantics,
+    validate,
+)
 from zm_schema.coverage import BEFORE_PUBLISH
 from zm_schema.errors import join
 from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleStep
@@ -220,11 +228,25 @@ def fill_errors(doc: Any, published: Sequence[dict[str, Any]] = ()) -> list[Erro
 
 def problems(doc: Any, published: Sequence[dict[str, Any]]) -> list[Error]:
     """The draft's schema problems, the required fields the app can't fill, then what it does to
-    the published fields (S2-25). A draft that isn't an object has only the first."""
-    errors = validate(doc)
+    the published fields (S2-25). A draft that isn't an object has only the first. An empty flow or
+    stage isn't one: a draft may hold it (`empty_errors`)."""
+    errors = validate(doc, draft=True)
     if not isinstance(doc, dict):  # "a workflow document must be a JSON object"
         return errors
     return errors + fill_errors(doc, published) + versioning.errors(published, doc)
+
+
+def empty_errors(doc: Any) -> list[Error]:
+    """Issue 536: the flows with no stage and stages with no step, which a change may leave in a
+    draft but Publish, preview and the sandbox refuse. A broken draft has none: validate says
+    why."""
+    if not isinstance(doc, dict):
+        return []
+    try:
+        wf = WorkflowV1.model_validate(upgrade(dict(doc)), context={"structural_only": True})
+    except ValueError:  # ValidationError and SchemaVersionError are ValueErrors
+        return []
+    return semantics.empty_errors(wf)
 
 
 def patched(
@@ -452,14 +474,24 @@ async def _log(conn: AsyncConnection, after: dict[str, Any], change: dict[str, A
     return ChangeOut(**result.mappings().one())
 
 
+Check = Callable[[AsyncConnection, dict[str, Any], dict[str, Any]], Awaitable[None]]
+"""Refuses a change (raises) by what the database holds, given the draft before and after it."""
+
+
 async def _change(
-    conn: AsyncConnection, doc: dict[str, Any], change: dict[str, Any]
+    conn: AsyncConnection,
+    doc: dict[str, Any],
+    change: dict[str, Any],
+    check: Check | None = None,
 ) -> ChangeOut | None:
     """Validate and log one change to `doc`, the draft as locked by the caller; None when the
-    patch changes nothing (nothing is logged)."""
+    patch changes nothing (nothing is logged). `check` runs on the end result, in the same
+    transaction as the save."""
     after, undo_patch = patched(doc, change["patch"], await releases.published_fields(conn))
     if _canonical(after) == _canonical(doc):
         return None
+    if check is not None:
+        await check(conn, doc, after)
     return await _log(conn, after, {**change, "inverse": undo_patch})
 
 
@@ -472,12 +504,14 @@ async def apply_change(
     conversation_id: UUID | None = None,
     change_request_id: UUID | None = None,
     draft_sha256: str | None = None,
+    check: Check | None = None,
 ) -> ChangeOut | None:
     """Apply and log one change; None when the patch changes nothing (nothing is logged). A patch
     that points into lists (the agent's tools, #36) is a function of the draft, built from the
     locked one, so a change landing just before can't shift what it points at. With
     `draft_sha256`, the sha256 of the draft the caller read, a draft changed since is a 409: the
-    change would overwrite an edit the caller hasn't seen."""
+    change would overwrite an edit the caller hasn't seen. `check` may still refuse the change
+    once it is known to be valid (it uses the connection it is given: never a second one)."""
     async with ctx.db.begin() as conn:
         doc = await _draft(conn, lock=True)
         if draft_sha256 is not None and (await read(conn))[1] != draft_sha256:
@@ -493,6 +527,7 @@ async def apply_change(
                 "patch": patch(doc) if callable(patch) else patch,
                 "summary": summary,
             },
+            check,
         )
 
 
@@ -553,7 +588,7 @@ async def validate_draft(ctx: ClientContext) -> list[FieldError]:
         doc = await _draft(conn)
         published = await releases.published_fields(conn)
         decided = await decisions.load(conn)
-    found = problems(doc, published)
+    found = problems(doc, published) + empty_errors(doc)
     if isinstance(doc, dict):
         found += versioning.pending(published, doc, decided)
         if not found and any(f.get("unique") for f in doc["flows"]):
@@ -576,7 +611,7 @@ async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
     async with ctx.db.connect() as conn:
         doc = await _draft(conn)
     try:
-        wf = WorkflowV1.model_validate(upgrade(doc))
+        wf = WorkflowV1.model_validate(upgrade(doc), context={"draft": True})
     except (SchemaVersionError, ValueError):
         return []
     return _errors(
