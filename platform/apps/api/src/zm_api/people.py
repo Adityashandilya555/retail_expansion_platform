@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, delegation, org_moves, releases, secrets
+from zm_api import approvals, delegation, org_moves, outbox, releases, secrets
 from zm_api.auth import Membership, _sha, hash_password
 from zm_api.context import (
     ClientContext,
@@ -127,6 +127,9 @@ class InviteOut(UserOut):
     """`/invite/<token>` on the client app. It works once; inviting again kills it. Null for a
     rehearsal user (issue 358), who signs in with the client's test password at once."""
     invite_expires_at: datetime | None
+    emailed: bool
+    """The worker emails them the link too (issue 472). False while email isn't set up: the
+    inviter hands the link over."""
 
 
 NO_STORE: dict[int | str, dict[str, Any]] = {
@@ -424,7 +427,10 @@ async def invite(ctx: ClientContext, body: UserIn, *, admin: bool = False) -> In
         ).scalar_one()
         person = (await _users(conn, "u.id = :id", id=user_id))[0]
         answer = InviteOut(
-            **person.model_dump(), invite_path=f"/invite/{token}", invite_expires_at=expires_at
+            **person.model_dump(),
+            invite_path=f"/invite/{token}",
+            invite_expires_at=expires_at,
+            emailed=await outbox.missing_settings(conn) == [],
         )
     return answer
 
@@ -451,7 +457,7 @@ async def _rehearsal_user(ctx: ClientContext, body: UserIn) -> InviteOut:
             await _set_memberships(conn, user_id, body.memberships)
         await sync_user(ctx, user_id, conn)
         person = (await _users(conn, "u.id = :id", id=user_id))[0]
-    return InviteOut(**person.model_dump(), invite_path=None, invite_expires_at=None)
+    return InviteOut(**person.model_dump(), invite_path=None, invite_expires_at=None, emailed=False)
 
 
 def rehearsal_password(client: Client) -> str:

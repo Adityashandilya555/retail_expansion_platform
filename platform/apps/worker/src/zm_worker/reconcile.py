@@ -46,6 +46,7 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                 scope.set_tag("client", row.slug)
                 try:
                     ctx = await resolver.context(row)
+                    await invites.report(ctx)  # #472: first, so an engine that's down hides nothing
                     out[row.slug] = await tasks.reconcile(ctx, older_than=older_than)
                     out[row.slug] += await users.resync(ctx, older_than=older_than)
                     # #422: steps an older release's cases created since follow its org moves;

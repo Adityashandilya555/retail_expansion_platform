@@ -53,6 +53,7 @@ const signedInApi = (routes: Record<string, Handler>) =>
     [`GET /owner/clients/${ID}/migration/moves`]: () => json([]),
     [`GET /owner/clients/${ID}/release-change`]: () => json({ to_version: null, older: [], change: null, moves: [] }),
     [`GET /owner/clients/${ID}/events`]: () => json([]),
+    [`GET /owner/clients/${ID}/mail`]: () => json({ missing: [], unsent: [] }),
     [`GET /owner/clients/${ID}/events/deliveries`]: () => json([]),
     ...routes,
   });
@@ -860,6 +861,33 @@ test("#363: Release from the Rehearsal tab leaves the owner on the Overview, the
   expect(within(table).getByText("release")).toBeDefined();
 });
 
+test("issue 472: with email not set up, the page and Invite say so, and the invite offers its link", async () => {
+  const ana = { id: "a", email: "ana@matrix.test", name: "Ana", status: "invited", is_client_admin: true, memberships: [], created_at: AT };
+  const unsent: unknown[] = [];
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: ready,
+    [`GET /owner/clients/${ID}/mail`]: () => json({ missing: ["RESEND_API_KEY"], unsent }),
+    [`POST /owner/clients/${ID}/client-admin`]: () => {
+      unsent.push({ id: "invite-1", to: ana.email, subject: "Invite", created_at: AT, reason: "Email isn't set up" });
+      return json({ ...ana, invite_path: "/invite/matrix-retail.abc123", invite_expires_at: "2026-10-29T08:00:00Z", emailed: false }, 201);
+    },
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+  expect(await screen.findByRole("alert", { name: "Email isn't set up" })).toBeDefined();
+  expect(screen.getByText(/the invite won't be emailed/)).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Invite client admin" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Invite client admin" }));
+  await user.type(dialog.getByLabelText(/^Email/), "ana@matrix.test");
+  await user.type(dialog.getByLabelText(/^Name/), "Ana");
+  await user.click(dialog.getByRole("button", { name: "Send invite" }));
+  expect(await dialog.findByRole("alert", { name: "The email wasn't sent" })).toBeDefined();
+  await user.click(dialog.getByRole("button", { name: "Copy link" }));
+  expect(await navigator.clipboard.readText()).toBe("http://localhost:5173/invite/matrix-retail.abc123");
+  await user.click(dialog.getByRole("button", { name: "Done" }));
+  expect(within(await screen.findByRole("table", { name: "Unsent mail" })).getByText("ana@matrix.test")).toBeDefined();
+});
+
 test("the owner invites Ana as client admin and copies her one-time link; a taken email shows on the field", async () => {
   let taken = true;
   const sent: unknown[] = [];
@@ -869,7 +897,7 @@ test("the owner invites Ana as client admin and copies her one-time link; a take
       sent.push(await r.json());
       if (taken) return problem(409, [{ path: "/email", message: "Someone here already uses this email" }]);
       const ana = { id: "a", email: "ana@matrix.test", name: "Ana", status: "invited", is_client_admin: true, memberships: [], created_at: AT };
-      return json({ ...ana, invite_path: "/invite/matrix-retail.abc123", invite_expires_at: "2026-10-29T08:00:00Z" }, 201);
+      return json({ ...ana, invite_path: "/invite/matrix-retail.abc123", invite_expires_at: "2026-10-29T08:00:00Z", emailed: true }, 201);
     },
   });
   renderAt(`/clients/${ID}`);
@@ -884,7 +912,7 @@ test("the owner invites Ana as client admin and copies her one-time link; a take
 
   taken = false;
   await user.click(dialog.getByRole("button", { name: "Send invite" }));
-  const link = await dialog.findByRole<HTMLInputElement>("textbox", { name: "Invite link", description: /^Works once, until .+\. Also emailed if email is set up\.$/ });
+  const link = await dialog.findByRole<HTMLInputElement>("textbox", { name: "Invite link", description: /^Works once, until .+\. We're emailing it too\.$/ });
   expect(link.value).toBe("http://localhost:5173/invite/matrix-retail.abc123"); // VITE_WEB_URL + invite_path
   await user.click(dialog.getByRole("button", { name: "Copy link" }));
   expect(await navigator.clipboard.readText()).toBe(link.value);

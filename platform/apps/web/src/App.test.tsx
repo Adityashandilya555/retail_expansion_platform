@@ -595,9 +595,10 @@ const invited = (person: typeof PRIYA, token = "abc123") => ({
   status: "invited",
   invite_path: `/invite/pilot-local.${token}`,
   invite_expires_at: "2026-11-08T09:00:00Z",
+  emailed: true,
 });
 const inviteLink = (scope: Pick<typeof screen, "findByRole">) =>
-  scope.findByRole<HTMLInputElement>("textbox", { name: "Invite link", description: /^Works once, until .+\. Also emailed if email is set up\.$/ });
+  scope.findByRole<HTMLInputElement>("textbox", { name: "Invite link", description: /^Works once, until .+\. We're emailing it too\.$/ });
 
 test("inviting Priya, Legal L1, sends her department and level; a taken email shows under the field", async () => {
   let taken = true;
@@ -643,6 +644,20 @@ test("inviting Priya, Legal L1, sends her department and level; a taken email sh
   await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "Invite person" })).toBeNull());
   await user.click(screen.getByRole("button", { name: "Invite person" })); // a fresh form, not the old link
   expect(within(await screen.findByRole("dialog", { name: "Invite person" })).queryByRole("textbox", { name: "Invite link" })).toBeNull();
+});
+
+test("issue 472: with email not set up, inviting someone says the email wasn't sent and offers the link", async () => {
+  adminApi({ "POST /app/admin/users": () => json({ ...invited(PRIYA), emailed: false }, 201) });
+  renderAt("/app/admin/people");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Invite person" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Invite person" }));
+  await user.type(dialog.getByLabelText(/Email/), "priya@pilot.demo");
+  await user.type(dialog.getByLabelText(/Name/), "Priya");
+  await user.click(dialog.getByRole("button", { name: "Send invite" }));
+  expect(await dialog.findByRole("alert", { name: "The email wasn't sent" })).toBeDefined();
+  await user.click(dialog.getByRole("button", { name: "Copy link" }));
+  expect(await navigator.clipboard.readText()).toBe(`${location.origin}/invite/pilot-local.abc123`);
 });
 
 test("People flags whoever needs a department and who a release moved, and never sends `retired` back (#332)", async () => {

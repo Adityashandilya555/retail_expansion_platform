@@ -9,10 +9,10 @@
    2-minute overlap and relies on the outbox's unique `dedupe`.
 2. **Fan out.** Every unprocessed `app.events` row becomes `app.notifications` rows, by the case's
    release (`Flow.notify`; unset: the defaults), unique by (event, user, channel).
-3. **Mail.** Unsent email rows are claimed the way reminders are (`sent_at` set, put back when
-   Resend fails) and sent with `Idempotency-Key: zm-notify:<id>`, so an event reaches a person
-   once. Someone who switched mail off (`preferences.email_notifications = off`) has the row
-   settled without a mail; their bell still lists it.
+3. **Mail.** Unsent email rows are claimed the way reminders are (`sent_at` set, put back with the
+   reason when Resend fails) and sent with `Idempotency-Key: zm-notify:<id>`, so an event reaches
+   a person once. Someone who switched mail off (`preferences.email_notifications = off`) has the
+   row settled without a mail; their bell still lists it.
 
 An escalation is a candidate or assignee the job executor added to a task (its identity-link log
 entry has no `assignerId`: the API's changes carry the service account) more than a second after
@@ -606,10 +606,13 @@ async def fan_out(ctx: ClientContext, out: Counter[str]) -> None:
 # --- mail --------------------------------------------------------------------------------------
 
 
-async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient, out: Counter[str]) -> None:
+async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient | None, out: Counter[str]) -> None:
     """Mails the due `email` rows. A rehearsal's (issue 361) are settled without a send, and
-    stamped suppressed unless the person switched email off: the console's outbox lists those."""
+    stamped suppressed unless the person switched email off: the console's outbox lists those,
+    whether email is set up or not (#472). A live client's wait for `mail`."""
     rehearsal = not invites.mails_people(ctx.client)
+    if mail is None and not rehearsal:
+        return
     async with ctx.db.begin() as conn:
         rows = [
             dict(r)
@@ -655,8 +658,11 @@ async def mail_out(ctx: ClientContext, mail: httpx.AsyncClient, out: Counter[str
             )
             async with ctx.db.begin() as conn:
                 await conn.execute(
-                    text("update app.notifications set sent_at = null where id = :id"),
-                    {"id": row["id"]},
+                    text(
+                        "update app.notifications set sent_at = null, send_error = :why"
+                        " where id = :id"
+                    ),
+                    {"id": row["id"], "why": invites.why(e)},
                 )
             out["email_failed"] += 1
             continue
@@ -673,6 +679,5 @@ async def send(
     out: Counter[str] = Counter()
     await poll(ctx, now, out)
     await fan_out(ctx, out)
-    if mail is not None:
-        await mail_out(ctx, mail, out)
+    await mail_out(ctx, mail, out)
     return out

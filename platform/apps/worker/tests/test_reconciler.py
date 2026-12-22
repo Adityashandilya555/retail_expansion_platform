@@ -137,6 +137,18 @@ async def _quiet(ctx: SimpleNamespace) -> Counter[str]:
 
 
 @pytest.fixture(autouse=True)
+def reported(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each client told which mail settings are missing (#472, `invites.report`; its own tests)."""
+    seen: list[str] = []
+
+    async def fake_report(ctx: SimpleNamespace) -> None:
+        seen.append(ctx.slug)
+
+    monkeypatch.setattr(reconcile.invites, "report", fake_report)
+    return seen
+
+
+@pytest.fixture(autouse=True)
 def tasks_moved(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Each client's open-task group moves: planned for the steps older releases created since
     (#422, `org_moves.follow`), then applied (#332, `org_moves.finish`); their own tests,
@@ -205,6 +217,7 @@ def test_one_clients_failure_doesnt_stop_the_others(
     settled: list[str],
     notified: list[str],
     tasks_moved: list[str],
+    reported: list[str],
 ) -> None:
     rows = [
         SimpleNamespace(slug="broken"),
@@ -233,6 +246,7 @@ def test_one_clients_failure_doesnt_stop_the_others(
     }
     assert seen == resynced == [("pilot", 0), ("qsr", 0)]
     assert settled == ["pilot", "qsr"]  # a finished move is recorded with the console closed
+    assert reported == ["pilot", "qsr"]  # #472: email set up or not, the console can say so
     assert notified == ["pilot", "qsr"]  # the bell fills even where mail isn't configured
     # steps older releases created since follow the moves (#422), then every plan is applied
     # (#332): a publish's task moves are retried

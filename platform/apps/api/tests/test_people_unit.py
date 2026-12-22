@@ -92,7 +92,7 @@ def test_only_the_two_invite_posts_answer_an_invite_link() -> None:
     schemas = doc["components"]["schemas"]
     embedding = [n for n, s in schemas.items() if "InviteOut" in json.dumps(s)]
     assert embedding == ["InviteOut"]  # its own title; no other shape carries it
-    assert {"invite_path", "invite_expires_at"} <= set(schemas["InviteOut"]["required"])
+    assert {"invite_path", "invite_expires_at", "emailed"} <= set(schemas["InviteOut"]["required"])
     for _, path in answering:
         created = doc["paths"][path]["post"]["responses"]["201"]
         assert "Cache-Control" in created["headers"], path
@@ -117,6 +117,7 @@ def test_invite_responses_carry_the_link_and_no_store(
             created_at=datetime.now(UTC),
             invite_path=f"/invite/{ctx.client.slug}.abc",
             invite_expires_at=datetime.now(UTC),
+            emailed=True,
         )
 
     async def get_client(_conn: Any, by: str, value: Any) -> Client | None:

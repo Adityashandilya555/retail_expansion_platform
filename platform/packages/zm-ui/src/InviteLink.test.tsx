@@ -11,11 +11,11 @@ const EXPIRES = "2026-12-04T10:00:00Z";
 
 test("InviteLink shows the link read-only with until when it works, and copies it", async () => {
   const user = userEvent.setup();
-  renderWithZm(<InviteLink url={LINK} expiresAt={EXPIRES} />);
+  renderWithZm(<InviteLink url={LINK} expiresAt={EXPIRES} emailed />);
   const until = timeText(EXPIRES);
   const field = screen.getByRole<HTMLInputElement>("textbox", {
     name: "Invite link",
-    description: `Works once, until ${until}. Also emailed if email is set up.`,
+    description: `Works once, until ${until}. We're emailing it too.`,
   });
   expect(field.value).toBe(LINK);
   expect(field.readOnly).toBe(true);
@@ -24,10 +24,18 @@ test("InviteLink shows the link read-only with until when it works, and copies i
   expect(screen.getByRole("button", { name: "Copied" })).toBeDefined();
 });
 
+test("issue 472: with email not set up, InviteLink says the email wasn't sent and offers the link", async () => {
+  renderWithZm(<InviteLink url={LINK} expiresAt={EXPIRES} emailed={false} />);
+  expect(screen.getByRole("alert", { name: "The email wasn't sent" }).textContent).toContain("Email isn't set up");
+  expect(screen.getByRole("textbox", { name: "Invite link", description: `Works once, until ${timeText(EXPIRES)}.` })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Copy link" })).toBeDefined();
+  await expectNoAxeViolations();
+});
+
 test("InviteLink says to copy the link by hand when the browser refuses the clipboard", async () => {
   const user = userEvent.setup();
   vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new DOMException("Denied", "NotAllowedError"));
-  renderWithZm(<InviteLink url={LINK} expiresAt={EXPIRES} />);
+  renderWithZm(<InviteLink url={LINK} expiresAt={EXPIRES} emailed />);
   await user.click(screen.getByRole("button", { name: "Copy link" }));
   expect((await screen.findByRole("alert")).textContent).toContain("Select the link and copy it yourself");
   expect(screen.getByRole("button", { name: "Copy link" })).toBeDefined(); // never "Copied"
@@ -36,7 +44,7 @@ test("InviteLink says to copy the link by hand when the browser refuses the clip
 test("InviteLink says the same where there is no clipboard at all (plain http)", async () => {
   vi.stubGlobal("navigator", {});
   try {
-    renderWithZm(<InviteLink url={LINK} expiresAt={EXPIRES} />);
+    renderWithZm(<InviteLink url={LINK} expiresAt={EXPIRES} emailed />);
     fireEvent.click(screen.getByRole("button", { name: "Copy link" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Select the link and copy it yourself");
   } finally {
@@ -45,6 +53,6 @@ test("InviteLink says the same where there is no clipboard at all (plain http)",
 });
 
 test.each(["light", "dark"] as const)("InviteLink passes axe (%s)", async (scheme) => {
-  renderWithZm(<InviteLink url={LINK} expiresAt={EXPIRES} />, { scheme });
+  renderWithZm(<InviteLink url={LINK} expiresAt={EXPIRES} emailed />, { scheme });
   await expectNoAxeViolations();
 });
