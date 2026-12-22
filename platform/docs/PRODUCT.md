@@ -36,6 +36,7 @@ Operaton's Tasklist/Cockpit/webapps are never shown to anyone outside our ops te
   - with "running sites too", a site moved past the step that asks for the field is asked for it as **missing details**: in parallel with its other work, of the people who do that step in the live release, marked apart from normal steps. It holds up the site only when a rule still ahead reads the field (#424);
   - every form submission stores the release/version it was made on.
 - Field types come from the fixed catalogue in blueprint §09; clients choose among them, never invent one.
+- **What makes a case unique (#481).** The case code always is. Each flow may also name fields no two cases may share (a CA code; an address and city together): `unique` in `workflow.json`, set with `set_unique`. The client's database enforces it on every way a value gets in: start, step, correction, missing details, import, event, connector. The live release's rules bind every case, whichever release it runs on. A rule refuses a second holder, or warns and has an approver accept it with a reason. Cases that already clash when a rule is published are listed for the owner, who corrects them or keeps them as they are.
 
 ## UI: one look on Mantine, a preset per client, colours per user (D19, ADR-001; D19a)
 - **One uniform UI** for every client, built on **Mantine 9** (`@zm/ui`): the same components, layouts and forms everywhere.
