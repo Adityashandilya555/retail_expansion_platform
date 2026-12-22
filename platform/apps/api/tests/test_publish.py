@@ -444,6 +444,11 @@ def test_a_release_the_log_cant_keep_isnt_live_and_the_retry_is_checked_itself(
     """Issue 531: published without the check, its reason must never be lost with the log row."""
 
     class Down:
+        """Reads still answer; what Publish writes to it fails."""
+
+        def __init__(self, engine: Any) -> None:
+            self.connect = engine.connect
+
         def begin(self) -> None:
             raise OSError("the platform database is down")
 
@@ -453,7 +458,8 @@ def test_a_release_the_log_cant_keep_isnt_live_and_the_retry_is_checked_itself(
             await seed_draft(ctx, "qsr")
             monkeypatch.delenv("SANDBOX_OPERATON_URL", raising=False)
             with pytest.raises(ServiceUnavailable, match="publish again"):
-                await publish(ctx, Down(), clients.owner, without_sandbox="Launch is today")  # type: ignore[arg-type]
+                down: Any = Down(stack.platform())
+                await publish(ctx, down, clients.owner, without_sandbox="Launch is today")
             [(live,)] = vault_sql("qsr", "select count(*) from app.releases")
             done = await publish(ctx, stack.platform(), clients.owner, without_sandbox="Still down")
             logged = await platform_sql(
