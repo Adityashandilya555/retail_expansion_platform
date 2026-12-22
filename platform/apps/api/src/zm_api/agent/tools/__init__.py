@@ -717,6 +717,22 @@ class FlowStart(_Edit):
     """As `start_form` of add_flow."""
 
 
+class BriefSeatIn(_Args):
+    department: str
+    level: int
+    region: str | None
+    """Null unless the membership is regional."""
+
+
+class BriefPersonIn(_Args):
+    name: str
+    """What the owner calls them, e.g. "Business admin"."""
+    memberships: list[BriefSeatIn]
+    """Their department levels, one per department."""
+    roles: list[str]
+    """Role keys they hold; [] for none."""
+
+
 class BriefItemIn(_Args):
     id: str
     """Stable id, e.g. `approvals_capex`: an item with the same id is replaced."""
@@ -730,6 +746,10 @@ class BriefItemIn(_Args):
     """The owner's words, or the default they accepted; null while open."""
     refs: list[str]
     """Paths in the draft the answer became, e.g. `flows[0].stages[2]`; [] for none yet."""
+    people: list[BriefPersonIn] | None
+    """Null unless the owner's answer says one person holds several department levels or roles at
+    once ("one person heads Legal and Design"): that person, named, with each membership and role.
+    The rehearsal cast and preview add them. Never guess one the owner didn't state."""
 
 
 class BriefItems(_Edit):

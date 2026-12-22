@@ -4973,7 +4973,7 @@ def test_the_list_and_case_pages_object_views_adds_never_share_a_key(held: Simpl
 
 def brief_item(i: str, state: str = "open", answer: str | None = None) -> Doc:
     return {"id": i, "part": "approvals", "ask": f"Who approves {i}?", "state": state,
-            "answer": answer, "refs": []}  # fmt: skip
+            "answer": answer, "refs": [], "people": None}  # fmt: skip
 
 
 def test_set_brief_upserts_by_id_is_logged_undoable_and_diffed(held: SimpleNamespace) -> None:
@@ -5001,11 +5001,31 @@ def test_set_brief_upserts_by_id_is_logged_undoable_and_diffed(held: SimpleNames
     assert held.doc == before
 
 
+def test_set_brief_records_a_person_who_holds_several_positions(held: SimpleNamespace) -> None:
+    """Issue 528: the owner says one person heads two departments; the cast and preview read it."""
+    departments = held.doc["org"]["departments"][:2]
+    seats = [
+        {"department": d["key"], "level": d["levels"][-1]["n"], "region": None} for d in departments
+    ]
+    head = {"name": "Head of both", "memberships": seats, "roles": []}
+    one = {**brief_item("heads", "answered", "One person heads both"), "part": "actors"}
+    assert call(held, "set_brief", sent("set_brief", {"items": [{**one, "people": [head]}]}))["ok"]
+    [stored] = held.doc["brief"]["items"]
+    assert stored["people"] == [
+        {**head, "memberships": [{k: v for k, v in m.items() if v is not None} for m in seats]}
+    ]
+    assert call(held, "set_brief", sent("set_brief", {"items": [one]}))["ok"]
+    assert "people" not in held.doc["brief"]["items"][0]  # replaced as a whole, as before
+
+
 def test_an_open_brief_item_stops_publish_and_an_answered_one_doesnt(held: SimpleNamespace) -> None:
     from zm_api import publish
     from zm_api.errors import UnprocessableContent
 
-    held.doc["brief"] = {"items": [brief_item("capex")]}
+    stored = {
+        k: v for k, v in brief_item("capex").items() if k != "people"
+    }  # as set_brief keeps it
+    held.doc["brief"] = {"items": [stored]}
     with pytest.raises(UnprocessableContent) as e:
         publish._compile("pilot-local", held.doc, [], {}, gaps=True)
     assert [x.path for x in e.value.errors or []] == ["brief.items[0]"]

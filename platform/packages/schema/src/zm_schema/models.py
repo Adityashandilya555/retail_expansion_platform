@@ -1755,6 +1755,29 @@ BriefPart = Literal[
 BriefState = Literal["open", "answered", "default", "not_needed"]
 
 
+class BriefSeat(_Model):
+    """A department level a person the brief describes holds."""
+
+    department: str
+    """A key of `org.departments`."""
+    level: LevelNo
+    """One of that department's levels."""
+    region: str | None = None
+    """A key of `org.regions`, when the membership is regional."""
+
+
+class BriefPerson(_Model):
+    """One person who holds several positions at once, as the owner said it, e.g. "one person
+    heads Legal and Design" (#528). The rehearsal cast and the preview studio include them."""
+
+    name: Text
+    """What the owner calls them, e.g. "Business admin"."""
+    memberships: list[BriefSeat] = []
+    """Their department levels, one per department."""
+    roles: list[str] = []
+    """Keys of `org.roles` they hold."""
+
+
 class BriefItem(_Model):
     """One thing the agent must know before it builds (#352): what it asked, and the answer."""
 
@@ -1770,6 +1793,9 @@ class BriefItem(_Model):
     """The owner's words, or the default they accepted."""
     refs: list[Annotated[str, StringConstraints(min_length=1, max_length=300)]] = []
     """Paths in this document the answer became, e.g. `flows[0].stages[2]`."""
+    people: list[BriefPerson] = []
+    """People the answer says hold several department levels or roles at once (#528): only those
+    the owner stated, never guessed."""
 
 
 class Brief(_Model):
