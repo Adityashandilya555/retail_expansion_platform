@@ -61,7 +61,11 @@ def _walk(schema: Any, value: Any, at: tuple[str | int, ...]) -> Iterator[Named]
     elif isinstance(value, list):
         for i, item in enumerate(value):
             yield from _walk(schema.get("items"), item, (*at, i))
-    for branch in (*schema.get("oneOf", ()), *schema.get("anyOf", ())):
+    branches = [b for k in ("allOf", "oneOf", "anyOf") for b in schema.get(k, ())]
+    if "if" in schema:
+        applies = Draft202012Validator(schema["if"]).is_valid(value)
+        branches.append(schema.get("then" if applies else "else"))
+    for branch in branches:
         yield from _walk(branch, value, at)
 
 
@@ -78,6 +82,18 @@ def names_in(block: str, props: Any) -> list[Named]:
     """Every name in a block's props, in the manifest's order."""
     manifest = manifest_of(block, props)
     return [] if manifest is None else list(dict.fromkeys(_walk(manifest["props"], props, ())))
+
+
+def draws_section(block: str, props: dict[str, Any], section: str) -> bool:
+    """Whether a block draws the start form's `section` whole, naming none of its fields: its
+    props list that section, or say nothing of sections."""
+    manifest = manifest_of(block, props)
+    known = manifest["props"].get("properties", {}) if manifest is not None else {}
+    return any(
+        name not in props or section in props[name]
+        for name, prop in known.items()
+        if prop.get("items", {}).get("x-zm-holds") == "start_section"
+    )
 
 
 def flow_of(block: str, props: Any, page_flow: str | None, first: str | None) -> str | None:
