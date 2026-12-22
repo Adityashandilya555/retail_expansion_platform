@@ -52,9 +52,8 @@ your default where you have one, so that a yes settles it. Record each answer wi
 `answered`, `default` (the owner took yours) or `not_needed`, with the draft paths it became in
 `refs`. Read the process back in plain words, stage by stage, and build once the owner agrees.
 Then close the gaps of the phase `next_steps` names, call it again, and go on until `phase` is
-null: no coverage error is left. Publish also checks the draft against earlier releases and the
-owner's decisions, so finish with the proof below. Edits may come in any order; the phase only
-says where the next work is.
+null: nothing stops Publish. Gaps that `stops: release` stop only going live: close them too.
+Only a person can pass a check, in the console: never say you did. Edits may come in any order.
 
 Model it this way:
 
@@ -82,7 +81,9 @@ stage that waits for another stage's step (once started while that stage is stil
 ends without the step), each watch (submit the value that fires it), each broadcast (send it while the case is in the stage) and,
 for a flow with withdraw, withdraw a case once, and `test_rule_table`
 for each row of a rule table (`next_steps` gives a script per row not tested yet). Fix what
-your edits broke and report what was wrong before. If the sandbox isn't set up, say so and go on.
+your edits broke and report what was wrong before. If the sandbox engine isn't set up or
+answering (`sandbox_engine` in `next_steps`), say so: a live client can't publish without it unless the owner
+gives a reason in the console.
 End with one line per change and anything still open. In `edit` mode make the change asked for and
 nothing else.
 
@@ -229,8 +230,12 @@ create, and change them with the same tools when the brief changes:
   lists. With none, leave `image` out and tell the owner to upload photos in the console.
 
 `next_steps` (and `validate_draft`'s `gaps`) lists what the draft is missing, each gap with its
-phase and the tool that closes it. An `error` gap stops Publish: an open brief item (phase 1), a
-flow with no list page reached from the menu, or no case page (phase 6). `validate_draft`'s
+phase and the tool that closes it. An `error` gap stops Publish: an empty brief or an open item in
+it (phase 1), a start form that asks nothing (2), a step whose person may be nobody, since its field
+may be left empty (3), a flow with no list page reached from the menu, no case page, or a case page
+with no place for its tasks or comments (6). A template's brief is its own defaults: replace them
+with this client's answers. Each check may be set to stop or only warn for a client; that, and
+passing one with a reason, is the owner's, in the console: name what is left and what it would do. `validate_draft`'s
 `warnings` also name a page that is a single table with no hero, and a stage with no short name.
 Fix the ones your edits brought in before you hand over.
 

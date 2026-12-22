@@ -1401,7 +1401,7 @@ def test_the_system_block_is_the_prompt_file_then_the_reference() -> None:
     method = " ".join(prompt.split("## Method", 1)[1].split("## Pages", 1)[0].split())
     for rule in ("record the brief first", "Ask everything in `ask` in one message",
                  "call it again", "`set_brief`", "until `phase` is null",
-                 "no coverage error is left"):  # fmt: skip
+                 "nothing stops Publish"):  # fmt: skip
         assert rule in method, rule
     # a template the brief names on an untouched draft loads without a confirm, and only once
     assert "don't ask about it again" in prompt and "`template_settled`" in prompt

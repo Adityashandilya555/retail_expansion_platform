@@ -274,10 +274,9 @@ def test_nothing_runs_a_draft_with_an_empty_stage(held: SimpleNamespace) -> None
     """Publish, preview, the sandbox and the compiler refuse it in words."""
     empty_stage(held)
     want = "stage 'fitout' has no steps: add at least one"
-    for gaps in (True, False):
-        with pytest.raises(UnprocessableContent, match=want) as e:
-            publish._compile("held", held.doc, gaps=gaps)
-        assert e.value.errors and e.value.errors[0].path == "flows[0].stages[10].tasks"
+    with pytest.raises(UnprocessableContent, match=want) as e:
+        publish._compile("held", held.doc)
+    assert e.value.errors and e.value.errors[0].path == "flows[0].stages[10].tasks"
     with pytest.raises(UnprocessableContent, match=want):
         preview.build("held", held.doc)
     for tool, args in (

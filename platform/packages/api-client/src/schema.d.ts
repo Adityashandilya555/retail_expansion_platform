@@ -2791,6 +2791,68 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/checks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Checks
+         * @description What the build phases' checks find, and what stops `step`: `publish` reads the draft,
+         *     `release` (to the client) the published release.
+         */
+        get: operations["get_checks_owner_clients__client_id__checks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/checks/{rule}/pass": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Pass Check
+         * @description Let the step go on with these problems, for a reason. A new or different one stops it
+         *     again.
+         */
+        put: operations["pass_check_owner_clients__client_id__checks__rule__pass_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/checks/{rule}/setting": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Set Check
+         * @description Whether the check stops this client or only warns.
+         */
+        put: operations["set_check_owner_clients__client_id__checks__rule__setting_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/client-admin": {
         parameters: {
             query?: never;
@@ -3692,6 +3754,7 @@ export interface paths {
          *     worker's loops, and the worker's `release` step queued after its provisioning steps. That
          *     step purges the rehearsal from the engine, the vault and the bucket, then makes it live; a
          *     failed one is retried like any step. Asked again while releasing, it changes nothing.
+         *     A check that stops the published release refuses it (issue 539, 422 with code `checks`).
          */
         post: operations["release_client_owner_clients__client_id__release_post"];
         delete?: never;
@@ -4986,6 +5049,55 @@ export interface components {
             workflow: {
                 [key: string]: unknown;
             };
+        };
+        /** CheckOut */
+        CheckOut: {
+            /**
+             * Passable
+             * @description The owner may pass it here with a reason.
+             */
+            passable: boolean;
+            /**
+             * Passed
+             * @description What was let through, shown until it is fixed.
+             */
+            passed: components["schemas"]["PassedOut"][];
+            /** Phase */
+            phase: number;
+            /** Phase Name */
+            phase_name: string;
+            /**
+             * Problems
+             * @description What isn't passed, in words.
+             */
+            problems: string[];
+            /** Rule */
+            rule: string;
+            /**
+             * Seen
+             * @description Names exactly these problems: what a pass is for.
+             */
+            seen: string;
+            /**
+             * Stops
+             * @description It stops this step until it is fixed or passed.
+             */
+            stops: boolean;
+            /** Title */
+            title: string;
+        };
+        /** ChecksOut */
+        ChecksOut: {
+            /**
+             * Checks
+             * @description Each check that found something, those stopping this step first.
+             */
+            checks: components["schemas"]["CheckOut"][];
+            /**
+             * Settings
+             * @description Every check that can be set, in the build phases' order.
+             */
+            settings: components["schemas"]["SettingOut"][];
         };
         /** Chip */
         Chip: {
@@ -7211,6 +7323,65 @@ export interface components {
             /** Was */
             was: string;
         };
+        /** PassIn */
+        PassIn: {
+            /**
+             * Reason
+             * @description Why it may go on, kept with each release it lets through.
+             */
+            reason: string;
+            /**
+             * Seen
+             * @description `CheckOut.seen` as the owner saw it; 409 when the problems have changed since.
+             */
+            seen: string;
+            /**
+             * Step
+             * @default publish
+             * @enum {string}
+             */
+            step: "publish" | "release";
+        };
+        /** PassedCheck */
+        PassedCheck: {
+            /** By Name */
+            by_name: string;
+            /**
+             * Passed At
+             * Format: date-time
+             */
+            passed_at: string;
+            /** Problems */
+            problems: number;
+            /** Reason */
+            reason: string;
+            /** Rule */
+            rule: string;
+            /**
+             * Step
+             * @description What it let go on: the version's Publish, or Release to client.
+             * @enum {string}
+             */
+            step: "publish" | "release";
+            /** Summary */
+            summary: string;
+            /** Title */
+            title: string;
+        };
+        /** PassedOut */
+        PassedOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** By Name */
+            by_name: string;
+            /** Reason */
+            reason: string;
+            /** Summary */
+            summary: string;
+        };
         /** PastImport */
         PastImport: {
             /** By */
@@ -7502,6 +7673,13 @@ export interface components {
              * @default false
              */
             move_running: boolean;
+            /**
+             * Without Sandbox
+             * @description Issue 531: why this one Publish may go on if the sandbox engine can't check the release,
+             *     kept on the release (`ReleaseOut.engine_check_skipped`). Ignored when the check runs. Without
+             *     it a live client's Publish is a 503 with code `no_engine_check`.
+             */
+            without_sandbox?: string | null;
         };
         /** PublishOut */
         PublishOut: {
@@ -7525,8 +7703,9 @@ export interface components {
             version: number;
             /**
              * Warnings
-             * @description Roles a flow uses that nobody holds yet, rule table rows no case reaches, people the org
-             *     moves left without a department; shown after Publish, never blocking.
+             * @description What the checks found and didn't stop, or a person passed (issue 539), rule table rows no
+             *     case reaches, people the org moves left without a department; shown after Publish, never
+             *     blocking.
              * @default []
              */
             warnings: string[];
@@ -7769,8 +7948,12 @@ export interface components {
         };
         /** ReleaseOut */
         ReleaseOut: {
+            /** Checks Passed */
+            checks_passed?: components["schemas"]["PassedCheck"][] | null;
             /** Deployment Id */
             deployment_id: string;
+            /** Engine Check Skipped */
+            engine_check_skipped?: string | null;
             /**
              * Published At
              * Format: date-time
@@ -8222,6 +8405,35 @@ export interface components {
             kind: "set_required";
             /** Required */
             required: boolean;
+        };
+        /** SettingIn */
+        SettingIn: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "stop" | "warn";
+        };
+        /** SettingOut */
+        SettingOut: {
+            /**
+             * Default
+             * @enum {string}
+             */
+            default: "stop" | "warn";
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "stop" | "warn";
+            /** Phase */
+            phase: number;
+            /** Phase Name */
+            phase_name: string;
+            /** Rule */
+            rule: string;
+            /** Title */
+            title: string;
         };
         /**
          * SettledOut
@@ -14197,6 +14409,109 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["RepairStageOut"][];
                 };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_checks_owner_clients__client_id__checks_get: {
+        parameters: {
+            query?: {
+                step?: "publish" | "release";
+            };
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChecksOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    pass_check_owner_clients__client_id__checks__rule__pass_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                rule: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PassIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChecksOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    set_check_owner_clients__client_id__checks__rule__setting_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                rule: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SettingIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Problem details (RFC 9457) */
             default: {

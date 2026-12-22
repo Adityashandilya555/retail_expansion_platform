@@ -2253,6 +2253,96 @@
         "title": "ChangedFlow",
         "type": "object"
       },
+      "CheckOut": {
+        "properties": {
+          "passable": {
+            "description": "The owner may pass it here with a reason.",
+            "title": "Passable",
+            "type": "boolean"
+          },
+          "passed": {
+            "description": "What was let through, shown until it is fixed.",
+            "items": {
+              "$ref": "#/components/schemas/PassedOut"
+            },
+            "title": "Passed",
+            "type": "array"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "integer"
+          },
+          "phase_name": {
+            "title": "Phase Name",
+            "type": "string"
+          },
+          "problems": {
+            "description": "What isn't passed, in words.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "seen": {
+            "description": "Names exactly these problems: what a pass is for.",
+            "title": "Seen",
+            "type": "string"
+          },
+          "stops": {
+            "description": "It stops this step until it is fixed or passed.",
+            "title": "Stops",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "title",
+          "phase",
+          "phase_name",
+          "stops",
+          "passable",
+          "problems",
+          "seen",
+          "passed"
+        ],
+        "title": "CheckOut",
+        "type": "object"
+      },
+      "ChecksOut": {
+        "properties": {
+          "checks": {
+            "description": "Each check that found something, those stopping this step first.",
+            "items": {
+              "$ref": "#/components/schemas/CheckOut"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "settings": {
+            "description": "Every check that can be set, in the build phases' order.",
+            "items": {
+              "$ref": "#/components/schemas/SettingOut"
+            },
+            "title": "Settings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "checks",
+          "settings"
+        ],
+        "title": "ChecksOut",
+        "type": "object"
+      },
       "Chip": {
         "properties": {
           "change_id": {
@@ -7742,6 +7832,120 @@
         "title": "PairOut",
         "type": "object"
       },
+      "PassIn": {
+        "properties": {
+          "reason": {
+            "description": "Why it may go on, kept with each release it lets through.",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "seen": {
+            "description": "`CheckOut.seen` as the owner saw it; 409 when the problems have changed since.",
+            "title": "Seen",
+            "type": "string"
+          },
+          "step": {
+            "default": "publish",
+            "enum": [
+              "publish",
+              "release"
+            ],
+            "title": "Step",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seen",
+          "reason"
+        ],
+        "title": "PassIn",
+        "type": "object"
+      },
+      "PassedCheck": {
+        "properties": {
+          "by_name": {
+            "title": "By Name",
+            "type": "string"
+          },
+          "passed_at": {
+            "format": "date-time",
+            "title": "Passed At",
+            "type": "string"
+          },
+          "problems": {
+            "title": "Problems",
+            "type": "integer"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "step": {
+            "description": "What it let go on: the version's Publish, or Release to client.",
+            "enum": [
+              "publish",
+              "release"
+            ],
+            "title": "Step",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "step",
+          "rule",
+          "title",
+          "summary",
+          "problems",
+          "reason",
+          "by_name",
+          "passed_at"
+        ],
+        "title": "PassedCheck",
+        "type": "object"
+      },
+      "PassedOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "title": "By Name",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary",
+          "reason",
+          "by_name",
+          "at"
+        ],
+        "title": "PassedOut",
+        "type": "object"
+      },
       "PastImport": {
         "properties": {
           "by": {
@@ -8490,6 +8694,20 @@
             "description": "Issue 333: move running sites of older releases to this release once it is live (the\nworker moves those that move cleanly; the rest stay, listed under Running sites). No body\nmeans false.",
             "title": "Move Running",
             "type": "boolean"
+          },
+          "without_sandbox": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Issue 531: why this one Publish may go on if the sandbox engine can't check the release,\nkept on the release (`ReleaseOut.engine_check_skipped`). Ignored when the check runs. Without\nit a live client's Publish is a 503 with code `no_engine_check`.",
+            "title": "Without Sandbox"
           }
         },
         "title": "PublishIn",
@@ -8523,7 +8741,7 @@
           },
           "warnings": {
             "default": [],
-            "description": "Roles a flow uses that nobody holds yet, rule table rows no case reaches, people the org\nmoves left without a department; shown after Publish, never blocking.",
+            "description": "What the checks found and didn't stop, or a person passed (issue 539), rule table rows no\ncase reaches, people the org moves left without a department; shown after Publish, never\nblocking.",
             "items": {
               "type": "string"
             },
@@ -9111,9 +9329,34 @@
       },
       "ReleaseOut": {
         "properties": {
+          "checks_passed": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PassedCheck"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checks Passed"
+          },
           "deployment_id": {
             "title": "Deployment Id",
             "type": "string"
+          },
+          "engine_check_skipped": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine Check Skipped"
           },
           "published_at": {
             "format": "date-time",
@@ -10141,6 +10384,69 @@
           "required"
         ],
         "title": "SetRequired",
+        "type": "object"
+      },
+      "SettingIn": {
+        "properties": {
+          "mode": {
+            "enum": [
+              "stop",
+              "warn"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "SettingIn",
+        "type": "object"
+      },
+      "SettingOut": {
+        "properties": {
+          "default": {
+            "enum": [
+              "stop",
+              "warn"
+            ],
+            "title": "Default",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "stop",
+              "warn"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "integer"
+          },
+          "phase_name": {
+            "title": "Phase Name",
+            "type": "string"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "title",
+          "phase",
+          "phase_name",
+          "mode",
+          "default"
+        ],
+        "title": "SettingOut",
         "type": "object"
       },
       "SettledOut": {
@@ -20304,6 +20610,185 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/checks": {
+      "get": {
+        "description": "What the build phases' checks find, and what stops `step`: `publish` reads the draft,\n`release` (to the client) the published release.",
+        "operationId": "get_checks_owner_clients__client_id__checks_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "step",
+            "required": false,
+            "schema": {
+              "default": "publish",
+              "enum": [
+                "publish",
+                "release"
+              ],
+              "title": "Step",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChecksOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Checks",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/checks/{rule}/pass": {
+      "put": {
+        "description": "Let the step go on with these problems, for a reason. A new or different one stops it\nagain.",
+        "operationId": "pass_check_owner_clients__client_id__checks__rule__pass_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule",
+            "required": true,
+            "schema": {
+              "maxLength": 60,
+              "title": "Rule",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChecksOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Pass Check",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/checks/{rule}/setting": {
+      "put": {
+        "description": "Whether the check stops this client or only warns.",
+        "operationId": "set_check_owner_clients__client_id__checks__rule__setting_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule",
+            "required": true,
+            "schema": {
+              "maxLength": 60,
+              "title": "Rule",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Set Check",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/client-admin": {
       "post": {
         "description": "The client's admin (they manage people, never the flow, forms or UI), with their link.",
@@ -22816,7 +23301,7 @@
     },
     "/owner/clients/{client_id}/release": {
       "post": {
-        "description": "Release to client (issue 363): stage `releasing` at once, which takes the client out of the\nworker's loops, and the worker's `release` step queued after its provisioning steps. That\nstep purges the rehearsal from the engine, the vault and the bucket, then makes it live; a\nfailed one is retried like any step. Asked again while releasing, it changes nothing.",
+        "description": "Release to client (issue 363): stage `releasing` at once, which takes the client out of the\nworker's loops, and the worker's `release` step queued after its provisioning steps. That\nstep purges the rehearsal from the engine, the vault and the bucket, then makes it live; a\nfailed one is retried like any step. Asked again while releasing, it changes nothing.\nA check that stops the published release refuses it (issue 539, 422 with code `checks`).",
         "operationId": "release_client_owner_clients__client_id__release_post",
         "parameters": [
           {

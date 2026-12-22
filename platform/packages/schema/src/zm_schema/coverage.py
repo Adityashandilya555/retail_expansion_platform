@@ -1,13 +1,17 @@
 """What a draft is missing (#350): validation checks that what exists is consistent, coverage that
 nothing the client needs is absent. Each gap names the agent tool that closes it.
 
-Error gaps (a flow nobody can list or open) make Publish refuse; warnings are advice. Coverage
-reads the document as JSON, so it works on a draft that isn't valid yet, and a model is read as
-its document."""
+`RULES` lists every check of the build phases (issue 539), those the API makes on the client's
+database included: its phase, and what it stops when nobody set it otherwise. What a gap really
+stops for one client is `zm_api.checks`' to say; here an error gap is one that stops Publish by
+default. Coverage reads the document as JSON, so it works on a draft that isn't valid yet, and a
+model is read as its document."""
 
-from collections.abc import Collection, Iterator, Mapping
+import hashlib
+import json
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from typing import Any, Literal
+from typing import Any, Literal, Protocol
 
 from pydantic import ValidationError
 
@@ -37,21 +41,57 @@ PHASES = (
 """The build procedure (#353), in order, numbered from 1. Edits may come in any order; the phase
 is where the agent's next work is."""
 BEFORE_PUBLISH = 7
-"""Publish needs phases 1 to this one free of errors (Rehearse and Release come after it)."""
+"""The last phase whose work is on the draft; Rehearse and Release come after its Publish."""
 
-RULE_PHASE: dict[str, int] = {
-    "brief_open": 1,
-    "flow_statuses": 2,
-    "list_sources": 3,
-    "empty_stage": 3,
-    "condition_matrix": 4,
-    "flow_list_page": 6,
-    "flow_case_page": 6,
-    "department_page": 6,
-    "home_hero": 6,
-    "paths_proved": 7,
+Stop = Literal["publish", "release", "live"]
+"""What a check stops by default. `publish`: every Publish. `release`: Release to client, and a
+live client's Publish; a client in rehearsal still publishes, so it can be tried. `live`: a live
+client's Publish only."""
+
+
+@dataclass(frozen=True)
+class Rule:
+    phase: int
+    title: str
+    """The check in a few words, as the console lists it."""
+    stop: Stop | None = None
+    """None: it only warns, until the client's owner sets it to stop."""
+    passable: bool = True
+    """False: nobody can pass it or turn it down, since nothing could run or be trusted."""
+
+
+RULES: dict[str, Rule] = {
+    # the draft doesn't validate (made by the API, from `validate`)
+    "invalid": Rule(3, "The draft has errors", "publish", passable=False),
+    "page_name": Rule(6, "Pages use names that don't exist", "publish", passable=False),
+    "owner_decision": Rule(9, "Decisions waiting in Publish", "publish", passable=False),
+    # a rehearsal's cases go with Release to client, so their shared values only warn (issue 481)
+    "unique_clash": Rule(9, "Cases that already share a value", "live", passable=False),
+    # what the draft lacks
+    "brief_empty": Rule(1, "The brief is empty", "publish"),
+    "brief_open": Rule(1, "Open questions in the brief", "publish"),
+    "central_object": Rule(2, "What a case is about", "publish"),
+    "flow_statuses": Rule(2, "Business statuses"),
+    "empty_stage": Rule(3, "Stages with no steps", "publish", passable=False),
+    "step_holder": Rule(3, "Steps that may reach nobody", "publish"),
+    "list_sources": Rule(3, "Lists that don't exist", "publish"),
+    "approver_holder": Rule(4, "Approvals that may reach nobody", "publish"),
+    "condition_matrix": Rule(4, "Conditions a rule table should hold"),
+    "deadline_nobody": Rule(5, "Deadlines that escalate to nobody", "release"),
+    "flow_list_page": Rule(6, "Flows nobody can list", "publish"),
+    "flow_case_page": Rule(6, "Cases nobody can open", "publish"),
+    "feature_place": Rule(6, "Features with no place on a page", "publish"),
+    "department_page": Rule(6, "Department pages"),
+    "home_hero": Rule(6, "Home and KPI tiles"),
+    "paths_proved": Rule(7, "Paths not proved", "release"),
+    # made by the API: the engine that proves a draft, and the client's own database
+    "sandbox_engine": Rule(7, "The engine check can't run", "live"),
+    "role_holder": Rule(8, "Roles nobody holds", "release"),
+    "new_role": Rule(8, "New roles to assign after Publish"),
+    "connection_unset": Rule(9, "Connections not set up", "release"),
 }
-"""Each coverage rule's phase."""
+"""Every check. A new one is a row here and a `Gap` from `coverage` or an API source."""
+RULE_PHASE: dict[str, int] = {key: rule.phase for key, rule in RULES.items()}
 
 PART_PHASE: dict[str, int] = {
     "objects": 2,
@@ -81,6 +121,17 @@ class Gap:
     message: str
     tool: str
     """The agent tool that closes it."""
+    name: str = ""
+    """A short name for a list of many (a path's id); empty: the message."""
+    about: str = ""
+    """A fingerprint of what the message doesn't say but the gap depends on."""
+
+    @property
+    def id(self) -> str:
+        """Names exactly this problem: an owner who passed it (issue 539) is asked again once it
+        reads or means something else, but not because a list position moved."""
+        body = json.dumps([self.rule, self.message, self.about])
+        return hashlib.sha256(body.encode()).hexdigest()
 
     @property
     def phase(self) -> int:
@@ -88,10 +139,23 @@ class Gap:
         return RULE_PHASE.get(self.rule, BEFORE_PUBLISH)
 
     def as_dict(self) -> dict[str, Any]:
-        return {**asdict(self), "phase": self.phase}
+        own = {k: v for k, v in asdict(self).items() if k not in ("name", "about")}
+        return {**own, "phase": self.phase}
 
 
-def phases(gaps: list[Gap]) -> list[dict[str, Any]]:
+class Found(Protocol):
+    """A gap, or one decided for a client (`zm_api.checks.Check`)."""
+
+    @property
+    def phase(self) -> int: ...
+
+    @property
+    def severity(self) -> str: ...
+
+    def as_dict(self) -> dict[str, Any]: ...
+
+
+def phases(gaps: Sequence[Found]) -> list[dict[str, Any]]:
     """Every phase in order with its gaps (as dicts) and the brief parts it builds."""
     return [
         {
@@ -104,7 +168,7 @@ def phases(gaps: list[Gap]) -> list[dict[str, Any]]:
     ]
 
 
-def current_phase(gaps: list[Gap]) -> int | None:
+def current_phase(gaps: Sequence[Found]) -> int | None:
     """The first phase with an error gap; None when none has one."""
     return min((g.phase for g in gaps if g.severity == "error"), default=None)
 
@@ -118,13 +182,16 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         return []
     found = [
         *_flow_pages(doc),
+        *_feature_places(doc),
         *_department_pages(doc),
         *_home_hero(doc),
+        *_central_objects(doc),
         *_flow_statuses(doc),
         *_list_sources(doc),
         *_empty_stages(doc),
+        *_holders(doc),
         *_condition_matrix(doc),
-        *_brief_open(doc),
+        *_brief(doc),
         *(_paths_proved(doc, proved) if proved is not None else ()),
     ]
     return sorted(found, key=lambda g: g.severity != "error")
@@ -378,7 +445,7 @@ def _list_sources(doc: Doc) -> Iterator[Gap]:
             if name is not None and name not in lists:
                 yield Gap(
                     "list_sources",
-                    "warning",
+                    "error",
                     f"fields.{fid}.{part}.list",
                     f"field '{fid}' reads list '{name}', which doesn't exist",
                     "add_list",
@@ -415,10 +482,19 @@ def _names(keys: list[Any]) -> str:
     return ", ".join(f"'{k}'" for k in dict.fromkeys(keys))
 
 
-def _brief_open(doc: Doc) -> Iterator[Gap]:
-    """`brief_open` (#352): an item of the brief still `open` stops Publish. A draft with no items
-    passes, so a client from before the brief is unaffected."""
-    for i, item in enumerate(_list(_dict(doc.get("brief")).get("items"))):
+def _brief(doc: Doc) -> Iterator[Gap]:
+    """`brief_empty` (issue 539): nobody said what the client needs. `brief_open` (#352): an item
+    still `open`."""
+    items = _list(_dict(doc.get("brief")).get("items"))
+    if not items:
+        yield Gap(
+            "brief_empty",
+            "error",
+            "brief.items",
+            "the brief is empty: record what the client's process is, part by part",
+            "set_brief",
+        )
+    for i, item in enumerate(items):
         item = _dict(item)
         if item.get("state", "open") == "open":
             yield Gap(
@@ -430,14 +506,31 @@ def _brief_open(doc: Doc) -> Iterator[Gap]:
             )
 
 
+NOT_PROCESS = ("apps", "brief", "checks", "kpis", "kpi_scope", "schema_version")
+"""The parts of a document that change nothing about how a case moves."""
+
+
+def _process(doc: Doc) -> str:
+    """A fingerprint of all that decides how cases move: a path passed unproved is asked about
+    again once any of it changes, as its proof would be. Publish's own stamps on fields and the
+    org moves it carries out are left out, so a release reads as the draft it came from."""
+    kept = {k: v for k, v in doc.items() if k not in NOT_PROCESS and v not in ({}, [], None)}
+    kept["org"] = {k: v for k, v in _dict(doc.get("org")).items() if k != "moves"}
+    kept["fields"] = {
+        k: {n: v for n, v in _dict(f).items() if n not in ("since", "required_from_version")}
+        for k, f in _dict(doc.get("fields")).items()
+    }
+    return hashlib.sha256(json.dumps(kept, sort_keys=True, default=str).encode()).hexdigest()
+
+
 def _paths_proved(doc: Doc, proved: Collection[str]) -> Iterator[Gap]:
     """`paths_proved` (#354): each path no sandbox run recorded on this draft took, a rule
-    table's row (#389) included. A warning, never an error: Publish reports it and doesn't refuse
-    (decided on #354). Its tool is the one that proves the path."""
+    table's row (#389) included. Its tool is the one that proves the path."""
     try:
         found = paths(doc)
     except (AttributeError, KeyError, TypeError, ValueError):
         return
+    process = _process(doc)
     for p in found:
         if p.id not in proved:
             yield Gap(
@@ -447,7 +540,159 @@ def _paths_proved(doc: Doc, proved: Collection[str]) -> Iterator[Gap]:
                 f"{p.what} isn't {'tested' if p.tool == 'test_rule_table' else 'simulated'}"
                 " on this draft",
                 p.tool,
+                name=p.id,
+                about=process,
             )
+
+
+# --- issue 539: cases that would name nothing, reach nobody or have no place -------------------
+
+
+def _placed(doc: Doc, form: Any) -> Iterator[str]:
+    """The fields a form places."""
+    for section in _list(_dict(_dict(doc.get("forms")).get(_str(form) or "")).get("sections")):
+        for row in _list(_dict(section).get("rows")):
+            for cell in _list(row):
+                if (key := _str(_dict(cell).get("field"))) is not None:
+                    yield key
+
+
+def _central_objects(doc: Doc) -> Iterator[Gap]:
+    """`central_object`: a flow whose start form asks nothing, so no case says what it is about.
+    A scheduled flow's cases are made by the platform."""
+    fields = _dict(doc.get("fields"))
+    if doc.get("flows") == []:
+        yield Gap("central_object", "error", "flows", "there is no flow yet", "add_flow")
+    for fi, flow in _flows(doc):
+        start = _dict(flow.get("start"))
+        if not start or flow.get("schedule") is not None:
+            continue
+        asked = (_dict(fields.get(key)) for key in _placed(doc, start.get("form")))
+        if not any(
+            not f.get("hidden") and f.get("type") not in ("info", "computed") for f in asked
+        ):
+            yield Gap(
+                "central_object",
+                "error",
+                join("flows", fi, "start.form"),
+                f"flow '{_str(flow.get('key'))}' asks nothing when a case starts, so nothing says"
+                " what the case is about: ask for its name on the start form",
+                "arrange_form",
+            )
+
+
+def _steps(at: str, node: Any) -> Iterator[tuple[str, Mapping[str, Any]]]:
+    """Every step with a performer inside `node`, with its path."""
+    if isinstance(node, Mapping):
+        if "performer" in node:
+            yield at, node
+        for key, value in node.items():
+            yield from _steps(join(at, str(key)), value)
+    elif isinstance(node, list):
+        for i, value in enumerate(node):
+            yield from _steps(join(at, i), value)
+
+
+def _all_steps(doc: Doc) -> dict[str, Mapping[str, Any]]:
+    """Every step by its path; a sub-flow's once, however many flows use it."""
+    return {
+        at: step
+        for fi, flow in _flows(doc)
+        for where, stage in _stage_paths(doc, fi, flow)
+        for at, step in _steps(where, stage)
+    }
+
+
+def _set_elsewhere(doc: Doc) -> set[str]:
+    """The fields something other than a person's answer fills: an event, a connector, a lookup.
+    Whether that leaves one empty can't be read from the document."""
+    out: set[str | None] = set()
+    for event in _list(doc.get("events")):
+        out |= {_str(_dict(x).get("field")) for x in _list(_dict(event).get("sets"))}
+    for field in _dict(doc.get("fields")).values():
+        out |= {_str(_dict(x).get("to")) for x in _list(_dict(field).get("fills"))}
+    stack: list[Any] = [doc.get("flows"), doc.get("subflows")]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Mapping):
+            if "connector" in node:
+                out |= {_str(v) for v in _dict(node.get("outputs")).values()}
+            stack += node.values()
+        elif isinstance(node, list):
+            stack += node
+    return {x for x in out if x is not None}
+
+
+def _holders(doc: Doc) -> Iterator[Gap]:
+    """`step_holder`, `approver_holder`, `deadline_nobody`: a step, an approval or an escalation
+    goes to whoever a field names, and the field may be empty by then."""
+    fields = _dict(doc.get("fields"))
+    asked = {key for form in _dict(doc.get("forms")) for key in _placed(doc, form)}
+    elsewhere = _set_elsewhere(doc)
+
+    def empty(who: Any) -> str | None:
+        """Why `who` may be nobody."""
+        who = _dict(who)
+        named = ("from_field", "people_from_field", "manager_of", "region_from")
+        key = next((k for a in named if (k := _str(who.get(a))) is not None), None)
+        field = _dict(fields.get(key))
+        if not field or key in elsewhere:
+            return None  # the initiator, a level, a role; or an unknown field, which validate says
+        if key not in asked:
+            return f"no form asks for '{key}'"
+        if field.get("hidden"):
+            return f"'{key}' is hidden, so nobody fills it"
+        return None if field.get("required") else f"'{key}' may be left empty: make it required"
+
+    for at, step in _all_steps(doc).items():
+        name = _str(step.get("id"))
+        if why := empty(step.get("performer")):
+            message = f"step '{name}' may reach nobody: {why}"
+            yield Gap("step_holder", "error", join(at, "performer"), message, "update_field")
+        approval = _dict(step.get("approval"))
+        for i, link in enumerate(_list(approval.get("chain"))):
+            if why := empty(_dict(link).get("approver")):
+                message = f"approval {i + 1} of step '{name}' may reach nobody: {why}"
+                path = join(at, "approval.chain", i, "approver")
+                yield Gap("approver_holder", "error", path, message, "update_field")
+        for part, sla in (("sla", step.get("sla")), ("approval.sla", approval.get("sla"))):
+            for i, late in enumerate(_list(_dict(sla).get("escalate"))):
+                if why := empty(_dict(late).get("to")):
+                    message = f"the deadline of step '{name}' may escalate to nobody: {why}"
+                    path = join(at, part, "escalate", i, "to")
+                    yield Gap("deadline_nobody", "warning", path, message, "update_field")
+
+
+def _feature_places(doc: Doc) -> Iterator[Gap]:
+    """`feature_place` (was issue 471): what people do on a case needs its block on the case page:
+    its steps `case_tasks`, comments and mentions `case_comments` (a step's own thread goes when
+    the step is done), corrections `case_fields`."""
+    case_pages: dict[str, tuple[int, Mapping[str, Any]]] = {}
+    for pi, page in _pages(doc):
+        flow_key = _str(page.get("flow"))
+        if page.get("layout") == "case" and flow_key is not None:
+            case_pages.setdefault(flow_key, (pi, page))
+    for _, flow in _flows(doc):
+        key = _str(flow.get("key"))
+        found = case_pages.get(key) if key is not None else None
+        if found is None:
+            continue  # flow_case_page says so
+        placed = {_str(block.get("block")) for _, block in _blocks(found[1])}
+        needs = [
+            ("case_tasks", "the steps of its cases can't be opened"),
+            ("case_comments", "a comment or mention can't be read once its step is done"),
+        ]
+        if flow.get("correct_by"):
+            needs.append(("case_fields", "nobody can correct a value, though correct_by is set"))
+        for block, why in needs:
+            if block not in placed:
+                yield Gap(
+                    "feature_place",
+                    "error",
+                    join("apps.pages", found[0]),
+                    f"flow '{key}''s case page '{_str(found[1].get('key'))}' has no {block}: {why}",
+                    PAGES_TOOL,
+                )
 
 
 # --- #388: a matrix of conditions a rule table should hold ------------------------------------

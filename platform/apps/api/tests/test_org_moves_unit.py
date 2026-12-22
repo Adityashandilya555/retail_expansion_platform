@@ -551,7 +551,7 @@ def publishing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state["ctx"] = SimpleNamespace(
         db=PublishDb(),
         operaton=Deployer(),
-        client=SimpleNamespace(slug="pilot-local", id=uuid.uuid4()),
+        client=SimpleNamespace(slug="pilot-local", id=uuid.uuid4(), stage="live"),
     )
     return state
 

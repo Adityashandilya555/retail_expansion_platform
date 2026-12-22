@@ -1,10 +1,8 @@
 """What an assistant proposes while setting a client up (issue 559), and the right to create one.
 
 Revision ID: 0013
-Revises: 0010
+Revises: 0012
 Create Date: 2026-12-22
-
-0011 and 0012 belong to branches that merge first: chain this one after them then.
 """
 
 from collections.abc import Sequence
@@ -12,7 +10,7 @@ from collections.abc import Sequence
 from alembic import op
 
 revision: str = "0013"
-down_revision: str | None = "0010"
+down_revision: str | None = "0012"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

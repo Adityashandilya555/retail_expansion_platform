@@ -58,8 +58,15 @@ BUDGET_SECONDS = 60.0
 """One simulation's whole time on the engine; a script that needs more is refused."""
 PUBLISH_TIMEOUT = 10.0
 """Each call of the publish path: a slow sandbox mustn't hold Publish (and its lock) for long."""
+PING_TIMEOUT = 5.0
 ORPHAN_AGE = timedelta(minutes=15)
 """A sandbox deployment older than this belongs to a call that never cleaned up."""
+UNSET = "The sandbox engine isn't set up, so the engine check can't run"
+DOWN = "The sandbox engine isn't answering, so the engine check can't run"
+
+
+class Unavailable(Exception):
+    """No check could run: `UNSET` or `DOWN`, in words an owner reads."""
 
 
 def client(timeout: float = 30.0) -> OperatonClient | None:
@@ -127,32 +134,38 @@ async def _delete(engine: Any, deployment_id: str) -> None:
             await asyncio.sleep(0.2 * (attempt + 1))
 
 
-async def check_release(
-    slug: str, release: Release, *, fail_open: bool = False
-) -> list[EngineMessage]:
-    """The engine's objections to `release` ([] = it deploys). Empty while no sandbox is set:
-    Publish then goes on as before.
-
-    `fail_open` is the publish path: short timeouts, and a sandbox that is down, slow or
-    refuses our credentials (an OperatonError with no parse report) is logged and answered with
-    [], so Publish goes on; the client's own engine still refuses bad BPMN, atomically."""
-    engine = client(PUBLISH_TIMEOUT if fail_open else 30.0)
+async def unavailable() -> str | None:
+    """Why no check can run now; None when the sandbox answers a signed-in query."""
+    engine = client(PING_TIMEOUT)
     if engine is None:
-        return []
+        return UNSET
+    try:
+        await engine.count("deployment")
+        return None
+    except OperatonError:
+        return DOWN
+    finally:
+        await engine.aclose()
+
+
+async def check_release(
+    slug: str, release: Release, *, per_call: float = 30.0
+) -> list[EngineMessage]:
+    """The engine's objections to `release` ([] = it deploys). `Unavailable` when it couldn't be
+    asked: no sandbox is set, or it is down, slow or refuses our credentials (an OperatonError
+    with no parse report). Never [] then: nobody may take "not checked" for "fine" (#531).
+    `per_call`: the seconds each call to it may take."""
+    engine = client(per_call)
+    if engine is None:
+        raise Unavailable(UNSET)
     try:
         async with deployed(engine, slug, release):
             return []
     except BadRequest as e:
         return list(e.engine or [])
     except OperatonError as e:
-        if not fail_open:
-            raise
-        _log.warning(
-            "sandbox: unavailable, publishing without its check (%s, status %s)",
-            e.op,
-            e.upstream_status,
-        )
-        return []
+        _log.warning("sandbox: unavailable (%s, status %s)", e.op, e.upstream_status)
+        raise Unavailable(DOWN) from e
     finally:
         await engine.aclose()
 

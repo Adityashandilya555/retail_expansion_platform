@@ -12,7 +12,7 @@ Our code on top of the Operaton fork. Conventions: [AGENTS.md](AGENTS.md) · pro
 ```bash
 cp .env.example .env        # optional for now; never commit .env
 scripts/dev-up.sh           # Supabase CLI vault, then docker compose
-uv run pytest -m integration
+uv run pytest -m integration   # with .env.example's SANDBOX_OPERATON_* exported: Publish needs the sandbox engine
 uv run pytest -m isolation  # the two local clients can't reach each other (#31)
 scripts/e2e.sh              # the browser end-to-end suite on both clients (#57)
 docker compose down && supabase --workdir infra stop   # data volumes are kept; add -v to drop them
