@@ -21,7 +21,7 @@ import getpass
 import sys
 from pathlib import Path
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -199,6 +199,11 @@ def _seed_draft(slug: str, template_key: str) -> int:
     return 0
 
 
+def reason(text: str) -> str:
+    """`--without-sandbox` as the API takes it: trimmed, 1 to 500 characters."""
+    return TypeAdapter(publish.Reason).validate_python(text)
+
+
 def _publish(slug: str, if_none: bool, without_sandbox: str | None, pass_reason: str | None) -> int:
     async def go() -> str:
         registry = PlatformRegistry()
@@ -279,7 +284,10 @@ def main(argv: list[str] | None = None) -> int:
         "--if-none", action="store_true", help="only if the client has no active release"
     )
     draft_publish.add_argument(
-        "--without-sandbox", metavar="REASON", help="go on if the sandbox engine can't check it"
+        "--without-sandbox",
+        type=reason,
+        metavar="REASON",
+        help="go on if the sandbox engine can't check it",
     )
     draft_publish.add_argument(
         "--pass-checks", metavar="REASON", help="pass the build checks (with --if-none only)"
