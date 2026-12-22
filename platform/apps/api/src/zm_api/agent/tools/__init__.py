@@ -4495,15 +4495,7 @@ async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
         raise
     finally:
         await engine.aclose()
-    run = paths.Run(
-        flow=a.flow,
-        activities=trace.activities,
-        outcomes=[(s.task, s.outcome) for s in trace.steps],
-        case_status=trace.case_status,
-        ended=trace.ended,
-        broadcasts=trace.broadcasts,
-    )
-    took = paths.taken(doc, run)
+    took = paths.taken(doc, sandbox.run_of(a.flow, trace))
     await _record(ctx, sha, "simulate", a.flow, script, took, True)
     return _ok(
         f"A case of '{a.flow}' walked on the sandbox", {**trace.model_dump(), "proved": took}
@@ -5834,8 +5826,10 @@ TOOLS: dict[str, Tool] = {
         " to ask the owner in one message. `phases`: each phase's gaps and the brief parts it"
         " builds. `gaps`: every gap, errors first, with its `rule`, `severity` (an error stops"
         " Publish), `path`, `message`, `phase` and the `tool` that closes it. `paths_proved`"
-        " warnings (phase 7) name the paths (branches, rejects, waits, events, watches,"
-        " broadcasts, connectors, rule table rows) not proved on this draft; `scripts` holds a"
+        " warnings (phase 7) name the paths (branches, routes, buttons that jump, skip rules,"
+        " conditional stages, rejects, send-backs, waits, events, watches, broadcasts, connectors,"
+        " a stage started by another's step and what happens when that step can't, rule"
+        " table rows) not proved on this draft; `scripts` holds a"
         " skeleton for each with the `tool` that proves it: fill in its values and run it with"
         " that tool (simulate_case, or test_rule_table for a row). Call it first, and again"
         " after each set of edits"
@@ -5859,12 +5853,13 @@ TOOLS: dict[str, Tool] = {
         " resumes or withdraws the case (`control`, on a flow that offers it; a held case's tasks"
         " and timers wait). A"
         " connector's step is completed like a task, as the other system: values for its"
-        " outputs, or the outcome `refused`. Answers who each task went to, the path taken"
-        " (branches, lanes), timers, what is still open, the stages' state and the paths it"
-        " proved (`proved`). A move the engine didn't take (an event no wait is open for, a"
-        " broadcast while the case isn't in that stage, a task while the case is on hold) is"
-        " listed under `refused` and the run goes on. Holds no real data;"
-        " deleted afterwards.",
+        " outputs, or the outcome `refused`; so is a step that opens another flow's case: the"
+        " outcome says how that case ended when it waits (`rejected`, `withdrawn`). Answers who"
+        " each task went to, the path taken (branches, lanes), timers, what is still open, the"
+        " stages' state and the paths it proved (`proved`). A move the engine didn't take"
+        " (an event no wait is open for, a broadcast while the case isn't in that stage, a task"
+        " while the case is on hold) is listed under `refused` and the run goes on. Holds no real"
+        " data; deleted afterwards.",
         CaseScript,
         read=simulate_case,
         strict=False,  # the form values are free-form

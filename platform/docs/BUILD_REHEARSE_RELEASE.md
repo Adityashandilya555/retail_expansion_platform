@@ -151,13 +151,23 @@ recorded run took on the current draft:
 
 - the normal path;
 - each decision branch;
-- each reject outcome;
+- each route of a step and "otherwise", and each button that jumps (`to` a step or `@close`);
+- each skip rule and each stage's `run_if`, both ways (the step skipped and done, the stage run and
+  skipped);
+- each reject outcome, and each send-back by the step it goes to;
+- each step trigger (a stage waiting for one step of another): started while that step's stage was
+  still open, and "not met", started because that stage ended without the step;
 - each lane;
 - each wait or timer (`advance`);
 - each connector step done, and `refused` too when the step has `on_error` (`simulate_case` accepts
   `refused` only then, `sandbox.py:327-330`). A step without `on_error` fails into Attention, which
   the rehearsal shows (C2);
 - each approval threshold, just below and just above.
+
+Only ways a case can take are listed (`zm_schema.reach`), or a draft could never be finished: a
+branch whose condition can't hold where it stands, a route behind one that always wins, a trigger on
+its stage's last step ("still open" can't happen), a step after a button that always closes the case.
+What can't be decided stays listed.
 
 `next_steps` writes the missing scripts' skeletons.
 
