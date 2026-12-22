@@ -86,6 +86,7 @@ test("#332: the Publish dialog lists the moves first, and a move with nowhere to
     validate: [],
     diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
     decisions: [],
+    "unique-clashes": [],
     moves: {
       moves: [{ from: place("legal", 3, "Legal L3"), to: place("legal", 2, "Legal L2"), people: 2, tasks: 1 }],
       problems: ["audit L3 has nowhere to go: legal has no level 3"],
@@ -114,6 +115,7 @@ function publishing(overview: unknown) {
     validate: [],
     diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
     decisions: [],
+    "unique-clashes": [],
     moves: { moves: [], problems: [] },
     overview,
   };
@@ -194,4 +196,43 @@ test("issue 333: the first publish has no running sites to move", async () => {
   );
   const first = await screen.findByRole("dialog", { name: "Publish v1?" });
   expect(within(first).queryByRole("checkbox", { name: "Move running sites to this release" })).toBeNull();
+});
+
+test("issue 481: cases that already share a unique value wait for the owner, who keeps exactly what they saw", async () => {
+  const found = { rule: "store_launch.ca", label: "CA code", groups: [["MX-0001", "MX-0004"]], decided: false };
+  let decided = false;
+  const kept: unknown[] = [];
+  const answers = (): Record<string, unknown> => ({
+    validate: decided ? [] : [{ path: "unique.store_launch.ca", message: "CA code: cases already share a value; decide in Publish" }],
+    diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
+    decisions: [],
+    moves: { moves: [], problems: [] },
+    "unique-clashes": [{ ...found, decided }],
+    overview,
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (r: Request) => {
+      if (r.method === "PUT") {
+        kept.push([new URL(r.url).pathname, await r.clone().json()]);
+        decided = true;
+      }
+      return json(answers()[new URL(r.url).pathname.split("/").pop() ?? ""] ?? {});
+    }),
+  );
+  renderWithZm(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <PublishDialog clientId={CLIENT} clientName="Shop" next={3} opened onClose={() => undefined} />
+    </QueryClientProvider>,
+  );
+  const dialog = await screen.findByRole("dialog", { name: "Publish v3?" });
+  expect(await within(dialog).findByText("CA code: MX-0001, MX-0004")).toBeDefined();
+  const publish = within(dialog).getByRole("button", { name: "Publish" }) as HTMLButtonElement;
+  const keep = within(dialog).getByRole("checkbox", { name: "Keep these, and allow no more with the same CA code" });
+  await waitFor(() => expect(within(dialog).queryByRole("list", { name: "Fix before publishing" })).toBeNull()); // asked for once
+  expect(publish.disabled).toBe(true);
+  await expectNoAxeViolations();
+  await userEvent.setup().click(keep);
+  await waitFor(() => expect(publish.disabled).toBe(false));
+  expect(kept).toEqual([[`/owner/clients/${CLIENT}/draft/unique-clashes/store_launch.ca`, { groups: found.groups }]]);
 });

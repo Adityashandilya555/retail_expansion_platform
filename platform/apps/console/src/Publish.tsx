@@ -17,6 +17,7 @@ type FieldDecisionOut = components["schemas"]["FieldDecisionOut"];
 type Choice = NonNullable<FieldDecisionOut["choice"]>;
 type EngineMessage = components["schemas"]["EngineMessage"];
 type MovesOut = components["schemas"]["OrgMovesOut"];
+type UniqueGroups = components["schemas"]["UniqueGroupsOut"];
 type ClientOverview = components["schemas"]["ClientOverview"];
 
 function keyed(label: string, changes: KeyChanges): string[] {
@@ -129,6 +130,66 @@ function Decisions({ clientId, decisions, next }: { clientId: string; decisions:
   );
 }
 
+/** Cases that already share a value a unique rule of the draft forbids (issue 481): publish waits until the owner keeps
+ * them, rule by rule, or their values are corrected. */
+function Clashes({ clientId, rules }: { clientId: string; rules: UniqueGroups[] }) {
+  const queries = useQueryClient();
+  const nouns = useCaseNouns(clientId);
+  const [saving, setSaving] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+
+  async function keep(r: UniqueGroups) {
+    setSaving(r.rule);
+    setFailed(null);
+    try {
+      await must(
+        api.PUT("/owner/clients/{client_id}/draft/unique-clashes/{rule}", {
+          params: { path: { client_id: clientId, rule: r.rule } },
+          body: { groups: r.groups },
+        }),
+      );
+    } catch (e) {
+      setFailed(e instanceof Error && e.message !== "Request failed" ? e.message : "Couldn't save the decision.");
+    } finally {
+      // after a refusal too: the clashes changed, so show them as they are now
+      await Promise.all(["unique-clashes", "validate"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
+      setSaving(null);
+    }
+  }
+
+  return (
+    <Stack gap="sm" role="group" aria-label="Values already shared">
+      <Text size="sm" fw={600}>
+        {cap(nouns.many)} that already share a value
+      </Text>
+      {rules.map((r) => (
+        <Stack key={r.rule} gap={4}>
+          <List size="sm" aria-label={`${cap(nouns.many)} with the same ${r.label}`}>
+            {r.groups.slice(0, SHOWN).map((codes) => (
+              <List.Item key={codes.join()}>{`${r.label}: ${codes.join(", ")}`}</List.Item>
+            ))}
+            {r.groups.length > SHOWN && <List.Item>{`and ${r.groups.length - SHOWN} more`}</List.Item>}
+          </List>
+          <Checkbox
+            label={`Keep these, and allow no more with the same ${r.label}`}
+            description={`Or correct the values on the ${nouns.many} first; this list then empties.`}
+            checked={r.decided}
+            disabled={saving !== null || r.decided}
+            onChange={(e) => e.currentTarget.checked && void keep(r)}
+          />
+        </Stack>
+      ))}
+      {failed && (
+        <Notice tone="error" title="Not saved">
+          <Text size="sm">{failed}</Text>
+        </Notice>
+      )}
+    </Stack>
+  );
+}
+
+const SHOWN = 10;
+
 export function PublishDialog({
   clientId,
   clientName,
@@ -161,6 +222,11 @@ export function PublishDialog({
     queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/decisions", path)),
     enabled: opened,
   });
+  const clashes = useQuery({
+    queryKey: ["unique-clashes", clientId],
+    queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/unique-clashes", path)),
+    enabled: opened,
+  });
   const moves = useQuery({
     queryKey: ["org-moves", clientId],
     queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/moves", path)),
@@ -188,9 +254,10 @@ export function PublishDialog({
   // a check that failed doesn't block: publishing checks the draft again; a cached one waits for its
   // refetch, so the summary on screen is the one that gets published
   const blocked =
-    problems.isFetching || diff.isFetching || decisions.isFetching || moves.isFetching || (problems.data?.length ?? 0) > 0 || stuck.length > 0;
+    problems.isFetching || diff.isFetching || decisions.isFetching || clashes.isFetching || moves.isFetching || (problems.data?.length ?? 0) > 0 || stuck.length > 0;
   // a type change waiting for the owner is asked for above, not listed again as a problem
   const asked = new Set((decisions.data ?? []).filter((d) => d.kind === "type").map((d) => `fields.${d.field}.type`));
+  for (const c of clashes.data ?? []) asked.add(`unique.${c.rule}`);
   const listed = (problems.data ?? []).filter((p) => !asked.has(p.path));
 
   function close() {
@@ -214,7 +281,7 @@ export function PublishDialog({
         throw new Error(error?.detail ?? "Request failed");
       }
       await Promise.all(
-        ["client", "diff", "draft", "decisions", "migration", "moves", "org-moves"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })),
+        ["client", "diff", "draft", "decisions", "unique-clashes", "migration", "moves", "org-moves"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })),
       );
       const people = done.moved?.people ? ` ${count(done.moved.people, "person", "people")} moved with the org changes.` : "";
       if (done.created) notifyInfo("Published", `Release v${done.version} is live.${people}`);
@@ -318,6 +385,12 @@ export function PublishDialog({
           </Notice>
         )}
         {decisions.data && decisions.data.length > 0 && <Decisions clientId={clientId} decisions={decisions.data} next={next} />}
+        {clashes.data && clashes.data.length > 0 && <Clashes clientId={clientId} rules={clashes.data} />}
+        {clashes.isError && (
+          <Notice tone="warning" title="Couldn't check for shared values">
+            <Text size="sm">Publishing checks them again.</Text>
+          </Notice>
+        )}
         {decisions.isError && (
           <Notice tone="warning" title="Couldn't load the decisions">
             <Text size="sm">Publishing checks them again.</Text>

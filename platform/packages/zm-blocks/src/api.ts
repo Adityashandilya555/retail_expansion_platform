@@ -86,3 +86,13 @@ export function picksLoader(api: ApiClient, formKey: string, taskId?: string): N
     return data;
   };
 }
+
+/** Whether another case holds a unique value on a form being filled (issue 481): a flow's start form, a task, or a request
+ * for missing details. */
+export function uniqueChecker(api: ApiClient, slot: { task_id: string } | { flow: string } | { missing_details: string }): NonNullable<ZmFormProps["checkUnique"]> {
+  return async (values) => {
+    const { data, response } = await api.POST("/app/unique-check", { body: { ...slot, values } });
+    if (!data) throw new Error(`POST /app/unique-check answered ${response.status}`);
+    return data;
+  };
+}

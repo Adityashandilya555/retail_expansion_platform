@@ -269,6 +269,7 @@ export const sampleTask: TaskDetail = {
     created_at: AT,
   },
   editable: true,
+  clashes: [],
   form: { schema: sampleDdChecklist, layout: sampleDdChecklist["x-zm-layout"] ?? [] },
   show: { loi_file: { name: "loi-mx-0001.pdf" } },
   show_labels: { loi_file: "Signed LOI" },

@@ -1,7 +1,7 @@
 import { Alert, Anchor, Box, Button, CloseButton, Fieldset, Grid, Group, Input, MultiSelect, NumberInput, Paper, Radio, Select, SimpleGrid, Skeleton, Stack, Text, TextInput, Textarea, Title, type MultiSelectProps, type SelectProps, type TextInputProps } from "@mantine/core";
 import { useForm, type UseFormReturnType } from "@mantine/form";
 import { numberFormat } from "@zm/ui";
-import { Suspense, lazy, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useId, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { ApprovalBar, type ApprovalChoices } from "./ApprovalBar";
 import { CurrencyInput, describedBy } from "./CurrencyInput";
 import { ChecklistField, ComputedField, LineItemsField, startingRows, untouchedRowsDropped } from "./FieldTypes";
@@ -44,9 +44,15 @@ export type ZmFormProps = {
   /** What a `lookup` field (or a select whose options come from a list) may pick on this form (`GET
    * /app/lookups/{form}/{field}`, S3-56); keep it stable (useCallback). Without it those fields can't search. */
   loadPicks?: LoadPicks;
+  /** Whether another case already holds a unique value on this form (`POST /app/unique-check`, issue 481), given the unique
+   * fields filled so far. Asked as the person leaves one; a failed check says nothing, as submitting checks again. */
+  checkUnique?: (values: Values) => Promise<UniqueClash[]>;
   /** The submit button's label (default "Submit"); an approval step's buttons are its outcomes. */
   submitLabel?: string;
 };
+
+/** A unique value another case holds: `refused`, or an approver may accept it. */
+export type UniqueClash = { fields: string[]; message: string; refused: boolean };
 
 export type Person = { id: string; name: string; email: string };
 /** The department whose active members a `user` field may pick (null: anyone active), and them, by name. */
@@ -56,6 +62,12 @@ export type People = { department: string | null; people: Person[] };
 const isReject = (id: string) => id === "reject";
 
 const answered = (values: Values) => Object.fromEntries(Object.entries(values).filter(([, v]) => v !== "" && v !== null && v !== undefined));
+
+/** NumberInput keeps in-between input ("1.", "0.50", "-") as a string; a lone "-" stays one for Ajv to report. */
+function numbered(props: Record<string, FieldSchema>, data: Values): Values {
+  for (const [k, v] of Object.entries(data)) if (typeof v === "string" && props[k]?.type === "number" && Number.isFinite(Number(v))) data[k] = Number(v);
+  return data;
+}
 
 /** `/field/sub` → `field` */
 const fieldOf = (path: string) => (path.split("/")[1] ?? "").replaceAll("~1", "/").replaceAll("~0", "~");
@@ -351,7 +363,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
 }
 
 /** A compiled form (#19): sections → rows → a 12-column grid (one column on phones), outcomes as buttons, Ajv checks before `onSubmit`. */
-export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, files, loadPeople, loadPicks, approval, submitLabel = "Submit" }: ZmFormProps) {
+export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, files, loadPeople, loadPicks, checkUnique, approval, submitLabel = "Submit" }: ZmFormProps) {
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
   // a line items list with no value yet starts from its template rows (a seed comes in `values`, S2-12)
@@ -414,6 +426,33 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
     (first?.querySelector<HTMLElement>("input:not([type=hidden]):not([type=file]), textarea, [data-dates-input], [data-zm-drop] button") ?? first?.querySelector<HTMLElement>("[data-zm-slot]"))?.focus();
   }
 
+  // issue 481: unique values another case holds, by field, as last checked; a refused one is the field's error
+  const unique = schema["x-zm-unique"] ?? [];
+  const [warned, setWarned] = useState<Record<string, string>>({});
+  const refused = useRef<Record<string, string>>({});
+  const checks = useRef(0);
+
+  async function leave(field: string) {
+    if (!checkUnique || readOnly || !unique.includes(field)) return;
+    const seen = () => {
+      const now = answered(visibleValues(schema, form.getValues()));
+      return numbered(props, Object.fromEntries(unique.flatMap((k) => (k in now ? [[k, now[k]]] : []))));
+    };
+    const values = seen();
+    // left blank with nothing said yet: nothing to ask
+    if (!(field in values) && Object.keys({ ...refused.current, ...warned }).length === 0) return;
+    const mine = ++checks.current;
+    const found = Object.keys(values).length === 0 ? [] : await checkUnique(values).catch(() => null);
+    // a later check, or typing since, makes this answer stale
+    if (found === null || mine !== checks.current || JSON.stringify(seen()) !== JSON.stringify(values)) return;
+    const at = (refuse: boolean) => Object.fromEntries(found.filter((c) => c.refused === refuse).flatMap((c) => c.fields.map((f) => [f, c.message])));
+    const now = at(true);
+    for (const f of Object.keys(refused.current)) if (!(f in now) && form.errors[f] === refused.current[f]) form.clearFieldError(f);
+    for (const [f, message] of Object.entries(now)) form.setFieldError(f, message);
+    refused.current = now;
+    setWarned(at(false));
+  }
+
   async function submit(outcome?: string, reason?: string) {
     if (uploading > 0 || busy.current) return;
     busy.current = true;
@@ -421,8 +460,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
       // everything after `busy` is set runs in here, so `finally` always clears it
       // a field its rule hides is cleared: a stale value never drives a route
       const data = answered(visibleValues(schema, { ...form.getValues(), ...(outcomeKey && outcome && { [outcomeKey]: outcome }) }));
-      // NumberInput keeps in-between input ("1.", "0.50", "-") as a string; a lone "-" stays one for Ajv to report.
-      for (const [k, v] of Object.entries(data)) if (typeof v === "string" && props[k]?.type === "number" && Number.isFinite(Number(v))) data[k] = Number(v);
+      numbered(props, data);
       // an optional line items field left as its template rows is unanswered, not a list of blank amounts
       for (const [k, f] of Object.entries(props)) {
         if (f["x-zm-type"] === "line_items" && !required.has(k) && k in data) data[k] = untouchedRowsDropped(f, data[k]);
@@ -501,8 +539,13 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                         </Grid.Col>
                       );
                     return field && !hidden.has(cell.field) ? (
-                      <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field}>
+                      <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field} onBlur={(e: FocusEvent<HTMLDivElement>) => !e.currentTarget.contains(e.relatedTarget) && void leave(cell.field)}>
                         <Field name={cell.field} field={field} form={form} required={!filled.has(cell.field) && (required.has(cell.field) || needed.has(cell.field))} readOnly={readOnly || filled.has(cell.field)} files={files} onUploading={onUploading} loadPeople={loadPeople} loadPicks={loadPicks} derived={derived} />
+                        {warned[cell.field] && (
+                          <Text size="xs" mt={4} role="status">
+                            {warned[cell.field]}. You can go on: an approver will have to accept it.
+                          </Text>
+                        )}
                         {typeof field.description === "string" && field.description && !DESCRIBED.has(field["x-zm-type"] ?? "text") && (
                           <Box mt={4}>
                             <Guidance text={field.description} />
