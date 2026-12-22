@@ -37,13 +37,14 @@ create table app.case_deletions (
 );
 create index case_deletions_at on app.case_deletions (at desc);
 
--- What reports keep of deleted cases: how many completed a stage on a day. No case, no value.
+-- What reports keep of deleted cases: how many completed a stage in a quarter of an hour, which is
+-- in the same day, week and month as the completion was in every time zone. No case, no value.
 create table app.deleted_counts (
   flow_key text not null,
   stage    text not null,
-  day      date not null,
+  at       timestamptz not null,
   n        int not null,
-  primary key (flow_key, stage, day)
+  primary key (flow_key, stage, at)
 );
 
 -- A stage that waits for a case that is deleted still has to be told it is over (0025's outbox), so

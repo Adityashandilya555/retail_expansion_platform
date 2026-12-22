@@ -74,11 +74,12 @@ class CaseSpan:
 
 @dataclass(frozen=True)
 class Counted:
-    """How many deleted cases first completed a stage on a day (`app.deleted_counts`)."""
+    """How many deleted cases first completed a stage in the quarter of an hour from `at`
+    (`app.deleted_counts`)."""
 
     flow: str
     stage: str
-    day: date
+    at: datetime
     n: int
 
 
@@ -282,9 +283,7 @@ def measure(
     kind = kpi["type"]
     if kind == "count":  # a count from before S3-41 may name only `from`
         to = kpi.get("to") or kpi.get("from")
-        gone = sum(
-            d.n for d in ix.deleted if d.stage == to and lo <= _at(d.day, lo.tzinfo or UTC) < hi
-        )
+        gone = sum(d.n for d in ix.deleted if d.stage == to and lo <= d.at < hi)
         return gone + sum(lo <= t < hi for (_, s), t in ix.reached.items() if s == to)
     if kind == "duration":
         if not (kpi.get("from") and kpi.get("to")):
@@ -484,7 +483,7 @@ async def load_facts(conn: AsyncConnection) -> Facts:
             )
         )
     ).all()
-    kept = await conn.execute(text("select flow_key, stage, day, n from app.deleted_counts"))
+    kept = await conn.execute(text("select flow_key, stage, at, n from app.deleted_counts"))
     return Facts(
         deleted=[Counted(r[0], r[1], r[2], r[3]) for r in kept],
         cases=[CaseSpan(r[0], r[1], r[2], r[3], r[4]) for r in spans],

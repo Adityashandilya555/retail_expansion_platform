@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import people
+from zm_api import junk, people
 from zm_api.auth import Membership
 from zm_api.context import Resolver
 from zm_api.main import create_app
@@ -269,6 +269,10 @@ def test_deactivate_sends_open_steps_back_to_the_group(monkeypatch: pytest.Monke
     async def user(ctx: Any, user_id: uuid.UUID) -> str:
         return "done"
 
+    async def lapse(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(junk, "lapse", lapse)
     monkeypatch.setattr(delegation, "hand_over", hand_over)
     monkeypatch.setattr(people, "sync_user", sync)
     monkeypatch.setattr(people, "_user", user)
@@ -539,6 +543,7 @@ def test_deactivating_locks_the_admins_and_the_person_in_one_id_order(
     for name in ("sync_user", "_user"):
         monkeypatch.setattr(people, name, nothing)
     monkeypatch.setattr(people.delegation, "hand_over", nothing)
+    monkeypatch.setattr(junk, "lapse", nothing)
     body = people.UserPatch(status="deactivated")
     ctx: Any = SimpleNamespace(db=db([admin]))
     assert asyncio.run(people.update_user(leaver, body, ctx, admin)) == "done"

@@ -2,8 +2,9 @@
 one. `test_junk_integration.py` runs it against a real engine."""
 
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -50,13 +51,24 @@ def test_reports_count_a_deleted_case_in_the_view_of_every_case_only() -> None:
     facts = Facts(
         [CaseSpan("x", "f", NOW, None)],
         [Run("x", "f", "a", THEN, THEN, "completed")],
-        deleted=[Counted("f", "a", date(2026, 12, 1), 2), Counted("g", "a", date(2026, 12, 1), 5)],
+        deleted=[Counted("f", "a", THEN, 2), Counted("g", "a", THEN, 5)],
     )
     kpi = [{"key": "k", "label": "K", "type": "count", "to": "a", "flow": "f"}]
     figure = lambda found: kpis.compute(doc(), kpi, found, NOW)[0].value  # noqa: E731
     assert figure(facts) == 3
     assert figure(facts.only({"x"})) == 1
     assert figure(facts.kept(doc(archive={"in_kpis": False}))) == 1
+
+
+def test_a_deleted_case_stays_in_its_month_in_every_time_zone() -> None:
+    kpi = [{"key": "k", "label": "K", "type": "count", "to": "a", "per": "month", "flow": "f"}]
+    at = datetime(2026, 12, 1, 0, 30, tzinfo=UTC)
+    here = Facts([CaseSpan("x", "f", THEN, None)], [Run("x", "f", "a", at, at, "completed")])
+    gone = Facts([], [], deleted=[Counted("f", "a", at, 1)])
+    for zone, months in (("UTC", [0, 1]), ("America/Los_Angeles", [1, 0])):
+        for facts in (here, gone):
+            found = kpis.compute(doc(), kpi, facts, NOW, "2m", ZoneInfo(zone))[0]
+            assert [p.value for p in found.series] == months
 
 
 def test_another_cases_pick_keeps_the_code_alone() -> None:

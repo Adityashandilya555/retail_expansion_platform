@@ -663,6 +663,9 @@ async def update_user(
                 ),
                 {"id": user_id},
             )
+        from zm_api import junk  # which imports this module
+
+        await junk.lapse(conn, user_id)
     if body.status == "deactivated":
         # after the change (the last-admin rule may refuse it): sent again, this finishes the hand
         # over an engine failure interrupted
