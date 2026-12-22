@@ -121,7 +121,7 @@ if $setup; then
   uv run --no-build zm-worker provision-local "$SLUG" \
     --dsn postgresql://postgres:postgres@localhost:54322/postgres \
     --operaton-url "$OPERATON_URL"
-  uv run --no-build zm-api drafts publish --client "$SLUG" --if-none
+  uv run --no-build zm-api drafts publish --client "$SLUG" --if-none --without-sandbox "local stack"
 
   # Every line is appended straight to the credentials file the moment it exists, so a setup
   # that fails later never loses a password (earlier runs' lines stay above).

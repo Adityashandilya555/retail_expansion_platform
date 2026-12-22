@@ -223,7 +223,7 @@ async def _publish_and_seed(clients: list[Client]) -> None:
         for c in clients:
             ctx = await resolver.resolve(c.side.slug)
             assert ctx is not None, c.side.slug
-            await publish(ctx, registry.engine(), None)
+            await publish(ctx, registry.engine(), None, without_sandbox="no sandbox here")
             people = [
                 {"email": c.email(r), "name": r.title(), "department": d, "level": n}
                 for r, (d, n) in c.side.users.items()

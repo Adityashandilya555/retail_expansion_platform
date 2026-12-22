@@ -175,6 +175,30 @@ test("issue 333: unchecked, Publish leaves running sites on their release", asyn
   await waitFor(() => expect(posted).toEqual([{ move_running: false }]));
 });
 
+test("issue 531: with no engine check, Publish asks why, then sends the reason", async () => {
+  const posted = publishing(overview);
+  const refusal = { title: "Service Unavailable", status: 503, detail: "The sandbox engine isn't answering", code: "no_engine_check" };
+  const fetched = globalThis.fetch as unknown as (r: Request) => Promise<Response>;
+  let refused = false;
+  vi.stubGlobal("fetch", vi.fn(async (r: Request) => {
+    const answer = await fetched(r);
+    if (r.method !== "POST" || refused) return answer;
+    refused = true;
+    return new Response(JSON.stringify(refusal), { status: 503, headers: { "content-type": "application/problem+json" } });
+  }));
+  const dialog = await screen.findByRole("dialog", { name: "Publish v3?" });
+  const publish = within(dialog).getByRole("button", { name: "Publish" }) as HTMLButtonElement;
+  await waitFor(() => expect(publish.disabled).toBe(false));
+  expect(within(dialog).queryByRole("textbox")).toBeNull();
+  const user = userEvent.setup();
+  await user.click(publish);
+  expect(await within(dialog).findByText("The sandbox engine isn't answering")).toBeDefined();
+  await user.type(within(dialog).getByRole("textbox", { name: "Why publish without the engine check?" }), " Launch is today ");
+  await expectNoAxeViolations();
+  await user.click(publish);
+  await waitFor(() => expect(posted).toEqual([{ move_running: true }, { move_running: true, without_sandbox: "Launch is today" }]));
+});
+
 test("issue 333: the note without a count, and no box before the first release", () => {
   const sites = { one: "site", many: "sites" };
   expect(moveNote(null, sites)).toBe("Running sites that move cleanly follow it; any that can't move stay on their release and are listed under Running sites.");

@@ -238,18 +238,19 @@ def test_cli_drafts_publish_if_none_skips_a_client_with_a_release(
     async def active_release(_conn: Any) -> Any:
         return None if active is None else SimpleNamespace(version=active)
 
-    async def fake_publish(ctx: Any, engine: Any, by: Any) -> Any:
-        published.append(by)
+    async def fake_publish(ctx: Any, engine: Any, by: Any, *, without_sandbox: Any) -> Any:
+        published.append(without_sandbox)
         return SimpleNamespace(version=1)
 
     monkeypatch.setattr(cli, "Resolver", lambda *_: One())
     monkeypatch.setattr(cli, "PlatformRegistry", lambda: SimpleNamespace(engine=lambda: None))
     monkeypatch.setattr(cli.releases, "active_release", active_release)
     monkeypatch.setattr(cli.publish, "publish", fake_publish)
-    assert cli.main(["drafts", "publish", "--client", "pilot-local", "--if-none"]) == 0
+    said = ["--if-none", "--without-sandbox", "local stack"]
+    assert cli.main(["drafts", "publish", "--client", "pilot-local", *said]) == 0
     out = capsys.readouterr().out
     if active is None:
-        assert published == [None] and "published v1" in out
+        assert published == ["local stack"] and "published v1" in out
     else:
         assert published == [] and "v3 is active" in out
 
@@ -427,7 +428,9 @@ def test_publish_answers_400_with_the_engines_reasons(
 
     monkeypatch.setattr(api.app.state.resolver, "context", context)  # type: ignore[attr-defined]
     response = api.post(
-        f"/owner/clients/{row.id}/publish", headers=bearer(token("owner", client=None))
+        f"/owner/clients/{row.id}/publish",
+        headers=bearer(token("owner", client=None)),
+        json={"without_sandbox": "no sandbox here"},
     )
     assert response.status_code == 400, response.text
     (message,) = response.json()["engine"]

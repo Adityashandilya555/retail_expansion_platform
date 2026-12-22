@@ -79,7 +79,9 @@ on a sandbox), then `simulate_case` for the normal case, each branch, each rejec
 each watch (submit the value that fires it), each broadcast (send it while the case is in the stage) and,
 for a flow with withdraw, withdraw a case once, and `test_rule_table`
 for each row of a rule table (`next_steps` gives a script per row not tested yet). Fix what
-your edits broke and report what was wrong before. If the sandbox isn't set up, say so and go on.
+your edits broke and report what was wrong before. If the sandbox engine isn't set up or
+answering (`sandbox_engine` in `next_steps`), say so: a live client can't publish without it unless the owner
+gives a reason in the console.
 End with one line per change and anything still open. In `edit` mode make the change asked for and
 nothing else.
 

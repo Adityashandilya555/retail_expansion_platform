@@ -24,6 +24,13 @@ Production runs on subdomains of `retailexpansion.in` (#182), so the client app,
 - Vercel (`zm-web`, `zm-console`): `VITE_API_BASE_URL=https://api.retailexpansion.in`, `VITE_WEB_URL=https://platform.retailexpansion.in`.
 - Railway `api`: `CORS_ALLOWED_ORIGINS=https://platform.retailexpansion.in,https://console.retailexpansion.in`, `CLIENT_APP_BASE_URL=https://platform.retailexpansion.in` (invite links, reminder emails), `CONSOLE_BASE_URL=https://console.retailexpansion.in` (`/mcp`'s `preview_link`).
 
+## The sandbox engine
+Railway `sandbox-operaton` (#531) is the engine drafts are proved on (`check_publish`, `simulate_case`, `test_rule_table`, and Publish's own check). One per environment:
+- **Same image as the clients' engines** (`OPERATON_IMAGE`; upgrade it first), private network only, no domain, no volume. Its database is in memory (H2), so a restart empties it; it never holds client data.
+- **Its name isn't `operaton-<slug>`**, so no client's engine can be mistaken for it.
+- **Its variables** are `operaton-sandbox`'s in `docker-compose.yml`, plus `PORT=8080` and a generated `ZM_ADMIN_USER_PASSWORD`.
+- **Railway `api`:** `SANDBOX_OPERATON_URL=http://sandbox-operaton.railway.internal:8080/engine-rest`; `SANDBOX_OPERATON_USER` and `SANDBOX_OPERATON_PASSWORD` are references to the service's `ZM_ADMIN_USER_ID` and `ZM_ADMIN_USER_PASSWORD`.
+
 ## Rules
 - **Nothing is shared between test and production:** not `JWT_SECRET`, not `SECRETS_ENCRYPTION_KEY`, and not a Supabase project. A token from one is refused by the other (401). A sealed secret from one can't be opened by the other.
 - **Same names, different values:** the variables are the same in both Railway environments. In `.railway/railway.ts` they are `preserve()`, so each environment keeps its own values.

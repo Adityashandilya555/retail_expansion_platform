@@ -49,6 +49,7 @@ RULE_PHASE: dict[str, int] = {
     "department_page": 6,
     "home_hero": 6,
     "paths_proved": 7,
+    "sandbox_engine": 7,  # the API's own (`next_steps`): the engine that proves a draft is out
 }
 """Each coverage rule's phase."""
 

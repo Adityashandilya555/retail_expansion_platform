@@ -57,8 +57,8 @@ uv run --no-build zm-worker provision-local "$PILOT" \
 uv run --no-build zm-worker provision-local "$QSR" \
   --dsn "postgresql://postgres:postgres@localhost:${PG_ISO_PORT:-5434}/postgres" \
   --operaton-url "$OPERATON_ISO_URL" --template qsr
-uv run --no-build zm-api drafts publish --client "$PILOT" --if-none
-uv run --no-build zm-api drafts publish --client "$QSR" --if-none
+uv run --no-build zm-api drafts publish --client "$PILOT" --if-none --without-sandbox "local stack"
+uv run --no-build zm-api drafts publish --client "$QSR" --if-none --without-sandbox "local stack"
 uv run --no-build python scripts/e2e_users.py
 
 # ── run ─────────────────────────────────────────────────────────────────────────────────────

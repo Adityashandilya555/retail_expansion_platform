@@ -600,6 +600,10 @@ export function ClientPage() {
                     { key: "version", header: "Version", render: (r) => `v${r.version}` },
                     { key: "published_at", header: "Published", render: (r) => timeText(r.published_at) },
                     { key: "deployment_id", header: "Deployment", render: (r) => <Code>{r.deployment_id}</Code> },
+                    // issue 531: a release that went out unchecked, and why; no column while there is none
+                    ...(c.releases.some((r) => r.engine_check_skipped)
+                      ? [{ key: "engine_check", header: "Engine check", render: (r: ReleaseOut) => (r.engine_check_skipped ? `Not run: ${r.engine_check_skipped}` : "") }]
+                      : []),
                     { key: "template", header: "Template", render: (r) => <SaveAsTemplate clientId={id} version={r.version} /> },
                   ]}
                 />

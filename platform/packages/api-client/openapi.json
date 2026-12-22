@@ -8231,6 +8231,20 @@
             "description": "Issue 333: move running sites of older releases to this release once it is live (the\nworker moves those that move cleanly; the rest stay, listed under Running sites). No body\nmeans false.",
             "title": "Move Running",
             "type": "boolean"
+          },
+          "without_sandbox": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Issue 531: why this one Publish may go on if the sandbox engine can't check the release,\nkept on the release (`ReleaseOut.engine_check_skipped`). Ignored when the check runs. Without\nit a live client's Publish is a 503 with code `no_engine_check`.",
+            "title": "Without Sandbox"
           }
         },
         "title": "PublishIn",
@@ -8855,6 +8869,17 @@
           "deployment_id": {
             "title": "Deployment Id",
             "type": "string"
+          },
+          "engine_check_skipped": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine Check Skipped"
           },
           "published_at": {
             "format": "date-time",

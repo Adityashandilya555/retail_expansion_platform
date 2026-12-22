@@ -80,7 +80,8 @@ def test_the_demo_runs_and_can_be_reset_and_run_again(
         return response.json()
 
     def publish() -> int:
-        return ok("POST", f"/owner/clients/{client}/publish", as_owner)["version"]
+        body = {"without_sandbox": "no sandbox here"}
+        return ok("POST", f"/owner/clients/{client}/publish", as_owner, body)["version"]
 
     def accept(invite: dict[str, Any]) -> dict[str, str]:
         body = {"token": invite["invite_path"].removeprefix("/invite/"), "password": PASSWORD}

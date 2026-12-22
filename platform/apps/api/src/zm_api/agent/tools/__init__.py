@@ -46,6 +46,7 @@ from zm_compiler import process_key
 from zm_compiler.forms import field_schema
 from zm_schema import (
     PHASES,
+    Gap,
     SchemaVersionError,
     audience,
     catalogue,
@@ -4202,6 +4203,12 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
     doc = _upgraded(doc)
     proved = await _proved(ctx, sha)
     found = coverage(doc, proved)
+    if proved is not None and (why := await sandbox.unavailable()):
+        # #531: as at Publish, which waits for it on a live client and only says so in rehearsal
+        # (a client admin's copy has no proof: nobody publishes it)
+        severity = "warning" if ctx.client.stage == "rehearsal" else "error"
+        found.append(Gap("sandbox_engine", severity, "", why, "check_publish"))
+        found.sort(key=lambda g: g.severity != "error")
     errors = sum(g.severity == "error" for g in found)
     phase, ask = current_phase(found), _open_items(doc)
     if not found:
@@ -4259,7 +4266,7 @@ class CaseScript(_Args):
     script: sandbox.Script
 
 
-NO_SANDBOX = "The sandbox engine isn't set up here; Publish still checks the draft itself"
+NO_SANDBOX = sandbox.UNSET
 
 
 async def _compiled_draft(ctx: ClientContext) -> tuple[Doc, Any, Doc, str]:
@@ -4284,9 +4291,10 @@ async def _compiled(ctx: ClientContext) -> tuple[Doc, Any]:
 
 async def check_publish(ctx: ClientContext, _: NoArgs) -> Result:
     _, release = await _compiled(ctx)
-    if sandbox.client() is None:
-        return {"ok": False, "summary": NO_SANDBOX}
-    messages = await sandbox.check_release(ctx.client.slug, release)
+    try:
+        messages = await sandbox.check_release(ctx.client.slug, release)
+    except sandbox.Unavailable as e:
+        return {"ok": False, "summary": str(e)}
     if not messages:
         return {"ok": True, "summary": "The process engine takes the draft"}
     found = [m.model_dump() for m in messages]
