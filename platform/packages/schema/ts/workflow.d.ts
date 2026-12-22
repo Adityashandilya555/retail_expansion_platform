@@ -1352,6 +1352,14 @@ export interface FlowControls {
    * Read from the live release for every case. Unset: client admins.
    */
   restore?: RestoreControl | null;
+  /**
+   * Read from the live release for every case. Unset: client admins.
+   */
+  junk?: JunkControl | null;
+  /**
+   * Read from the live release for every case. Unset: nobody may delete a case for good.
+   */
+  delete?: DeleteControl | null;
 }
 export interface WithdrawControl {
   /**
@@ -1452,6 +1460,37 @@ export interface RestoreControl {
         | LegacyRule
       )
     | null;
+}
+/**
+ * Who may move an archived case to Junk (issue 556). Nothing is deleted by it.
+ */
+export interface JunkControl {
+  who?: (LevelPerformer | RolePerformer | InitiatorPerformer)[];
+  /**
+   * Client admins may too.
+   */
+  admins?: boolean;
+}
+/**
+ * Who may delete a case in Junk for good, with all its data (issue 556). It can't be undone.
+ * Unset: nobody, client admins included.
+ */
+export interface DeleteControl {
+  /**
+   * A role's holders (never whoever covers for them), or a department level (that level or
+   * above). Client admins only if named here.
+   *
+   * @minItems 1
+   */
+  who: [LevelPerformer | RolePerformer, ...(LevelPerformer | RolePerformer)[]];
+  /**
+   * Someone else of `who` must agree to each deletion.
+   */
+  second_person?: boolean;
+  /**
+   * Delete a case by itself this many days after it went to Junk; null: never.
+   */
+  after_days?: number | null;
 }
 export interface NotifyRule {
   on: string;

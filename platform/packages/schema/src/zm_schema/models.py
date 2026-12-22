@@ -341,6 +341,27 @@ class RestoreControl(_Model):
     when: "Condition | None" = None
 
 
+class JunkControl(_Model):
+    """Who may move an archived case to Junk (issue 556). Nothing is deleted by it."""
+
+    who: list[ControlPerformer] = []
+    admins: bool = True
+    """Client admins may too."""
+
+
+class DeleteControl(_Model):
+    """Who may delete a case in Junk for good, with all its data (issue 556). It can't be undone.
+    Unset: nobody, client admins included."""
+
+    who: list[PolicyPerformer] = Field(min_length=1)
+    """A role's holders (never whoever covers for them), or a department level (that level or
+    above). Client admins only if named here."""
+    second_person: bool = False
+    """Someone else of `who` must agree to each deletion."""
+    after_days: Annotated[int, Field(ge=1, le=3650)] | None = None
+    """Delete a case by itself this many days after it went to Junk; null: never."""
+
+
 class FlowControls(_Model):
     """What may be done to a running case besides its steps (issue 220); unset: nothing."""
 
@@ -356,6 +377,10 @@ class FlowControls(_Model):
     """Read from the live release for every case. Unset: client admins, ended cases only."""
     restore: RestoreControl | None = None
     """Read from the live release for every case. Unset: client admins."""
+    junk: JunkControl | None = None
+    """Read from the live release for every case. Unset: client admins."""
+    delete: DeleteControl | None = None
+    """Read from the live release for every case. Unset: nobody may delete a case for good."""
 
 
 def _escalate_target_tag(v: Any) -> str | None:

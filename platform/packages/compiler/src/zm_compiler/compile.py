@@ -1634,4 +1634,9 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
             for f in wf.flows
             if f.controls and (f.controls.archive or f.controls.restore)
         },
+        junk={
+            f.key: f.controls.model_dump(mode="json", include={"junk", "delete"})
+            for f in wf.flows
+            if f.controls and (f.controls.junk or f.controls.delete)
+        },
     )
