@@ -50,7 +50,7 @@ def draft(milestone: bool, design: bool = True) -> dict[str, Any]:
     }
     rows = [[{"field": "site_name"}]]
     return copy.deepcopy({
-        "schema_version": 6,
+        "schema_version": 7,
         "org": {"departments": [
             {"key": "bd", "name": "BD", "levels": LEVELS},
             {"key": "legal", "name": "Legal", "levels": LEVELS},

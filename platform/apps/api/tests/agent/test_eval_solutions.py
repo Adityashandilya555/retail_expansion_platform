@@ -282,7 +282,7 @@ SOLUTIONS: dict[str, Calls] = {
                 "sla": {
                     "due": "P5D",
                     "remind": ["P1D"],
-                    "escalate": [{"after": "P7D", "to": "next_level"}],
+                    "escalate": [{"after": "P2D", "to": "next_level"}],
                 },
             },
         )
@@ -429,7 +429,7 @@ SOLUTIONS: dict[str, Calls] = {
             {
                 "task_id": "budget_check",
                 "on": "approval",
-                "sla": {"escalate": [{"after": "P2D", "to": HEAD}]},
+                "sla": {"escalate": [{"after": "P2D", "from": "created", "to": HEAD}]},
             },
         ),
     ),
@@ -534,6 +534,18 @@ SOLUTIONS: dict[str, Calls] = {
     ],
     # issue 390: the approver matrix is one rule table, read by the approval step
     "57-rule-table-approval-matrix": [*CAPEX],
+    # issue 514: the second edit sends the escalation only
+    "58-flow-sla-one-part": [
+        ("set_sla", {"task_id": "qsr_layout", "on": "task", "sla": sla})
+        for sla in (
+            {
+                "due": "P5D",
+                "remind": ["P1D"],
+                "escalate": [{"after": "P1D", "to": "next_level"}],
+            },
+            {"escalate": [{"after": "P2D", "to": "next_level"}]},
+        )
+    ],
 }
 
 

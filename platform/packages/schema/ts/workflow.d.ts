@@ -1,10 +1,10 @@
 /* Generated from workflow.schema.json by json-schema-to-typescript. Do not edit: run `uv run zm-schema export && pnpm --filter @zm/schema gen`. */
 
 /**
- * One client's `workflow.json` (the class keeps its v1 name; documents are schema v6).
+ * One client's `workflow.json` (the class keeps its v1 name; documents are schema v7).
  */
 export interface WorkflowV1 {
-  schema_version: 6;
+  schema_version: 7;
   org: Org;
   /**
    * @minItems 1
@@ -893,9 +893,9 @@ export interface Sla {
    */
   due?: string | DueField | null;
   /**
-   * Due-soon reminders: how long before `due` the worker sends each.
+   * Reminders the worker sends: a plain duration is how long before `due`.
    */
-  remind?: string[];
+  remind?: (string | Reminder)[];
   escalate?: Escalation[];
   on_breach?: Breach | null;
   /**
@@ -910,11 +910,33 @@ export interface DueField {
    */
   field: string;
 }
+export interface Reminder {
+  /**
+   * How long after `from`; `PT0S`: right then.
+   */
+  after?: string | null;
+  /**
+   * How long before the due date.
+   */
+  before?: string | null;
+  /**
+   * `due`: the task's due date, and it moves with it. `created`: when the task opened.
+   */
+  from?: "due" | "created";
+}
 export interface Escalation {
   /**
-   * Time since the task was created.
+   * How long after `from`; `PT0S`: right then.
    */
-  after: string;
+  after?: string | null;
+  /**
+   * How long before the due date.
+   */
+  before?: string | null;
+  /**
+   * `due`: the task's due date, and it moves with it. `created`: when the task opened.
+   */
+  from?: "due" | "created";
   /**
    * `next_level`: the level above the performer's (each chain link's, for an approval).
    * `holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by
@@ -927,7 +949,18 @@ export interface Escalation {
   action?: "add" | "reassign";
 }
 export interface Breach {
-  after: string;
+  /**
+   * How long after `from`; `PT0S`: right then.
+   */
+  after?: string | null;
+  /**
+   * How long before the due date.
+   */
+  before?: string | null;
+  /**
+   * `due`: the task's due date, and it moves with it. `created`: when the task opened.
+   */
+  from?: "due" | "created";
   /**
    * On a task only `close_case`; on an approval, the outcome it takes.
    */

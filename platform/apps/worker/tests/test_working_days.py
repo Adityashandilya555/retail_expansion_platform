@@ -147,12 +147,15 @@ WORKFLOW: dict[str, Any] = {
 }
 
 
-def test_plan_names_the_compilers_ids_and_skips_calendar_slas() -> None:
+def test_plan_names_the_compilers_ids() -> None:
     found = wd.plan(doc(WORKFLOW))
-    assert found.due == {"check": "P2D"}  # `plain` counts calendar time: the engine's own
+    assert {k: s.count for k, s in found.slas.items()} == {"check": "working", "plain": "calendar"}
     # holders_manager is the worker's: next_level is the compiled `_esc0`
-    assert found.timers == {"check_esc0": "P1D", "check_breach": "P3D"}
-    assert found.remind == {"check": ["PT4H"]}
+    timers = {k: (key, x.after, x.from_) for k, (key, x) in found.timers.items()}
+    assert timers == {  # a release from before v7 counts from the step's opening
+        "check_esc0": ("check", "P1D", "created"),
+        "check_breach": ("check", "P3D", "created"),
+    }
 
 
 def test_plan_of_an_approvals_steps() -> None:
@@ -168,13 +171,11 @@ def test_plan_of_an_approvals_steps() -> None:
 
 
 def test_timer_key_reads_the_job_definition() -> None:
-    listener = {"activityId": "check", "jobConfiguration": "check$taskListener~check_esc0_add"}
-    assert wd.timer_key(listener) == "check_esc0"
-    deleted = {"activityId": "check", "jobConfiguration": "check$taskListener~check_esc1_del0"}
-    assert wd.timer_key(deleted) == "check_esc1"
-    assert wd.timer_key({"activityId": "check_breach", "jobConfiguration": "check_breach"}) == (
-        "check_breach"
-    )
+    """As the engine gives them (test_working_days_engine.py): the timer's own text."""
+    listener = {"activityId": "check", "jobConfiguration": "DURATION: P3650DT1S"}
+    assert wd.timer_key(listener) == "check_esc1"
+    breach = {"activityId": "check_breach", "jobConfiguration": "DURATION: P3650D"}
+    assert wd.timer_key(breach) == "check_breach"
 
 
 # ── the pass ──
@@ -225,9 +226,9 @@ class Engine:
         for j in self.jobs.values():
             j["createTime"] = stamp(created)
         self.definitions = {
-            "d_esc": {"activityId": "check", "jobConfiguration": "check$taskListener~check_esc0"},
-            "d_br": {"activityId": "check_breach", "jobConfiguration": "check_breach"},
-            "d_x": {"activityId": "elsewhere", "jobConfiguration": "elsewhere"},
+            "d_esc": {"activityId": "check", "jobConfiguration": "DURATION: P3650DT0S"},
+            "d_br": {"activityId": "check_breach", "jobConfiguration": "DURATION: P3650D"},
+            "d_x": {"activityId": "elsewhere", "jobConfiguration": "DURATION: P3650D"},
         }
         self.tasks = {
             "t1": {
@@ -354,3 +355,113 @@ def test_a_job_of_another_release_is_left_alone() -> None:
         j["processDefinitionId"] = "elsewhere"
     engine.tasks.clear()
     assert run(Db(), engine, FRIDAY) == Counter()
+
+
+# ── issue 514: from the due date, and dates that move ──
+
+
+def from_due(count: str, due: Any = "P2D") -> dict[str, Any]:
+    """WORKFLOW at v7: `check` escalates 1 day after due; `on_breach` 3 days from its opening."""
+    wf = upgrade(copy.deepcopy(WORKFLOW))
+    wf["fields"]["inspection_date"] = {"type": "date", "label": "Inspection"}
+    wf["forms"]["start"]["sections"][0]["rows"].append([{"field": "inspection_date"}])
+    wf["flows"][0]["stages"][0]["tasks"][0]["sla"] = {
+        "due": due,
+        "count": count,
+        "escalate": [{"after": "P1D", "to": "next_level"}],
+        "on_breach": {"after": "P3D", "from": "created", "do": "close_case"},
+    }
+    return wf
+
+
+def test_working_day_escalations_count_from_the_due(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(releases, "release_for_task", release_of(from_due("working")))
+    engine = Engine(FRIDAY)
+    run(Db(), engine, FRIDAY)
+    assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 15, 17, 0))  # Friday + 2: Tuesday
+    assert engine.jobs["j_esc"]["dueDate"] == stamp(ist(2026, 12, 16, 17, 0))  # + 1: Wednesday
+    assert engine.jobs["j_breach"]["dueDate"] == stamp(ist(2026, 12, 16, 17, 0))  # Friday + 3
+
+
+class Dated(Engine):
+    """`check` is due on `inspection_date`; a recalculated working-day timer is dormant again."""
+
+    def __init__(self, created: datetime, day: str | None) -> None:
+        super().__init__(created)
+        self.day, self.recalculated = day, []
+        self.tasks["t1"]["due"] = self.midnight()
+
+    def midnight(self) -> str | None:
+        return self.day and f"{self.day}T00:00:00.000+0000"
+
+    async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+        after = query.get("dueAfter", "")
+        return [t for t in self.tasks.values() if (t["due"] or "") >= after]
+
+    async def variable(self, instance: str, name: str) -> Any:
+        assert name == "inspection_date"
+        return self.day
+
+    async def all_jobs(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+        if "activityId" not in query:
+            return await super().all_jobs(query)
+        assert query["processInstanceId"] == "p1" and query["timers"] == "true"
+        of = {k for k, d in self.definitions.items() if d["activityId"] == query["activityId"]}
+        return [j for j in self.jobs.values() if j["jobDefinitionId"] in of]
+
+    async def recalculate_due(self, job_id: str, *, from_creation: bool = False) -> None:
+        assert from_creation  # else a timer counted from the opening would start over
+        if self.fail:
+            self.fail -= 1
+            raise RuntimeError("engine down")
+        self.recalculated.append(job_id)
+        self.jobs[job_id]["dueDate"] = stamp(FRIDAY + timedelta(days=3650))
+
+    async def set_task_due(self, task_id: str, at: datetime | None) -> None:
+        self.tasks[task_id]["due"] = at and stamp(at)
+
+
+def follow(engine: Dated) -> Counter[str]:
+    ctx = SimpleNamespace(db=Db(), operaton=engine, client=SimpleNamespace(slug="p"))
+    return asyncio.run(wd.follow_dates(ctx))
+
+
+def dated(monkeypatch: pytest.MonkeyPatch, day: str | None) -> Dated:
+    wf = from_due("working", {"field": "inspection_date"})
+    monkeypatch.setattr(releases, "release_for_task", release_of(wf))
+    return Dated(FRIDAY, day)
+
+
+def test_moving_the_date_a_week_moves_the_due_and_its_timers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = dated(monkeypatch, "2026-12-17")  # a Thursday
+    run(Db(), engine, FRIDAY)
+    assert engine.jobs["j_esc"]["dueDate"] == stamp(datetime(2026, 12, 18, tzinfo=UTC))
+    breach = engine.jobs["j_breach"]["dueDate"]
+    assert follow(engine) == Counter()  # nothing moved: nothing touched
+    engine.day = "2026-12-24"
+    assert follow(engine) == Counter(date_followed=1)
+    assert sorted(engine.recalculated) == ["j_breach", "j_esc"]
+    assert engine.tasks["t1"]["due"] == "2026-12-24T00:00:00.000+0000"
+    run(Db(), engine, FRIDAY)
+    assert engine.jobs["j_esc"]["dueDate"] == stamp(datetime(2026, 12, 25, tzinfo=UTC))
+    assert engine.jobs["j_breach"]["dueDate"] == breach  # counted from the opening: as it was
+    assert follow(engine) == Counter()
+
+
+def test_a_date_that_could_not_be_followed_is_tried_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = dated(monkeypatch, "2026-12-17")
+    engine.day, engine.fail = "2026-12-24", 1
+    assert follow(engine) == Counter(date_failed=1)
+    assert engine.tasks["t1"]["due"] == "2026-12-17T00:00:00.000+0000"  # moved last, so retried
+    assert follow(engine) == Counter(date_followed=1)
+
+
+def test_a_step_with_no_date_yet_stays_dormant(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = dated(monkeypatch, None)
+    assert follow(engine) == Counter()
+    assert run(Db(), engine, FRIDAY) == Counter(timer_adjusted=1)  # the one from its opening
+    assert engine.jobs["j_esc"]["dueDate"] > stamp(FRIDAY + timedelta(days=3000))
+    engine.day = "2026-12-17"  # filled in later
+    assert follow(engine) == Counter(date_followed=1)

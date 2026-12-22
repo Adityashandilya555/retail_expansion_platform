@@ -128,6 +128,7 @@ def notified(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     monkeypatch.setattr(reconcile.notify, "send", fake_notify)
     monkeypatch.setattr(reconcile.reminders, "send", fake_reminders)
     monkeypatch.setattr(reconcile.reminders, "escalate_to_managers", _no_escalations)
+    monkeypatch.setattr(reconcile.working_days, "follow_dates", _no_escalations)
     monkeypatch.setattr(reconcile.working_days, "adjust", _no_escalations)
     return seen
 
@@ -271,6 +272,7 @@ def test_a_pass_also_sends_each_clients_invites_once_mail_is_configured(
 
     monkeypatch.setattr(reconcile.reminders, "send", no_reminders)
     monkeypatch.setattr(reconcile.reminders, "escalate_to_managers", _no_escalations)
+    monkeypatch.setattr(reconcile.working_days, "follow_dates", _no_escalations)
     monkeypatch.setattr(reconcile.working_days, "adjust", _no_escalations)
 
     out = asyncio.run(reconcile.reconcile_all())

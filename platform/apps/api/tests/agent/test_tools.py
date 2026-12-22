@@ -1837,9 +1837,16 @@ def test_load_template_only_replaces_an_untouched_draft(held: SimpleNamespace) -
 
 
 def test_set_sla_on_a_task_and_an_approval_and_clear_it(held: SimpleNamespace) -> None:
-    sla = {"due": "P2D", "remind": ["PT4H"], "on_breach": {"after": "P3D", "do": "close_case"}}
+    sla = {
+        "due": "P2D",
+        "remind": ["PT4H"],
+        "on_breach": {"after": "P3D", "from": "due", "do": "close_case"},
+    }
     done = call(held, "set_sla", {**ARGS["set_sla"], "sla": sla})
-    assert done["ok"] and done["summary"] == "SLA set on Upload LOI"
+    assert done["ok"] and done["summary"] == (
+        "SLA set on Upload LOI (due 2 days after it opens; reminds 4 hours before due;"
+        " closes the case 3 days after due)"
+    )
     assert task(held.doc, "bd_upload_loi")["sla"] == sla
     briefs = [
         b
@@ -1853,7 +1860,7 @@ def test_set_sla_on_a_task_and_an_approval_and_clear_it(held: SimpleNamespace) -
     refused = call(held, "set_sla", {**on_approval, "sla": {"due": "P1D"}})
     assert refused["ok"] is False and "Task fc_send has no approval" in refused["summary"]
     assert call(held, "set_approval_chain", ARGS["set_approval_chain"])["ok"]
-    breach = {"due": "P1D", "on_breach": {"after": "P2D", "do": "approve"}}
+    breach = {"due": "P1D", "on_breach": {"after": "P2D", "from": "due", "do": "approve"}}
     assert call(held, "set_sla", {**on_approval, "sla": breach})["ok"]
     assert task(held.doc, "fc_send")["approval"]["sla"] == breach
     # replacing the chain keeps the approval's SLA; a task's own breach can't reject
@@ -1869,6 +1876,57 @@ def test_set_sla_on_a_task_and_an_approval_and_clear_it(held: SimpleNamespace) -
     assert "sla" not in task(held.doc, "bd_upload_loi")
     assert "sla" not in task(held.doc, "fc_send")["approval"]
     assert call(held, "set_sla", {**ARGS["set_sla"], "sla": None})["summary"] == "Nothing changed"
+
+
+def test_set_sla_changes_one_part_and_says_it_in_words(held: SimpleNamespace) -> None:
+    """Issue 514: only the keys given change; a null one goes; `count` is the SLA's own."""
+    whole = {
+        "due": "P5D",
+        "count": "working",
+        "remind": ["P1D"],
+        "escalate": [{"after": "P2D", "from": "due", "to": "initiator"}],
+    }
+    first = call(held, "set_sla", {**ARGS["set_sla"], "sla": whole})
+    assert first["ok"], first
+
+    def change(**sla: Any) -> str:
+        done = call(held, "set_sla", {**ARGS["set_sla"], "sla": sla})
+        assert done["ok"], done
+        return done["summary"].removeprefix("SLA set on Upload LOI (").removesuffix(")")
+
+    said = change(escalate=[{"after": "P1D", "to": "initiator"}])
+    assert said == "escalates 1 working day after due to the initiator"
+    escalate = [{"after": "P1D", "from": "due", "to": "initiator"}]  # `from` written out
+    assert task(held.doc, "bd_upload_loi")["sla"] == {**whole, "escalate": escalate}
+    said = change(
+        escalate=[
+            {"after": "P1DT4H", "from": "created", "to": {"department": "bd", "level": 2}},
+            {"after": "PT0S", "to": "initiator", "action": "reassign"},
+        ]
+    )
+    assert said == (
+        "escalates 1 working day 4 hours after it opens to bd L2;"
+        " hands over when due to the initiator"
+    )
+    assert change(remind=None, escalate=None) == "no reminders; no escalation"
+    assert task(held.doc, "bd_upload_loi")["sla"] == {"due": "P5D", "count": "working"}
+
+
+def test_set_sla_on_an_older_draft_keeps_what_it_does_not_change(held: SimpleNamespace) -> None:
+    """Issue 514: a draft stored before v7 counts from the opening; an edit writes that out, so
+    what the owner now adds counts from due and the rest stays as it was."""
+    held.doc["schema_version"] = 6
+    task(held.doc, "bd_upload_loi")["sla"] = {
+        "due": "P2D",
+        "escalate": [{"after": "P3D", "to": "next_level"}],
+    }
+    breach = {"after": "P1D", "do": "close_case"}
+    assert call(held, "set_sla", {**ARGS["set_sla"], "sla": {"on_breach": breach}})["ok"]
+    assert task(held.doc, "bd_upload_loi")["sla"] == {
+        "due": "P2D",
+        "escalate": [{"after": "P3D", "from": "created", "to": "next_level"}],
+        "on_breach": {**breach, "from": "due"},
+    }
 
 
 def test_an_empty_approval_chain_removes_the_approval(held: SimpleNamespace) -> None:
