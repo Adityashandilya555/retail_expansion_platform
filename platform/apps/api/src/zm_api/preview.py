@@ -165,15 +165,15 @@ def _keyed(items: list[dict[str, Any]], wanted: str | None, what: str) -> dict[s
     return found
 
 
-def _role_seats(workflow: Mapping[str, Any], role: Mapping[str, Any]) -> tuple[Seat, ...]:
+def _role_seats(workflow: Mapping[str, Any], role: Mapping[str, Any]) -> list[Seat]:
     """The membership a role's persona has: the top level of the role's department; none for a
     role outside departments (#528), so its limits show as a role-only person meets them."""
     found = next(
         (d for d in workflow["org"]["departments"] if d["key"] == role.get("department")), None
     )
     if found is None:
-        return ()
-    return (Seat(found["key"], max(lv["n"] for lv in found["levels"])),)
+        return []
+    return [Seat(found["key"], max(lv["n"] for lv in found["levels"]))]
 
 
 def _regional(workflow: Mapping[str, Any]) -> list[tuple[str, int]]:
@@ -219,7 +219,9 @@ def people_of(workflow: Mapping[str, Any]) -> list[Preview]:
         for d, n in _regional(workflow)
         for r in org.get("regions", [])
     ]
-    found += [Preview(_role_seats(workflow, r), "", (r["key"],)) for r in org.get("roles", [])]
+    found += [
+        Preview(tuple(_role_seats(workflow, r)), "", (r["key"],)) for r in org.get("roles", [])
+    ]
     out: list[Preview] = []
     for p in found + [who for _, who in described(workflow)]:
         try:
