@@ -33,7 +33,7 @@ function api(routes: Record<string, Handler>): string[] {
 }
 
 const NO_CHANGES = { added: [], removed: [], changed: [] };
-const NO_DIFF = { stages: NO_CHANGES, tasks: NO_CHANGES, fields: NO_CHANGES, rules: NO_CHANGES, brief: NO_CHANGES, blocks: [], theme: null, accent: null };
+const NO_DIFF = { groups: [], stages: NO_CHANGES, tasks: NO_CHANGES, fields: NO_CHANGES, rules: NO_CHANGES, brief: NO_CHANGES, blocks: [], theme: null, accent: null };
 
 /** An owner signed in with the refresh cookie, a quartz draft for the client (valid, unchanged vs
  * live), plus `routes`. */
@@ -505,25 +505,25 @@ test("the Publish dialog says what changes against the live release, and offers 
     [`GET /owner/clients/${ID}/draft/diff`]: () =>
       json({
         ...NO_DIFF,
-        fields: { added: ["store_size"], removed: ["fax"], changed: ["site_name"] },
-        stages: { added: [], removed: [], changed: ["store_launch.bd_qualification"] },
-        blocks: ["home"],
-        theme: { live: "quartz", draft: "warm" },
+        // issue 538: every change in the API's words, by group
+        groups: [
+          { key: "people", title: "People and access", lines: ["Role “COO”: department BD → Legal", "Flow “Sites”: withdraw: allowed to Legal L2 → the COO role"] },
+          { key: "forms", title: "Forms", lines: ["Field added: Store size"] },
+        ],
+        fields: { added: ["store_size"], removed: [], changed: [] },
       }),
   });
   renderAt(`/clients/${ID}`);
   const { dialog } = await openPublish();
 
-  const changes = await within(dialog).findByRole("list", { name: "Changes since v1" });
-  const lines = within(changes)
-    .getAllByRole("listitem")
-    .map((li) => li.textContent);
-  expect(lines).toEqual([
-    "Fields: added store_size; changed site_name; removed fax",
-    "Stages: changed store_launch.bd_qualification",
-    "Pages with changed blocks: home",
-    "Theme: quartz → warm",
-  ]);
+  const changes = await within(dialog).findByRole("group", { name: "Changes since v1" });
+  const lines = (title: string) =>
+    within(within(changes).getByRole("list", { name: title }))
+      .getAllByRole("listitem")
+      .map((li) => li.textContent);
+  expect(lines("People and access")).toEqual(["Role “COO”: department BD → Legal", "Flow “Sites”: withdraw: allowed to Legal L2 → the COO role"]);
+  expect(lines("Forms")).toEqual(["Field added: Store size"]);
+  expect(within(changes).queryByRole("list", { name: "Deadlines" })).toBeNull();
   expect(within(dialog).getByText(/^New sites start on v2\./)).toBeDefined();
   // issue 333: running sites follow the release unless the owner unchecks it
   expect(within(dialog).getByRole("checkbox", { name: "Move running sites to this release" })).toHaveProperty("checked", true);

@@ -5323,6 +5323,22 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** DiffGroup */
+        DiffGroup: {
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "people" | "flow" | "forms" | "deadlines" | "pages";
+            /**
+             * Lines
+             * @description What changed, one line a thing, in the workflow's own names. A long list ends with how many
+             *     more there are.
+             */
+            lines: string[];
+            /** Title */
+            title: string;
+        };
         /** DocumentValue */
         DocumentValue: {
             /** Key */
@@ -5334,7 +5350,7 @@ export interface components {
         };
         /**
          * DraftDiff
-         * @description What publishing the draft would change; every list empty and both looks null = nothing.
+         * @description What publishing the draft would change; `groups` empty = nothing.
          */
         DraftDiff: {
             /** @description Null when unchanged. */
@@ -5348,6 +5364,13 @@ export interface components {
             brief: components["schemas"]["KeyChanges"];
             /** @description By field key. */
             fields: components["schemas"]["KeyChanges"];
+            /**
+             * Groups
+             * @description Every change in plain words, by people and access, flow, forms, deadlines and pages; a
+             *     group without a change is left out. The rest names the keys of some parts, for a reader that
+             *     works by key.
+             */
+            groups: components["schemas"]["DiffGroup"][];
             /** @description By rule table key (issue 228). */
             rules: components["schemas"]["KeyChanges"];
             /**
