@@ -1,0 +1,271 @@
+{
+  "schema_version": 6,
+  "brief": {
+    "items": [
+      {
+        "id": "central_name",
+        "part": "central_object",
+        "ask": "What is one case about, and what do you call one and many of them (Site and Sites, Vendor and Vendors)? How should its code look?",
+        "state": "answered",
+        "answer": "A Site (Sites), coded ST-0001",
+        "refs": []
+      },
+      {
+        "id": "central_start",
+        "part": "central_object",
+        "ask": "Which details are filled in when a case is started, and which one names it in lists?",
+        "state": "answered",
+        "answer": "Site name, city and CA code; the site name names it",
+        "refs": []
+      },
+      {
+        "id": "central_unique",
+        "part": "central_object",
+        "ask": "Which of its details may no two cases share (a site's CA code, a GSTIN, an address and city together)?",
+        "state": "answered",
+        "answer": "The CA code",
+        "refs": []
+      },
+      {
+        "id": "org_departments",
+        "part": "organisation",
+        "ask": "Which departments work on a case, and what are each one's levels, the most junior first?",
+        "state": "answered",
+        "answer": "Legal (Executive, Head) and Projects (Engineer, Head)",
+        "refs": []
+      },
+      {
+        "id": "org_starters",
+        "part": "organisation",
+        "ask": "Which department and level start a case?",
+        "state": "answered",
+        "answer": "Legal Executives",
+        "refs": []
+      },
+      {
+        "id": "associated_objects",
+        "part": "associated_objects",
+        "ask": "Which other things with a life of their own belong to it (a vendor, a purchase order, a contract)? For each: its own cases now, or in a later release?",
+        "state": "later",
+        "answer": "The contractor is a case of its own, in a later release",
+        "refs": []
+      },
+      {
+        "id": "org_people",
+        "part": "organisation",
+        "ask": "Who works at each level: their names and work emails?",
+        "state": "default",
+        "answer": "Later: the admin adds them on People",
+        "refs": []
+      }
+    ]
+  },
+  "org": {
+    "departments": [
+      {
+        "key": "legal",
+        "name": "Legal",
+        "levels": [
+          {
+            "n": 1,
+            "name": "Executive"
+          },
+          {
+            "n": 2,
+            "name": "Head"
+          }
+        ]
+      },
+      {
+        "key": "projects",
+        "name": "Projects",
+        "levels": [
+          {
+            "n": 1,
+            "name": "Engineer"
+          },
+          {
+            "n": 2,
+            "name": "Head"
+          }
+        ]
+      }
+    ]
+  },
+  "flows": [
+    {
+      "key": "main",
+      "name": "Store opening",
+      "case_label": "Site",
+      "case_code": {
+        "pattern": "ST-{seq:4}"
+      },
+      "start": {
+        "performers": [
+          {
+            "department": "legal",
+            "level": 1,
+            "or_above": false
+          }
+        ],
+        "form": "start"
+      },
+      "stages": [
+        {
+          "key": "work",
+          "name": "Work",
+          "department": "legal",
+          "tasks": [
+            {
+              "id": "do_work",
+              "name": "Do the work",
+              "performer": {
+                "department": "legal",
+                "level": 1,
+                "or_above": false
+              }
+            }
+          ]
+        }
+      ],
+      "icon": "store",
+      "unique": [
+        {
+          "key": "ca_code",
+          "fields": [
+            "ca_code"
+          ]
+        }
+      ]
+    }
+  ],
+  "fields": {
+    "title": {
+      "type": "text",
+      "label": "Site name",
+      "required": true
+    },
+    "city": {
+      "type": "text",
+      "label": "City",
+      "required": true
+    },
+    "ca_code": {
+      "type": "text",
+      "label": "CA code",
+      "required": true
+    }
+  },
+  "forms": {
+    "start": {
+      "sections": [
+        {
+          "key": "details",
+          "title": "Details",
+          "rows": [
+            [
+              {
+                "field": "title",
+                "span": 12
+              }
+            ],
+            [
+              {
+                "field": "city",
+                "span": 12
+              }
+            ],
+            [
+              {
+                "field": "ca_code",
+                "span": 12
+              }
+            ]
+          ]
+        }
+      ]
+    }
+  },
+  "apps": {
+    "theme": "quartz",
+    "nav": [
+      {
+        "page": "home",
+        "label": "Home",
+        "visible_to": [
+          "*"
+        ]
+      },
+      {
+        "page": "list",
+        "label": "Cases",
+        "visible_to": [
+          "*"
+        ]
+      }
+    ],
+    "pages": [
+      {
+        "key": "home",
+        "layout": "standard",
+        "regions": {
+          "main": [
+            {
+              "block": "task_inbox",
+              "props": {
+                "scope": "mine",
+                "group_by": "case"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "key": "list",
+        "layout": "standard",
+        "regions": {
+          "main": [
+            {
+              "block": "case_table",
+              "props": {
+                "flow": "main",
+                "columns": [
+                  "code",
+                  "title",
+                  "stage",
+                  "status"
+                ]
+              }
+            }
+          ]
+        }
+      },
+      {
+        "key": "case",
+        "layout": "case",
+        "flow": "main",
+        "regions": {
+          "header": [
+            {
+              "block": "case_header",
+              "props": {
+                "title_field": "title",
+                "fields": []
+              }
+            }
+          ],
+          "tasks": [
+            {
+              "block": "case_tasks"
+            }
+          ],
+          "activity": [
+            {
+              "block": "case_comments"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

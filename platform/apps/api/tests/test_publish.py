@@ -414,6 +414,30 @@ def test_a_release_the_sandbox_refuses_creates_no_groups_and_no_deployment(
     assert vault_sql("pilot", "select count(*) from app.releases") == [(0,)]
 
 
+def test_with_the_sandbox_down_a_live_client_publishes_only_with_a_reason_the_log_keeps(
+    clients: Clients, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 531, through the API: refused with nothing written, then listed with the reason."""
+    monkeypatch.setenv("SANDBOX_OPERATON_URL", ENGINES["down"])
+    monkeypatch.setenv("SANDBOX_OPERATON_USER", "zm-sandbox")
+    monkeypatch.setenv("SANDBOX_OPERATON_PASSWORD", "x")
+    asyncio.run(_seed(clients, "pilot"))
+    claims = {"sub": str(clients.owner), "kind": "owner", "exp": 4102444800}
+    owner = {"Authorization": f"Bearer {jwt.encode(claims, JWT_SECRET, algorithm='HS256')}"}
+    client = f"/owner/clients/{clients.ids['pilot']}"
+    with TestClient(create_app()) as api:
+        refused = api.post(f"{client}/publish", headers=owner)
+        assert (refused.status_code, refused.json()["code"]) == (503, "no_engine_check")
+        assert "isn't answering" in refused.json()["detail"]
+        assert vault_sql("pilot", "select count(*) from app.releases") == [(0,)]
+        reason = {"without_sandbox": "Launch is today"}
+        done = api.post(f"{client}/publish", headers=owner, json=reason)
+        assert done.status_code == 200, done.text
+        assert any("engine check was skipped" in w for w in done.json()["warnings"])
+        [release] = api.get(client, headers=owner).json()["releases"]
+    assert (release["version"], release["engine_check_skipped"]) == (1, "Launch is today")
+
+
 def test_concurrent_publishes_make_one_release(clients: Clients) -> None:
     async def go() -> list[Any]:
         async with Stack(clients) as stack:

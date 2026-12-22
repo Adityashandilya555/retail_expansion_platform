@@ -8,7 +8,9 @@ old key sealed, until `zm-worker reseal` has moved every row to the new one.
 import json
 import os
 import re
+from collections.abc import Iterator, Mapping
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from cryptography.fernet import Fernet, MultiFernet
 
@@ -44,3 +46,49 @@ def rotate(token: bytes) -> bytes:
 def scrub(text: str) -> str:
     """`text` without DSN passwords or sealed boxes: the JSON log formatters' last step."""
     return _SEALED.sub("***", _DSN_PASSWORD.sub(r"\1***@", text))
+
+
+# what `cleaned` also takes out: an error text may quote a vendor's answer or a driver's settings
+_URL_WITH_LOGIN = re.compile(r"\b[a-z][a-z0-9+.-]*://[^\s/@'\"]*@\S*", re.I)
+_DATABASE_URL = re.compile(r"\b(?:postgres(?:ql)?(?:\+\w+)?|jdbc:\w+)://\S+", re.I)
+_BEARER = re.compile(r"\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}", re.I)
+_NAMED = re.compile(
+    r"([\w-]*(?:password|passwd|pwd|secret|token|api[_-]?key|apikey|service_role|authorization)"
+    r"[\w-]*[\"']?\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;}\]]+)",
+    re.I,
+)
+_JWT = re.compile(r"\beyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*")
+_PREFIXED = re.compile(
+    r"\b(?:sbp|sb_secret|sb_publishable|sk|rk|pk|re|zmpat|zmcat|ghp)_\w[\w-]{7,}"
+)
+_LONG = re.compile(r"[A-Za-z0-9+=]{21,}")  # no hyphens: a uuid or a client's service name stays
+_READABLE = {"supabase_ref", "pooler_host", "project_name"}
+"""Sealed beside the secrets, and useful in an error (as `zm_worker.provision.runner`)."""
+
+
+def _sealed_values(box: Mapping[str, Any]) -> Iterator[str]:
+    for key, value in box.items():
+        if key in _READABLE or not isinstance(value, str) or len(value) < 8:
+            continue
+        yield value
+        if "://" in value and (found := urlsplit(value).password):  # a DSN's password alone
+            yield from (found, unquote(found))
+
+
+def _opaque(match: re.Match[str]) -> str:
+    """A long run mixing letters and digits reads as a key; a plain name stays."""
+    run = match[0]
+    return "***" if re.search(r"\d", run) and re.search(r"[A-Za-z]", run) else run
+
+
+def cleaned(text: str, box: Mapping[str, Any] | None = None) -> str:
+    """`text` for a reader outside the console (an assistant, issue 559): no password, key, token
+    or connection string. Takes out the values of `box` (the client's opened secrets) first, then
+    whatever looks like one: better a missing word than a leaked one."""
+    for value in sorted(_sealed_values(box or {}), key=len, reverse=True):
+        text = text.replace(value, "***")
+    text = _SEALED.sub("***", text)
+    for whole in (_DATABASE_URL, _URL_WITH_LOGIN):
+        text = whole.sub("(connection string removed)", text)
+    text = _NAMED.sub(r"\1***", _BEARER.sub(r"\1 ***", text))
+    return _LONG.sub(_opaque, _PREFIXED.sub("***", _JWT.sub("***", text)))

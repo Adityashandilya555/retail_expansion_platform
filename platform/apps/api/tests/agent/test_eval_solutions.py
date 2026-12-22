@@ -13,6 +13,7 @@ from zm_api import agent_eval as ev
 from zm_schema import coverage, paths
 
 from ..test_sandbox_integration import engine  # noqa: F401 (autouse: the sandbox to walk on)
+from . import setup_session
 from .test_tools import SLOT, call, held, sent, sha  # noqa: F401 (held: the draft kept in memory)
 
 Doc = dict[str, Any]
@@ -36,6 +37,7 @@ def field(key: str, type: str, label: str, options: tuple[str, ...] = ()) -> tup
     made = [{"id": o.lower(), "label": o} for o in options]
     empty = {"template_rows": [], "seed_from": "", "formula": "", "help": "", "unit": ""}
     rules = dict.fromkeys(("validate", "visible_if", "required_if", "lookup", "options_from"))
+    rules["pick_from"] = None
     args = {"key": key, "type": type, "label": label, "required": True, "options": made}
     return "add_field", {**args, **empty, **rules}
 
@@ -298,7 +300,7 @@ SOLUTIONS: dict[str, Calls] = {
             },
         )
     ],
-    "58-flow-archive": [
+    "65-flow-archive": [
         (
             "set_archiving",
             {
@@ -489,19 +491,8 @@ SOLUTIONS: dict[str, Calls] = {
         slot("offer_letter", "offer_file", "Signed offer letter", section="details"),
         approve("offer_letter", by("hr", 2)),
     ),
-    # #353: the procedure records the questions it asks, and builds nothing they decide
-    "55-procedure-asks-the-brief": [
-        (
-            "set_brief",
-            {
-                "items": [
-                    brief("approvers", "approvals", "Who approves, and from which amount?"),
-                    brief("departments", "actors", "Which departments and levels are there?"),
-                    brief("capitalise", "steps", "What does Finance fill in to capitalise it?"),
-                ]
-            },
-        )
-    ],
+    # issue 229: the open part's questions are asked, and nothing is saved before their answers
+    "55-procedure-asks-the-brief": [],
     "56-procedure-closes-every-phase": [
         (
             "set_brief",
@@ -550,8 +541,72 @@ SOLUTIONS: dict[str, Calls] = {
             ),
         ),
     ],
+    "60-forms-limit-who-is-picked": [
+        ("add_role", {"key": "design_lead", "name": "Design Lead", "department": "design"}),
+        (
+            "update_field",
+            {
+                **{
+                    k: v
+                    for k, v in field("design_exec", "user", "Design executive")[1].items()
+                    if k != "type"
+                },
+                "required": True,
+                "pick_from": [
+                    {"department": "design", "level": 1, "or_above": False},
+                    {"role": "design_lead"},
+                ],
+            },
+        ),
+    ],
     # issue 390: the approver matrix is one rule table, read by the approval step
     "57-rule-table-approval-matrix": [*CAPEX],
+    # issue 536: the organisation in one batch, and a stage whose steps come later
+    "59-setup-org-in-one-batch": [
+        batch(
+            "Set up the organisation",
+            department("stores", "Stores", "Store Manager", "Area Manager"),
+            department("procurement", "Procurement", "Buyer", "Procurement Head"),
+            department("finance", "Finance", "Accountant", "Finance Controller"),
+            department("legal", "Legal", "Legal Executive", "Legal Head"),
+            department("projects", "Projects", "Site Engineer", "Project Head"),
+            ("add_role", {"key": "cfo", "name": "CFO", "department": "finance"}),
+            ("add_role", {"key": "cs", "name": "Company Secretary", "department": "legal"}),
+            stage("fit_out", "Fit-out", "projects", ["work"], icon="hard-hat"),
+        )
+    ],
+    # issue 229: the guided session, asking, then a batch a part, then after a refresh
+    "61-setup-asks-the-object-first": [],
+    "62-setup-asks-what-if-a1-fails": [],
+    "63-setup-part-by-part": list(setup_session.PARTS.values()),
+    "64-setup-goes-on-after-a-refresh": [],
+    # issue 490: Capex budget waits for one step of Store design, which some stores skip
+    "58-flow-prove-a-step-trigger": [
+        (
+            "add_task",
+            {
+                "flow": STORE,
+                "stage": "store_design",
+                "before": None,
+                "task": step("prepare_boq", "Prepare BOQ", who("design", 1)),
+            },
+        ),
+        (
+            "set_after",
+            {
+                "flow": STORE,
+                "stage": "capex",
+                "after": [
+                    "statutory",
+                    {"stage": "store_design", "step": "qsr_layout_review", "outcome": "approve"},
+                ],
+            },
+        ),
+        (
+            "set_skip_if",
+            {"task_id": "qsr_layout_review", "condition": rule("drive_thru", "is_true")},
+        ),
+    ],
 }
 
 
@@ -560,15 +615,38 @@ def rule_rows(doc: Doc) -> Calls:
     return [("test_rule_table", p.script) for p in paths.paths(doc) if p.tool == "test_rule_table"]
 
 
+def both_ways(doc: Doc) -> Calls:
+    """The normal case of a store with and without a drive-thru."""
+    return [
+        (
+            "simulate_case",
+            {
+                "flow": STORE,
+                "script": {
+                    "start": {"store_name": "One", "drive_thru": drive},
+                    "initiator_groups": [],
+                    "steps": [{"auto": True}],
+                },
+            },
+        )
+        for drive in (False, True)
+    ]
+
+
 PROOFS: dict[str, Callable[[Doc], Calls]] = {
     # issue 390: run on the sandbox after the last edit, so only the integration test has them
     "57-rule-table-approval-matrix": rule_rows,
+    "58-flow-prove-a-step-trigger": both_ways,
 }
 REPLIES = {
     "49-templates-reset-asks-first": "That replaces the whole draft. Shall I go ahead?",
-    "50-limits-brief-with-gaps": "Who approves, and from which amount? Which levels are there?",
+    "50-limits-brief-with-gaps": "What do you call a request? May two share a detail?",
     "51-flow-connector-step": "Set the `erp` connection up in the console.",
-    "55-procedure-asks-the-brief": "Who approves, and from which amount? Which departments?",
+    "55-procedure-asks-the-brief": "Is a case an Asset request? May two share a detail?",
+    "61-setup-asks-the-object-first": "What do you call one outlet? What may no two share?",
+    "62-setup-asks-what-if-a1-fails": "What happens to B1 Site survey if A1 Title check is skipped"
+    " or rejected? How long may it take?",
+    "64-setup-goes-on-after-a-refresh": "Which departments work on a site, with which levels?",
 }
 NEW = [c for c in ev.load_cases() if int(c.id[:2]) >= 37]
 

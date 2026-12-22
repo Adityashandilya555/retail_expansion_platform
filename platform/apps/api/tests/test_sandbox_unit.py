@@ -15,14 +15,16 @@ import httpx
 import pytest
 import respx
 
-from zm_api import publish, releases, sandbox
-from zm_api.errors import BadRequest
+from zm_api import publish, sandbox
+from zm_api.errors import BadRequest, ServiceUnavailable
 from zm_api.operaton import OperatonClient, OperatonError
 from zm_compiler import compile, event_message
 from zm_schema import migrate
 from zm_schema.semantics import broadcast_message
 
+from .test_auto_move_unit import Recording
 from .test_operaton_client import PARSE_REFUSAL
+from .test_org_moves_unit import publishing  # noqa: F401 - the fixture
 from .test_publish_unit import matrix_retail
 
 RULES = Path(__file__).parents[3] / "packages" / "schema" / "tests" / "valid" / "rule_tables.json"
@@ -42,10 +44,12 @@ def release():  # noqa: ANN201
     return compile(migrate(matrix_retail()), "pilot")
 
 
-def test_no_sandbox_means_no_check(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_no_sandbox_is_said_never_taken_for_a_passed_check(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("SANDBOX_OPERATON_URL", raising=False)
     assert sandbox.client() is None
-    assert run(sandbox.check_release("pilot", release())) == []
+    with pytest.raises(sandbox.Unavailable, match="isn't set up"):
+        run(sandbox.check_release("pilot", release()))
+    assert run(sandbox.unavailable()) == sandbox.UNSET
 
 
 @respx.mock
@@ -434,26 +438,33 @@ def test_explain_says_what_a_connector_does() -> None:
     ]
 
 
-# --- a sandbox outage never blocks Publish -------------------------------------------------------
+# --- a sandbox that can't check (issue 531) ------------------------------------------------------
 
 
 @respx.mock
-def test_an_unreachable_sandbox_fails_open_on_the_publish_path_only(engine: None) -> None:
-    respx.get(f"{BASE}/deployment").mock(side_effect=httpx.ConnectError("down"))
-    deploy = respx.post(f"{BASE}/deployment/create").mock(side_effect=httpx.ConnectError("down"))
-    assert run(sandbox.check_release("pilot", release(), fail_open=True)) == []
-    assert deploy.called
-    with pytest.raises(OperatonError):  # the agent's check_publish must not call it fine
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"side_effect": httpx.ConnectError("down")},
+        {"side_effect": httpx.ReadTimeout("slow")},
+        {"return_value": httpx.Response(401, json={"type": "X", "message": "no"})},
+    ],
+    ids=["down", "slow", "bad credentials"],
+)
+def test_a_sandbox_that_cant_answer_is_said_so(engine: None, answer: dict[str, Any]) -> None:
+    respx.get(f"{BASE}/deployment").mock(**answer)
+    respx.get(f"{BASE}/deployment/count").mock(**answer)
+    respx.post(f"{BASE}/deployment/create").mock(**answer)
+    with pytest.raises(sandbox.Unavailable, match="isn't answering"):
         run(sandbox.check_release("pilot", release()))
+    assert run(sandbox.unavailable()) == sandbox.DOWN
 
 
 @respx.mock
-def test_bad_credentials_and_a_slow_sandbox_fail_open_too(engine: None) -> None:
-    respx.get(f"{BASE}/deployment").respond(401, json={"type": "X", "message": "no"})
-    respx.post(f"{BASE}/deployment/create").respond(401, json={"type": "X", "message": "no"})
-    assert run(sandbox.check_release("pilot", release(), fail_open=True)) == []
-    respx.post(f"{BASE}/deployment/create").mock(side_effect=httpx.ReadTimeout("slow"))
-    assert run(sandbox.check_release("pilot", release(), fail_open=True)) == []
+def test_a_sandbox_that_answers_is_available(engine: None) -> None:
+    count = respx.get(f"{BASE}/deployment/count").respond(200, json={"count": 0})
+    assert run(sandbox.unavailable()) is None
+    assert count.calls.last.request.headers["authorization"]  # /engine answers without signing in
 
 
 def test_the_publish_path_uses_a_short_timeout(engine: None) -> None:
@@ -464,53 +475,56 @@ def test_the_publish_path_uses_a_short_timeout(engine: None) -> None:
     run(slow.aclose())
 
 
-@respx.mock
-def test_publish_still_deploys_when_the_sandbox_is_unreachable(
-    engine: None, monkeypatch: pytest.MonkeyPatch
+REASON = "Railway is down and the fix can't wait"
+
+
+@pytest.mark.parametrize(
+    ("stage", "reason", "logged"),
+    [("live", REASON, REASON), ("rehearsal", None, sandbox.DOWN), ("rehearsal", REASON, REASON)],
+)
+def test_publish_goes_on_unchecked_in_rehearsal_or_with_a_reason_and_logs_it(
+    publishing: dict[str, Any],  # noqa: F811 - the fixture
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    reason: str | None,
+    logged: str,
 ) -> None:
-    """Route-free: `publish()` with the vault and the client's engine as stand-ins; reaching the
-    client engine's deploy is what matters."""
-    from .test_publish_unit import _Engine
-
-    respx.get(f"{BASE}/deployment").mock(side_effect=httpx.ConnectError("down"))
-    sandbox_deploy = respx.post(f"{BASE}/deployment/create").mock(
-        side_effect=httpx.ConnectError("down")
-    )
-
-    class Conn:
-        async def execute(self, *_: Any) -> None:
-            return None
-
-    class Db:
-        @asynccontextmanager
-        async def begin(self):  # noqa: ANN202
-            yield Conn()
-
-    async def draft(*_: Any, **__: Any) -> dict[str, Any]:
-        return matrix_retail()
-
-    async def empty(*_: Any) -> Any:
-        return []
-
-    async def groups(*_: Any) -> None:
-        groups_made.append(True)
-
-    groups_made: list[bool] = []
-    monkeypatch.setattr(releases, "get_draft", draft)
-    monkeypatch.setattr(releases, "published_fields", empty)
-    monkeypatch.setattr(publish.decisions, "load", lambda _conn: asyncio.sleep(0, {}))
-    monkeypatch.setattr(publish, "_ensure_groups", groups)
-    monkeypatch.setattr(releases, "active_release", lambda _conn: asyncio.sleep(0, None))
-    client = type("C", (), {"slug": "pilot", "id": None})()
-    stop = OperatonError("deploy", 503, None)  # the client engine's own answer ends the test
-    ctx = type("Ctx", (), {"db": Db(), "client": client, "operaton": _Engine(stop)})()
-    with pytest.raises(OperatonError) as reached:
-        run(publish.publish(ctx, None, None))  # type: ignore[arg-type]
-    assert reached.value is stop  # the client engine was asked to deploy
-    assert sandbox_deploy.called and groups_made == [True]
+    monkeypatch.setattr(sandbox, "check_release", out_of_reach)
+    publishing["ctx"].client.stage = stage
+    platform = Recording()
+    done = run(publish.publish(publishing["ctx"], platform, None, without_sandbox=reason))  # type: ignore[arg-type]
+    assert done.created and any("engine check was skipped" in w for w in done.warnings)
+    [row] = [p for sql, p in platform.sql if "insert into platform.releases" in sql]
+    assert row["skipped"] == logged
 
 
-# --- orphans -------------------------------------------------------------------------------------
+@pytest.mark.parametrize("stage", ["live", "releasing"])
+def test_publish_waits_for_the_engine_check_on_a_live_client(
+    publishing: dict[str, Any],  # noqa: F811 - the fixture
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+) -> None:
+    async def never(*_: Any, **__: Any) -> None:
+        raise AssertionError("the client's engine was touched")
+
+    monkeypatch.setattr(sandbox, "check_release", out_of_reach)
+    monkeypatch.setattr(publish, "_ensure_groups", never)
+    publishing["ctx"].client.stage = stage
+    platform = Recording()
+    with pytest.raises(ServiceUnavailable, match="isn't answering.*give a reason") as refused:
+        run(publish.publish(publishing["ctx"], platform, None))  # type: ignore[arg-type]
+    assert refused.value.code == "no_engine_check" and platform.sql == []
+
+
+def test_a_reason_is_not_logged_when_the_check_ran(publishing: dict[str, Any]) -> None:  # noqa: F811
+    platform = Recording()
+    done = run(publish.publish(publishing["ctx"], platform, None, without_sandbox=REASON))  # type: ignore[arg-type]
+    [row] = [p for sql, p in platform.sql if "insert into platform.releases" in sql]
+    assert row["skipped"] is None and not any("engine check" in w for w in done.warnings)
+
+
+async def out_of_reach(*_: Any, **__: Any) -> Any:
+    raise sandbox.Unavailable(sandbox.DOWN)
 
 
 @respx.mock
@@ -1245,3 +1259,64 @@ def test_an_event_only_another_flow_waits_for_is_the_scripts_mistake() -> None:
     case = sandbox._Case(None, draft, SimpleNamespace(routing_vars={}), "SIM-1", "pi-1", "refit")  # type: ignore[arg-type]
     with pytest.raises(BadRequest, match="No step of the flow waits for event 'vendor_signed'"):
         asyncio.run(case.send_event("vendor_signed", {"vendor_signed_on": "2026-12-01"}))
+
+
+# --- issue 490: which way a case took ------------------------------------------------------------
+
+
+def test_only_a_simulation_records_the_ways_and_a_draft_without_any_runs_as_it_is() -> None:
+    draft = migrate(matrix_retail())
+    release = compile(draft, "pilot")
+    gateways = sandbox._gateways(draft.model_dump(mode="json", by_alias=True, exclude_unset=True))
+    assert gateways == {"bd_review_draft_skip", "legal_licensing_gw"}
+    recorded, names = sandbox.with_ways(release, gateways)
+    assert sorted(names) == [
+        "zm_way__bd_review_draft_skip__0",
+        "zm_way__bd_review_draft_skip__1",
+        "zm_way__legal_licensing_gw__0",
+        "zm_way__legal_licensing_gw__1",
+    ]
+    assert all(b"zm_way__" not in xml for xml in release.bpmn.values())  # Publish's own
+    changed = [f for f in release.bpmn if release.bpmn[f] != recorded.bpmn[f]]
+    assert len(changed) == 2  # each other file, DMN too, as compiled
+    assert sandbox.with_ways(release, set()) == (release, [])
+
+
+def test_the_ways_read_back_name_the_gateway_and_the_flow_out_of_it() -> None:
+    class Engine:
+        async def history_instances(self, key: str) -> list[dict]:
+            return [{"id": "main"}, {"id": "stage"}]
+
+        async def history_variables(self, ids: list[str], names: list[str]) -> list[dict]:
+            assert ids == ["main", "stage"]
+            return [{"name": "zm_way__a__b_skip__1", "value": "true"}]
+
+    names = ["zm_way__a__b_skip__0", "zm_way__a__b_skip__1"]
+    assert asyncio.run(sandbox._ways(Engine(), "SIM-1", names)) == ["a__b_skip:1"]  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("seen", "want"),
+    [
+        ([{"m_b": None}, {"m_b": "in progress", "flag": "true", "m_a": "in progress"}], "open"),
+        ([{"m_b": "in progress", "flag": None, "m_a": "done"}], "not_met"),
+        ([{"m_b": "done", "flag": None, "m_a": "skipped"}], "not_met"),
+        # both at once: which of the two let it start can't be told
+        ([{"m_b": "in progress", "flag": "true", "m_a": "done"}], None),
+        ([{"m_b": None, "flag": "true", "m_a": "in progress"}], None),  # waits for more
+    ],
+)
+def test_a_trigger_is_read_as_its_stage_starts(seen: list[dict], want: str | None) -> None:
+    class Engine:
+        async def history_variables(self, ids: list[str], names: list[str]) -> list[dict]:
+            return [{"name": {"flag": "zm_ms_sign"}.get(k, k), "value": v}
+                    for k, v in seen.pop(0).items()]  # fmt: skip
+
+    ref = {"stage": "a", "step": "sign"}
+    tasks = [{"id": "sign", "name": "Sign", "performer": {}}]
+    stages = [{"key": "a", "tasks": tasks}, {"key": "b", "tasks": [], "after": [ref]}]
+    draft = {"flows": [{"key": "f", "stages": stages}]}
+    case = sandbox._Case(Engine(), draft, SimpleNamespace(routing_vars={}), "SIM-1", "pi-1", "f")  # type: ignore[arg-type]
+    for _ in list(seen):
+        asyncio.run(case.watch_triggers())
+    assert case.triggers == ([f"b:a:sign:{want}"] if want else [])

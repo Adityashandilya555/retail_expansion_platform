@@ -3,7 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
-import { moveLines, moveNote, PublishDialog, runningSites, SaveAsTemplate, summary } from "./Publish";
+import { moveLines, moveNote, PublishDialog, runningSites, SaveAsTemplate } from "./Publish";
 
 const CLIENT = "0c9f7a52-3b1e-4c8d-9f6a-2e5b7d1c4a90";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -57,13 +57,6 @@ test("a taken key keeps the dialog open with the reason", async () => {
 const place = (department: string, level: number, name: string) => ({ department, level, name });
 const none = { added: [], changed: [], removed: [] };
 
-test("#373 review: brief items added, changed or removed are a line of the change list", () => {
-  const diff = { fields: none, stages: none, tasks: none, rules: none, blocks: [], theme: null, accent: null };
-  const brief = { added: ["capex"], changed: ["who_starts"], removed: ["audit"] };
-  expect(summary({ ...diff, brief })).toEqual(["Brief: added capex; changed who_starts; removed audit"]);
-  expect(summary({ ...diff, brief: none })).toEqual([]);
-});
-
 test("#332: the org moves read as who moves where and the open tasks that follow", () => {
   expect(
     moveLines({
@@ -84,7 +77,7 @@ test("#332: the org moves read as who moves where and the open tasks that follow
 test("#332: the Publish dialog lists the moves first, and a move with nowhere to go blocks Publish", async () => {
   const answers: Record<string, unknown> = {
     validate: [],
-    diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
+    diff: { groups: [], fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
     decisions: [],
     "dropped-flows": { flows: [], targets: [], can_delete: false },
     "unique-clashes": [],
@@ -110,15 +103,16 @@ test("#332: the Publish dialog lists the moves first, and a move with nowhere to
   await expectNoAxeViolations();
 });
 
-function publishing(overview: unknown) {
+function publishing(overview: unknown, checks: unknown[] = []) {
   const posted: unknown[] = [];
   const answers: Record<string, unknown> = {
     validate: [],
-    diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
+    diff: { groups: [], fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
     decisions: [],
     "dropped-flows": { flows: [], targets: [], can_delete: false },
     "unique-clashes": [],
     moves: { moves: [], problems: [] },
+    checks: { checks, settings: [] },
     overview,
   };
   vi.stubGlobal(
@@ -179,6 +173,30 @@ test("issue 333: unchecked, Publish leaves running sites on their release", asyn
   await waitFor(() => expect(posted).toEqual([{ move_running: false }]));
 });
 
+test("issue 531: with no engine check, Publish asks why, then sends the reason", async () => {
+  const posted = publishing(overview);
+  const refusal = { title: "Service Unavailable", status: 503, detail: "The sandbox engine isn't answering", code: "no_engine_check" };
+  const fetched = globalThis.fetch as unknown as (r: Request) => Promise<Response>;
+  let refused = false;
+  vi.stubGlobal("fetch", vi.fn(async (r: Request) => {
+    const answer = await fetched(r);
+    if (r.method !== "POST" || refused) return answer;
+    refused = true;
+    return new Response(JSON.stringify(refusal), { status: 503, headers: { "content-type": "application/problem+json" } });
+  }));
+  const dialog = await screen.findByRole("dialog", { name: "Publish v3?" });
+  const publish = within(dialog).getByRole("button", { name: "Publish" }) as HTMLButtonElement;
+  await waitFor(() => expect(publish.disabled).toBe(false));
+  expect(within(dialog).queryByRole("textbox")).toBeNull();
+  const user = userEvent.setup();
+  await user.click(publish);
+  expect(await within(dialog).findByText("The sandbox engine isn't answering")).toBeDefined();
+  await user.type(within(dialog).getByRole("textbox", { name: "Why publish without the engine check?" }), " Launch is today ");
+  await expectNoAxeViolations();
+  await user.click(publish);
+  await waitFor(() => expect(posted).toEqual([{ move_running: true }, { move_running: true, without_sandbox: "Launch is today" }]));
+});
+
 test("issue 333: the note without a count, and no box before the first release", () => {
   const sites = { one: "site", many: "sites" };
   expect(moveNote(null, sites)).toBe("Running sites that move cleanly follow it; any that can't move stay on their release and are listed under Running sites.");
@@ -206,7 +224,7 @@ test("issue 481: cases that already share a unique value wait for the owner, who
   const kept: unknown[] = [];
   const answers = (): Record<string, unknown> => ({
     validate: decided ? [] : [{ path: "unique.store_launch.ca", message: "CA code: cases already share a value; decide in Publish" }],
-    diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
+    diff: { groups: [], fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
     decisions: [],
     "dropped-flows": { flows: [], targets: [], can_delete: false },
     moves: { moves: [], problems: [] },
@@ -260,11 +278,12 @@ function dropping(n: number, canDelete: boolean, answer: (body: { instances: str
       const targets = [{ flow: "launch", name: "Launch", stages: [{ key: "legal", name: "Legal" }] }];
       const answers: Record<string, unknown> = {
         validate: [],
-        diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
+        diff: { groups: [], fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
         decisions: [],
         "unique-clashes": [],
         moves: { moves: [], problems: [] },
         overview,
+        checks: { checks: [], settings: [] },
         "dropped-flows": { flows: left.length ? [{ flow: "old", name: "Old launch", cases: left }] : [], targets, can_delete: canDelete },
       };
       return json(answers[last] ?? {});
@@ -313,4 +332,27 @@ test("issue 526: a live client's cases can only be closed or moved; one that fai
   expect(posted).toEqual([{ action: "move", instances: ["p0", "p1"], skip_cleanup: false, reason: "One process now", to_flow: "launch", to_stage: "legal" }]);
   expect(await within(panel).findByText("Old launch: 1 site open")).toBeDefined();
   expect(publishButton().disabled).toBe(true);
+});
+
+const check = { rule: "paths_proved", title: "Paths not proved", phase: 7, phase_name: "Proof", stops: true, passable: true, problems: ["path a isn't simulated"], seen: "s", passed: [] };
+
+test("issue 539: a check that stops Publish blocks it and offers Pass; one that can't be passed has no Pass here", async () => {
+  const posted = publishing(overview, [check, { ...check, rule: "page_name", title: "Pages use names that don't exist", passable: false }]);
+  const dialog = await screen.findByRole("dialog", { name: "Publish v3?" });
+  expect(await within(dialog).findByText("path a isn't simulated")).toBeDefined();
+  expect(within(dialog).getAllByRole("button", { name: /^Pass:/ })).toHaveLength(1);
+  expect(within(dialog).queryByText("Pages use names that don't exist")).toBeNull(); // "Fix these first" has the draft's errors
+  expect((within(dialog).getByRole("button", { name: "Publish" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(posted).toEqual([]);
+});
+
+test("issue 539 with 531: an engine that can't check asks for its reason before the first try", async () => {
+  const out = { ...check, rule: "sandbox_engine", title: "The engine check can't run", passable: false, problems: ["The sandbox engine isn't answering"] };
+  const posted = publishing(overview, [out]);
+  const dialog = await screen.findByRole("dialog", { name: "Publish v3?" });
+  expect(await within(dialog).findByText("The sandbox engine isn't answering")).toBeDefined();
+  const user = userEvent.setup();
+  await user.type(within(dialog).getByRole("textbox", { name: "Why publish without the engine check?" }), "Launch is today");
+  await user.click(within(dialog).getByRole("button", { name: "Publish" }));
+  await waitFor(() => expect(posted).toEqual([{ move_running: true, without_sandbox: "Launch is today" }]));
 });

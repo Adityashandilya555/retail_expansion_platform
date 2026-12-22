@@ -21,7 +21,7 @@ import pytest
 
 from zm_api import connections, decisions, drafts, releases, sandbox
 from zm_api.agent import tools
-from zm_api.errors import BadRequest
+from zm_api.errors import BadRequest, UnprocessableContent
 from zm_api.templates import load_templates
 from zm_compiler import compile as compile_release
 from zm_schema import coverage, migrate
@@ -782,6 +782,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "required_if": None,
             "lookup": None,
             "options_from": None,
+            "pick_from": None,
             "formula": "",
             "help": "",
             "unit": "",
@@ -803,6 +804,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "required_if": None,
             "lookup": None,
             "options_from": None,
+            "pick_from": None,
             "formula": "",
             "help": "",
             "unit": "",
@@ -1141,12 +1143,13 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         lambda r: [t["key"] for t in r["data"]],
         ["blank", "matrix-retail"],  # #439: qsr is a test fixture, not offered
     ),
+    ("get_procedure", {}, lambda r: "Central object" in r["text"], True),
     ("validate_draft", {}, lambda r: (r["ok"], "errors" in r), (True, False)),
-    (  # #350: the template misses nothing Publish needs
+    (  # #350: the template misses nothing but its proof, which a live client's Publish needs
         "next_steps",
         {},
-        lambda r: (r["ok"], [g["rule"] for g in r["gaps"] if g["severity"] == "error"]),
-        (True, []),
+        lambda r: (r["ok"], {g["rule"] for g in r["gaps"] if g["severity"] == "error"}),
+        (True, {"paths_proved"}),
     ),
     ("diff_vs_live", {}, lambda r: "site_name" in r["data"]["fields"]["added"], True),
     # #226: the unit tests have no sandbox engine; CI's integration run has one, where both pass
@@ -1400,7 +1403,7 @@ BAD: Doc = {
             **ARGS["set_approval_chain"],
             "chain": [{"department": "nope", "level": 1, "mode": "one", "of": 1, "k": 1}],
         },
-        "add_document_slot": {**ARGS["add_document_slot"], "task_id": "bd_review_draft"},
+        "add_document_slot": {**ARGS["add_document_slot"], "task_id": "nope"},
         "add_field": {**ARGS["add_field"], "key": "site_name"},  # taken
         "update_field": {**ARGS["update_field"], "key": "nope"},
         "remove_field": {"key": "nope"},
@@ -1441,12 +1444,24 @@ BAD: Doc = {
 }
 
 
+def optional(tool: str) -> set[str]:
+    """The arguments of `tool` that may be left out (issue 536), nested ones included (a batch's:
+    its row's op is an add_field)."""
+    if tool == "apply_batch":
+        return optional("add_field")
+    found = tools.TOOLS[tool].args.model_json_schema()
+    return {
+        k for o in schemas(found) for k in {*o.get("properties", {})} - {*o.get("required", [])}
+    }
+
+
 def bad_calls() -> Iterator[tuple[str, Any]]:
-    """Every tool with each argument missing, each of the wrong type, an extra one (a client id),
-    and its BAD row; plus a tool that doesn't exist."""
+    """Every tool with each argument it needs missing, each of the wrong type, an extra one (a
+    client id), and its BAD row; plus a tool that doesn't exist."""
     for tool, args in ARGS.items():
         for key in args:
-            yield tool, {k: v for k, v in args.items() if k != key}
+            if key not in optional(tool):
+                yield tool, {k: v for k, v in args.items() if k != key}
             # an int (a day count, a position) takes any whole number: swap it for a string
             yield tool, {**args, key: "zz" if isinstance(args[key], int) else 12345}
         yield tool, {**args, "client_id": str(uuid.uuid4())}
@@ -1464,11 +1479,11 @@ def nodes(value: Any) -> Iterator[tuple[Any, Any]]:
             yield from nodes(v)
 
 
-def malformed(rng: random.Random, args: Doc) -> Doc:
+def malformed(rng: random.Random, args: Doc, may_go: set[str]) -> Doc:
     """`args` with one to three random faults, each of which a tool's schema refuses wherever it
-    lands: a property dropped (all are required) or added (none is allowed), or a value swapped
-    for a fraction, a list of one or an object, which no property takes in its place. A block's
-    `props` are all optional: they get no drop, and its manifest refuses the rest."""
+    lands: a property dropped (but those that `may_go`) or added (none is allowed), or a value
+    swapped for a fraction, a list of one or an object, which no property takes in its place. A
+    block's `props` are all optional: they get no drop, and its manifest refuses the rest."""
     args = copy.deepcopy(args)
     for _ in range(rng.randint(1, 3)):
         inside = list(nodes(args))
@@ -1477,7 +1492,8 @@ def malformed(rng: random.Random, args: Doc) -> Doc:
         props = any(
             target is c[k] for c, k in inside if k in ("props", "sla", "table")
         )  # free-form, all optional (a rule table's `hit` too: the draft's validation checks it)
-        if fault == "drop" and not props and (own := [k for k in target if not k.startswith("zz")]):
+        own = [k for k in target if not k.startswith("zz") and k not in may_go]
+        if fault == "drop" and not props and own:
             del target[rng.choice(own)]  # never an added one: that would undo a fault
         elif fault == "swap" and inside:
             c, k = rng.choice(inside)
@@ -1512,16 +1528,17 @@ def sha(doc: Doc) -> str:
 
 
 class FakeDb:
-    """The vault engine: transactions that hold nothing (the draft's reads and writes are
-    patched in `held`)."""
+    """The vault engine: transactions that hold nothing but the people (the draft's reads and
+    writes are patched in `held`)."""
 
     def __init__(self) -> None:
         self.levels: list[int] = []  # the level of each membership of the department asked for
         self.people: dict[str, list[int]] = {}  # #332: the same, per department, when set
 
     @asynccontextmanager
-    async def begin(self) -> AsyncIterator[None]:
-        yield None
+    async def begin(self) -> AsyncIterator[SimpleNamespace]:
+        async with self.connect() as conn:
+            yield conn
 
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[SimpleNamespace]:
@@ -1549,7 +1566,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     state.ctx = SimpleNamespace(
         working=None,
         db=FakeDb(),
-        client=SimpleNamespace(slug="held"),
+        client=SimpleNamespace(slug="held", stage="live"),
         sources=None,
         operaton=SimpleNamespace(count_instances=count_instances, all_tasks=all_tasks),
     )
@@ -1589,7 +1606,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     state.checks = []  # #354: the proof records, as app.draft_checks holds them
 
     async def record_check(_conn: Any, sha: str, kind: str, flow: Any, script: Any,
-                           paths: Any, ok: bool, by: Any) -> None:  # fmt: skip
+                           paths: Any, ok: bool, by: Any, _release: str) -> None:  # fmt: skip
         state.checks.append(
             {"sha": sha, "kind": kind, "flow": flow, "paths": list(paths), "ok": ok}
         )
@@ -1599,6 +1616,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(drafts, "record_check", record_check)
     monkeypatch.setattr(drafts, "proved", proved)
+    monkeypatch.setattr(sandbox, "unavailable", lambda: asyncio.sleep(0, None))
     return state
 
 
@@ -1668,7 +1686,7 @@ def test_random_malformed_arguments_come_back_as_errors_and_change_nothing(
         # seeded per tool: a failing case comes back on a rerun, and a new tool moves no other's
         rng = random.Random(f"36 {tool}")
         for _ in range(20):
-            bad = malformed(rng, args)
+            bad = malformed(rng, args, optional(tool))
             result = call(held, tool, bad)
             assert result["ok"] is False and result["summary"], (tool, bad, result)
     assert held.doc == matrix_retail() and held.log == []
@@ -1717,6 +1735,32 @@ def test_remove_role_refused_while_used_names_the_uses(held: SimpleNamespace) ->
     assert [r["key"] for r in held.doc["org"]["roles"]] == ["cfo"]
 
 
+def test_the_overview_and_the_diff_cover_the_calendar_and_the_organisation(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 538: a read shows the calendar, regions and locale, as they apply when unset."""
+    data = call(held, "get_overview", {})["data"]
+    assert data["regions"] == []
+    assert data["calendar"] == {
+        "timezone": "Asia/Kolkata",
+        "weekly_off": ["sun"],
+        "region_field": None,
+    }
+    assert data["locale"] == {"currency": "INR", "number_format": "en-IN", "country": "IN"}
+    held.doc["org"]["calendar"] = {"weekly_off": ["fri"]}  # a 6-day week
+    held.doc["org"]["regions"] = [{"key": "north", "name": "North"}]
+    held.doc["org"]["roles"] = [{"key": "coo", "name": "COO", "department": "bd"}]
+    held.doc["flows"][0]["controls"] = {"withdraw": {"who": [{"role": "coo"}]}}
+    data = call(held, "get_overview", {})["data"]
+    assert data["calendar"]["weekly_off"] == ["fri"]
+    assert data["calendar"]["timezone"] == "Asia/Kolkata"
+    assert data["regions"] == [{"key": "north", "name": "North"}]
+    # nothing is live here: the organisation is told as new, the calendar against the default one
+    groups = {g["key"]: g["lines"] for g in call(held, "diff_vs_live", {})["data"]["groups"]}
+    assert "Role added: COO" in groups["people"] and "Region added: North" in groups["people"]
+    assert groups["deadlines"] == ["Working calendar: weekly days off Sunday → Friday"]
+
+
 def test_overview_lists_roles_and_their_uses(held: SimpleNamespace) -> None:
     assert call(held, "get_overview", {})["data"]["roles"] == []
     _cfo_signs(held)
@@ -1762,6 +1806,7 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
         "required_if": None,
         "lookup": None,
         "options_from": None,
+        "pick_from": None,
         "formula": "",
         "help": "",
         "unit": "",
@@ -1798,6 +1843,7 @@ def test_validate_draft_and_next_steps_name_a_missing_list_page_and_its_tool(
 ) -> None:
     """#350: the Sites page gone, the draft is still valid, but its gaps say what Publish will
     refuse and which tool closes it; next_steps gives the same gaps, errors first."""
+    held.ctx.client.stage = "rehearsal"  # unproved paths stop only Release there (issue 539)
     assert call(held, "next_steps", {})["gaps"][0]["severity"] == "warning"  # the template
     apps = held.doc["apps"]
     apps["pages"] = [p for p in apps["pages"] if p["key"] != "sites"]
@@ -2038,8 +2084,10 @@ def test_every_tool_schema_is_strict_and_names_no_client_or_tenant() -> None:
         for schema in objects:
             properties = schema.get("properties", {})
             assert schema["additionalProperties"] is False or not properties, d["name"]
-            if d["name"] != "set_flow_policy":  # its keys are optional, as it says
-                assert sorted(schema.get("required", [])) == sorted(properties), d["name"]
+            # a strict tool names every key; another's may be left out, and then has a default
+            left_out = set(properties) - set(schema.get("required", []))
+            assert not (d["strict"] and left_out), d["name"]
+            assert all("default" in properties[k] for k in left_out), d["name"]
             # reset_draft and import_fragment name the client they read a release from (#227), never
             # the one they edit: that is the console's or the MCP's `client_id`
             reads = d["name"] in ("reset_draft", "import_fragment")
@@ -2989,12 +3037,76 @@ def test_remove_stage_is_refused_while_a_kpi_or_a_block_names_it(held: SimpleNam
     for block, props in (
         ("welcome_hero", {"tiles": [{"label": "S", "stage": "scratch"}]}),
         ("trend_chart", {"measure": {"stage_done": "scratch"}}),
+        ("case_table", {"tabs": [{"kind": "in_stage", "stage": "scratch"}]}),
     ):
         held.doc["apps"]["pages"][0]["regions"]["main"].append({"block": block, "props": props})
         said = refused(held, "remove_stage", gone)
         assert f"{block} block on page '{held.doc['apps']['pages'][0]['key']}' names it" in said
         held.doc["apps"]["pages"][0]["regions"]["main"].pop()
     assert call(held, "remove_stage", sent("remove_stage", gone))["ok"]
+
+
+def test_remove_field_is_refused_listing_the_pages_that_show_it(held: SimpleNamespace) -> None:
+    """Issue 469: by each block's manifest, not a list of blocks kept here."""
+    before = copy.deepcopy(held.doc)
+    assert refused(held, "remove_field", {"key": "city"}) == (
+        "Field 'city' is used by: case_table block on page 'sites', case_header block on page"
+        " 'site'"
+    )
+    assert held.doc == before
+    main = held.doc["apps"]["pages"][0]["regions"]["main"]
+    main.append({"block": "trend_chart", "props": {"measure": {}, "planned_field": "address"}})
+    assert refused(held, "remove_field", {"key": "address"}) == (
+        "Field 'address' is used by: trend_chart block on page 'home'"
+    )
+
+
+def test_a_built_in_column_is_no_use_of_a_field_of_that_name(held: SimpleNamespace) -> None:
+    table = {"block": "case_table", "props": {"columns": ["title"], "subtitle_fields": ["code"]}}
+    held.doc["apps"]["pages"] = [{"key": "p", "layout": "standard", "regions": {"main": [table]}}]
+    assert tools._field_uses(held.doc, "title") == []  # the shell draws the case's title
+    assert tools._field_uses(held.doc, "code") == ["case_table block on page 'p'"]
+
+
+def test_a_renamed_field_says_where_its_label_shows(held: SimpleNamespace) -> None:
+    def said(label: str) -> str:
+        field = tools.FieldChanges.model_construct(key="city", label=label)
+        return tools.explain_field(held.doc, field)
+
+    assert said("Town") == (
+        "its new label shows in: case_table block on page 'sites', case_header block on page 'site'"
+    )
+    assert said(held.doc["fields"]["city"]["label"]) == ""
+    unknown = tools.FieldChanges.model_construct(key="nope", label="x")
+    assert tools.explain_field(held.doc, unknown) == ""  # the edit says there is no such field
+
+
+def test_a_block_with_a_wrong_name_is_refused_with_the_nearest(held: SimpleNamespace) -> None:
+    block = {**ARGS["place_block"], "page": "home", "region": "main", "block": "case_table"}
+    result = call(held, "place_block", {**block, "props": {"columns": ["code", "citty"]}})
+    assert result["ok"] is False
+    assert [e["message"] for e in result["errors"]] == [
+        "page 'home', region 'main': block 'case_table': 'citty' is not a field on the start form"
+        " of flow 'store_launch'; did you mean 'city'?"
+    ]
+
+
+def test_taking_a_field_off_the_start_form_names_the_blocks_showing_it(
+    held: SimpleNamespace,
+) -> None:
+    form = held.doc["flows"][0]["start"]["form"]
+    sections = copy.deepcopy(held.doc["forms"][form]["sections"])
+    for section in sections:
+        rows = [[c for c in row if c["field"] != "city"] for row in section["rows"]]
+        section["rows"] = [row for row in rows if row]
+    with pytest.raises(UnprocessableContent) as e:
+        drafts.patched(
+            held.doc, [{"op": "replace", "path": f"/forms/{form}/sections", "value": sections}]
+        )
+    on_pages = [x.message for x in e.value.errors if x.path.startswith("apps.")]
+    assert len(on_pages) == 3  # a column, the cards' subtitle and the case header
+    assert all("'city' is not a field on the start form" in m for m in on_pages)
+    assert "page 'site', region 'header': block 'case_header'" in on_pages[-1]
 
 
 def test_a_document_slot_does_not_reuse_a_documents_section_with_a_level_threshold(
@@ -3092,7 +3204,7 @@ def test_an_invalid_op_applies_nothing_and_names_its_index(held: SimpleNamespace
 
 def test_list_connectors_names_the_connections_without_url_or_secret(held: SimpleNamespace) -> None:
     found = call(held, "list_connectors", {})["data"]["connections"]
-    assert found == [{"key": "erp", "used_by": ["Vendor"], "set_up": True}]
+    assert found == [{"key": "erp", "used_by": ["Vendor"], "set_up": True, "test": None}]
 
 
 def test_list_brand_assets_gives_keys_and_alt_text_never_links(held: SimpleNamespace) -> None:
@@ -3104,10 +3216,9 @@ def test_list_brand_assets_gives_keys_and_alt_text_never_links(held: SimpleNames
     assert found == {"logo": True, "mark": False, "images": [{"key": "store", "alt": "The store"}]}
 
 
-def test_a_batch_refuses_remove_ops_reads_and_itself(held: SimpleNamespace) -> None:
+def test_a_batch_refuses_reads_and_itself(held: SimpleNamespace) -> None:
     for i, op in enumerate(
         [
-            {"tool": "remove_task", "args": {"task_id": "bd_upload_loi"}},
             {"tool": "get_task", "args": {"task_id": "bd_upload_loi"}},
             {"tool": "apply_batch", "args": {"label": "x", "ops": add_fields(1)}},
             {"tool": "undo_change", "args": {}},
@@ -3428,13 +3539,10 @@ def test_remove_subflow_use_detaches_it_and_names_what_runs_after(held: SimpleNa
     assert call(held, "remove_subflow_use", sent("remove_subflow_use", args))["ok"]
     assert "kyc_step" not in [s["key"] for s in held.doc["flows"][0]["stages"]]
     assert "kyc" in held.doc["subflows"]  # the sub-flow stays
-    # the only stage of a flow, a plain stage, an unknown key
-    only = call(
-        held,
-        "remove_subflow_use",
-        sent("remove_subflow_use", {"flow": "vendor", "key": "kyc_step"}),
-    )
-    assert only["ok"] is False and "only stage" in only["summary"]
+    # the only stage of a flow goes too (issue 536); not a plain stage, nor an unknown key
+    only = sent("remove_subflow_use", {"flow": "vendor", "key": "kyc_step"})
+    assert call(held, "remove_subflow_use", only)["ok"]
+    assert held.doc["flows"][1]["stages"] == []
     plain = call(
         held, "remove_subflow_use", sent("remove_subflow_use", {**args, "key": "bd_qualification"})
     )
@@ -3484,6 +3592,7 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
         "required_if": None,
         "lookup": None,
         "options_from": None,
+        "pick_from": None,
     }
     assert call(held, "add_field", sent("add_field", note))["ok"]
     assert held.doc["fields"]["noc_note"] == {
@@ -3495,6 +3604,61 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
     cleared = {k: v for k, v in note.items() if k != "type"} | {"help": ""}
     assert call(held, "update_field", sent("update_field", cleared))["ok"]
     assert "help" not in held.doc["fields"]["noc_note"]
+
+
+def picking(pick_from: Any) -> Doc:
+    """`add_field` arguments of a person field."""
+    empty = {"template_rows": [], "seed_from": "", "formula": "", "help": "", "unit": ""}
+    rules = dict.fromkeys(("validate", "visible_if", "required_if", "lookup", "options_from"))
+    named = {"key": "lead", "type": "user", "label": "Lead", "required": False, "options": []}
+    return {**named, **empty, **rules, "pick_from": pick_from}
+
+
+def test_a_person_field_is_limited_and_its_level_role_and_region_stay(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 508: add_field and update_field take pick_from; what it names can't be removed, and
+    follows a renumbering."""
+    call(held, "add_role", sent("add_role", {"key": "cfo", "name": "CFO", "department": None}))
+    regions = [{"key": "west", "name": "West"}, {"key": "east", "name": "East"}]
+    call(held, "set_regions", sent("set_regions", {"regions": regions}))
+    options = [{"id": r["key"], "label": r["name"]} for r in regions]
+    zone = {**picking(None), "key": "zone", "type": "select", "label": "Zone", "options": options}
+    assert call(held, "add_field", sent("add_field", zone))["ok"]
+    level = {"department": "design", "level": 1, "or_above": False}
+    entries = [{**level, "region_from": "zone"}, {"role": "cfo"}]
+    result = call(held, "add_field", sent("add_field", picking(entries)))
+    assert result["ok"], result
+    assert held.doc["fields"]["lead"]["pick_from"] == entries
+    assert "pick_from" not in held.doc["fields"]["zone"]
+
+    use = "field lead (who it may pick)"
+    assert use in refused(held, "remove_role", {"role": "cfo"})
+    assert use in refused(held, "remove_field", {"key": "zone"})
+    assert use in tools._department_uses(held.doc, "design")
+    assert use in tools._department_uses(held.doc, "design", 1)
+    assert use not in tools._department_uses(held.doc, "design", 2)
+    one = tools.Regions(**sent("set_regions", {"regions": regions[:1]}))
+    assert "zone" in tools.explain_regions(held.doc, one)
+    # exactly one level: a swap keeps its meaning, so the entry follows it
+    assert tools._threshold_uses(held.doc, "design") == []
+    held.doc["fields"]["lead"]["pick_from"][0].pop("level")
+    tools._renumber(held.doc, "design", {1: 2, 2: 1})
+    assert held.doc["fields"]["lead"]["pick_from"][0]["level"] == 2
+
+    changes = {k: v for k, v in picking([level]).items() if k != "type"}
+    assert call(held, "update_field", sent("update_field", changes))["ok"]
+    assert held.doc["fields"]["lead"]["pick_from"] == [level]
+    assert call(held, "update_field", sent("update_field", {**changes, "pick_from": None}))["ok"]
+    assert "pick_from" not in held.doc["fields"]["lead"]
+
+
+@pytest.mark.parametrize(
+    "entry", [{}, {"departmnt": "design"}, {"role": "cfo", "level": 1}, {"region_from": None}]
+)
+def test_a_malformed_pick_from_entry_is_refused(held: SimpleNamespace, entry: Doc) -> None:
+    said = refused(held, "add_field", picking([entry]))
+    assert "Field lead: pick_from is malformed" in said
 
 
 def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> None:
@@ -3516,6 +3680,7 @@ def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> N
         "required_if": None,
         "lookup": None,
         "options_from": None,
+        "pick_from": None,
     }
     result = call(held, "add_field", sent("add_field", gstin))
     assert result["ok"], result
@@ -3729,7 +3894,8 @@ def test_remove_flow_refuses_when_a_date_rule_names_it(held: SimpleNamespace) ->
     assert field["summary"] == "Field 'contract_end' is used by: date rule renewal"
     copied = call(held, "remove_field", {"key": "title", "draft_sha256": READ})
     assert copied["summary"] == (
-        "Field 'title' is used by: date rule renewal, schedule of vendor_onboarding"
+        "Field 'title' is used by: date rule renewal, schedule of vendor_onboarding,"
+        " case_header block on page 'vendor'"
     )
     last = call(held, "remove_flow", {"flow": "store_launch", "draft_sha256": READ})
     assert last["summary"] == (
@@ -4599,6 +4765,7 @@ CARPET_AREA = {
     "required_if": None,
     "lookup": None,
     "options_from": None,
+    "pick_from": None,
 }
 
 
@@ -4767,6 +4934,50 @@ def test_watch_event_and_broadcast_paths_have_scripts_and_a_run_proves_them(
     assert not {"watch:bud_high", "event:signed", "broadcast:store_launch:fssai:legal"} & left
 
 
+def test_every_way_through_is_listed_until_a_run_takes_it(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 490: a normal case leaves the trigger's "not met" path (AC1); once each listed path
+    was simulated, Proof has no gap (AC2)."""
+    held.doc = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == "qsr"))
+    ref = {"stage": "store_design", "step": "qsr_layout_review", "outcome": "approve"}
+    boq = {"id": "boq", "name": "BOQ",
+           "performer": {"department": "design", "level": 1, "or_above": False},
+           "form": None, "show": []}  # fmt: skip
+    drive = {"field": "drive_thru", "op": "is_true"}
+    for tool, args in [
+        (
+            "add_task",
+            {"flow": "store_launch", "stage": "store_design", "before": None, "task": boq},
+        ),
+        ("set_after", {"flow": "store_launch", "stage": "capex", "after": ["statutory", ref]}),
+        ("set_skip_if", {"task_id": "qsr_layout_review", "condition": drive}),
+    ]:
+        result = call(held, tool, sent(tool, args))
+        assert result["ok"], result
+    started = "capex:store_design:qsr_layout_review:approve"
+    trigger = f"trigger:store_launch:{started}"
+
+    def ran(**trace: Any) -> None:
+        fake_sandbox(monkeypatch, COMPLETED.model_copy(update=trace))
+        script = {"start": {}, "initiator_groups": [], "steps": []}
+        assert call(held, "simulate_case", {"flow": "store_launch", "script": script})["ok"]
+
+    ran(ways=["qsr_layout_review_skip:0"], triggers=[f"{started}:open"])
+    left = unproved(held)
+    assert f"{trigger}:not_met" in left and f"{trigger}:open" not in left
+    ran(ways=["qsr_layout_review_skip:1"], triggers=[f"{started}:not_met"])
+    assert f"{trigger}:not_met" not in unproved(held)
+    for script in call(held, "next_steps", {})["scripts"]:
+        [first, *_] = script["script"]["steps"]
+        step = sandbox.Traced(
+            task=first["task"], name="", groups=[], assignee=None, outcome=first["outcome"]
+        )
+        ran(steps=[step], case_status="open")
+    steps = call(held, "next_steps", {})
+    assert steps["scripts"] == [] and unproved(held) == []
+
+
 def test_a_failed_simulation_is_recorded_and_proves_nothing(
     held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -4895,7 +5106,7 @@ def test_the_list_page_takes_the_start_fields_as_columns(held: SimpleNamespace) 
     assert "view" not in table  # 10 stages: a table, not cards
     header = by_key["site"]["regions"]["header"][0]["props"]
     assert header == {"title_field": "site_name", "fields": ["city", "store_model"]}
-    assert [r for r in by_key["site"]["regions"]] == ["header", "overview", "tasks"]
+    assert [r for r in by_key["site"]["regions"]] == ["header", "overview", "tasks", "activity"]
     assert page_errors(held.doc) == []
 
 
@@ -5027,6 +5238,7 @@ def brief_item(i: str, state: str = "open", answer: str | None = None) -> Doc:
 
 def test_set_brief_upserts_by_id_is_logged_undoable_and_diffed(held: SimpleNamespace) -> None:
     undoable(held)
+    held.doc["brief"] = {"items": []}
     before = copy.deepcopy(held.doc)
     first = call(
         held, "set_brief", sent("set_brief", {"items": [brief_item("capex"), brief_item("audit")]})
@@ -5051,18 +5263,13 @@ def test_set_brief_upserts_by_id_is_logged_undoable_and_diffed(held: SimpleNames
 
 
 def test_an_open_brief_item_stops_publish_and_an_answered_one_doesnt(held: SimpleNamespace) -> None:
-    from zm_api import publish
-    from zm_api.errors import UnprocessableContent
-
     held.doc["brief"] = {"items": [brief_item("capex")]}
-    with pytest.raises(UnprocessableContent) as e:
-        publish._compile("pilot-local", held.doc, [], {}, gaps=True)
-    assert [x.path for x in e.value.errors or []] == ["brief.items[0]"]
-    assert "'capex'" in (e.value.errors or [])[0].message
-    assert "brief_open" in [g["rule"] for g in call(held, "next_steps", {})["gaps"]]
+    [gap] = [g for g in call(held, "next_steps", {})["gaps"] if g["rule"] == "brief_open"]
+    assert (gap["path"], gap["severity"], gap["stops"]) == ("brief.items[0]", "error", "publish")
+    assert "'capex'" in gap["message"]
     for state in ("answered", "default", "not_needed"):
         held.doc["brief"]["items"][0]["state"] = state
-        publish._compile("pilot-local", held.doc, [], {}, gaps=True)
+        assert "brief_open" not in [g["rule"] for g in call(held, "next_steps", {})["gaps"]]
 
 
 # --- #353: phases -----------------------------------------------------------------------------
@@ -5098,23 +5305,142 @@ def test_next_steps_for_a_flow_without_its_pages_is_phase_6_naming_add_object_vi
     assert "work on phase 6, Views" in steps["summary"]
 
 
+def stopped(held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """What Publish refuses on the draft, by path: its errors, then its checks."""
+    from zm_api import checks, publish
+    from zm_api.errors import UnprocessableContent
+
+    async def none(_conn: Any) -> Any:
+        return set()
+
+    monkeypatch.setattr(drafts, "proved_now", none)
+    try:
+        publish._compile("held", held.doc, [], {})
+        asyncio.run(checks.at_publish(None, held.ctx, held.doc, None))  # type: ignore[arg-type]
+    except UnprocessableContent as e:
+        return {x.path: x.message for x in e.errors or []} or {"": str(e)}
+    return {}
+
+
+@pytest.mark.usefixtures("real_checks")
+@pytest.mark.parametrize("stage", ["rehearsal", "live"])
+def test_an_empty_brief_stops_at_phase_1_and_publish_refuses_it(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    """Issue 539, AC1."""
+    quiet(monkeypatch)
+    held.ctx.client.stage = stage
+    held.doc["brief"] = {"items": []}
+    steps = call(held, "next_steps", {})
+    assert steps["phase"] == 1 and "work on phase 1, Brief" in steps["summary"]
+    assert "checks.brief_empty" in stopped(held, monkeypatch)
+
+
+@pytest.mark.usefixtures("real_checks")
+def test_a_page_naming_a_field_that_doesnt_exist_stops_the_views_phase_and_names_it(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 539, AC3: the draft isn't valid, so nobody can pass it."""
+    quiet(monkeypatch)
+    held.ctx.client.stage = "rehearsal"
+    case = next(p for p in held.doc["apps"]["pages"] if p["layout"] == "case")
+    header = next(b for b in case["regions"]["header"] if b["block"] == "case_header")
+    header["props"]["title_field"] = "site_nmae"
+    steps = call(held, "next_steps", {})
+    assert steps["phase"] == 6
+    [gap] = [g for g in steps["gaps"] if g["severity"] == "error"]
+    assert (gap["rule"], gap["tool"]) == ("page_name", "set_page")
+    assert "site_nmae" in gap["message"] and gap["path"].startswith("apps.pages")
+    assert "site_nmae" in " ".join(stopped(held, monkeypatch).values())
+
+
+@pytest.mark.usefixtures("real_checks")
+def test_a_passed_check_is_shown_with_its_reason_and_no_tool_passes_one(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from zm_api import checks
+
+    quiet(monkeypatch)
+    held.doc["brief"] = {"items": []}
+    [empty] = [g for g in call(held, "next_steps", {})["gaps"] if g["rule"] == "brief_empty"]
+    by = checks.Pass("Agreed by phone", OWNER, "Asha", datetime.now(UTC))
+    [gap] = [g for g in coverage(held.doc) if g.rule == "brief_empty"]
+    quiet(monkeypatch, checks.Kept(passes={gap.id: by}))
+    [now] = [g for g in call(held, "next_steps", {})["gaps"] if g["rule"] == "brief_empty"]
+    assert empty["severity"] == "error" and "passed" not in empty
+    assert (now["severity"], now["stops"], now["passed"]) == ("warning", None, "Agreed by phone")
+    assert {name for name in tools.TOOLS if "check" in name} == {
+        "check_publish",
+        "set_matrix_check",  # tunes the draft's matrix advice; a client's `stop` ignores it
+    }
+
+
+def quiet(monkeypatch: pytest.MonkeyPatch, kept: Any = None) -> None:
+    """The checks as they are, on a client database with only `kept` in it."""
+    from zm_api import checks
+
+    monkeypatch.setattr(checks, "load", lambda _conn: asyncio.sleep(0, kept or checks.Kept()))
+    monkeypatch.setattr(checks, "SOURCES", ())
+
+
 def test_with_nothing_stopping_publish_the_phase_is_null(held: SimpleNamespace) -> None:
+    held.ctx.client.stage = "rehearsal"
     steps = call(held, "next_steps", {})
     assert steps["phase"] is None and steps["ask"] == []
     assert "work on phase" not in steps["summary"]
 
 
-def test_unproved_paths_are_phase_7_warnings_beside_their_scripts(held: SimpleNamespace) -> None:
-    """#353 with #354: the proof gaps sit in phase 7 (Proof) as warnings, so they never make the
-    current phase; `scripts` still gives a skeleton for each."""
+@pytest.mark.parametrize(
+    ("stage", "severity", "phase"), [("live", "error", 7), ("rehearsal", "warning", None)]
+)
+def test_a_sandbox_that_cant_check_is_a_proof_gap_as_publish_takes_it(
+    held: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    severity: str,
+    phase: int | None,
+) -> None:
+    """Issue 531: it stops a live client's Proof phase; in rehearsal Publish goes on."""
+    monkeypatch.setattr(sandbox, "unavailable", lambda: asyncio.sleep(0, sandbox.DOWN))
+    held.ctx.client.stage = stage
+    steps = call(held, "next_steps", {})
+    [gap] = [g for g in steps["phases"][6]["gaps"] if g["rule"] == "sandbox_engine"]
+    assert (gap["severity"], gap["message"]) == (severity, sandbox.DOWN)
+    assert steps["phase"] == phase
+    assert (steps["gaps"][0]["rule"] == "sandbox_engine") == (severity == "error")  # errors first
+
+
+def test_check_publish_says_when_the_sandbox_cant_check(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def out(*_: Any, **__: Any) -> Any:
+        raise sandbox.Unavailable(sandbox.DOWN)
+
+    monkeypatch.setattr(sandbox, "check_release", out)
+    assert call(held, "check_publish", {}) == {"ok": False, "summary": sandbox.DOWN}
+
+
+@pytest.mark.parametrize(
+    ("stage", "severity", "stops", "phase"),
+    [("rehearsal", "warning", "release", None), ("live", "error", "publish", 7)],
+)
+def test_unproved_paths_are_phase_7_beside_their_scripts(
+    held: SimpleNamespace, stage: str, severity: str, stops: str, phase: int | None
+) -> None:
+    """#353 with #354 and issue 539: in rehearsal the proof gaps stop Release only, on a live
+    client Publish; `scripts` gives a skeleton for each."""
+    held.ctx.client.stage = stage
     steps = call(held, "next_steps", {})
     proof = steps["phases"][6]
     assert proof["name"] == "Proof"
     unproved_ids = {g["message"].split()[1] for g in proof["gaps"] if g["rule"] == "paths_proved"}
     assert "flow:store_launch:normal" in unproved_ids
-    assert all(g["severity"] == "warning" for g in proof["gaps"])
-    assert steps["phase"] is None
+    assert {(g["severity"], g["stops"]) for g in proof["gaps"]} == {(severity, stops)}
+    assert steps["phase"] == phase
     assert {s["id"] for s in steps["scripts"]} == unproved_ids
+    assert ("stopping Release" in steps["summary"]) == (stage == "rehearsal")
 
 
 def test_add_object_views_fills_an_empty_case_page_and_heads_a_headless_one(
@@ -5130,7 +5456,7 @@ def test_add_object_views_fills_an_empty_case_page_and_heads_a_headless_one(
     assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
     filled = held.doc["apps"]["pages"][at]
     assert [b["block"] for r in filled["regions"].values() for b in r] == [
-        "case_header", "case_fields", "case_tasks",
+        "case_header", "case_fields", "case_tasks", "case_comments",
     ]  # fmt: skip
     assert "flow_case_page" not in page_errors(held.doc)
     # a page with blocks but no header keeps them, under a new case_header
@@ -5139,6 +5465,7 @@ def test_add_object_views_fills_an_empty_case_page_and_heads_a_headless_one(
     regions = held.doc["apps"]["pages"][at]["regions"]
     assert [b["block"] for b in regions["header"]] == ["case_header"]
     assert regions["tasks"] == [{"block": "case_tasks"}]
+    assert "case_comments" in {b["block"] for r in regions.values() for b in r}  # issue 539
     assert "flow_case_page" not in page_errors(held.doc)
     again = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
     assert again["summary"] == "Nothing changed"

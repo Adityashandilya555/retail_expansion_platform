@@ -8,23 +8,15 @@ moves the case on (`handle_connector`). How it fails decides what happens next:
   incident;
 - `Refused` (set up wrong, or an answer that can't be used): an incident at once.
 
-`http_post` sends only to a URL a platform owner set in the console (`app.connections`): that list
-is the client's allow-list, since nothing in a workflow or a form can name a host. The name is
-resolved here, a private, loopback or link-local address is refused before any request, and the
-request goes to the address that was checked (so a second lookup can't answer differently), with
-the certificate still checked against the name. No redirect is followed.
+Every request to a connection goes through `zm_api.outbound`, the one guard on where it leads.
 """
 
 import asyncio
 import hashlib
-import hmac
 import io
-import ipaddress
 import json
 import random
 import re
-import socket
-import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -37,27 +29,16 @@ from xml.sax.saxutils import escape
 import httpx
 from sqlalchemy import text
 
-from zm_api import connections, files, hooks, preview_mock, releases, tasks
+from zm_api import connections, files, hooks, outbound, preview_mock, releases, tasks
 from zm_api.context import ClientContext
+from zm_api.outbound import TRY_AGAIN, Busy, Refused
 from zm_schema.connectors import PLACEHOLDER, input_fields
 from zm_schema.locale import format_money, format_number, locale_of
 from zm_schema.models import DEFAULT_LOCALE, Locale
 from zm_worker import invites
 
-TIMEOUT_S = 25
-"""A whole request, the name's lookup included."""
-MAX_ANSWER = 1_000_000
 DATA_REFUSED = {400, 409, 422}
 """The answers that say the data is wrong. 401, 403 or 404 say the connection is."""
-TRY_AGAIN = {408, 425, 429}
-
-
-class Refused(Exception):
-    """The step can't run as written: an incident with this reason, no retries."""
-
-
-class Busy(Exception):
-    """The other side can't answer now: try again. Its text is shown to client admins."""
 
 
 class DataRefused(Exception):
@@ -162,70 +143,10 @@ class Step:
 # --- http_post --------------------------------------------------------------------------------
 
 
-async def address_of(host: str, port: int) -> str:
-    """The public IPv4 address the host's name leads to; `Refused` when any of them isn't public.
-    ponytail: IPv4 only, as the worker's own network is; add IPv6 when an endpoint has nothing
-    else."""
-    loop = asyncio.get_running_loop()
-    try:
-        found = await loop.getaddrinfo(host, port, family=socket.AF_INET, type=socket.SOCK_STREAM)
-    except socket.gaierror as e:
-        raise Busy(f"{host} can't be found") from e
-    addresses = [str(info[4][0]) for info in found]
-    for a in addresses:
-        ip = ipaddress.ip_address(a)
-        if not ip.is_global or ip.is_multicast:
-            raise Refused(f"{host} isn't a public address: nothing was sent")
-    return addresses[0]
-
-
-def signed(connection: Mapping[str, Any], delivery: str, body: bytes) -> dict[str, str]:
-    """The headers that prove it is us, in the form `zm_api.hooks.authentic` checks."""
-    secret = str(connection["secret"])
-    if connection["kind"] == "bearer":
-        return {"authorization": f"Bearer {secret}", hooks.DELIVERY: delivery}
-    stamp = str(int(time.time()))
-    content = hooks.signed_content(stamp, delivery, body)
-    return {
-        hooks.TIMESTAMP: stamp,
-        hooks.DELIVERY: delivery,
-        hooks.SIGNATURE: "sha256=" + hmac.new(secret.encode(), content, hashlib.sha256).hexdigest(),
-    }
-
-
 async def post(connection: Mapping[str, Any], payload: Any, delivery: str) -> tuple[int, bytes]:
-    """The status and body of the endpoint's answer, read up to `MAX_ANSWER`."""
-    url = httpx.URL(connection["url"])
-    if problem := connections.url_problem(str(url)):
-        raise Refused(problem)
+    """The status and body of the endpoint's answer."""
     body = json.dumps(payload, ensure_ascii=False).encode()
-    try:
-        async with asyncio.timeout(TIMEOUT_S):
-            address = await address_of(url.host, url.port or 443)
-            headers = {
-                "host": url.netloc.decode(),
-                "content-type": "application/json",
-                **signed(connection, delivery, body),
-            }
-            async with (
-                httpx.AsyncClient(trust_env=False, timeout=TIMEOUT_S) as http,
-                http.stream(
-                    "POST",
-                    url.copy_with(host=address),
-                    content=body,
-                    headers=headers,
-                    follow_redirects=False,
-                    extensions={"sni_hostname": url.host},
-                ) as answer,
-            ):
-                read = bytearray()
-                async for chunk in answer.aiter_bytes():
-                    read += chunk
-                    if len(read) > MAX_ANSWER:
-                        raise Refused(f"{url.host} answered with more than 1 MB")
-                return answer.status_code, bytes(read)
-    except (httpx.HTTPError, TimeoutError) as e:
-        raise Busy(f"{url.host} didn't answer ({type(e).__name__})") from e
+    return await outbound.send("POST", connection, body, delivery)
 
 
 def why(answer: Any) -> str:

@@ -757,11 +757,18 @@
         "part": {
           "description": "Which part of the process the question is about.",
           "enum": [
+            "central_object",
+            "associated_objects",
+            "organisation",
+            "tasks",
+            "approvals",
+            "roles",
+            "deadlines",
+            "pages",
             "objects",
             "actors",
             "lifecycle",
             "steps",
-            "approvals",
             "conditions",
             "repeats",
             "time",
@@ -781,12 +788,14 @@
         },
         "state": {
           "default": "open",
-          "description": "`open` until the owner answers (`answered`), accepts the agent's default (`default`) or\nsays it doesn't apply (`not_needed`). An open item stops Publish.",
+          "description": "`open` until the owner answers (`answered`), accepts the agent's default (`default`) or\nsays it doesn't apply (`not_needed`). An open item stops Publish. `later`: wanted, but left\nfor a later release, or not something a draft can hold yet; it stops nothing. `example`: a\ntemplate's own words, which nobody has answered yet.",
           "enum": [
             "open",
             "answered",
             "default",
-            "not_needed"
+            "not_needed",
+            "later",
+            "example"
           ],
           "type": "string"
         },
@@ -1742,14 +1751,41 @@
         "pick_from": {
           "anyOf": [
             {
-              "$ref": "#/$defs/PickFrom"
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/PickFrom"
+                },
+                {
+                  "$ref": "#/$defs/PickRole"
+                },
+                {
+                  "$ref": "#/$defs/PickRegion"
+                },
+                {
+                  "items": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/$defs/PickFrom"
+                      },
+                      {
+                        "$ref": "#/$defs/PickRole"
+                      },
+                      {
+                        "$ref": "#/$defs/PickRegion"
+                      }
+                    ]
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              ]
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "user: who may be picked; unset, the department of the step it assigns, else anyone."
+          "description": "user: who may be picked, one entry or a list (anyone who fits any of them): a department's\nlevel, a role's holders, or the people in the case's region; unset, the department of the step\nit assigns, else anyone."
         },
         "multiple": {
           "default": false,
@@ -2131,6 +2167,7 @@
           "$ref": "#/$defs/Start"
         },
         "stages": {
+          "description": "Empty only in a draft (issue 536): Publish refuses a flow with no stage.",
           "items": {
             "oneOf": [
               {
@@ -2141,7 +2178,6 @@
               }
             ]
           },
-          "minItems": 1,
           "type": "array"
         },
         "repair_by": {
@@ -3746,7 +3782,7 @@
     },
     "PickFrom": {
       "additionalProperties": false,
-      "description": "Who a `user` field may pick (#221): members of `department` at `level` (or above).",
+      "description": "Members of `department` at `level` (or above), #221.",
       "properties": {
         "department": {
           "type": "string"
@@ -3758,13 +3794,56 @@
         },
         "or_above": {
           "default": true,
+          "description": "Also the levels above `level`; false: that level only.",
           "type": "boolean"
+        },
+        "region_from": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Issue 508: only those of them in the case's region, as `PickRegion` reads it."
         }
       },
       "required": [
         "department"
       ],
       "title": "PickFrom",
+      "type": "object"
+    },
+    "PickRegion": {
+      "additionalProperties": false,
+      "description": "Members of any department in the same region as the case (issue 508).",
+      "properties": {
+        "region_from": {
+          "description": "The `select` field that says the case's region: its option ids are the `org.regions` keys.\nWhile it is empty, nobody fits.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "region_from"
+      ],
+      "title": "PickRegion",
+      "type": "object"
+    },
+    "PickRole": {
+      "additionalProperties": false,
+      "description": "Whoever holds the role (issue 508).",
+      "properties": {
+        "role": {
+          "description": "An `org.roles` key.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "PickRole",
       "type": "object"
     },
     "PriorityRule": {
@@ -4788,6 +4867,7 @@
           "type": "array"
         },
         "tasks": {
+          "description": "Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none.",
           "items": {
             "oneOf": [
               {
@@ -4816,7 +4896,6 @@
               }
             ]
           },
-          "minItems": 1,
           "type": "array"
         },
         "sla_days": {

@@ -2,7 +2,7 @@
 
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -61,6 +61,47 @@ def no_pauses(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
 @pytest.fixture
 def real_uniques() -> None:
     """Asks `no_unique_rules` to leave `zm_api.uniques` as it is."""
+
+
+@pytest.fixture(scope="session", autouse=True)
+def refuses() -> Iterator[Any]:
+    """The build checks (issue 539) never refuse a Publish or a Release here: the tests' small
+    flows have no brief and no proof. For the session, since module fixtures publish too."""
+    from zm_api import checks
+
+    refuse = checks.refuse
+    checks.refuse = lambda *_: None
+    yield refuse
+    checks.refuse = refuse
+
+
+@pytest.fixture(autouse=True)
+def no_checks(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, refuses: Any
+) -> None:
+    """The fake databases hold no check settings, passes or roles."""
+    from zm_api import checks
+
+    if "real_checks" in request.fixturenames:
+        monkeypatch.setattr(checks, "refuse", refuses)
+        return
+    if request.node.get_closest_marker("integration"):
+        return
+
+    async def kept(_conn: object) -> checks.Kept:
+        return checks.Kept()
+
+    async def same(ctx: Any, _platform: object) -> Any:
+        return ctx
+
+    monkeypatch.setattr(checks, "load", kept)
+    monkeypatch.setattr(checks, "fresh", same)
+    monkeypatch.setattr(checks, "SOURCES", ())
+
+
+@pytest.fixture
+def real_checks() -> None:
+    """Asks `no_checks` to leave `zm_api.checks` as it is."""
 
 
 @pytest.fixture
@@ -140,7 +181,7 @@ def with_flow_pages(doc: dict[str, Any]) -> dict[str, Any]:
     apps = doc.setdefault("apps", {})
     pages, nav = apps.setdefault("pages", []), apps.setdefault("nav", [])
     for gap in coverage(doc):
-        if gap.severity != "error":
+        if gap.rule not in ("flow_list_page", "flow_case_page"):
             continue
         flow = doc["flows"][int(gap.path.removeprefix("flows[").removesuffix("]"))]["key"]
         if gap.rule == "flow_list_page" and not any(p["key"] == f"{flow}_list" for p in pages):
@@ -148,7 +189,10 @@ def with_flow_pages(doc: dict[str, Any]) -> dict[str, Any]:
             pages.append({"key": f"{flow}_list", "layout": "standard", "regions": {"main": main}})
             nav.append({"page": f"{flow}_list", "label": flow, "visible_to": ["*"]})
         elif gap.rule == "flow_case_page":
-            regions = {"header": [{"block": "case_header"}], "tasks": [{"block": "case_tasks"}]}
+            regions = {
+                "header": [{"block": "case_header"}],
+                "tasks": [{"block": "case_tasks"}, {"block": "case_comments"}],
+            }
             page = {"key": f"{flow}_case", "layout": "case", "flow": flow, "regions": regions}
             pages.append(page)
     return doc

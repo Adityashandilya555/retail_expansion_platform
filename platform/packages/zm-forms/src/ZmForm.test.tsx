@@ -7,7 +7,7 @@ import caEntry from "../../schema/tests/fixtures/fin_ca_entry.schema.json";
 import vendorRules from "../../schema/tests/fixtures/vendor_rules.schema.json";
 import { sampleAllocate as ALLOC, sampleApproval as APPR, sampleDdChecklist as DD } from "./samples";
 import { pickDate } from "./test/pickDate";
-import type { FormSchema } from "./validate";
+import { regionsTyped, type FormSchema } from "./validate";
 import { ZmForm, type ZmFormProps } from "./ZmForm";
 
 const CA = caEntry as FormSchema;
@@ -369,6 +369,35 @@ describe("user field", () => {
     await user.click(screen.getByRole("option", { name: /asha\.b@matrix\.test/ }));
     await user.click(screen.getByRole("button", { name: "Submit" }));
     expect(onSubmit).toHaveBeenCalledWith({ design_exec: "u-asha-b" });
+  });
+
+  const LIMITED = {
+    type: "object",
+    properties: {
+      zone: { type: "string", title: "Zone", "x-zm-type": "select", "x-zm-options": [{ id: "west", label: "West" }, { id: "east", label: "East" }] },
+      design_exec: { type: "string", title: "Design executive", "x-zm-type": "user", "x-zm-pick-from": [{ role: "cfo" }, { region_from: "zone" }] },
+    },
+    "x-zm-layout": [{ key: "s", title: "Who", rows: [[{ field: "zone" }], [{ field: "design_exec" }]] }],
+  } as unknown as typeof ALLOC;
+
+  test("a field limited to the case's region asks again as the region changes, and says what it waits for (issue 508)", async () => {
+    const loadPeople = vi.fn<Loader>(async (_, typed) => (typed?.[0] === "zone:west" ? PEOPLE : { department: "CFO", people: [], waits_for: "Zone" }));
+    const { user } = renderForm({ schema: LIMITED, loadPeople });
+    await waitFor(() => expect(screen.getAllByText("Fill in Zone to see who you can pick.").length).toBeGreaterThan(0)); // under the field, and in the list
+    expect(loadPeople).toHaveBeenCalledWith("design_exec", ["zone:"]);
+    await user.click(screen.getByLabelText("Zone", { selector: "input" }));
+    await user.click(await screen.findByRole("option", { name: "West" }));
+    await waitFor(() => expect(loadPeople).toHaveBeenLastCalledWith("design_exec", ["zone:west"]));
+    await waitFor(() => expect(screen.queryAllByText(/Fill in Zone/)).toEqual([]));
+    expect(loadPeople).toHaveBeenCalledTimes(2); // not on other keystrokes
+  });
+
+  test("what the form holds of the region: hidden is empty, and a lookup that fills it sends its pick", () => {
+    const schema = { ...LIMITED, properties: { ...LIMITED.properties, city: { type: "object", "x-zm-type": "lookup", "x-zm-lookup": { source: "list:cities", show: ["name"], fills: ["zone"] } } } } as unknown as typeof ALLOC;
+    const values = { zone: "west", city: { id: "row-1" } };
+    expect(regionsTyped(schema, "design_exec", values, new Set())).toEqual(["zone:west", "city:row-1"]);
+    expect(regionsTyped(schema, "design_exec", values, new Set(["zone"]))).toEqual(["zone:", "city:row-1"]);
+    expect(regionsTyped(ALLOC, "design_exec", values, new Set())).toEqual([]);
   });
 
   test("while loading the list says so; a search that matches nobody says that", async () => {
