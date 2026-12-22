@@ -464,8 +464,26 @@ def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
 UNREADABLE_WHY = "is an EL word or a name the engine sets"
 
 
-def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
-    errs: list[Error] = []
+def empty_errors(doc: WorkflowV1) -> list[Error]:
+    """Issue 536: each flow with no stage and each stage with no step. A draft may hold them while
+    it is built; nothing that is compiled may, since a case would have nowhere to go."""
+    errs = [
+        Error(join("flows", i, "stages"), f"flow '{flow.key}' has no stages: add at least one")
+        for i, flow in enumerate(doc.flows)
+        if not flow.stages
+    ]
+    holders = [(join("flows", i), flow.stages) for i, flow in enumerate(doc.flows)]
+    holders += [(join("subflows", key), list(sub.stages)) for key, sub in doc.subflows.items()]
+    return errs + [
+        Error(join(at, "stages", i, "tasks"), f"stage '{st.key}' has no steps: add at least one")
+        for at, stages in holders
+        for i, st in enumerate(stages)
+        if isinstance(st, Stage) and not st.tasks
+    ]
+
+
+def semantic_errors(doc: WorkflowV1, *, rules: bool = True, draft: bool = False) -> list[Error]:
+    errs: list[Error] = [] if draft else empty_errors(doc)
     err = lambda path, msg: errs.append(Error(path, msg))  # noqa: E731
     event_keys = {e.key for e in doc.events}
     event_sets = {e.key: {x.field for x in e.sets} for e in doc.events}

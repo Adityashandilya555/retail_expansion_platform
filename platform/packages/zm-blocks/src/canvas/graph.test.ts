@@ -73,6 +73,19 @@ describe("layout", () => {
     if (level === "steps") expect(boxes.filter((b) => b.kind === "step")).toHaveLength(drawn.length);
   });
 
+  it.each(LEVELS)("draws a stage with no step and a flow with no stage, as a draft may hold (%s)", (level) => {
+    const wf = read(edit(TASKS, []));
+    const bare = read(edit(["flows", 1, "stages"], []));
+    for (const doc of [wf, bare]) {
+      const { boxes, links } = layout(doc, level, new Set(), new Map());
+      const ids = new Set(boxes.map((b) => b.id));
+      expect(boxes.filter((b) => ![b.x, b.y, b.w, b.h].every(Number.isFinite) || b.w <= 0 || b.h <= 0)).toEqual([]);
+      expect(links.filter((l) => !ids.has(l.from) || !ids.has(l.to))).toEqual([]);
+    }
+    // the empty stage still stands between the start and the stage after it
+    if (level !== "flows") expect(layout(wf, level, new Set(), new Map()).links.map((l) => `${l.from}>${l.to}`)).toEqual(expect.arrayContaining(["start:site>site/one", expect.stringMatching(/^site\/one>site\/kyc/)]));
+  });
+
   it("puts a shared sub-flow's stages where it is used", () => {
     const [flow] = read(every).flows;
     expect(flow?.stages.map((s) => [s.key, s.after])).toEqual([["one", []], ["kyc", ["one"]], ["kyb", ["kyc"]], ["last", ["kyb"]]]);
