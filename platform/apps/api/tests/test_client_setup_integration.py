@@ -277,6 +277,7 @@ def draft() -> dict[str, Any]:
 def shop(session: Session) -> Iterator[dict[str, Any]]:
     """A client in rehearsal with a published release; `stage` moves it on."""
     clear()
+    vault_sql("qsr", "delete from app.memberships")  # people another file left hold levels
     cache_clear()
 
     async def make() -> tuple[uuid.UUID, str]:
