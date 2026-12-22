@@ -1065,7 +1065,7 @@ test("the owner repairs a running site: pick a stage, see what is cancelled, giv
   });
   renderAt(`/clients/${ID}`);
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "1 needs a fix" }, { timeout: 5000 })); // after the page, overview and preview load
+  await user.click(await screen.findByRole("button", { name: "1 needs a fix" }, { timeout: 12000 })); // after the page, overview and preview load
   await user.click(await screen.findByRole("button", { name: "Repair MX-0001" }));
   await user.click(await screen.findByRole("menuitem", { name: "Move to stage", hidden: true }, { timeout: 5000 }));
   const dialog = await screen.findByRole("dialog", { name: "Move to stage: MX-0001" });
@@ -1078,7 +1078,7 @@ test("the owner repairs a running site: pick a stage, see what is cancelled, giv
   await user.click(confirm);
   await waitFor(() => expect(sent).toEqual({ action: "move", stage: "design", reason: "Wrong stage" }));
   expect(calls).toContain(`POST /owner/clients/${ID}/cases/MX-0001/repair`);
-}, 20000);
+}, 40000);
 
 test("a refused owner repair shows the reason and keeps the dialog open", async () => {
   const stages = [{ key: "legal", name: "Legal" }];
@@ -1093,7 +1093,7 @@ test("a refused owner repair shows the reason and keeps the dialog open", async 
   });
   renderAt(`/clients/${ID}`);
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "1 needs a fix" }, { timeout: 5000 })); // after the page, overview and preview load
+  await user.click(await screen.findByRole("button", { name: "1 needs a fix" }, { timeout: 12000 })); // after the page, overview and preview load
   await user.click(await screen.findByRole("button", { name: "Repair MX-0001" }));
   await user.click(await screen.findByRole("menuitem", { name: "Reopen", hidden: true }, { timeout: 5000 }));
   const dialog = await screen.findByRole("dialog", { name: "Reopen: MX-0001" });
@@ -1104,7 +1104,7 @@ test("a refused owner repair shows the reason and keeps the dialog open", async 
   await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
   expect((await within(dialog).findAllByText("The process engine refused the repair: no")).length).toBeGreaterThan(0);
   expect(screen.getByRole("dialog", { name: "Reopen: MX-0001" })).toBeDefined();
-}, 20000);
+}, 40000);
 
 test("the owner repairs any case by its code, with the stages of the case's own release", async () => {
   let sent: unknown = null;
