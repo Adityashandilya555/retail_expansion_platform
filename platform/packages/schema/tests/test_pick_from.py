@@ -74,6 +74,10 @@ def test_one_entry_or_several_are_valid_and_compile_as_written(pick_from: Any) -
         ([], "", "at least 1 item"),
         ([{}], "[0].department", "required"),
         ([{"role": "lead", "department": "design"}], "[0].department", "not permitted"),
+        ("design", "", "valid dictionary"),
+        (7, "", "valid dictionary"),
+        ([None], "[0]", "valid dictionary"),
+        (["design"], "[0]", "valid dictionary"),
     ],
 )
 def test_an_entry_nobody_could_match_is_refused_at_its_path(

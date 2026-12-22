@@ -11,6 +11,7 @@ Each stage's steps are read as a graph, as the compiler wires them."""
 from __future__ import annotations
 
 import itertools
+import math
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -327,6 +328,14 @@ class _Graph:
         """The node a case passes when `step` is done."""
         return ("do", step) if step in self.jumpable else ("in", step)
 
+    def waits(self, node: Node) -> bool:
+        """Whether a case can rest at `node`: a step waits there for someone or something. A
+        task's skip rule and a rule step are passed at once."""
+        step = self.steps.get(node[1]) if len(node) > 1 else None
+        if isinstance(step, Task):
+            return node[0] in ("do", "appr")
+        return step is not None and not isinstance(step, RuleStep)
+
     def surely(self, step: str, node: Node) -> bool:
         """Whether every case at `node` did `step` before."""
         at = self.done(step)
@@ -350,11 +359,6 @@ def _walk(items: Iterable[Any]) -> Iterator[Any]:
             yield from _walk(it.steps)
         else:
             yield it
-
-
-def _stays_open(items: Iterable[Any]) -> bool:
-    """Whether some step of `items` waits for someone or something (a rule step doesn't)."""
-    return any(not isinstance(x, RuleStep) for x in _walk(items))
 
 
 class _Sets:
@@ -524,11 +528,15 @@ class _Reach:
         self, u: _Unit, steps: Sequence[Task], ats: list[str], ids: set[str], where: list[str]
     ) -> None:
         """Steps beside the stage's own: a watch's, or its cleanup."""
-        graph = _Graph(steps, [], self.sets)
-        self._prune(u, graph)
+        graph = self._alone(u, steps)
         seen = graph.reach()
         for t, at in zip(steps, ats, strict=True):
             self._dead_step(t, at, graph, seen, ids, where)
+
+    def _alone(self, u: _Unit, steps: Sequence[Task]) -> _Graph:
+        graph = _Graph(steps, [], self.sets)
+        self._prune(u, graph)
+        return graph
 
     def _run(self, u: _Unit) -> tuple[bool, bool]:
         """Whether the stage can run, and whether its `run_if` can skip it."""
@@ -614,10 +622,10 @@ class _Reach:
     def _ends(self, stage: Stage) -> bool:
         """Whether a reject or an exit watch can end the stage as `rejected`."""
         u = self.by_stage[id(stage)]
-        if any(w.then.end_stage for w in stage.watch):
-            return True
         if not self._run(u)[0]:
             return False
+        if any(w.then.end_stage for w in stage.watch):
+            return True
         self._prune(u, u.graph)
         seen = u.graph.reach()
         return any(
@@ -640,11 +648,15 @@ class _Reach:
                 continue
             stages = self.wf.subflows[s.use].stages if isinstance(s, SubflowUse) else [s]
             for x in stages:
-                if withdraw or any(w.then.close_case for w in x.watch):
-                    return True
                 other = self.by_stage[id(x)]
+                if not self._run(other)[0]:
+                    continue
                 self._prune(other, other.graph)
-                if self._run(other)[0] and CLOSE in other.graph.reach():
+                if (
+                    withdraw
+                    or any(w.then.close_case for w in x.watch)
+                    or CLOSE in other.graph.reach()
+                ):
                     return True
         return False
 
@@ -673,17 +685,20 @@ class _Reach:
         if ref.step not in u.graph.steps or not self._run(u)[0]:
             return False
         self._prune(u, u.graph)
-        ms = ("ms", ref.step)
-        if ms not in u.graph.reach():
+        ms, reached = ("ms", ref.step), u.graph.reach()
+        if ms not in reached:
             return False
-        if any(w.then.add_step for w in stage.watch):
-            return True
+        for w in stage.watch:
+            if w.then.add_step:
+                beside = self._alone(u, [w.then.add_step])
+                if any(beside.waits(n) for n in beside.reach()):
+                    return True
         if any(stage.key in b.stages for b in flow.broadcasts):
             return True
-        if _stays_open(u.graph.partners[ref.step]):
+        partners = {s.id for s in _walk(u.graph.partners[ref.step])}
+        if any(u.graph.waits(n) and n[1] in partners for n in reached):
             return True
-        later = {n[1] for n in u.graph.reach(ms) - {ms} if n[0] in ("in", "do", "appr")}
-        return _stays_open(s for k, s in u.graph.steps.items() if k in later)
+        return any(u.graph.waits(n) for n in u.graph.reach(ms))
 
     def _misses(self, stage: Stage, ref: StepRef) -> bool:
         """Whether the stage can end (or be skipped) without the step going its normal way on."""
@@ -810,13 +825,15 @@ class _Reach:
 
     def _groups(self, u: _Unit, tests: Sequence[Any]) -> list[Any]:
         """The initiator's groups, as far as the rules read them: at most one level of each
-        department they name, and one a flow's start allows."""
+        department they name, and one a flow's start allows. ValueError past `TRIES` of them."""
         read = {
             t.initiator_in if isinstance(t, InitiatorInRule) else t.initiator_at_least.department
             for t in tests
         }
         depts = sorted(read)
         picks = [[None, *(group_id(d, n) for n in self.levels[d])] for d in depts]
+        if math.prod(map(len, picks)) > TRIES:
+            raise ValueError("too many groups")
         allowed: list[Mapping[str, set[str]] | None] = []
         for f in u.users:
             for p in f.start.performers:
@@ -916,11 +933,12 @@ def _samples(key: str, f: FieldDef, tests: Sequence[FieldCondition]) -> list[Any
     if f.type == "yes_no":
         return [True, False]
     if f.type in TEXT:
-        if len(named) > 4:
+        if paired or len(named) > 4:
             raise ValueError("too many texts")
-        mixes = [" ".join(c) for n in range(2, len(named) + 1)
-                 for c in itertools.combinations(named, n)]  # fmt: skip
-        return ["\u2026", *named, *mixes]
+        # beside each text itself, one that holds it (or several) and is none of them
+        around = [f"\u2026{'\u2026'.join(c)}\u2026" for n in range(1, len(named) + 1)
+                  for c in itertools.combinations(named, n)]  # fmt: skip
+        return ["\u2026", *named, *around]
     if f.type == "select":
         if f.options_from is not None:
             return [*named, "\u2026"]
