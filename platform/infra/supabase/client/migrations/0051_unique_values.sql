@@ -1,6 +1,7 @@
 -- 0051: unique fields (#481). A flow's `unique` rules name fields no two cases may both hold (a
 -- site's CA code, an address + city). Each case's value of each rule is one row here, so the
--- database itself refuses a second holder, however two requests race. (0049 and 0050 are taken by
+-- database itself refuses a second holder, however two requests race. While a step waits for the
+-- engine, the case also has a row for each value it may end up with. (0049 and 0050 are taken by
 -- open work.) `rule` is `<flow>.<key>`; `fingerprint` the compared value's hash
 -- (`zm_schema.uniques`), of fixed length because an index can't hold a long address.
 create table app.unique_values (
@@ -8,8 +9,6 @@ create table app.unique_values (
   rule          text not null,
   fingerprint   text not null,
   case_id       uuid not null references app.cases (id) on delete cascade,
-  -- set while a step's submission waits for the engine: gone if it fails, cleared once committed
-  submission_id uuid references app.submissions (id) on delete cascade,
   -- another case held the value first: allowed by `on_clash: warn`, or already so when the rule
   -- was published. Whoever approves next accepts it, with a reason
   clash         boolean not null default false,
@@ -24,8 +23,6 @@ create table app.unique_values (
 create unique index unique_values_one_holder on app.unique_values (rule, fingerprint)
   where not clash;
 create index unique_values_same on app.unique_values (rule, fingerprint);
-create index unique_values_submission on app.unique_values (submission_id)
-  where submission_id is not null;
 
 -- the owner's "keep them" for cases that already clash under a rule about to be published, made
 -- in the owner console. `clashes` names exactly what was seen: a new clash asks again. Publish

@@ -1129,8 +1129,7 @@ async def start_imported(
     if p.plan.outcome == "open":
         engine_values["case_status"] = "open"
         engine_values["stage"] = ", ".join(stage_names[k] for k in p.plan.stages)
-    rules = rules_for(release.workflow, flow_key)
-    async with uniques.guard(ctx, rules, p.values, importer.id):  # #481
+    async with uniques.guard(ctx, flow_key, p.values, importer.id):  # #481
         pattern = flow["case_code"]["pattern"]
         code = tasks.case_code(pattern, await tasks._next_seq(ctx, tasks.counter_key(pattern)))
         definition = await ctx.operaton.definition_in(
