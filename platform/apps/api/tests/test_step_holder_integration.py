@@ -48,6 +48,13 @@ ANSWER = {"fssai_no": "10019022000001"}
 FORM = "zm:ppl_l1"
 
 
+@pytest.fixture(autouse=True)
+def env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replaces conftest's per-test key: the registry row is sealed with test_tasks' KEY."""
+    for k, v in env_vars().items():
+        monkeypatch.setenv(k, v)
+
+
 def workflow() -> dict[str, Any]:
     """people's one-stage flow with only its Legal L1 step, which any Legal level may start."""
     doc = people_workflow()
