@@ -109,7 +109,7 @@ test("#332: the Publish dialog lists the moves first, and a move with nowhere to
   await expectNoAxeViolations();
 });
 
-function publishing(overview: unknown) {
+function publishing(overview: unknown, checks: unknown[] = []) {
   const posted: unknown[] = [];
   const answers: Record<string, unknown> = {
     validate: [],
@@ -117,6 +117,7 @@ function publishing(overview: unknown) {
     decisions: [],
     "unique-clashes": [],
     moves: { moves: [], problems: [] },
+    checks: { checks, settings: [] },
     overview,
   };
   vi.stubGlobal(
@@ -259,4 +260,27 @@ test("issue 481: cases that already share a unique value wait for the owner, who
   await userEvent.setup().click(keep);
   await waitFor(() => expect(publish.disabled).toBe(false));
   expect(kept).toEqual([[`/owner/clients/${CLIENT}/draft/unique-clashes/store_launch.ca`, { groups: found.groups }]]);
+});
+
+const check = { rule: "paths_proved", title: "Paths not proved", phase: 7, phase_name: "Proof", stops: true, passable: true, problems: ["path a isn't simulated"], seen: "s", passed: [] };
+
+test("issue 539: a check that stops Publish blocks it and offers Pass; one that can't be passed has no Pass here", async () => {
+  const posted = publishing(overview, [check, { ...check, rule: "page_name", title: "Pages use names that don't exist", passable: false }]);
+  const dialog = await screen.findByRole("dialog", { name: "Publish v3?" });
+  expect(await within(dialog).findByText("path a isn't simulated")).toBeDefined();
+  expect(within(dialog).getAllByRole("button", { name: /^Pass:/ })).toHaveLength(1);
+  expect(within(dialog).queryByText("Pages use names that don't exist")).toBeNull(); // "Fix these first" has the draft's errors
+  expect((within(dialog).getByRole("button", { name: "Publish" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(posted).toEqual([]);
+});
+
+test("issue 539 with 531: an engine that can't check asks for its reason before the first try", async () => {
+  const out = { ...check, rule: "sandbox_engine", title: "The engine check can't run", passable: false, problems: ["The sandbox engine isn't answering"] };
+  const posted = publishing(overview, [out]);
+  const dialog = await screen.findByRole("dialog", { name: "Publish v3?" });
+  expect(await within(dialog).findByText("The sandbox engine isn't answering")).toBeDefined();
+  const user = userEvent.setup();
+  await user.type(within(dialog).getByRole("textbox", { name: "Why publish without the engine check?" }), "Launch is today");
+  await user.click(within(dialog).getByRole("button", { name: "Publish" }));
+  await waitFor(() => expect(posted).toEqual([{ move_running: true, without_sandbox: "Launch is today" }]));
 });

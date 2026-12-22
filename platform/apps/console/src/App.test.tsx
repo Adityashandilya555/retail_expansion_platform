@@ -50,6 +50,7 @@ const signedInApi = (routes: Record<string, Handler>) =>
     [`GET /owner/clients/${ID}/draft/decisions`]: () => json([]),
     [`GET /owner/clients/${ID}/draft/unique-clashes`]: () => json([]),
     [`GET /owner/clients/${ID}/draft/moves`]: () => json({ moves: [], problems: [] }),
+    [`GET /owner/clients/${ID}/checks`]: () => json({ checks: [], settings: [] }),
     [`GET /owner/clients/${ID}/migration`]: () => json({ to_version: null, releases: [] }),
     [`GET /owner/clients/${ID}/migration/moves`]: () => json([]),
     [`GET /owner/clients/${ID}/release-change`]: () => json({ to_version: null, older: [], change: null, moves: [] }),
@@ -423,6 +424,16 @@ test("issue 531: a release published without the engine check says why in the re
   const releases = await screen.findByRole("table", { name: "Releases" });
   expect(within(releases).getByRole("columnheader", { name: "Engine check" })).toBeDefined();
   expect(within(releases).getAllByText(/^Not run/).map((e) => e.textContent)).toEqual(["Not run: Launch is today"]);
+});
+
+test("issue 539: a release a check was passed for keeps who passed it and why in the releases list", async () => {
+  const passed = { step: "release" as const, rule: "paths_proved", title: "Paths not proved", summary: "1 path", problems: 1, reason: "Tried by hand", by_name: "Adi", passed_at: AT };
+  const release = { version: 1, deployment_id: "dep-1", published_at: AT, published_by: OWNER.id, checks_passed: [passed] };
+  signedInApi({ [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 1, releases: [release] })) });
+  renderAt(`/clients/${ID}`);
+  const releases = await screen.findByRole("table", { name: "Releases" });
+  expect(within(releases).getByRole("columnheader", { name: "Passed checks" })).toBeDefined();
+  expect(within(releases).getByText("Paths not proved (at Release to client): Tried by hand (Adi)")).toBeDefined();
 });
 
 test("publishing an unchanged draft says so, not as an error", async () => {

@@ -6,6 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { DataTable, notifyError } from "@zm/ui";
 import { useState, type FormEvent } from "react";
+import { StepChecks, useChecks } from "./Checks";
 import { Outbox } from "./Outbox";
 import { onWeb } from "./Preview";
 import { RehearsalConnectors } from "./RehearsalConnectors";
@@ -371,6 +372,9 @@ export function Release({ clientId }: { clientId: string }) {
     staleTime: 0,
   });
   const p = preview.data;
+  // issue 539: what stops the published release; one that couldn't load doesn't block, Release checks again
+  const checks = useChecks(clientId, "release", open);
+  const found = checks.data?.checks ?? [];
 
   async function release() {
     setBusy(true);
@@ -380,6 +384,7 @@ export function Release({ clientId }: { clientId: string }) {
       setOpen(false);
     } catch (e) {
       notifyError(message(e, "Couldn't release the client."));
+      await queries.invalidateQueries({ queryKey: ["checks", clientId] });
     } finally {
       setBusy(false);
     }
@@ -426,11 +431,12 @@ export function Release({ clientId }: { clientId: string }) {
           ) : (
             <Text size="sm">{preview.isError ? "Couldn't count what the rehearsal made." : "Counting what the rehearsal made…"}</Text>
           )}
+          <StepChecks clientId={clientId} step="release" checks={found} />
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button color="red" loading={busy} disabled={!p} onClick={() => void release()}>
+            <Button color="red" loading={busy} disabled={!p || checks.isFetching || found.some((c) => c.stops)} onClick={() => void release()}>
               Release
             </Button>
           </Group>
