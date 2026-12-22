@@ -18,11 +18,11 @@ import {
   type StatusTone,
   timeText,
 } from "@zm/ui";
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { Dock } from "./agent/Dock";
 import { Brand } from "./Brand";
-import { BuildChecks } from "./Checks";
+import { BuildChecks, type Place } from "./Checks";
 import { ClientCards } from "./ClientCards";
 import { EngineHistory } from "./EngineHistory";
 import { Attention } from "./Attention";
@@ -452,6 +452,17 @@ export function ClientPage() {
   const [tab, setTab] = useState<string | null>(applying ? "configure" : "overview");
   const [actions, setActions] = useState<HTMLDivElement | null>(null); // the dock's Undo, Preview and Publish go here
   const waiting = useId();
+  // issue 542: a link of Release to client; its section shows once its tab does
+  const [place, setPlace] = useState<Place | null>(null);
+  useEffect(() => {
+    const section = place?.id ? document.getElementById(place.id) : null;
+    section?.scrollIntoView({ block: "start" });
+    section?.focus({ preventScroll: true });
+  }, [place]);
+  const go = (to: Place) => {
+    setTab(to.tab);
+    setPlace({ ...to });
+  };
 
   if (client.isPending) return null;
   if (!client.data) {
@@ -578,7 +589,7 @@ export function ClientPage() {
             {c.status === "ready" && <KpiScopes clientId={id} />}
 
             {c.status === "ready" && (
-              <Stack gap="sm">
+              <Stack gap="sm" id="releases" tabIndex={-1}>
                 <Group justify="space-between">
                   <Title order={2} size="h3">
                     Releases
@@ -652,7 +663,7 @@ export function ClientPage() {
         </Tabs.Panel>
         {rehearsing && (
           <Tabs.Panel value="rehearsal">
-            <RehearsalTab clientId={id} workspaceCode={c.workspace_code} />
+            <RehearsalTab clientId={id} workspaceCode={c.workspace_code} go={go} />
           </Tabs.Panel>
         )}
         {/* the agent dock (#41); kept mounted, so a conversation survives a look at the overview */}

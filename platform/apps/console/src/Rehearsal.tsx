@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { DataTable, notifyError } from "@zm/ui";
 import { useState, type FormEvent } from "react";
-import { StepChecks, useChecks } from "./Checks";
+import { StepChecks, useChecks, type Go, type Place } from "./Checks";
 import { Outbox } from "./Outbox";
 import { onWeb } from "./Preview";
 import { RehearsalConnectors } from "./RehearsalConnectors";
@@ -23,7 +23,8 @@ export function openAs(workspaceCode: string, email: string): string {
   return onWeb(`/?${new URLSearchParams({ workspace: workspaceCode, email }).toString()}`);
 }
 
-export function RehearsalTab({ clientId, workspaceCode }: { clientId: string; workspaceCode: string }) {
+/** `go` opens the section of the client page where a check that stops Release is fixed (issue 542). */
+export function RehearsalTab({ clientId, workspaceCode, go }: { clientId: string; workspaceCode: string; go: Go }) {
   return (
     <Stack gap="xl">
       <Members clientId={clientId} workspaceCode={workspaceCode} />
@@ -31,7 +32,7 @@ export function RehearsalTab({ clientId, workspaceCode }: { clientId: string; wo
       <RehearsalConnectors clientId={clientId} />
       <Outbox clientId={clientId} />
       <RehearsalVersions clientId={clientId} />
-      <Release clientId={clientId} />
+      <Release clientId={clientId} go={go} />
     </Stack>
   );
 }
@@ -61,7 +62,7 @@ function Members({ clientId, workspaceCode }: { clientId: string; workspaceCode:
 
   const rows = members.data ?? [];
   return (
-    <Stack gap="sm">
+    <Stack gap="sm" id="members" tabIndex={-1}>
       <Group justify="space-between">
         <Title order={2} size="h3">
           Members
@@ -360,11 +361,12 @@ function AddMember({
 }
 
 /** Release to client (#363): the confirmation counts what goes; the worker then purges it and makes the client live. */
-export function Release({ clientId }: { clientId: string }) {
+export function Release({ clientId, go }: { clientId: string; go: Go }) {
   const queries = useQueryClient();
   const path = { params: { path: { client_id: clientId } } };
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [next, setNext] = useState<Place | null>(null); // opened once the dialog is gone and has given back the focus
   const preview = useQuery({
     queryKey: ["release-preview", clientId],
     queryFn: () => must(api.GET("/owner/clients/{client_id}/release/preview", path)),
@@ -405,7 +407,15 @@ export function Release({ clientId }: { clientId: string }) {
           Release…
         </Button>
       </Group>
-      <Modal opened={open} onClose={() => setOpen(false)} title="Release to client?">
+      <Modal
+        opened={open}
+        onClose={() => setOpen(false)}
+        onExitTransitionEnd={() => {
+          if (next) go(next);
+          setNext(null);
+        }}
+        title="Release to client?"
+      >
         <Stack gap="sm">
           {p ? (
             <>
@@ -431,7 +441,17 @@ export function Release({ clientId }: { clientId: string }) {
           ) : (
             <Text size="sm">{preview.isError ? "Couldn't count what the rehearsal made." : "Counting what the rehearsal made…"}</Text>
           )}
-          <StepChecks clientId={clientId} step="release" checks={found} />
+          {checks.isPending && <Text size="sm">Checking whether the client is ready…</Text>}
+          {checks.isError && <Text size="sm">Couldn&apos;t check whether the client is ready. Release checks again, and stops if it can&apos;t.</Text>}
+          <StepChecks
+            clientId={clientId}
+            step="release"
+            checks={found}
+            go={(to) => {
+              setNext(to);
+              setOpen(false);
+            }}
+          />
           <Group justify="flex-end">
             <Button variant="default" onClick={() => setOpen(false)}>
               Cancel
