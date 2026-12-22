@@ -68,6 +68,7 @@ def test_every_kind_of_path_is_listed_once() -> None:
     assert ids(draft()) == [
         "flow:buy:normal",
         "reject:ask:end_stage",
+        "send_back:ask:ask",
         "approval:ask:1:above",
         "approval:ask:1:below",
         "decision:buy:s1:pick:0",
@@ -97,9 +98,23 @@ def test_the_templates_paths() -> None:
         return ids(json.loads((TEMPLATES / key / "workflow.json").read_text()))
 
     assert of("blank") == ["flow:main:normal"]
-    assert of("qsr") == ["flow:store_launch:normal", "reject:qsr_licences:close_case"]
-    assert of("matrix-retail") == [
+    assert of("qsr") == [
         "flow:store_launch:normal",
+        "outcome:qsr_site_signoff:send_back",
+        "outcome:qsr_site_signoff:reject",
+        "reject:qsr_licences:close_case",
+        "send_back:qsr_licences:qsr_licences",
+        "outcome:qsr_layout_review:send_back",
+        "send_back:qsr_capex:qsr_capex",
+    ]
+    matrix = of("matrix-retail")
+    assert len(matrix) == 38
+    assert [i for i in matrix if not i.startswith("outcome:")] == [
+        "flow:store_launch:normal",
+        "skip:bd_review_draft:skipped",
+        "skip:bd_review_draft:done",
+        "route:legal_licensing:0",
+        "route:legal_licensing:otherwise",
         "lane:store_launch:nso:nso_signoff_lanes:0",
         "lane:store_launch:nso:nso_signoff_lanes:1",
     ]
@@ -137,9 +152,10 @@ def test_paths_proved_lists_what_no_run_took_as_warnings() -> None:
     doc = json.loads((TEMPLATES / "qsr" / "workflow.json").read_text())
     assert not [g for g in coverage(doc) if g.rule == "paths_proved"]  # no record asked for
     found = [g for g in coverage(doc, set()) if g.rule == "paths_proved"]
-    assert [(g.severity, g.tool) for g in found] == [("warning", "simulate_case")] * 2
+    assert [(g.severity, g.tool) for g in found] == [("warning", "simulate_case")] * 7
     assert "flow:store_launch:normal" in found[0].message and found[0].path == "flows[0]"
-    left = [g for g in coverage(doc, {"flow:store_launch:normal"}) if g.rule == "paths_proved"]
+    proved = set(ids(doc)) - {"reject:qsr_licences:close_case"}
+    left = [g for g in coverage(doc, proved) if g.rule == "paths_proved"]
     assert [g.message for g in left] == [
         "path reject:qsr_licences:close_case isn't simulated on this draft"
     ]

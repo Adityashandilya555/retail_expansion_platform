@@ -16,6 +16,17 @@ passed, each step's outcome, the case's status). Ids:
   broadcast keys are unique only within a flow;
 - `withdraw:<flow>`: a case of a flow with `controls.withdraw` was withdrawn (#405). Hold has no
   path: it compiles to nothing, so running it proves nothing about the draft;
+- `outcome:<task>:<outcome>`: a button that sends the case somewhere other than the next step
+  (issue 490);
+- `route:<task>:<n>` (or `:otherwise`): a data route of a task without buttons (with some, the
+  engine never reads it);
+- `skip:<task>:skipped|done`: a step's skip rule held, or didn't;
+- `stage:<scope>:<stage>:runs|skipped`: a stage's `run_if` held, or didn't (`<scope>`: the flow, or
+  `subflows.<key>`);
+- `send_back:<task>:<to>`: an approver sent the case back to that step;
+- `trigger:<flow>:<stage>:<from>:<step>[:<outcome>]:open|not_met`: a stage that waits for a step of
+  another (#409) started while that one was still open, or because it ended without the step going
+  its normal way on;
 - `connector:<id>:done`, and `connector:<id>:refused` only for a step with `on_error` (the
   sandbox refuses `refused` otherwise);
 - `reject:<task>:<on_reject>`: an approval rejected (`close_case`, `end_stage` or the task the
@@ -23,6 +34,8 @@ passed, each step's outcome, the case's status). Ids:
 - `approval:<task>:<n>:above|below`: a conditional approval step (`when`) needed, or not;
 - `rule:<table>:<n>`: row n (from 1) of a rule table a rule step uses (#389), proved only by a
   `test_rule_table` record, never by a case's run. Its script is that tool's arguments.
+
+A way no case can take isn't listed (`zm_schema.reach`): a draft could never be finished.
 
 The engine names activities as the compiler does: a step by its id, an approval step by
 `approvals.step_ids`, its `when` gateway `<step>_when`. Reads the document defensively, as
@@ -37,6 +50,7 @@ from typing import Any
 from zm_schema.approvals import step_ids
 from zm_schema.errors import join
 from zm_schema.models import FieldDef, RuleTable, Stage, WorkflowV1
+from zm_schema.reach import dead, trigger_id
 from zm_schema.rules import table_problems
 from zm_schema.semantics import stage_fills, watch_start, watched_fields
 from zm_schema.versioning import SchemaVersionError, upgrade
@@ -61,6 +75,11 @@ class Run:
     """Wait events that ended, not cancelled: a timer that fired, a message received (#391)."""
     broadcasts: Collection[str] = ()
     """Each broadcast's step opened, as `<key>:<stage>` (#391)."""
+    ways: Collection[str] = ()
+    """The ways taken out of a skip rule's, a route's or a `run_if`'s gateway, as
+    `<gateway>:<n>`, n from 0 as the compiler writes them (issue 490)."""
+    triggers: Collection[str] = ()
+    """How each step trigger started its stage: the path's id without `trigger:<flow>:`."""
 
 
 @dataclass(frozen=True)
@@ -195,10 +214,17 @@ def paths(doc: Doc) -> list[PathDef]:
         tables: list[str] = []
         events = _event_fields(doc)
         for where, scope, stage in _stages(doc, {**flow, "_index": fi}):
+            found += _run_if(key, scope, where, stage, auto, _users(doc, scope, key))
             found += _items(key, scope, f"{where}.tasks", stage.get("tasks"), auto, script, events)
             tables += _rules_used(stage.get("tasks"))
             for wi, w in enumerate(_list(stage.get("watch"))):
                 found += _watch(key, join(where, "watch", wi), _dict(w), script)
+                step = _dict(_dict(w).get("then")).get("add_step")
+                at = join(where, "watch", wi, "then.add_step")
+                found += _task(key, at, _dict(step), auto, script)
+            for ci, step in enumerate(_list(stage.get("cleanup"))):
+                found += _task(key, join(where, "cleanup", ci), _dict(step), auto, script)
+        found += _triggers(key, join("flows", fi), flow, auto)
         fired = _flow_watches(doc, key) if _list(flow.get("watch")) else set()
         for wi, w in enumerate(_list(flow.get("watch"))):
             if wi in fired:
@@ -221,7 +247,131 @@ def paths(doc: Doc) -> list[PathDef]:
             found += _rule_rows(doc, key, table)
         for p in found:
             seen.setdefault(p.id, p)
-    return list(seen.values())
+    gone = dead(doc)
+    return [p for p in seen.values() if p not in gone]
+
+
+def _users(doc: Doc, scope: str, flow: str) -> set[str]:
+    """The flows whose cases run a stage of `scope`: its own, or each one using the sub-flow."""
+    if not scope.startswith("subflows."):
+        return {flow}
+    sub = scope.removeprefix("subflows.").rsplit(":", 1)[0]
+    return {
+        k
+        for f in map(_dict, _list(doc.get("flows")))
+        if (k := _str(f.get("key"))) is not None
+        and any(_dict(s).get("use") == sub for s in _list(f.get("stages")))
+    }
+
+
+def _run_if(
+    flow: str,
+    scope: str,
+    at: str,
+    stage: Mapping[str, Any],
+    auto: dict[str, Any],
+    users: Collection[str],
+) -> list[PathDef]:
+    """Issue 490: a conditional stage run, and skipped."""
+    key, when = _str(stage.get("key")), stage.get("run_if")
+    if key is None or when is None:
+        return []
+    return [
+        PathDef(
+            f"stage:{scope}:{end}",
+            flow,
+            join(at, "run_if"),
+            f"Set the values so that stage '{key}' {says}: {when}.",
+            auto,
+            lambda r, way=f"run_{key}:{n}": r.flow in users and way in set(r.ways),
+        )
+        for n, (end, says) in enumerate((("runs", "runs"), ("skipped", "is skipped")))
+    ]
+
+
+def _triggers(flow: str, at: str, doc: Mapping[str, Any], auto: dict[str, Any]) -> list[PathDef]:
+    """Issue 490: each step a stage waits for (#409), both ways the wait can end."""
+    out: list[PathDef] = []
+    for si, stage in enumerate(map(_dict, _list(doc.get("stages")))):
+        for ai, ref in enumerate(map(_dict, _list(stage.get("after")))):
+            key, source, step = (
+                _str(x) for x in (stage.get("key"), ref.get("stage"), ref.get("step"))
+            )
+            if key is None or source is None or step is None:
+                continue
+            outcome = _str(ref.get("outcome"))
+            tid = trigger_id(flow, key, source, step, outcome)
+            chosen = f" ({outcome})" if outcome else ""
+            for end, hint in (
+                ("open", f"Do '{step}'{chosen}, approvals included, while another step of stage"
+                 f" '{source}' is still open: stage '{key}' starts."),
+                ("not_met", f"End stage '{source}' (or skip it) without '{step}'{chosen} going"
+                 " its normal way on: skip it, reject it or take another way."),
+            ):  # fmt: skip
+                pid = f"{tid}:{end}"
+                out.append(
+                    PathDef(
+                        pid,
+                        flow,
+                        join(at, "stages", si, "after", ai),
+                        hint,
+                        auto,
+                        lambda r, pid=pid: (
+                            r.flow == flow and pid.split(":", 2)[2] in set(r.triggers)
+                        ),
+                    )
+                )
+    return out
+
+
+def _task(
+    flow: str,
+    at: str,
+    t: Mapping[str, Any],
+    auto: dict[str, Any],
+    script: Callable[..., dict[str, Any]],
+) -> list[PathDef]:
+    """A task's ways: its skip rule, buttons, routes and approvals."""
+    sid = _str(t.get("id"))
+    if sid is None:
+        return []
+    out: list[PathDef] = []
+
+    def way(pid: str, where: str, hint: str, gateway: str, n: int) -> None:
+        took = f"{gateway}:{n}"
+        out.append(PathDef(pid, flow, where, hint, auto, lambda r: took in set(r.ways)))
+
+    if (rule := t.get("skip_if")) is not None:
+        at_ = join(at, "skip_if")
+        way(f"skip:{sid}:skipped", at_, f"Set the values so that '{sid}' is skipped: {rule}.",
+            f"{sid}_skip", 1)  # fmt: skip
+        way(f"skip:{sid}:done", at_, f"Set the values so that '{sid}' isn't skipped: {rule}.",
+            f"{sid}_skip", 0)  # fmt: skip
+    outcomes = [_dict(o) for o in _list(t.get("outcomes"))]
+    for oi, o in enumerate(outcomes):
+        oid, to = _str(o.get("id")), _str(o.get("to"))
+        if oid is None or to is None:
+            continue
+        out.append(
+            PathDef(
+                f"outcome:{sid}:{oid}",
+                flow,
+                join(at, "outcomes", oi),
+                f"Complete the steps before '{sid}' one by one, then choose `{oid}`"
+                f" (goes to {to}).",
+                script(_step(sid, oid)),
+                lambda r, oid=oid: (sid, oid) in set(r.outcomes),
+            )
+        )
+    routes = [] if outcomes else [_dict(r) for r in _list(t.get("route"))]
+    for ri, route in enumerate(routes):
+        way(f"route:{sid}:{ri}", join(at, "route", ri),
+            f"Complete '{sid}' with values that send the case to '{route.get('to')}':"
+            f" {route.get('when')}.", f"{sid}_gw", ri)  # fmt: skip
+    if routes:
+        way(f"route:{sid}:otherwise", join(at, "route"),
+            f"Complete '{sid}' with values no route takes.", f"{sid}_gw", len(routes))  # fmt: skip
+    return out + _approval(flow, at, sid, _dict(t.get("approval")), auto, script)
 
 
 def _event_fields(doc: Doc) -> dict[str, dict[str, Any]]:
@@ -557,7 +707,7 @@ def _items(
                     )
                 )
         elif sid and "performer" in it:  # a task
-            out += _approval(flow, at, sid, _dict(it.get("approval")), auto, script)
+            out += _task(flow, at, it, auto, script)
     return out
 
 
@@ -638,6 +788,20 @@ def _approval(
                 f"Complete the steps before '{ids[0]}' one by one, then reject it.",
                 script(_step(ids[0], "reject")),
                 lambda r, mine=mine: any(t in mine and o == "reject" for t, o in r.outcomes),
+            )
+        )
+    back = approval.get("send_back_to") or task
+    for to in [back] if isinstance(back, str) else [b for b in _list(back) if _str(b)]:
+        # one target is the button `send_back`; a list, one button per target (#52)
+        said = "send_back" if isinstance(back, str) else f"send_back__{to}"
+        out.append(
+            PathDef(
+                f"send_back:{task}:{to}",
+                flow,
+                join(at, "approval"),
+                f"Complete the steps before '{ids[0]}' one by one, then choose `{said}`.",
+                script(_step(ids[0], said)),
+                lambda r, said=said: any(t in ids and o == said for t, o in r.outcomes),
             )
         )
     for n, (aid, link) in enumerate(zip(ids, chain, strict=True)):
