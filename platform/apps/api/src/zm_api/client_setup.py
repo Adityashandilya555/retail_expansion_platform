@@ -568,10 +568,12 @@ async def propose_people(
             }
             await _propose(conn, "person", row.id, p.email.lower(), payload, owner)
     page = console_page(f"/clients/{row.id}")
+    names = ", ".join(p.name for p in a.people)
+    where = f"at {page}" if page else "on the client page of the owner console"
     return {
         "ok": True,
-        "summary": f"Proposed: {', '.join(p.name for p in a.people)}. No account and no email"
-        f" until an owner confirms each {f'at {page}' if page else 'on the client page of the owner console'}",
+        "summary": f"Proposed: {names}. No account and no email until an owner confirms each"
+        f" {where}",
         "url": page,
     }
 
