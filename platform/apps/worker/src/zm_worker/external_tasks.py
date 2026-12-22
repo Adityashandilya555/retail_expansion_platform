@@ -115,6 +115,8 @@ def child_result(state: str | None, status: str | None) -> str | None:
         return status
     if status is not None and status.startswith("closed:"):
         return "rejected"
+    if status == "closed":  # a person closed it (#526): its work was given up, not refused
+        return "withdrawn"
     return "withdrawn" if state == "EXTERNALLY_TERMINATED" else None
 
 

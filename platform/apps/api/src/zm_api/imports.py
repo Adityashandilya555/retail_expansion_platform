@@ -11,7 +11,7 @@
 The import is a wizard: upload (the parsed rows are kept on `app.imports`), map columns and
 statuses, a dry run that writes nothing and says per row what will happen, then the import, run
 in batches (`POST .../run` until `done`) so a long sheet never runs in one request. A sites import
-can be undone while none of its cases has had a step submitted since.
+can be undone while none of its cases has had a step submitted since; in rehearsal, always.
 
 Placing a case at its stage: the main process starts before each current stage's call activity
 (`startInstructions`), with `m_<stage>` = done for every finished stage and one token on each
@@ -42,7 +42,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import lists, people, releases, sheets, tasks, uniques
+from zm_api import endings, lists, people, releases, sheets, tasks, uniques
 from zm_api.auth import Membership
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
 from zm_api.errors import ApiError, Conflict, FormInvalid, NotFound, UnprocessableContent
@@ -1328,7 +1328,7 @@ would delete them too)."""
 async def undo(ctx: ClientContext, batch: Batch, uid: UUID) -> int:
     """Remove a sites import's cases, their values and process instances; a list import's rows are
     deactivated (a case may have picked one). 409 once a case has had work: a step done, a comment,
-    a correction, a file, a reassignment or a link."""
+    a correction, a file, a reassignment or a link; in rehearsal its cases go all the same."""
     if batch.kind == "people":
         raise Conflict("People can't be un-invited in a batch: deactivate them on the People page")
     if batch.status == "undone":
@@ -1363,10 +1363,17 @@ async def undo(ctx: ClientContext, batch: Batch, uid: UUID) -> int:
                 {"c": [c.id for c in cases]},
             )
         ).scalar_one()
-    if worked:
+    if ctx.client.stage == "rehearsal":  # #526: nothing in it is real, worked on or not
+        for c in cases:
+            try:
+                await endings.delete_case(ctx, c.code)
+            except NotFound:
+                pass  # deleted meanwhile
+    elif worked:
         raise Conflict(f"{worked} of its cases have had steps done since: it can't be undone")
-    for c in cases:
-        await _remove_instance(ctx, c.process_instance_id, c.code)
+    else:
+        for c in cases:
+            await _remove_instance(ctx, c.process_instance_id, c.code)
     async with ctx.db.begin() as conn:
         await conn.execute(text("delete from app.cases where import_id = :i"), {"i": batch.id})
         await conn.execute(  # a sample batch's list rows (#360); a sheet's sites import has none
@@ -1645,9 +1652,9 @@ async def run(import_id: UUID, ctx: ClientCtx, uid: UserId) -> ProgressOut:
 
 @routes.post("/{import_id}/undo")
 async def undo_import(import_id: UUID, ctx: ClientCtx, uid: UserId) -> lists.Count:
-    """Remove what the import made, while nothing has been done on it since; who undid it and
-    when are kept on the import. Refused while a batch of it is importing; the next batch then
-    finds it undone and stops."""
+    """Remove what the import made, while nothing has been done on it since (in rehearsal, whatever
+    was done); who undid it and when are kept on the import. Refused while a batch of it is
+    importing; the next batch then finds it undone and stops."""
     async with ctx.db.begin() as lock:
         await _hold(lock, import_id, "This import is importing rows: undo it once they're in")
         batch = await _batch(lock, import_id)

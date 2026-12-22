@@ -439,7 +439,9 @@ def title(workflow: Mapping[str, Any], case: Mapping[str, Any], event: Mapping[s
         "stage_started": f"{code}: {stage} started",
         "stage_completed": f"{code}: {stage} completed",
         "case_completed": f"{code} is complete",
-        "case_withdrawn": f"{code} was withdrawn",
+        "case_withdrawn": f"{code} was closed"
+        if (event["payload"] or {}).get("closed")
+        else f"{code} was withdrawn",
         "due_soon": f"Due soon: {name} ({code})",
         "escalated": f"Escalated to you: {name} ({code})",
         "mentioned": f"You were mentioned on {code}",

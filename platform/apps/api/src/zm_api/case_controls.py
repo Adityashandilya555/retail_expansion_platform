@@ -38,7 +38,7 @@ Engine = OperatonClient
 
 _log = logging.getLogger(__name__)
 
-Control = Literal["withdraw", "hold"]
+Control = Literal["withdraw", "hold", "close"]
 ON_HOLD = "case_on_hold"
 """The main instance's variable while the case is held."""
 HELD = "The case is on hold"

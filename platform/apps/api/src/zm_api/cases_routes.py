@@ -12,6 +12,7 @@ from zm_api import (
     cases,
     comments,
     corrections,
+    endings,
     field_history,
     hooks,
     preview,
@@ -214,6 +215,8 @@ class CaseDetail(CaseRow):
     can_withdraw: bool = False
     """The user may withdraw the open case: `POST /app/cases/{code}/withdraw` (issue 220)."""
     withdraw_reason_required: bool = False
+    can_close: bool = False
+    """The user may close the case: `POST /app/cases/{code}/close` (issue 526)."""
     can_hold: bool = False
     start_rules: bool = False
     """The flow has start rules (issue 394): `GET /app/cases/{code}/start-rules` lists the ones the
@@ -286,6 +289,7 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         can_correct=detail.can_correct,
         can_withdraw=detail.can_withdraw,
         withdraw_reason_required=detail.withdraw_reason_required,
+        can_close=detail.can_close,
         can_hold=detail.can_hold,
         start_rules=detail.start_rules,
         receivable=detail.receivable,
@@ -330,6 +334,23 @@ async def post_withdraw(
     `controls.withdraw` admits the user, 422 at `reason` when it needs one, 409 when the case has
     already ended."""
     return await case_controls.withdraw(ctx, uid, code, body)
+
+
+@routes.get("/cases/{code}/close/preview")
+async def preview_close(code: str, ctx: ClientCtx, uid: UserId) -> endings.ClosePreviewOut:
+    """What closing the case would do: the open steps that go and the clean-up that would run;
+    changes nothing. 403 unless the flow's `controls.close` admits the user, 409 once it ended."""
+    return await endings.preview(ctx, uid, "client", code)
+
+
+@routes.post("/cases/{code}/close")
+async def post_close(
+    code: str, body: endings.CloseIn, ctx: ClientCtx, uid: UserId
+) -> endings.CloseOut:
+    """Close the case with a reason (issue 526): every open task goes and it ends as closed, after
+    its finished stages' clean-up steps unless they are skipped. 403 unless the live release's
+    `controls.close` admits the user, 409 when the case has already ended."""
+    return await endings.close(ctx, uid, "client", code, body)
 
 
 @routes.get("/cases/{code}/start-rules")
