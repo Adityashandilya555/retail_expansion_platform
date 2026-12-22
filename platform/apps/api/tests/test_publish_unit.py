@@ -50,6 +50,7 @@ def test_release_json_is_stable_and_changes_with_a_form_label() -> None:
 def test_blocks_used_lists_each_placed_block_once() -> None:
     ui = compile(migrate(matrix_retail()), "pilot-local").ui
     assert publish.blocks_used(ui) == {
+        "case_comments": None,
         "case_fields": None,
         "case_header": None,
         "case_table": None,

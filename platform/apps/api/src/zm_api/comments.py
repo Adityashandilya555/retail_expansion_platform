@@ -59,7 +59,7 @@ class CommentIn(_Model):
     task_id: str | None = None
     """An open task of the case: the comment belongs to it. Absent: a comment on the case."""
     mentions: list[UUID] = Field(default=[], max_length=MAX_LISTED)
-    """People who can see the case (at most 20); they are told once notifications exist."""
+    """People who can see the case (at most 20); each gets a notice that opens the comment."""
     file_ids: list[UUID] = Field(default=[], max_length=MAX_LISTED)
     """Confirmed uploads of yours (at most 20), attached to the comment."""
 

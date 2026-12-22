@@ -542,6 +542,9 @@ def _link(event: Mapping[str, Any], case: Mapping[str, Any]) -> str:
         return ATTENTION
     if event["kind"] == missing_details.OPENED:  # #424: the request's own page
         return f"/app/missing-details/{(event['payload'] or {}).get('id')}"
+    comment = (event["payload"] or {}).get("comment") if event["kind"] == "mentioned" else None
+    if comment is not None:  # issue 470: the case page opens its comments at this one
+        return f"/app/cases/{case['code']}?comment={int(comment)}"
     return f"/app/cases/{case['code']}"
 
 

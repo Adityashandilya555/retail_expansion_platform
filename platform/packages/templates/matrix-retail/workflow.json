@@ -2897,6 +2897,11 @@
             {
               "block": "case_tasks"
             }
+          ],
+          "activity": [
+            {
+              "block": "case_comments"
+            }
           ]
         }
       }

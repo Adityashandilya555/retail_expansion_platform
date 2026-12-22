@@ -34,6 +34,17 @@ def test_blank_validates_and_compiles() -> None:
 
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.parent.name)
+def test_every_case_page_places_case_comments(path: Path) -> None:
+    """Issue 470: step comments show nowhere else once the step is submitted, and a mention's
+    notice opens the case at the comment, so each case page places the case's whole thread."""
+    doc = json.loads(path.read_text())
+    cases = [p for p in doc["apps"]["pages"] if p["layout"] == "case"]
+    assert cases
+    for page in cases:
+        assert page["regions"]["activity"] == [{"block": "case_comments"}], page["key"]
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.parent.name)
 def test_template_is_a_valid_workflow(path: Path) -> None:
     doc = json.loads(path.read_text())
     assert validate(doc) == []

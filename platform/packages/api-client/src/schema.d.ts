@@ -4960,7 +4960,7 @@ export interface components {
             file_ids: string[];
             /**
              * Mentions
-             * @description People who can see the case (at most 20); they are told once notifications exist.
+             * @description People who can see the case (at most 20); each gets a notice that opens the comment.
              * @default []
              */
             mentions: string[];
