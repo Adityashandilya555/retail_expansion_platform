@@ -960,6 +960,26 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         },
     ),
     (
+        "set_junk",
+        {
+            "flow": "store_launch",
+            "junk": None,
+            "delete": {
+                "who": [{"department": "bd", "level": 2, "or_above": True}],
+                "second_person": True,
+                "after_days": None,
+            },
+            "owner_confirmed": True,
+        },
+        lambda d: d["flows"][0]["controls"],
+        {
+            "delete": {
+                "who": [{"department": "bd", "level": 2, "or_above": True}],
+                "second_person": True,
+            }
+        },
+    ),
+    (
         "set_flow_controls",
         {
             "flow": "store_launch",
@@ -5375,16 +5395,43 @@ def test_who_may_archive_and_who_may_close_keep_one_another() -> None:
         "archive": None,
         "restore": {"who": [{"role": "cfo"}], "admins": False, "when": None},
     }
-    for name, args in (("set_flow_controls", closing), ("set_archiving", archiving)):
+    cfo = {"who": [{"role": "cfo"}], "second_person": False, "after_days": None}
+    junk = {"flow": "f", "junk": None, "delete": cfo, "owner_confirmed": True}
+    for name, args in (
+        ("set_junk", junk),
+        ("set_flow_controls", closing),
+        ("set_archiving", archiving),
+        ("set_junk", junk),
+    ):
         tool = tools.TOOLS[name]
         assert tool.edit is not None
         doc = jsonpatch.apply_patch(doc, tool.edit(doc, tool.args.model_validate(args | sha)))
     assert doc["flows"][0]["controls"] == {
         "close": {"who": [{"role": "cfo"}]},
         "restore": {"who": [{"role": "cfo"}], "admins": False},
+        "delete": {"who": [{"role": "cfo"}], "second_person": False},
     }
     off = {"flow": "f", "archive": None, "restore": None}
     tool = tools.TOOLS["set_archiving"]
     assert tool.edit is not None
     doc = jsonpatch.apply_patch(doc, tool.edit(doc, tool.args.model_validate(off | sha)))
-    assert set(doc["flows"][0]["controls"]) == {"close"}
+    assert set(doc["flows"][0]["controls"]) == {"close", "delete"}
+
+
+def test_naming_who_deletes_needs_the_owners_word_and_a_client_never_does() -> None:
+    """Issue 556."""
+    from zm_api import flow_requests
+    from zm_api.errors import UnprocessableContent
+
+    tool = tools.TOOLS["set_junk"]
+    assert tool.edit is not None
+    cfo = {"who": [{"role": "cfo"}], "second_person": True, "after_days": None}
+    args = {"draft_sha256": "0" * 64, "flow": "f", "junk": None, "owner_confirmed": False}
+    doc: dict[str, Any] = {"flows": [{"key": "f"}]}
+    with pytest.raises(UnprocessableContent, match="can't be undone"):
+        tool.edit(doc, tool.args.model_validate({**args, "delete": cfo}))
+    nobody = {**args, "delete": {**cfo, "who": []}, "owner_confirmed": True}
+    with pytest.raises(UnprocessableContent, match="Name who"):
+        tool.edit(doc, tool.args.model_validate(nobody))
+    assert tool.edit(doc, tool.args.model_validate({**args, "delete": None})) == []
+    assert "set_junk" not in flow_requests.TOOLS

@@ -232,6 +232,8 @@ class CaseDetail(CaseRow):
     archived: ArchivedState | None = None
     """Set while the case is archived (issue 555): it is in no list, and nothing of it can be done
     until it is restored."""
+    junked: bool = False
+    """It is in Junk (issue 556): it has to be taken out before it can be restored."""
     can_archive: bool = False
     """The user may archive the case as it is now: `POST /app/cases/{code}/archive`."""
     can_restore: bool = False
@@ -310,6 +312,7 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         withdraw_reason_required=detail.withdraw_reason_required,
         can_close=detail.can_close,
         archived=None if detail.archived is None else detail.archived.__dict__,
+        junked=detail.junked,
         can_archive=detail.can_archive,
         can_restore=detail.can_restore,
         can_hold=detail.can_hold,

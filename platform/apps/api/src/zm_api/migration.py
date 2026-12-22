@@ -568,7 +568,7 @@ class _Case:
 async def _cases(conn: AsyncConnection, below: int, codes: Iterable[str] | None) -> list[_Case]:
     sql = (
         "select id, code, flow_key as flow, release_version, started_version,"
-        " process_instance_id from app.cases where release_version < :v"
+        " process_instance_id from app.cases where release_version < :v and deleting_at is null"
     )
     params: dict[str, Any] = {"v": below}
     if codes is not None:

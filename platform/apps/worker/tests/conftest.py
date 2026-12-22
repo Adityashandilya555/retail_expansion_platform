@@ -1,7 +1,9 @@
+from collections import Counter
+
 import pytest
 
 import zm_worker.__main__ as worker_main
-from zm_api import archives, pauses
+from zm_api import archives, junk, pauses
 from zm_worker import away, external_tasks, history_size, relay, schedules
 
 
@@ -45,8 +47,13 @@ def no_archives(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     async def nothing(*_: object) -> int:
         return 0
 
+    async def counted(*_: object) -> Counter[str]:
+        return Counter()
+
     monkeypatch.setattr(pauses, "of_instances", none)
     monkeypatch.setattr(archives, "sweep", nothing)
+    monkeypatch.setattr(junk, "sweep", nothing)  # nor one in Junk (#556)
+    monkeypatch.setattr(junk, "carry_on", counted)
 
 
 @pytest.fixture(autouse=True)

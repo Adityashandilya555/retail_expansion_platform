@@ -252,8 +252,14 @@ async def _unarchive(
 ) -> None:
     """An archived case (issue 555) an owner closes, whose clean-up steps have to be done."""
     await conn.execute(
-        text("update app.cases set archived_at = null, archive_state = null where id = :c"),
+        text(
+            "update app.cases set archived_at = null, archive_state = null, junked_at = null"
+            " where id = :c"
+        ),
         {"c": case.id},
+    )
+    await conn.execute(  # and a deletion somebody asked for (issue 556) lapses
+        text("delete from app.case_deletions where case_id = :c"), {"c": case.id}
     )
     await record_control(conn, case.id, "restore", "Its clean-up has to be done", by, by_kind)
 
@@ -300,7 +306,7 @@ async def _record(
 async def record_control(
     conn: AsyncConnection,
     case_id: UUID,
-    action: Literal["close", "change_flow", "archive", "restore"],
+    action: Literal["close", "change_flow", "archive", "restore", "junk", "unjunk"],
     reason: str | None,
     by: UUID | None,
     by_kind: Kind,
@@ -395,19 +401,25 @@ async def delete_case(ctx: ClientContext, code: str) -> None:
 
 
 async def _tell_parents(ctx: ClientContext, conn: AsyncConnection, case: tasks.Case) -> None:
-    """A stage that waits for this case goes on, as when it was withdrawn: the link the worker
-    would tell it by goes with the case. One that isn't waiting yet, or any more, misses it: in a
-    rehearsal its stage can be skipped, or it deleted too."""
+    """A stage that waits for this case goes on, as when it was withdrawn. One that isn't waiting
+    yet is told later, by the worker: the link outlives the case (0058)."""
     waiting = await conn.execute(
         text(
-            "select step, parent_instance_id, result from app.case_links"
+            "select id, step, parent_instance_id, result from app.case_links"
             " where child_case_id = :c and wait and notified_at is null"
         ),
         {"c": case.id},
     )
     for r in waiting.all():
         told = {f"{r.step}_result": r.result or "withdrawn"}
-        await ctx.operaton.correlate(child_done_message(r.step), r.parent_instance_id, told)
+        sent = await ctx.operaton.correlate(child_done_message(r.step), r.parent_instance_id, told)
+        await conn.execute(
+            text(
+                "update app.case_links set result = coalesce(result, 'withdrawn'),"
+                " notified_at = case when :sent then now() end where id = :i"
+            ),
+            {"sent": bool(sent), "i": r.id},
+        )
 
 
 async def erase_files(ctx: ClientContext, code: str, keys: list[str]) -> None:
@@ -420,14 +432,21 @@ async def erase_files(ctx: ClientContext, code: str, keys: list[str]) -> None:
 
 
 async def _forget_timers(conn: AsyncConnection, code: str) -> None:
-    """The reminder records of its steps (0022, 0034), which name engine tasks, not the case."""
-    for table, column in (("sla_notices", "operaton_task_id"), ("sla_adjusted", "operaton_id")):
+    """The reminder records of its steps and timers (0022, 0034), which name engine tasks and
+    jobs, not the case."""
+    of_case = "join operaton.act_hi_procinst p on p.id_ = {} where p.business_key_ = :code"
+    tasks_ = f"select t.id_ from operaton.act_hi_taskinst t {of_case.format('t.proc_inst_id_')}"
+    jobs = (
+        "select j.job_id_ from operaton.act_hi_job_log j"
+        f" {of_case.format('j.process_instance_id_')}"
+    )
+    for table, column in (
+        ("sla_notices", "operaton_task_id"),
+        ("sla_adjusted", "operaton_id"),
+        ("task_group_moves", "task_id"),
+    ):
         await conn.execute(
-            text(
-                f"delete from app.{table} where {column} in (select t.id_"
-                " from operaton.act_hi_taskinst t join operaton.act_hi_procinst p"
-                " on p.id_ = t.proc_inst_id_ where p.business_key_ = :code)"
-            ),
+            text(f"delete from app.{table} where {column} in ({tasks_} union {jobs})"),
             {"code": code},
         )
 

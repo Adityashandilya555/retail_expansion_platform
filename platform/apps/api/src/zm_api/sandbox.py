@@ -1016,6 +1016,13 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
             asks = control.get("reason_required") or kind == "close"  # a close always asks
             why = " with a reason" if asks else ""
             lines.append(f"A case may be {verb} by {who}{why}.")
+    delete = (flow.get("controls") or {}).get("delete")
+    if delete:  # issue 556
+        who = ", ".join(_who(p, fields, names) for p in delete["who"])
+        second = " once a second of them agrees" if delete.get("second_person") else ""
+        days = delete.get("after_days")
+        alone = f"; by itself after {days} days there" if days else ""
+        lines.append(f"A case in Junk may be deleted for good by {who}{second}{alone}.")
     for r in flow.get("unique") or []:  # #481
         what = " + ".join((fields.get(f) or {}).get("label") or f for f in r["fields"])
         others = f", {', '.join(r['across'])} cases included" if r.get("across") else ""
