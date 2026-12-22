@@ -1870,8 +1870,10 @@ def test_a_step_whose_details_keep_failing_to_save_holds_the_case_until_retried(
                 assert counts[world.slugs["pilot"]]["commit_failed"] == 1
                 assert vault_sql("pilot", status, site["id"]) == [("completed", n)]
         logged = [r.getMessage() for r in caplog.records if r.name == "zm_api.tasks"]
+        # caplog keeps the whole test's records: the submit's own line once, then one per pass
         assert [m for m in logged if code in m] == [
-            f"couldn't save the details of case {code}, pass {n}" for n in (1, 2, 3)
+            f"couldn't save the details of case {code} after the engine took the step",
+            *(f"couldn't save the details of case {code}, pass {n}" for n in (1, 2, 3)),
         ]
 
         (mine,) = attention("bd1")
