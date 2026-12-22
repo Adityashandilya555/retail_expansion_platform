@@ -195,6 +195,11 @@
       },
       "AppUi": {
         "properties": {
+          "archive": {
+            "default": false,
+            "title": "Archive",
+            "type": "boolean"
+          },
           "client": {
             "$ref": "#/components/schemas/UiClient"
           },
@@ -384,6 +389,151 @@
           }
         },
         "title": "ApproveIn",
+        "type": "object"
+      },
+      "ArchiveIn": {
+        "properties": {
+          "reason": {
+            "description": "Shown on the Archive page and in the case's activity.",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "ArchiveIn",
+        "type": "object"
+      },
+      "ArchiveOut": {
+        "properties": {
+          "archived": {
+            "title": "Archived",
+            "type": "boolean"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "archived"
+        ],
+        "title": "ArchiveOut",
+        "type": "object"
+      },
+      "ArchivedOut": {
+        "properties": {
+          "archived_at": {
+            "format": "date-time",
+            "title": "Archived At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: archived by itself, some days after it ended.",
+            "title": "By Name"
+          },
+          "can_restore": {
+            "title": "Can Restore",
+            "type": "boolean"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "description": "How it ended; `open`: it still ran, and is paused.",
+            "enum": [
+              "open",
+              "closing",
+              "completed",
+              "closed",
+              "withdrawn"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "flow",
+          "title",
+          "status",
+          "archived_at",
+          "by_name",
+          "reason",
+          "can_restore"
+        ],
+        "title": "ArchivedOut",
+        "type": "object"
+      },
+      "ArchivedState": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: archived by itself, some days after the case ended.",
+            "title": "By Name"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "at",
+          "by_name",
+          "reason"
+        ],
+        "title": "ArchivedState",
         "type": "object"
       },
       "AskIn": {
@@ -1288,6 +1438,23 @@
       },
       "CaseDetail": {
         "properties": {
+          "archived": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArchivedState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set while the case is archived (issue 555): it is in no list, and nothing of it can be done\nuntil it is restored."
+          },
+          "can_archive": {
+            "default": false,
+            "description": "The user may archive the case as it is now: `POST /app/cases/{code}/archive`.",
+            "title": "Can Archive",
+            "type": "boolean"
+          },
           "can_close": {
             "default": false,
             "description": "The user may close the case: `POST /app/cases/{code}/close` (issue 526).",
@@ -1309,6 +1476,12 @@
             "default": false,
             "description": "The user may repair the case: move it to a stage, skip one, reopen it. `POST\n/app/cases/{code}/repair`.",
             "title": "Can Repair",
+            "type": "boolean"
+          },
+          "can_restore": {
+            "default": false,
+            "description": "The user may bring the archived case back: `POST /app/cases/{code}/restore`.",
+            "title": "Can Restore",
             "type": "boolean"
           },
           "can_withdraw": {
@@ -4420,6 +4593,8 @@
               "withdrawn",
               "closed",
               "flow_changed",
+              "archived",
+              "restored",
               "held",
               "resumed",
               "escalated",
@@ -6280,6 +6455,12 @@
       },
       "LinkedCase": {
         "properties": {
+          "archived": {
+            "default": false,
+            "description": "It is archived (issue 555): in no list, its page still opens.",
+            "title": "Archived",
+            "type": "boolean"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -9473,6 +9654,25 @@
         "title": "RequestedFlow",
         "type": "object"
       },
+      "RestoreIn": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "RestoreIn",
+        "type": "object"
+      },
       "ReviewDetail": {
         "properties": {
           "after": {
@@ -10629,6 +10829,12 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "paused_seconds": {
+            "default": 0,
+            "description": "How long the case stood still since the stage started (issue 555): leave it out of the days\nin the stage.",
+            "title": "Paused Seconds",
+            "type": "integer"
           },
           "started_at": {
             "anyOf": [
@@ -15375,6 +15581,47 @@
         ]
       }
     },
+    "/app/archive": {
+      "get": {
+        "description": "The archived cases the user may see, last archived first, with who archived each, when and\nwhy. Empty for someone no flow lets archive or restore.",
+        "operationId": "get_archive_app_archive_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ArchivedOut"
+                  },
+                  "title": "Response Get Archive App Archive Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Truncated": {
+                "description": "`true`: more than 500 are archived."
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Archive",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/cases": {
       "get": {
         "description": "Every case of the client (newest first, up to 500) with its stage states. `status` is the\nlifecycle; `status_key` a business status of the flow (S3-33). Under a preview token (#42):\nmock cases of the draft (S3-42).",
@@ -15581,6 +15828,59 @@
           }
         },
         "summary": "Get Case",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/archive": {
+      "post": {
+        "description": "Take the case out of every list, queue, search and open count, with a reason; nothing of it\nis deleted. 403 unless the live release's `controls.archive` admits the user, 409 for a case\nthat still runs when the flow archives ended cases only.",
+        "operationId": "post_archive_app_cases__code__archive_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Archive",
         "tags": [
           "app"
         ]
@@ -16414,6 +16714,59 @@
           }
         },
         "summary": "Preview Repair",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/restore": {
+      "post": {
+        "description": "Bring an archived case back as it was, its deadlines later by the time it was away. 403\nunless the live release's `controls.restore` admits the user, 422 when another case took one\nof its unique values meanwhile.",
+        "operationId": "post_restore_app_cases__code__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Restore",
         "tags": [
           "app"
         ]

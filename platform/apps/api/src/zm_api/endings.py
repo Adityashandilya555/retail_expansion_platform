@@ -197,8 +197,9 @@ async def preview(ctx: ClientContext, actor: UUID, kind: Kind, code: str) -> Clo
 
 
 async def close(ctx: ClientContext, actor: UUID, kind: Kind, code: str, body: CloseIn) -> CloseOut:
-    """Close the case for someone who may: 404/403 as `_for`, 409 once it has ended."""
-    await _for(ctx, actor, kind, code)
+    """Close the case for someone who may: 404/403 as `_for`, 409 once it has ended or while it is
+    archived."""
+    tasks.refuse_archived(await _for(ctx, actor, kind, code))
     return await end_case(
         ctx, code, body.reason, by=actor, by_kind=kind, skip_cleanup=body.skip_cleanup
     )
@@ -238,10 +239,23 @@ async def end_case(
             workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
             clean = await _to_clean(ctx, case, workflow)
         if clean:
+            if case.archived_at is not None:  # there is work on it again: back on people's lists
+                await _unarchive(conn, case, by, by_kind)
             await _clean_up(ctx, case, [s["key"] for s in clean])
         else:
             await _stop(ctx, case, status)
     return CloseOut(code=code, status="closing" if clean else "closed")
+
+
+async def _unarchive(
+    conn: AsyncConnection, case: tasks.Case, by: UUID | None, by_kind: Kind
+) -> None:
+    """An archived case (issue 555) an owner closes, whose clean-up steps have to be done."""
+    await conn.execute(
+        text("update app.cases set archived_at = null, archive_state = null where id = :c"),
+        {"c": case.id},
+    )
+    await record_control(conn, case.id, "restore", "Its clean-up has to be done", by, by_kind)
 
 
 async def _recorded(conn: AsyncConnection, case: tasks.Case) -> bool:
@@ -286,8 +300,8 @@ async def _record(
 async def record_control(
     conn: AsyncConnection,
     case_id: UUID,
-    action: Literal["close", "change_flow"],
-    reason: str,
+    action: Literal["close", "change_flow", "archive", "restore"],
+    reason: str | None,
     by: UUID | None,
     by_kind: Kind,
 ) -> None:

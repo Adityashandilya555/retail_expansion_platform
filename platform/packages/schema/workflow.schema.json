@@ -411,6 +411,110 @@
       "title": "Apps",
       "type": "object"
     },
+    "ArchiveControl": {
+      "additionalProperties": false,
+      "description": "Who may archive a case, and which cases (issue 555). An archived case leaves every list,\nqueue, search and open count; nothing of it is deleted.",
+      "properties": {
+        "who": {
+          "default": [],
+          "description": "A department level (that level or above), a role's holders, or the case's initiator.",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              },
+              {
+                "$ref": "#/$defs/InitiatorPerformer"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "admins": {
+          "default": true,
+          "description": "Client admins may too.",
+          "type": "boolean"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A rule on the case's fields that must hold; null: always."
+        },
+        "open": {
+          "default": false,
+          "description": "Cases that still run may be archived too: they are paused, and their deadlines with them.\nOff: only cases that have ended.",
+          "type": "boolean"
+        },
+        "after_days": {
+          "anyOf": [
+            {
+              "maximum": 3650,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Archive a case by itself this many days after it ended; null: never."
+        },
+        "in_kpis": {
+          "default": true,
+          "description": "Past KPI figures keep archived cases (open counts never do). Off: no figure counts them.",
+          "type": "boolean"
+        }
+      },
+      "title": "ArchiveControl",
+      "type": "object"
+    },
     "BlockRef": {
       "additionalProperties": false,
       "properties": {
@@ -2246,6 +2350,30 @@
           ],
           "default": null,
           "description": "Who of the client may close a case, always with a reason (issue 526): it ends as `closed`.\nRead from the live release for every running case. Unset: only platform owners, who always\nmay."
+        },
+        "archive": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArchiveControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Read from the live release for every case. Unset: client admins, ended cases only."
+        },
+        "restore": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RestoreControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Read from the live release for every case. Unset: client admins."
         }
       },
       "title": "FlowControls",
@@ -3822,6 +3950,84 @@
         "up"
       ],
       "title": "RelativeApprover",
+      "type": "object"
+    },
+    "RestoreControl": {
+      "additionalProperties": false,
+      "description": "Who may bring an archived case back (issue 555).",
+      "properties": {
+        "who": {
+          "default": [],
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              },
+              {
+                "$ref": "#/$defs/InitiatorPerformer"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "admins": {
+          "default": true,
+          "description": "Client admins may too.",
+          "type": "boolean"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "RestoreControl",
       "type": "object"
     },
     "Role": {

@@ -854,11 +854,22 @@ class Case:
     status_key: str | None = None
     status_label: str | None = None
     """The business status (#231, 0026): what `sets_status` last set, as the release labelled it."""
+    archived_at: datetime | None = None
+    """Archived then (issue 555): in no list or queue until it is restored."""
+
+
+ARCHIVED = "The case is archived: restore it first"
+
+
+def refuse_archived(case: Case) -> None:
+    """Nothing of an archived case (issue 555) changes: 409."""
+    if case.archived_at is not None:
+        raise Conflict(ARCHIVED)
 
 
 _CASE_COLUMNS = (
     "id, code, flow_key as flow, release_version, process_instance_id, created_at, started_version,"
-    " status_key, status_label"
+    " status_key, status_label, archived_at"
 )
 
 
@@ -1287,11 +1298,12 @@ def _form_key(task: Mapping[str, Any]) -> str:
 
 
 async def _items(
-    ctx: ClientContext, tasks: list[Json], flow: str | None
+    ctx: ClientContext, tasks: list[Json], flow: str | None, *, archived: bool = False
 ) -> list[tuple[TaskItem, Case, dict[str, Any] | None]]:
     """Tasks → (item, case, stage), in one Operaton call and two queries whatever the count.
     `TaskDto` has no business key, so it comes from the tasks' process instances (stage processes
-    get it from their call activity). Tasks of no case of ours are left out. A task inside a
+    get it from their call activity). Tasks of no case of ours are left out, and those of an
+    archived case (issue 555) unless `archived`. A task inside a
     for-each block costs one engine call each and one query (`_for_each_items`)."""
     instances = await ctx.operaton.process_instances(
         sorted({t["processInstanceId"] for t in tasks if t.get("processInstanceId")})
@@ -1309,6 +1321,8 @@ async def _items(
     for t in tasks:
         case = cases.get(business.get(t.get("processInstanceId")) or "")
         if case is None or (flow is not None and case.flow != flow):
+            continue
+        if case.archived_at is not None and not archived:
             continue
         workflow = workflows.get(case.release_version)
         stage = stage_of(workflow, t["taskDefinitionKey"]) if workflow else None

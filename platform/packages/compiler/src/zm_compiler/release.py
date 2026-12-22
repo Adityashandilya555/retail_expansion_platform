@@ -43,6 +43,8 @@ class Release:
     them; they are here so that a change to them alone makes a new release."""
     close: dict[str, Any] = field(default_factory=dict)
     """Flow key → who may close a case (#526), for the flows that say: here as `unique` is."""
+    archive: dict[str, Any] = field(default_factory=dict)
+    """Flow key → its archive and restore settings (#555), for the flows that have any: the same."""
 
     def canonical(self) -> dict[str, Any]:
         return {
@@ -55,6 +57,7 @@ class Release:
             **({"subflow_keys": self.subflow_keys} if self.subflow_keys else {}),
             **({"unique": self.unique} if self.unique else {}),
             **({"close": self.close} if self.close else {}),
+            **({"archive": self.archive} if self.archive else {}),
         }
 
     def digest(self) -> str:

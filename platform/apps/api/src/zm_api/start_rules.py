@@ -90,7 +90,7 @@ class CaseState:
     """The task definition keys open on the case, once per open task."""
 
 
-def _holds(rule: Mapping[str, Any], workflow: Mapping[str, Any], values: Mapping[str, Any]) -> bool:
+def holds(rule: Mapping[str, Any], workflow: Mapping[str, Any], values: Mapping[str, Any]) -> bool:
     when = rule.get("when")
     if when is None:
         return True
@@ -113,7 +113,7 @@ def _why_not(
         return "The case isn't open"
     if case.on_hold:
         return "The case is on hold"
-    if not _holds(rule, workflow, case.values):
+    if not holds(rule, workflow, case.values):
         return "The rule's condition doesn't hold on this case"
     pending = rule.get("while_pending") or []
     # an approval chain's steps are `<task>__appr_<dept>_L<n>` (issue 218): the task's own
@@ -192,6 +192,8 @@ async def available(ctx: ClientContext, user_id: UUID, code: str) -> list[OfferO
         me = await tasks.person(conn, user_id)
     if not await cases.visible(ctx, user_id, case, me.levels):
         raise NotFound("No such case")
+    if case.archived_at is not None:
+        return []
     async with ctx.db.connect() as conn:
         workflow, initiator, admin = await _case_row(conn, case.id, user_id)
     if not (tasks._flow(workflow, case.flow) or {}).get("start_rules"):
@@ -249,6 +251,7 @@ async def start(ctx: ClientContext, user_id: UUID, code: str, key: str) -> Offer
             raise NotFound("No such start rule for this case")
         if not _admitted(rule, user_id, initiator, me.levels, me.roles, admin):
             raise Forbidden("You can't start this on the case")
+        tasks.refuse_archived(case)
         # one start at a time per case and rule: the check below and the correlation agree
         await conn.execute(
             text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"{code}:{key}"}

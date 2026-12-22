@@ -162,7 +162,7 @@ class Db:
         if "from app.events where processed_at is null" in sql:
             rows = [e for e in self.events if e["processed_at"] is None]
             return R(mappings=lambda: iter(rows))
-        if "from app.cases where id = any" in sql:
+        if "from app.cases where archived_at is null and id = any" in sql:
             return R(mappings=lambda: iter(c for c in self.cases if c["id"] in p["ids"]))
         if "update app.events set processed_at" in sql:
             next(e for e in self.events if e["id"] == p["id"])["processed_at"] = NOW

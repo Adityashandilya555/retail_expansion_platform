@@ -353,9 +353,12 @@ async def correct(
             # two corrections of one field queue here; the second sees the first's value. Checked
             # before the engine is touched: once a write fires an exit watch (#392) the case has
             # ended and can't be put back, so after that the correction is always recorded
-            await conn.execute(
-                text("select id from app.cases where id = :c for update"), {"c": found.case.id}
+            archived = await conn.execute(
+                text("select archived_at from app.cases where id = :c for update"),
+                {"c": found.case.id},
             )
+            if archived.scalar_one() is not None:
+                raise Conflict(tasks.ARCHIVED)
             latest = (
                 await conn.execute(
                     text(

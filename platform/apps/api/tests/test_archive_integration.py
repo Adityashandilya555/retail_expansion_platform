@@ -1,0 +1,498 @@
+"""Archive and restore (#555) against a real database and engine: `pytest -m integration`.
+
+qsr runs one flow, `launch`: Checks (a visit due in 3 days, that a timer escalates after 2) then
+Legal. `boss` is a client admin, who may archive by default; `asha` starts and works the sites.
+"""
+
+import argparse
+import asyncio
+import json
+import uuid
+from collections import Counter
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+
+from zm_api import archives, kpis
+from zm_api.errors import Conflict
+from zm_api.main import create_app
+from zm_api.operaton import OperatonClient, OperatonError
+from zm_api.publish import publish
+from zm_api.releases import cache_clear
+from zm_api.users import seed_users
+from zm_worker import notify, reminders, schedules, working_days
+
+from .conftest import eventually, with_flow_pages
+from .test_close_case_integration import EXEC, World, clear, flow
+from .test_publish import INI, engine_client, platform_sql, register, vault_sql
+from .test_tasks import Stack, env_vars
+
+pytestmark = pytest.mark.integration
+
+DOMAIN = "closing.test"  # `clear` empties it
+USERS = {"asha": 1, "boss": 2, "head": 2}
+WHY = {"reason": "Opened twice by mistake"}
+AWAY = timedelta(days=10)
+
+
+def workflow(**controls: Any) -> dict[str, Any]:
+    unique = controls.pop("unique", None)
+    visit = {
+        "id": "visit",
+        "name": "Visit",
+        "performer": EXEC,
+        "sla": {
+            "due": "P3D",
+            "escalate": [{"after": "P2D", "to": "next_level", "action": "add"}],
+        },
+    }
+    sign = {"id": "sign", "name": "Sign", "performer": EXEC}
+    launch = flow(
+        "launch",
+        [
+            {"key": "checks", "tasks": [visit], "sla_days": 5},
+            {"key": "legal", "after": ["checks"], "tasks": [sign]},
+        ],
+        "AR-{seq:4}",
+    )
+    if controls:
+        launch["controls"] = controls
+    if unique is not None:
+        launch["unique"] = [{"key": "site", "fields": ["site_name"], **unique}]
+    levels = [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Head"}]
+    return with_flow_pages(
+        {
+            "schema_version": 6,
+            "org": {"departments": [{"key": "bd", "name": "BD", "levels": levels}]},
+            "flows": [launch],
+            "fields": {"site_name": {"type": "text", "label": "Site name", "required": True}},
+            "forms": {
+                "start": {
+                    "sections": [{"key": "s", "title": "Site", "rows": [[{"field": "site_name"}]]}]
+                }
+            },
+            "kpis": [
+                {"key": "live", "label": "Open sites", "type": "open", "flow": "launch"},
+                {"key": "late", "label": "Overdue", "type": "overdue", "flow": "launch"},
+                {
+                    "key": "done",
+                    "label": "Signed",
+                    "type": "count",
+                    "to": "legal",
+                    "flow": "launch",
+                },
+            ],
+        }
+    )
+
+
+def clear_moves() -> None:
+    vault_sql("qsr", "delete from app.case_migrations")  # they name the releases `clear` deletes
+
+
+@pytest.fixture(autouse=True)
+def env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for k, v in env_vars().items():
+        monkeypatch.setenv(k, v)
+
+
+@pytest.fixture(scope="module")
+def world() -> Iterator[World]:
+    with pytest.MonkeyPatch.context() as mp:
+        for k, v in env_vars().items():
+            mp.setenv(k, v)
+        cfg = Config(str(INI))
+        cfg.cmd_opts = argparse.Namespace(x=["db=platform"])
+        command.upgrade(cfg, "head")
+        clear_moves()
+        clear()
+        cache_clear()
+
+        async def setup() -> tuple[uuid.UUID, str, dict[str, uuid.UUID]]:
+            client_id, slug = await register("qsr", "qsr", stage="rehearsal")
+            vault_sql(
+                "qsr",
+                "insert into app.drafts (id, workflow, template_key) values (1, %s::jsonb, 'x')",
+                json.dumps(workflow()),
+            )
+            async with Stack() as stack:
+                ctx = await stack.ctx(slug)
+                await publish(ctx, stack.registry.engine(), None)
+                people = [
+                    {"email": f"{u}@{DOMAIN}", "name": u.title(), "department": "bd", "level": n}
+                    for u, n in USERS.items()
+                ]
+                seeded = await seed_users(ctx, people)
+            return client_id, slug, {s.email.split("@")[0]: s.id for s in seeded}
+
+        client_id, slug, users = asyncio.run(setup())
+        vault_sql("qsr", "update app.users set is_client_admin = true where id = %s", users["boss"])
+        owner = asyncio.run(
+            platform_sql(
+                "insert into platform.owners (email, name, password_hash)"
+                " values (:e, 'Owner', 'x') returning id",
+                e=f"{uuid.uuid4().hex}@{DOMAIN}",
+            )
+        )[0]["id"]
+        try:
+            with TestClient(create_app()) as http:
+                yield World(http, slug, client_id, users, owner)
+        finally:
+            asyncio.run(platform_sql("delete from platform.clients where id = :i", i=client_id))
+            asyncio.run(platform_sql("delete from platform.owners where id = :i", i=owner))
+            clear_moves()
+            clear()
+            cache_clear()
+            with engine_client("qsr") as op:
+                for d in op.get("deployment", params={"name": f"{slug}-release"}).json():
+                    op.delete(f"deployment/{d['id']}", params={"cascade": "true"})
+
+
+@pytest.fixture(autouse=True)
+def fresh(world: World) -> Iterator[None]:
+    """Each test starts with no case, and the first settings live."""
+    yield
+    vault_sql("qsr", "delete from app.cases")
+    with engine_client("qsr") as op:
+        for i in op.get("process-instance", params={"rootProcessInstances": "true"}).json():
+            op.delete(f"process-instance/{i['id']}")
+    live(world)
+
+
+def live(world: World, **controls: Any) -> None:
+    """Publish these `controls` (and `unique`)."""
+    doc = json.dumps(workflow(**controls))
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", doc)
+    world.call("owner", "POST", "/publish", json={})
+    kpis._CACHE.clear()
+
+
+OPEN: dict[str, Any] = {"archive": {"open": True}}
+
+
+def archive(world: World, code: str, status: int = 200, user: str = "boss") -> Any:
+    return world.call(user, "POST", f"/app/cases/{code}/archive", status, json=WHY)
+
+
+def restore(world: World, code: str, status: int = 200, user: str = "boss") -> Any:
+    return world.call(user, "POST", f"/app/cases/{code}/restore", status, json={})
+
+
+def started(world: World, name: str = "") -> str:
+    code = world.start(name=name)
+    assert eventually(lambda: world.names(code)) == ["Visit"]
+    return code
+
+
+def ended(world: World, name: str = "") -> str:
+    code = started(world, name)
+    world.submit(code, "Visit")
+    world.submit(code, "Sign")
+    assert eventually(lambda: world.detail(code)["status"] == "completed")
+    return code
+
+
+def seen(world: World, code: str) -> dict[str, bool]:
+    """Where a person can come across the case."""
+    get = lambda path, user="boss": world.call(user, "GET", path)  # noqa: E731
+    out = {
+        "cases": any(c["code"] == code for c in get("/app/cases")),
+        "of its starter": any(c["code"] == code for c in get("/app/cases", "asha")),
+        "closed": any(c["code"] == code for c in get("/app/cases?status=completed")),
+        "mine": any(t["case_code"] == code for t in get("/app/tasks?scope=mine", "asha")),
+        "team": any(t["case_code"] == code for t in get("/app/tasks?scope=team")),
+        "activity": code in json.dumps(get("/app/activity")),
+        "bell": code in json.dumps(get("/app/notifications", "asha")),
+        "archive": any(c["code"] == code for c in get("/app/archive")),
+    }
+    return out
+
+
+def kpi(world: World) -> dict[str, float]:
+    kpis._CACHE.clear()
+    found = world.call("boss", "GET", "/app/kpis")
+    return {k["key"]: k["value"] or 0 for k in found}
+
+
+async def in_vault(world: World, run: Any) -> Any:
+    async with Stack() as stack:
+        return await run(await stack.ctx(world.slug))
+
+
+def ten_days_pass(code: str) -> None:
+    """The case began and was archived 10 days earlier than it was: every time about it, in the
+    vault and in the engine, moves back."""
+    ago = "interval '10 days'"
+    [[case_id, main]] = vault_sql(
+        "qsr", "select id, process_instance_id from app.cases where code = %s", code
+    )
+    vault_sql(
+        "qsr",
+        f"update app.cases set created_at = created_at - {ago}, archived_at = archived_at - {ago}"
+        " where id = %s",
+        case_id,
+    )
+    [[state]] = vault_sql("qsr", "select archive_state from app.cases where id = %s", case_id)
+    for dues in (state["tasks"], state["jobs"]):
+        for k, at in dues.items():
+            earlier = datetime.strptime(at, "%Y-%m-%dT%H:%M:%S.%f%z") - AWAY
+            dues[k] = earlier.strftime("%Y-%m-%dT%H:%M:%S.000%z")
+    vault_sql(
+        "qsr",
+        "update app.cases set archive_state = %s::jsonb where id = %s",
+        json.dumps(state),
+        case_id,
+    )
+    tree = "(select id_ from operaton.act_hi_procinst where business_key_ = %s)"
+    for table, columns in {
+        "act_ru_task": ("create_time_", "due_date_"),
+        "act_hi_taskinst": ("start_time_", "due_date_"),
+        "act_hi_actinst": ("start_time_", "end_time_"),
+        "act_hi_procinst": ("start_time_",),
+    }.items():
+        sets = ", ".join(f"{c} = {c} - {ago}" for c in columns)
+        vault_sql("qsr", f"update operaton.{table} set {sets} where proc_inst_id_ in {tree}", code)
+    vault_sql(
+        "qsr",
+        f"update operaton.act_ru_job set duedate_ = duedate_ - {ago}, create_time_ = create_time_"
+        f" - {ago} where process_instance_id_ in {tree}",
+        code,
+    )
+    assert main
+
+
+def timers(code: str) -> list[datetime]:
+    with engine_client("qsr") as op:
+        out = []
+        for i in op.get("process-instance", params={"businessKey": code}).json():
+            found = op.get("job", params={"processInstanceId": i["id"], "timers": "true"}).json()
+            out += [datetime.strptime(j["dueDate"], "%Y-%m-%dT%H:%M:%S.%f%z") for j in found]
+    return out
+
+
+def near(at: datetime, want: timedelta) -> bool:
+    return abs(at - datetime.now(UTC) - want) < timedelta(minutes=5)
+
+
+def test_an_ended_case_leaves_every_list_and_comes_back(world: World) -> None:
+    code = ended(world, "One")
+    before = world.call("boss", "GET", f"/app/cases/{code}")
+    assert before["can_archive"] and not before["can_restore"] and before["archived"] is None
+    was = seen(world, code)
+    assert was["cases"] and was["closed"] and was["activity"] and not was["archive"]
+    archive(world, code)
+    assert seen(world, code) == dict.fromkeys(was, False) | {"archive": True}
+    [row] = world.call("boss", "GET", "/app/archive")
+    assert (row["code"], row["by_name"], row["reason"]) == (code, "Boss", WHY["reason"])
+    assert (row["status"], row["can_restore"]) == ("completed", True)
+    assert near(datetime.fromisoformat(row["archived_at"]), timedelta(0))
+    # its page still opens by its link, and says so; nothing can be done on it
+    shown = world.call("boss", "GET", f"/app/cases/{code}")
+    assert shown["archived"]["by_name"] == "Boss" and shown["can_restore"]
+    assert not any(v for k, v in shown.items() if k.startswith("can_") and k != "can_restore")
+    world.call("boss", "POST", f"/app/cases/{code}/comments", 409, json={"body": "Hi"})
+    archive(world, code, 409)
+
+    restore(world, code)
+    restore(world, code, 409)
+    assert seen(world, code) == was
+    after = world.call("boss", "GET", f"/app/cases/{code}")
+    kinds = [e["kind"] for e in after["events"]]
+    assert kinds.count("archived") == kinds.count("restored") == 1
+    after["events"] = [e for e in after["events"] if e["kind"] not in ("archived", "restored")]
+    assert after == before
+
+
+def test_who_may(world: World) -> None:
+    code = ended(world)
+    for user in ("asha", "head"):
+        assert world.call(user, "GET", f"/app/cases/{code}")["can_archive"] is False
+        archive(world, code, 403, user)
+        assert world.call(user, "GET", "/app/ui")["archive"] is False
+    assert world.call("boss", "GET", "/app/ui")["archive"] is True
+    archive(world, code)
+    restore(world, code, 403, "head")
+    assert world.call("head", "GET", "/app/archive") == []
+    lead = [{"department": "bd", "level": 2}]
+    live(world, archive={"who": lead, "admins": False}, restore={"who": lead, "admins": False})
+    # reaches the case, which is on the old release
+    assert world.call("head", "GET", "/app/archive")[0]["can_restore"] is True
+    restore(world, code, 200, "head")
+    archive(world, code, 403, "asha")
+
+
+def test_a_running_case_is_archived_only_where_the_flow_says_so(world: World) -> None:
+    code = started(world)
+    assert world.call("boss", "GET", f"/app/cases/{code}")["can_archive"] is False
+    archive(world, code, 409)
+    assert world.names(code) == ["Visit"]
+
+
+def test_an_open_case_restored_after_ten_days_is_not_overdue(world: World) -> None:
+    live(world, **OPEN)
+    code = started(world)
+    [task] = world.call("asha", "GET", f"/app/tasks?scope=mine&case={code}")
+    assert kpi(world)["live"] == 1
+    archive(world, code)
+    assert seen(world, code) == dict.fromkeys(seen(world, code), False) | {"archive": True}
+    assert kpi(world)["live"] == 0
+    world.call("asha", "GET", f"/app/tasks/{task['id']}", 404)
+    submit = {"Idempotency-Key": str(uuid.uuid4())}
+    path = f"/app/tasks/{task['id']}/submit"
+    world.call("asha", "POST", path, 404, json={"values": {}}, headers=submit)
+    world.call("owner", "POST", f"/cases/{code}/close", 409, json=WHY)
+    ten_days_pass(code)
+    # the worker's passes leave it alone
+    for run in (working_days.adjust, reminders.escalate_to_managers, schedules.date_rules):
+        asyncio.run(in_vault(world, run))
+    restore(world, code)
+    [again] = world.call("asha", "GET", f"/app/tasks?scope=mine&case={code}")
+    assert again["id"] == task["id"]
+    assert near(datetime.fromisoformat(again["due"]), timedelta(days=3))
+    [escalation] = timers(code)
+    assert near(escalation, timedelta(days=2))
+    detail = world.detail(code)
+    assert detail["on_hold"] is False
+    checks = next(s for s in detail["stages"] if s["key"] == "checks")
+    assert abs(checks["paused_seconds"] - AWAY.total_seconds()) < 300
+    assert kpi(world)["late"] == 0 and kpi(world)["live"] == 1
+    world.submit(code, "Visit")
+    assert eventually(lambda: world.names(code)) == ["Sign"]
+
+
+def test_a_held_case_comes_back_on_hold_with_its_dates(world: World) -> None:
+    live(world, **OPEN, hold={"who": [{"department": "bd", "level": 2}]})
+    code = started(world)
+    world.call("head", "POST", f"/app/cases/{code}/hold", json=WHY)
+    archive(world, code)
+    ten_days_pass(code)
+    restore(world, code)
+    assert world.detail(code)["on_hold"] is True
+    [task] = world.call("asha", "GET", f"/app/tasks?scope=mine&case={code}")
+    assert near(datetime.fromisoformat(task["due"]), timedelta(days=3))
+    assert near(timers(code)[0], timedelta(days=2))
+    with engine_client("qsr") as op:
+        found = op.get("process-instance", params={"businessKey": code}).json()
+    assert found and all(i["suspended"] for i in found)
+
+
+def test_a_failed_archive_or_restore_leaves_the_case_as_it_was(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live(world, **OPEN)
+    code = started(world)
+
+    async def down(*_: Any, **__: Any) -> Any:
+        raise OperatonError("jobs", None, None)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(archives, "_timers", down)
+        archive(world, code, 502)
+    assert world.detail(code)["archived"] is None and world.detail(code)["on_hold"] is False
+    archive(world, code)
+    ten_days_pass(code)
+    with monkeypatch.context() as mp:
+        mp.setattr(OperatonClient, "set_task_due", down)
+        restore(world, code, 502)
+    assert world.names(code) == [] and world.detail(code)["archived"]
+    restore(world, code)  # again: nothing is moved twice
+    [task] = world.call("asha", "GET", f"/app/tasks?scope=mine&case={code}")
+    assert near(datetime.fromisoformat(task["due"]), timedelta(days=3))
+    assert near(timers(code)[0], timedelta(days=2))
+
+
+def test_an_archived_case_keeps_its_unique_value_unless_the_rule_says_not(world: World) -> None:
+    live(world, unique={})
+    code = ended(world, "Kept")
+    archive(world, code)
+    body = {"flow": "launch", "values": {"site_name": "Kept"}}
+    world.call("asha", "POST", "/app/cases", 422, json=body)
+    live(world, unique={"counts": ["open", "completed"]})
+    taker = world.start(name="Kept")
+    refused = restore(world, code, 422)
+    assert taker in json.dumps(refused)
+    assert world.detail(code)["archived"]
+    world.close(taker)  # closed isn't counted: the value is free again
+    restore(world, code)
+    world.call("asha", "POST", "/app/cases", 422, json=body)  # and taken again
+
+
+def test_an_archived_running_case_still_moves_to_a_new_release(world: World) -> None:
+    live(world, **OPEN)
+    code = started(world)
+    archive(world, code)
+    [[old]] = vault_sql("qsr", "select release_version from app.cases where code = %s", code)
+    live(world, archive={"open": True, "after_days": 90})
+    world.call("owner", "POST", "/migration", 201, json={"from_version": old, "codes": [code]})
+
+    def moved() -> bool:
+        world.call("owner", "GET", "/migration/moves")
+        now = vault_sql("qsr", "select release_version from app.cases where code = %s", code)
+        return bool(now[0][0] > old)
+
+    assert eventually(moved)
+    assert world.names(code) == [] and world.detail(code)["archived"]
+    restore(world, code)
+    assert world.names(code) == ["Visit"]
+    world.submit(code, "Visit")
+    assert eventually(lambda: world.names(code)) == ["Sign"]
+
+
+def test_cases_are_archived_by_themselves_some_days_after_they_end(world: World) -> None:
+    old, new, running = ended(world), ended(world), started(world)
+    vault_sql(
+        "qsr",
+        "update operaton.act_hi_procinst set end_time_ = end_time_ - interval '31 days'"
+        " where business_key_ = %s",
+        old,
+    )
+    assert asyncio.run(in_vault(world, archives.sweep)) == 0  # off by default
+    live(world, archive={"after_days": 30})
+    assert asyncio.run(in_vault(world, archives.sweep)) == 1
+    [row] = world.call("boss", "GET", "/app/archive")
+    assert (row["code"], row["by_name"]) == (old, None)
+    restore(world, old)
+    assert asyncio.run(in_vault(world, archives.sweep)) == 0  # it stays a month again
+    listed = {c["code"] for c in world.call("boss", "GET", "/app/cases")}
+    assert {old, new, running} <= listed
+
+
+def test_nobody_is_told_of_an_archived_case(world: World) -> None:
+    live(world, **OPEN)
+    code = started(world)
+    archive(world, code)
+    vault_sql("qsr", "delete from app.notifications")
+
+    async def told(ctx: Any) -> None:
+        out: Counter[str] = Counter()
+        await notify.poll(ctx, datetime.now(UTC), out)
+        await notify.fan_out(ctx, out)
+
+    asyncio.run(in_vault(world, told))
+    left = "select count(*) from app.notifications n join app.cases c on c.id = n.case_id"
+    assert vault_sql("qsr", f"{left} where c.code = %s", code) == [(0,)]
+
+
+def test_past_figures_keep_an_archived_case_unless_the_flow_says_not(world: World) -> None:
+    code = ended(world)
+    assert kpi(world)["done"] == 1
+    archive(world, code)
+    assert kpi(world)["done"] == 1
+    live(world, archive={"in_kpis": False})
+    assert kpi(world)["done"] == 0
+
+
+def test_two_archives_at_once_do_it_once(world: World) -> None:
+    code = ended(world)
+
+    async def both(ctx: Any) -> list[Any]:
+        once = lambda: archives.archive_case(ctx, code, "x", by=None, running=False)  # noqa: E731
+        return await asyncio.gather(once(), once(), return_exceptions=True)
+
+    found = asyncio.run(in_vault(world, both))
+    assert {type(x) for x in found} == {type(None), Conflict}

@@ -955,6 +955,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Archive
+         * @description The archived cases the user may see, last archived first, with who archived each, when and
+         *     why. Empty for someone no flow lets archive or restore.
+         */
+        get: operations["get_archive_app_archive_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases": {
         parameters: {
             query?: never;
@@ -997,6 +1018,28 @@ export interface paths {
         get: operations["get_case_app_cases__code__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Archive
+         * @description Take the case out of every list, queue, search and open count, with a reason; nothing of it
+         *     is deleted. 403 unless the live release's `controls.archive` admits the user, 409 for a case
+         *     that still runs when the flow archives ended cases only.
+         */
+        post: operations["post_archive_app_cases__code__archive_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1280,6 +1323,28 @@ export interface paths {
         get: operations["preview_repair_app_cases__code__repair_preview_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Restore
+         * @description Bring an archived case back as it was, its deadlines later by the time it was away. 403
+         *     unless the live release's `controls.restore` admits the user, 422 when another case took one
+         *     of its unique values meanwhile.
+         */
+        post: operations["post_restore_app_cases__code__restore_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4060,6 +4125,11 @@ export interface components {
         };
         /** AppUi */
         AppUi: {
+            /**
+             * Archive
+             * @default false
+             */
+            archive: boolean;
             client: components["schemas"]["UiClient"];
             /** Flows */
             flows: components["schemas"]["UiFlow"][];
@@ -4116,6 +4186,65 @@ export interface components {
         ApproveIn: {
             /** Note */
             note?: string | null;
+        };
+        /** ArchiveIn */
+        ArchiveIn: {
+            /**
+             * Reason
+             * @description Shown on the Archive page and in the case's activity.
+             */
+            reason: string;
+        };
+        /** ArchiveOut */
+        ArchiveOut: {
+            /** Archived */
+            archived: boolean;
+            /** Code */
+            code: string;
+        };
+        /** ArchivedOut */
+        ArchivedOut: {
+            /**
+             * Archived At
+             * Format: date-time
+             */
+            archived_at: string;
+            /**
+             * By Name
+             * @description Null: archived by itself, some days after it ended.
+             */
+            by_name: string | null;
+            /** Can Restore */
+            can_restore: boolean;
+            /** Code */
+            code: string;
+            /** Flow */
+            flow: string;
+            /** Reason */
+            reason: string | null;
+            /**
+             * Status
+             * @description How it ended; `open`: it still ran, and is paused.
+             * @enum {string}
+             */
+            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
+            /** Title */
+            title: string;
+        };
+        /** ArchivedState */
+        ArchivedState: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * By Name
+             * @description Null: archived by itself, some days after the case ended.
+             */
+            by_name: string | null;
+            /** Reason */
+            reason: string | null;
         };
         /** AskIn */
         AskIn: {
@@ -4520,6 +4649,17 @@ export interface components {
         /** CaseDetail */
         CaseDetail: {
             /**
+             * @description Set while the case is archived (issue 555): it is in no list, and nothing of it can be done
+             *     until it is restored.
+             */
+            archived?: components["schemas"]["ArchivedState"] | null;
+            /**
+             * Can Archive
+             * @description The user may archive the case as it is now: `POST /app/cases/{code}/archive`.
+             * @default false
+             */
+            can_archive: boolean;
+            /**
              * Can Close
              * @description The user may close the case: `POST /app/cases/{code}/close` (issue 526).
              * @default false
@@ -4543,6 +4683,12 @@ export interface components {
              * @default false
              */
             can_repair: boolean;
+            /**
+             * Can Restore
+             * @description The user may bring the archived case back: `POST /app/cases/{code}/restore`.
+             * @default false
+             */
+            can_restore: boolean;
             /**
              * Can Withdraw
              * @description The user may withdraw the open case: `POST /app/cases/{code}/withdraw` (issue 220).
@@ -5830,7 +5976,7 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "closed" | "flow_changed" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -6592,6 +6738,12 @@ export interface components {
         };
         /** LinkedCase */
         LinkedCase: {
+            /**
+             * Archived
+             * @description It is archived (issue 555): in no list, its page still opens.
+             * @default false
+             */
+            archived: boolean;
             /** Code */
             code: string;
             /**
@@ -7907,6 +8059,11 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** RestoreIn */
+        RestoreIn: {
+            /** Reason */
+            reason?: string | null;
+        };
         /** ReviewDetail */
         ReviewDetail: {
             /**
@@ -8419,6 +8576,13 @@ export interface components {
             key: string;
             /** Name */
             name: string;
+            /**
+             * Paused Seconds
+             * @description How long the case stood still since the stage started (issue 555): leave it out of the days
+             *     in the stage.
+             * @default 0
+             */
+            paused_seconds: number;
             /** Started At */
             started_at: string | null;
             /**
@@ -11093,6 +11257,37 @@ export interface operations {
             };
         };
     };
+    get_archive_app_archive_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    /** @description `true`: more than 500 are archived. */
+                    "X-Truncated"?: unknown;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchivedOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     list_cases_app_cases_get: {
         parameters: {
             query?: {
@@ -11190,6 +11385,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CaseDetail"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_archive_app_cases__code__archive_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArchiveIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -11670,6 +11900,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RepairPreviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_restore_app_cases__code__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestoreIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArchiveOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

@@ -293,9 +293,13 @@ async def open_requests(conn: AsyncConnection, release: ReleaseRow, found: Seque
 
 _OPEN = (
     "select d.id, d.case_id, d.flow, d.step, d.fields, d.release_version, d.status, d.assignee,"
-    " d.reason, d.created_at, d.done_by, c.code, c.created_by from app.missing_details d"
+    " d.reason, d.created_at, d.done_by, c.code, c.created_by, c.archived_at"
+    " from app.missing_details d"
     " join app.cases c on c.id = d.case_id"
 )
+
+
+LISTED = "d.status = 'open' and c.archived_at is null"
 
 
 async def _rows(conn: AsyncConnection, where: str, params: Mapping[str, Any]) -> list[Row[Any]]:
@@ -332,7 +336,7 @@ async def items(
 ) -> list[tasks.TaskItem]:
     """The open requests asked of `users` or of anyone of `groups`, for an inbox."""
     async with ctx.db.connect() as conn:
-        rows = await _rows(conn, "d.status = 'open'", {})
+        rows = await _rows(conn, LISTED, {})
         if not rows:
             return []
         live = await releases.active_release(conn)
@@ -494,11 +498,17 @@ def _not_open(status: str) -> Conflict:
     return Conflict("These details were waived" if status == "waived" else "Already filled in")
 
 
+def _not_archived(r: Row[Any]) -> None:
+    if r.archived_at is not None:
+        raise Conflict(tasks.ARCHIVED)
+
+
 async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping[str, Any]) -> None:
     """Fill the request in: 404 as `_load`, 409 once it isn't open, 422 for what its form refuses.
     An engine or write failure changes nothing (the variables are put back)."""
     found = await _load(ctx, user_id, md_id)
     r, form, workflow = found.row, found.form, found.live.workflow
+    _not_archived(r)
     if r.status != "open":
         raise _not_open(r.status)
     async with ctx.db.connect() as conn:
@@ -574,6 +584,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
 async def waive(ctx: ClientContext, user_id: UUID, md_id: UUID, reason: str) -> None:
     """The client admin waives it for this site, with a reason: it no longer blocks anything."""
     found = await _load(ctx, user_id, md_id, admin_only=True)
+    _not_archived(found.row)
     async with ctx.db.begin() as conn:
         status = (
             await conn.execute(
@@ -592,6 +603,7 @@ async def waive(ctx: ClientContext, user_id: UUID, md_id: UUID, reason: str) -> 
 async def give(ctx: ClientContext, user_id: UUID, md_id: UUID, to: UUID) -> None:
     """The client admin asks one active person instead of the step's performer."""
     found = await _load(ctx, user_id, md_id, admin_only=True)
+    _not_archived(found.row)
     async with ctx.db.begin() as conn:
         active = (
             await conn.execute(
@@ -695,7 +707,7 @@ async def attention(
     """Open requests nobody active can fill in, then those open more than `LATE_AFTER` working
     days (the client's calendar and company-wide holidays), the oldest first."""
     async with ctx.db.connect() as conn:
-        rows = await _rows(conn, "d.status = 'open'", {})
+        rows = await _rows(conn, LISTED, {})
         live = await releases.active_release(conn)
         if not rows or live is None:
             return []

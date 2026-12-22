@@ -194,17 +194,39 @@ def _reachable(
     return list(found)
 
 
+def _counts(rule: Rule, row: Any) -> bool:
+    """Whether a case still holds its value: as it stood when it was archived (issue 555), and only
+    if the rule counts archived cases, so archiving a case never takes a value."""
+    return row.state in rule.counts and (row.archived_at is None or "archived" in rule.counts)
+
+
+def _binds(rule: Rule, state: str | None) -> bool:
+    return state is None or state in rule.counts
+
+
+async def ending(conn: AsyncConnection, case_id: UUID) -> str:
+    """How the case stands (`lookups.ENDING_SQL`), archived or not."""
+    from zm_api.lookups import CASE_STATUS_SQL, ENDING_SQL
+
+    found = await conn.execute(
+        text(f"select {ENDING_SQL} from app.cases c {CASE_STATUS_SQL} where c.id = :c"),
+        {"c": case_id},
+    )
+    return str(found.scalar_one())
+
+
 async def _others(
     conn: AsyncConnection, rule: Rule, value: str, case_id: UUID | None, *, drop: bool = False
 ) -> list[Holder]:
     """The other cases that hold the value and count, the first holder first. `drop`: the rows of
     those that don't count go, so the value can be reserved."""
-    from zm_api.lookups import CASE_STATUS_SQL, STATE_SQL  # lookups reads tasks, which reads this
+    from zm_api.lookups import CASE_STATUS_SQL, ENDING_SQL  # it reads tasks, which reads this
 
     rows = (
         await conn.execute(
             text(
-                f"select u.id, u.case_id, c.code, {STATE_SQL} as state from app.unique_values u"
+                f"select u.id, u.case_id, c.code, {ENDING_SQL} as state, c.archived_at"
+                " from app.unique_values u"
                 f" join app.cases c on c.id = u.case_id {CASE_STATUS_SQL}"
                 " where u.rule = :r and u.fingerprint = :f"
                 " and (cast(:c as uuid) is null or u.case_id <> :c) order by u.clash, u.id"
@@ -212,40 +234,42 @@ async def _others(
             {"r": rule.id, "f": value, "c": case_id},
         )
     ).all()
-    gone = [r.id for r in rows if r.state not in rule.counts]
+    gone = [r.id for r in rows if not _counts(rule, r)]
     if drop and gone:
         await conn.execute(
             text("delete from app.unique_values where id = any(:ids)"), {"ids": gone}
         )
-    return [Holder(r.case_id, r.code) for r in rows if r.state in rule.counts]
+    return [Holder(r.case_id, r.code) for r in rows if _counts(rule, r)]
 
 
 async def holders(conn: AsyncConnection, rule: Rule, values: Collection[str]) -> dict[str, str]:
     """The code of the first counted case that holds each of `values` (a sheet's, in one query)."""
-    from zm_api.lookups import CASE_STATUS_SQL, STATE_SQL
+    from zm_api.lookups import CASE_STATUS_SQL, ENDING_SQL
 
     if not values:
         return {}
     rows = await conn.execute(
         text(
-            f"select u.fingerprint, c.code, {STATE_SQL} as state from app.unique_values u"
+            f"select u.fingerprint, c.code, {ENDING_SQL} as state, c.archived_at"
+            " from app.unique_values u"
             f" join app.cases c on c.id = u.case_id {CASE_STATUS_SQL}"
             " where u.rule = :r and u.fingerprint = any(:f) order by u.clash desc, u.id desc"
         ),
         {"r": rule.id, "f": sorted(values)},
     )
-    return {r.fingerprint: r.code for r in rows if r.state in rule.counts}
+    return {r.fingerprint: r.code for r in rows if _counts(rule, r)}
 
 
-async def recheck(conn: AsyncConnection, case_id: UUID) -> None:
-    """A closed case is about to be reopened: `Taken` when another took one of its values
-    meanwhile (a rule that doesn't count closed cases). Only checks, holding the values' locks:
-    the reopening writes the case's row on a connection of its own. `settle` once it has."""
+async def recheck(conn: AsyncConnection, case_id: UUID, state: str | None = None) -> None:
+    """A closed case is about to be reopened, or an archived one restored to `state`: `Taken` when
+    another took one of its values meanwhile (a rule that doesn't count such cases). Only checks,
+    holding the values' locks: the reopening writes the case's row on a connection of its own.
+    `settle` once it has."""
     current = await _current(conn, case_id)
     clashes = []
     for rule in await live(conn, case_id):
         value = fingerprint(rule, current)
-        if value is None:
+        if value is None or not _binds(rule, state):
             continue
         await _lock(conn, rule, value)
         others = await _others(conn, rule, value, case_id)
@@ -339,11 +363,14 @@ async def _holds(conn: AsyncConnection, rule: Rule, value: str, case_id: UUID) -
     ).scalar_one()
 
 
-async def settle(conn: AsyncConnection, case_id: UUID, *, locked: bool = False) -> None:
+async def settle(
+    conn: AsyncConnection, case_id: UUID, *, locked: bool = False, state: str | None = None
+) -> None:
     """After the case's values are written (or a submission's fate is known), in the same
     transaction: it holds what they say now, what waiting submissions may still make of them, and
-    nothing older. `locked`: another connection holds `RULES` and the values' locks (`guard`)."""
-    rules = await live(conn, case_id, lock=not locked)
+    nothing older. `locked`: another connection holds `RULES` and the values' locks (`guard`).
+    `state`: a case restored from the archive (issue 555) takes back only what counts in it."""
+    rules = [r for r in await live(conn, case_id, lock=not locked) if _binds(r, state)]
     if not rules:
         return
     await _hold_case(conn, case_id)
@@ -656,7 +683,7 @@ def changed(old: Mapping[str, Any] | None, new: Mapping[str, Any]) -> tuple[list
 async def scan(conn: AsyncConnection, rules: Iterable[Rule]) -> list[Found]:
     """Every counted case's value of each rule, the oldest case first; also what its waiting
     submissions may still make of it, as `claim` reserves."""
-    from zm_api.lookups import CASE_STATUS_SQL, STATE_SQL
+    from zm_api.lookups import CASE_STATUS_SQL, ENDING_SQL
 
     waiting: dict[UUID, list[dict[str, Any]]] = {}
     for w in await conn.execute(
@@ -667,7 +694,8 @@ async def scan(conn: AsyncConnection, rules: Iterable[Rule]) -> list[Found]:
     for rule in rules:
         rows = await conn.execute(
             text(
-                f"select c.id, c.code, {STATE_SQL} as state, l.found from app.cases c"
+                f"select c.id, c.code, {ENDING_SQL} as state, c.archived_at, l.found"
+                " from app.cases c"
                 f" {CASE_STATUS_SQL} left join lateral (select jsonb_object_agg(x.field, x.value)"
                 " as found from (select distinct on (field) field, value from app.case_values v"
                 " where v.case_id = c.id and v.field = any(:f) order by field, at desc, id desc) x"
@@ -677,7 +705,7 @@ async def scan(conn: AsyncConnection, rules: Iterable[Rule]) -> list[Found]:
         )
         held = []
         for r in rows:
-            if r.state in rule.counts:
+            if _counts(rule, r):
                 saved = r.found or {}
                 values = _reachable(rule, saved, waiting.get(r.id, ()))
                 if values is None:

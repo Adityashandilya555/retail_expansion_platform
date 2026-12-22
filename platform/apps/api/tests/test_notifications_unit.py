@@ -125,7 +125,7 @@ class Db:
         if "update app.submissions" in sql:
             self.committed.add(p["id"])
             return SimpleNamespace()
-        if "from app.notifications n" in sql:
+        if "from app.notifications n" in sql and "count(*)" not in sql:
             rows = [
                 n
                 for n in self.notifications

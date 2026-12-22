@@ -935,6 +935,31 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         False,
     ),
     (
+        "set_archiving",
+        {
+            "flow": "store_launch",
+            "archive": {
+                "who": [{"department": "bd", "level": 2, "or_above": True}],
+                "admins": True,
+                "when": None,
+                "open": True,
+                "after_days": 90,
+                "in_kpis": True,
+            },
+            "restore": None,
+        },
+        lambda d: d["flows"][0]["controls"],
+        {
+            "archive": {
+                "who": [{"department": "bd", "level": 2, "or_above": True}],
+                "admins": True,
+                "open": True,
+                "after_days": 90,
+                "in_kpis": True,
+            }
+        },
+    ),
+    (
         "set_flow_controls",
         {
             "flow": "store_launch",
@@ -5338,3 +5363,28 @@ def test_a_value_that_isnt_an_input_is_refused_and_recorded_nowhere(
     assert result["ok"] is False
     assert "'store_modle' isn't an input of rule table 'rent' (store_model)" in result["summary"]
     assert held.checks == []
+
+
+def test_who_may_archive_and_who_may_close_keep_one_another() -> None:
+    """Issue 555: both live in the flow's `controls`; each tool replaces only its own part."""
+    doc: dict[str, Any] = {"flows": [{"key": "f"}]}
+    sha = {"draft_sha256": "0" * 64}
+    closing = {"flow": "f", "withdraw": None, "hold": None, "close": {"who": [{"role": "cfo"}]}}
+    archiving = {
+        "flow": "f",
+        "archive": None,
+        "restore": {"who": [{"role": "cfo"}], "admins": False, "when": None},
+    }
+    for name, args in (("set_flow_controls", closing), ("set_archiving", archiving)):
+        tool = tools.TOOLS[name]
+        assert tool.edit is not None
+        doc = jsonpatch.apply_patch(doc, tool.edit(doc, tool.args.model_validate(args | sha)))
+    assert doc["flows"][0]["controls"] == {
+        "close": {"who": [{"role": "cfo"}]},
+        "restore": {"who": [{"role": "cfo"}], "admins": False},
+    }
+    off = {"flow": "f", "archive": None, "restore": None}
+    tool = tools.TOOLS["set_archiving"]
+    assert tool.edit is not None
+    doc = jsonpatch.apply_patch(doc, tool.edit(doc, tool.args.model_validate(off | sha)))
+    assert set(doc["flows"][0]["controls"]) == {"close"}

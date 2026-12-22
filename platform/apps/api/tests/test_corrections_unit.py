@@ -154,7 +154,7 @@ class FakeConn:
             return Result([SimpleNamespace(field=k, value=v) for k, v in self.db.values.items()])
         if "for update" in sql:
             self.db.locked = True
-            return Result([])
+            return Result([None])  # not archived (#555)
         if "limit 1" in sql:
             return _Rows([self.db.fresh.get(params["f"], self.db.values.get(params["f"]))])
         if "insert into app.case_values" in sql:
@@ -591,6 +591,7 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         "task_reassignments": [],
         "from app.cases c": [SimpleNamespace(created_by=ASHA, name="Asha")],
         "active and version": [],
+        "select distinct on (field)": [],
     }
 
     class Conn:

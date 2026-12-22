@@ -41,18 +41,21 @@ OPTIONS = 500
 SCAN = 2000
 """The most cases one picker page reads while a lookup's `where` filters them (it is checked over
 each case's values, here): past that the page ends short, and a narrower `q` finds the rest."""
-STATE_SQL = """case
+ENDING_SQL = """case
   when cs.v = 'completed' then 'completed'
   when cs.v in ('withdrawn', 'closing') then 'withdrawn'
   when starts_with(cs.v, 'clos') then 'closed'
   else 'open'
 end"""
-"""A case's state for a lookup's `status` (S3-56 review), from the `case_status` variable of its
+"""How a case stands, archived or not, from the `case_status` variable of its
 main process as `cases.case_status` reads it: `completed`; `withdrawn` (its own state, as on the
 cases list; `closing` alone is a withdraw's cleanup still running); `closed:<stage>` and
 `closing:<stage>` (a close, its cleanup running) are `closed`; anything else, running, `open`.
 Not the history's `state_`: a case closed or withdrawn ends at an end event, which Operaton
 records as `COMPLETED` too."""
+STATE_SQL = f"case when c.archived_at is not null then 'archived' else {ENDING_SQL} end"
+"""A case's state for a lookup's `status` (S3-56 review): `ENDING_SQL`, or `archived` (issue 555),
+which no lookup offers."""
 CASE_STATUS_SQL = (
     "left join lateral (select v.text_ as v from operaton.act_hi_varinst v"
     " where v.proc_inst_id_ = c.process_instance_id and v.name_ = 'case_status'"

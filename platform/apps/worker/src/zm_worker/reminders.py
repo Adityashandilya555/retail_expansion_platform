@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from sqlalchemy import text
 
-from zm_api import notifications, releases
+from zm_api import notifications, pauses, releases
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_compiler.compile import _Compiler
@@ -318,11 +318,14 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
 
     found = await ctx.operaton.all_tasks({"assigned": "true", "active": "true"})
     cases: dict[str, Any] | None = None
+    still = await pauses.of_instances(ctx, found)  # issue 555: not the time its case stood still
     for task in found:
         if not task.get("created") or not task.get("assignee"):
             continue
         for i, after in await due_for(task):
-            if _time(task["created"]) + timedelta(seconds=after) > now:
+            since = _time(task["created"])
+            away = pauses.paused(still.get(task.get("processInstanceId") or "", ()), since, now)
+            if since + timedelta(seconds=after) + away > now:
                 continue
             kind = f"escalate_manager:{i}"
             async with ctx.db.begin() as conn:

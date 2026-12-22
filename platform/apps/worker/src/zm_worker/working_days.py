@@ -27,7 +27,7 @@ from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
 
-from zm_api import releases
+from zm_api import pauses, releases
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_compiler.compile import _Compiler
@@ -255,6 +255,13 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
     if not jobs and not tasks:
         return out
     cals = Calendars(ctx, await holidays(ctx))
+    still = await pauses.of_instances(ctx, [*jobs, *tasks])  # issue 555
+
+    def later(due: datetime, item: dict[str, Any], since: str) -> datetime:
+        """The date moved on by the time the case stood still since the item was made."""
+        found = still.get(item.get("processInstanceId") or "", ())
+        return due + pauses.paused(found, _time(since), now)
+
     definitions: dict[str, dict[str, Any]] = {}
     for job in jobs:
         try:
@@ -269,6 +276,7 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
                 continue
             cal = await cals.of(found, job.get("processInstanceId") or "")
             due = add(_time(job["createTime"]), found.timers[key], cal)
+            due = later(due, job, job["createTime"])
             await ctx.operaton.set_job_due(job["id"], due)
             await _record(ctx, job["id"], key, due)
             out["timer_adjusted"] += 1
@@ -283,6 +291,7 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
                 continue
             cal = await cals.of(found, task.get("processInstanceId") or "")
             due = add(_time(task["created"]), found.due[key], cal)
+            due = later(due, task, task["created"])
             await ctx.operaton.set_task_due(task["id"], due)
             await _record(ctx, task["id"], "due", due)
             out["due_adjusted"] += 1

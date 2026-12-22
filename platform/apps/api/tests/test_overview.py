@@ -68,6 +68,8 @@ class Db:
     users: tuple[int, int, int] = (0, 0, 0)
     """active, invited, deactivated"""
     release: dict[str, Any] | None = None
+    archived: dict[str, str] = field(default_factory=dict)
+    """Code → flow of the cases archived while they ran (#555)."""
     down: bool = False
     reads_fail: bool = False
     """`select 1` answers; the user counts fail."""
@@ -87,6 +89,8 @@ class Db:
         sql = str(statement)
         if "platform.clients" in sql:
             return Result([asdict(c) for c in self.clients])
+        if "archived_at" in sql:
+            return Result([{"code": c, "flow_key": f} for c, f in self.archived.items()])
         if "app.users" in sql:
             if self.reads_fail:
                 raise OSError("canceling statement due to statement timeout")

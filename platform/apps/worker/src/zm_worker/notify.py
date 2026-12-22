@@ -567,7 +567,8 @@ async def fan_out(ctx: ClientContext, out: Counter[str]) -> None:
                 await conn.execute(
                     text(
                         "select id, code, flow_key, release_version, created_by from app.cases"
-                        " where id = any(:ids)"
+                        # an archived case (issue 555) tells nobody: its events just go
+                        " where archived_at is null and id = any(:ids)"
                     ),
                     {"ids": sorted({e["case_id"] for e in events})},
                 )

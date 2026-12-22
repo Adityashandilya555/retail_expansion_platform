@@ -17,7 +17,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from zm_api import preview, releases, tasks, uniques
+from zm_api import archives, preview, releases, tasks, uniques
 from zm_api.brand import SESSION_TTL, BrandOut, brand_out
 from zm_api.context import ClientCtx, Preview, Viewer, client_router
 from zm_api.errors import Forbidden, NotFound
@@ -129,6 +129,8 @@ class AppUi(BaseModel):
     pages: list[Page]
     flows: list[UiFlow]
     locale: UiLocale
+    archive: bool = False
+    """The user may archive or restore cases of some flow (issue 555): show the Archive page."""
 
 
 def form_fields(wf: WorkflowV1, form: str) -> list[UiField]:
@@ -293,7 +295,10 @@ async def app_ui(ctx: ClientCtx, uid: Viewer) -> AppUi:
         return visible_ui(ctx.client.name, view.release, view.levels, groups, slug=ctx.client.slug)
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, uid)
+        who = await archives.actor(conn, uid, me)
         release = await releases.active_release(conn)
     if release is None:
         raise NotFound("Nothing has been published yet")
-    return visible_ui(ctx.client.name, release, me.levels, me.groups, slug=ctx.client.slug)
+    out = visible_ui(ctx.client.name, release, me.levels, me.groups, slug=ctx.client.slug)
+    out.archive = archives.ever(release.workflow, who)
+    return out

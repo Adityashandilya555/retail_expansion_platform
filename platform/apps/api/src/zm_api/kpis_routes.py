@@ -86,7 +86,7 @@ async def _mine(ctx: ClientContext, uid: UUID, levels: Mapping[str, int]) -> fro
     if sc == "all":
         return None
     inbox = await tasks.list_tasks(ctx, uid, "mine")
-    who = await cases.viewer(ctx, uid, levels, inbox)
+    who = await cases.viewer(ctx, uid, levels, inbox, archived=None)
     return None if who.scope == "all" else who.seen
 
 
@@ -203,7 +203,7 @@ async def get_kpis(
             return await kpis.load_facts(conn)
 
     # the client's facts, unscoped, are all that is kept: each user's cut is made here
-    every = await kpis.facts(ctx.client.slug, load)
+    every = (await kpis.facts(ctx.client.slug, load)).kept(wf)
 
     async def live_mine() -> frozenset[str] | None:
         return await _mine(ctx, uid, me.levels)

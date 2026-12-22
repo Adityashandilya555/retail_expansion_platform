@@ -1,0 +1,15 @@
+id: 58-flow-archive
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- Client admins may archive finished stores, and so may the BD Head. A store that ended goes to the
+  archive by itself after 90 days. Only client admins bring one back.
+expect:
+- path: flows[key=store_launch].controls.archive.who[department=bd&level=2]
+  count: 1
+- path: flows[key=store_launch].controls.archive.after_days
+  equals: 90
+- valid: true
+keep_tasks: true

@@ -7,6 +7,7 @@ from starlette.routing import Route
 
 from zm_api import (
     activity,
+    archives,
     attention,
     auth,
     brand,
@@ -105,6 +106,7 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         tasks_routes.routes,
         notifications_routes.routes,
         cases_routes.routes,
+        archives.routes,
         escalate.routes,
         bulk.routes,
         bulk.owner_routes,
