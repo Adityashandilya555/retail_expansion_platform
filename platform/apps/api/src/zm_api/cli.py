@@ -7,9 +7,12 @@ the password, or reads one line from stdin (#22, #187: scripts and testers).
 `zm-api users seed --client <slug> <file>`: demo users, mirrored to the client's Operaton (#22).
 `zm-api drafts seed --client <slug> --template <key>`: copy a starter template into a client's
 draft, ready to publish (#23; provisioning does this from S2-02b on).
-`zm-api drafts publish --client <slug> [--if-none] [--without-sandbox REASON]`: publish the draft as
-the next release, as the console's Publish does; `--if-none` only when the client has no active
-release yet (#187: local setup); `--without-sandbox` goes on if the sandbox engine can't check it.
+`zm-api drafts publish --client <slug> [--if-none] [--without-sandbox REASON]
+[--pass-checks REASON]`: publish the draft as the next release, as the console's Publish does;
+`--if-none` only when the client has no active release yet (#187: local setup); `--without-sandbox`
+goes on if the sandbox engine can't check it; `--pass-checks`, with `--if-none` only, passes the
+build checks that would stop a local stack's first release (issue 539: else a person passes them,
+one by one, in the console).
 """
 
 import argparse
@@ -196,7 +199,7 @@ def _seed_draft(slug: str, template_key: str) -> int:
     return 0
 
 
-def _publish(slug: str, if_none: bool, without_sandbox: str | None) -> int:
+def _publish(slug: str, if_none: bool, without_sandbox: str | None, pass_reason: str | None) -> int:
     async def go() -> str:
         registry = PlatformRegistry()
         resolver = Resolver(registry)
@@ -210,7 +213,11 @@ def _publish(slug: str, if_none: bool, without_sandbox: str | None) -> int:
                 if active is not None:
                     return f"{slug}: v{active.version} is active; nothing published"
             result = await publish.publish(
-                ctx, registry.engine(), None, without_sandbox=without_sandbox
+                ctx,
+                registry.engine(),
+                None,
+                without_sandbox=without_sandbox,
+                pass_reason=pass_reason,
             )
             return f"{slug}: published v{result.version}"
         finally:
@@ -274,6 +281,9 @@ def main(argv: list[str] | None = None) -> int:
     draft_publish.add_argument(
         "--without-sandbox", metavar="REASON", help="go on if the sandbox engine can't check it"
     )
+    draft_publish.add_argument(
+        "--pass-checks", metavar="REASON", help="pass the build checks (with --if-none only)"
+    )
     args = parser.parse_args(argv)
     if args.cmd == "openapi":
         return openapi.export(args.check)
@@ -284,7 +294,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "users":
         return _seed(args.client, args.file)
     if args.cmd == "drafts" and args.action == "publish":
-        return _publish(args.client, args.if_none, args.without_sandbox)
+        if args.pass_checks and not args.if_none:
+            parser.error("--pass-checks goes with --if-none: after that, use the console")
+        return _publish(args.client, args.if_none, args.without_sandbox, args.pass_checks)
     if args.cmd == "drafts":
         return _seed_draft(args.client, args.template)
     return _templates()

@@ -520,7 +520,7 @@ def test_a_reason_is_not_logged_when_the_check_ran(publishing: dict[str, Any]) -
     platform = Recording()
     done = run(publish.publish(publishing["ctx"], platform, None, without_sandbox=REASON))  # type: ignore[arg-type]
     [row] = [p for sql, p in platform.sql if "insert into platform.releases" in sql]
-    assert row["skipped"] is None and not any("skipped" in w for w in done.warnings)
+    assert row["skipped"] is None and not any("engine check" in w for w in done.warnings)
 
 
 async def out_of_reach(*_: Any, **__: Any) -> Any:

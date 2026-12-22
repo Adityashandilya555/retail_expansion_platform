@@ -39,7 +39,7 @@ def _build_client(args: dict[str, str]) -> str:
         "2. Call `next_steps`. Ask everything in its `ask` in one message, and record each answer"
         " with `set_brief`.\n"
         "3. Work on its `phase`: close that phase's error gaps with the tool each gap names.\n"
-        "4. Call `next_steps` again, and repeat until `phase` is null (no coverage error left).\n"
+        "4. Call `next_steps` again, and repeat until `phase` is null (nothing stops Publish).\n"
         "5. Prove it: `validate_draft`, `check_publish` and `simulate_case`, since Publish also"
         " checks the draft against earlier releases.\n"
         "6. Hand over with one line per change and anything still open. Never publish: a person"

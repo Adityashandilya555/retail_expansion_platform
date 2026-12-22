@@ -27,11 +27,11 @@ from uuid import UUID
 from fastapi import Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.pool import NullPool
 
-from zm_api import registry, releases, templates
+from zm_api import checks, registry, releases, templates
 from zm_api.context import ClientContext, OwnerCtx, open_context, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import (
@@ -121,6 +121,20 @@ class StepOut(BaseModel):
     updated_at: datetime
 
 
+class PassedCheck(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    step: Literal["publish", "release"]
+    """What it let go on: the version's Publish, or Release to client."""
+    rule: str
+    title: str
+    summary: str
+    problems: int
+    reason: str
+    by_name: str
+    passed_at: datetime
+
+
 class ReleaseOut(BaseModel):
     version: int
     deployment_id: str
@@ -129,6 +143,8 @@ class ReleaseOut(BaseModel):
     engine_check_skipped: str | None = None
     """Issue 531: why it went out without the sandbox engine's check (the owner's reason on a live
     client); null when the check ran, or for a release older than this record."""
+    checks_passed: list[PassedCheck] | None = None
+    """Issue 539: the build checks a person let it through with, oldest first."""
 
 
 class ClientOut(BaseModel):
@@ -291,8 +307,8 @@ async def _detail(conn: AsyncConnection, client_id: UUID) -> ClientDetail:
     )
     releases = await conn.execute(
         text(
-            "select version, deployment_id, published_at, published_by, engine_check_skipped"
-            " from platform.releases"
+            "select version, deployment_id, published_at, published_by, engine_check_skipped,"
+            " checks_passed from platform.releases"
             " where client_id = :id order by version desc"
         ),
         {"id": client_id},
@@ -809,13 +825,35 @@ async def release_client(client_id: UUID, request: Request) -> ClientDetail:
     """Release to client (issue 363): stage `releasing` at once, which takes the client out of the
     worker's loops, and the worker's `release` step queued after its provisioning steps. That
     step purges the rehearsal from the engine, the vault and the bucket, then makes it live; a
-    failed one is retried like any step. Asked again while releasing, it changes nothing."""
+    failed one is retried like any step. Asked again while releasing, it changes nothing.
+    A check that stops the published release refuses it (issue 539, 422 with code `checks`)."""
+    async with _platform(request).connect() as conn:
+        row = await registry.get_client(conn, "id", client_id)
+    if row is None:
+        raise NotFound("No such client")
+    if row.stage != "rehearsal" or row.status != "ready" or not _has_vault(row):
+        return await _release(request, client_id, None)  # refused, nothing to do, or no release
+    ctx = await request.app.state.resolver.context(row)
+    try:
+        async with checks.release_gate(ctx) as gate:
+            return await _release(request, client_id, gate)
+    except (SQLAlchemyError, OSError) as e:
+        raise ServiceUnavailable("Couldn't check the release; try again") from e
+
+
+def _has_vault(row: Client) -> bool:
+    return bool(row.operaton_url and row.secrets)
+
+
+async def _release(request: Request, client_id: UUID, gate: checks.Gate | None) -> ClientDetail:
+    """`gate`: the checks that let it go on, whose lock its caller holds."""
     async with _platform(request).begin() as conn:
         row = (
             (
                 await conn.execute(
                     text(
-                        "select slug, status, stage from platform.clients where id = :id for update"
+                        "select slug, status, stage, operaton_url is not null and secrets is not"
+                        " null as vault from platform.clients where id = :id for update"
                     ),
                     {"id": client_id},
                 )
@@ -829,6 +867,8 @@ async def release_client(client_id: UUID, request: Request) -> ClientDetail:
             raise Conflict("This client is already live")
         if row["status"] != "ready":
             raise Conflict("Only a ready client can be released")
+        if gate is None and row["stage"] == "rehearsal" and row["vault"]:
+            raise Conflict("The client has changed; try again")  # it became ready since
         await conn.execute(
             text(
                 "update platform.clients set stage = 'releasing', updated_at = now()"
@@ -844,6 +884,8 @@ async def release_client(client_id: UUID, request: Request) -> ClientDetail:
             ),
             {"id": client_id, "step": RELEASE_STEP},
         )
+        if gate is not None and gate.version is not None:
+            await checks.log(conn, client_id, gate.version, "release", gate.checks)
         detail = await _detail(conn, client_id)
     request.app.state.resolver.forget(row["slug"])
     forget_overview(request)

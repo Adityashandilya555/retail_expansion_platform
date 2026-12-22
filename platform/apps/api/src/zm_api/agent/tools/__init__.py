@@ -35,7 +35,7 @@ from pydantic_core import PydanticUndefined
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import connections, drafts, releases, sandbox, templates
+from zm_api import checks, connections, drafts, releases, sandbox, templates
 from zm_api.agent import fragments
 from zm_api.context import ClientContext
 from zm_api.errors import (
@@ -51,11 +51,9 @@ from zm_compiler import process_key
 from zm_compiler.forms import field_schema
 from zm_schema import (
     PHASES,
-    Gap,
     SchemaVersionError,
     audience,
     catalogue,
-    coverage,
     current_phase,
     flat_stages,
     migrate,
@@ -3790,8 +3788,9 @@ def _list_pages(doc: Doc, flow: str) -> list[str]:
 def object_views(doc: Doc, flow_key: str) -> Patch:
     """What `flow_key` lacks of its list page (a case_table of all its cases), the nav item to it
     and its case page. Its first case page (the one the app opens) is repaired: filled when it
-    has no block, given a case_header above its blocks when it has none. Other pages it has are
-    kept as they are. Props as matrix-retail's Sites and Site pages."""
+    has no block, else given a case_header above its blocks and the steps, comments and
+    corrections it has no place for (issue 539). Other pages it has are kept as they are. Props as
+    matrix-retail's Sites and Site pages."""
     fi = _flow(doc, flow_key)
     flow = doc["flows"][fi]
     apps = doc.get("apps", {})
@@ -3833,6 +3832,7 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
         "header": [{"block": "case_header", "props": header}],
         "overview": [{"block": "case_fields"}],
         "tasks": [{"block": "case_tasks"}],
+        "activity": [{"block": "case_comments"}],
     }
     # the page the app opens for the flow: its first case page (Shell's casePageFor)
     at = next(
@@ -3843,19 +3843,24 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
         key = _free_key(doc, noun, f"{flow_key}_case", adding=added)
         page = {"key": key, "layout": "case", "flow": flow_key, "regions": regions}
         patch.append({"op": "add", "path": "/apps/pages/-", "value": page})
-    elif not _has_case_header(pages[at]):
-        # an empty case page drew a blank screen (issue 350 comment): fill it, or put the header
-        # above the blocks it has
+    else:
+        # an empty case page drew a blank screen (issue 350 comment): fill it, or put what it lacks
+        # around the blocks it has
         placed = pages[at].get("regions") or {}
+        on = _ptr("apps", "pages", at, "regions")
         if not any(placed.values()):
-            patch.append(
-                {"op": "add", "path": _ptr("apps", "pages", at, "regions"), "value": regions}
-            )
-        else:
+            return [*patch, {"op": "add", "path": on, "value": regions}]
+        if not _has_case_header(pages[at]):
             top = [*regions["header"], *(placed.get("header") or [])]
-            patch.append(
-                {"op": "add", "path": _ptr("apps", "pages", at, "regions", "header"), "value": top}
-            )
+            patch.append({"op": "add", "path": f"{on}/header", "value": top})
+        has = {b["block"] for blocks in placed.values() for b in blocks}
+        wanted = {"tasks": "case_tasks", "activity": "case_comments"}
+        if flow.get("correct_by"):
+            wanted["overview"] = "case_fields"
+        for region, block in wanted.items():
+            if block not in has:
+                value = [*(placed.get(region) or []), {"block": block}]
+                patch.append({"op": "add", "path": f"{on}/{region}", "value": value})
     return patch
 
 
@@ -4346,21 +4351,6 @@ def _upgraded(doc: Doc) -> Doc:
         return doc
 
 
-def _gaps(doc: Doc, proved: set[str] | None = None) -> list[Doc]:
-    """The draft's coverage gaps (#350), errors first, each naming the tool that closes it; with
-    `proved`, the paths no sandbox run on it took (#354)."""
-    return [g.as_dict() for g in coverage(_upgraded(doc), proved)]
-
-
-async def _proved(ctx: ClientContext, sha: str) -> set[str] | None:
-    """The path ids the runs on this draft took (#354); None on a client admin's working copy,
-    which no run is recorded on (and whose reads never touch the client's database)."""
-    if ctx.working is not None:
-        return None
-    async with ctx.db.connect() as conn:
-        return await drafts.proved(conn, sha)
-
-
 def _open_items(doc: Doc) -> list[Doc]:
     """The brief's open items (#352), to ask the owner in one message."""
     brief = doc.get("brief")
@@ -4373,23 +4363,19 @@ def _open_items(doc: Doc) -> list[Doc]:
 
 
 async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
-    """#353: the phase to work on, every phase's gaps, and the brief's open items to ask."""
+    """#353: the phase to work on, every phase's gaps, and the brief's open items to ask. What
+    each gap stops is decided as Publish and Release decide it (issue 539, `zm_api.checks`)."""
     doc, sha = await _draft(ctx)
+    found = await checks.of_draft(ctx, doc, sha)
     doc = _upgraded(doc)
-    proved = await _proved(ctx, sha)
-    found = coverage(doc, proved)
-    if proved is not None and (why := await sandbox.unavailable()):
-        # #531: as at Publish, which waits for it on a live client and only says so in rehearsal
-        # (a client admin's copy has no proof: nobody publishes it)
-        severity = "warning" if ctx.client.stage == "rehearsal" else "error"
-        found.append(Gap("sandbox_engine", severity, "", why, "check_publish"))
-        found.sort(key=lambda g: g.severity != "error")
-    errors = sum(g.severity == "error" for g in found)
+    errors = sum(c.stop("publish") for c in found)
+    later = sum(c.stop("release") for c in found) - errors
     phase, ask = current_phase(found), _open_items(doc)
     if not found:
         summary = "Nothing is missing"
     else:
         summary = f"{len(found)} things missing, {errors} of them stopping Publish"
+        summary += f" and {later} more stopping Release to client" if later else ""
     if phase is not None:
         summary += f"; work on phase {phase}, {PHASES[phase - 1]}"
     if ask:
@@ -4400,13 +4386,14 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
         "phase": phase,
         "phases": phases(found),
         "ask": ask,
-        "gaps": [g.as_dict() for g in found],
+        "gaps": [c.as_dict() for c in found],
         "draft_sha256": sha,
     }
-    if proved is not None:
+    if ctx.working is None:  # no run is recorded on a client admin's copy
         # #354: a skeleton script per path not proved yet, to fill in and run
+        left = {c.gap.name for c in found if c.gap.rule == "paths_proved"}
         try:
-            out["scripts"] = [p.as_dict() for p in paths.paths(doc) if p.id not in proved]
+            out["scripts"] = [p.as_dict() for p in paths.paths(doc) if p.id in left]
         except (AttributeError, KeyError, TypeError, ValueError):
             out["scripts"] = []
     return out
@@ -4415,7 +4402,7 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
 async def validate_draft(ctx: ClientContext, _: NoArgs) -> Result:
     errors = await drafts.validate_draft(ctx)
     doc, sha = await _draft(ctx)
-    gaps = _gaps(doc, await _proved(ctx, sha))
+    gaps = [c.as_dict() for c in await checks.of_draft(ctx, doc, sha)]
     if not errors:
         out: Result = {"ok": True, "summary": "The draft is valid", "gaps": gaps}
         # advice: a watch no stage can set off (issue 249), what the draft is missing (#350)
@@ -4484,10 +4471,11 @@ async def _record(
     script: Any,
     took: list[str],
     ok: bool,
+    release: Any,
 ) -> None:
     """A proof record (#354): the run and the path ids it took, on the draft it ran."""
     async with ctx.db.begin() as conn:
-        await drafts.record_check(conn, sha, kind, flow, script, took, ok, None)
+        await drafts.record_check(conn, sha, kind, flow, script, took, ok, None, release.digest())
 
 
 async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
@@ -4499,12 +4487,12 @@ async def simulate_case(ctx: ClientContext, a: CaseScript) -> Result:
     try:
         trace = await sandbox.simulate(engine, ctx.client.slug, workflow, release, a.flow, a.script)
     except BadRequest:
-        await _record(ctx, sha, "simulate", a.flow, script, [], False)  # it proved nothing
+        await _record(ctx, sha, "simulate", a.flow, script, [], False, release)  # proved nothing
         raise
     finally:
         await engine.aclose()
     took = paths.taken(doc, sandbox.run_of(a.flow, trace))
-    await _record(ctx, sha, "simulate", a.flow, script, took, True)
+    await _record(ctx, sha, "simulate", a.flow, script, took, True, release)
     return _ok(
         f"A case of '{a.flow}' walked on the sandbox", {**trace.model_dump(), "proved": took}
     )
@@ -4529,7 +4517,8 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
     finally:
         await engine.aclose()
     took = [f"rule:{a.key}:{found['row']}"] if found["row"] else []
-    await _record(ctx, sha, "rule_test", None, {"key": a.key, "values": a.values}, took, True)
+    script = {"key": a.key, "values": a.values}
+    await _record(ctx, sha, "rule_test", None, script, took, True, release)
     said = f"Row {found['row']} matched" if found["row"] else "No row matched"
     return _ok(f"{said} in rule table '{a.key}'", {**found, "proved": took})
 
@@ -5182,7 +5171,8 @@ TOOLS: dict[str, Tool] = {
         " list page (a case_table of all its cases with the Active, Awaiting me, Completed and"
         " Closed tabs; cards up to 8 stages), the menu item to it and the case page. It also"
         " repairs the case page the app opens: one with no block is filled (header, fields,"
-        " tasks), one without a case_header gets it above its blocks. Other pages it has stay as"
+        " tasks, comments), one without a case_header gets it above its blocks, and missing tasks,"
+        " comments or (when values may be corrected) fields are added. Other pages it has stay as"
         " they are; adjust them with set_page and place_block.",
         FlowRef,
         edit=add_object_views,
@@ -5826,22 +5816,24 @@ TOOLS: dict[str, Tool] = {
         read=validate_draft,
     ),
     "next_steps": Tool(
-        "The build procedure's state. `phase`: the first phase with an error gap (1 Brief,"
-        " 2 Lifecycle, 3 Steps and forms, 4 Rules, 5 Time and automation, 6 Views, 7 Proof,"
-        " 8 Rehearse, 9 Release), null when no coverage error is left (Publish also checks the"
-        " draft against earlier releases: validate_draft, check_publish). `ask`: the brief's open"
-        " items,"
-        " to ask the owner in one message. `phases`: each phase's gaps and the brief parts it"
-        " builds. `gaps`: every gap, errors first, with its `rule`, `severity` (an error stops"
-        " Publish), `path`, `message`, `phase` and the `tool` that closes it. `paths_proved`"
-        " warnings (phase 7) name the paths (branches, routes, buttons that jump, skip rules,"
-        " conditional stages, rejects, send-backs, waits, events, watches, broadcasts, connectors,"
-        " a stage started by another's step and what happens when that step can't, rule"
-        " table rows) not proved on this draft; `scripts` holds a"
-        " skeleton for each with the `tool` that proves it: fill in its values and run it with"
-        " that tool (simulate_case, or test_rule_table for a row). Call it first, and again"
-        " after each set of edits"
-        " until no error is left.",
+        "The build procedure's state. `phase`: the first phase with a gap that stops Publish"
+        " (1 Brief, 2 Lifecycle, 3 Steps and forms, 4 Rules, 5 Time and automation, 6 Views,"
+        " 7 Proof, 8 Rehearse, 9 Release), null when nothing does (Publish also runs the"
+        " engine's own check: check_publish). `ask`: the brief's open items, to ask the owner in"
+        " one message. `phases`: each phase's gaps and the brief parts it builds. `gaps`: every"
+        " gap, errors first, with its `rule`, `severity` (an error stops Publish), `path`,"
+        " `message`, `phase`, the `tool` that closes it (empty: a person does, in the console or"
+        " on People) and `stops`: `publish`, `release` (only Release to client, while the client"
+        " is in rehearsal) or null. Publish and Release decide these the same way. A gap with"
+        " `passed` was let through by a person, for the reason it gives; only a person can, in the"
+        " console."
+        " `paths_proved` gaps (phase 7) name the paths (branches, routes, buttons that jump, skip"
+        " rules, conditional stages, rejects, send-backs, waits, events, watches, broadcasts,"
+        " connectors, a stage started by another's step and what happens when that step can't,"
+        " rule table rows) not proved on this draft; `scripts` holds a skeleton for each with the"
+        " `tool` that proves it: fill in its values and run it with that tool (simulate_case, or"
+        " test_rule_table for a row). Call it first, and again after each set of edits until no"
+        " error is left.",
         NoArgs,
         read=next_steps,
     ),
