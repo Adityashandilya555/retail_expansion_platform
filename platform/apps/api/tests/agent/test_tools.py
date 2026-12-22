@@ -1534,7 +1534,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     state.ctx = SimpleNamespace(
         working=None,
         db=FakeDb(),
-        client=SimpleNamespace(slug="held"),
+        client=SimpleNamespace(slug="held", stage="live"),
         sources=None,
         operaton=SimpleNamespace(count_instances=count_instances, all_tasks=all_tasks),
     )
@@ -1584,6 +1584,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(drafts, "record_check", record_check)
     monkeypatch.setattr(drafts, "proved", proved)
+    monkeypatch.setattr(sandbox, "unavailable", lambda: asyncio.sleep(0, None))
     return state
 
 
@@ -5194,6 +5195,36 @@ def test_with_nothing_stopping_publish_the_phase_is_null(held: SimpleNamespace) 
     steps = call(held, "next_steps", {})
     assert steps["phase"] is None and steps["ask"] == []
     assert "work on phase" not in steps["summary"]
+
+
+@pytest.mark.parametrize(
+    ("stage", "severity", "phase"), [("live", "error", 7), ("rehearsal", "warning", None)]
+)
+def test_a_sandbox_that_cant_check_is_a_proof_gap_as_publish_takes_it(
+    held: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    severity: str,
+    phase: int | None,
+) -> None:
+    """Issue 531: it stops a live client's Proof phase; in rehearsal Publish goes on."""
+    monkeypatch.setattr(sandbox, "unavailable", lambda: asyncio.sleep(0, sandbox.DOWN))
+    held.ctx.client.stage = stage
+    steps = call(held, "next_steps", {})
+    [gap] = [g for g in steps["phases"][6]["gaps"] if g["rule"] == "sandbox_engine"]
+    assert (gap["severity"], gap["message"]) == (severity, sandbox.DOWN)
+    assert steps["phase"] == phase
+    assert (steps["gaps"][0]["rule"] == "sandbox_engine") == (severity == "error")  # errors first
+
+
+def test_check_publish_says_when_the_sandbox_cant_check(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def out(*_: Any, **__: Any) -> Any:
+        raise sandbox.Unavailable(sandbox.DOWN)
+
+    monkeypatch.setattr(sandbox, "check_release", out)
+    assert call(held, "check_publish", {}) == {"ok": False, "summary": sandbox.DOWN}
 
 
 def test_unproved_paths_are_phase_7_warnings_beside_their_scripts(held: SimpleNamespace) -> None:

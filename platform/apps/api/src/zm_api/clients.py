@@ -126,6 +126,9 @@ class ReleaseOut(BaseModel):
     deployment_id: str
     published_at: datetime
     published_by: UUID | None
+    engine_check_skipped: str | None = None
+    """Issue 531: why it went out without the sandbox engine's check (the owner's reason on a live
+    client); null when the check ran, or for a release older than this record."""
 
 
 class ClientOut(BaseModel):
@@ -288,7 +291,8 @@ async def _detail(conn: AsyncConnection, client_id: UUID) -> ClientDetail:
     )
     releases = await conn.execute(
         text(
-            "select version, deployment_id, published_at, published_by from platform.releases"
+            "select version, deployment_id, published_at, published_by, engine_check_skipped"
+            " from platform.releases"
             " where client_id = :id order by version desc"
         ),
         {"id": client_id},

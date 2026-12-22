@@ -412,6 +412,19 @@ test("when ready, Publish v1 asks first, then v1 appears in the releases list", 
   expect(calls.filter((c) => c === `POST /owner/clients/${ID}/publish`)).toHaveLength(1);
 });
 
+test("issue 531: a release published without the engine check says why in the releases list", async () => {
+  const release = (version: number, why: string | null) =>
+    ({ version, deployment_id: `dep-${version}`, published_at: AT, published_by: OWNER.id, engine_check_skipped: why });
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () =>
+      json(detail({ status: "ready", steps: steps(allDone), last_release: 2, releases: [release(2, "Launch is today"), release(1, null)] })),
+  });
+  renderAt(`/clients/${ID}`);
+  const releases = await screen.findByRole("table", { name: "Releases" });
+  expect(within(releases).getByRole("columnheader", { name: "Engine check" })).toBeDefined();
+  expect(within(releases).getAllByText(/^Not run/).map((e) => e.textContent)).toEqual(["Not run: Launch is today"]);
+});
+
 test("publishing an unchanged draft says so, not as an error", async () => {
   const v1 = { version: 1, deployment_id: "dep-1", published_at: AT, published_by: OWNER.id };
   signedInApi({

@@ -3,6 +3,8 @@
 1. Compile the draft (`zm_compiler.compile`, #19), refuse a required field the client app can't
    fill (#172, `drafts.fill_errors`) and check it against every published release's fields
    (S2-25, `zm_api.versioning`).
+   Then the sandbox engine tries it (`_engine_check`, #531): when that can't run, a live client's
+   Publish is refused unless the owner gave a reason, which step 5 records.
 2. Make sure its level groups (`<dept>__L<n>`) exist in the client's Operaton.
 3. Deploy every BPMN resource plus `zm-release.json` as one deployment named `<slug>-release`,
    with duplicate filtering and `deploy-changed-only=false`: an unchanged draft gives back the
@@ -42,11 +44,11 @@ import logging
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -316,14 +318,38 @@ async def _refuse_dropped_flows_with_open_cases(
             )
 
 
+async def _engine_check(ctx: ClientContext, release: Release, reason: str | None) -> str | None:
+    """The sandbox's check of the release: BadRequest with its messages when it refuses. When it
+    can't run (#531), a client in rehearsal goes on (it tries the flow on its own engine, and
+    Release removes its cases); any other needs the owner's `reason` for this one Publish.
+    Answers why the check was skipped, for the release log; None when it ran."""
+    try:
+        messages = await sandbox.check_release(
+            ctx.client.slug, release, per_call=sandbox.PUBLISH_TIMEOUT
+        )
+    except sandbox.Unavailable as e:
+        if reason:
+            return reason
+        if ctx.client.stage == "rehearsal":
+            return str(e)
+        raise ServiceUnavailable(
+            f"{e}. Publish again once it's back, or give a reason to publish without it",
+            code=NO_ENGINE_CHECK,
+        ) from None
+    if messages:
+        raise BadRequest("The process engine refused the release", engine=messages)
+    return None
+
+
 def _index_conflict_sql() -> str:
     # a reset vault restarts at v1: the index follows the vault rather than keeping a stale row
     return (
         "insert into platform.releases (client_id, version, deployment_id, published_by,"
-        " workflow_sha256) values (:c, :v, :d, :by, :sha)"
+        " workflow_sha256, engine_check_skipped) values (:c, :v, :d, :by, :sha, :skipped)"
         " on conflict (client_id, version) do update set deployment_id = excluded.deployment_id,"
         " published_by = excluded.published_by, workflow_sha256 = excluded.workflow_sha256,"
-        " published_at = now() where platform.releases.deployment_id <> excluded.deployment_id"
+        " engine_check_skipped = excluded.engine_check_skipped, published_at = now()"
+        " where platform.releases.deployment_id <> excluded.deployment_id"
     )
 
 
@@ -332,6 +358,7 @@ async def publish(
     platform: AsyncEngine,
     published_by: UUID | None,
     move_running: bool = False,
+    without_sandbox: str | None = None,
 ) -> PublishResult:
     slug = ctx.client.slug
     try:
@@ -362,11 +389,8 @@ async def publish(
             _, waiting = await uniques.undecided(conn, live.workflow if live else None, draft)
             if waiting and ctx.client.stage == "live":
                 uniques.refuse_undecided(waiting)
-            # the sandbox (#226) tries the release first: a refusal leaves no group or deployment;
-            # a sandbox that is down or slow is skipped (fail_open), the engine below still refuses
-            messages = await sandbox.check_release(slug, release, fail_open=True)
-            if messages:
-                raise BadRequest("The process engine refused the release", engine=messages)
+            # the sandbox (#226) tries the release first: a refusal leaves no group or deployment
+            skipped = await _engine_check(ctx, release, without_sandbox)
 
             await _ensure_groups(ctx, release)
             files = {**release.bpmn, RELEASE_RESOURCE: release_json(release)}
@@ -439,12 +463,15 @@ async def publish(
                     "d": row.deployment_id,
                     "by": row.published_by,
                     "sha": row.sha256,
+                    "skipped": skipped,
                 },
             )
             await cr_review.ship(conn, ctx.client.id, shipping)
     except (SQLAlchemyError, OSError) as e:
         # Operaton may already hold the deployment; publishing again is safe and completes it.
         raise ServiceUnavailable("Couldn't record the release; publish again to retry") from e
+    if skipped is not None:
+        warnings += ("The engine check was skipped: the sandbox engine couldn't run it",)
     warnings += await _follow_moves(ctx, applied)
     if unplaced:
         warnings += (org_moves.unplaced_warning(unplaced, row.version),)
@@ -506,6 +533,12 @@ async def _follow_moves(ctx: ClientContext, applied: org_moves.Applied) -> tuple
 # --- API: POST /owner/clients/{client_id}/publish ---------------------------------------------
 
 
+NO_ENGINE_CHECK = "no_engine_check"
+"""`Problem.code` of a Publish refused because the sandbox can't check it: the console then asks
+for a reason."""
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
 class PublishIn(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
@@ -513,6 +546,10 @@ class PublishIn(BaseModel):
     """Issue 333: move running sites of older releases to this release once it is live (the
     worker moves those that move cleanly; the rest stay, listed under Running sites). No body
     means false."""
+    without_sandbox: Reason | None = None
+    """Issue 531: why this one Publish may go on if the sandbox engine can't check the release,
+    kept on the release (`ReleaseOut.engine_check_skipped`). Ignored when the check runs. Without
+    it a live client's Publish is a 503 with code `no_engine_check`."""
 
 
 class PublishOut(BaseModel):
@@ -545,7 +582,7 @@ async def publish_client(
     if row is None:
         raise NotFound("No such client")
     ctx = await request.app.state.resolver.context(row)
-    move_running = body.move_running if body is not None else False
-    result = await publish(ctx, platform, owner.owner_id, move_running)
+    asked = body or PublishIn()
+    result = await publish(ctx, platform, owner.owner_id, asked.move_running, asked.without_sandbox)
     forget_overview(request)  # the dashboard shows the new release
     return PublishOut(**result.__dict__)

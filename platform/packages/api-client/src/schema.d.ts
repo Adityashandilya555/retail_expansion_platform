@@ -7258,6 +7258,13 @@ export interface components {
              * @default false
              */
             move_running: boolean;
+            /**
+             * Without Sandbox
+             * @description Issue 531: why this one Publish may go on if the sandbox engine can't check the release,
+             *     kept on the release (`ReleaseOut.engine_check_skipped`). Ignored when the check runs. Without
+             *     it a live client's Publish is a 503 with code `no_engine_check`.
+             */
+            without_sandbox?: string | null;
         };
         /** PublishOut */
         PublishOut: {
@@ -7527,6 +7534,8 @@ export interface components {
         ReleaseOut: {
             /** Deployment Id */
             deployment_id: string;
+            /** Engine Check Skipped */
+            engine_check_skipped?: string | null;
             /**
              * Published At
              * Format: date-time
