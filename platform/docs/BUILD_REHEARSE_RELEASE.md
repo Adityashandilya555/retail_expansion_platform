@@ -95,8 +95,13 @@ The compiler ignores it.
 | **views** | home, department pages, KPIs | pages, nav, `add_kpi` |
 | **data** | sheet of old records expected; how many sample sites to rehearse with | import (Part B), rehearsal (Part C) |
 
+Since #229 the guided session asks by its own parts, in order: `central_object` (compulsory),
+`associated_objects`, `organisation`, `tasks`, `approvals`, `roles`, `deadlines`, `pages`. The names
+above still load, each counted under one of these (`zm_schema/session.py`).
+
 Each item carries a state: `open`, `answered` (with the owner's words), `default` (our default,
-offered and accepted) or `not_needed`. The agent's "ask every gap in one message"
+offered and accepted), `not_needed`, or since #229 `later` (a later release, or not possible yet) and
+`example` (a template's own words, not answered yet). The agent's "ask every gap in one message"
 (`configure.md:47`) becomes "ask the brief's open items".
 
 ### A2. Coverage is a function: `zm_schema.coverage(doc) -> list[Gap]`
