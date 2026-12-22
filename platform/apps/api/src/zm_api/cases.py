@@ -1388,13 +1388,15 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             await conn.execute(
                 text(
                     "select s.task_def_key, s.submitted_by, u.name, s.outcome, s.comment, s.reason,"
-                    " s.form_key, s.created_at, s.updated_at from app.submissions s"
-                    " left join app.users u on u.id = s.submitted_by"
+                    " s.form_key, s.created_at, s.updated_at, s.release_version"
+                    " from app.submissions s left join app.users u on u.id = s.submitted_by"
                     " where s.case_id = :c and s.status = 'committed' order by s.created_at, s.id"
                 ),
                 {"c": case.id},
             )
         ).all()
+        # what a decision did is its own release's word: the case may have moved to another since
+        decided_on = await tasks._workflows(conn, {d.release_version for d in decisions})
         moves = (
             await conn.execute(
                 text(
@@ -1672,7 +1674,9 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     reason=d.comment,
                 )
                 for d in decisions
-                if approvals.rejects_case(workflow, d.task_def_key, d.outcome)
+                if approvals.rejects_case(
+                    decided_on.get(d.release_version, workflow), d.task_def_key, d.outcome
+                )
             ]
             + breaches
             + [

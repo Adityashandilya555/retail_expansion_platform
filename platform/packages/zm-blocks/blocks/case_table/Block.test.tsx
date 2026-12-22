@@ -313,6 +313,16 @@ test("issue 552: a rejected case has its own tab and status; a page without that
   expect(screen.getByRole("tab", { name: "Closed 1" })).toBeDefined();
   cleanup();
 
+  // Design ended rejected earlier, alone (`end_stage`); Legal then rejected the case
+  const ended = ["2026-12-01T09:00:00Z", "2026-12-05T09:00:00Z", "2026-12-03T09:00:00Z"];
+  const both = as(MX1, "rejected", "done", "rejected", "rejected");
+  const beside = { ...both, stages: both.stages.map((s, i) => ({ ...s, ended_at: ended[i] ?? null })) };
+  drawPage(sitesPage(SITES), { path: "/app/sites?tab=rejected", routes: { "GET /app/cases": () => [beside] } });
+  const two = await screen.findByRole("table", { name: "Sites" });
+  await within(two).findByText("Indiranagar");
+  expect(cells(two)[0]?.at(3)).toMatch(/^Legal/);
+  cleanup();
+
   const tabsBefore = [{ kind: "open_cases" }, { kind: "closed" }];
   drawPage(sitesPage({ ...SITES, tabs: tabsBefore }), { path: "/app/sites?tab=closed", routes: { "GET /app/cases": () => rows } });
   const old = await screen.findByRole("table", { name: "Sites" });
