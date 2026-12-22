@@ -5897,6 +5897,12 @@ export interface components {
             closing: boolean;
             /** Code */
             code: string;
+            /**
+             * Half Deleted
+             * @description Its process is gone and its data isn't, as when a delete stopped half-way: deleting it again
+             *     removes the rest, and nothing else can be done with it.
+             */
+            half_deleted: boolean;
             /** Instance Id */
             instance_id: string;
             /**

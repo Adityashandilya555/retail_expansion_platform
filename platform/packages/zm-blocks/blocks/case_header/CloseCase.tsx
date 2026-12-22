@@ -25,17 +25,19 @@ export function CloseCase({ c, onClose }: { c: CaseDetail; onClose: () => void }
     if (sending) return;
     setSending(true);
     setRefused(undefined);
+    const failed = (why?: string | null) => {
+      const message = why ?? "Couldn't close this case.";
+      setRefused(message);
+      notifyError(message);
+    };
     try {
       const { data, error } = await api.POST("/app/cases/{code}/close", { params, body });
-      if (!data) {
-        const message = error?.detail ?? "Couldn't close this case.";
-        setRefused(message);
-        notifyError(message);
-        return;
-      }
+      if (!data) return failed(error?.detail);
       notifyInfo(data.status === "closing" ? "Closing: clean-up steps first" : "Closed", c.code);
       onClose();
       await Promise.all(["case", "tasks", "cases"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
+    } catch {
+      failed(); // the connection dropped
     } finally {
       setSending(false);
     }
