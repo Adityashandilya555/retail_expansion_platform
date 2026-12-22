@@ -490,7 +490,8 @@ def test_the_diff_is_against_the_active_release(pilot: Clients) -> None:
         "accent": None,
     }
     assert one["fields"] == {"added": ["gst_no"], "removed": [], "changed": []}
-    assert {**one, "fields": empty["fields"]} == empty
+    assert one["groups"] == [{"key": "forms", "title": "Forms", "lines": ["Field added: GST no"]}]
+    assert {**one, "fields": empty["fields"], "groups": []} == empty
     assert published == {"version": 1, "workflow": live(matrix_retail())}
 
 
