@@ -58,6 +58,9 @@ class Rule:
     """None: it only warns, until the client's owner sets it to stop."""
     passable: bool = True
     """False: nobody can pass it or turn it down, since nothing could run or be trusted."""
+    release_only: bool = False
+    """Asked only of a client in rehearsal, about going live (issue 542): it may stop Release to
+    client, never a Publish."""
 
 
 RULES: dict[str, Rule] = {
@@ -89,6 +92,15 @@ RULES: dict[str, Rule] = {
     "role_holder": Rule(8, "Roles nobody holds", "release"),
     "new_role": Rule(8, "New roles to assign after Publish"),
     "connection_unset": Rule(9, "Connections not set up", "release"),
+    "connection_test": Rule(9, "Connections with no test that worked", "release"),
+    # what Release to client asks besides (issue 542, `zm_api.ready`)
+    "not_published": Rule(8, "Nothing published", "release", passable=False, release_only=True),
+    "rehearsal_case": Rule(8, "No full case run in rehearsal", "release", release_only=True),
+    "draft_unpublished": Rule(9, "Changes not published", "release", release_only=True),
+    "draft_settings": Rule(9, "Changes that make no new version", release_only=True),
+    "real_person": Rule(9, "Levels and roles with no real person", "release", release_only=True),
+    "event_secret_unset": Rule(9, "Events with no secret", "release", release_only=True),
+    "email_unchecked": Rule(9, "Email not checked", release_only=True),
 }
 """Every check. A new one is a row here and a `Gap` from `coverage` or an API source."""
 RULE_PHASE: dict[str, int] = {key: rule.phase for key, rule in RULES.items()}

@@ -129,6 +129,7 @@ test("an owner signs in with the keyboard only and lands on the clients list", a
     "POST /owner/auth/login": () => json(TOKEN),
     "GET /owner/me": (r) => (r.headers.get("authorization") === "Bearer o1" ? json(OWNER) : problem(401)),
     "GET /owner/clients": () => json([]),
+    "GET /owner/client-proposals": () => json([]),
   });
   renderAt("/");
   expect(await screen.findByRole("heading", { level: 1, name: "Owner console" })).toBeDefined();
@@ -139,7 +140,9 @@ test("an owner signs in with the keyboard only and lands on the clients list", a
   await user.keyboard("long-password{Enter}");
   expect(await screen.findByRole("heading", { name: "Clients" })).toBeDefined();
   expect(await screen.findByText("No clients yet")).toBeDefined();
-  expect(calls).toEqual(["POST /owner/auth/refresh", "POST /owner/auth/login", "GET /owner/me", "GET /owner/clients", "GET /owner/change-requests"]);
+  // the proposals' part of the page loads by itself, so it asks last
+  const asked = ["POST /owner/auth/refresh", "POST /owner/auth/login", "GET /owner/me", "GET /owner/clients", "GET /owner/change-requests", "GET /owner/client-proposals"];
+  await waitFor(() => expect(calls).toEqual(asked));
 });
 
 test("a wrong password shows a generic error", async () => {
@@ -1130,3 +1133,20 @@ test("the owner repairs any case by its code, with the stages of the case's own 
   await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
   await waitFor(() => expect(sent).toEqual({ action: "reopen", stage: "legal", reason: "Closed by mistake" }));
 }, 20000);
+
+test("issue 542: a check that stops Release opens the section it is fixed in", async () => {
+  const check = { rule: "event_secret_unset", title: "Events with no secret", phase: 9, phase_name: "Release", stops: true, passable: true, problems: ["The event \"Signed\" has no secret"], seen: "s", passed: [] };
+  const release = { version: 1, deployment_id: "dep-1", published_at: AT, published_by: OWNER.id };
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", stage: "rehearsal", steps: steps(allDone), releases: [release] })),
+    [`GET /owner/clients/${ID}/checks`]: () => json({ checks: [check], settings: [] }),
+    [`GET /owner/clients/${ID}/events`]: () => json([{ key: "signed", label: "Signed", path: "/hooks/x/signed", secret_kind: null, secret_set_at: null }]),
+  });
+  const user = userEvent.setup();
+  renderAt(`/clients/${ID}`);
+  await user.click(await screen.findByRole("tab", { name: "Rehearsal" }));
+  await user.click(await screen.findByRole("button", { name: "Release…" }));
+  await user.click(await screen.findByRole("button", { name: "Open Events" }));
+  await vi.waitFor(() => expect(document.activeElement?.id).toBe("events"));
+  expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+});

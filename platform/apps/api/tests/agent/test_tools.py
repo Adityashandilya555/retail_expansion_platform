@@ -3175,7 +3175,7 @@ def test_an_invalid_op_applies_nothing_and_names_its_index(held: SimpleNamespace
 
 def test_list_connectors_names_the_connections_without_url_or_secret(held: SimpleNamespace) -> None:
     found = call(held, "list_connectors", {})["data"]["connections"]
-    assert found == [{"key": "erp", "used_by": ["Vendor"], "set_up": True}]
+    assert found == [{"key": "erp", "used_by": ["Vendor"], "set_up": True, "test": None}]
 
 
 def test_list_brand_assets_gives_keys_and_alt_text_never_links(held: SimpleNamespace) -> None:

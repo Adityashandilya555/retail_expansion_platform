@@ -4324,7 +4324,13 @@ async def list_connectors(ctx: ClientContext, _: NoArgs) -> Result:
             "on_error": "{to: <task of the stage>}: where the case goes when the data is refused;"
             " null: it waits for the client admin under Needs attention",
             "connections": [
-                {"key": c.key, "used_by": c.used_by, "set_up": c.host is not None} for c in found
+                {
+                    "key": c.key,
+                    "used_by": c.used_by,
+                    "set_up": c.host is not None,
+                    "test": None if c.test is None else "ok" if c.test.ok else c.test.said,
+                }
+                for c in found
             ],
         },
     )
@@ -4450,6 +4456,7 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
     errors = sum(c.stop("publish") for c in found)
     later = sum(c.stop("release") for c in found) - errors
     phase, ask = current_phase(found), _open_items(doc)
+    before_release = min((c.phase for c in found if c.stop("release")), default=None)
     if not found:
         summary = "Nothing is missing"
     else:
@@ -4457,12 +4464,17 @@ async def next_steps(ctx: ClientContext, _: NoArgs) -> Result:
         summary += f" and {later} more stopping Release to client" if later else ""
     if phase is not None:
         summary += f"; work on phase {phase}, {PHASES[phase - 1]}"
+    elif before_release is not None:
+        summary += (
+            f"; Release to client waits for phase {before_release}, {PHASES[before_release - 1]}"
+        )
     if ask:
         summary += f"; ask the owner {len(ask)} open questions in one message"
     out: Result = {
         "ok": True,
         "summary": summary,
         "phase": phase,
+        "release_phase": before_release,
         "phases": phases(found),
         "ask": ask,
         "gaps": [c.as_dict() for c in found],
@@ -4954,8 +4966,9 @@ TOOLS: dict[str, Tool] = {
         "What a step without a person can do (add_step `integration`): send data to a system of"
         " the client and save its answer, send an e-mail, write a PDF letter. Each with its inputs"
         " and outputs, and the connections (the client's endpoints) the draft names and whether"
-        " the owner has set each up in the console. Only the owner sets a URL or a secret: never"
-        " ask for one or write one.",
+        " the owner has set each up in the console, with its last test (`ok`, why it failed, or"
+        " null: not tested). Only the owner sets a URL or a secret, or tests one: never ask for"
+        " either or write one.",
         NoArgs,
         read=list_connectors,
     ),
@@ -5923,8 +5936,9 @@ TOOLS: dict[str, Tool] = {
         "The build procedure's state. `phase`: the first phase with a gap that stops Publish"
         " (1 Brief, 2 Lifecycle, 3 Steps and forms, 4 Rules, 5 Time and automation, 6 Views,"
         " 7 Proof, 8 Rehearse, 9 Release), null when nothing does (Publish also runs the"
-        " engine's own check: check_publish). `ask`: the brief's open items, to ask the owner in"
-        " one message. `session`: while a client is set up, the brief's part that is open (`part`,"
+        " engine's own check: check_publish). `release_phase`: the first phase that holds up"
+        " Release to client, null when none does. `ask`: the brief's open items, to ask the owner"
+        " in one message. `session`: while a client is set up, the brief's part that is open (`part`,"
         " null once all are settled) and what is left to ask in it (`ask`, each with the `id` to"
         " record it under and a `default` to offer); follow it before `phase`, as get_procedure"
         " says; a named change to a client that is set up needs none of it."
@@ -5932,9 +5946,9 @@ TOOLS: dict[str, Tool] = {
         " gap, errors first, with its `rule`, `severity` (an error stops Publish), `path`,"
         " `message`, `phase`, the `tool` that closes it (empty: a person does, in the console or"
         " on People) and `stops`: `publish`, `release` (only Release to client, while the client"
-        " is in rehearsal) or null. Publish and Release decide these the same way. A gap with"
-        " `passed` was let through by a person, for the reason it gives; only a person can, in the"
-        " console."
+        " is in rehearsal; most of phases 8 and 9 are a person's to close) or null. Publish and"
+        " Release decide these the same way. A gap with `passed` was let through by a person, for"
+        " the reason it gives; only a person can, in the console."
         " `paths_proved` gaps (phase 7) name the paths (branches, routes, buttons that jump, skip"
         " rules, conditional stages, rejects, send-backs, waits, events, watches, broadcasts,"
         " connectors, a stage started by another's step and what happens when that step can't,"

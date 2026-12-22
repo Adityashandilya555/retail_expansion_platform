@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import checks
+from zm_api import checks, connections, outbound
 from zm_api.checks import Kept, Pass, decide
 from zm_api.errors import UnprocessableContent
 from zm_api.templates import load_templates
@@ -42,15 +42,21 @@ def test_every_checks_default_per_stage() -> None:
         "live": (None, "publish", "publish"),
         None: (None, None, None),
     }
-    assert at == {rule: kinds[found.stop] for rule, found in RULES.items()}
+    going = {rule for rule, found in RULES.items() if found.release_only}
+    assert {r: s for r, s in at.items() if r not in going} == {
+        rule: kinds[found.stop] for rule, found in RULES.items() if rule not in going
+    }
+    # issue 542: what only going live needs never stops a Publish
+    assert {at[rule] for rule in going} == {("release",) * 3, (None,) * 3}
 
 
 def test_a_setting_turns_a_check_up_or_down_but_never_one_that_cant_be_passed() -> None:
-    kept = Kept({r: "warn" for r in RULES} | {"home_hero": "stop"})
+    kept = Kept({r: "warn" for r in RULES} | {"home_hero": "stop", "email_unchecked": "stop"})
     assert checks.stops_at("home_hero", kept, "rehearsal") == "publish"
+    assert checks.stops_at("email_unchecked", kept, "rehearsal") == "release"
     for rule, found in RULES.items():
-        if rule != "home_hero":
-            want = None if found.passable else "publish"
+        if rule not in ("home_hero", "email_unchecked"):
+            want = None if found.passable else "release" if found.release_only else "publish"
             assert checks.stops_at(rule, kept, "live") == want, rule
 
 
@@ -165,3 +171,53 @@ def test_shared_values_wait_for_the_owner_on_a_live_client_only() -> None:
     for stage, stops in (("rehearsal", False), ("live", True)):
         [found] = decide(checks._invalid(clash), Kept(), stage)
         assert found.stop("publish") is stops, stage
+
+
+def test_a_connection_waits_until_it_is_set_and_tested(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 533: every step that uses it is named, wherever it stands, and nothing is called."""
+    doc = template("qsr")
+    send = {"connector": "http_post", "connection": "erp", "inputs": {"a": "b"}}
+    first, second = ({"id": i, "name": n, "integration": send} for i, n in
+                     (("one", "Create vendor"), ("two", "Send invoice")))  # fmt: skip
+    doc["flows"][0]["stages"][0]["tasks"].append(first)
+    when = {"field": next(iter(doc["fields"])), "op": "is_set"}
+    pick = {"key": "pick", "name": "Pick", "mode": "first",
+            "branches": [{"label": "Yes", "when": when, "steps": [second]}]}  # fmt: skip
+    doc["flows"][0]["stages"][1]["tasks"].append(pick)
+    at = subject(doc)
+    kept: dict[str, connections.SetUp] = {}
+
+    async def set_up(_conn: Any) -> dict[str, connections.SetUp]:
+        return kept
+
+    async def never(*_: Any) -> Any:
+        raise AssertionError("a check called out")
+
+    monkeypatch.setattr(connections, "set_up", set_up)
+    monkeypatch.setattr(outbound, "send", never)
+
+    def look() -> list[Gap]:
+        return asyncio.run(checks._connections(None, at))  # type: ignore[arg-type]
+
+    def test(ok: bool, said: str, day: int = 22) -> None:
+        seen = connections.TestOut(at=BY.at, ok=ok, said=said)
+        kept["erp"] = connections.SetUp({}, BY.at.replace(day=day), seen)
+
+    [unset] = look()
+    assert unset.rule == "connection_unset"
+    kept["erp"] = connections.SetUp({}, BY.at, None)
+    [untested] = look()
+    test(False, "answered 401: check the secret")
+    [failed] = look()
+    assert (untested.rule, failed.rule) == ("connection_test",) * 2
+    assert "hasn't been tested" in untested.message and "answered 401" in failed.message
+    for found in (unset, untested, failed):
+        assert "'erp'" in found.message and "Create vendor, Send invoice" in found.message
+        [rehearsed] = decide([found], Kept(), "rehearsal")
+        assert not rehearsed.stop("publish") and rehearsed.stop("release")
+        assert decide([found], Kept(), "live")[0].stop("publish")
+    # passed once, and set again: asked again
+    test(False, "answered 401: check the secret", day=23)
+    assert look()[0].message == failed.message and look()[0].id != failed.id
+    test(True, "answered 405")
+    assert look() == []

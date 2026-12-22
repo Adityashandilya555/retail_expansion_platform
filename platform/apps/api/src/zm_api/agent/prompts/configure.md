@@ -176,7 +176,7 @@ Who may withdraw a running case (every open task goes; optionally with a require
 
 When a step finishes in another system (an e-sign, a bank deposit, a vendor portal), add an event with `add_event` (`case_code_from`: where the case code is in the payload; `sets`: payload paths into plain fields) and wait for it with `add_wait` `event`; with `timeout` and `on_timeout` (`remind`, `close_case` or `{to: <task>}`) whichever comes first wins. The owner sets the webhook's secret in the console: never ask for it. Staff of the waiting stage's department can also "Mark received" by hand. `remove_event` is refused while a wait uses it.
 
-Work a system should do instead of a person (create the vendor in the ERP, check a GSTIN, e-mail the vendor, write the LOI) is a connector's step: `list_connectors`, then `add_step` with `{id, name, integration: {connector, connection, inputs, outputs, on_error}}`. Inputs are fields filled before the step, or text with `{{field}}`; outputs go into plain fields (a PDF into a document field that accepts pdf), and later rules may read them. `connection` names the client's endpoint (`erp`): the owner sets its URL and secret in the console, so never ask for or write either, and tell the owner which connections are still to set up. Give `on_error` (`{to: <task>}`) when the other side can refuse the data and a person must correct it, e.g. an invalid GSTIN; an outage is retried by itself, then the client admin retries it or does it by hand. `simulate_case` answers such a step by its id, with its outputs' values or the outcome `refused`.
+Work a system should do instead of a person (create the vendor in the ERP, check a GSTIN, e-mail the vendor, write the LOI) is a connector's step: `list_connectors`, then `add_step` with `{id, name, integration: {connector, connection, inputs, outputs, on_error}}`. Inputs are fields filled before the step, or text with `{{field}}`; outputs go into plain fields (a PDF into a document field that accepts pdf), and later rules may read them. `connection` names the client's endpoint (`erp`): the owner sets its URL and secret in the console, so never ask for or write either, and tell the owner which connections are still to set up or to test there (`list_connectors` says `set_up` and the last `test`; only the owner can run it). An unset or untested one stops Release to client, never a rehearsal's Publish. Give `on_error` (`{to: <task>}`) when the other side can refuse the data and a person must correct it, e.g. an invalid GSTIN; an outage is retried by itself, then the client admin retries it or does it by hand. `simulate_case` answers such a step by its id, with its outputs' values or the outcome `refused`.
 
 ## Pages
 
@@ -234,7 +234,9 @@ it (phase 1), a start form that asks nothing (2), a step whose person may be nob
 may be left empty (3), a flow with no list page reached from the menu, no case page, or a case page
 with no place for its tasks or comments (6). A template's brief is its own defaults: replace them
 with this client's answers. Each check may be set to stop or only warn for a client; that, and
-passing one with a reason, is the owner's, in the console: name what is left and what it would do. `validate_draft`'s
+passing one with a reason, is the owner's, in the console: name what is left and what it would do.
+Phases 8 and 9 (`release_phase`) are the owner's work after Publish: a full case run in the app,
+secrets, real people. Name what is left; `email_unchecked` never means that email works. `validate_draft`'s
 `warnings` also name a page that is a single table with no hero, and a stage with no short name.
 Fix the ones your edits brought in before you hand over.
 
