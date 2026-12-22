@@ -270,6 +270,7 @@ LABELS: dict[str, str] = {
     "reassign": "reassigning",
     "refs": "where the answer went",
     "region_field": "region field",
+    "region_from": "same region as",
     "regions": "regions",
     "reject_reasons": "reject reasons",
     "rejected": "when rejected",
@@ -278,6 +279,7 @@ LABELS: dict[str, str] = {
     "repeat": "fires each time",
     "required": "required",
     "required_if": "required if",
+    "role": "role",
     "roles": "roles",
     "route": "routes",
     "rows": "rows",
@@ -501,7 +503,8 @@ PEOPLE = (
     m.FieldApprover,
 )
 APPROVERS = (m.RelativeApprover, m.RuleApprover, m.ManagerApprover, m.RegionApprover)
-SPOKEN = (*CONDITIONS, *PEOPLE, *APPROVERS, m.OrgPlace, m.StepRef)
+PICKS = (m.PickFrom, m.PickRole, m.PickRegion)
+SPOKEN = (*CONDITIONS, *PEOPLE, *APPROVERS, *PICKS, m.OrgPlace, m.StepRef)
 """Read as one phrase: a change in one is told as a whole, before and after."""
 
 
@@ -671,6 +674,12 @@ class Words:
             return rule_words(raw, {})
         if isinstance(value, m.OrgPlace):
             return raw["department"] + (f" L{value.level}" if value.level else "")
+        if isinstance(value, m.PickRegion):
+            return f"anyone in the region in {raw['region_from']}"
+        if isinstance(value, m.PickFrom):
+            level = who_words({**raw, "level": value.level, "or_above": value.or_above}, {}, {})
+            region = raw.get("region_from")
+            return level + (f" in the region in {region}" if region else "")
         if isinstance(value, m.StepRef):
             chose = f" ({_plain(value.outcome)})" if value.outcome else ""
             return f"{raw['step']} in {raw['stage']}{chose}"

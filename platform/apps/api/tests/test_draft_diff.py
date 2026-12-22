@@ -142,7 +142,7 @@ def others(was: Any, hint: Any) -> list[Any]:
 @pytest.mark.filterwarnings("ignore:Pydantic serializer")
 def test_a_change_of_any_setting_is_a_line_of_the_diff() -> None:
     silent, seen, tried = set(), set(), set()
-    for first in range(2):  # the second for the kinds the first had no place for
+    for first in range(3):  # the later ones for the kinds the first had no place for
         live = Filled(first).value(m.WorkflowV1, ())
         draft = Filled(first).value(m.WorkflowV1, ())
         assert draft_diff.groups(live, draft) == []
@@ -221,6 +221,26 @@ def test_setting_what_an_unset_setting_means_is_no_change() -> None:
     draft["org"]["locale"] = m.DEFAULT_LOCALE.model_dump()
     draft["flows"][0]["reassign"] = {"by": "level_above"}
     assert said(template(), draft) == {}
+
+
+def test_who_may_be_picked_reads_as_people() -> None:
+    draft = template()
+    draft["org"]["roles"] = [{"key": "cfo", "name": "CFO", "department": "legal"}]
+    region = next(k for k, f in draft["fields"].items() if f["type"] == "select")
+    words = draft_diff.Words(draft_diff._read(m.WorkflowV1.model_validate(draft)))
+    where = draft["fields"][region]["label"]
+    entries = [
+        m.PickFrom(department="legal", level=2),
+        m.PickFrom(department="legal", or_above=False, region_from=region),
+        m.PickRole(role="cfo"),
+        m.PickRegion(region_from=region),
+    ]
+    assert words.items("pick_from", entries) == [
+        "Legal L2 or above",
+        f"Legal L1 in the region in {where}",
+        "the CFO role",
+        f"anyone in the region in {where}",
+    ]
 
 
 def test_moves_show_until_they_are_published() -> None:
