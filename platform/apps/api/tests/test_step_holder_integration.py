@@ -105,9 +105,10 @@ class World:
         return str(task["id"])
 
     def post(self, who: str, task_id: str, action: str, **body: Any) -> Any:
-        return self.http.post(
-            f"/app/tasks/{task_id}/{action}", json=body or None, headers=self.auth(who)
-        )
+        headers = self.auth(who)
+        if action == "submit":  # a submit is idempotent by its key (#26)
+            headers = {**headers, "Idempotency-Key": str(uuid.uuid4())}
+        return self.http.post(f"/app/tasks/{task_id}/{action}", json=body or None, headers=headers)
 
     def ok(self, who: str, task_id: str, action: str, **body: Any) -> dict[str, Any]:
         response = self.post(who, task_id, action, **body)
