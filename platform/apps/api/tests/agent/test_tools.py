@@ -2996,12 +2996,38 @@ def test_a_renamed_field_says_where_its_label_shows(held: SimpleNamespace) -> No
         field = tools.FieldChanges.model_construct(key="city", label=label)
         return tools.explain_field(held.doc, field)
 
-    assert said("Town") == (
-        "its new label shows in: case_table block on page 'sites', case_header block on page 'site'"
-    )
+    named = "case_table block on page 'sites', case_header block on page 'site'"
+    assert said("Town") == f"its new label shows in: {named}, case_fields block on page 'site'"
     assert said(held.doc["fields"]["city"]["label"]) == ""
     unknown = tools.FieldChanges.model_construct(key="nope", label="x")
     assert tools.explain_field(held.doc, unknown) == ""  # the edit says there is no such field
+
+
+def test_a_block_that_draws_a_fields_section_shows_its_label_but_names_no_field(
+    held: SimpleNamespace,
+) -> None:
+    """`case_fields` draws whole sections: a new label shows there, yet removing the field is
+    fine, or no start-form field could ever be removed."""
+    start = held.doc["forms"][held.doc["flows"][0]["start"]["form"]]
+    sections = [s["key"] for s in start["sections"]]
+    home = next(s["key"] for s in start["sections"] for r in s["rows"] for c in r
+                if c["field"] == "address")  # fmt: skip
+    block: dict[str, Any] = {"block": "case_fields"}
+    page = {"key": "p", "layout": "case", "regions": {"overview": [block]}}
+    held.doc["apps"]["pages"] = [page | {"flow": held.doc["flows"][0]["key"]}]
+
+    def said() -> str:
+        field = tools.FieldChanges.model_construct(key="address", label="Where")
+        return tools.explain_field(held.doc, field)
+
+    shows = "its new label shows in: case_fields block on page 'p'"
+    assert said() == shows
+    block["props"] = {"sections": [home]}
+    assert said() == shows
+    block["props"] = {"sections": [k for k in [*sections, "_other"] if k != home]}
+    assert said() == ""
+    del block["props"]
+    assert tools._field_uses(held.doc, "address") == []
 
 
 def test_a_block_with_a_wrong_name_is_refused_with_the_nearest(held: SimpleNamespace) -> None:

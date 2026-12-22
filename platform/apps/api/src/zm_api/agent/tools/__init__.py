@@ -1697,6 +1697,30 @@ def _blocks_naming(
     ]
 
 
+def _blocks_drawing(doc: Doc, field: str) -> list[str]:
+    """The blocks that draw the field with its whole start-form section (`case_fields`), by page.
+    No use of the field (`_field_uses`): once removed, it leaves new cases' sections by itself and
+    still shows the values older cases have (`cases.sections`)."""
+    first = doc["flows"][0]["key"] if doc.get("flows") else None
+    holding = {
+        f["key"]: [
+            s["key"]
+            for s in doc["forms"].get(f["start"].get("form"), {}).get("sections", [])
+            if any(c["field"] == field for row in s["rows"] for c in row)
+        ]
+        for f in doc.get("flows", [])
+    }
+    return [
+        f"{b['block']} block on page '{page['key']}'"
+        for page in doc.get("apps", {}).get("pages", [])
+        for blocks in page.get("regions", {}).values()
+        for b in blocks
+        for props in [b.get("props", {})]
+        for flow in [page_names.flow_of(b["block"], props, page.get("flow"), first)]
+        if any(page_names.draws_section(b["block"], props, s) for s in holding.get(flow, []))
+    ]
+
+
 def _role(doc: Doc, key: str) -> str:
     return _ptr("org", "roles", _index(doc["org"].get("roles", []), key, "role"))
 
@@ -3508,7 +3532,7 @@ def explain_field(doc: Doc, a: FieldChanges) -> str:
     field = doc.get("fields", {}).get(a.key)
     if field is None or field["label"] == a.label:
         return ""
-    shown = _blocks_naming(doc, page_names.FIELDS, a.key)
+    shown = _blocks_naming(doc, page_names.FIELDS, a.key) + _blocks_drawing(doc, a.key)
     return f"its new label shows in: {', '.join(shown)}" if shown else ""
 
 
