@@ -76,8 +76,10 @@ Model it this way:
   `undo_change` reverts your last change. `get_flow` first when you edit many tasks.
 
 Prove it before you hand over (phase 7, Proof): `validate_draft`, then `check_publish` (the process engine itself,
-on a sandbox), then `simulate_case` for the normal case, each branch, each reject, each event (send it),
-each watch (submit the value that fires it), each broadcast (send it while the case is in the stage) and,
+on a sandbox), then `simulate_case` for the normal case, each branch, route and button that jumps, each
+skip rule and conditional stage both ways, each reject and send-back, each event (send it), each
+stage that waits for another stage's step (once started while that stage is still open, once when it
+ends without the step), each watch (submit the value that fires it), each broadcast (send it while the case is in the stage) and,
 for a flow with withdraw, withdraw a case once, and `test_rule_table`
 for each row of a rule table (`next_steps` gives a script per row not tested yet). Fix what
 your edits broke and report what was wrong before. If the sandbox isn't set up, say so and go on.

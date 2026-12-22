@@ -4738,6 +4738,50 @@ def test_watch_event_and_broadcast_paths_have_scripts_and_a_run_proves_them(
     assert not {"watch:bud_high", "event:signed", "broadcast:store_launch:fssai:legal"} & left
 
 
+def test_every_way_through_is_listed_until_a_run_takes_it(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 490: a normal case leaves the trigger's "not met" path (AC1); once each listed path
+    was simulated, Proof has no gap (AC2)."""
+    held.doc = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == "qsr"))
+    ref = {"stage": "store_design", "step": "qsr_layout_review", "outcome": "approve"}
+    boq = {"id": "boq", "name": "BOQ",
+           "performer": {"department": "design", "level": 1, "or_above": False},
+           "form": None, "show": []}  # fmt: skip
+    drive = {"field": "drive_thru", "op": "is_true"}
+    for tool, args in [
+        (
+            "add_task",
+            {"flow": "store_launch", "stage": "store_design", "before": None, "task": boq},
+        ),
+        ("set_after", {"flow": "store_launch", "stage": "capex", "after": ["statutory", ref]}),
+        ("set_skip_if", {"task_id": "qsr_layout_review", "condition": drive}),
+    ]:
+        result = call(held, tool, sent(tool, args))
+        assert result["ok"], result
+    started = "capex:store_design:qsr_layout_review:approve"
+    trigger = f"trigger:store_launch:{started}"
+
+    def ran(**trace: Any) -> None:
+        fake_sandbox(monkeypatch, COMPLETED.model_copy(update=trace))
+        script = {"start": {}, "initiator_groups": [], "steps": []}
+        assert call(held, "simulate_case", {"flow": "store_launch", "script": script})["ok"]
+
+    ran(ways=["qsr_layout_review_skip:0"], triggers=[f"{started}:open"])
+    left = unproved(held)
+    assert f"{trigger}:not_met" in left and f"{trigger}:open" not in left
+    ran(ways=["qsr_layout_review_skip:1"], triggers=[f"{started}:not_met"])
+    assert f"{trigger}:not_met" not in unproved(held)
+    for script in call(held, "next_steps", {})["scripts"]:
+        [first, *_] = script["script"]["steps"]
+        step = sandbox.Traced(
+            task=first["task"], name="", groups=[], assignee=None, outcome=first["outcome"]
+        )
+        ran(steps=[step], case_status="open")
+    steps = call(held, "next_steps", {})
+    assert steps["scripts"] == [] and unproved(held) == []
+
+
 def test_a_failed_simulation_is_recorded_and_proves_nothing(
     held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
