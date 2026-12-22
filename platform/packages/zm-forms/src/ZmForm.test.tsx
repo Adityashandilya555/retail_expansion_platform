@@ -395,7 +395,9 @@ describe("user field", () => {
   test("what the form holds of the region: hidden is empty, and a lookup that fills it sends its pick", () => {
     const schema = { ...LIMITED, properties: { ...LIMITED.properties, city: { type: "object", "x-zm-type": "lookup", "x-zm-lookup": { source: "list:cities", show: ["name"], fills: ["zone"] } } } } as unknown as typeof ALLOC;
     const values = { zone: "west", city: { id: "row-1" } };
-    expect(regionsTyped(schema, "design_exec", values, new Set())).toEqual(["zone:west", "city:row-1"]);
+    expect(regionsTyped(schema, "design_exec", values, new Set())).toEqual(["city:row-1"]); // the pick fills the zone
+    expect(regionsTyped(schema, "design_exec", { zone: "west", city: null }, new Set())).toEqual(["zone:west", "city:"]);
+    expect(regionsTyped(schema, "design_exec", values, new Set(["city"]))).toEqual(["zone:west", "city:"]);
     expect(regionsTyped(schema, "design_exec", values, new Set(["zone"]))).toEqual(["zone:", "city:row-1"]);
     expect(regionsTyped(ALLOC, "design_exec", values, new Set())).toEqual([]);
   });
