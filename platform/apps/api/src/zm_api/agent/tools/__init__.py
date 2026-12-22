@@ -35,7 +35,7 @@ from pydantic_core import PydanticUndefined
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import connections, drafts, releases, sandbox, templates
+from zm_api import connections, draft_diff, drafts, releases, sandbox, templates
 from zm_api.agent import fragments
 from zm_api.context import ClientContext
 from zm_api.errors import (
@@ -4494,10 +4494,14 @@ async def validate_draft(ctx: ClientContext, _: NoArgs) -> Result:
 
 
 def _diff_data(found: drafts.DraftDiff) -> Doc:
-    """The diff as a tool returns it: a draft too big for one result keeps the words and loses
-    the lists of keys."""
-    data = found.model_dump()
-    return data if len(json.dumps(data)) <= MAX_DATA else {"groups": data["groups"]}
+    """The diff as a tool returns it: a draft too big for one result loses the lists of keys, then
+    the last lines of each group, which says how many. Measured as it is sent: JSON writes a letter
+    that isn't ASCII as six characters."""
+    data, keep = found.model_dump(), draft_diff.MAX_LINES
+    while keep and len(json.dumps(data)) > MAX_DATA:
+        data = {"groups": [g.shorter(keep).model_dump() for g in found.groups]}
+        keep //= 2
+    return data
 
 
 async def diff_vs_live(ctx: ClientContext, _: NoArgs) -> Result:
