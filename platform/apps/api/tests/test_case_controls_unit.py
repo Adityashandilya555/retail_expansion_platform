@@ -308,8 +308,9 @@ def test_a_reason_is_at_most_1000_characters() -> None:
 
 
 def test_a_closing_case_cant_be_withdrawn_or_held(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Issue 247: a withdraw would cancel the running cleanup, and a hold would strand it."""
-    for status in ("closing:legal", "closing"):
+    """Issue 247: a withdraw would cancel the running cleanup, and a hold would strand it. #526:
+    `closed`, with the cleanup still running, once a person closed it."""
+    for status in ("closing:legal", "closing", "closed"):
         ctx = world(monkeypatch, engine=Engine(status=status))
         with pytest.raises(Conflict, match="cleanup"):
             asyncio.run(

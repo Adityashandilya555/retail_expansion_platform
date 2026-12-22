@@ -358,6 +358,13 @@ def _by_instance(found: list[Json], key: str = "value") -> dict[str, dict[str, A
     return out
 
 
+async def _cleaning_up(ctx: ClientContext, history: Mapping[str, dict[str, Any]]) -> set[str]:
+    """Of the cases a person closed (#526: `closed`, with no stage), those whose process still
+    runs, which only their clean-up steps keep going: `_cleaning` for a whole list, in one call."""
+    ids = [i for i, variables in history.items() if variables.get("case_status") == "closed"]
+    return {i["id"] for i in await ctx.operaton.process_instances(ids)}
+
+
 async def _task_counts(ctx: ClientContext, codes: list[str]) -> dict[str, int]:
     """Open tasks per case code: one task query for every case, mapped to cases through their
     process instances (TaskDto has no business key)."""
@@ -439,6 +446,12 @@ async def list_cases(
     }
     found = await history_variables(ctx, [c.process_instance_id for c in cases], sorted(names))
     history, created = _by_instance(found), _by_instance(found, "createTime")
+    cleaning = await _cleaning_up(ctx, history)
+
+    def status_now(c: tasks.Case) -> CaseStatus:
+        now = case_status(history.get(c.process_instance_id, {}))
+        return "closing" if c.process_instance_id in cleaning else now
+
     picked = []
     for c in cases:
         variables = history.get(c.process_instance_id, {})
@@ -446,7 +459,7 @@ async def list_cases(
             _log.warning(
                 "case %s has no history in Operaton", c.code, extra={"client": ctx.client.slug}
             )
-        if status is not None and case_status(variables) != status:
+        if status is not None and status_now(c) != status:
             continue
         picked.append(c)
     truncated = len(picked) > MAX_CASES
@@ -512,9 +525,7 @@ async def list_cases(
                 code=c.code,
                 flow=c.flow,
                 title=title(workflow, flow_def, shown) or c.code,
-                status=_cleaning(
-                    case_status(variables), activities.get(c.process_instance_id) or []
-                ),
+                status=status_now(c),
                 stages=with_pauses(
                     stage_states(
                         flow_def["stages"],

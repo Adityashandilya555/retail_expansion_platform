@@ -108,6 +108,92 @@ def test_steps_of_one_stage_and_a_button_that_closes() -> None:
     assert "'Failed' closes the case." in found["step_c2"].default
 
 
+def one_stage(*steps: dict[str, Any], **more: Any) -> dict[str, Any]:
+    doc = four_and_five() | more
+    doc["flows"][0]["stages"] = [stage("one", [], *steps)]
+    assert validate(doc) == []
+    return doc
+
+
+def test_a_branch_or_the_other_starts_a_step_and_both_lanes_do() -> None:
+    big = {"field": "title", "op": "eq", "value": "big"}
+    p, a, b, c = (task(x, x.upper()) for x in "pabc")
+    fork = {
+        "key": "fork",
+        "name": "Big?",
+        "branches": [{"label": "Big", "when": big, "steps": [a]}],
+        "otherwise": [b],
+    }
+
+    def starts(*steps: dict[str, Any]) -> str:
+        return asked(one_stage(*steps))["step_c"].default.split(". ")[0]
+
+    assert starts(p, fork, c) == "It starts when 'A' is done or 'B' is done"
+    assert starts(p, fork | {"otherwise": []}, c) == "It starts when 'P' is done or 'A' is done"
+    assert starts(fork | {"otherwise": []}, c) == (
+        "It starts when 'A' is done or nothing before it is needed"
+    )
+    both = {"key": "both", "lanes": [[a], [b]]}
+    assert starts(p, both, c) == "It starts when 'A' is done and 'B' is done"
+    d = task("d", "D")
+    assert starts(p, {"key": "both", "lanes": [[fork], [d]]}, c) == (
+        "It starts when ('A' is done or 'B' is done) and 'D' is done"
+    )
+    each = fork | {
+        "mode": "all",
+        "branches": [*fork["branches"], {"label": "Late", "when": big, "steps": [d]}],
+    }
+    assert starts(p, each | {"otherwise": []}, c) == (
+        "It starts when ('A' is done, if the case needs it) and ('D' is done, if the case needs it)"
+    )
+
+
+def test_a_step_nobody_does_is_asked_about_too() -> None:
+    signed = {"key": "signed", "label": "Vendor signed", "case_code_from": "code"}
+    wait = {"id": "w", "name": "Vendor signs", "wait": {
+        "event": "signed", "timeout": "P2DT4H", "on_timeout": "close_case"}}  # fmt: skip
+    call = {"id": "i", "name": "Tell the ERP", "integration": {
+        "connector": "http_post", "connection": "erp", "inputs": {"name": {"field": "title"}},
+        "on_error": {"to": "a"}}}  # fmt: skip
+    opens = {"id": "s", "name": "Open the audit", "start_case": {
+        "flow": "audit", "map": {"title": "title"}, "wait": True}}  # fmt: skip
+    doc = four_and_five()
+    audit = copy.deepcopy(doc["flows"][0]) | {"key": "audit", "name": "Audit"}
+    audit["case_code"] = {"pattern": "A-{seq:4}"}
+    audit["stages"] = [stage("check", [], task("z", "Z"))]
+    doc["flows"][0]["stages"] = [stage("one", [], task("a", "A"), wait, call, opens)]
+    doc["flows"].append(audit)
+    doc["events"] = [signed]
+    assert validate(doc) == []
+    found = asked(doc)
+    assert list(found) == ["step_a", "step_w", "step_i", "step_s", "step_z"]
+    assert "How long may it wait for 'Vendor signed'" in found["step_w"].ask
+    late = "f 'Vendor signed' hasn't come after 2 days and 4 hours, the case closes"
+    assert "It starts when 'A' is done. If 'A' is skipped, 'Vendor signs' starts" in (
+        found["step_w"].default
+    )
+    assert found["step_w"].default.endswith(f"I{late}.") and f"i{late}." in found["step_i"].default
+    assert found["step_i"].default.endswith(
+        "the other side refuses the data, the case goes to 'A'."
+    )
+    assert "waits until the Audit case ends" in found["step_s"].default
+
+
+def test_every_question_has_an_id_an_answer_can_be_saved_under() -> None:
+    long = "a" * 60
+    doc = one_stage(task(f"{long}_one", "One"), task(f"{long}_two", "Two"))
+    dept = doc["org"]["departments"][0]
+    doc["org"]["departments"] += [dept | {"key": "legal-ops"}, dept | {"key": "legal_ops"}]
+    first = asked(doc)
+    assert len(first) == 2 and "tasks_legal_ops" in first
+    doc["brief"]["items"] += [item(i, "tasks") for i in first]
+    steps = asked(doc)
+    assert len(steps) == 2
+    doc["brief"]["items"] += [item(i, "tasks") for i in steps]
+    assert validate(doc) == []  # each is a brief item's id
+    assert session(doc).part == "approvals"
+
+
 def test_a_step_with_an_answer_isnt_asked_again() -> None:
     doc = four_and_five()
     doc["brief"]["items"] += [item(f"step_{s}", "tasks") for s in ("a1", "a2", "a3", "a4", "b1")]

@@ -838,7 +838,11 @@ async def run_case(case: Case, vault: Vault, driver: Driver, slug: str) -> Resul
     after = await vault.reset(start)
     talk = await driver.converse(case, slug)
     if talk.error is not None:
-        return Result(case, [], talk.cost, talk.tokens, error=talk.error)
+        try:  # what its earlier turns saved counts too
+            saved = len((await vault.read(after))[1])
+        except Exception:  # the vault failed, say: the talk's own error is the one to report
+            saved = None
+        return Result(case, [], talk.cost, talk.tokens, error=talk.error, saved=saved)
     doc, used = await vault.read(after)
     saved = len(used)
     try:

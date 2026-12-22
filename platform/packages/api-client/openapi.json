@@ -4134,6 +4134,11 @@
             "title": "Code",
             "type": "string"
           },
+          "half_deleted": {
+            "description": "Its process is gone and its data isn't, as when a delete stopped half-way: deleting it again\nremoves the rest, and nothing else can be done with it.",
+            "title": "Half Deleted",
+            "type": "boolean"
+          },
           "instance_id": {
             "title": "Instance Id",
             "type": "string"
@@ -4161,7 +4166,8 @@
           "code",
           "release_version",
           "leftover",
-          "closing"
+          "closing",
+          "half_deleted"
         ],
         "title": "DroppedCaseOut",
         "type": "object"

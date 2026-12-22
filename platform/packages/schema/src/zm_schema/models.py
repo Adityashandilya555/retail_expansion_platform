@@ -1537,7 +1537,13 @@ class PickRegion(_Model):
 def _pick_tag(v: Any) -> str:
     if isinstance(v, list):
         return "Several"
-    keys = set(v) if isinstance(v, dict) else set(type(v).model_fields)
+    keys = (
+        set(v)
+        if isinstance(v, dict)
+        else set(type(v).model_fields)
+        if isinstance(v, BaseModel)
+        else set()  # no entry at all: PickFrom says what it must be
+    )
     if "role" in keys:
         return "PickRole"
     return "PickRegion" if "region_from" in keys and "department" not in keys else "PickFrom"

@@ -18,7 +18,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import endings
+from zm_api import case_controls, endings, tasks
 from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, OperatonError
@@ -295,12 +295,18 @@ def test_a_close_runs_the_finished_stages_cleanup_then_ends(world: World) -> Non
     assert eventually(lambda: world.names(code)) == ["Refund"]
     assert world.detail(code)["status"] == "closing"
     assert world.call("asha", "GET", "/app/cases")[0]["status"] == "closing"
+    assert [c["code"] for c in world.call("asha", "GET", "/app/cases?status=closing")] == [code]
+    assert world.call("asha", "GET", "/app/cases?status=closed") == []
+    with pytest.raises(Conflict, match="cleanup"):  # a bulk hold would strand it
+        asyncio.run(hold_case(world, code))
     assert world.call("owner", "GET", f"/cases/{code}/close/preview")["cleaning"]
     world.close(code, 409)  # only skipping the clean-up ends it now
     world.submit(code, "Refund")
     assert engine_rows(code)[0] == 0
     detail = world.detail(code)
     assert detail["status"] == "closed"
+    assert [c["code"] for c in world.call("asha", "GET", "/app/cases?status=closed")] == [code]
+    assert world.call("asha", "GET", "/app/cases?status=closing") == []
     facts = vault_sql("qsr", "select end_state from app.wh_v1_cases('-infinity')")
     assert facts == [("closed",)]  # the engine says COMPLETED
     kinds = [e["kind"] for e in detail["events"]]
@@ -316,6 +322,14 @@ def test_a_close_can_skip_the_cleanup(world: World, started: bool) -> None:
     assert world.close(code, skip_cleanup=True)["status"] == "closed"
     assert engine_rows(code)[0] == 0 and world.names(code) == []
     assert world.detail(code)["status"] == "closed"
+
+
+async def hold_case(world: World, code: str) -> None:
+    async with Stack() as stack:
+        ctx = await stack.ctx(world.slug)
+        async with ctx.db.connect() as conn:
+            case = (await tasks._cases_by_code(conn, [code]))[code]
+        await case_controls.hold_case(ctx, case, None, None)
 
 
 def hold(world: World, code: str) -> None:
@@ -571,6 +585,67 @@ def test_a_delete_that_fails_half_way_is_finished_by_the_next(
     assert engine_rows(code) == (0, 0)
     for table in ("cases", "submissions", "case_values", "comments", "unique_values", "events"):
         assert vault_sql("qsr", f"select count(*) from app.{table}")[0][0] == 0, table
+
+
+def test_a_half_deleted_case_stays_in_publish_until_its_rows_are_gone(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, ended, other = world.start("old"), world.start("old"), world.start("old")
+    world.close(ended)
+    world.draft(old=False)
+
+    async def down(*_: Any) -> None:
+        raise OperatonError("bucket", None, None)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(endings, "erase_files", down)
+        assert {f["code"] for f in act(world, action="delete")["failed"]} == {code, other}
+    [found] = world.call("owner", "GET", "/draft/dropped-flows")["flows"]
+    assert {c["code"]: c["half_deleted"] for c in found["cases"]} == {code: True, other: True}
+    where = {"action": "move", "to_flow": "launch", "to_stage": "bd", **WHY}
+    for body in ({"action": "close", **WHY}, where):  # nothing else brings it back
+        assert {f["code"] for f in act(world, **body)["failed"]} == {code, other}
+    assert act(world, action="delete")["failed"] == []
+    assert vault_sql("qsr", "select code from app.cases") == [(ended,)]
+    assert world.call("owner", "GET", "/draft/dropped-flows")["flows"] == []
+
+
+def test_a_moved_case_has_the_approvers_above_its_initiator(world: World) -> None:
+    code = world.start("old")
+    doc = workflow(old=False)
+    [_, legal, _] = doc["flows"][0]["stages"]
+    above, manager = {"relative": "initiator", "up": 1}, {"manager_of": "initiator"}
+    legal["tasks"] = [
+        {**step(key), "approval": {"chain": [{"approver": who}], "allow_reject": False}}
+        for key, who in (("sign", above), ("seal", manager))
+    ]
+    both = {**doc, "flows": [*doc["flows"], workflow()["flows"][1]]}
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(both))
+    world.call("owner", "POST", "/publish", json={})
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+    where = {"action": "move", "to_flow": "launch", "to_stage": "legal", **WHY}
+    [failed] = act(world, **where)["failed"]
+    assert "has no manager set" in failed["reason"] and world.detail(code)["flow"] == "old"
+    head = str(world.users["head"])
+    boss = "update app.users set reports_to = %s where id = %s"
+    vault_sql("qsr", boss, head, str(world.users["asha"]))
+    try:
+        assert act(world, **where)["done"] == [code]
+
+        def approvals() -> list[Any]:
+            found = world.call("head", "GET", f"/app/tasks?scope=mine&case={code}")
+            return [t for t in found if "__appr" in t["form_key"]]
+
+        for name in ("Sign", "Seal"):  # the level above approves the first, the manager the second
+            world.submit(code, name)
+            [task] = eventually(approvals)
+            key = {"Idempotency-Key": str(uuid.uuid4())}
+            body = {"values": {}, "outcome": "approve"}
+            path = f"/app/tasks/{task['id']}/submit"
+            world.call("head", "POST", path, json=body, headers=key)
+        assert eventually(lambda: world.detail(code)["status"] == "completed")
+    finally:
+        vault_sql("qsr", boss, None, str(world.users["asha"]))
 
 
 def test_a_sample_batch_is_undone_after_steps_were_done(world: World) -> None:

@@ -1703,8 +1703,9 @@ async def _people_on(
     case_id: UUID | None = None,
 ) -> Pickable:
     """`field`'s list on a form being filled. `typed` is what the form holds now of the fields
-    that say the case's region, over what the case holds: a region field's option (empty: none),
-    or the id a lookup that fills one picks. A field the form doesn't have is ignored."""
+    that say the case's region, over what the case holds: a region field's option (empty: none,
+    also when a rule hides it, whatever a lookup would fill in), or the id a lookup that fills one
+    picks. A field the form doesn't have is ignored."""
     props = form["schema"].get("properties", {})
     if field not in props:
         raise NotFound("No such field")
@@ -1716,7 +1717,8 @@ async def _people_on(
     if picks.region_fields(props[field].get("x-zm-pick-from")):
         # a pick no longer offered fills nothing: the submit is what refuses it
         with contextlib.suppress(FormInvalid):
-            values = await lookups.apply(ctx, workflow, props, values, case_id)
+            filled_in = await lookups.apply(ctx, workflow, props, values, case_id)
+            values = filled_in | {k: None for k, v in values.items() if v is None}
     regions = await case_regions(ctx, alone, values, case_id)
     found = await people_for(ctx, flow, alone, regions)
     return _listed(workflow, flow, field, found, alone, regions)
