@@ -40,7 +40,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
-from zm_api import cases, tasks
+from zm_api import cases, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonError, variables
@@ -580,7 +580,8 @@ async def repair(
     with its message and nothing recorded. One at a time per case: the case is read again once
     the lock is held, so a second submit sees what the first did."""
     case = await _case_for(ctx, actor, kind, code)
-    async with ctx.db.begin() as conn:
+    who = actor if kind == "client" else None
+    async with uniques.said(ctx, who, (), "/stage"), ctx.db.begin() as conn:
         await conn.execute(
             text("select pg_advisory_xact_lock(hashtext('zm_repair:' || cast(:c as text)))"),
             {"c": str(case.id)},  # asyncpg binds `cast(.. as text)` as str
@@ -591,6 +592,8 @@ async def repair(
         found = await plan(
             ctx, case, body.action, body.stage, body.branches, restart_running=restart_running
         )
+        if found.action == "reopen":  # #481: another case may have taken its values meanwhile
+            await uniques.reclaim(conn, case.id)
         annotation = f"Repaired by {kind} {actor}: {body.reason}"[:500]
         now = case.process_instance_id
         try:

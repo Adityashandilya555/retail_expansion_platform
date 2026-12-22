@@ -1979,6 +1979,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/unique-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check Unique
+         * @description Whether another case already holds a unique value on a form being filled (issue 481).
+         *     Reserves nothing: starting or submitting checks again.
+         */
+        post: operations["check_unique_app_unique_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/invite/accept": {
         parameters: {
             query?: never;
@@ -3048,6 +3069,48 @@ export interface paths {
          *     draft was written outside the log since, or a published field would be deleted or retyped).
          */
         post: operations["undo_change_owner_clients__client_id__draft_undo_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/draft/unique-clashes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Unique Clashes
+         * @description The cases that already break a unique rule the draft adds or changes: Publish waits until
+         *     each rule is decided, or the values are corrected.
+         */
+        get: operations["get_unique_clashes_owner_clients__client_id__draft_unique_clashes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/draft/unique-clashes/{rule}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Keep Unique Clashes
+         * @description Publish the rule with these clashes: the cases keep their values, and no other case can
+         *     take them.
+         */
+        put: operations["keep_unique_clashes_owner_clients__client_id__draft_unique_clashes__rule__put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4792,6 +4855,31 @@ export interface components {
             kind: "change";
             /** Summary */
             summary: string;
+        };
+        /**
+         * ClashOut
+         * @description A unique value of this case (issue 481) another case held first, on a rule that warns.
+         */
+        ClashOut: {
+            /**
+             * Accepted At
+             * @description Null: whoever approves this step must accept it, with a reason.
+             */
+            accepted_at?: string | null;
+            /** Accepted By */
+            accepted_by?: string | null;
+            /** Accepted Reason */
+            accepted_reason?: string | null;
+            /**
+             * Label
+             * @description The rule's name, e.g. "CA code".
+             */
+            label: string;
+            /**
+             * Message
+             * @description Names the other case only when the user may see it.
+             */
+            message: string;
         };
         /** ClientDetail */
         ClientDetail: {
@@ -8165,6 +8253,11 @@ export interface components {
         };
         /** SubmitIn */
         SubmitIn: {
+            /**
+             * Clash Reason
+             * @description Why another case may hold the same value too (issue 481): to approve a case with a clash.
+             */
+            clash_reason?: string | null;
             /** Comment */
             comment?: string | null;
             /**
@@ -8228,6 +8321,12 @@ export interface components {
             /** @description Only on an approval step (#52). */
             approval?: components["schemas"]["ApprovalOut"] | null;
             case: components["schemas"]["CaseOut"];
+            /**
+             * Clashes
+             * @description On an approval step only: approving needs `clash_reason` while one isn't accepted.
+             * @default []
+             */
+            clashes: components["schemas"]["ClashOut"][];
             /**
              * @description The colleague asked about this step and their answers, for whoever asked or was asked
              *     (S3-34); the form is prefilled from the answers.
@@ -8610,6 +8709,76 @@ export interface components {
             key: string;
             /** Label */
             label: string;
+        };
+        /** UniqueCheckIn */
+        UniqueCheckIn: {
+            /**
+             * Flow
+             * @description The flow whose start form is being filled…
+             */
+            flow?: string | null;
+            /**
+             * Missing Details
+             * @description …or the request for missing details. Exactly one of the three.
+             */
+            missing_details?: string | null;
+            /**
+             * Task Id
+             * @description …or the open task…
+             */
+            task_id?: string | null;
+            /**
+             * Values
+             * @default {}
+             */
+            values: {
+                [key: string]: unknown;
+            };
+        };
+        /** UniqueClashOut */
+        UniqueClashOut: {
+            /**
+             * Case Code
+             * @description The other case, when the person may see it.
+             */
+            case_code: string | null;
+            /**
+             * Fields
+             * @description The rule's fields on this form.
+             */
+            fields: string[];
+            /** Message */
+            message: string;
+            /**
+             * Refused
+             * @description False: the rule only warns, and an approver decides.
+             */
+            refused: boolean;
+        };
+        /** UniqueDecisionIn */
+        UniqueDecisionIn: {
+            /** Groups */
+            groups: string[][];
+        };
+        /** UniqueGroupsOut */
+        UniqueGroupsOut: {
+            /**
+             * Decided
+             * @description The owner chose to publish with these clashes as they are.
+             */
+            decided: boolean;
+            /**
+             * Groups
+             * @description The cases that share one value, the one that held it first in front.
+             */
+            groups: string[][];
+            /** Label */
+            label: string;
+            /**
+             * Rule
+             * @description `<flow>.<key>`.
+             */
+            rule: string;
         };
         /** UnreachableCause */
         UnreachableCause: {
@@ -12396,6 +12565,39 @@ export interface operations {
             };
         };
     };
+    check_unique_app_unique_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UniqueCheckIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UniqueClashOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     accept_invite_auth_invite_accept_post: {
         parameters: {
             query?: never;
@@ -14226,6 +14428,73 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DraftOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_unique_clashes_owner_clients__client_id__draft_unique_clashes_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UniqueGroupsOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    keep_unique_clashes_owner_clients__client_id__draft_unique_clashes__rule__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                rule: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UniqueDecisionIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UniqueGroupsOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */

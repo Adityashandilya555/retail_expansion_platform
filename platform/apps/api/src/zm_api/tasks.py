@@ -30,7 +30,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, lookups, releases
+from zm_api import approvals, lookups, releases, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -59,6 +59,7 @@ from zm_schema.blocks import (
 )
 from zm_schema.conditions import engine_value, rows_value, rows_vars
 from zm_schema.groups import region_group
+from zm_schema.uniques import Rule, rules_for
 
 _log = logging.getLogger("zm_api.tasks")
 
@@ -940,7 +941,10 @@ async def save_step(
         )
     ).scalar_one_or_none()
     if saved is not None:
+        # refused before the engine hears of it (#481); `settle` once the values are in
+        await uniques.claim(conn, await uniques.live(conn, case.id), case.id, values)
         await _insert_values(conn, case.id, values, case.release_version, saved)
+        await uniques.settle(conn, case.id)
         await _version_files(conn, case.id, values)
     return saved
 
@@ -1086,7 +1090,7 @@ async def start_case(
             text("select pg_advisory_xact_lock(hashtext(:k))"),
             {"k": f"zm_start:{user_id}:{start_key}"},
         )
-        return await _start_case(ctx, user_id, flow_key, values, start_key, check_starter)
+        return await _start_case(ctx, user_id, flow_key, values, start_key, check_starter, conn)
 
 
 async def _start_case(
@@ -1096,6 +1100,7 @@ async def _start_case(
     values: Mapping[str, Any],
     start_key: str | None,
     check_starter: bool = True,
+    held: AsyncConnection | None = None,
 ) -> tuple[Case, bool]:
     async with ctx.db.connect() as conn:
         # before validation: the first request claimed the form's uploads, so a retry's values
@@ -1133,88 +1138,93 @@ async def _start_case(
     bosses = await managers(ctx, flow, "initiator", user_id)
     bosses |= await field_managers(ctx, flow, values)
 
-    pattern = flow["case_code"]["pattern"]
-    code = case_code(pattern, await _next_seq(ctx, counter_key(pattern)))
-    engine_values = {
-        **dict.fromkeys(flow_routing_names(release.routing_vars, flow)),
-        **routing_values(
-            release.routing_vars.get(key, []),
-            values,
-            encode=encodes_lists(release.workflow),
-            counts=count_names(release.workflow),
-        ),
-        # set after Operaton's own `initiator` (the service account): ours wins (#26 plan)
-        "initiator": str(user_id),
-        "initiator_groups": initiator_groups(me.groups),
-        **ups,
-        **bosses,
-    }
-    # the active release's own definition, not the latest by key: a deploy whose release
-    # wasn't recorded (a publish that failed halfway) must not get cases
-    definition = await ctx.operaton.definition_in(
-        release.deployment_id, release.process_keys[flow_key]
-    )
-    try:
-        instance = await ctx.operaton.start(
-            definition["id"], business_key=code, values=engine_values
+    # #481: refused before a number is taken or the engine starts anything; nobody else can take
+    # the values until the case is recorded
+    rules = rules_for(release.workflow, flow_key)
+    async with uniques.guard(ctx, rules, values, user_id, held):
+        pattern = flow["case_code"]["pattern"]
+        code = case_code(pattern, await _next_seq(ctx, counter_key(pattern)))
+        engine_values = {
+            **dict.fromkeys(flow_routing_names(release.routing_vars, flow)),
+            **routing_values(
+                release.routing_vars.get(key, []),
+                values,
+                encode=encodes_lists(release.workflow),
+                counts=count_names(release.workflow),
+            ),
+            # set after Operaton's own `initiator` (the service account): ours wins (#26 plan)
+            "initiator": str(user_id),
+            "initiator_groups": initiator_groups(me.groups),
+            **ups,
+            **bosses,
+        }
+        # the active release's own definition, not the latest by key: a deploy whose release
+        # wasn't recorded (a publish that failed halfway) must not get cases
+        definition = await ctx.operaton.definition_in(
+            release.deployment_id, release.process_keys[flow_key]
         )
-    except OperatonError as e:
-        if refused(e):
-            raise
-        # no clear answer: the engine may have started it anyway; find it by its code
-        found = await ctx.operaton.find_instances(
-            {"businessKey": code, "processDefinitionId": definition["id"]}
-        )
-        if not found:
-            raise ServiceUnavailable(
-                "The process engine didn't answer; start the case again"
-            ) from e
-        instance = found[0]
-    try:
-        async with ctx.db.begin() as conn:
-            row = (
-                (
-                    await conn.execute(
-                        text(
-                            "insert into app.cases (flow_key, code, release_version,"
-                            " process_instance_id, created_by, start_key, start_hash)"
-                            f" values (:f, :c, :r, :p, :u, :k, :h) returning {_CASE_COLUMNS}"
-                        ),
-                        {
-                            "f": flow_key,
-                            "c": code,
-                            "r": release.version,
-                            "p": instance["id"],
-                            "u": user_id,
-                            "k": start_key,
-                            "h": start_hash(flow_key, values) if start_key else None,
-                        },
+        try:
+            instance = await ctx.operaton.start(
+                definition["id"], business_key=code, values=engine_values
+            )
+        except OperatonError as e:
+            if refused(e):
+                raise
+            # no clear answer: the engine may have started it anyway; find it by its code
+            found = await ctx.operaton.find_instances(
+                {"businessKey": code, "processDefinitionId": definition["id"]}
+            )
+            if not found:
+                raise ServiceUnavailable(
+                    "The process engine didn't answer; start the case again"
+                ) from e
+            instance = found[0]
+        try:
+            async with ctx.db.begin() as conn:
+                row = (
+                    (
+                        await conn.execute(
+                            text(
+                                "insert into app.cases (flow_key, code, release_version,"
+                                " process_instance_id, created_by, start_key, start_hash)"
+                                f" values (:f, :c, :r, :p, :u, :k, :h) returning {_CASE_COLUMNS}"
+                            ),
+                            {
+                                "f": flow_key,
+                                "c": code,
+                                "r": release.version,
+                                "p": instance["id"],
+                                "u": user_id,
+                                "k": start_key,
+                                "h": start_hash(flow_key, values) if start_key else None,
+                            },
+                        )
                     )
+                    .mappings()
+                    .one()
                 )
-                .mappings()
-                .one()
-            )
-            await _insert_values(conn, row["id"], values, release.version, None)
-            await _claim(conn, row["id"], uploads, user_id)
-    except (SQLAlchemyError, OSError, FileTaken) as e:
-        try:  # don't leave a running case nobody can see
-            await ctx.operaton.delete_process_instance(instance["id"])
-        except ApiError:
-            _log.exception(
-                "orphan process instance %s for case %s",
-                instance["id"],
-                code,
-                extra={"client": ctx.client.slug},
-            )
-        if start_key is not None and isinstance(e, IntegrityError):
-            # the same key raced us in (cases_start_key): theirs is the case
-            async with ctx.db.connect() as conn:
-                first = await _started_with(conn, user_id, start_key)
-            if first is not None:
-                return _same_start(first, flow_key, values), False
-        if isinstance(e, FileTaken):
-            raise Conflict(FILE_GONE) from e
-        raise ServiceUnavailable("Couldn't record the case; start it again") from e
+                await _insert_values(conn, row["id"], values, release.version, None)
+                await uniques.settle(conn, row["id"], locked=True)
+                await _claim(conn, row["id"], uploads, user_id)
+        except (SQLAlchemyError, OSError, FileTaken) as e:
+            try:  # don't leave a running case nobody can see
+                await ctx.operaton.delete_process_instance(instance["id"])
+            except ApiError:
+                _log.exception(
+                    "orphan process instance %s for case %s",
+                    instance["id"],
+                    code,
+                    extra={"client": ctx.client.slug},
+                )
+            if start_key is not None and isinstance(e, IntegrityError):
+                # the same key raced us in (cases_start_key): theirs is the case
+                async with ctx.db.connect() as conn:
+                    first = await _started_with(conn, user_id, start_key)
+                if first is not None:
+                    return _same_start(first, flow_key, values), False
+            if isinstance(e, FileTaken):
+                raise Conflict(FILE_GONE) from e
+            raise ServiceUnavailable("Couldn't record the case; start it again") from e
     return Case(**row), True
 
 
@@ -1477,6 +1487,8 @@ class TaskView:
     """Who holds the task, by name (#232)."""
     read_only_reason: str | None = None
     """Why a task the user is a candidate for is read-only to them: separation of duties (#217)."""
+    unique: tuple[Rule, ...] = ()
+    """The live release's unique rules that bind the case (#481)."""
 
 
 def may_open(
@@ -1544,7 +1556,18 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     form = binding(form, release.workflow.get("fields", {}), case.started_version)
     hidden = frozenset(newly | hidden_fields(release.workflow, me.levels))  # as `hidden_now`
     return TaskView(
-        item, task, case, release, me, editable, key, form, hidden, item.assignee_name, reason
+        item,
+        task,
+        case,
+        release,
+        me,
+        editable,
+        key,
+        form,
+        hidden,
+        item.assignee_name,
+        reason,
+        tuple(rules_for(active.workflow, case.flow)) if active is not None else (),
     )
 
 
@@ -1784,6 +1807,8 @@ async def _set_status(
             ),
             {"s": status, "e": error, "id": submission_id},
         )
+        if status == "failed":
+            await uniques.release(conn, submission_id)
 
 
 async def _version_files(conn: AsyncConnection, case_id: UUID, values: Mapping[str, Any]) -> None:
@@ -1850,6 +1875,7 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
         assert sub is not None
         if sub.status != "committed":
             await _insert_values(conn, sub.case_id, sub.values, sub.release_version, sub.id)
+            await uniques.settle(conn, sub.case_id, sub.id)
             await _version_files(conn, sub.case_id, sub.values)
             await conn.execute(
                 text(
@@ -1987,10 +2013,13 @@ async def submit(
     outcome: str | None = None,
     comment: str | None = None,
     reason: str | None = None,
+    clash_reason: str | None = None,
     idempotency_key: str,
 ) -> Submission:
     """Validate, record `pending`, claim if unassigned, complete with the routing variables
-    (`completed`), write the values (`committed`). The same key again returns the first result."""
+    (`completed`), write the values (`committed`). The same key again returns the first result.
+    `clash_reason`: why an approver accepts a value another case holds (#481), needed to approve
+    a case that has one."""
     async with ctx.db.connect() as conn:
         prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
     if prior is not None:
@@ -2014,9 +2043,10 @@ async def submit(
     await refuse_self_approval(ctx, view, user_id)
     flow = _flow(view.release.workflow, view.case.flow)
     bosses = await field_managers(ctx, flow, merged) if flow else {}  # issue 256: 422 first
+    accepting = await _clashes_to_accept(ctx, view, outcome, clash_reason)
 
     try:
-        async with ctx.db.begin() as conn:
+        async with uniques.said(ctx, user_id, merged), ctx.db.begin() as conn:
             await _hold(conn, uploads)
             row = (
                 (
@@ -2045,6 +2075,10 @@ async def submit(
                 .mappings()
                 .one()
             )
+            # before the engine hears of it: refused, nothing moved and the step stays open
+            await uniques.claim(conn, view.unique, view.case.id, merged, row["id"])
+            if accepting and clash_reason is not None:
+                await uniques.accept(conn, accepting, user_id, clash_reason, row["id"])
     except IntegrityError:
         async with ctx.db.connect() as conn:
             prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
@@ -2105,6 +2139,29 @@ async def submit(
         raise
     await _set_status(ctx, sub.id, "completed")
     return await commit(ctx, sub.id)
+
+
+async def _clashes_to_accept(
+    ctx: ClientContext, view: TaskView, outcome: str | None, reason: str | None
+) -> list[int]:
+    """The clashes (#481, `on_clash: warn`) this approval accepts: 422 without a reason for them.
+    Sending back or rejecting needs none: the value isn't accepted then."""
+    step = approvals.step_of(view.release.workflow, view.task["taskDefinitionKey"])
+    if step is None or outcome != "approve" or not view.unique:
+        return []
+    async with ctx.db.connect() as conn:
+        found = await uniques.clashes_of(conn, view.unique, view.case.id)
+    waiting = [c for c in found if c.accepted_at is None]
+    if waiting and reason is None:
+        what = ", ".join(c.label for c in waiting)
+        raise FormInvalid(
+            [
+                FieldError(
+                    path="/clash_reason", message=f"{what}: say why another case may hold it too"
+                )
+            ]
+        )
+    return [c.id for c in waiting]
 
 
 LOCK_RETRIES = 3

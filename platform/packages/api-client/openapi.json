@@ -2260,6 +2260,62 @@
         "title": "Chip",
         "type": "object"
       },
+      "ClashOut": {
+        "description": "A unique value of this case (issue 481) another case held first, on a rule that warns.",
+        "properties": {
+          "accepted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: whoever approves this step must accept it, with a reason.",
+            "title": "Accepted At"
+          },
+          "accepted_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accepted By"
+          },
+          "accepted_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accepted Reason"
+          },
+          "label": {
+            "description": "The rule's name, e.g. \"CA code\".",
+            "title": "Label",
+            "type": "string"
+          },
+          "message": {
+            "description": "Names the other case only when the user may see it.",
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "message"
+        ],
+        "title": "ClashOut",
+        "type": "object"
+      },
       "ClientDetail": {
         "properties": {
           "created_at": {
@@ -10525,6 +10581,20 @@
       },
       "SubmitIn": {
         "properties": {
+          "clash_reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why another case may hold the same value too (issue 481): to approve a case with a clash.",
+            "title": "Clash Reason"
+          },
           "comment": {
             "anyOf": [
               {
@@ -10702,6 +10772,15 @@
           },
           "case": {
             "$ref": "#/components/schemas/CaseOut"
+          },
+          "clashes": {
+            "default": [],
+            "description": "On an approval step only: approving needs `clash_reason` while one isn't accepted.",
+            "items": {
+              "$ref": "#/components/schemas/ClashOut"
+            },
+            "title": "Clashes",
+            "type": "array"
           },
           "delegation": {
             "anyOf": [
@@ -11623,6 +11702,152 @@
           "label"
         ],
         "title": "UiStatus",
+        "type": "object"
+      },
+      "UniqueCheckIn": {
+        "properties": {
+          "flow": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The flow whose start form is being filled\u2026",
+            "title": "Flow"
+          },
+          "missing_details": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "\u2026or the request for missing details. Exactly one of the three.",
+            "title": "Missing Details"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "\u2026or the open task\u2026",
+            "title": "Task Id"
+          },
+          "values": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "title": "UniqueCheckIn",
+        "type": "object"
+      },
+      "UniqueClashOut": {
+        "properties": {
+          "case_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The other case, when the person may see it.",
+            "title": "Case Code"
+          },
+          "fields": {
+            "description": "The rule's fields on this form.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "refused": {
+            "description": "False: the rule only warns, and an approver decides.",
+            "title": "Refused",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "fields",
+          "message",
+          "case_code",
+          "refused"
+        ],
+        "title": "UniqueClashOut",
+        "type": "object"
+      },
+      "UniqueDecisionIn": {
+        "properties": {
+          "groups": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Groups",
+            "type": "array"
+          }
+        },
+        "required": [
+          "groups"
+        ],
+        "title": "UniqueDecisionIn",
+        "type": "object"
+      },
+      "UniqueGroupsOut": {
+        "properties": {
+          "decided": {
+            "description": "The owner chose to publish with these clashes as they are.",
+            "title": "Decided",
+            "type": "boolean"
+          },
+          "groups": {
+            "description": "The cases that share one value, the one that held it first in front.",
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "rule": {
+            "description": "`<flow>.<key>`.",
+            "title": "Rule",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "label",
+          "groups",
+          "decided"
+        ],
+        "title": "UniqueGroupsOut",
         "type": "object"
       },
       "UnreachableCause": {
@@ -17683,6 +17908,52 @@
         ]
       }
     },
+    "/app/unique-check": {
+      "post": {
+        "description": "Whether another case already holds a unique value on a form being filled (issue 481).\nReserves nothing: starting or submitting checks again.",
+        "operationId": "check_unique_app_unique_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UniqueCheckIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UniqueClashOut"
+                  },
+                  "title": "Response Check Unique App Unique Check Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Check Unique",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/auth/invite/accept": {
       "post": {
         "description": "An invited person (S2-23) sets their password and is signed in. The token\n(`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside\nthe transaction, so if it fails the invite still works. Until the client is live (issue 358) no\ninvite is accepted (403), not even one made before it.",
@@ -20590,6 +20861,122 @@
           }
         },
         "summary": "Undo Change",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/unique-clashes": {
+      "get": {
+        "description": "The cases that already break a unique rule the draft adds or changes: Publish waits until\neach rule is decided, or the values are corrected.",
+        "operationId": "get_unique_clashes_owner_clients__client_id__draft_unique_clashes_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UniqueGroupsOut"
+                  },
+                  "title": "Response Get Unique Clashes Owner Clients  Client Id  Draft Unique Clashes Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Unique Clashes",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/unique-clashes/{rule}": {
+      "put": {
+        "description": "Publish the rule with these clashes: the cases keep their values, and no other case can\ntake them.",
+        "operationId": "keep_unique_clashes_owner_clients__client_id__draft_unique_clashes__rule__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Rule",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UniqueDecisionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UniqueGroupsOut"
+                  },
+                  "title": "Response Keep Unique Clashes Owner Clients  Client Id  Draft Unique Clashes  Rule  Put",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Keep Unique Clashes",
         "tags": [
           "owner"
         ]

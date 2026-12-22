@@ -522,6 +522,32 @@ class StartRulesIn(_Edit):
     """Every start rule of the flow; empty removes them."""
 
 
+class UniqueRuleIn(_Args):
+    key: str
+    """Short id, e.g. `ca_code`."""
+    label: str | None
+    """What people read when it clashes, e.g. "Site address"; null: the field's label."""
+    fields: list[str]
+    """The field, or up to 5 that make one value together (address and city). Plain fields only:
+    no files, people, yes/no or lists."""
+    counts: list[Literal["open", "completed", "closed", "withdrawn", "archived"]] | None
+    """Which other cases still hold their value (`closed`: rejected or closed in a stage); null =
+    all: only a case deleted for good gives it back."""
+    match: Literal["exact", "normalised"] | None
+    """null = `normalised`: capitals, spaces and punctuation don't count ("CA-101" = "ca 101")."""
+    on_clash: Literal["refuse", "warn"] | None
+    """null = `refuse`. `warn`: the case goes on, and its next approver must accept the clash with
+    a reason (needs an approval after the field is filled)."""
+    across: list[str]
+    """Other flows whose cases share the values, by the same fields; [] = this flow only."""
+
+
+class UniqueIn(_Edit):
+    flow: str
+    rules: list[UniqueRuleIn]
+    """Every unique rule of the flow; empty removes them."""
+
+
 class EventSetIn(_Args):
     from_: str = Field(alias="from")
     """A dot path into the payload, e.g. `data.signed_on`; a number picks a list item."""
@@ -1621,6 +1647,13 @@ def _flow_uses(doc: Doc, flow: str) -> list[str]:
         if f["key"] != flow
         and ((f.get("schedule") or {}).get("for_each") or {}).get("flow") == flow
     ]
+    out += [
+        f"unique rule {r['key']} of {f['key']}"
+        for f in doc["flows"]
+        if f["key"] != flow
+        for r in f.get("unique") or []
+        if flow in (r.get("across") or [])
+    ]
     return out
 
 
@@ -1635,6 +1668,12 @@ def _field_uses(doc: Doc, field: str) -> list[str]:
         f"schedule of {f['key']}"
         for f in doc["flows"]
         if field in ((f.get("schedule") or {}).get("copy_fields") or [])
+    ]
+    out += [
+        f"unique rule {r['key']} of {f['key']}"
+        for f in doc["flows"]
+        for r in f.get("unique") or []
+        if field in r["fields"]
     ]
     return out
 
@@ -2399,6 +2438,24 @@ def set_flow_controls(doc: Doc, a: FlowControlsIn) -> Patch:
     if value:
         return [{"op": "add", "path": at, "value": value}]
     return [{"op": "remove", "path": at}] if "controls" in doc["flows"][fi] else []
+
+
+def set_unique(doc: Doc, a: UniqueIn) -> Patch:
+    """The flow's `unique` rules (#481), replaced; an empty list removes them."""
+    fi = _flow(doc, a.flow)
+    at = f"{_ptr('flows', fi)}/unique"
+    value: list[Doc] = []
+    for r in a.rules:
+        rule: Doc = {"key": r.key, "fields": r.fields}
+        for name in ("label", "counts", "match", "on_clash"):
+            if getattr(r, name) is not None:
+                rule[name] = getattr(r, name)
+        if r.across:
+            rule["across"] = r.across
+        value.append(rule)
+    if value:
+        return [{"op": "add", "path": at, "value": value}]
+    return [{"op": "remove", "path": at}] if "unique" in doc["flows"][fi] else []
 
 
 def set_start_rules(doc: Doc, a: StartRulesIn) -> Patch:
@@ -5170,6 +5227,20 @@ TOOLS: dict[str, Tool] = {
         edit=set_start_rules,
         summary=lambda a: (
             f"Start rules of {a.flow}: " + (", ".join(r.key for r in a.rules) or "none")
+        ),
+        strict=False,
+    ),
+    "set_unique": Tool(
+        "Set the fields that identify a case, so no two cases can hold the same value: a site's"
+        " CA code, or an address and city together. Checked on every way a value gets in (start,"
+        " step, correction, import, event, connector). The case code is always unique: don't add"
+        " it. Cases that already clash are shown to the owner at Publish. Replaces the flow's"
+        " unique rules; empty removes them.",
+        UniqueIn,
+        edit=set_unique,
+        summary=lambda a: (
+            f"Unique fields of {a.flow}: "
+            + ("; ".join(" + ".join(r.fields) for r in a.rules) or "none")
         ),
         strict=False,
     ),

@@ -568,3 +568,21 @@ def test_a_rule_on_a_lists_total_and_an_outcome_follows_the_renames() -> None:
     }
     assert step["skip_if"] == want
     assert step["route"] == [{"when": want, "to": "p_a", "label": "x"}]
+
+
+def test_an_imported_flow_keeps_its_unique_rules_on_its_renamed_fields(
+    held: SimpleNamespace,  # noqa: F811
+) -> None:
+    """#481: the rule follows its field; flows it covered in the source didn't come along."""
+    held.doc["flows"][0]["unique"] = [{"key": "site", "fields": ["site_name"], "across": ["x"]}]
+    done = call(
+        held,
+        "import_fragment",
+        args({"draft": True}, {"flow": "store_launch"}, {"flow": "second"}, "two"),
+    )
+    assert done["ok"], done
+    [rule] = held.doc["flows"][1]["unique"]
+    assert rule["key"] == "site" and "across" not in rule
+    assert rule["fields"][0] in held.doc["fields"]
+    form = held.doc["forms"][held.doc["flows"][1]["start"]["form"]]
+    assert rule["fields"][0] in str(form)

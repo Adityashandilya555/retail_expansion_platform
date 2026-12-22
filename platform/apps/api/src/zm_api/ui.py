@@ -17,7 +17,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from zm_api import preview, releases, tasks
+from zm_api import preview, releases, tasks, uniques
 from zm_api.brand import SESSION_TTL, BrandOut, brand_out
 from zm_api.context import ClientCtx, Preview, Viewer, client_router
 from zm_api.errors import Forbidden, NotFound
@@ -28,6 +28,7 @@ from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.locale import flow_icon, locale_of, plural_label, timezone_of
 from zm_schema.models import Apps, NavItem, Page, after_keys
 from zm_schema.semantics import stage_tasks
+from zm_schema.uniques import rules_for
 from zm_schema.versioning import upgrade
 
 
@@ -180,7 +181,10 @@ def start_form(
     except (NotFound, Forbidden):
         return None
     form = release.forms.get(f"start:{flow_key}")
-    return None if form is None else FormOut(**tasks.visible_form(form, levels))
+    if form is None:
+        return None
+    rules = rules_for(release.workflow, flow_key)
+    return FormOut(**uniques.marked(tasks.visible_form(form, levels), rules))
 
 
 def ui_stages(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[UiStage]:

@@ -37,6 +37,7 @@ from zm_api.context import ClientContext, PlatformRegistry, Resolver
 from zm_api.errors import ApiError, ServiceUnavailable
 from zm_api.operaton import OperatonError
 from zm_api.registry import ready_clients
+from zm_api.uniques import UniqueRefused
 from zm_compiler.compile import (
     START_CASE_TOPIC,
     child_done_message,
@@ -285,9 +286,17 @@ async def handle_connector(ctx: ClientContext, task: Mapping[str, Any]) -> str:
                 if it.get("on_error") is None:
                     raise Refused(str(e)) from e
                 run = connections.Run({}, connections.REFUSED, str(e))
-        engine = await connections.save_run(
-            ctx, step.case, step.id, it, task["id"], step.system, run
-        )
+        try:
+            engine = await connections.save_run(
+                ctx, step.case, step.id, it, task["id"], step.system, run
+            )
+        except UniqueRefused as e:  # #481: what it returned is another case's, e.g. a vendor code
+            if it.get("on_error") is None or run.outcome != connections.DONE:
+                raise
+            run = connections.Run({}, connections.REFUSED, e.detail)
+            engine = await connections.save_run(
+                ctx, step.case, step.id, it, task["id"], step.system, run
+            )
         if run.outcome == connections.REFUSED:
             code = connector_error(it["connector"])
             await ctx.operaton.external_bpmn_error(task["id"], WORKER_ID, code, run.comment or "")

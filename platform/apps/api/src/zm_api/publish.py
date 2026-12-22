@@ -59,6 +59,7 @@ from zm_api import (
     release_change,
     releases,
     sandbox,
+    uniques,
     users,
     versioning,
 )
@@ -68,6 +69,7 @@ from zm_api.errors import (
     BadRequest,
     Conflict,
     EngineMessage,
+    FieldError,
     NotFound,
     ServiceUnavailable,
     UnprocessableContent,
@@ -349,6 +351,18 @@ async def publish(
                 )
                 if problems:
                     raise UnprocessableContent(org_moves.REFUSED + "; ".join(problems))
+            # #481: cases that already break a new unique rule; a rehearsal's only warn (Release
+            # removes them), a live client's wait for the owner
+            _, waiting = await uniques.undecided(conn, live.workflow if live else None, draft)
+            if waiting and ctx.client.stage == "live":
+                raise UnprocessableContent(
+                    "Cases already clash under a unique rule: correct their values, or decide"
+                    " to keep them, in Publish",
+                    errors=[
+                        FieldError(path=f"unique.{f.rule.id}", message=uniques.summary(f))
+                        for f in waiting
+                    ],
+                )
             # the sandbox (#226) tries the release first: a refusal leaves no group or deployment;
             # a sandbox that is down or slow is skipped (fail_open), the engine below still refuses
             messages = await sandbox.check_release(slug, release, fail_open=True)
@@ -385,6 +399,7 @@ async def publish(
                 raise Conflict(ONLY_BRIEF.format(version=row.version))
             elif not row.active:  # Operaton's latest is an older release: make it current again
                 row = await releases.activate(conn, row.version)
+            clashing = await uniques.apply(conn, live.workflow if live else None, row.workflow)
             await conn.execute(
                 text("update app.drafts set base_version = :v where id = 1"), {"v": row.version}
             )
@@ -412,6 +427,7 @@ async def publish(
                 role_warnings(wf, held)
                 + rule_warnings(wf)
                 + path_warnings(draft, await drafts.proved_now(conn))
+                + clashing
             )
             unplaced = await org_moves.unplaced(conn, row.workflow)
 

@@ -685,3 +685,34 @@ def test_money_and_numbers_read_in_the_client_s_locale() -> None:
     money = {"type": "currency", "label": "Rent"}
     assert connectors.shown(money, 150000, {}, uae) == "AED 150,000"
     assert connectors.shown(money, 150000, {}) == "₹1,50,000"
+
+
+@respx.mock
+def test_a_code_another_case_holds_goes_to_on_error_else_it_is_an_incident(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#481: the ERP answered with a vendor code another case has."""
+    from zm_api.uniques import UniqueRefused
+
+    said = "Vendor code is already used by MX-0001"
+
+    def world(integration: dict[str, Any]) -> World:
+        w = World(monkeypatch, integration)
+        save = connections.save_run
+
+        async def refusing(*args: Any) -> Any:
+            if args[-1].outcome == connections.DONE:
+                raise UniqueRefused(said)
+            return await save(*args)
+
+        monkeypatch.setattr(connections, "save_run", refusing)
+        return w
+
+    erp(json={"vendor": {"code": 90210}})
+    back = world({**POST, "on_error": {"to": "fix_it"}})
+    assert back.run() == "sent_back"
+    assert back.calls == [("error", "ZM_http_post_FAILED", said)]
+    assert [(r.values, r.comment) for r in back.saved] == [({}, said)]
+    stuck = world(POST)
+    assert stuck.run() == "refused"
+    assert stuck.saved == [] and stuck.calls[0][:3] == ("failure", said, 0)

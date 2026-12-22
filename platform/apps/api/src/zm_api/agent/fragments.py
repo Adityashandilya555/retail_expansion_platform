@@ -663,6 +663,9 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         new_flow["stages"] = new_entries
         for w in new_flow.get("watch", []):
             _rename_watch(w, maps)
+        for r in new_flow.get("unique", []):  # #481: its own cases only; the others didn't come
+            r["fields"] = [maps.fields.get(f, f) for f in r["fields"]]
+            r.pop("across", None)
         patch.append({"op": "add", "path": "/flows/-", "value": new_flow})
     else:
         for e in new_entries:

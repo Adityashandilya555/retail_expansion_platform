@@ -1011,6 +1011,11 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
             who = ", ".join(_who(p, fields, names) for p in control["who"])
             why = " with a reason" if control.get("reason_required") else ""
             lines.append(f"A case may be {verb} by {who}{why}.")
+    for r in flow.get("unique") or []:  # #481
+        what = " + ".join((fields.get(f) or {}).get("label") or f for f in r["fields"])
+        others = f", {', '.join(r['across'])} cases included" if r.get("across") else ""
+        then = "refused" if r.get("on_clash") != "warn" else "allowed once an approver accepts it"
+        lines.append(f"No two cases may have the same {what}{others}: a second one is {then}.")
     lines += _start_rules(flow, stages, fields, names, steps)
     for st in stages:
         after = [after_words(a) for a in st.get("after") or []]

@@ -553,6 +553,16 @@ async def validate_draft(ctx: ClientContext) -> list[FieldError]:
     found = problems(doc, published)
     if isinstance(doc, dict):
         found += versioning.pending(published, doc, decided)
+        if not found and any(f.get("unique") for f in doc["flows"]):
+            from zm_api import uniques  # it imports this module
+
+            found += [
+                Error(
+                    f"unique.{g.rule}", f"{g.label}: cases already share a value; decide in Publish"
+                )
+                for g in await uniques.listed(ctx)
+                if not g.decided
+            ]
     return _errors(found)
 
 

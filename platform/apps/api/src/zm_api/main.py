@@ -50,6 +50,7 @@ from zm_api import (
     settings,
     tasks_routes,
     ui,
+    uniques,
 )
 from zm_api.agent import loop
 from zm_api.context import PREVIEW_HEADERS, PlatformRegistry, Resolver
@@ -89,6 +90,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         brand.public,
         publish.routes,
         decisions.routes,
+        uniques.routes,
+        uniques.app_routes,
         org_moves.routes,
         migration.routes,
         release_change.owner_routes,
