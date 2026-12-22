@@ -3,6 +3,7 @@ send-backs, step triggers), and none for a way no case can take."""
 
 import copy
 import json
+import tracemalloc
 from pathlib import Path
 from typing import Any
 
@@ -197,6 +198,13 @@ def test_a_trigger_has_two_paths_and_the_normal_case_leaves_not_met_unproved() -
         ([{"key": "p", "lanes": [[task("sign")], [task("file")]]}], {}, [OPEN]),
         ([{"key": "d", "name": "D", "branches": [
             {"label": "Big", "when": over(9), "steps": [task("sign")]}]}], {}, [NOT_MET]),
+        # a step no case ever does is never open: after it, beside it, or added by a watch
+        ([task("sign"), task("file", skip_if=over(0, "gte"))], {}, []),
+        ([{"key": "p", "lanes": [[task("sign")], [task("file", skip_if=over(0, "gte"))]]}], {}, []),
+        ([task("sign")], {"watch": [{"key": "w", "when": over(5), "then": {
+            "add_step": task("extra", skip_if=over(0, "gte"))}}]}, []),
+        ([task("sign")], {"watch": [{"key": "w", "when": over(5), "then": {
+            "add_step": task("extra")}}]}, [OPEN]),
     ],
 )  # fmt: skip
 def test_a_trigger_lists_only_what_its_stage_can_do(
@@ -298,6 +306,47 @@ def test_a_stage_that_cant_be_rejected_never_runs_its_rejected_branch() -> None:
     assert ids(d, "stage", "outcome") == [
         "stage:main:b:runs", "stage:main:b:skipped", "outcome:u:x",
     ]  # fmt: skip
+
+
+def test_a_watch_of_a_stage_that_never_runs_ends_nothing() -> None:
+    ends = {"key": "w", "when": over(5), "then": {"end_stage": True}}
+    d = doc(
+        stage("a", task("t"), run_if=over(0, "lt"), watch=[ends]),
+        stage("b", task("u"), after=["a"], run_if={"stage": "a", "is": "rejected"}),
+    )
+    assert ids(d, "stage") == ["stage:main:a:skipped", "stage:main:b:skipped"]
+    d["flows"][0]["stages"][0]["run_if"] = over(5)
+    assert "stage:main:b:runs" in ids(d, "stage")
+
+
+def test_a_text_that_holds_another_without_being_it_is_tried() -> None:
+    def note(op: str, v: Any) -> dict[str, Any]:
+        return {"field": "note", "op": op, "value": v}
+
+    both = {"all": [note("contains", "foo"), note("ne", "foo")]}
+    d = doc(stage("s", task("t", skip_if=both), task("z")))
+    assert ids(d, "skip") == ["skip:t:skipped", "skip:t:done"]
+    never = {"all": [note("eq", "foo"), {"not": note("contains", "fo")}]}
+    d = doc(stage("s", task("t", skip_if=never), task("z")))
+    assert ids(d, "skip") == ["skip:t:done"]
+    # two texts compared with each other: may differ, though the rule names no text
+    d = doc(stage("s", task("t", skip_if=note("ne", {"field": "title"})), task("z")))
+    assert ids(d, "skip") == ["skip:t:skipped", "skip:t:done"]
+
+
+def test_more_groups_than_it_tries_are_never_listed_out() -> None:
+    """4 ** 12 of them would fill the memory before the first is tried."""
+    keys = [f"d{i}" for i in range(12)]
+    rule = {"any": [{"initiator_at_least": {"department": k, "level": 2}} for k in keys]}
+    d = doc(stage("s", task("t", skip_if=rule), task("z")))
+    levels = d["org"]["departments"][0]["levels"]
+    d["org"]["departments"] += [{"key": k, "name": k, "levels": levels} for k in keys]
+    tracemalloc.start()
+    try:
+        assert ids(d, "skip") == ["skip:t:skipped", "skip:t:done"]
+        assert tracemalloc.get_traced_memory()[1] < 50_000_000
+    finally:
+        tracemalloc.stop()
 
 
 def test_an_approval_no_button_leads_to_has_no_paths() -> None:

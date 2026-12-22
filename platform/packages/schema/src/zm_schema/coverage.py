@@ -19,6 +19,7 @@ from zm_schema.errors import join
 from zm_schema.models import FieldDef, RuleCell, WorkflowV1
 from zm_schema.paths import paths
 from zm_schema.rules import CELL_OPS, _cell_problem
+from zm_schema.semantics import filled_before
 
 Severity = Literal["error", "warning"]
 Doc = Mapping[str, Any]
@@ -605,14 +606,38 @@ def _steps(at: str, node: Any) -> Iterator[tuple[str, Mapping[str, Any]]]:
             yield from _steps(join(at, i), value)
 
 
-def _all_steps(doc: Doc) -> dict[str, Mapping[str, Any]]:
-    """Every step by its path; a sub-flow's once, however many flows use it."""
-    return {
-        at: step
-        for fi, flow in _flows(doc)
-        for where, stage in _stage_paths(doc, fi, flow)
-        for at, step in _steps(where, stage)
-    }
+def _named(who: Any) -> str | None:
+    """The field that says who does, approves or takes over; None for the initiator, a level or
+    a role."""
+    named = ("from_field", "people_from_field", "manager_of", "region_from")
+    return next((k for a in named if (k := _str(_dict(who).get(a))) is not None), None)
+
+
+def _all_steps(doc: Doc) -> dict[str, tuple[Mapping[str, Any], set[str | None]]]:
+    """Every step by its path, with the fields that say who does or approves a step of its flow:
+    the API refuses a form that leaves one of those empty (`tasks.assignee_fields`). A sub-flow's
+    steps once: with the fields every flow using it has."""
+    out: dict[str, tuple[Mapping[str, Any], set[str | None]]] = {}
+    for fi, flow in _flows(doc):
+        steps = dict(
+            found for at, stage in _stage_paths(doc, fi, flow) for found in _steps(at, stage)
+        )
+        needed = {
+            _named(who)
+            for step in steps.values()
+            for chain in [_list(_dict(step.get("approval")).get("chain"))]
+            for who in (step.get("performer"), *(_dict(x).get("approver") for x in chain))
+        }
+        out |= {at: (step, out.get(at, (step, needed))[1] & needed) for at, step in steps.items()}
+    return out
+
+
+def _filled_before(doc: Doc) -> dict[str, set[str]]:
+    """`semantics.filled_before`; nothing for a draft that isn't whole yet."""
+    try:
+        return filled_before(WorkflowV1.model_validate(doc, context={"structural_only": True}))
+    except ValidationError:
+        return {}
 
 
 def _set_elsewhere(doc: Doc) -> set[str]:
@@ -640,13 +665,21 @@ def _holders(doc: Doc) -> Iterator[Gap]:
     goes to whoever a field names, and the field may be empty by then."""
     fields = _dict(doc.get("fields"))
     asked = {key for form in _dict(doc.get("forms")) for key in _placed(doc, form)}
+    filled = _filled_before(doc)
     elsewhere = _set_elsewhere(doc)
+    not_all_see = {
+        _str(_dict(cell).get("field"))
+        for form in _dict(doc.get("forms")).values()
+        for section in map(_dict, _list(_dict(form).get("sections")))
+        if section.get("visible_to") or section.get("hidden_below_level")
+        for row in _list(section.get("rows"))
+        for cell in _list(row)
+    }
 
-    def empty(who: Any) -> str | None:
-        """Why `who` may be nobody."""
-        who = _dict(who)
-        named = ("from_field", "people_from_field", "manager_of", "region_from")
-        key = next((k for a in named if (k := _str(who.get(a))) is not None), None)
+    def empty(who: Any, by_then: set[str], needed: Collection[str | None]) -> str | None:
+        """Why `who` may be nobody. `by_then`: the fields asked for before `who` is read;
+        `needed`: those no form lets anyone leave empty."""
+        key = _named(who)
         field = _dict(fields.get(key))
         if not field or key in elsewhere:
             return None  # the initiator, a level, a role; or an unknown field, which validate says
@@ -654,22 +687,31 @@ def _holders(doc: Doc) -> Iterator[Gap]:
             return f"no form asks for '{key}'"
         if field.get("hidden"):
             return f"'{key}' is hidden, so nobody fills it"
-        return None if field.get("required") else f"'{key}' may be left empty: make it required"
+        if key not in by_then:
+            return f"no form asks for '{key}' before it"
+        if field.get("required") or (key in needed and key not in not_all_see):
+            return None
+        return f"'{key}' may be left empty: make it required"
 
-    for at, step in _all_steps(doc).items():
+    for at, (step, needed) in _all_steps(doc).items():
         name = _str(step.get("id"))
-        if why := empty(step.get("performer")):
+        before = filled.get(at, asked)
+        after = before | set(_placed(doc, step.get("form")))
+        if why := empty(step.get("performer"), before, needed):
             message = f"step '{name}' may reach nobody: {why}"
             yield Gap("step_holder", "error", join(at, "performer"), message, "update_field")
         approval = _dict(step.get("approval"))
         for i, link in enumerate(_list(approval.get("chain"))):
-            if why := empty(_dict(link).get("approver")):
+            if why := empty(_dict(link).get("approver"), after, needed):
                 message = f"approval {i + 1} of step '{name}' may reach nobody: {why}"
                 path = join(at, "approval.chain", i, "approver")
                 yield Gap("approver_holder", "error", path, message, "update_field")
-        for part, sla in (("sla", step.get("sla")), ("approval.sla", approval.get("sla"))):
+        for part, sla, by_then in (
+            ("sla", step.get("sla"), before),
+            ("approval.sla", approval.get("sla"), after),
+        ):
             for i, late in enumerate(_list(_dict(sla).get("escalate"))):
-                if why := empty(_dict(late).get("to")):
+                if why := empty(_dict(late).get("to"), by_then, needed):
                     message = f"the deadline of step '{name}' may escalate to nobody: {why}"
                     path = join(at, part, "escalate", i, "to")
                     yield Gap("deadline_nobody", "warning", path, message, "update_field")
