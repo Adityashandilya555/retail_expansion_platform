@@ -534,6 +534,22 @@ SOLUTIONS: dict[str, Calls] = {
     ],
     # issue 390: the approver matrix is one rule table, read by the approval step
     "57-rule-table-approval-matrix": [*CAPEX],
+    "58-flow-route-after-a-button": [
+        (
+            "set_routes",
+            {
+                "task_id": "legal_dd_verdict",
+                "routes": [
+                    {
+                        "when": rule("monthly_rent", "gt", 500000),
+                        "to": "legal_change_request",
+                        "label": "High rent",
+                        "outcome": "positive",
+                    }
+                ],
+            },
+        )
+    ],
 }
 
 

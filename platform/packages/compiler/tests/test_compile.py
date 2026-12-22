@@ -9,8 +9,9 @@ import pytest
 
 from zm_compiler import CompileError, compile, process_key
 from zm_compiler.bpmn import ORIGIN_SET, Proc, set_var
+from zm_schema import migrate
 
-from .conftest import doc, template
+from .conftest import BIG, NO, YES, decided, doc, template
 
 NS = {"bpmn": "http://www.omg.org/spec/BPMN/20100524/MODEL"}
 OP = "{http://operaton.org/schema/1.0/bpmn}"
@@ -627,3 +628,80 @@ def test_people_from_field_compiles_candidate_users() -> None:
     assert peers.get(OP + "candidateGroups") is None
     assert peers.get(OP + "assignee") is None
     assert "reviewers" in r.routing_vars["start:every"]
+
+
+# --- issue 496: a route after a decision button -------------------------------------------------
+
+LEGAL = "zm_t__store_launch__legal.bpmn"
+
+
+def ways(
+    draft: dict[str, Any], rules: bool = True
+) -> list[tuple[str | None, str | None, str | None]]:
+    """(label, target, condition) of each way out of the legal review's gateway, in order."""
+    root = ET.fromstring(
+        compile(migrate(copy.deepcopy(draft), rules=rules), "t", rules=rules).bpmn[LEGAL]
+    )
+    return [
+        (f.get("name"), f.get("targetRef"), f.findtext("bpmn:conditionExpression", None, NS))
+        for f in root.iter(f"{{{NS['bpmn']}}}sequenceFlow")
+        if f.get("sourceRef") == "legal_review_gw"
+    ]
+
+
+def test_a_buttons_routes_come_before_its_own_way_in_order() -> None:
+    huge = {"field": "amount", "op": "gt", "value": 5000000}
+    routes = [
+        {"when": huge, "to": "legal_review", "label": "Huge", "outcome": "approve"},
+        {"when": BIG, "to": "finance_check", "label": "Big", "outcome": "approve"},
+        {"when": BIG, "to": "sign", "label": "Big no", "outcome": "reject"},
+    ]
+    found = ways(decided([YES, NO], routes))
+    assert [(name, to) for name, to, _ in found] == [
+        ("Huge", "legal_review"),
+        ("Big", "finance_check"),
+        ("Approve", "sign"),
+        ("Big no", "sign"),
+        ("Reject", "legal_review_reject_end"),
+    ]
+    conds = [c or "" for _, _, c in found]
+    assert conds[2] == "${legal_review_outcome == 'approve'}"
+    assert all(c.startswith("${legal_review_outcome == 'approve' && (") for c in conds[:2])
+    assert conds[3].startswith("${legal_review_outcome == 'reject' && (")
+
+
+def test_one_button_with_a_route_gets_a_gateway_with_two_ways() -> None:
+    route = {"when": BIG, "to": "finance_check", "label": "Big", "outcome": "approve"}
+    found = ways(decided([YES], [route]))
+    assert [(name, to) for name, to, _ in found] == [("Big", "finance_check"), ("Approve", "sign")]
+
+
+def test_a_buttons_route_jumps_past_the_approval_steps() -> None:
+    route = {"when": BIG, "to": "finance_check", "label": "Big", "outcome": "approve"}
+    chain = {"chain": [{"approver": {"department": "legal", "level": 2}}]}
+    found = ways(decided([YES, NO], [route], approval=chain))
+    assert [(name, to) for name, to, _ in found][:2] == [
+        ("Big", "finance_check"),
+        ("Approve", "legal_review__appr_legal_L2"),
+    ]
+
+
+def test_a_buttons_route_stays_in_its_lane() -> None:
+    draft = decided(
+        [YES], [{"when": BIG, "to": "finance_check", "label": "Big", "outcome": "approve"}]
+    )
+    stage = draft["flows"][0]["stages"][1]
+    side = {"id": "side", "name": "Side", "performer": {"department": "legal", "level": 1}}
+    stage["tasks"] = [{"key": "both", "lanes": [stage["tasks"], [side]]}]
+    assert [to for _, to, _ in ways(draft)] == ["finance_check", "sign"]
+    stage["tasks"][0]["lanes"][1].append(stage["tasks"][0]["lanes"][0].pop())
+    with pytest.raises(ValueError, match="another lane"):
+        ways(draft)
+
+
+def test_a_route_with_no_button_named_still_compiles_as_before() -> None:
+    """A live release that had one ran without it."""
+    route = {"when": BIG, "to": "finance_check", "label": "Big"}
+    plain = decided([YES, NO], [])
+    assert ways(decided([YES, NO], [route]), rules=False) == ways(plain)
+    assert ways(decided([YES], [route]), rules=False) == []

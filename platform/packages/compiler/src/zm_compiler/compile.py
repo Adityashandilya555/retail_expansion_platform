@@ -1156,7 +1156,7 @@ class _Compiler:
         outs, routes = t.outcomes, t.route
         if not outs and not routes:
             p.flow(tid, after)
-        elif len(outs) == 1:
+        elif len(outs) == 1 and all(r.outcome is None for r in routes):
             # one button: no gateway (a single conditional flow is refused by the engine, #213);
             # the form still shows its label and sets `<task>_outcome`
             p.flow(tid, target(outs[0].to), name=outs[0].label, hint=f"{tid}_{outs[0].id}")
@@ -1191,6 +1191,12 @@ class _Compiler:
         p.node(tid + "_gw", "xor")
         p.flow(tid, tid + "_gw")
         for o in outs:
+            # issue 496: the button's routes first, in order; the engine takes the first way that
+            # holds, so the button's own is what is left
+            for i, r in enumerate(routes):
+                if r.outcome == o.id:
+                    c = f"${{{tid}_outcome == '{o.id}' && ({self.cond(r.when)})}}"
+                    p.flow(tid + "_gw", target(r.to), c, r.label, hint=f"{tid}_r{i}")
             p.flow(
                 tid + "_gw",
                 target(o.to),

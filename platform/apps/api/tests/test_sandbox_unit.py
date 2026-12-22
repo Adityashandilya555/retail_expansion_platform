@@ -653,12 +653,18 @@ def test_explain_names_the_steps_and_reads_the_documents_version() -> None:
         "name": "Check the site",
         "performer": who,
         "outcomes": [{"id": "ok", "label": "Fine", "to": "sign"}],
-        "route": [{"when": {"outcome": {"task": "check", "is": "ok"}}, "to": "sign"}],
+        "route": [
+            {"when": {"outcome": {"task": "check", "is": "ok"}}, "to": "sign", "outcome": "ok"}
+        ],
         "approval": {"chain": [{"relative": "initiator", "up": 1}]},
     }
     lines = sandbox._items([task], fields, names, "", steps, 4)
-    assert "  [Fine] goes to Sign off" in lines
-    assert "  if Check the site chose ok: goes to Sign off" in lines
+    assert "  [Fine] if Check the site chose ok: goes to Sign off" in lines  # issue 496
+    assert "  [Fine] otherwise goes to Sign off" in lines
+    bare = {"id": "check", "name": "Check the site", "performer": who, "route": task["route"]}
+    assert "  if Check the site chose ok: goes to Sign off" in sandbox._items(
+        [bare], fields, names, "", steps, 4
+    )
     assert lines[-1].endswith("; not by whoever submitted it")
     old = sandbox._items([task], fields, names, "", steps, 2)  # before v3 the submitter could
     assert not old[-1].endswith("not by whoever submitted it")

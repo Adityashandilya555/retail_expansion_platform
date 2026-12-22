@@ -499,10 +499,13 @@ def _matrix_items(
             yield from _matrix_items(fields, limits, join(at, "steps"), it.get("steps"))
         elif "performer" in it:
             task = f"task '{_str(it.get('id'))}'"
-            routes = [_dict(r).get("when") for r in _list(it.get("route"))]
-            yield from _matrix(
-                fields, limits, join(at, "route"), routes, f"{task}'s route", "routes"
-            )
+            routes: dict[str | None, list[Any]] = {}  # each button's are one lookup (issue 496)
+            for r in map(_dict, _list(it.get("route"))):
+                routes.setdefault(_str(r.get("outcome")), []).append(r.get("when"))
+            for whens in routes.values():
+                yield from _matrix(
+                    fields, limits, join(at, "route"), whens, f"{task}'s route", "routes"
+                )
             chain = _list(_dict(it.get("approval")).get("chain"))
             whens = [w for link in chain if (w := _dict(link).get("when")) is not None]
             yield from _matrix(fields, limits, join(at, "approval.chain"), whens,

@@ -231,3 +231,27 @@ def milestones(outcome: str | None = None) -> dict[str, Any]:
          "tasks": [{"id": "build", "name": "Build", "performer": legal1}]},
     ]  # fmt: skip
     return data
+
+
+BIG = {"field": "amount", "op": "gt", "value": 1000000}
+YES = {"id": "approve", "label": "Approve"}
+NO = {"id": "reject", "label": "Reject", "to": "@close", "comment_required": True}
+
+
+def decided(
+    outcomes: list[dict[str, Any]], routes: list[dict[str, Any]], **task: Any
+) -> dict[str, Any]:
+    """TWO_STAGE with an amount on its start form, its legal review these buttons and routes, and
+    two steps after it: `sign`, then `finance_check`."""
+    out = copy.deepcopy(TWO_STAGE)
+    out["schema_version"] = 6
+    out["fields"]["amount"] = {"type": "number", "label": "Amount"}
+    out["forms"]["start"]["sections"][0]["rows"].append([{"field": "amount"}])
+    steps = out["flows"][0]["stages"][1]["tasks"]
+    steps[0] |= {"outcomes": outcomes, "route": routes, **task}
+    who = {"department": "legal", "level": 1}
+    steps += [
+        {"id": "sign", "name": "Sign", "performer": who},
+        {"id": "finance_check", "name": "Finance check", "performer": who},
+    ]
+    return out
