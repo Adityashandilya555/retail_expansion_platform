@@ -107,6 +107,13 @@ PART_PHASE: dict[str, int] = {
     "automation": 5,
     "telling": 5,
     "views": 6,
+    "central_object": 2,
+    "associated_objects": 2,
+    "organisation": 2,
+    "tasks": 3,
+    "roles": 4,
+    "deadlines": 5,
+    "pages": 6,
 }
 """Each brief part's phase: the phase whose edits its answer becomes. An open item is a gap of
 phase 1 whatever its part, since asking comes before building."""
