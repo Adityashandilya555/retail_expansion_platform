@@ -439,18 +439,23 @@ async def publish(
             )
             unplaced = await org_moves.unplaced(conn, row.workflow)
 
+            # the release log first: should it fail, nothing goes live, and the retry's own engine
+            # check is the one the log keeps (#531). A row whose release then isn't recorded here
+            # is repaired by publishing again
+            async with platform.begin() as log:
+                await log.execute(
+                    text(_index_conflict_sql()),
+                    {
+                        "c": ctx.client.id,
+                        "v": row.version,
+                        "d": row.deployment_id,
+                        "by": row.published_by,
+                        "sha": row.sha256,
+                        "skipped": skipped,
+                    },
+                )
+
         async with platform.begin() as conn:
-            await conn.execute(
-                text(_index_conflict_sql()),
-                {
-                    "c": ctx.client.id,
-                    "v": row.version,
-                    "d": row.deployment_id,
-                    "by": row.published_by,
-                    "sha": row.sha256,
-                    "skipped": skipped,
-                },
-            )
             await cr_review.ship(conn, ctx.client.id, shipping)
     except (SQLAlchemyError, OSError) as e:
         # Operaton may already hold the deployment; publishing again is safe and completes it.
