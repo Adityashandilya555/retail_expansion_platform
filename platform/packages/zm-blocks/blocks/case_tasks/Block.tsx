@@ -54,7 +54,8 @@ export function Reassign({ task }: { task: Pick<OpenTask, "id" | "name" | "assig
       setOpened(false);
       setPicked(null);
       setReason("");
-      await Promise.all(["case", "tasks", "team"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
+      // "task" too: whoever took the step may have it open, still drawn as the old holder's
+      await Promise.all(["task", "case", "tasks", "team"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
     } finally {
       setSending(false);
     }
@@ -271,7 +272,7 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
       <TaskActions detail={t} />
       {t.approval && <ChainProgress chain={t.approval.chain} />}
       <ZmForm
-        key={id}
+        key={`${id}:${t.editable}`} // the form reads its values once: start over when the step becomes theirs
         schema={t.form.schema as FormSchema}
         layout={t.form.layout as ZmFormProps["layout"]}
         readOnly={!t.editable}

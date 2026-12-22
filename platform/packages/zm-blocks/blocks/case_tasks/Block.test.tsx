@@ -591,6 +591,49 @@ test("reassigning needs the reason the flow asks for, and a group step can go ba
   expect(await screen.findByText("Check invoice is back with its group.")).toBeDefined();
 });
 
+test("an L3 who takes over another L3's open approval can decide it at once, without a reload", async () => {
+  const name = "Statutory licences: Legal L3 approval";
+  let holder = { id: "u-asha", name: "Asha Rao" };
+  const mine = () => holder.id === "u-me";
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks&task=t-ap`,
+    routes: {
+      "GET /app/cases/MX-0001": () =>
+        sampleCase({ tasks: [{ id: "t-ap", name, stage: "legal", assignee: holder.id, can_act: mine(), can_reassign: true, can_escalate: false }] }),
+      "GET /app/tasks/t-ap": () => ({
+        ...dd({ editable: mine() }, { id: "t-ap", name, form_key: "zm:qsr_licences__appr_legal_L3", assignee: holder.id, assignee_name: holder.name }),
+        form: { schema: sampleApproval, layout: [] },
+        show: {},
+        show_labels: {},
+        prefill: mine() ? { qsr_licences__appr_legal_L3_comment: "Checked with Asha" } : {},
+      }),
+      "GET /app/tasks/t-ap/assignee/candidates": () => ({
+        department: "Legal",
+        people: [{ id: "u-me", name: "Ravi Kumar", email: "ravi@x.demo" }],
+        holder_name: "Asha Rao",
+        moves_field: false,
+        reason_required: false,
+        has_group: true,
+      }),
+      "POST /app/tasks/t-ap/assignee": () => {
+        holder = { id: "u-me", name: "Ravi Kumar" };
+        return { task_id: "t-ap", assignee: "u-me", assignee_name: "Ravi Kumar" };
+      },
+    },
+  });
+  const user = userEvent.setup();
+  expect(await screen.findByText("With Asha Rao")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: `Reassign ${name}` }));
+  const dialog = await screen.findByRole("dialog", { name: `Reassign ${name}` });
+  await user.click(await within(dialog).findByRole("combobox", { name: /Who takes it/ }));
+  await user.click(await screen.findByRole("option", { name: /Ravi Kumar/ }));
+  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  expect(await screen.findByRole("button", { name: "Approve" })).toBeDefined();
+  expect(screen.queryByText("With Asha Rao")).toBeNull();
+  expect((screen.getByLabelText(/Comment/) as HTMLTextAreaElement).value).toBe("Checked with Asha"); // the prefill too
+});
+
 test("issue 248: escalating the open DD checklist to Legal L3 sends the target and the reason", async () => {
   const base = sampleCase();
   const state = sampleCase({ tasks: base.tasks.map((t) => (t.id === "t-dd" ? { ...t, can_escalate: true } : t)) });
