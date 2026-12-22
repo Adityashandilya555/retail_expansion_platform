@@ -13,7 +13,8 @@ def validate(doc: Any, *, rules: bool = True) -> list[Error]:
 
     Order: schema version, then structure (types, required keys), then cross-references.
     Semantic rules only run on a structurally valid document. `rules=False` accepts `legacy` rules
-    (schema v1 rules the migration couldn't type, #214): only for live releases (the deploy gate).
+    (schema v1 rules the migration couldn't type, #214) and names on a page that don't exist (issue
+    469: the block shows them empty): only for live releases (the deploy gate).
     """
     if not isinstance(doc, dict):
         return [Error("$", "a workflow document must be a JSON object")]
