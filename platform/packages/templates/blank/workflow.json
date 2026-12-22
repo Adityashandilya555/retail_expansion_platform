@@ -1,5 +1,12 @@
 {
   "schema_version": 6,
+  "brief": {
+    "items": [
+      {"id": "case", "part": "objects", "ask": "What is a case, and what names it?", "state": "default", "answer": "One piece of work, named by its title."},
+      {"id": "starter", "part": "actors", "ask": "Who starts a case?", "state": "default", "answer": "Anyone in Admin."},
+      {"id": "stages", "part": "lifecycle", "ask": "Which stages does it go through?", "state": "default", "answer": "One stage, Work, with one step."}
+    ]
+  },
   "org": {
     "departments": [
       {"key": "admin", "name": "Admin", "levels": [{"n": 1, "name": "Admin"}]}
@@ -39,7 +46,7 @@
     "pages": [
       {"key": "home", "layout": "standard", "regions": {"main": [{"block": "task_inbox", "props": {"scope": "mine", "group_by": "case"}}]}},
       {"key": "list", "layout": "standard", "regions": {"main": [{"block": "case_table", "props": {"flow": "main", "columns": ["code", "title", "stage", "status"]}}]}},
-      {"key": "case", "layout": "case", "flow": "main", "regions": {"header": [{"block": "case_header", "props": {"title_field": "title", "fields": []}}], "tasks": [{"block": "case_tasks"}]}}
+      {"key": "case", "layout": "case", "flow": "main", "regions": {"header": [{"block": "case_header", "props": {"title_field": "title", "fields": []}}], "tasks": [{"block": "case_tasks"}], "activity": [{"block": "case_comments"}]}}
     ]
   }
 }
