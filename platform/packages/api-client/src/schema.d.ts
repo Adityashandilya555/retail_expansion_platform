@@ -2196,7 +2196,12 @@ export interface paths {
         delete: operations["revoke_assistant_owner_assistants__grant_id__delete"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Set Assistant Right
+         * @description Whether a signed-in assistant may create clients without asking (issue 559); it goes with
+         *     the sign-in, so allowing the assistant again after signing it out starts at off.
+         */
+        patch: operations["set_assistant_right_owner_assistants__grant_id__patch"];
         trace?: never;
     };
     "/owner/auth/login": {
@@ -2349,6 +2354,64 @@ export interface paths {
          *     applied for it in the dock.
          */
         post: operations["reject_owner_change_requests__change_request_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/client-proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Client Proposals
+         * @description The clients assistants proposed that wait for an owner, oldest first.
+         */
+        get: operations["list_client_proposals_owner_client_proposals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/client-proposals/{proposal_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Dismiss Client */
+        delete: operations["dismiss_client_owner_client_proposals__proposal_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/client-proposals/{proposal_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Client
+         * @description Create the client from `body`, what the owner saw and may have changed; its setup starts.
+         *     409 once the proposal is decided, so it is never created twice.
+         */
+        post: operations["confirm_client_owner_client_proposals__proposal_id__confirm_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3332,6 +3395,65 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/people-proposals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List People Proposals
+         * @description The people assistants proposed for the client that wait for an owner, oldest first.
+         */
+        get: operations["list_people_proposals_owner_clients__client_id__people_proposals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/people-proposals/{proposal_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Dismiss Person */
+        delete: operations["dismiss_person_owner_clients__client_id__people_proposals__proposal_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/people-proposals/{proposal_id}/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm Person
+         * @description Add the person as the client admin's Add person does: an invite with its one-time link on a
+         *     live client, a test user on one in rehearsal. Their levels and roles must be in the published
+         *     release (422). A failure leaves the proposal waiting.
+         */
+        post: operations["confirm_person_owner_clients__client_id__people_proposals__proposal_id__confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/preview-token": {
         parameters: {
             query?: never;
@@ -3908,7 +4030,12 @@ export interface paths {
         delete: operations["revoke_token_owner_tokens__token_id__delete"];
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Set Token Right
+         * @description Whether one of the calling owner's tokens may create clients without asking (issue 559).
+         *     Only here, signed in to the console: a token can't reach this route. 404 for another owner's.
+         */
+        patch: operations["set_token_right_owner_tokens__token_id__patch"];
         trace?: never;
     };
 }
@@ -4131,6 +4258,11 @@ export interface components {
             id: string;
             /** Last Used At */
             last_used_at: string | null;
+            /**
+             * May Create Clients
+             * @default false
+             */
+            may_create_clients: boolean;
             /** Name */
             name: string;
             /** Redirect Hosts */
@@ -5119,6 +5251,34 @@ export interface components {
              */
             status: "new" | "provisioning" | "ready" | "failed" | "suspended" | "revoked" | "deleting";
             users: components["schemas"]["UserCounts"] | null;
+        };
+        /**
+         * ClientProposal
+         * @description A client an assistant proposed. Nothing exists until an owner confirms it.
+         */
+        ClientProposal: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Proposed By */
+            proposed_by: string;
+            /** Slug */
+            slug: string;
+            /** Template Key */
+            template_key: string;
+            /** Via */
+            via: string;
+            /** Workspace Code */
+            workspace_code: string;
         };
         /** ClientTokenIn */
         ClientTokenIn: {
@@ -6542,6 +6702,11 @@ export interface components {
             /** Workspace Code */
             workspace_code: string;
         };
+        /** MayCreateIn */
+        MayCreateIn: {
+            /** May Create Clients */
+            may_create_clients: boolean;
+        };
         /** Me */
         Me: {
             /**
@@ -6902,6 +7067,11 @@ export interface components {
             id: string;
             /** Last Used At */
             last_used_at: string | null;
+            /**
+             * May Create Clients
+             * @default false
+             */
+            may_create_clients: boolean;
             /** Name */
             name: string;
             /** Token */
@@ -7110,6 +7280,11 @@ export interface components {
             id: string;
             /** Last Used At */
             last_used_at: string | null;
+            /**
+             * May Create Clients
+             * @default false
+             */
+            may_create_clients: boolean;
             /** Name */
             name: string;
         };
@@ -7288,6 +7463,34 @@ export interface components {
             id: string;
             /** Name */
             name: string;
+        };
+        /**
+         * PersonProposal
+         * @description A person an assistant proposed for a client. No account or email until confirmed.
+         */
+        PersonProposal: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Email */
+            email: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Memberships */
+            memberships: components["schemas"]["Membership"][];
+            /** Name */
+            name: string;
+            /** Proposed By */
+            proposed_by: string;
+            /** Roles */
+            roles: string[];
+            /** Via */
+            via: string;
         };
         /** PersonRef */
         PersonRef: {
@@ -13176,6 +13379,39 @@ export interface operations {
             };
         };
     };
+    set_assistant_right_owner_assistants__grant_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                grant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MayCreateIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     owner_login_owner_auth_login_post: {
         parameters: {
             query?: never;
@@ -13418,6 +13654,99 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    list_client_proposals_owner_client_proposals_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientProposal"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dismiss_client_owner_client_proposals__proposal_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    confirm_client_owner_client_proposals__proposal_id__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClientIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ClientDetail"];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -15130,6 +15459,101 @@ export interface operations {
             };
         };
     };
+    list_people_proposals_owner_clients__client_id__people_proposals_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonProposal"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    dismiss_person_owner_clients__client_id__people_proposals__proposal_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    confirm_person_owner_clients__client_id__people_proposals__proposal_id__confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    /** @description `no-store`: the body holds the link. */
+                    "Cache-Control"?: unknown;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     preview_token_owner_clients__client_id__preview_token_post: {
         parameters: {
             query?: never;
@@ -16172,6 +16596,39 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    set_token_right_owner_tokens__token_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MayCreateIn"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             204: {

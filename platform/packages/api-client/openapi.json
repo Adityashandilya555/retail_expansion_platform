@@ -521,6 +521,11 @@
             ],
             "title": "Last Used At"
           },
+          "may_create_clients": {
+            "default": false,
+            "title": "May Create Clients",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -2762,6 +2767,57 @@
           "health"
         ],
         "title": "ClientOverview",
+        "type": "object"
+      },
+      "ClientProposal": {
+        "description": "A client an assistant proposed. Nothing exists until an owner confirms it.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "proposed_by": {
+            "title": "Proposed By",
+            "type": "string"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "template_key": {
+            "title": "Template Key",
+            "type": "string"
+          },
+          "via": {
+            "title": "Via",
+            "type": "string"
+          },
+          "workspace_code": {
+            "title": "Workspace Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "workspace_code",
+          "template_key",
+          "proposed_by",
+          "via",
+          "created_at"
+        ],
+        "title": "ClientProposal",
         "type": "object"
       },
       "ClientTokenIn": {
@@ -6291,6 +6347,19 @@
         "title": "LoginIn",
         "type": "object"
       },
+      "MayCreateIn": {
+        "properties": {
+          "may_create_clients": {
+            "title": "May Create Clients",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "may_create_clients"
+        ],
+        "title": "MayCreateIn",
+        "type": "object"
+      },
       "Me": {
         "properties": {
           "access_pending": {
@@ -7161,6 +7230,11 @@
             ],
             "title": "Last Used At"
           },
+          "may_create_clients": {
+            "default": false,
+            "title": "May Create Clients",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -7645,6 +7719,11 @@
             ],
             "title": "Last Used At"
           },
+          "may_create_clients": {
+            "default": false,
+            "title": "May Create Clients",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -8042,6 +8121,63 @@
           "email"
         ],
         "title": "PersonOut",
+        "type": "object"
+      },
+      "PersonProposal": {
+        "description": "A person an assistant proposed for a client. No account or email until confirmed.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "memberships": {
+            "items": {
+              "$ref": "#/components/schemas/Membership"
+            },
+            "title": "Memberships",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "proposed_by": {
+            "title": "Proposed By",
+            "type": "string"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roles",
+            "type": "array"
+          },
+          "via": {
+            "title": "Via",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "email",
+          "memberships",
+          "roles",
+          "proposed_by",
+          "via",
+          "created_at"
+        ],
+        "title": "PersonProposal",
         "type": "object"
       },
       "PersonRef": {
@@ -18793,6 +18929,51 @@
         "tags": [
           "owner"
         ]
+      },
+      "patch": {
+        "description": "Whether a signed-in assistant may create clients without asking (issue 559); it goes with\nthe sign-in, so allowing the assistant again after signing it out starts at off.",
+        "operationId": "set_assistant_right_owner_assistants__grant_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Grant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MayCreateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Set Assistant Right",
+        "tags": [
+          "owner"
+        ]
       }
     },
     "/owner/auth/login": {
@@ -19190,6 +19371,132 @@
           }
         },
         "summary": "Reject",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/client-proposals": {
+      "get": {
+        "description": "The clients assistants proposed that wait for an owner, oldest first.",
+        "operationId": "list_client_proposals_owner_client_proposals_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ClientProposal"
+                  },
+                  "title": "Response List Client Proposals Owner Client Proposals Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Client Proposals",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/client-proposals/{proposal_id}": {
+      "delete": {
+        "operationId": "dismiss_client_owner_client_proposals__proposal_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Proposal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Dismiss Client",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/client-proposals/{proposal_id}/confirm": {
+      "post": {
+        "description": "Create the client from `body`, what the owner saw and may have changed; its setup starts.\n409 once the proposal is decided, so it is never created twice.",
+        "operationId": "confirm_client_owner_client_proposals__proposal_id__confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Proposal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Confirm Client",
         "tags": [
           "owner"
         ]
@@ -22039,6 +22346,159 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/people-proposals": {
+      "get": {
+        "description": "The people assistants proposed for the client that wait for an owner, oldest first.",
+        "operationId": "list_people_proposals_owner_clients__client_id__people_proposals_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PersonProposal"
+                  },
+                  "title": "Response List People Proposals Owner Clients  Client Id  People Proposals Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List People Proposals",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/people-proposals/{proposal_id}": {
+      "delete": {
+        "operationId": "dismiss_person_owner_clients__client_id__people_proposals__proposal_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Proposal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Dismiss Person",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/people-proposals/{proposal_id}/confirm": {
+      "post": {
+        "description": "Add the person as the client admin's Add person does: an invite with its one-time link on a\nlive client, a test user on one in rehearsal. Their levels and roles must be in the published\nrelease (422). A failure leaves the proposal waiting.",
+        "operationId": "confirm_person_owner_clients__client_id__people_proposals__proposal_id__confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Proposal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteOut"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "Cache-Control": {
+                "description": "`no-store`: the body holds the link."
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Confirm Person",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/preview-token": {
       "post": {
         "description": "A 15-minute read-only token for the client app, showing the client's draft as one role\n(the default persona: the studio switches it per read) over mock cases; 422 when the draft\ncan't be published yet or has no such role.",
@@ -23678,6 +24138,51 @@
           }
         },
         "summary": "Revoke Token",
+        "tags": [
+          "owner"
+        ]
+      },
+      "patch": {
+        "description": "Whether one of the calling owner's tokens may create clients without asking (issue 559).\nOnly here, signed in to the console: a token can't reach this route. 404 for another owner's.",
+        "operationId": "set_token_right_owner_tokens__token_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Token Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MayCreateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Set Token Right",
         "tags": [
           "owner"
         ]

@@ -671,58 +671,71 @@ async def clients_overview(request: Request) -> list[ClientOverview]:
         return out
 
 
-@routes.post("/clients", status_code=201)
-async def create_client(body: ClientIn, owner: OwnerCtx, request: Request) -> ClientDetail:
-    """The client and its provisioning steps, in one transaction; the worker takes it from here."""
+def named(body: ClientIn) -> ClientIn:
+    """`body` with the slug and workspace code it leaves out; 422 when the name gives no slug."""
     slug = body.slug or slugify(body.name)
     if not slug:
         raise UnprocessableContent(
             "Choose a slug", errors=_field("/slug", "The name has no letters or digits to use")
         )
-    code = body.workspace_code or suggest_code(slug)
-    async with _platform(request).begin() as conn:
-        found = await conn.execute(
-            text("select 1 from platform.templates where key = :k limit 1"),
-            {"k": body.template_key},
+    return body.model_copy(
+        update={"slug": slug, "workspace_code": body.workspace_code or suggest_code(slug)}
+    )
+
+
+async def insert_client(conn: AsyncConnection, body: ClientIn, by: UUID) -> ClientDetail:
+    """The client and its provisioning steps, in the caller's transaction: once it commits, the
+    worker picks them up. 422 for an unknown template, 409 for a slug or code already taken."""
+    body = named(body)
+    found = await conn.execute(
+        text("select 1 from platform.templates where key = :k limit 1"),
+        {"k": body.template_key},
+    )
+    if found.first() is None:
+        raise UnprocessableContent(
+            "Unknown template", errors=_field("/template_key", "No such template")
         )
-        if found.first() is None:
-            raise UnprocessableContent(
-                "Unknown template", errors=_field("/template_key", "No such template")
+    try:
+        client_id = (
+            await conn.execute(
+                text(
+                    "insert into platform.clients (slug, name, workspace_code, template_key,"
+                    " status, created_by) values (:slug, :name, :code, :template,"
+                    " 'provisioning', :by) returning id"
+                ),
+                {
+                    "slug": body.slug,
+                    "name": body.name,
+                    "code": body.workspace_code,
+                    "template": body.template_key,
+                    "by": by,
+                },
             )
-        try:
-            client_id = (
-                await conn.execute(
-                    text(
-                        "insert into platform.clients (slug, name, workspace_code, template_key,"
-                        " status, created_by) values (:slug, :name, :code, :template,"
-                        " 'provisioning', :by) returning id"
-                    ),
-                    {
-                        "slug": slug,
-                        "name": body.name,
-                        "code": code,
-                        "template": body.template_key,
-                        "by": owner.owner_id,
-                    },
-                )
-            ).scalar_one()
-        except IntegrityError as exc:
-            # asyncpg's error (the cause of SQLAlchemy's) names the constraint; anything else,
-            # e.g. `created_by` pointing at a removed owner, isn't the person's input
-            taken = _TAKEN.get(getattr(exc.orig.__cause__, "constraint_name", None))
-            if taken is None:
-                raise
-            title, path, message = taken
-            raise Conflict(title, errors=_field(path, message)) from None
-        await conn.execute(
-            text(
-                "insert into platform.provisioning_steps (client_id, step, seq)"
-                " select :id, step, seq from unnest(cast(:steps as text[]))"
-                " with ordinality as s(step, seq)"
-            ),
-            {"id": client_id, "steps": list(STEPS)},
-        )
-        detail = await _detail(conn, client_id)
+        ).scalar_one()
+    except IntegrityError as exc:
+        # asyncpg's error (the cause of SQLAlchemy's) names the constraint; anything else,
+        # e.g. `created_by` pointing at a removed owner, isn't the person's input
+        taken = _TAKEN.get(getattr(exc.orig.__cause__, "constraint_name", None))
+        if taken is None:
+            raise
+        title, path, message = taken
+        raise Conflict(title, errors=_field(path, message)) from None
+    await conn.execute(
+        text(
+            "insert into platform.provisioning_steps (client_id, step, seq)"
+            " select :id, step, seq from unnest(cast(:steps as text[]))"
+            " with ordinality as s(step, seq)"
+        ),
+        {"id": client_id, "steps": list(STEPS)},
+    )
+    return await _detail(conn, client_id)
+
+
+@routes.post("/clients", status_code=201)
+async def create_client(body: ClientIn, owner: OwnerCtx, request: Request) -> ClientDetail:
+    """The client and its provisioning steps, in one transaction; the worker takes it from here."""
+    async with _platform(request).begin() as conn:
+        detail = await insert_client(conn, body, owner.owner_id)
     forget_overview(request)  # after the commit, so the next probe sees it
     return detail
 
@@ -741,31 +754,38 @@ async def retry_provisioning(client_id: UUID, request: Request) -> ClientDetail:
     Should the worker carry on past a stuck step, a later stuck one waits for the next retry."""
     async with _platform(request).begin() as conn:
         exists = await conn.execute(
-            text("select 1 from platform.clients where id = :id"), {"id": client_id}
+            text("select 1 from platform.clients where id = :id for update"), {"id": client_id}
         )
         if exists.first() is None:
             raise NotFound("No such client")
-        requeued = await conn.execute(
-            text(
-                "update platform.provisioning_steps set status = 'pending', attempts = 0,"
-                " last_error = null, updated_at = now() where client_id = :id and seq = ("
-                " select min(seq) from platform.provisioning_steps where client_id = :id"
-                " and status in ('failed', 'needs_human')) returning step"
-            ),
-            {"id": client_id},
-        )
-        if requeued.first() is None:
-            raise Conflict("No failed step to retry")
-        await conn.execute(
-            text(
-                "update platform.clients set status = 'provisioning', updated_at = now()"
-                " where id = :id and status = 'failed'"
-            ),
-            {"id": client_id},
-        )
+        await requeue(conn, client_id)
         detail = await _detail(conn, client_id)
     forget_overview(request)
     return detail
+
+
+async def requeue(conn: AsyncConnection, client_id: UUID) -> str:
+    """The client's first failed (or `needs_human`) step, pending again; 409 without one."""
+    requeued = await conn.execute(
+        text(
+            "update platform.provisioning_steps set status = 'pending', attempts = 0,"
+            " last_error = null, updated_at = now() where client_id = :id and seq = ("
+            " select min(seq) from platform.provisioning_steps where client_id = :id"
+            " and status in ('failed', 'needs_human')) returning step"
+        ),
+        {"id": client_id},
+    )
+    step = requeued.scalar_one_or_none()
+    if step is None:
+        raise Conflict("No failed step to retry")
+    await conn.execute(
+        text(
+            "update platform.clients set status = 'provisioning', updated_at = now()"
+            " where id = :id and status = 'failed'"
+        ),
+        {"id": client_id},
+    )
+    return step
 
 
 # --- lifecycle: revoke, resume, delete ------------------------------------------------------

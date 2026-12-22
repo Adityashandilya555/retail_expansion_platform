@@ -1,6 +1,6 @@
 import { Button, Group, Modal, Stack, Text, TextInput } from "@mantine/core";
 import { useState, type FormEvent } from "react";
-import { DataTable } from "./DataTable";
+import { DataTable, type Column } from "./DataTable";
 import { timeText } from "./dates";
 import { Notice } from "./Notice";
 import { notifyError, notifyInfo } from "./SignIn";
@@ -38,7 +38,7 @@ function OneTime({ value }: { value: string }) {
 /** Personal tokens for an assistant (the owner's `/mcp`, a client admin's `/app/mcp`): create one, see it once, revoke.
  * `create` answers the new token, `revoke` is done once the API has refused it; both reject with words to show. `onMade`
  * hears the token on show, for the connection steps, and null once it is revoked. */
-export function Tokens({
+export function Tokens<T extends Token>({
   tokens,
   loading,
   failed,
@@ -46,14 +46,17 @@ export function Tokens({
   create,
   revoke,
   onMade,
+  columns = [],
 }: {
-  tokens: Token[];
+  tokens: T[];
   loading: boolean;
   failed: boolean;
   onRetry: () => void;
   create: (name: string) => Promise<{ id: string; token: string }>;
   revoke: (id: string) => Promise<void>;
   onMade: (token: string | null) => void;
+  /** More about each token, before its actions (the owner's: may it create clients). */
+  columns?: Column<T>[];
 }) {
   const [name, setName] = useState("");
   const [made, setMade] = useState<{ id: string; token: string } | null>(null);
@@ -107,6 +110,7 @@ export function Tokens({
           { key: "name", header: "Name", sortValue: (t) => t.name },
           { key: "created_at", header: "Created", render: (t) => when(t.created_at), sortValue: (t) => t.created_at },
           { key: "last_used_at", header: "Last used", render: (t) => when(t.last_used_at), sortValue: (t) => t.last_used_at ?? "" },
+          ...columns,
           {
             key: "revoke",
             header: "Actions",
