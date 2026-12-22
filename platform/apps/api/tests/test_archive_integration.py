@@ -41,7 +41,7 @@ AWAY = timedelta(days=10)
 
 
 def workflow(**controls: Any) -> dict[str, Any]:
-    unique = controls.pop("unique", None)
+    unique, scope = controls.pop("unique", None), controls.pop("scope", "all")
     visit = {
         "id": "visit",
         "name": "Visit",
@@ -64,7 +64,7 @@ def workflow(**controls: Any) -> dict[str, Any]:
         launch["controls"] = controls
     if unique is not None:
         launch["unique"] = [{"key": "site", "fields": ["site_name"], **unique}]
-    levels = [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Head"}]
+    levels = [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Head", "scope": scope}]
     return with_flow_pages(
         {
             "schema_version": 6,
@@ -324,6 +324,17 @@ def test_who_may(world: World) -> None:
     assert world.call("head", "GET", "/app/archive")[0]["can_restore"] is True
     restore(world, code, 200, "head")
     archive(world, code, 403, "asha")
+
+
+def test_a_department_wide_viewer_archives_opens_and_restores(world: World) -> None:
+    lead = {"who": [{"department": "bd", "level": 2}]}
+    live(world, scope="department", archive={**lead, "open": True}, restore=lead)
+    for code in (ended(world), started(world)):
+        archive(world, code, user="head")
+        assert code in [c["code"] for c in world.call("head", "GET", "/app/archive")]
+        assert world.call("head", "GET", f"/app/cases/{code}")["can_restore"]
+        restore(world, code, user="head")
+        assert code in [c["code"] for c in world.call("head", "GET", "/app/cases")]
 
 
 def test_a_running_case_is_archived_only_where_the_flow_says_so(world: World) -> None:

@@ -5,8 +5,8 @@ import { useState } from "react";
 import { useBlocksApi } from "../../src/api";
 import type { CaseDetail } from "../../src/cases";
 
-/** With the year: a case may be archived for years. */
-const whenText = (at: string) => dateFormat({ day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(at));
+/** When it was archived, with the year: that may be years ago. */
+export const archivedAt = (at: string) => dateFormat({ day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(at));
 
 /** issue 555: archive the case with a reason, mounted while its dialog is open; offered when the API says `can_archive`. */
 export function ArchiveCase({ c, onClose }: { c: CaseDetail; onClose: () => void }) {
@@ -59,36 +59,42 @@ export function ArchiveCase({ c, onClose }: { c: CaseDetail; onClose: () => void
   );
 }
 
-/** issue 555: on an archived case's page, who put it away, when and why, and Restore for those who may. */
-export function Archived({ c }: { c: CaseDetail }) {
+/** Restore an archived case: the one on its way, and the call. The case page's and the Archive page's button. */
+export function useRestore(): [string | null, (code: string) => Promise<void>] {
   const api = useBlocksApi();
   const queries = useQueryClient();
-  const [sending, setSending] = useState(false);
-  if (!c.archived) return null;
-  const { at, by_name, reason } = c.archived;
-  const restore = async () => {
-    setSending(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const restore = async (code: string) => {
+    setBusy(code);
     try {
-      const { data, error } = await api.POST("/app/cases/{code}/restore", { params: { path: { code: c.code } }, body: {} });
+      const { data, error } = await api.POST("/app/cases/{code}/restore", { params: { path: { code } }, body: {} });
       if (!data) return notifyError(error?.detail ?? "Couldn't restore this case.");
-      notifyInfo("Restored", c.code);
+      notifyInfo("Restored", code);
       await queries.invalidateQueries({ queryKey: ["app"] });
     } catch {
       notifyError("Couldn't restore this case.");
     } finally {
-      setSending(false);
+      setBusy(null);
     }
   };
+  return [busy, restore];
+}
+
+/** issue 555: on an archived case's page, who put it away, when and why, and Restore for those who may. */
+export function Archived({ c }: { c: CaseDetail }) {
+  const [busy, restore] = useRestore();
+  if (!c.archived) return null;
+  const { at, by_name, reason } = c.archived;
   return (
     <Alert variant="light" color="gray" title="Archived">
       <Stack gap="xs" align="flex-start">
         <Text size="sm">
-          {by_name ? `By ${by_name}` : "By itself"}, <time dateTime={at}>{whenText(at)}</time>
+          {by_name ? `By ${by_name}` : "By itself"}, <time dateTime={at}>{archivedAt(at)}</time>
           {reason && `: ${reason}`}
         </Text>
         <Text size="sm">It is in no list or search, and nothing can be changed until it is restored.</Text>
         {c.can_restore && (
-          <Button size="xs" loading={sending} onClick={() => void restore()}>
+          <Button size="xs" loading={busy !== null} onClick={() => void restore(c.code)}>
             Restore
           </Button>
         )}

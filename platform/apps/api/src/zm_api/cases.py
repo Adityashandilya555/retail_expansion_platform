@@ -553,7 +553,10 @@ async def viewer(
     case's or `only`'s. One rule for the case list, the case page, files and tasks. `limit`: for
     a list that shows the newest `limit` cases, only that many of the reached ones are looked up
     (the newest of them, which is all the list can show); `flow` narrows them first, and so does
-    `archived`: without the archived cases (issue 555), only those, or None for both (a KPI's)."""
+    `archived`: without the archived cases (issue 555), only those, or None for both (a KPI's); the
+    one case asked about is found either way."""
+    if only is not None:
+        archived = None
     async with ctx.db.connect() as conn:
         who = await scope.viewer(conn, user_id, levels, {t.case_code for t in inbox})
         if who.scope != "department":

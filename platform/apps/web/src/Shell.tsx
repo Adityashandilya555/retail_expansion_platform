@@ -311,7 +311,9 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
             <Team />
           </BlocksApi>
         ) : release?.archive && path === ARCHIVE ? (
-          <Archive ui={release} />
+          <BlocksApi value={api}>
+            <Archive ui={release} />
+          </BlocksApi>
         ) : admin && path === ATTENTION ? (
           <Attention />
         ) : admin && path === PEOPLE ? (
