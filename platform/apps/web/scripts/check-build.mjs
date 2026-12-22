@@ -6,7 +6,7 @@
 // page that places a chart loads it. S3-46 then raised the initial budget from 300 kB
 // (Adi, 2026-12-09): S3-39/S3-40 left 1.4 kB, and the case header's Mark received took 300.8 kB. The total went
 // from 600 kB to 605 kB (Adi, 2026-12-16): the import wizard (#356, #357) and its review fixes took it to 600.6 kB,
-// and to 615 kB (Adi, 2026-12-22): the Archive page (#555) took it to 606.1 kB, and Junk (#556) follows.
+// and to 615 kB (Adi, 2026-12-22): #508 took it to 605.3 kB, and the Archive page (#555) and Junk (#556) follow.
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
