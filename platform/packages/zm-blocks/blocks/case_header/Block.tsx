@@ -4,7 +4,7 @@ import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill, TONE_C
 import { lazy, Suspense, useState } from "react";
 import { Link } from "react-router";
 import { useBlocksApi } from "../../src/api";
-import { FieldValue, flowOf, runsOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
+import { FieldValue, flowOf, runsOf, rejectedText, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
 import { FieldHistory } from "../../src/FieldHistory";
 import { PlainInput } from "../../src/PlainInput";
 import type { BlockProps } from "../../src/registry";
@@ -18,7 +18,7 @@ type Props = { title_field?: string; fields?: string[] };
 type Action = "move" | "skip" | "reopen";
 const ACTIONS: Record<Action, string> = { move: "Move to stage", skip: "Skip stage", reopen: "Reopen" };
 
-/** repair a case (move it to a stage, skip a running stage, reopen a closed case) behind a confirmation
+/** repair a case (move it to a stage, skip a running stage, reopen a closed or rejected case) behind a confirmation
  * that lists what will be cancelled and asks for a reason; offered when the API says `can_repair`. */
 function Repair({ c }: { c: CaseDetail }) {
   const api = useBlocksApi();
@@ -79,7 +79,7 @@ function Repair({ c }: { c: CaseDetail }) {
         <Menu.Dropdown>
           {c.status === "open" && <Menu.Item onClick={() => pick("move")}>{ACTIONS.move}</Menu.Item>}
           {c.status === "open" && <Menu.Item onClick={() => pick("skip")}>{ACTIONS.skip}</Menu.Item>}
-          {c.status === "closed" && <Menu.Item onClick={() => pick("reopen")}>{ACTIONS.reopen}</Menu.Item>}
+          {(c.status === "closed" || c.status === "rejected") && <Menu.Item onClick={() => pick("reopen")}>{ACTIONS.reopen}</Menu.Item>}
         </Menu.Dropdown>
       </Menu>
       <RepairDialog
@@ -304,6 +304,7 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
       {(c, label) => {
         const named = title_field ? c.fields[title_field] : undefined;
         const [tone, status] = STATUS[c.status];
+        const rejected = c.status === "rejected" ? c.events.findLast((e) => e.kind === "rejected") : undefined;
         return (
           <Stack gap="sm">
             <Group gap="xs">
@@ -329,6 +330,12 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
               <Controls c={c} />
             </Group>
             <Title order={1} size="h2">{typeof named === "string" && named && title_field ? startFieldText(flow, title_field, named) : c.title}</Title>
+            {rejected && (
+              <Text size="sm">
+                {rejectedText(rejected)}
+                {rejected.by_name && ` (${rejected.by_name})`}
+              </Text>
+            )}
             {fields.length > 0 && (
               <Group component="dl" gap="lg" m={0}>
                 {fields.map((key) => {

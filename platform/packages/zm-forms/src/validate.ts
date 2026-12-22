@@ -10,7 +10,8 @@ export type FieldSchema = {
   enum?: string[];
   readOnly?: boolean;
   "x-zm-type"?: string;
-  "x-zm-options"?: { id: string; label: string }[];
+  /** `reasons`: a button that rejects the case (issue 552), with the reasons to pick one of (may be none). */
+  "x-zm-options"?: { id: string; label: string; reasons?: { id: string; label: string }[] }[];
   /** A number or computed field's unit (issue 339), shown after its value. */
   "x-zm-unit"?: string;
   [keyword: string]: unknown;

@@ -404,6 +404,29 @@ def test_a_full_pass_copies_a_row_a_lagging_clock_put_behind_the_watermark(world
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    ("status", "end_state"),
+    [("rejected:legal", "rejected"), ("closed:legal", "closed"), ("withdrawn", "closed")],
+)
+def test_the_copy_says_how_a_case_ended(world: World, status: str, end_state: str) -> None:
+    """Issue 552: each ends at an end event, so Operaton calls the process COMPLETED;
+    `case_status` says which it was. The case still running has no end state."""
+    [(pid,)] = vault("select process_instance_id from app.cases where id = %s", world.cases[0])
+    vault(
+        "insert into operaton.act_hi_varinst (id_, proc_inst_id_, execution_id_,"
+        " root_proc_inst_id_, name_, var_type_, text_) values (%s, %s, %s, %s, 'case_status',"
+        " 'string', %s)",
+        f"{pid}-cs", pid, pid, pid, status,
+    )  # fmt: skip
+    try:
+        relay_once(world.sharing, full=True)
+        cases = {c["case_id"]: c["end_state"] for c in facts(world.sharing, "cases")}
+    finally:
+        vault("delete from operaton.act_hi_varinst where id_ = %s", f"{pid}-cs")
+    assert [cases[c] for c in world.cases] == [end_state, None]
+
+
+@pytest.mark.integration
 def test_a_client_that_doesnt_share_never_appears_in_the_benchmarks(world: World) -> None:
     relay_once(world.sharing)
     relay_once(world.private)

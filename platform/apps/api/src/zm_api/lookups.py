@@ -45,12 +45,14 @@ STATE_SQL = """case
   when cs.v = 'completed' then 'completed'
   when cs.v in ('withdrawn', 'closing') then 'withdrawn'
   when starts_with(cs.v, 'clos') then 'closed'
+  when starts_with(cs.v, 'reject') then 'rejected'
   else 'open'
 end"""
 """A case's state for a lookup's `status` (S3-56 review), from the `case_status` variable of its
 main process as `cases.case_status` reads it: `completed`; `withdrawn` (its own state, as on the
 cases list; `closing` alone is a withdraw's cleanup still running); `closed:<stage>` and
-`closing:<stage>` (a close, its cleanup running) are `closed`; anything else, running, `open`.
+`closing:<stage>` (a close, its cleanup running) are `closed`; `rejected:<stage>` and
+`rejecting:<stage>` `rejected` (issue 552); anything else, running, `open`.
 Not the history's `state_`: a case closed or withdrawn ends at an end event, which Operaton
 records as `COMPLETED` too."""
 CASE_STATUS_SQL = (

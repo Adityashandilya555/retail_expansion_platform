@@ -958,9 +958,12 @@ def _task(
         out.append(f"{pad}  skipped if {rule_words(t['skip_if'], fields, names, steps)}")
     for o in t.get("outcomes") or []:
         to = o.get("to")
-        where = {None: "goes on", "@close": "closes the case", "@end": "ends the stage"}.get(
-            to, f"goes to {steps.get(to, to)}"
-        )
+        where = {
+            None: "goes on",
+            "@reject": "rejects the case",
+            "@close": "closes the case",
+            "@end": "ends the stage",
+        }.get(to, f"goes to {steps.get(to, to)}")
         out.append(f"{pad}  [{o['label']}] {where}")
     for r in t.get("route") or []:
         when = rule_words(r["when"], fields, names, steps)
@@ -983,8 +986,12 @@ def _task(
                 words += f" (only if {rule_words(link['when'], fields, names, steps)})"
             approvers.append(words)
         self_ok = "" if policy.allows_self(approval, version) else "; not by whoever submitted it"
-        on_reject = approval.get("on_reject", "close_case")
-        if on_reject == "end_stage":
+        on_reject = policy.on_reject(approval, version)
+        if not approval.get("allow_reject", True):
+            pass
+        elif on_reject == "reject_case":
+            self_ok += "; a reject rejects the case"
+        elif on_reject == "end_stage":
             self_ok += "; a reject ends only this stage"
         elif isinstance(on_reject, dict):
             self_ok += f"; a reject sends it back to {steps.get(on_reject['to'], on_reject['to'])}"

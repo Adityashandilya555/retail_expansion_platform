@@ -3,10 +3,11 @@
 1. **Poll.** Events the API can't emit come from Operaton's history over REST: tasks started
    (`task_assigned`), stage start and end (`call_<stage>` activities; they also apply
    `Stage.sets_status`), the main process's completed end event (`case_completed`), a main
-   instance ended externally (`case_withdrawn`), escalations (`escalated`), follow-ups now due
-   (`follow_up_due`) and watches that fired (`watch_fired`, issue 249: to whom the watch's
-   `notify` names). Each source has a watermark in `app.event_cursors`; a pass re-reads a
-   2-minute overlap and relies on the outbox's unique `dedupe`.
+   instance ended externally (`case_withdrawn`), a stage's reject caught there (`case_rejected`),
+   escalations (`escalated`), follow-ups now due (`follow_up_due`) and watches that
+   fired (`watch_fired`, issue 249: to whom the watch's `notify` names). Each source has a
+   watermark in `app.event_cursors`; a pass re-reads a 2-minute overlap and relies on
+   the outbox's unique `dedupe`.
 2. **Fan out.** Every unprocessed `app.events` row becomes `app.notifications` rows, by the case's
    release (`Flow.notify`; unset: the defaults), unique by (event, user, channel).
 3. **Mail.** Unsent email rows are claimed the way reminders are (`sent_at` set, put back when
@@ -51,6 +52,7 @@ SOURCES = (
     "stage_completed",
     "case_completed",
     "case_withdrawn",
+    "case_rejected",
     "escalated",
     "watch_fired",
 )
@@ -227,7 +229,8 @@ def _watch(flow: Mapping[str, Any], workflow: Mapping[str, Any], key: str) -> di
 
 async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
     """The main process's `completed_end` event finished; its withdraw event's end (issue 220);
-    a main instance deleted from outside."""
+    a main instance deleted from outside; a stage's `rejected_<stage>` boundary, which fires as the
+    case is rejected (issue 552), before any cleanup."""
     since = await _since(ctx, "case_completed", now)
     done = await ctx.operaton.history_activities_after(
         finished_after=since, activity_type="noneEndEvent", activity_id="completed_end"
@@ -237,15 +240,26 @@ async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
     pulled = await ctx.operaton.history_activities_after(
         finished_after=withdrawn_since, activity_type="noneEndEvent", activity_id="withdraw_end"
     )
+    caught = await ctx.operaton.history_activities_after(
+        finished_after=await _since(ctx, "case_rejected", now), activity_type="boundaryError"
+    )
+    rejected = [
+        a
+        for a in caught
+        if a["activityId"].startswith("rejected_")
+        and a["processInstanceId"] == a["rootProcessInstanceId"]  # a sub-flow throws it on
+        and not a.get("canceled")
+    ]
     cases = await _cases(
         ctx,
-        {a["rootProcessInstanceId"] for a in [*done, *pulled]} | {i["id"] for i in gone},
+        {a["rootProcessInstanceId"] for a in [*done, *pulled, *rejected]} | {i["id"] for i in gone},
     )
     async with ctx.db.begin() as conn:
         for kind, rows, root, end in (
             ("case_completed", done, "rootProcessInstanceId", "endTime"),
             ("case_withdrawn", gone, "id", "endTime"),
             ("case_withdrawn", pulled, "rootProcessInstanceId", "endTime"),
+            ("case_rejected", rejected, "rootProcessInstanceId", "endTime"),
         ):
             for row in rows:
                 case = cases.get(row[root])
@@ -256,6 +270,9 @@ async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
                     kind,
                     case["id"],
                     f"{kind}:{case['id']}:{row[root]}",  # a reopened case ends again
+                    stage=row["activityId"].removeprefix("rejected_")
+                    if kind == "case_rejected"
+                    else None,
                     payload={"reason": row.get("deleteReason")},
                     at=time_of(row[end]) if row.get(end) else None,
                 ):
@@ -383,7 +400,7 @@ async def poll(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
         ("task_assigned",): lambda: _task_assigned(ctx, now, out),
         ("stage_started",): lambda: _stages(ctx, now, out, end=False),
         ("stage_completed",): lambda: _stages(ctx, now, out, end=True),
-        ("case_completed", "case_withdrawn"): lambda: _case_ends(ctx, now, out),
+        ("case_completed", "case_withdrawn", "case_rejected"): lambda: _case_ends(ctx, now, out),
         ("escalated",): lambda: _escalated(ctx, now, out),
         ("follow_up_due",): lambda: _follow_ups(ctx, now, out),
         ("watch_fired",): lambda: _watches(ctx, now, out),
@@ -440,6 +457,7 @@ def title(workflow: Mapping[str, Any], case: Mapping[str, Any], event: Mapping[s
         "stage_completed": f"{code}: {stage} completed",
         "case_completed": f"{code} is complete",
         "case_withdrawn": f"{code} was withdrawn",
+        "case_rejected": f"{code} was rejected in {stage}",
         "due_soon": f"{(event['payload'] or {}).get('head', 'Due soon')}: {name} ({code})",
         "escalated": f"Escalated to you: {name} ({code})",
         "mentioned": f"You were mentioned on {code}",

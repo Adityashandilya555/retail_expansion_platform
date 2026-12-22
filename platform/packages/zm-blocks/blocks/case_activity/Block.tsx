@@ -1,7 +1,7 @@
 import { SegmentedControl, Stack, Text, Timeline } from "@mantine/core";
 import { useState } from "react";
 import { useFieldHistory } from "../../src/FieldHistory";
-import { Failed, flowOf, Loading, startFieldText, WithCase, type CaseDetail } from "../../src/cases";
+import { Failed, flowOf, Loading, rejectedText, startFieldText, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import type { FieldSchema } from "@zm/forms";
 import { timeText } from "@zm/ui";
@@ -66,6 +66,7 @@ export function CaseActivity({ ui, page }: BlockProps) {
       const what = e.task_name ?? e.task;
       return e.outcome && e.outcome !== "close_case" ? `${BREACHES[e.outcome]} after SLA: ${what}` : `Closed after SLA: ${what}`;
     }
+    if (e.kind === "rejected") return rejectedText(e);
     // issue 220: withdraw, hold and resume, with the reason when one was given
     if (e.kind === "withdrawn" || e.kind === "held" || e.kind === "resumed") return `${CONTROLS[e.kind]}${e.reason ? `: ${e.reason}` : ""}`;
     // issue 248: an escalation by hand (the step stays open) and a broadcast step

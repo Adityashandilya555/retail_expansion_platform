@@ -15,7 +15,7 @@ function CaseCard({ c, flow, subtitleFields }: { c: CaseRow; flow: Flow; subtitl
     .filter((key) => c.fields[key] !== null && c.fields[key] !== undefined && c.fields[key] !== "")
     .map((key) => startFieldText(flow, key, c.fields[key]))
     .join(" · ");
-  const at = currentStage(c.stages);
+  const at = currentStage(c);
   const n = flow.stages.findIndex((s) => s.key === at?.key) + 1;
   return (
     <Paper component="article" withBorder p="md" aria-label={`${c.code} ${c.title}`}>

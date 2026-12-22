@@ -108,7 +108,7 @@ def two_tracks(on_reject: Any = "end_stage") -> dict[str, Any]:
     completed) and a site track (a survey) at once."""
     legal1 = {"department": "legal", "level": 1}
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 7
+    data["schema_version"] = 8
     bd = data["flows"][0]["stages"][0]
 
     def stage(key: str, task: dict[str, Any], **more: Any) -> dict[str, Any]:
@@ -142,7 +142,7 @@ def watched(**watch: Any) -> dict[str, Any]:
     """Issue 249: BD fills the budget, then revises it; a watch on the BD stage opens a CFO
     approval (legal L2 here) when the budget goes above ₹50 L."""
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 7
+    data["schema_version"] = 8
     data["fields"]["bud_total"] = {"type": "currency", "label": "Budget"}
     data["forms"]["budget"] = {
         "sections": [{"key": "b", "title": "Budget", "rows": [[{"field": "bud_total"}]]}]
@@ -164,17 +164,18 @@ def watched(**watch: Any) -> dict[str, Any]:
     return data
 
 
-def cleaned() -> dict[str, Any]:
+def cleaned(to: str = "@close") -> dict[str, Any]:
     """Issue 247: BD (cleanup: refund the deposit), Legal (cleanup: cancel the agreement), then
-    Design, each of which can close the case; the case can be withdrawn too."""
+    Design, each of which can close (or reject, `to`) the case; the case can be withdrawn too."""
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 7
+    data["schema_version"] = 8
     flow = data["flows"][0]
     flow["controls"] = {"withdraw": {"who": [{"initiator": True}]}}
     bd, legal = flow["stages"]
     legal1 = {"department": "legal", "level": 1}
-    reject = {"id": "reject", "label": "Reject", "to": "@close"}
+    reject = {"id": "reject", "label": "Reject", "to": to}
     bd["tasks"][0]["outcomes"] = [{"id": "approve", "label": "Approve"}, reject]
+    legal["tasks"][0]["outcomes"][1]["to"] = to
     bd["cleanup"] = [{"id": "refund_deposit", "name": "Refund deposit", "performer": legal1}]
     legal["cleanup"] = [{"id": "cancel_agreement", "name": "Cancel agreement", "performer": legal1}]
     design = {
@@ -200,7 +201,7 @@ def milestones(outcome: str | None = None) -> dict[str, Any]:
     Register); Design from the start beside them; Fit-out after Design and the LOI's signing."""
     legal1 = {"department": "legal", "level": 1, "or_above": True}
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 7
+    data["schema_version"] = 8
     data["fields"]["skip_loi"] = {"type": "yes_no", "label": "Skip the LOI"}
     data["forms"]["start"]["sections"][0]["rows"].append([{"field": "skip_loi"}])
     bd = data["flows"][0]["stages"][0]

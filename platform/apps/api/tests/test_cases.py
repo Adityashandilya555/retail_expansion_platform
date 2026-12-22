@@ -97,6 +97,18 @@ def test_closed_in_legal_from_variables() -> None:
     assert cases.case_status(variables) == "closed"
 
 
+@pytest.mark.parametrize("status", ["rejected:legal", "rejecting:legal"])
+def test_a_rejected_case_reads_rejected_in_the_stage_that_did_it(status: str) -> None:
+    """Issue 552: as a close, but the case and that stage say rejected; closing while its cleanup
+    runs."""
+    done = {"m_bd_qualification": "done", "m_bd_loi": "done", "m_legal": "done"}
+    variables = {"case_status": status, **done}
+    found = states(cases.stage_states(STAGES, variables))
+    assert found["bd_loi"] == "done" and found["legal"] == "rejected"
+    assert found["design"] == found["closure"] == "queued"
+    assert cases.case_status(variables) == ("closing" if "ing:" in status else "rejected")
+
+
 def test_a_withdrawn_case_closes_the_stages_it_never_reached() -> None:
     """Issue 220: the stages after a withdraw won't run, so they read closed, not queued."""
     variables = {"case_status": "withdrawn", "m_bd_qualification": "done", "m_bd_loi": "done"}

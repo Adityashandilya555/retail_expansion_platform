@@ -11,7 +11,7 @@ MAIN = "zm_t__store_launch.bpmn"
 
 def early() -> dict:
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 7
+    data["schema_version"] = 8
     data["flows"][0]["start_rules"] = [
         {"key": "now", "label": "Now", "opens": {"stage": "legal"}, "who": [{"initiator": True}]}
     ]

@@ -546,6 +546,37 @@ SOLUTIONS: dict[str, Calls] = {
             {"escalate": [{"after": "P2D", "to": "next_level"}]},
         )
     ],
+    # issue 552: a button rejects the whole case, with its reasons
+    "59-flow-reject-the-case": [
+        (
+            "add_task",
+            {
+                "flow": STORE,
+                "stage": "statutory",
+                "task": step("title_check", "Title check", who("legal", 1)),
+                "before": "qsr_licences",
+            },
+        ),
+        (
+            "set_outcomes",
+            {
+                "task_id": "title_check",
+                "outcomes": [
+                    {"id": "clear", "label": "Clear", "to": None, "comment_required": False},
+                    {
+                        "id": "failed",
+                        "label": "Failed",
+                        "to": "@reject",
+                        "comment_required": True,
+                        "reject_reasons": [
+                            {"id": "title", "label": "Title not clear"},
+                            {"id": "land_use", "label": "Land use not allowed"},
+                        ],
+                    },
+                ],
+            },
+        ),
+    ],
 }
 
 

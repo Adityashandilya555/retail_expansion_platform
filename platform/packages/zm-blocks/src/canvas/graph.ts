@@ -151,7 +151,7 @@ const rows = (all: [string, string | undefined | false][]) => all.filter((r): r 
 export function describeStep(wf: Workflow, flow: Flow, s: Step): Row[] {
   const { fields, docs, approvers } = parts(wf, s);
   const name = (id: string) =>
-    id === "@close" ? "closes the case" : id === "@end" ? "ends the stage" : `goes to “${flow.stages.flatMap((x) => steps(x.tasks)).find((x) => x.id === id)?.name ?? id}”`;
+    id === "@reject" ? "rejects the case" : id === "@close" ? "closes the case" : id === "@end" ? "ends the stage" : `goes to “${flow.stages.flatMap((x) => steps(x.tasks)).find((x) => x.id === id)?.name ?? id}”`;
   const due = s.sla?.due;
   return rows([
     ["Done by", system(s) ? "The system" : s.performer && who(wf, s.performer)],

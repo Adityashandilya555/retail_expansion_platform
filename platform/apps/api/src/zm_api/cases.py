@@ -38,9 +38,10 @@ from zm_schema.models import after_keys
 _log = logging.getLogger("zm_api.cases")
 CLOSED_READS = 8  # closed cases' activity histories read at once (no batch query exists)
 StageState = Literal["queued", "open", "done", "closed", "skipped", "rejected"]
-CaseStatus = Literal["open", "closing", "completed", "closed", "withdrawn"]
-"""`closing`: the case closed (or was withdrawn) and its finished stages' cleanup steps run;
-it ends `closed` (`withdrawn`) once they are done (issue 247)."""
+CaseStatus = Literal["open", "closing", "completed", "rejected", "closed", "withdrawn"]
+"""`rejected`: a step or an approval rejected the case (issue 552); `closed` is a neutral stop.
+`closing`: the case closed (or was rejected or withdrawn) and its finished stages' cleanup steps
+run; it ends `closed` (`rejected`, `withdrawn`) once they are done (issue 247)."""
 ON_HOLD = "case_on_hold"
 """The main instance's variable while the case is held (issue 220, `case_controls.ON_HOLD`)."""
 STAGE_MARKS = (("m_", ""), ("", "_result"))
@@ -69,8 +70,11 @@ def case_status(variables: Mapping[str, Any]) -> CaseStatus:
     status = str(variables.get("case_status") or "open")
     if status in ("completed", "withdrawn"):  # withdrawn: issue 220
         return status  # type: ignore[return-value]
-    if status.startswith("closing"):  # `closing:<stage>`, or `closing` for a withdraw
+    # `closing:<stage>`, `rejecting:<stage>` (issue 552), or `closing` for a withdraw
+    if status.startswith(("closing", "rejecting")):
         return "closing"
+    if status.startswith("rejected"):
+        return "rejected"
     return "closed" if status.startswith("closed") else "open"
 
 
@@ -110,8 +114,8 @@ def stage_states(
     From `m_<stage>`: none → queued, `in progress` → open, `done` → done, `skipped` (its
     `run_if` didn't hold, issue 216) → skipped; done with `<stage>_result = rejected` (an approval
     that ends the stage) → rejected. `case_status =
-    closed:<k>` makes `k` closed and the stages after it queued; `withdrawn` closes every stage
-    not yet reached. With the call activities'
+    closed:<k>` makes `k` closed (`rejected:<k>` rejected, issue 552) and the stages after it
+    queued; `withdrawn` closes every stage not yet reached. With the call activities'
     history (`activities`), cancelled ones are closed (a parallel stage the close ended) and the
     times are filled in. Without it, a stage started when its `m_<stage>` was first set: `started`
     holds each variable's history `createTime`, which updates don't change (S2-29).
@@ -125,7 +129,8 @@ def stage_states(
     with the sheet's start and end dates: done, though the engine never ran them."""
     status = str(variables.get("case_status") or "")
     # issue 247: while its cleanup runs, a closing case's stages read as once it closed
-    closing = status.split(":", 1)[1] if status.startswith(("closed:", "closing:")) else None
+    ending, _, at = status.partition(":")
+    closing = at if ending in ("closed", "closing", "rejected", "rejecting") else None
     later = _after(stages, closing) if closing else set()
     holder = next((s.get("via") for s in stages if s["key"] == closing), None)
     if holder:  # a close inside a sub-flow: what follows the use follows the stage
@@ -155,7 +160,7 @@ def stage_states(
         if mine is not None and state == "queued":
             state = "done"
         if k == closing:
-            state = "closed"
+            state = "rejected" if ending.startswith("reject") else "closed"
         elif k in later:
             state = "queued"
         if status in ("withdrawn", "closing") and state == "queued":  # issue 220: it won't run now
@@ -411,7 +416,11 @@ async def list_cases(
             for c in picked
         ]
         names = await tasks.names_of(conn, set().union(*ids))
-    closed = [c for c in picked if case_status(history.get(c.process_instance_id, {})) == "closed"]
+    closed = [
+        c
+        for c in picked
+        if case_status(history.get(c.process_instance_id, {})) in ("closed", "rejected")
+    ]
     # shortcut (#243): the list reads the current instance only; a reopened case is open, so its
     # stages come from `m_<stage>`, which the restart carries over. Only the detail merges every
     # instance's activities.
@@ -931,6 +940,7 @@ EventKind = Literal[
     "repaired",
     "corrected",
     "sla_breach",
+    "rejected",
     "withdrawn",
     "held",
     "resumed",
@@ -973,6 +983,8 @@ class Event:
     why) or `by_hand`."""
     # issue 248: `escalated` names its target in `to_name`, its step in `task`, and its reason;
     # `broadcast` names the broadcast in `label` and the stage it opened in
+    # issue 552: `rejected`, a decision (or an approval's breach, with nobody in `by`) that
+    # rejected the case: its step, the picked reason in `label`, the comment in `reason`
     # #367: `settled`, the owner's choice for a case moved with changed decisions: `action` keep or
     # reopen, `label` the release it moved to, `stage` the one reopened, `reason` how that went
 
@@ -1627,7 +1639,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 at=d.updated_at,
                 outcome_label=approvals.outcome_label(workflow, d.task_def_key, d.outcome),
                 reason=d.reason,
-                reason_label=approvals.reason_label(workflow, d.task_def_key, d.reason),
+                reason_label=approvals.reason_label(workflow, d.task_def_key, d.outcome, d.reason),
             )
             for d in decisions
         ],
@@ -1647,7 +1659,27 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 )
                 for d in decisions
             ]
+            + [
+                Event(
+                    "rejected",
+                    d.created_at,
+                    stage=(tasks.stage_of(workflow, d.task_def_key) or {}).get("key"),
+                    task=d.task_def_key,
+                    task_name=task_name(workflow, d.task_def_key),
+                    by=d.submitted_by,
+                    by_name=d.name,
+                    label=approvals.reason_label(workflow, d.task_def_key, d.outcome, d.reason),
+                    reason=d.comment,
+                )
+                for d in decisions
+                if approvals.rejects_case(workflow, d.task_def_key, d.outcome)
+            ]
             + breaches
+            + [
+                Event("rejected", b.at, stage=b.stage, task=b.task, task_name=b.task_name)
+                for b in breaches
+                if b.task and approvals.rejects_case(workflow, b.task, b.outcome)
+            ]
             + [
                 # who held the step and who holds it is the person field's value: only for a
                 # user who may see that field (the timeline carries no hidden value)

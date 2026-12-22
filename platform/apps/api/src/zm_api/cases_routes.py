@@ -69,7 +69,7 @@ class CaseRow(_Model):
     flow: str
     title: str
     """The case's first text start field (e.g. the site's name), else its code."""
-    status: Literal["open", "closing", "completed", "closed", "withdrawn"]
+    status: Literal["open", "closing", "completed", "rejected", "closed", "withdrawn"]
     stages: list[StageOut]
     fields: dict[str, Any]
     """Start-form values, without fields hidden from the user's level."""
@@ -141,7 +141,8 @@ class DecisionOut(_Model):
 
 class EventOut(_Model):
     kind: cases.EventKind
-    """`stage_closed`: the case was closed in the stage, or the close cut it short."""
+    """`stage_closed`: the case was closed in the stage, or the close cut it short. `rejected`
+    (issue 552): `task_name` rejected the case; `label` the reason picked, `reason` the comment."""
     at: datetime
     stage: str | None = None
     task: str | None = None
@@ -253,7 +254,8 @@ async def list_cases(
     uid: Viewer,
     response: Response,
     flow: str | None = None,
-    status: Literal["open", "closing", "completed", "closed", "withdrawn"] | None = None,
+    status: Literal["open", "closing", "completed", "rejected", "closed", "withdrawn"]
+    | None = None,
     status_key: str | None = None,
 ) -> list[CaseRow]:
     """Every case of the client (newest first, up to 500) with its stage states. `status` is the

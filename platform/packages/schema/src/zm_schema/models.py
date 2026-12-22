@@ -548,19 +548,27 @@ class PriorityRule(_Model):
 # ── flows ───────────────────────────────────────────────────────────────────
 
 
+class Option(_Model):
+    id: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+    label: Text
+
+
 class Outcome(_Model):
     id: Id
     label: Text
     to: str | None = None
-    """A task id in the same stage, `@close` (close the case) or `@end`; default: next step."""
+    """A task id in the same stage, `@reject` (reject the case, issue 552), `@close` (close it) or
+    `@end`; default: next step."""
     comment_required: bool = False
+    """`@reject` always needs a comment: it is why the case was rejected."""
+    reject_reasons: list[Option] = []
+    """With `@reject`: reasons to pick one of, as an approval's; none: just the comment."""
     sets_status: Id | None = None
     """A key of the flow's `statuses`: choosing this outcome sets it (wins over the task's)."""
 
-
-class Option(_Model):
-    id: Annotated[str, StringConstraints(min_length=1, max_length=80)]
-    label: Text
+    @property
+    def needs_comment(self) -> bool:
+        return self.comment_required or self.to == "@reject"
 
 
 # ── SLAs (#219) ─────────────────────────────────────────────────────────────
@@ -790,10 +798,11 @@ class Approval(_Model):
     allow_reject: bool = True
     reject_reasons: list[Option] = []
     """Reasons an approver picks one of when rejecting (with a comment); none: just the comment."""
-    on_reject: Literal["close_case", "end_stage"] | RejectTo = "close_case"
-    """What a reject does (#216): `close_case` ends the whole case; `end_stage` ends this stage
-    with the result `rejected` (later stages decide with `run_if`); `{to: <task>}` sends it back
-    to a task of the stage."""
+    on_reject: Literal["reject_case", "close_case", "end_stage"] | RejectTo = "reject_case"
+    """What a reject does (#216): `reject_case` (issue 552; the default since v8, `close_case`
+    before) ends the whole case as rejected; `close_case` ends it as closed, a neutral stop;
+    `end_stage` ends this stage with the result `rejected` (later stages decide with `run_if`);
+    `{to: <task>}` sends it back to a task of the stage."""
     sla: Sla | None = None
     """Applies to every approval step of the chain (#219)."""
     sets_status: ApprovalStatuses | None = None
@@ -1248,9 +1257,9 @@ class Stage(_Model):
     watch: list[Watch] = []
     """Watch rules while this stage runs (issue 249)."""
     cleanup: list[Task] = []
-    """Steps that undo this stage's work if the case closes (or is withdrawn) after the stage
-    finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup of
-    every finished stage opens at the same time, and the case ends once all are done. A stage
+    """Steps that undo this stage's work if the case closes (or is rejected or withdrawn) after the
+    stage finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup
+    of every finished stage opens at the same time, and the case ends once all are done. A stage
     still running at the close gets none; a stage an `end_stage` reject ended did finish, so it
     gets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages
     only, and a cleanup step can't close the case or end a stage."""
@@ -1323,7 +1332,8 @@ class StatusDef(_Model):
 
 NotifyOn = str
 """One of `task_assigned`, `approved`, `rejected`, `sent_back`, `stage_completed`, `case_completed`,
-`case_withdrawn`, `due_soon`, `escalated` or `status_changed:<key>` (checked in semantics)."""
+`case_rejected`, `case_withdrawn`, `due_soon`, `escalated` or `status_changed:<key>` (checked in
+semantics)."""
 
 
 class NotifyRule(_Model):
@@ -1495,11 +1505,12 @@ class ListSource(_Model):
     """A `lists` key: the pick is one of its active rows."""
 
 
-CaseState = Literal["open", "completed", "closed", "withdrawn"]
+CaseState = Literal["open", "completed", "rejected", "closed", "withdrawn"]
 """A case's state as its `case_status` says, as the cases list reads it (S3-56 review): `open`
-while it runs (on hold too), `completed` once its last stage is done, `closed` when a stage or an
-approval closed it (`@close`, a rejection), `withdrawn` when its initiator withdrew it (its own
-state, as on the cases list: a lookup to onboarded vendors asks for `completed` only)."""
+while it runs (on hold too), `completed` once its last stage is done, `rejected` when a step or an
+approval rejected it (issue 552), `closed` when one closed it (`@close`, `close_case`),
+`withdrawn` when its initiator withdrew it (its own state, as on the cases list: a
+lookup to onboarded vendors asks for `completed` only)."""
 
 
 class FlowSource(_Model):
@@ -1829,7 +1840,7 @@ class WorkflowV1(_Model):
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, title="WorkflowV1")
 
-    schema_version: Literal[7]
+    schema_version: Literal[8]
     org: Org
     flows: list[Flow] = Field(min_length=1)
     subflows: dict[Id, Subflow] = {}

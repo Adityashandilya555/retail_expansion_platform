@@ -2,7 +2,7 @@ import { Alert, Anchor, Box, Button, CloseButton, Fieldset, Grid, Group, Input, 
 import { useForm, type UseFormReturnType } from "@mantine/form";
 import { numberFormat } from "@zm/ui";
 import { Suspense, lazy, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ApprovalBar, type ApprovalChoices } from "./ApprovalBar";
+import { ApprovalBar, RejectButton, type ApprovalChoices } from "./ApprovalBar";
 import { CurrencyInput, describedBy } from "./CurrencyInput";
 import { ChecklistField, ComputedField, LineItemsField, startingRows, untouchedRowsDropped } from "./FieldTypes";
 import { addressText, rangeText, typedText, unitWord, type Address } from "./format";
@@ -539,7 +539,9 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
             {outcomeKey && approval ? (
               <ApprovalBar outcomes={outcomes} choices={approval} pending={pending} disabled={uploading > 0} onDecide={(o, reason) => void submit(o, reason)} />
             ) : outcomeKey ? (
-              outcomes.map((o, i) => (
+              outcomes.map((o, i) => o.reasons ? (
+                <RejectButton key={o.id} outcome={o} reasons={o.reasons} loading={pending === o.id} disabled={pending !== null || uploading > 0} onReject={(reason) => void submit(o.id, reason)} />
+              ) : (
                 <Button
                   key={o.id}
                   variant={i === 0 ? "filled" : isReject(o.id) ? "light" : "default"}

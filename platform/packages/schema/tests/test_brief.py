@@ -29,12 +29,12 @@ def item(i: str, state: str = "open", **more: Any) -> dict[str, Any]:
 
 
 def test_a_v5_draft_upgrades_with_an_empty_brief() -> None:
-    assert CURRENT_VERSION == 7
+    assert CURRENT_VERSION == 8
     old = v5(template("blank"))
     before = copy.deepcopy(old)
     up = upgrade(old)
     assert old == before  # the stored document is never changed
-    assert up["schema_version"] == 7 and up["brief"] == {"items": []}
+    assert up["schema_version"] == 8 and up["brief"] == {"items": []}
     assert migrate(old).brief.items == []
 
 
@@ -45,7 +45,7 @@ def test_a_v5_draft_and_its_v6_with_a_brief_compile_byte_for_byte_alike(key: str
 
     from zm_compiler import compile
 
-    briefed = template(key)
+    briefed = upgrade(v5(template(key)))
     briefed["brief"] = {
         "items": [
             item("who_starts", "answered", answer="BD L1", refs=["flows[0].start"]),

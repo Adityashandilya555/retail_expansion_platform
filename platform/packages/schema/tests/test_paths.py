@@ -97,7 +97,7 @@ def test_the_templates_paths() -> None:
         return ids(json.loads((TEMPLATES / key / "workflow.json").read_text()))
 
     assert of("blank") == ["flow:main:normal"]
-    assert of("qsr") == ["flow:store_launch:normal", "reject:qsr_licences:close_case"]
+    assert of("qsr") == ["flow:store_launch:normal", "reject:qsr_licences:reject_case"]
     assert of("matrix-retail") == [
         "flow:store_launch:normal",
         "lane:store_launch:nso:nso_signoff_lanes:0",
@@ -141,7 +141,7 @@ def test_paths_proved_lists_what_no_run_took_as_warnings() -> None:
     assert "flow:store_launch:normal" in found[0].message and found[0].path == "flows[0]"
     left = [g for g in coverage(doc, {"flow:store_launch:normal"}) if g.rule == "paths_proved"]
     assert [g.message for g in left] == [
-        "path reject:qsr_licences:close_case isn't simulated on this draft"
+        "path reject:qsr_licences:reject_case isn't simulated on this draft"
     ]
 
 

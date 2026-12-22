@@ -9,7 +9,7 @@ from zm_schema import versioning as migrate_module
 @pytest.mark.parametrize(
     ("version", "message"),
     [
-        (8, "unknown schema_version 8 (supported: 1..7)"),
+        (9, "unknown schema_version 9 (supported: 1..8)"),
         (0, "unknown schema_version 0"),
         ("1", "must be an integer"),
         (None, "is required"),
@@ -28,26 +28,26 @@ def test_unknown_or_missing_version(minimal: dict[str, Any], version: Any, messa
 
 
 def test_current_version_passes(minimal: dict[str, Any]) -> None:
-    assert CURRENT_VERSION == 7
+    assert CURRENT_VERSION == 8
     assert isinstance(migrate(minimal), WorkflowV1)
 
 
 def test_registered_steps_run(monkeypatch: pytest.MonkeyPatch, minimal: dict[str, Any]) -> None:
-    # Pretend v8 is current and v7 documents need their flow names upper-cased.
-    def v7_to_v8(doc: dict[str, Any]) -> dict[str, Any]:
+    # Pretend v9 is current and v8 documents need their flow names upper-cased.
+    def v8_to_v9(doc: dict[str, Any]) -> dict[str, Any]:
         for f in doc["flows"]:
             f["name"] = f["name"].upper()
         return doc
 
-    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 8)
-    monkeypatch.setitem(migrate_module.MIGRATIONS, 7, v7_to_v8)
+    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 9)
+    monkeypatch.setitem(migrate_module.MIGRATIONS, 8, v8_to_v9)
     upgraded = migrate_module.upgrade(minimal)
-    assert upgraded["schema_version"] == 8
+    assert upgraded["schema_version"] == 9
     assert upgraded["flows"][0]["name"] == "SITE LAUNCH"
 
 
 def test_missing_step_is_an_error(monkeypatch: pytest.MonkeyPatch, minimal: dict[str, Any]) -> None:
-    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 8)
+    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 9)
     with pytest.raises(SchemaVersionError, match="no migration registered"):
         migrate_module.upgrade(minimal)
 
@@ -119,3 +119,40 @@ def test_v6_sla_times_keep_counting_from_the_steps_opening(minimal: dict[str, An
     assert out["cleanup"][0]["sla"]["escalate"][0]["from"] == "created"
     assert "from" not in sla["escalate"][0]  # the stored document is never changed
     assert validate(minimal) == []
+
+
+def test_v7_approvals_keep_closing_the_case(minimal: dict[str, Any]) -> None:
+    """Issue 552: a reject left out rejects the case since v8. An older document's still closes
+    it, wherever its step is; one that says what it does, or can't reject, is untouched."""
+    minimal["schema_version"] = 7
+    stage = minimal["flows"][0]["stages"][0]
+    task = stage["tasks"][0]
+
+    def approval(**more: Any) -> dict[str, Any]:
+        level = {"department": stage["department"], "level": 1}
+        return {"chain": [{"approver": level}], "allow_self": True} | more
+
+    def step(id_: str, a: dict[str, Any]) -> dict[str, Any]:
+        return {"id": id_, "name": id_, "performer": {"initiator": True}, "approval": a}
+
+    task["approval"] = approval()
+    stage["cleanup"] = [step("undo", approval())]
+    lanes = [[step("one", approval(on_reject="end_stage"))], [step("two", approval())]]
+    stage["tasks"].append({"key": "both", "lanes": lanes})
+    stage["tasks"].append(step("never", approval(allow_reject=False)))
+    out = migrate_module.upgrade(minimal)["flows"][0]["stages"][0]
+    assert out["tasks"][0]["approval"]["on_reject"] == "close_case"
+    assert out["cleanup"][0]["approval"]["on_reject"] == "close_case"
+    one, two = (lane[0]["approval"] for lane in out["tasks"][1]["lanes"])
+    assert (one["on_reject"], two["on_reject"]) == ("end_stage", "close_case")
+    assert "on_reject" not in out["tasks"][2]["approval"]
+    assert "on_reject" not in task["approval"]  # the stored document is never changed
+
+
+def test_a_raw_approvals_reject_is_read_by_its_release() -> None:
+    """A published release is never migrated: what its approval left out means what it did."""
+    from zm_schema.approvals import on_reject
+
+    assert on_reject({}, 7) == on_reject({}, None) == "close_case"
+    assert on_reject({}, 8) == "reject_case"
+    assert on_reject({"on_reject": {"to": "fix"}}, 7) == {"to": "fix"}

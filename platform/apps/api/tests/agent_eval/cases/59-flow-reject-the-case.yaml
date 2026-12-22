@@ -1,0 +1,18 @@
+id: 59-flow-reject-the-case
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- Before the licences, the Legal Executive does a title check. Clear goes on. Failed rejects the
+  whole store, whatever the other departments are doing, and asks which of two reasons it is, title
+  not clear or land use not allowed.
+expect:
+- path: _tasks[name~title].outcomes[to=@reject].reject_reasons[]
+  count: 2
+- walk: {flow: launch, choose: {^Title: fail}, not_steps: [licences, ^Capex], status: ^rejected}
+- walk: {flow: launch, choose: {^Title: clear}, steps: [licences, ^Capex], status: ^completed}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

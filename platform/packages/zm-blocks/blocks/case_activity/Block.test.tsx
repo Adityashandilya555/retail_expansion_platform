@@ -168,6 +168,13 @@ test("SLA: an SLA breach reads what it did: Auto-rejected after SLA, or Closed a
   expect(titles(await items())).toEqual(["Site created", "Auto-rejected after SLA: Legal approval", "Closed after SLA: Legal review"]);
 });
 
+test("issue 552: a rejected case reads where and why, with or without a reason", async () => {
+  const rejected = { kind: "rejected", at: "2026-12-20T09:00:00Z", stage: "legal", task: "title_check", task_name: "Title check" };
+  const events = [rejected, { ...rejected, label: "Title not clear", reason: "Two owners" }];
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ events: events as never }) } });
+  expect(titles(await items()).sort()).toEqual(["Rejected at Title check", "Rejected at Title check: Title not clear. Two owners"]);
+});
+
 test("issue 245: a connector's step says how it ended, not that someone submitted it", async () => {
   const at = "2026-12-13T09:00:00Z";
   const step = { kind: "submitted", at, stage: "legal", task: "create_vendor", task_name: "Create vendor", by: "u-sys", by_name: "System" };

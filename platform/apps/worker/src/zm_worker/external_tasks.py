@@ -11,10 +11,10 @@ is gone, a required value missing) is an incident carrying the reason; an engine
 failure counts retries down. The client comes from the context, never from the task.
 
 A waiting step's child is polled, not listened for: its `case_status` is already set by the end
-events (`completed`, `closed:*`); an instance ended from outside is `withdrawn`. The result goes to
-the stage as a message; one the engine refuses (the stage hasn't reached its catch event yet) stays
-unsent in `app.case_links.notified_at`, so the table is the outbox. Needs PLATFORM_DATABASE_URL and
-SECRETS_ENCRYPTION_KEY, like the reconciler.
+events (`completed`, `closed:*`, `rejected:*`); an instance ended from outside is
+`withdrawn`. The result goes to the stage as a message; one the engine refuses (the stage
+hasn't reached its catch event yet) stays unsent in `app.case_links.notified_at`, so the table is
+the outbox. Needs PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY, like the reconciler.
 """
 
 import asyncio
@@ -112,7 +112,7 @@ def child_result(state: str | None, status: str | None) -> str | None:
         return None
     if status in ("completed", "withdrawn"):  # withdrawn: its withdraw event (issue 220)
         return status
-    if status is not None and status.startswith("closed:"):
+    if status is not None and status.startswith(("closed:", "rejected:")):
         return "rejected"
     return "withdrawn" if state == "EXTERNALLY_TERMINATED" else None
 

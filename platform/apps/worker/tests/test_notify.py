@@ -22,7 +22,7 @@ from zm_worker import notify
 NOW = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
 ANA, BEN, CFO, EXEC = (str(uuid.uuid4()) for _ in range(4))
 RAW = {
-    "schema_version": 7,
+    "schema_version": 8,
     "org": {
         "departments": [
             {
@@ -220,6 +220,7 @@ class Engine:
         self.finished: list[dict[str, Any]] = []
         self.links: list[dict[str, Any]] = []
         self.completed: list[dict[str, Any]] = []
+        self.caught: list[dict[str, Any]] = []
         self.open: dict[str, dict[str, Any]] = {}
 
     async def history_tasks_started_after(self, at: datetime) -> list[dict[str, Any]]:
@@ -230,6 +231,8 @@ class Engine:
             return self.started
         if kw.get("activity_id") == "completed_end":
             return self.completed
+        if kw.get("activity_type") == "boundaryError":
+            return self.caught
         return self.finished
 
     async def history_ended_externally_after(self, at: datetime) -> list[dict[str, Any]]:
@@ -483,6 +486,28 @@ def test_a_reopened_case_notifies_its_second_completion() -> None:
     cycle(db, engine, NOW + timedelta(minutes=2))  # re-reading either completes nothing new
     done = [e["dedupe"] for e in db.events if e["kind"] == "case_completed"]
     assert len(done) == 2 and len(set(done)) == 2
+
+
+def test_a_rejected_case_tells_the_people_its_flow_names_once() -> None:
+    """Issue 552: the boundary that caught the reject in the main process is one event, naming the
+    stage; a close's, or the same reject passing through a sub-flow, is none."""
+    rule = [{"on": "case_rejected", "to": {"role": "cfo"}, "channel": "in_app"}]
+    db = Db(workflow(notify=rule))
+    engine = Engine()
+    ids = {"rootProcessInstanceId": "p1", "processInstanceId": "p1", "endTime": stamp(NOW)}
+    key = db.workflow["flows"][0]["stages"][0]["key"]
+    engine.caught = [
+        {"id": "b1", "activityId": f"rejected_{key}", "canceled": False, **ids},
+        {"id": "b2", "activityId": f"rejected_{key}", "canceled": False, **ids}
+        | {"processInstanceId": "sub-1"},
+        {"id": "b3", "activityId": f"closed_{key}", "canceled": False, **ids},
+    ]
+    cycle(db, engine)
+    cycle(db, engine, NOW + timedelta(minutes=1))
+    assert [(e["kind"], e["stage"]) for e in db.events] == [("case_rejected", key)]
+    name = db.workflow["flows"][0]["stages"][0]["name"]
+    told = [(n["user"], n["title"]) for n in db.notifications]
+    assert told == [(CFO, f"T-001 was rejected in {name}")]
 
 
 def test_a_fired_watch_notifies_whom_it_names_once() -> None:

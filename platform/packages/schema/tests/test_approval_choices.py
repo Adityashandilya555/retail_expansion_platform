@@ -53,6 +53,32 @@ def test_reasons_need_reject_and_unique_ids() -> None:
     assert errors[f"{at}.reject_reasons"] == "reasons need allow_reject"
 
 
+def test_a_button_may_reject_the_case_with_reasons() -> None:
+    """Issue 552: `@reject` on a button, with reasons to pick one of; nothing else takes them."""
+    wf, t, at = qsr()
+    at = at.removesuffix(".approval")
+    del t["approval"]
+    title = {"id": "title", "label": "Title not clear"}
+    failed = {"id": "failed", "label": "Failed", "to": "@reject", "reject_reasons": [title]}
+    t["outcomes"] = [{"id": "clear", "label": "Clear"}, failed]
+    assert validate(wf) == []
+    failed["reject_reasons"] = [title, title]
+    errors = {e.path: e.message for e in validate(wf)}
+    assert errors[f"{at}.outcomes[1].reject_reasons[1].id"] == "duplicate reason id 'title'"
+    failed.update(reject_reasons=[title], to="@close")
+    errors = {e.path: e.message for e in validate(wf)}
+    assert "`to: @reject`" in errors[f"{at}.outcomes[1].reject_reasons"]
+
+
+def test_a_cleanup_step_cant_reject_the_case() -> None:
+    wf, t, _ = qsr()
+    stage = next(s for f in wf["flows"] for s in f["stages"] if t in s["tasks"])
+    outcomes = [{"id": "ok", "label": "OK"}, {"id": "no", "label": "No", "to": "@reject"}]
+    who = {"department": stage["department"], "level": 1}
+    stage["cleanup"] = [{"id": "undo", "name": "Undo", "performer": who, "outcomes": outcomes}]
+    assert any("A cleanup step can't close the case" in e.message for e in validate(wf))
+
+
 def test_a_target_too_long_for_its_outcome_id_is_refused() -> None:
     """`send_back__<task>` is an outcome id: 64 characters at most, so a target of 54+ can't be
     one of several (the compiler would fail on it)."""

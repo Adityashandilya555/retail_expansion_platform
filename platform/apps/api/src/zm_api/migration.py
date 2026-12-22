@@ -894,7 +894,9 @@ async def _assess(
     # stage's own process, which hands it to the case's only when the stage ends
     if any(s.get("cleanup") for s in flow.get("stages", [])):  # issue 247
         status = str(await operaton.variable(case.process_instance_id, "case_status") or "")
-        if status.startswith("closing"):  # its compensation is under way: nothing to map it to
+        if status.startswith(
+            ("closing", "rejecting")
+        ):  # its compensation is under way: nothing to map it to
             out.block(
                 "finishes",
                 "It is closing; it ends once its cleanup is done",

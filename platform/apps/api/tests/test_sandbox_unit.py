@@ -691,7 +691,7 @@ def test_explain_reads_rule_steps_their_approvers_and_conditions() -> None:
         "  - Pick the approver: looks the case up in rule table approver_matrix",
         "  - Confirm the request: whoever started the case",
         "    then approved by: the level rule table approver_matrix gives; not by whoever"
-        " submitted it",
+        " submitted it; a reject rejects the case",
         "  - Big ticket? (the first that holds):",
         "    - Board pack, if rule table approver_matrix gave level management__L2:",
         "      - Prepare the board pack: Management L1",
@@ -1092,7 +1092,7 @@ def eventful(**wait: Any) -> dict[str, Any]:
     levels = [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Sup"}]
     rows = lambda *f: [[{"field": x}] for x in f]  # noqa: E731
     return {
-        "schema_version": 7,
+        "schema_version": 8,
         "org": {
             "departments": [
                 {"key": "bd", "name": "BD", "levels": levels},
