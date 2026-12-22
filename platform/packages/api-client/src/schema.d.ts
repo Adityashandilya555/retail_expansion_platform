@@ -1907,7 +1907,9 @@ export interface paths {
         /**
          * Submit Task
          * @description Submit a task. Send a fresh `Idempotency-Key` per submission; repeating a key returns the
-         *     first result instead of submitting again.
+         *     first result instead of submitting again. 202 "Taken; its details are being saved" when the
+         *     engine took the step but its values aren't written yet (issue 446); 409 "The previous step's
+         *     details are still being saved" while another step of the case is in that state.
          */
         post: operations["submit_task_app_tasks__task_id__submit_post"];
         delete?: never;
@@ -4023,6 +4025,14 @@ export interface components {
             flow: string | null;
             /** Id */
             id: string;
+            /**
+             * Kind
+             * @description `unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the
+             *     submission's. Retry saves them again.
+             * @default incident
+             * @enum {string}
+             */
+            kind: "incident" | "unsaved";
             /**
              * Message
              * @description Why. Null for a client admin when the reason is the engine's own, which can carry
@@ -8190,11 +8200,18 @@ export interface components {
         SubmitOut: {
             /** Case Id */
             case_id: string | null;
+            /**
+             * Message
+             * @description With a 202: what to tell the submitter.
+             */
+            message?: string | null;
             /** Release Version */
             release_version: number | null;
             /**
              * Status
              * @description `committed` normally; `pending`/`completed` while a repeated request's first is running.
+             *     `completed` with a 202 (issue 446): the engine took the step; its details are still being
+             *     saved.
              * @enum {string}
              */
             status: "pending" | "completed" | "committed" | "failed" | "resolved";
@@ -8253,6 +8270,13 @@ export interface components {
              * @description Why a step the user is a candidate for is read-only to them: separation of duties.
              */
             read_only_reason?: string | null;
+            /**
+             * Saving
+             * @description True while an earlier step's details are still being saved (issue 446): the step waits for
+             *     them (`editable` is false and `read_only_reason` says so), instead of a form missing them.
+             * @default false
+             */
+            saving: boolean;
             /**
              * Show
              * @description Read-only values from earlier steps, by field key.

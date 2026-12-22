@@ -252,9 +252,13 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
     if (!data) {
       if (response.status === 422 && error?.errors) return error.errors;
       notifyError(error?.detail ?? "Couldn't submit this task.");
+      // issue 446: a 409 may say an earlier step's details are still being saved; the step then waits
+      if (response.status === 409) await queries.invalidateQueries({ queryKey: ["app", "task", id] });
       return;
     }
-    notifyInfo("Submitted", `${t.task.name} is done.`);
+    // 202 (issue 446): the engine took the step, its details are still being saved
+    if (response.status === 202) notifyInfo("Taken", data.message ?? "Its details are being saved.");
+    else notifyInfo("Submitted", `${t.task.name} is done.`);
     setParams(
       (p) => {
         p.delete("task");
@@ -271,20 +275,29 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
     <Stack gap="sm">
       <TaskActions detail={t} />
       {t.approval && <ChainProgress chain={t.approval.chain} />}
-      <ZmForm
-        key={`${id}:${t.editable}`} // the form reads its values once: start over when the step becomes theirs
-        schema={t.form.schema as FormSchema}
-        layout={t.form.layout as ZmFormProps["layout"]}
-        readOnly={!t.editable}
-        values={t.editable ? t.prefill : undefined} // a line items list seeded from the case's earlier one, to fill (S2-12)
-        caseLabel={caseLabel}
-        caseData={caseData}
-        onSubmit={submit}
-        files={files}
-        loadPeople={loadPeople}
-        loadPicks={loadPicks}
-        approval={t.approval ? { reasons: t.approval.reasons } : undefined}
-      />
+      {t.saving ? (
+        // issue 446: the message (read_only_reason, in TaskActions) instead of a form missing the earlier step's values
+        <Group>
+          <Button size="compact-sm" variant="default" onClick={() => void task.refetch()}>
+            Check again
+          </Button>
+        </Group>
+      ) : (
+        <ZmForm
+          key={`${id}:${t.editable}`} // the form reads its values once: start over when the step becomes theirs
+          schema={t.form.schema as FormSchema}
+          layout={t.form.layout as ZmFormProps["layout"]}
+          readOnly={!t.editable}
+          values={t.editable ? t.prefill : undefined} // a line items list seeded from the case's earlier one, to fill (S2-12)
+          caseLabel={caseLabel}
+          caseData={caseData}
+          onSubmit={submit}
+          files={files}
+          loadPeople={loadPeople}
+          loadPicks={loadPicks}
+          approval={t.approval ? { reasons: t.approval.reasons } : undefined}
+        />
+      )}
     </Stack>
   );
 }
