@@ -1547,6 +1547,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 )
             for pi, perf in enumerate(flow.start.performers):
                 check_performer(perf, join(fp, "start.performers", pi))
+            for ri, perf in enumerate(flow.repair_by or []):  # #511: levels or roles
+                check_performer(perf, join(fp, "repair_by", ri))
             for kind, control in (
                 ("withdraw", flow.controls.withdraw if flow.controls else None),
                 ("hold", flow.controls.hold if flow.controls else None),

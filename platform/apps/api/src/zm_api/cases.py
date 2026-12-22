@@ -1590,7 +1590,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
 
     return CaseDetail(
         row=row,
-        can_repair=repair.may_repair(workflow, case.flow, me.levels),
+        can_repair=repair.may_repair(workflow, case.flow, me.levels, me.roles),
         started_from=started_from,
         linked=linked,
         started_automatically=auto,

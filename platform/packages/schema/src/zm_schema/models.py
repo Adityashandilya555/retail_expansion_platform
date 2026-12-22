@@ -1368,10 +1368,10 @@ class Flow(_Model):
     case_code: CaseCode
     start: Start
     stages: list[StageEntry] = Field(min_length=1)
-    repair_by: list[LevelPerformer] | None = None
+    repair_by: list[PolicyPerformer] | None = None
     """Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
-    user in the department of an entry at its level or above. Unset: the top level of the
-    `management` department; without that department, only platform owners."""
+    user in the department of a level entry at its level or above, or a role entry's holders
+    (#511). Unset: only platform owners, through the console; no department name is special."""
     reassign: ReassignPolicy | None = None
     """Who may reassign or delegate this flow's steps (#232). Unset: `level_above`."""
     correct_by: list[PolicyPerformer] | None = None
