@@ -2241,6 +2241,25 @@ test("issue 555: whoever may archive finds the Archive page, with who, when and 
   expect(calls).toContain("POST /app/cases/MX-0009/restore");
 });
 
+test("issue 555: older archived cases than the first page load from the last one's date", async () => {
+  const page = (code: string, day: string) => [{ code, flow: "store_launch", title: code, status: "completed", archived_at: `2026-12-${day}T09:00:00Z`, by_name: null, reason: null, can_restore: true }];
+  const asked: (string | null)[] = [];
+  signedInApi({ ...sampleUi, archive: true }, {
+    "GET /app/archive": (r: Request) => {
+      const before = new URL(r.url).searchParams.get("before");
+      asked.push(before);
+      return before ? json(page("MX-0001", "01")) : new Response(JSON.stringify(page("MX-0009", "09")), { headers: { "Content-Type": "application/json", "X-Truncated": "true" } });
+    },
+  });
+  renderAt("/app/admin/archive");
+  expect(await screen.findByRole("link", { name: "MX-0009" })).toBeDefined();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Load older ones" }));
+  expect(await screen.findByRole("link", { name: "MX-0001" })).toBeDefined();
+  expect(screen.getByRole("link", { name: "MX-0009" })).toBeDefined();
+  expect(asked).toEqual([null, "2026-12-09T09:00:00Z"]);
+  expect(screen.queryByRole("button", { name: "Load older ones" })).toBeNull();
+});
+
 test("issue 555: nobody else sees the Archive page", async () => {
   signedInApi(sampleUi);
   renderAt("/app/admin/archive");

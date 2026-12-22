@@ -8,6 +8,8 @@ that fails doesn't stop the rest.
 
 The list is the engine's, as Publish counts them. A process instance no case points at (a start, a
 move or a delete that failed half-way) is in it as a leftover, and any of the actions removes it.
+A case whose delete stopped once its process was gone is added from the database: it can only be
+deleted again.
 """
 
 import logging
@@ -47,6 +49,9 @@ class DroppedCaseOut(BaseModel):
     """A process of the engine that no case points at."""
     closing: bool
     """Closed already: its clean-up steps still run. Closing it without them ends it now."""
+    half_deleted: bool
+    """Its process is gone and its data isn't, as when a delete stopped half-way: deleting it again
+    removes the rest, and nothing else can be done with it."""
 
 
 class TargetStageOut(BaseModel):
@@ -124,13 +129,20 @@ async def _dropped(ctx: ClientContext) -> tuple[ReleaseRow | None, list[dict[str
 
 
 async def _open(ctx: ClientContext, flow: str) -> list[DroppedCaseOut]:
+    """The flow's running processes, and in rehearsal the cases a delete left without one."""
+    known: list[str] = []
+    if ctx.client.stage == "rehearsal":  # read before the engine: a case that starts now has one
+        async with ctx.db.connect() as conn:
+            of_flow = "select process_instance_id from app.cases where flow_key = :f"
+            known = list((await conn.execute(text(of_flow), {"f": flow})).scalars())
     found = await ctx.operaton.find_instances(
         {"processDefinitionKey": process_key(ctx.client.slug, flow)}
     )
-    if not found:
+    running = {i["id"] for i in found}
+    ids = [*running, *(i for i in known if i and i not in running)]
+    if not ids:
         return []
-    ids = [i["id"] for i in found]
-    async with ctx.db.connect() as conn:
+    async with ctx.db.connect() as conn:  # read again: a case that moved on points elsewhere
         rows = await conn.execute(
             text(
                 "select process_instance_id as id, code, release_version from app.cases"
@@ -147,8 +159,21 @@ async def _open(ctx: ClientContext, flow: str) -> list[DroppedCaseOut]:
             release_version=mine[i["id"]].release_version if i["id"] in mine else None,
             leftover=i["id"] not in mine,
             closing=str(status.get(i["id"], {}).get("case_status") or "").startswith("clos"),
+            half_deleted=False,
         )
         for i in found
+    ] + [
+        DroppedCaseOut(
+            instance_id=i,
+            code=r.code,
+            release_version=r.release_version,
+            leftover=False,
+            closing=False,
+            half_deleted=True,
+        )
+        for i, r in mine.items()
+        # an ended case keeps how it ended in the engine's history
+        if i not in running and cases.case_status(status.get(i, {})) == "open"
     ]
     return sorted(out, key=lambda c: (c.code, c.instance_id))
 
@@ -210,6 +235,8 @@ async def _one(
         await _remove_leftover(ctx, c)
     elif body.action == "delete":
         await endings.delete_case(ctx, c.code)
+    elif c.half_deleted:
+        raise Conflict("Its delete stopped half-way: delete it to remove the rest")
     elif body.action == "close":
         await endings.end_case(
             ctx, c.code, body.reason or "", by=by, by_kind="owner", skip_cleanup=body.skip_cleanup
@@ -337,7 +364,9 @@ async def _start_values(
     old: str,
 ) -> Json:
     """What a case of the flow starts with (`tasks.start_case`), from the values the case has;
-    whoever started it stays its initiator."""
+    whoever started it stays its initiator, and its approvers above them are the new flow's."""
+    initiator = await ctx.operaton.variable(old, "initiator")
+    groups = await ctx.operaton.variable(old, "initiator_groups")
     names = tasks.flow_routing_names(release.routing_vars, flow)
     counts = tasks.count_names(release.workflow)
     return {
@@ -346,9 +375,13 @@ async def _start_values(
         **tasks.routing_values(
             names, values, encode=tasks.encodes_lists(release.workflow), counts=counts
         ),
+        **tasks.initiator_up(
+            release.workflow, flow, [g for g in str(groups or "").split(",") if g]
+        ),
+        **await tasks.managers(ctx, flow, "initiator", initiator),
         **await tasks.field_managers(ctx, flow, values),
-        "initiator": await ctx.operaton.variable(old, "initiator"),
-        "initiator_groups": await ctx.operaton.variable(old, "initiator_groups"),
+        "initiator": initiator,
+        "initiator_groups": groups,
     }
 
 

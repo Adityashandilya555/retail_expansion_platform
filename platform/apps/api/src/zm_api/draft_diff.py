@@ -15,7 +15,7 @@ from datetime import date
 from itertools import zip_longest
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from zm_api.words import approver_words, rule_words, who_words
 from zm_schema import models as m
@@ -31,8 +31,7 @@ GROUPS: dict[GroupKey, str] = {
 }
 
 MAX_LINES = 25
-"""Lines a group keeps. With MAX_LINE this holds the whole answer well under what a tool may
-return (`agent.tools.MAX_DATA`)."""
+"""Lines a group keeps; fewer in a tool's answer that would be too long (`DiffGroup.shorter`)."""
 MAX_LINE = 240
 MAX_NAMES = 8
 MAX_VALUE = 80
@@ -47,6 +46,20 @@ class DiffGroup(BaseModel):
     lines: list[str]
     """What changed, one line a thing, in the workflow's own names. A long list ends with how many
     more there are."""
+    _more: int = PrivateAttr(0)
+    """The changes `lines` leaves out; its last line says so when there are any."""
+
+    @classmethod
+    def of(cls, key: GroupKey, lines: Sequence[str], more: int) -> "DiffGroup":
+        last = [f"and {more} more change{'' if more == 1 else 's'}"] if more else []
+        out = cls(key=key, title=GROUPS[key], lines=[*lines, *last])
+        out._more = more
+        return out
+
+    def shorter(self, keep: int) -> "DiffGroup":
+        """The group with its first `keep` changes at most."""
+        told = self.lines[:-1] if self._more else self.lines
+        return self.of(self.key, told[:keep], self._more + len(told[keep:]))
 
 
 # --- the words -------------------------------------------------------------------------------
@@ -476,6 +489,8 @@ REFS: dict[str, tuple[str, ...]] = {
         ("field",),
     ),
 }
+NAMED = {*REFS, "initiator_in", "output"}
+"""The settings of a spoken value (`SPOKEN`) read as a name."""
 SAID = {
     "@close": "closing the case",
     "@end": "the end of the stage",
@@ -676,14 +691,17 @@ class Words:
         return group
 
     def _named(self, prop: str, raw: Any) -> Any:
-        """A dumped value with every key in it turned into a name, for the phrases below."""
+        """A dumped value with every key that points at something turned into its name, for the
+        phrases below. What the readers in `words` tell apart themselves stays as it is: an `op`,
+        an outcome, `manager_of: initiator`."""
         if isinstance(raw, dict):
             return {k: self._named(k, v) for k, v in raw.items()}
         if isinstance(raw, list):
             found = [self._named(prop, v) for v in raw]
             # a condition's list of values, as it reads in a sentence
             return ", ".join(map(str, found)) if prop == "value" else found
-        return raw if prop in ("is", "value") or not isinstance(raw, str) else self.text(prop, raw)
+        points = prop in NAMED and (prop, raw) != ("manager_of", "initiator")
+        return self.text(prop, raw) if points and isinstance(raw, str) else raw
 
     def spoken(self, value: BaseModel) -> str:
         raw = self._named("", value.model_dump(mode="json", by_alias=True, exclude_none=True))
@@ -1034,9 +1052,7 @@ def groups(old: m.WorkflowV1 | None, new: m.WorkflowV1) -> list[DiffGroup]:
     """The groups with a change, their lines cut to a readable number and length."""
     out = []
     for key, lines in compare(old or NOTHING, new).items():
-        shown = [_clip(line, MAX_LINE) for line in lines[:MAX_LINES]]
-        if more := len(lines) - len(shown):
-            shown.append(f"and {more} more change{'' if more == 1 else 's'}")
-        if shown:
-            out.append(DiffGroup(key=key, title=GROUPS[key], lines=shown))
+        if lines:
+            shown = [_clip(line, MAX_LINE) for line in lines[:MAX_LINES]]
+            out.append(DiffGroup.of(key, shown, len(lines) - len(shown)))
     return out

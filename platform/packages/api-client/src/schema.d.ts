@@ -965,7 +965,8 @@ export interface paths {
         /**
          * Get Archive
          * @description The archived cases the user may see, last archived first, with who archived each, when and
-         *     why. Empty for someone no flow lets archive or restore.
+         *     why, at most 500: `before` (the last one's `archived_at`) gives the next ones. Empty for someone
+         *     no flow lets archive or restore.
          */
         get: operations["get_archive_app_archive_get"];
         put?: never;
@@ -6235,6 +6236,12 @@ export interface components {
             closing: boolean;
             /** Code */
             code: string;
+            /**
+             * Half Deleted
+             * @description Its process is gone and its data isn't, as when a delete stopped half-way: deleting it again
+             *     removes the rest, and nothing else can be done with it.
+             */
+            half_deleted: boolean;
             /** Instance Id */
             instance_id: string;
             /**
@@ -12057,7 +12064,9 @@ export interface operations {
     };
     get_archive_app_archive_get: {
         parameters: {
-            query?: never;
+            query?: {
+                before?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -12067,7 +12076,7 @@ export interface operations {
             /** @description Successful Response */
             200: {
                 headers: {
-                    /** @description `true`: more than 500 are archived. */
+                    /** @description `true`: there are older ones; ask again with `before`. */
                     "X-Truncated"?: unknown;
                     [name: string]: unknown;
                 };

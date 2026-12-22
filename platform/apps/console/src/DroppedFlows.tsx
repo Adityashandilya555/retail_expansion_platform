@@ -46,8 +46,8 @@ function DroppedFlow({ clientId, flow, found }: { clientId: string; flow: Flow; 
   const [error, setError] = useState<string | null>(null);
 
   const cleaning = flow.cases.filter((c) => c.closing);
-  // a case that is closing already only ends sooner, or is deleted
-  const targets = action === "delete" || (action === "close" && skip) ? flow.cases : flow.cases.filter((c) => !c.closing);
+  // a case that is closing already only ends sooner, or is deleted; one whose delete stopped half-way is only deleted
+  const targets = action === "delete" ? flow.cases : flow.cases.filter((c) => !c.half_deleted && (!c.closing || (action === "close" && skip)));
   const count = (n: number) => `${n} ${n === 1 ? nouns.one : nouns.many}`;
   const ready = targets.length > 0 && (action === "delete" || reason.trim() !== "") && (action !== "move" || (toFlow !== null && toStage !== null));
   const busy = sent !== null;
@@ -87,7 +87,8 @@ function DroppedFlow({ clientId, flow, found }: { clientId: string; flow: Flow; 
       <List size="sm" aria-label={`Open ${nouns.many} of ${flow.name}`}>
         {flow.cases.slice(0, SHOWN).map((c) => (
           <List.Item key={c.instance_id}>
-            {c.leftover ? `${c.code} (a leftover process, removed with the rest)` : c.closing ? `${c.code} (clean-up steps running)` : c.code}
+            {c.code}
+            {c.half_deleted ? " (its delete stopped half-way: delete it to finish)" : c.leftover ? " (a leftover process, removed with the rest)" : c.closing && " (clean-up steps running)"}
           </List.Item>
         ))}
         {flow.cases.length > SHOWN && <List.Item>{`and ${flow.cases.length - SHOWN} more`}</List.Item>}

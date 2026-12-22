@@ -309,6 +309,7 @@ async def _insert(
                 await tasks._claim(conn, case.id, loose, author)  # start uploads change hands
             except tasks.FileTaken as e:
                 raise Conflict("An upload went away: attach it again") from e
+        await tasks.hold_unarchived(conn, case.id)  # it may have been archived since it was read
         found = (
             await conn.execute(
                 text(
@@ -369,6 +370,7 @@ async def _edit(
     """The row, edited, or None when it isn't this author's, is another case's or is past the
     window: the one statement checks all three."""
     async with ctx.db.begin() as conn:
+        await tasks.hold_unarchived(conn, case_id)
         found = (
             await conn.execute(
                 text(

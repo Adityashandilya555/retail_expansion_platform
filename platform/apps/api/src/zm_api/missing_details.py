@@ -333,10 +333,13 @@ async def items(
     users: Iterable[str],
     flow: str | None = None,
     case: str | None = None,
+    *,
+    archived: bool = False,
 ) -> list[tasks.TaskItem]:
-    """The open requests asked of `users` or of anyone of `groups`, for an inbox."""
+    """The open requests asked of `users` or of anyone of `groups`, for an inbox; `archived`: those
+    of archived cases too (`tasks.list_tasks`)."""
     async with ctx.db.connect() as conn:
-        rows = await _rows(conn, LISTED, {})
+        rows = await _rows(conn, "d.status = 'open'" if archived else LISTED, {})
         if not rows:
             return []
         live = await releases.active_release(conn)

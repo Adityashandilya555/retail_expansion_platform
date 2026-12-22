@@ -390,6 +390,27 @@ async def _count(conn: AsyncConnection, kind: str, client_id: UUID | None) -> in
     ).scalar_one()
 
 
+async def _room(
+    conn: AsyncConnection, kind: str, client_id: UUID | None, keys: list[str], most: int
+) -> bool:
+    """Whether `keys` fit beside what waits: one that waits already is replaced, so it takes no
+    place. One proposing call at a time per client (or for new clients) until the transaction
+    ends, so two at once can't both take the last place."""
+    await conn.execute(
+        text("select pg_advisory_xact_lock(hashtext(:k))"),
+        {"k": f"zm_proposals:{kind}:{client_id}"},
+    )
+    others = await conn.execute(
+        text(
+            "select count(*) from platform.setup_proposals where kind = :kind"
+            " and client_id is not distinct from cast(:client as uuid)"
+            " and status = 'proposed' and key <> all(cast(:keys as text[]))"
+        ),
+        {"kind": kind, "client": client_id, "keys": keys},
+    )
+    return others.scalar_one() + len(keys) <= most
+
+
 async def _propose(
     conn: AsyncConnection,
     kind: str,
@@ -459,7 +480,7 @@ async def propose_client(request: Request, owner: TokenOwner, a: NewClient) -> d
         if owner.may_create_clients:
             made = await clients.insert_client(conn, body, owner.owner_id)
         else:
-            if await _count(conn, "client", None) >= MAX_CLIENTS_WAITING:
+            if not await _room(conn, "client", None, [str(body.slug)], MAX_CLIENTS_WAITING):
                 raise Conflict("Too many proposed clients wait: ask the owner to decide on them")
             made = None
             pid = await _propose(
@@ -556,10 +577,10 @@ async def propose_people(
     if errors:
         raise UnprocessableContent("Nobody was proposed: fix these first", errors=errors)
     async with _platform(request).begin() as conn:
-        if await _count(conn, "person", row.id) + len(a.people) > MAX_PEOPLE_WAITING:
+        emails = [p.email.lower() for p in a.people]
+        if not await _room(conn, "person", row.id, emails, MAX_PEOPLE_WAITING):
             raise Conflict("Too many proposed people wait: ask the owner to decide on them")
-        # in one order, so two calls naming the same people can't wait on each other
-        for p in sorted(a.people, key=lambda p: p.email.lower()):
+        for p in a.people:
             payload = {
                 "name": p.name,
                 "email": p.email,
@@ -839,11 +860,11 @@ async def confirm_person(
             raise NotFound("No such client")
         ctx = await request.app.state.resolver.context(row)  # 503 until it's provisioned
         async with ctx.db.connect() as vault:
-            # `invite` renews a pending invite with new levels: never the client admin's own
             if await _known(vault, [payload["email"]]):
                 raise Conflict("Someone here already uses this email: dismiss this proposal")
         body = UserIn(**{k: payload[k] for k in ("name", "email", "memberships")})
-        added = await people.invite(ctx, body, roles=payload["roles"])
+        # someone new only: an invite the client admin sends just now stays as they made it
+        added = await people.invite(ctx, body, roles=payload["roles"], renew=False)
         await _decided(conn, proposal_id, "confirmed", owner.owner_id)
     response.headers["Cache-Control"] = "no-store"
     return added

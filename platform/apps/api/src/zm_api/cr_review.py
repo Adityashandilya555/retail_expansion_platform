@@ -220,8 +220,8 @@ def _notes(payload: Mapping[str, Any], draft: Mapping[str, Any] | None = None) -
 class Impact:
     problems: list[FieldError] = field(default_factory=list)
     """What would stop the draft from publishing with the request applied: the draft's schema
-    problems, a required field the app can't fill (#172) and S2-25's versioning rules, or a form
-    or field the draft no longer has."""
+    problems, a flow or stage still empty (#536), a required field the app can't fill (#172) and
+    S2-25's versioning rules, or a form or field the draft no longer has."""
     notes: list[str] = field(default_factory=list)
 
 
@@ -237,7 +237,8 @@ def impact(
     except (jsonpatch.JsonPatchException, jsonpointer.JsonPointerException):
         # the draft moved on in some other way since the request was checked against the release
         return Impact([FieldError(path="/payload", message="It no longer fits the draft")], [])
-    return Impact(drafts._errors(drafts.problems(after, published)), _notes(payload, draft))
+    found = drafts.problems(after, published) + drafts.empty_errors(after)
+    return Impact(drafts._errors(found), _notes(payload, draft))
 
 
 IN_FULL = "The block below is the request as the client's admin wrote it"

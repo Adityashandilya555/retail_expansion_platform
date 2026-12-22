@@ -258,11 +258,11 @@ test("issue 481: cases that already share a unique value wait for the owner, who
   expect(kept).toEqual([[`/owner/clients/${CLIENT}/draft/unique-clashes/store_launch.ca`, { groups: found.groups }]]);
 });
 
-const openCases = (n: number) => Array.from({ length: n }, (_, i) => ({ instance_id: `p${i}`, code: `OLD-${i + 1}`, release_version: 1, leftover: false, closing: false }));
+const openCases = (n: number) => Array.from({ length: n }, (_, i) => ({ instance_id: `p${i}`, code: `OLD-${i + 1}`, release_version: 1, leftover: false, closing: false, half_deleted: false }));
 
 /** The dialog over a client whose draft drops the flow `old`, which has `n` open cases until they are settled. */
-function dropping(n: number, canDelete: boolean, answer: (body: { instances: string[] }) => unknown) {
-  let left = openCases(n);
+function dropping(n: number, canDelete: boolean, answer: (body: { instances: string[] }) => unknown, first = {}) {
+  let left = openCases(n).map((c, i) => (i === 0 ? { ...c, ...first } : c));
   const posted: { action: string; instances: string[] }[] = [];
   vi.stubGlobal(
     "fetch",
@@ -355,4 +355,18 @@ test("issue 539 with 531: an engine that can't check asks for its reason before 
   await user.type(within(dialog).getByRole("textbox", { name: "Why publish without the engine check?" }), "Launch is today");
   await user.click(within(dialog).getByRole("button", { name: "Publish" }));
   await waitFor(() => expect(posted).toEqual([{ move_running: true, without_sandbox: "Launch is today" }]));
+});
+
+test("issue 526: a case whose delete stopped half-way stays listed, and only Delete takes it", async () => {
+  const posted = dropping(2, true, doneAll, { half_deleted: true });
+  const user = userEvent.setup();
+  const panel = await screen.findByRole("group", { name: "Flows this draft drops" });
+  expect(within(panel).getAllByText(/its delete stopped half-way/)).toHaveLength(1);
+  await user.type(within(panel).getByLabelText(/Reason/), "Old process");
+  await user.click(within(panel).getByRole("button", { name: "Close 1 site" }));
+  await waitFor(() => expect(posted[0]?.instances).toEqual(["p1"]));
+  await user.click(within(panel).getByRole("radio", { name: "Delete them" }));
+  await user.click(await within(panel).findByRole("button", { name: "Delete 1 site" }));
+  await waitFor(() => expect(publishButton().disabled).toBe(false));
+  expect(posted.map((p) => [p.action, p.instances])).toEqual([["close", ["p1"]], ["delete", ["p0"]]]);
 });

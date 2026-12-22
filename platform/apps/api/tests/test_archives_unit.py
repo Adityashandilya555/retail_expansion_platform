@@ -142,6 +142,10 @@ def test_a_case_archived_while_it_ran_is_not_open() -> None:
     here = Facts([CaseSpan("x", "f", START, None)], runs)
     assert (measured("open", here), measured("open", gone)) == (1, 0)
     assert (measured("overdue", here), measured("overdue", gone)) == (1, 0)
+    # restored since: it was away then all the same, and is open again after
+    for pause, was in ((Pause(NOW - DAY, NOW + DAY), 0), (Pause(NOW - 2 * DAY, NOW - DAY), 1)):
+        back = Facts([CaseSpan("x", "f", START, None)], runs, {"x": [pause]})
+        assert (measured("open", back), measured("overdue", back)) == (was, was)
 
 
 def test_the_time_a_case_was_away_is_not_in_its_durations() -> None:

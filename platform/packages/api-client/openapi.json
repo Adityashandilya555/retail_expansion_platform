@@ -4266,6 +4266,11 @@
             "title": "Code",
             "type": "string"
           },
+          "half_deleted": {
+            "description": "Its process is gone and its data isn't, as when a delete stopped half-way: deleting it again\nremoves the rest, and nothing else can be done with it.",
+            "title": "Half Deleted",
+            "type": "boolean"
+          },
           "instance_id": {
             "title": "Instance Id",
             "type": "string"
@@ -4293,7 +4298,8 @@
           "code",
           "release_version",
           "leftover",
-          "closing"
+          "closing",
+          "half_deleted"
         ],
         "title": "DroppedCaseOut",
         "type": "object"
@@ -16530,8 +16536,27 @@
     },
     "/app/archive": {
       "get": {
-        "description": "The archived cases the user may see, last archived first, with who archived each, when and\nwhy. Empty for someone no flow lets archive or restore.",
+        "description": "The archived cases the user may see, last archived first, with who archived each, when and\nwhy, at most 500: `before` (the last one's `archived_at`) gives the next ones. Empty for someone\nno flow lets archive or restore.",
         "operationId": "get_archive_app_archive_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -16548,7 +16573,7 @@
             "description": "Successful Response",
             "headers": {
               "X-Truncated": {
-                "description": "`true`: more than 500 are archived."
+                "description": "`true`: there are older ones; ask again with `before`."
               }
             }
           },

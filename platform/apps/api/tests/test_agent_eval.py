@@ -357,8 +357,10 @@ def test_a_case_resumes_its_session_for_each_turn_and_sums_the_cost() -> None:
 def test_a_claude_error_fails_the_case_without_grading() -> None:
     c = case("26-ui-kpi-strip")
     claude = FakeClaude(answer("", is_error=True, subtype="error_max_turns"))
-    result = asyncio.run(ev.run_case(c, FakeVault(), ev.ClaudeCode(claude), "pilot-local"))  # type: ignore[arg-type]
+    vault = FakeVault(used=["add_field", "add_task"])  # an earlier turn's
+    result = asyncio.run(ev.run_case(c, vault, ev.ClaudeCode(claude), "pilot-local"))  # type: ignore[arg-type]
     assert not result.passed and result.error and "error_max_turns" in result.error
+    assert result.saved == 2 and "Saved changes: 2;" in ev.summary([result], [])
 
 
 def test_a_draft_the_checks_cant_read_fails_that_case_only() -> None:
