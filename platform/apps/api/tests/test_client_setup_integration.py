@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import people, secrets
+from zm_api import client_setup, people, secrets
 from zm_api.main import create_app
 from zm_api.publish import publish
 from zm_api.releases import cache_clear
@@ -171,6 +171,40 @@ def test_a_template_we_dont_offer_and_a_name_without_letters_are_refused(session
     bad = session.call("propose_client", name=name("Acme"), template_key="qsr")
     assert not bad["ok"] and "blank" in bad["summary"]
     assert not session.call("propose_client", name="!!!")["ok"]
+
+
+def slowly(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each write waits a moment, so two calls at once have both counted before either writes."""
+    write = client_setup._propose
+
+    async def late(*args: Any) -> uuid.UUID:
+        await asyncio.sleep(0.4)
+        return await write(*args)
+
+    monkeypatch.setattr(client_setup, "_propose", late)
+
+
+def test_with_no_room_for_another_client_a_waiting_one_is_still_corrected(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(client_setup, "MAX_CLIENTS_WAITING", 1)
+    assert session.call("propose_client", name=name("Acme"))["ok"]
+    refused = session.call("propose_client", name=name("Bolt"))
+    assert not refused["ok"] and "Too many" in refused["summary"]
+    assert session.call("propose_client", name=name("Acme"), template_key="matrix-retail")["ok"]
+    [waiting] = session.http.get("/owner/client-proposals").json()
+    assert waiting["template_key"] == "matrix-retail"
+
+
+def test_two_clients_proposed_at_once_keep_to_the_limit(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(client_setup, "MAX_CLIENTS_WAITING", 1)
+    slowly(monkeypatch)
+    with ThreadPoolExecutor(2) as pool:
+        said = pool.map(lambda n: session.call("propose_client", name=name(n)), ("Acme", "Bolt"))
+        assert sorted(s["ok"] for s in said) == [False, True]
+    assert len(session.http.get("/owner/client-proposals").json()) == 1
 
 
 # --- following and retrying the setup ------------------------------------------------------------
@@ -396,6 +430,66 @@ def test_a_rehearsal_adds_a_test_user_and_a_failure_leaves_the_proposal(
     assert done.status_code == 201, done.text
     assert done.json()["invite_path"] is None and done.json()["rehearsal"] is True
     assert done.json()["roles"] == ["cfo"]
+
+
+def test_an_invite_made_while_confirming_is_left_alone(
+    session: Session, shop: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    go_live(session, shop)
+    session.call("propose_people", client_id=shop["id"], people=[person("asha", roles=["cfo"])])
+    url = f"/owner/clients/{shop['id']}/people-proposals"
+    [asha] = session.http.get(url).json()
+    mine = people.UserIn(email=asha["email"], name="Asha of the client", memberships=[])
+    links: list[str | None] = []
+
+    async def invite(ctx: Any, body: people.UserIn, **kwargs: Any) -> people.InviteOut:
+        if not links:  # the client admin's, once the confirmation has looked the email up
+            links.append((await real(ctx, mine)).invite_path)
+        return await real(ctx, body, **kwargs)
+
+    real = people.invite
+    monkeypatch.setattr(people, "invite", invite)
+    assert session.http.post(f"{url}/{asha['id']}/confirm").status_code == 409
+    [(kept, roles, link)] = vault_sql(
+        "qsr",
+        "select u.name, (select count(*) from app.role_holders h where h.user_id = u.id),"
+        " i.token_hash from app.users u join app.invites i on i.user_id = u.id where u.email = %s",
+        asha["email"],
+    )
+    assert (kept, roles) == ("Asha of the client", 0)
+    assert link == people._sha(str(links[0]).partition(".")[2])  # their link still works
+    assert len(session.http.get(url).json()) == 1  # still there to dismiss
+
+
+def test_a_full_list_of_people_still_takes_corrections(
+    session: Session, shop: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(client_setup, "MAX_PEOPLE_WAITING", 2)
+
+    def propose(*asked: dict[str, Any]) -> dict[str, Any]:
+        return session.call("propose_people", client_id=shop["id"], people=list(asked))
+
+    assert propose(person("asha"), person("ravi"))["ok"]
+    assert propose(person("asha", name="Asha K"), person("ravi"))["ok"]
+    refused = propose(person("asha", name="Asha Z"), person("mira"))  # one of them is new
+    assert not refused["ok"] and "Too many" in refused["summary"]
+    waiting = session.http.get(f"/owner/clients/{shop['id']}/people-proposals").json()
+    assert sorted(p["name"] for p in waiting) == ["Asha K", "Ravi"]
+
+
+def test_people_proposed_at_once_keep_to_the_limit(
+    session: Session, shop: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(client_setup, "MAX_PEOPLE_WAITING", 1)
+    slowly(monkeypatch)
+
+    def propose(who: str) -> bool:
+        said = session.call("propose_people", client_id=shop["id"], people=[person(who)])
+        return said["ok"]
+
+    with ThreadPoolExecutor(2) as pool:
+        assert sorted(pool.map(propose, ("asha", "ravi"))) == [False, True]
+    assert len(session.http.get(f"/owner/clients/{shop['id']}/people-proposals").json()) == 1
 
 
 def test_email_is_said_to_work_or_wait(session: Session, shop: dict[str, Any]) -> None:

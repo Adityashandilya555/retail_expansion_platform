@@ -270,10 +270,12 @@ def test_a_region_a_lookup_fills_counts_before_the_form_is_sent(world: World) ->
         "insert into app.list_rows (list_key, values) values ('cities', %s::jsonb) returning id",
         json.dumps({"name": "Kolkata", "zone": "east"}),
     )[0][0]
-    typed = ["zone:", f"city:{row}"]
-    assert world.listed("lead", flow="launch", typed=typed) == ({"east1", "cfo"}, None)
-    gone = ["zone:", f"city:{uuid.uuid4()}"]
+    assert world.listed("lead", flow="launch", typed=f"city:{row}") == ({"east1", "cfo"}, None)
+    gone = f"city:{uuid.uuid4()}"
     assert world.listed("lead", flow="launch", typed=gone) == ({"cfo"}, "Zone")
+    # a rule hides Zone: the form says it is empty, and the submit clears what the city fills in
+    hidden = ["zone:", f"city:{row}"]
+    assert world.listed("lead", flow="launch", typed=hidden) == ({"cfo"}, "Zone")
     world.start(zone=None, city={"id": str(row)}, lead=world.id("east1"))
 
 

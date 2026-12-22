@@ -314,5 +314,51 @@ def test_a_long_group_ends_with_how_many_more_and_fits_a_tool_result(
     more = len(draft["fields"]) - draft_diff.MAX_LINES
     assert forms.lines[-1].startswith("and ") and str(more) in forms.lines[-1]
     assert "fields" in tools._diff_data(found)
-    monkeypatch.setattr(tools, "MAX_DATA", 100)
-    assert list(tools._diff_data(found)) == ["groups"]  # the words stay whole, the keys go
+    size = len(json.dumps({"groups": [g.model_dump() for g in found.groups]}))
+    monkeypatch.setattr(tools, "MAX_DATA", size)
+    data = tools._diff_data(found)  # the words stay whole, the keys go
+    assert data == {"groups": [g.model_dump() for g in found.groups]}
+
+
+def test_a_long_diff_in_another_script_keeps_its_groups_in_a_tool_result() -> None:
+    """Each letter is six characters of JSON: 25 lines a group are too many."""
+    draft = template()
+    for f in draft["fields"].values():
+        f["label"] = "दुकान का पता " * 15
+    draft["org"]["departments"] = [
+        d
+        | {
+            "name": "विभाग " * 25 + str(i),
+            "levels": [lv | {"name": "स्तर " * 30} for lv in d["levels"]],
+        }
+        for i, d in enumerate(draft["org"]["departments"])
+    ]
+    for stage in draft["flows"][0]["stages"]:
+        stage["name"] = "चरण " * 40
+        for t in (t for t in stage["tasks"] if "name" in t):
+            t["name"] = "काम " * 40
+    found = drafts.diff(template(), draft)
+    data = tools._diff_data(found)
+    assert len(json.dumps(data)) <= tools.MAX_DATA
+    assert [g["key"] for g in data["groups"]] == [g.key for g in found.groups]
+    every = draft_diff.compare(*(m.WorkflowV1.model_validate(d) for d in (template(), draft)))
+    for g in data["groups"]:
+        *told, last = g["lines"]
+        left = int(last.split()[1]) if last.startswith("and ") else 0
+        assert len(told) + (left or 1) == len(every[g["key"]]), g["key"]
+
+
+def test_a_manager_and_an_empty_field_read_as_what_they_mean() -> None:
+    words = draft_diff.Words(draft_diff._read(m.WorkflowV1.model_validate(template())))
+    city = template()["fields"]["city"]["label"]
+
+    def rule(**leaf: Any) -> str:
+        return words.spoken(m.FieldCondition.model_validate({"field": "city", **leaf}))
+
+    assert words.spoken(m.ManagerApprover(manager_of="initiator")) == "the manager of the initiator"
+    assert words.spoken(m.ManagerApprover(manager_of="city")) == (
+        f"the manager of the person in {city}"
+    )
+    assert rule(op="is_empty") == f"{city} is empty"
+    assert rule(op="is_set") == f"{city} is filled"
+    assert rule(op="not_in", value=["a_b", "c"]) == f"{city} is none of a_b, c"

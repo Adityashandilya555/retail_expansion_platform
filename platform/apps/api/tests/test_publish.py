@@ -33,7 +33,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from zm_api import clients as clients_mod
 from zm_api import secrets
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
-from zm_api.errors import Conflict
+from zm_api.errors import Conflict, ServiceUnavailable
 from zm_api.main import create_app
 from zm_api.operaton import OperatonError
 from zm_api.publish import RELEASE_RESOURCE, publish
@@ -436,6 +436,36 @@ def test_with_the_sandbox_down_a_live_client_publishes_only_with_a_reason_the_lo
         assert any("engine check was skipped" in w for w in done.json()["warnings"])
         [release] = api.get(client, headers=owner).json()["releases"]
     assert (release["version"], release["engine_check_skipped"]) == (1, "Launch is today")
+
+
+def test_a_release_the_log_cant_keep_isnt_live_and_the_retry_is_checked_itself(
+    clients: Clients, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 531: published without the check, its reason must never be lost with the log row."""
+
+    class Down:
+        def begin(self) -> None:
+            raise OSError("the platform database is down")
+
+    async def go() -> tuple[int, Any, list[dict]]:
+        async with Stack(clients) as stack:
+            ctx = await stack.ctx("qsr")
+            await seed_draft(ctx, "qsr")
+            monkeypatch.delenv("SANDBOX_OPERATON_URL", raising=False)
+            with pytest.raises(ServiceUnavailable, match="publish again"):
+                await publish(ctx, Down(), clients.owner, without_sandbox="Launch is today")  # type: ignore[arg-type]
+            [(live,)] = vault_sql("qsr", "select count(*) from app.releases")
+            done = await publish(ctx, stack.platform(), clients.owner, without_sandbox="Still down")
+            logged = await platform_sql(
+                "select version, engine_check_skipped from platform.releases where client_id = :c",
+                c=clients.ids["qsr"],
+            )
+            return live, done, logged
+
+    live, done, logged = asyncio.run(go())
+    assert live == 0
+    assert (done.version, done.created) == (1, True)
+    assert logged == [{"version": 1, "engine_check_skipped": "Still down"}]
 
 
 def test_concurrent_publishes_make_one_release(clients: Clients) -> None:

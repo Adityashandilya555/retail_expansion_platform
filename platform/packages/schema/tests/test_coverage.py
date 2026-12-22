@@ -5,6 +5,7 @@ flow's list page, case page and nav item, department pages, Home's hero, statuse
 
 import copy
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -607,17 +608,60 @@ def test_a_step_whose_field_may_be_empty_may_reach_nobody(full: dict[str, Any]) 
     (gap,) = gaps(full, "step_holder")
     assert gap.path.endswith("tasks[0].performer") and "no form asks for 'owner'" in gap.message
     full["forms"][start]["sections"][0]["rows"].append([{"field": "owner"}])
+    assert gaps(full, "step_holder") == []  # the start form refuses it empty
+    section = full["forms"][start]["sections"][0]
+    section["hidden_below_level"] = {"department": "admin", "level": 2}  # not on everyone's form
     assert "make it required" in gaps(full, "step_holder")[0].message
-    full["fields"]["owner"]["required"] = True
-    assert gaps(full, "step_holder") == []
-    full["fields"]["owner"].pop("required")
+    del section["hidden_below_level"]
     task["performer"] = {"initiator": True}
     task["sla"] = {"due": "P1D", "escalate": [{"after": "P2D", "to": {"from_field": "owner"}}]}
     assert gaps(full, "step_holder") == []
-    assert [g.severity for g in gaps(full, "deadline_nobody")] == ["warning"]
+    (gap,) = gaps(full, "deadline_nobody")  # no form asks for it on an escalation's behalf
+    assert gap.severity == "warning" and "make it required" in gap.message
     task["approval"] = {"chain": [{"approver": {"from_field": "owner"}}]}
+    assert gaps(full, "deadline_nobody") == gaps(full, "approver_holder") == []
+    full["fields"]["owner"]["hidden"] = True
     (gap,) = gaps(full, "approver_holder")
     assert gap.severity == "error" and "approval 1" in gap.message
+
+
+def test_a_step_reads_only_a_field_asked_for_before_it() -> None:
+    """A later form, one in a lane beside it, or one no step uses fills nothing in time."""
+
+    def step(key: str, form: str | None = None, **more: Any) -> dict[str, Any]:
+        who = {"performer": {"initiator": True}} | more
+        return {"id": key, "name": key.title(), **who} | ({"form": form} if form else {})
+
+    own = {"performer": {"from_field": "owner"}}
+    ask, do = step("ask", "pick"), step("act", **own)
+    doc = template("blank")
+    doc["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    doc["forms"]["pick"] = {"sections": [
+        {"key": "who", "title": "Who", "rows": [[{"field": "owner"}]]}]}  # fmt: skip
+    first, department = doc["flows"][0]["stages"], doc["org"]["departments"][0]["key"]
+
+    def stage(key: str, *tasks: Any, after: Sequence[Any] = ()) -> dict[str, Any]:
+        return {"key": key, "name": key.title(), "department": department, "after": [*after],
+                "tasks": [*tasks]}  # fmt: skip
+
+    def late(*stages: Any, sub: Any = None) -> bool:
+        first[:] = stages
+        doc["subflows"] = {"shared": {"name": "Shared", "stages": sub}} if sub else {}
+        WorkflowV1.model_validate(doc, context={"structural_only": True})
+        found = gaps(doc, "step_holder")
+        assert all("no form asks for 'owner' before it" in g.message for g in found)
+        return bool(found)
+
+    assert late(stage("one", do))  # nothing uses the form
+    assert late(stage("one", do, ask))
+    assert not late(stage("one", ask, do))
+    assert late(stage("one", {"key": "both", "lanes": [[ask], [do]]}))
+    assert not late(stage("one", {"key": "both", "lanes": [[ask], [step("x")]]}, do))
+    assert late(stage("one", ask), stage("two", do))  # at the same time
+    assert not late(stage("one", ask), stage("two", do, after=["one"]))
+    shared = {"use": "shared", "key": "us"}
+    assert late(stage("one", ask), shared, sub=[stage("two", do)])
+    assert not late(stage("one", ask), shared | {"after": ["one"]}, sub=[stage("two", do)])
 
 
 def test_a_case_page_has_a_place_for_what_people_do(full: dict[str, Any]) -> None:
