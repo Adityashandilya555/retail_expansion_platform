@@ -366,7 +366,12 @@ async def _set_roles(conn: AsyncConnection, user_id: UUID, roles: list[str]) -> 
 
 
 async def invite(
-    ctx: ClientContext, body: UserIn, *, admin: bool = False, roles: list[str] | None = None
+    ctx: ClientContext,
+    body: UserIn,
+    *,
+    admin: bool = False,
+    roles: list[str] | None = None,
+    renew: bool = True,
 ) -> InviteOut:
     """An `invited` person with their memberships and a one-time invite, whose link goes back to
     the inviter and, sealed, to the worker to email. Someone invited who never accepted gets this
@@ -376,7 +381,8 @@ async def invite(
     `admin` is the owner's route: only it may invite or re-invite a client admin. Otherwise a
     client admin could renew another admin's pending invite and accept it as them (403). The
     answer is built before the commit, so a new link is never committed without being returned.
-    `roles` (a proposal the owner confirmed, issue 559) are set with the memberships.
+    `roles` (a proposal the owner confirmed, issue 559) are set with the memberships. Without
+    `renew`, a pending invite is a 409 like anyone else here.
 
     While the client is a rehearsal (issue 358) the person is created `active` and `rehearsal`, with
     the client's test password, mirrored into Operaton at once, and gets no invite or link.
@@ -394,10 +400,10 @@ async def invite(
                     "insert into app.users (email, name, is_client_admin) values (:e, :n, :a)"
                     " on conflict (email) do update set name = excluded.name,"
                     " is_client_admin = app.users.is_client_admin or excluded.is_client_admin"
-                    " where app.users.status = 'invited' and (:a or not app.users.is_client_admin)"
-                    " returning id"
+                    " where :renew and app.users.status = 'invited'"
+                    " and (:a or not app.users.is_client_admin) returning id"
                 ),
-                {"e": body.email, "n": body.name, "a": admin},
+                {"e": body.email, "n": body.name, "a": admin, "renew": renew},
             )
         ).scalar_one_or_none()
         if user_id is None:
@@ -407,7 +413,7 @@ async def invite(
                     {"e": body.email},
                 )
             ).scalar()
-            if held_by_admin and not admin:
+            if held_by_admin and not admin and renew:
                 raise Forbidden("Only the platform owner can invite or re-invite a client admin")
             raise Conflict(
                 "Email taken",
