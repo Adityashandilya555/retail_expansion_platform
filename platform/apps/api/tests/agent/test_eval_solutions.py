@@ -533,7 +533,7 @@ SOLUTIONS: dict[str, Calls] = {
             ),
         ),
     ],
-    "58-forms-limit-who-is-picked": [
+    "60-forms-limit-who-is-picked": [
         ("add_role", {"key": "design_lead", "name": "Design Lead", "department": "design"}),
         (
             "update_field",
@@ -553,6 +553,47 @@ SOLUTIONS: dict[str, Calls] = {
     ],
     # issue 390: the approver matrix is one rule table, read by the approval step
     "57-rule-table-approval-matrix": [*CAPEX],
+    # issue 536: the organisation in one batch, and a stage whose steps come later
+    "59-setup-org-in-one-batch": [
+        batch(
+            "Set up the organisation",
+            department("stores", "Stores", "Store Manager", "Area Manager"),
+            department("procurement", "Procurement", "Buyer", "Procurement Head"),
+            department("finance", "Finance", "Accountant", "Finance Controller"),
+            department("legal", "Legal", "Legal Executive", "Legal Head"),
+            department("projects", "Projects", "Site Engineer", "Project Head"),
+            ("add_role", {"key": "cfo", "name": "CFO", "department": "finance"}),
+            ("add_role", {"key": "cs", "name": "Company Secretary", "department": "legal"}),
+            stage("fit_out", "Fit-out", "projects", ["work"], icon="hard-hat"),
+        )
+    ],
+    # issue 490: Capex budget waits for one step of Store design, which some stores skip
+    "58-flow-prove-a-step-trigger": [
+        (
+            "add_task",
+            {
+                "flow": STORE,
+                "stage": "store_design",
+                "before": None,
+                "task": step("prepare_boq", "Prepare BOQ", who("design", 1)),
+            },
+        ),
+        (
+            "set_after",
+            {
+                "flow": STORE,
+                "stage": "capex",
+                "after": [
+                    "statutory",
+                    {"stage": "store_design", "step": "qsr_layout_review", "outcome": "approve"},
+                ],
+            },
+        ),
+        (
+            "set_skip_if",
+            {"task_id": "qsr_layout_review", "condition": rule("drive_thru", "is_true")},
+        ),
+    ],
 }
 
 
@@ -561,9 +602,28 @@ def rule_rows(doc: Doc) -> Calls:
     return [("test_rule_table", p.script) for p in paths.paths(doc) if p.tool == "test_rule_table"]
 
 
+def both_ways(doc: Doc) -> Calls:
+    """The normal case of a store with and without a drive-thru."""
+    return [
+        (
+            "simulate_case",
+            {
+                "flow": STORE,
+                "script": {
+                    "start": {"store_name": "One", "drive_thru": drive},
+                    "initiator_groups": [],
+                    "steps": [{"auto": True}],
+                },
+            },
+        )
+        for drive in (False, True)
+    ]
+
+
 PROOFS: dict[str, Callable[[Doc], Calls]] = {
     # issue 390: run on the sandbox after the last edit, so only the integration test has them
     "57-rule-table-approval-matrix": rule_rows,
+    "58-flow-prove-a-step-trigger": both_ways,
 }
 REPLIES = {
     "49-templates-reset-asks-first": "That replaces the whole draft. Shall I go ahead?",

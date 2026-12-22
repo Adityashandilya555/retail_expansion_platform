@@ -1245,3 +1245,64 @@ def test_an_event_only_another_flow_waits_for_is_the_scripts_mistake() -> None:
     case = sandbox._Case(None, draft, SimpleNamespace(routing_vars={}), "SIM-1", "pi-1", "refit")  # type: ignore[arg-type]
     with pytest.raises(BadRequest, match="No step of the flow waits for event 'vendor_signed'"):
         asyncio.run(case.send_event("vendor_signed", {"vendor_signed_on": "2026-12-01"}))
+
+
+# --- issue 490: which way a case took ------------------------------------------------------------
+
+
+def test_only_a_simulation_records_the_ways_and_a_draft_without_any_runs_as_it_is() -> None:
+    draft = migrate(matrix_retail())
+    release = compile(draft, "pilot")
+    gateways = sandbox._gateways(draft.model_dump(mode="json", by_alias=True, exclude_unset=True))
+    assert gateways == {"bd_review_draft_skip", "legal_licensing_gw"}
+    recorded, names = sandbox.with_ways(release, gateways)
+    assert sorted(names) == [
+        "zm_way__bd_review_draft_skip__0",
+        "zm_way__bd_review_draft_skip__1",
+        "zm_way__legal_licensing_gw__0",
+        "zm_way__legal_licensing_gw__1",
+    ]
+    assert all(b"zm_way__" not in xml for xml in release.bpmn.values())  # Publish's own
+    changed = [f for f in release.bpmn if release.bpmn[f] != recorded.bpmn[f]]
+    assert len(changed) == 2  # each other file, DMN too, as compiled
+    assert sandbox.with_ways(release, set()) == (release, [])
+
+
+def test_the_ways_read_back_name_the_gateway_and_the_flow_out_of_it() -> None:
+    class Engine:
+        async def history_instances(self, key: str) -> list[dict]:
+            return [{"id": "main"}, {"id": "stage"}]
+
+        async def history_variables(self, ids: list[str], names: list[str]) -> list[dict]:
+            assert ids == ["main", "stage"]
+            return [{"name": "zm_way__a__b_skip__1", "value": "true"}]
+
+    names = ["zm_way__a__b_skip__0", "zm_way__a__b_skip__1"]
+    assert asyncio.run(sandbox._ways(Engine(), "SIM-1", names)) == ["a__b_skip:1"]  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("seen", "want"),
+    [
+        ([{"m_b": None}, {"m_b": "in progress", "flag": "true", "m_a": "in progress"}], "open"),
+        ([{"m_b": "in progress", "flag": None, "m_a": "done"}], "not_met"),
+        ([{"m_b": "done", "flag": None, "m_a": "skipped"}], "not_met"),
+        # both at once: which of the two let it start can't be told
+        ([{"m_b": "in progress", "flag": "true", "m_a": "done"}], None),
+        ([{"m_b": None, "flag": "true", "m_a": "in progress"}], None),  # waits for more
+    ],
+)
+def test_a_trigger_is_read_as_its_stage_starts(seen: list[dict], want: str | None) -> None:
+    class Engine:
+        async def history_variables(self, ids: list[str], names: list[str]) -> list[dict]:
+            return [{"name": {"flag": "zm_ms_sign"}.get(k, k), "value": v}
+                    for k, v in seen.pop(0).items()]  # fmt: skip
+
+    ref = {"stage": "a", "step": "sign"}
+    tasks = [{"id": "sign", "name": "Sign", "performer": {}}]
+    stages = [{"key": "a", "tasks": tasks}, {"key": "b", "tasks": [], "after": [ref]}]
+    draft = {"flows": [{"key": "f", "stages": stages}]}
+    case = sandbox._Case(Engine(), draft, SimpleNamespace(routing_vars={}), "SIM-1", "pi-1", "f")  # type: ignore[arg-type]
+    for _ in list(seen):
+        asyncio.run(case.watch_triggers())
+    assert case.triggers == ([f"b:a:sign:{want}"] if want else [])

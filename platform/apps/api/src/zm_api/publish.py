@@ -209,6 +209,13 @@ def _compile(
     owner's migration decisions (#66), which a compatible type change waits for (None: don't
     wait, as preview doesn't); `gaps`: refuse the coverage errors too (#350), as Publish does
     (the sandbox tools compile a draft whose pages aren't done yet)."""
+    if empty := drafts.empty_errors(draft):  # before migrate, whose message is pydantic's
+        raise UnprocessableContent(
+            "The draft can't be published or run yet: "
+            + "; ".join(e.message for e in empty[:5])
+            + (f"; and {len(empty) - 5} more" if len(empty) > 5 else ""),
+            errors=drafts._errors(empty),
+        )
     try:
         wf = migrate(draft)
         release = compile(wf, slug)

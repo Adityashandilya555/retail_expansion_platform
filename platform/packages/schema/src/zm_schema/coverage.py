@@ -43,6 +43,7 @@ RULE_PHASE: dict[str, int] = {
     "brief_open": 1,
     "flow_statuses": 2,
     "list_sources": 3,
+    "empty_stage": 3,
     "condition_matrix": 4,
     "flow_list_page": 6,
     "flow_case_page": 6,
@@ -121,6 +122,7 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         *_home_hero(doc),
         *_flow_statuses(doc),
         *_list_sources(doc),
+        *_empty_stages(doc),
         *_condition_matrix(doc),
         *_brief_open(doc),
         *(_paths_proved(doc, proved) if proved is not None else ()),
@@ -381,6 +383,32 @@ def _list_sources(doc: Doc) -> Iterator[Gap]:
                     f"field '{fid}' reads list '{name}', which doesn't exist",
                     "add_list",
                 )
+
+
+def _empty_stages(doc: Doc) -> Iterator[Gap]:
+    """`empty_stage` (issue 536): a flow with no stage, or a stage with no step yet. A draft may
+    hold one while it is built; it stops the Steps phase and Publish."""
+    for fi, flow in _flows(doc):
+        if flow.get("stages") == []:
+            yield Gap(
+                "empty_stage",
+                "error",
+                join("flows", fi),
+                f"flow '{flow.get('key')}' has no stages yet",
+                "add_stage",
+            )
+        for si, stage in enumerate(_list(flow.get("stages"))):
+            if isinstance(stage, Mapping) and "use" not in stage and stage.get("tasks") == []:
+                yield _no_steps(join("flows", fi, "stages", si), stage, "add_task")
+    for key, sub in _dict(doc.get("subflows")).items():
+        for si, stage in enumerate(_list(_dict(sub).get("stages"))):
+            if isinstance(stage, Mapping) and stage.get("tasks") == []:
+                # add_task doesn't reach inside a sub-flow
+                yield _no_steps(join("subflows", key, "stages", si), stage, "update_subflow")
+
+
+def _no_steps(path: str, stage: Mapping[str, Any], tool: str) -> Gap:
+    return Gap("empty_stage", "error", path, f"stage '{stage.get('key')}' has no steps yet", tool)
 
 
 def _names(keys: list[Any]) -> str:

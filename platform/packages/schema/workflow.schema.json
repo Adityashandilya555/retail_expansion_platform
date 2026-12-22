@@ -2027,6 +2027,7 @@
           "$ref": "#/$defs/Start"
         },
         "stages": {
+          "description": "Empty only in a draft (issue 536): Publish refuses a flow with no stage.",
           "items": {
             "oneOf": [
               {
@@ -2037,7 +2038,6 @@
               }
             ]
           },
-          "minItems": 1,
           "type": "array"
         },
         "repair_by": {
@@ -4613,6 +4613,7 @@
           "type": "array"
         },
         "tasks": {
+          "description": "Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none.",
           "items": {
             "oneOf": [
               {
@@ -4641,7 +4642,6 @@
               }
             ]
           },
-          "minItems": 1,
           "type": "array"
         },
         "sla_days": {

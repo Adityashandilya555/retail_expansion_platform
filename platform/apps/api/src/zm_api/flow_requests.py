@@ -269,12 +269,13 @@ class FlowCopy:
 
 def problems(state: State) -> list[FieldError]:
     """What the changes break that the live release didn't. Each edit was checked when it was made;
-    this matters once a newer release is under them."""
+    this matters once a newer release is under them. And what they left empty (issue 536): a copy
+    may hold a stage with no step while it is drawn, a request may not."""
     try:
         drafts.patched(state.live.doc, state.patch, state.live.published)
     except UnprocessableContent as e:
         return list(e.errors or [FieldError(path="", message=e.detail or "It isn't valid")])
-    return []
+    return drafts._errors(drafts.empty_errors(state.doc))
 
 
 async def call(
