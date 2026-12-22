@@ -309,6 +309,10 @@ class HoldControl(_Model):
     who: list[ControlPerformer] = Field(min_length=1)
 
 
+class CloseControl(_Model):
+    who: list[ControlPerformer] = Field(min_length=1)
+
+
 class FlowControls(_Model):
     """What may be done to a running case besides its steps (issue 220); unset: nothing."""
 
@@ -316,6 +320,10 @@ class FlowControls(_Model):
     """Ends the case as `withdrawn`: every open task goes."""
     hold: HoldControl | None = None
     """Pauses the case (its tasks can't be done and its timers wait) until resumed."""
+    close: CloseControl | None = None
+    """Who of the client may close a case, always with a reason (issue 526): it ends as `closed`.
+    Read from the live release for every running case. Unset: only platform owners, who always
+    may."""
 
 
 def _escalate_target_tag(v: Any) -> str | None:
@@ -1407,7 +1415,7 @@ class Flow(_Model):
     statuses: list[StatusDef] = []
     """The business statuses a case of this flow passes through, set by `sets_status` (#231)."""
     controls: FlowControls | None = None
-    """Withdraw and hold a running case (issue 220). Unset: neither."""
+    """Withdraw, hold and close a running case (issue 220, issue 526). Unset: none of them."""
     notify: list[NotifyRule] | None = None
     """Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
     app, approved and rejected to the initiator by email, escalated to its targets in the app);

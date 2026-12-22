@@ -306,7 +306,7 @@ export interface Flow {
    */
   statuses?: StatusDef[];
   /**
-   * Withdraw and hold a running case (issue 220). Unset: neither.
+   * Withdraw, hold and close a running case (issue 220, issue 526). Unset: none of them.
    */
   controls?: FlowControls | null;
   /**
@@ -1338,6 +1338,12 @@ export interface FlowControls {
    * Pauses the case (its tasks can't be done and its timers wait) until resumed.
    */
   hold?: HoldControl | null;
+  /**
+   * Who of the client may close a case, always with a reason (issue 526): it ends as `closed`.
+   * Read from the live release for every running case. Unset: only platform owners, who always
+   * may.
+   */
+  close?: CloseControl | null;
 }
 export interface WithdrawControl {
   /**
@@ -1350,6 +1356,15 @@ export interface WithdrawControl {
   reason_required?: boolean;
 }
 export interface HoldControl {
+  /**
+   * @minItems 1
+   */
+  who: [
+    LevelPerformer | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+  ];
+}
+export interface CloseControl {
   /**
    * @minItems 1
    */

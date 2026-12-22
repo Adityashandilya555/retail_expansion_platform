@@ -44,6 +44,7 @@ RULE_PHASE: dict[str, int] = {
     "flow_statuses": 2,
     "list_sources": 3,
     "condition_matrix": 4,
+    "flow_exits": 4,
     "flow_list_page": 6,
     "flow_case_page": 6,
     "department_page": 6,
@@ -120,6 +121,7 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         *_department_pages(doc),
         *_home_hero(doc),
         *_flow_statuses(doc),
+        *_flow_exits(doc),
         *_list_sources(doc),
         *_condition_matrix(doc),
         *_brief_open(doc),
@@ -363,6 +365,21 @@ def _flow_statuses(doc: Doc) -> Iterator[Gap]:
                 path,
                 f"flow '{key}' has statuses but nothing sets them",
                 "set_sets_status",
+            )
+
+
+def _flow_exits(doc: Doc) -> Iterator[Gap]:
+    """`flow_exits` (#526): each flow lets someone of the client withdraw or close a case."""
+    for fi, flow in _flows(doc):
+        controls = _dict(flow.get("controls"))
+        if controls.get("withdraw") is None and controls.get("close") is None:
+            yield Gap(
+                "flow_exits",
+                "warning",
+                join("flows", fi),
+                f"flow '{flow.get('key')}' has no way to withdraw or close a case: only a"
+                " platform owner can end one",
+                "set_flow_controls",
             )
 
 

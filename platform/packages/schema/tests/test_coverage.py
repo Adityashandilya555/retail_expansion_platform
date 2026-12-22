@@ -48,6 +48,7 @@ def full() -> dict[str, Any]:
     flow = doc["flows"][0]
     flow["statuses"] = [{"key": "open", "label": "Open"}]
     flow["stages"][0]["sets_status"] = {"start": "open"}
+    flow["controls"] = {"close": {"who": [{"initiator": True}]}}
     WorkflowV1.model_validate(doc)
     assert coverage(doc) == [], coverage(doc)
     return doc
@@ -554,3 +555,15 @@ def test_a_client_sets_its_own_matrix_thresholds(
     doc["checks"] = {"condition_matrix": setting}
     Checks.model_validate(doc["checks"])  # the setting itself is valid
     assert bool(gaps(doc, "condition_matrix")) is warns
+
+
+def test_a_flow_nobody_can_withdraw_or_close_a_case_of_warns(full: dict[str, Any]) -> None:
+    """Issue 526: either control is a way out; hold alone isn't."""
+    who = {"who": [{"initiator": True}]}
+    full["flows"][0]["controls"] = {"withdraw": who}
+    assert gaps(full, "flow_exits") == []
+    full["flows"][0]["controls"] = {"hold": who}
+    [gap] = gaps(full, "flow_exits")
+    assert (gap.severity, gap.path, gap.tool) == ("warning", "flows[0]", "set_flow_controls")
+    del full["flows"][0]["controls"]
+    assert len(gaps(full, "flow_exits")) == 1

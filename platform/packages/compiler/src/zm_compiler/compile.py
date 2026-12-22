@@ -1624,4 +1624,9 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
         process_keys=keys,
         subflow_keys=subflow_keys,
         unique={f.key: [r.model_dump(mode="json") for r in f.unique] for f in wf.flows if f.unique},
+        close={
+            f.key: f.controls.close.model_dump(mode="json")
+            for f in wf.flows
+            if f.controls and f.controls.close
+        },
     )
