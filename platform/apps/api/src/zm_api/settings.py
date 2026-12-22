@@ -79,9 +79,9 @@ def log_level() -> str:
 
 def sandbox_operaton() -> tuple[str, tuple[str, str]] | None:
     """`SANDBOX_OPERATON_URL` (its engine-rest base), `SANDBOX_OPERATON_USER` and
-    `SANDBOX_OPERATON_PASSWORD`: the shared engine drafts are tried on (#226); None while the URL
-    isn't set."""
-    url = os.environ.get("SANDBOX_OPERATON_URL")
-    if not url:
-        return None
-    return url, (_required("SANDBOX_OPERATON_USER"), _required("SANDBOX_OPERATON_PASSWORD"))
+    `SANDBOX_OPERATON_PASSWORD`: the shared engine drafts are tried on (#226); None while any of
+    them isn't set, which `next_steps` and Publish then report (#531)."""
+    url, user, password = (
+        os.environ.get(f"SANDBOX_OPERATON_{name}") for name in ("URL", "USER", "PASSWORD")
+    )
+    return (url, (user, password)) if url and user and password else None
