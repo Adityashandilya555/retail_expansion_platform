@@ -15,7 +15,7 @@ import httpx
 import pytest
 import respx
 
-from zm_api import publish, sandbox
+from zm_api import cli, publish, sandbox
 from zm_api.errors import BadRequest, ServiceUnavailable
 from zm_api.operaton import OperatonClient, OperatonError
 from zm_compiler import compile, event_message
@@ -448,8 +448,9 @@ def test_explain_says_what_a_connector_does() -> None:
         {"side_effect": httpx.ConnectError("down")},
         {"side_effect": httpx.ReadTimeout("slow")},
         {"return_value": httpx.Response(401, json={"type": "X", "message": "no"})},
+        {"return_value": httpx.Response(404)},
     ],
-    ids=["down", "slow", "bad credentials"],
+    ids=["down", "slow", "bad credentials", "no engine at the URL"],
 )
 def test_a_sandbox_that_cant_answer_is_said_so(engine: None, answer: dict[str, Any]) -> None:
     respx.get(f"{BASE}/deployment").mock(**answer)
@@ -458,6 +459,21 @@ def test_a_sandbox_that_cant_answer_is_said_so(engine: None, answer: dict[str, A
     with pytest.raises(sandbox.Unavailable, match="isn't answering"):
         run(sandbox.check_release("pilot", release()))
     assert run(sandbox.unavailable()) == sandbox.DOWN
+
+
+@pytest.mark.parametrize("name", ["URL", "USER", "PASSWORD"])
+def test_a_half_set_sandbox_is_not_set_up(
+    engine: None, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    monkeypatch.delenv(f"SANDBOX_OPERATON_{name}")
+    assert run(sandbox.unavailable()) == sandbox.UNSET
+
+
+def test_the_cli_refuses_a_blank_reason(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.main(["drafts", "publish", "--client", "pilot", "--without-sandbox", "  "])
+    assert "invalid reason value" in capsys.readouterr().err
+    assert cli.reason(" Launch is today ") == "Launch is today"
 
 
 @respx.mock
