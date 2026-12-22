@@ -31,8 +31,7 @@ export default function MissingDetailsPage() {
   });
   const files = useMemo(() => fileApi(api, { missing_details: id }), [id]);
   const checkUnique = useMemo(() => uniqueChecker(api, { missing_details: id }), [id]);
-  const flow = found.data?.flow;
-  const loadPeople = useMemo(() => (flow ? peopleLoader(api, { flow }) : undefined), [flow]);
+  const loadPeople = useMemo(() => peopleLoader(api, { missing_details: id }), [id]);
   if (found.isPending) return null;
   if (found.isError) return <Alert title="These details aren't asked of you.">They may have been filled in already, or given to someone else.</Alert>;
   const r = found.data;

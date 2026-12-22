@@ -13,7 +13,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from zm_schema import audience, catalogue, formula
+from zm_schema import audience, catalogue, formula, page_names, picks
 from zm_schema import rules as rule_tables
 from zm_schema.blocks import FOR_EACH_TYPES, count_var
 from zm_schema.conditions import (
@@ -39,6 +39,7 @@ from zm_schema.models import (
     AnyOf,
     Approval,
     ApprovalStep,
+    BlockRef,
     Condition,
     Decision,
     DeptLevel,
@@ -50,11 +51,13 @@ from zm_schema.models import (
     FieldValidate,
     Flow,
     ForEachBlock,
+    Form,
     InitiatorAtLeastRule,
     InitiatorInRule,
     InitiatorPerformer,
     Integration,
     IntegrationStep,
+    Kpi,
     LegacyRule,
     LevelPerformer,
     ListSource,
@@ -62,8 +65,11 @@ from zm_schema.models import (
     NotOf,
     OpensStep,
     OutcomeRule,
+    Page,
     Parallel,
     PeopleFromFieldPerformer,
+    PickFrom,
+    PickRole,
     PriorityRule,
     RegionApprover,
     RejectTo,
@@ -370,68 +376,60 @@ def ancestors(graph: dict[str, set[str]], key: str) -> set[str]:
     return seen
 
 
-def _case_block_stages(
-    block: str, props: dict[str, Any], flow_stages: dict[str, list[str]]
+def _known_in_flow(doc: WorkflowV1, flow: Flow) -> dict[str, list[str]]:
+    """What a page's blocks may name of `flow`, by kind (`page_names.IN_FLOW`), as the shell gets
+    it (zm_api.ui). An unknown start form is reported on the flow, so its kinds are left out."""
+    stages = flat_stage_models(doc, flow)
+    known = {"stage": [s.key for s in stages], "status": [s.key for s in flow.statuses]}
+    start = doc.forms.get(flow.start.form)
+    if start is None:
+        return known
+    steps = [doc.forms.get(t.form or "") for s in stages for t, _, _ in stage_tasks(s, "")]
+
+    def placed(form: Form | None, *types: str) -> list[str]:
+        cells = [c.field for s in (form.sections if form else []) for r in s.rows for c in r]
+        return [f for f in cells if not types or (f in doc.fields and doc.fields[f].type in types)]
+
+    return {
+        **known,
+        "start_field": placed(start),
+        "start_date": placed(start, "date"),
+        "start_section": [s.key for s in start.sections],
+        "document": [f for form in (start, *steps) for f in placed(form, "document")],
+    }
+
+
+def _unknown_names(
+    ref: BlockRef,
+    page: Page,
+    in_doc: Mapping[str, Iterable[str]],
+    in_flow: Mapping[str, Mapping[str, Iterable[str]]],
 ) -> Iterator[tuple[str, str]]:
-    """(path under `props`, message) for each stage a kpi_strip tile or a case_table (its `stages`
-    and, from v2, its `tabs`, S3-36) names that isn't a stage of the block's flow: the shell would
-    show an empty tile, tab or table without telling why (#94); likewise welcome_hero's tiles and
-    trend_chart's `measure.stage_done` (S3-40). The flow is the shell's
-    (cases.tsx `flowOf`): `flow`, else the first; a
-    `flow` that names none is an error, not the first (a removed flow's blocks must not quietly
-    show another flow's cases)."""
-    if block not in ("kpi_strip", "welcome_hero", "trend_chart", "case_table") or not flow_stages:
-        return
-    flow = props.get("flow")
-    if flow is None:
-        flow = next(iter(flow_stages))
-    elif flow not in flow_stages:
-        yield "flow", f"'{flow}' is not a flow"
-        return
-    if block in ("kpi_strip", "welcome_hero"):
-        tiles = props.get("tiles", [])
-        named = [(join("tiles", i, "stage"), t.get("stage")) for i, t in enumerate(tiles)]
-    elif block == "trend_chart":
-        named = [(join("measure", "stage_done"), props["measure"].get("stage_done"))]
-    else:
-        named = [(join("stages", i), k) for i, k in enumerate(props.get("stages", []))]
-        named += [
-            (join("tabs", i, "stage"), t.get("stage")) for i, t in enumerate(props.get("tabs", []))
-        ]
-    for at, stage in named:
-        if stage is not None and stage not in flow_stages[flow]:
-            yield at, f"'{stage}' is not a stage of flow '{flow}'"
+    """(path under `props`, message) for each name in a block's props that names nothing (issue
+    469): the shell would draw an empty column, tile or tab without telling why. Of a `flow` that
+    names none only that is said, not what it lacks: the shell would show the first flow's cases
+    instead (a removed flow's blocks must not quietly do that)."""
+    flow = page_names.flow_of(ref.block, ref.props, page.flow, next(iter(in_flow), None))
+    for n in page_names.names_in(ref.block, ref.props):
+        if n.holds in page_names.IN_DOC:
+            known, what = in_doc[n.holds], page_names.IN_DOC[n.holds]
+        elif flow in in_flow and n.holds in in_flow[flow]:
+            known = in_flow[flow][n.holds]
+            what = f"{page_names.IN_FLOW[n.holds]} flow '{flow}'"
+        else:  # its flow or its flow's start form is unknown: reported there
+            continue
+        if n.name not in known:
+            hint = page_names.did_you_mean(n.name, [*known, *n.others])
+            yield join(*n.at), f"'{n.name}' is not {what}{hint}"
 
 
-def _kpi_tiles(
-    block: str, props: dict[str, Any], kpis: Mapping[str, Any]
-) -> Iterator[tuple[str, str]]:
-    """(path under `props`, message) for each `kpi` tile of a kpi_strip or welcome_hero, and a
-    trend_chart's `measure.kpi`, naming no KPI of the document (S3-41, S3-40). `kpis`: the
-    document's KPIs by key. A trend charts a monthly count: adding up a series of snapshots
-    (`open`, `overdue`) or medians (`duration`, `stage_duration`) means nothing, and a KPI
-    without `per: month` has no monthly points."""
-    if block == "trend_chart" and "kpi" in props["measure"]:
-        key = props["measure"]["kpi"]
-        kpi = kpis.get(key)
-        if kpi is None:
-            yield join("measure", "kpi"), f"'{key}' is not a KPI"
-        elif kpi.type != "count" or kpi.per != "month":
-            yield join("measure", "kpi"), f"'{key}' is not a count per month: a trend adds it up"
-        return
-    if block not in ("kpi_strip", "welcome_hero"):
-        return
-    for i, t in enumerate(props.get("tiles", [])):
-        if t.get("kind") == "kpi" and t.get("kpi") not in kpis:
-            yield join("tiles", i, "kpi"), f"'{t.get('kpi')}' is not a KPI"
-
-
-def _brand_image(props: dict[str, Any], images: set[str]) -> Iterator[tuple[str, str]]:
-    """A block's `image` names one of the brand's images (S3-39): the shell draws the look's
-    pattern for one that is missing, so a removed image is caught here, not on the page."""
-    key = props.get("image")
-    if isinstance(key, str) and key not in images:
-        yield "image", f"no brand image '{key}'"
+def _trend_kpi(ref: BlockRef, kpis: Mapping[str, Kpi]) -> Iterator[tuple[str, str]]:
+    """A trend charts a monthly count (S3-40): adding up a series of snapshots (`open`,
+    `overdue`) or medians (`duration`, `stage_duration`) means nothing, and a KPI without
+    `per: month` has no monthly points."""
+    key = ref.props["measure"].get("kpi") if ref.block == "trend_chart" else None
+    if key in kpis and (kpis[key].type != "count" or kpis[key].per != "month"):
+        yield "measure.kpi", f"'{key}' is not a count per month: a trend adds it up"
 
 
 def _case_table_twin_tabs(block: str, props: dict[str, Any]) -> Iterator[tuple[str, str]]:
@@ -450,7 +448,8 @@ def _case_table_twin_tabs(block: str, props: dict[str, Any]) -> Iterator[tuple[s
 
 
 def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
-    """Role key -> where flows use it: `start of <flow>` or `task <id>`."""
+    """Role key -> what uses it: `start of <flow>`, `task <id>` or `field <key>` (who it may
+    pick)."""
     out: dict[str, list[str]] = {}
     stages: list[Stage] = [st for sub in wf.subflows.values() for st in sub.stages]
     for flow in wf.flows:
@@ -462,14 +461,36 @@ def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
         for t, _, _ in stage_tasks(stage, ""):
             if isinstance(t.performer, RolePerformer):
                 out.setdefault(t.performer.role, []).append(f"task {t.id}")
+    for key, f in wf.fields.items():
+        for one in picks.entries(f.pick_from):
+            if isinstance(one, PickRole) and not f.hidden:
+                out.setdefault(one.role, []).append(f"field {key} (who it may pick)")
     return out
 
 
 UNREADABLE_WHY = "is an EL word or a name the engine sets"
 
 
-def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
-    errs: list[Error] = []
+def empty_errors(doc: WorkflowV1) -> list[Error]:
+    """Issue 536: each flow with no stage and each stage with no step. A draft may hold them while
+    it is built; nothing that is compiled may, since a case would have nowhere to go."""
+    errs = [
+        Error(join("flows", i, "stages"), f"flow '{flow.key}' has no stages: add at least one")
+        for i, flow in enumerate(doc.flows)
+        if not flow.stages
+    ]
+    holders = [(join("flows", i), flow.stages) for i, flow in enumerate(doc.flows)]
+    holders += [(join("subflows", key), list(sub.stages)) for key, sub in doc.subflows.items()]
+    return errs + [
+        Error(join(at, "stages", i, "tasks"), f"stage '{st.key}' has no steps: add at least one")
+        for at, stages in holders
+        for i, st in enumerate(stages)
+        if isinstance(st, Stage) and not st.tasks
+    ]
+
+
+def semantic_errors(doc: WorkflowV1, *, rules: bool = True, draft: bool = False) -> list[Error]:
+    errs: list[Error] = [] if draft else empty_errors(doc)
     err = lambda path, msg: errs.append(Error(path, msg))  # noqa: E731
     event_keys = {e.key for e in doc.events}
     event_sets = {e.key: {x.field for x in e.sets} for e in doc.events}
@@ -568,7 +589,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             err(join(p, "key"), f"duplicate region key '{rg.key}'")
         region_keys.append(rg.key)
 
-    def check_dept_level(dl: DeptLevel | LevelPerformer, path: str) -> None:
+    def check_dept_level(dl: DeptLevel | LevelPerformer | PickFrom, path: str) -> None:
         if dl.department not in levels:
             err(join(path, "department"), f"unknown department '{dl.department}'")
         elif dl.level not in levels[dl.department]:
@@ -628,14 +649,15 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 msg = f"'{a.rule}' picks an approver: give it a default row, every cell 'any'"
                 err(join(path, "rule"), msg)
 
-    def region_field_problems(key: str) -> list[str]:
-        """Issue 256: a `region_from` field is a `select` whose option ids are the region keys."""
+    def region_field_problems(key: str, *, routes: bool = True) -> list[str]:
+        """Issue 256: a `region_from` field is a `select` whose option ids are the region keys;
+        one that `routes` is read by the engine, so its name must be readable there."""
         if not region_keys:
             return ["Set regions first: org.regions is empty (set_regions)"]
         f = doc.fields.get(key)
         if f is None or f.type != "select" or f.multiple or f.options_from is not None:
             return [f"'{key}' is not a select field with its own options"]
-        if rules and key in unreadable:
+        if routes and rules and key in unreadable:
             return [f"'{key}' {UNREADABLE_WHY}: rename the field to route by it"]
         ids = [o.id for o in f.options or []]
         missing = [k for k in region_keys if k not in ids]
@@ -646,6 +668,18 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if extra:
             out.append(f"'{key}' has option(s) {', '.join(extra)} that are not regions")
         return out
+
+    def check_pick(rule: object, path: str) -> None:
+        """Issue 508: each entry names a level, a role or a region field that exists."""
+        for i, one in enumerate(picks.entries(rule)):
+            at = join(path, i) if isinstance(rule, list) else path
+            if isinstance(one, PickFrom):
+                check_dept_level(one, at)
+            elif isinstance(one, PickRole) and one.role not in role_keys:
+                err(join(at, "role"), f"role '{one.role}' is not in org.roles")
+            if key := getattr(one, "region_from", None):
+                for problem in region_field_problems(key, routes=False):
+                    err(join(at, "region_from"), problem)
 
     def check_mode(step: ApprovalStep, path: str) -> None:
         """Issue 218: `of` and `k` fit the step's mode, and several people can be asked."""
@@ -762,7 +796,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if f.pick_from is not None:
             if f.type != "user":
                 err(join(p, "pick_from"), "only a user field has pick_from")
-            check_dept_level(f.pick_from, join(p, "pick_from"))  # type: ignore[arg-type]
+            check_pick(f.pick_from, join(p, "pick_from"))
         # #53: line items' starting rows, computed formulas
         if (f.template_rows or f.seed_from) and f.type != "line_items":
             err(p, "template_rows and seed_from are for line_items fields")
@@ -1302,6 +1336,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
 
     # (error path, source field, fields filled before the step inside the sub-flow), per sub-flow
     sub_steps: dict[str, list[tuple[str, str, set[str]]]] = {}
+    picks_said: set[tuple[str, str]] = set()
 
     def check_integration(
         it: Integration, path: str, here: Flow | Subflow, before: set[str], here_key: str = ""
@@ -1859,6 +1894,42 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
 
         # `show` and rules: only fields filled earlier (start form, ancestor stages, earlier tasks
         # here; a route runs after its task, so its own form too) and outcomes decided earlier
+        def check_pick_regions(
+            form: str | None,
+            known: set[str],
+            mine: set[str],
+            here: Flow | Subflow = flow,
+            here_key: str = str(ref),
+        ) -> None:
+            """Issue 508: a person field limited to the case's region is filled once the region
+            is known: before that its entry matches nobody."""
+            for key in sorted(form_fields.get(form or "", set()) & doc.fields.keys()):
+                rule = doc.fields[key].pick_from
+                for i, one in enumerate(picks.entries(rule) if not doc.fields[key].hidden else []):
+                    read = getattr(one, "region_from", None)
+                    if read not in doc.fields or read == key:
+                        continue  # unset, or `check_pick` has said so
+                    at = join("fields", key, "pick_from", *([i] if isinstance(rule, list) else []))
+                    at = join(at, "region_from")
+                    if read in each_filled and read not in mine:
+                        msg = f"'{read}' {EACH_WHY}: it can't limit who is picked"
+                    elif read in known:
+                        continue
+                    elif not isinstance(here, Flow):  # its callers may have filled it
+                        sub_steps.setdefault(here_key, []).append((at, read, known))
+                        continue
+                    else:
+                        msg = (
+                            f"'{read}' is not filled on form '{form}' or before it, so nobody"
+                            " could be picked there: ask for it first"
+                        )
+                    if (at, msg) not in picks_said:  # several steps may use one form
+                        picks_said.add((at, msg))
+                        err(at, msg)
+
+        if isinstance(flow, Flow):
+            check_pick_regions(flow.start.form, start_fields, start_fields)
+
         def check_task(t: Task, tp: str, before: set[str], decided: set[str]) -> set[str]:
             """Checks one task's `show` and rules; returns the fields its form fills."""
             for shi, key in enumerate(t.show):
@@ -1881,6 +1952,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             if rules and due in each_filled:
                 err(join(tp, "sla.due.field"), f"'{due}' {EACH_WHY}: it can't set a due date")
             mine = form_fields.get(t.form, set()) if t.form else set()
+            check_pick_regions(t.form, before | mine, mine)
             if t.sla is not None:
                 check_sla(t.sla, join(tp, "sla"), t, None, before)
             if t.approval and t.approval.sla is not None:
@@ -2440,9 +2512,6 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         err(rp, f"{msg} always be refused: its source holds them")
 
     # ── apps: the look and each page against the UI packages (catalogue.json, #37) ──
-    flow_stages: dict[str, list[str]] = {}
-    for f in doc.flows:
-        flow_stages.setdefault(f.key, [s.key for s in flat_stage_models(doc, f)])
     ui = catalogue.load()
     if doc.apps.theme not in ui["presets"]:
         err("apps.theme", f"unknown theme preset '{doc.apps.theme}'")
@@ -2453,6 +2522,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if image.key in image_keys:
             err(join("apps.brand.images", ii, "key"), f"duplicate brand image key '{image.key}'")
         image_keys.add(image.key)
+    kpis = {k.key: k for k in doc.kpis}
+    in_flow: dict[str, dict[str, list[str]]] = {}
+    for f in doc.flows:
+        in_flow.setdefault(f.key, _known_in_flow(doc, f))
+    in_doc = {
+        "flow": list(in_flow),
+        "kpi": list(kpis),
+        "list": [x.key for x in doc.lists],
+        "image": sorted(image_keys),
+    }
     # The shell (apps/web Shell.tsx) opens `/app` on the menu's first page, routes a menu item
     # only to a non-case page, and draws a case on the first case page of its flow.
     page_keys: set[str] = set()
@@ -2470,7 +2549,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             # (who sees a case is its scope, #56)
             err(join(pp, "visible_to"), "a case page can't have visible_to: cases follow scope")
         if page.flow is not None and page.flow not in flow_keys:
-            err(join(pp, "flow"), f"unknown flow '{page.flow}'")
+            hint = page_names.did_you_mean(page.flow, flow_keys)
+            err(join(pp, "flow"), f"unknown flow '{page.flow}'{hint}")
         on = f"page '{page.key}'"
         if page.layout == "case" and page.flow is not None:
             first = case_pages.setdefault(page.flow, page.key)
@@ -2510,16 +2590,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     Draft202012Validator(m["props"]).is_valid(ref.props) for m in versions.values()
                 ):
                     for at, msg in [
-                        *_case_block_stages(ref.block, ref.props, flow_stages),
+                        # a wrong name draws an empty place, it breaks nothing: a live release
+                        # that has one keeps running (`rules=False`), its republish is refused
+                        *(_unknown_names(ref, page, in_doc, in_flow) if rules else ()),
                         *_case_table_twin_tabs(ref.block, ref.props),
-                    ]:
-                        err(
-                            join(bp, "props", at),
-                            f"{on}, region '{key}': block '{ref.block}': {msg}",
-                        )
-                    for at, msg in [
-                        *_kpi_tiles(ref.block, ref.props, {k.key: k for k in doc.kpis}),
-                        *_brand_image(ref.props, image_keys),
+                        *_trend_kpi(ref, kpis),
                     ]:
                         err(
                             join(bp, "props", at),

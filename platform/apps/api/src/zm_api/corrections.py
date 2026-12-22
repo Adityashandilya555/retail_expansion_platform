@@ -203,7 +203,7 @@ async def _validated(ctx: ClientContext, found: _Load, name: str, value: Any) ->
             form,
             tasks.without_computed(form, {name: value}),
             tasks.assignee_fields(flow),
-            people=await tasks.people_for(ctx, flow, form),
+            people=await tasks.people_for(ctx, flow, form, found.current),
         )
     except FormInvalid as e:
         raise UnprocessableContent(
@@ -211,6 +211,14 @@ async def _validated(ctx: ClientContext, found: _Load, name: str, value: Any) ->
             errors=[FieldError(path="/value", message=x.message) for x in e.errors],
         ) from e
     return value
+
+
+async def people(ctx: ClientContext, actor: UUID, code: str, name: str) -> tasks.Pickable:
+    """Who a correction may name for the `user` field `name`; 404/403/422 as `correct`."""
+    found = await _load(ctx, actor, "client", code, name)
+    flow = tasks._flow(found.workflow, found.case.flow) or {"stages": []}
+    form = {"schema": _schema_of(found, name)}
+    return await tasks._people_on(ctx, found.workflow, flow, form, name, {}, found.case.id)
 
 
 def _recomputed(found: _Load, name: str, value: Any) -> dict[str, Any]:
