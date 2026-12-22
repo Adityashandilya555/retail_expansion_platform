@@ -70,7 +70,7 @@ class Unavailable(Exception):
 
 
 def client(timeout: float = 30.0) -> OperatonClient | None:
-    """The sandbox engine, or None while `SANDBOX_OPERATON_URL` isn't set."""
+    """The sandbox engine, or None while its `SANDBOX_OPERATON_*` aren't all set."""
     found = settings.sandbox_operaton()
     if found is None:
         return None
@@ -142,7 +142,7 @@ async def unavailable() -> str | None:
     try:
         await engine.count("deployment")
         return None
-    except OperatonError:
+    except ApiError:  # an OperatonError, or the NotFound of a URL with no engine behind it
         return DOWN
     finally:
         await engine.aclose()
@@ -152,8 +152,9 @@ async def check_release(
     slug: str, release: Release, *, per_call: float = 30.0
 ) -> list[EngineMessage]:
     """The engine's objections to `release` ([] = it deploys). `Unavailable` when it couldn't be
-    asked: no sandbox is set, or it is down, slow or refuses our credentials (an OperatonError
-    with no parse report). Never [] then: nobody may take "not checked" for "fine" (#531).
+    asked: no sandbox is set, or it is down, slow, refuses our credentials (an OperatonError with
+    no parse report) or isn't at that URL (NotFound). Never [] then: nobody may take "not checked"
+    for "fine" (#531).
     `per_call`: the seconds each call to it may take."""
     engine = client(per_call)
     if engine is None:
@@ -163,8 +164,8 @@ async def check_release(
             return []
     except BadRequest as e:
         return list(e.engine or [])
-    except OperatonError as e:
-        _log.warning("sandbox: unavailable (%s, status %s)", e.op, e.upstream_status)
+    except ApiError as e:  # the client has logged the call and its status
+        _log.warning("sandbox: unavailable (%s)", type(e).__name__)
         raise Unavailable(DOWN) from e
     finally:
         await engine.aclose()
