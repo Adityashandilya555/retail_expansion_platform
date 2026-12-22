@@ -676,7 +676,7 @@ class JunkedOut(BaseModel):
     reason: str | None
     can_take_out: bool
     can_delete: bool
-    """The flow names the user, and nobody else's request waits: `POST /junk/delete`."""
+    """The flow names the user, and no request waits for a second person: `POST /junk/delete`."""
     can_agree: bool
     """Someone else has asked, and the user may agree: `POST /junk/agree`."""
     asked: AskedOut | None
@@ -749,7 +749,7 @@ async def listed(ctx: ClientContext, user_id: UUID) -> tuple[list[JunkedOut], bo
                     by_name=record.by_name,
                     reason=record.reason,
                     can_take_out=can_move,
-                    can_delete=mine and not (others and rule.get("second_person")),
+                    can_delete=mine and not (stands and rule.get("second_person")),
                     can_agree=mine and others,
                     asked=(
                         AskedOut(by_name=had.name, at=had.at, reason=had.reason) if stands else None

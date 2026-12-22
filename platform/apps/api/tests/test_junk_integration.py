@@ -27,9 +27,10 @@ from zm_api.operaton import OperatonError
 from zm_api.publish import publish
 from zm_api.releases import cache_clear
 from zm_api.users import seed_users
-from zm_worker import external_tasks, reconcile
+from zm_worker import external_tasks, reconcile, relay
 
 from .conftest import eventually, with_flow_pages
+from .test_archive_integration import seen
 from .test_close_case_integration import World, clear, flow, step
 from .test_publish import INI, engine_client, platform_sql, register, vault_sql
 from .test_tasks import Stack, env_vars
@@ -145,6 +146,7 @@ def world() -> Iterator[World]:
         cfg = Config(str(INI))
         cfg.cmd_opts = argparse.Namespace(x=["db=platform"])
         command.upgrade(cfg, "head")
+        wipe()
         clear()
         cache_clear()
 
@@ -368,6 +370,17 @@ def test_a_deleted_case_leaves_one_line_and_nothing_else(world: World, bucket: B
     for table in ("act_hi_procinst", "act_hi_op_log"):
         assert f"operaton.{table}" in with_it
     assert {"app.cases", "app.files", "app.comments", "app.imports"} <= set(with_it)
+    copied = lambda: asyncio.run(  # noqa: E731
+        platform_sql(
+            "select (select count(*) from wh.cases where client_id = :c and case_id = :i)"
+            " + (select count(*) from wh.tasks where client_id = :c and case_id = :i) as n",
+            c=world.client_id,
+            i=cid,
+        )
+    )[0]["n"]
+    cid = case_id(code)
+    asyncio.run(relay.relay_all(full=True))
+    assert copied() > 1
     decided = "select count(*) from operaton.act_hi_decinst"
     assert vault_sql("qsr", decided)[0][0]
 
@@ -403,6 +416,10 @@ def test_a_deleted_case_leaves_one_line_and_nothing_else(world: World, bucket: B
     [done] = world.call("boss", "GET", "/app/kpis")
     assert done["value"] == 1  # the report still counts it
     world.detail(other)  # the case that picked it still opens
+    asyncio.run(relay.relay_all())
+    assert copied() > 1
+    asyncio.run(relay.relay_all(full=True))  # the warehouse's, at the daily full pass
+    assert copied() == 0
     # its unique value is free, and no code is given twice
     assert start(world, f"{MARKER} Two") != code
 
@@ -533,16 +550,20 @@ def test_an_engine_that_goes_away_half_way(
     async def down(*_: Any, **__: Any) -> None:
         raise OperatonError("delete_history_instance", 503)
 
-    with monkeypatch.context() as mp:
-        mp.setattr("zm_api.operaton.OperatonClient.delete_history_instance", down)
-        for _ in range(2):
-            assert carry_on(world, bucket) == {"delete_failed": 1}
+    # before anything of it is gone, then half-way: the worker's other passes, and people, go on
+    for call in ("delete_process_instance", "delete_history_instance"):
+        with monkeypatch.context() as mp:
+            mp.setattr(f"zm_api.operaton.OperatonClient.{call}", down)
+            for _ in range(2):
+                out = asyncio.run(reconcile.reconcile_all())[world.slug]
+                assert out["delete_failed"] == 1 and not out["error"], out
+                asyncio.run(in_vault(world, bucket, external_tasks.run_client))
+            assert not any(seen(world, code).values())
             [row] = world.call("gail", "GET", "/app/junk/deleted")
             assert (row["code"], row["state"]) == (code, "deleting")
-    out = asyncio.run(reconcile.reconcile_all())[world.slug]  # the worker's own pass
-    assert out["deleted"] == 1 or out["delete_failed"], out
-    assert eventually(lambda: traces(MARKER)) == {} or carry_on(world, bucket)
-    assert traces(MARKER) == {}
+    out = asyncio.run(reconcile.reconcile_all())[world.slug]
+    assert out["deleted"] == 1 and not out["error"], out
+    assert traces(MARKER) == {} and set(traces(code)) == {"app.case_deletions"}
 
 
 class Killed(BaseException):

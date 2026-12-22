@@ -6815,7 +6815,7 @@ export interface components {
             can_agree: boolean;
             /**
              * Can Delete
-             * @description The flow names the user, and nobody else's request waits: `POST /junk/delete`.
+             * @description The flow names the user, and no request waits for a second person: `POST /junk/delete`.
              */
             can_delete: boolean;
             /** Can Take Out */
