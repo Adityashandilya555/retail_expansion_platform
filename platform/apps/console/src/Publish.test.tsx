@@ -86,6 +86,7 @@ test("#332: the Publish dialog lists the moves first, and a move with nowhere to
     validate: [],
     diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
     decisions: [],
+    "dropped-flows": { flows: [], targets: [], can_delete: false },
     "unique-clashes": [],
     moves: {
       moves: [{ from: place("legal", 3, "Legal L3"), to: place("legal", 2, "Legal L2"), people: 2, tasks: 1 }],
@@ -115,6 +116,7 @@ function publishing(overview: unknown) {
     validate: [],
     diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
     decisions: [],
+    "dropped-flows": { flows: [], targets: [], can_delete: false },
     "unique-clashes": [],
     moves: { moves: [], problems: [] },
     overview,
@@ -206,6 +208,7 @@ test("issue 481: cases that already share a unique value wait for the owner, who
     validate: decided ? [] : [{ path: "unique.store_launch.ca", message: "CA code: cases already share a value; decide in Publish" }],
     diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
     decisions: [],
+    "dropped-flows": { flows: [], targets: [], can_delete: false },
     moves: { moves: [], problems: [] },
     "unique-clashes": [{ ...found, decided }],
     overview,
@@ -235,4 +238,79 @@ test("issue 481: cases that already share a unique value wait for the owner, who
   await userEvent.setup().click(keep);
   await waitFor(() => expect(publish.disabled).toBe(false));
   expect(kept).toEqual([[`/owner/clients/${CLIENT}/draft/unique-clashes/store_launch.ca`, { groups: found.groups }]]);
+});
+
+const openCases = (n: number) => Array.from({ length: n }, (_, i) => ({ instance_id: `p${i}`, code: `OLD-${i + 1}`, release_version: 1, leftover: false, closing: false }));
+
+/** The dialog over a client whose draft drops the flow `old`, which has `n` open cases until they are settled. */
+function dropping(n: number, canDelete: boolean, answer: (body: { instances: string[] }) => unknown) {
+  let left = openCases(n);
+  const posted: { action: string; instances: string[] }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (r: Request) => {
+      const last = new URL(r.url).pathname.split("/").pop() ?? "";
+      if (r.method === "POST") {
+        const body = (await r.clone().json()) as { action: string; instances: string[] };
+        posted.push(body);
+        const done = answer(body) as { failed: { code: string }[] };
+        left = left.filter((c) => !body.instances.includes(c.instance_id) || done.failed.some((f) => f.code === c.code));
+        return json(done);
+      }
+      const targets = [{ flow: "launch", name: "Launch", stages: [{ key: "legal", name: "Legal" }] }];
+      const answers: Record<string, unknown> = {
+        validate: [],
+        diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
+        decisions: [],
+        "unique-clashes": [],
+        moves: { moves: [], problems: [] },
+        overview,
+        "dropped-flows": { flows: left.length ? [{ flow: "old", name: "Old launch", cases: left }] : [], targets, can_delete: canDelete },
+      };
+      return json(answers[last] ?? {});
+    }),
+  );
+  renderWithZm(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <PublishDialog clientId={CLIENT} clientName="Shop" next={3} opened onClose={() => undefined} />
+    </QueryClientProvider>,
+  );
+  return posted;
+}
+const doneAll = (body: { instances: string[] }) => ({ done: body.instances, failed: [] });
+const publishButton = () => screen.getByRole("button", { name: "Publish" }) as HTMLButtonElement;
+
+test("issue 526: in rehearsal the open cases of a dropped flow can be deleted, 20 at a time, and Publish goes on", async () => {
+  const posted = dropping(34, true, doneAll);
+  const user = userEvent.setup();
+  const panel = await screen.findByRole("group", { name: "Flows this draft drops" });
+  expect(await within(panel).findByText("Old launch: 34 sites open")).toBeDefined();
+  expect(within(panel).getByText("and 24 more")).toBeDefined();
+  expect(publishButton().disabled).toBe(true);
+  await user.click(within(panel).getByRole("radio", { name: "Delete them" }));
+  await expectNoAxeViolations();
+  await user.click(within(panel).getByRole("button", { name: "Delete 34 sites" }));
+  await waitFor(() => expect(screen.queryByRole("group", { name: "Flows this draft drops" })).toBeNull());
+  expect(posted.map((p) => [p.action, p.instances.length])).toEqual([["delete", 20], ["delete", 14]]);
+  await waitFor(() => expect(publishButton().disabled).toBe(false));
+});
+
+test("issue 526: a live client's cases can only be closed or moved; one that fails stays listed with its reason", async () => {
+  const posted = dropping(2, false, (body) => ({ done: body.instances.slice(1), failed: [{ code: "OLD-1", reason: "Site name is already used by MX-0001" }] }));
+  const user = userEvent.setup();
+  const panel = await screen.findByRole("group", { name: "Flows this draft drops" });
+  expect(within(panel).queryByRole("radio", { name: "Delete them" })).toBeNull();
+  await user.click(within(panel).getByRole("radio", { name: "Move them to another flow" }));
+  const move = () => within(panel).getByRole("button", { name: /^Move \d/ }) as HTMLButtonElement;
+  await user.type(within(panel).getByLabelText(/Reason/), "One process now");
+  expect(move().disabled).toBe(true); // to which stage?
+  await user.click(within(panel).getByRole("combobox", { name: "Flow" }));
+  await user.click(await screen.findByRole("option", { name: "Launch" }));
+  await user.click(within(panel).getByRole("combobox", { name: "Stage" }));
+  await user.click(await screen.findByRole("option", { name: "Legal" }));
+  await user.click(move());
+  expect(await within(panel).findByText("OLD-1: Site name is already used by MX-0001")).toBeDefined();
+  expect(posted).toEqual([{ action: "move", instances: ["p0", "p1"], skip_cleanup: false, reason: "One process now", to_flow: "launch", to_stage: "legal" }]);
+  expect(await within(panel).findByText("Old launch: 1 site open")).toBeDefined();
+  expect(publishButton().disabled).toBe(true);
 });

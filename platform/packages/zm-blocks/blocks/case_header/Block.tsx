@@ -12,6 +12,9 @@ import type { BlockProps } from "../../src/registry";
 // issue 394: only a case whose flow has start rules loads the Start menu (the initial JS budget)
 const StartMenu = lazy(() => import("./StartMenu").then((m) => ({ default: m.StartMenu })));
 
+// issue 526: loaded when someone opens it (the initial JS budget)
+const CloseCase = lazy(() => import("./CloseCase").then((m) => ({ default: m.CloseCase })));
+
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = { title_field?: string; fields?: string[] };
 
@@ -99,16 +102,21 @@ function Repair({ c }: { c: CaseDetail }) {
   );
 }
 
-/** withdraw (behind a reason) and hold or resume an open case (issue 220), as the flow's `controls`
- * allow: offered when the API says `can_withdraw` / `can_hold`. */
+/** withdraw (behind a reason), hold or resume an open case (issue 220) and close it, or its clean-up, for good
+ * (issue 526), as the flow's `controls` allow: offered when the API says `can_withdraw`, `can_hold` or `can_close`. */
 function Controls({ c }: { c: CaseDetail }) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const [withdrawing, setWithdrawing] = useState(false);
+  const [closing, setClosing] = useState(false);
   const [reason, setReason] = useState("");
   const [sending, setSending] = useState(false);
   const [refused, setRefused] = useState<string | undefined>();
-  if (c.status !== "open" || (!c.can_withdraw && !c.can_hold)) return null;
+  const open = c.status === "open";
+  const canHold = open && c.can_hold;
+  const canWithdraw = open && c.can_withdraw;
+  const canClose = (open || c.status === "closing") && c.can_close;
+  if (!canHold && !canWithdraw && !canClose) return null;
   const refresh = () => Promise.all(["case", "tasks", "cases"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
   const post = async (path: "withdraw" | "hold" | "resume", body: { reason?: string }) => {
     if (sending) return;
@@ -150,12 +158,18 @@ function Controls({ c }: { c: CaseDetail }) {
           </Button>
         </Menu.Target>
         <Menu.Dropdown>
-          {c.can_hold && (
+          {canHold && (
             <Menu.Item onClick={() => void post(c.on_hold ? "resume" : "hold", {})}>{c.on_hold ? "Resume" : "Put on hold"}</Menu.Item>
           )}
-          {c.can_withdraw && <Menu.Item onClick={() => setWithdrawing(true)}>Withdraw</Menu.Item>}
+          {canWithdraw && <Menu.Item onClick={() => setWithdrawing(true)}>Withdraw</Menu.Item>}
+          {canClose && <Menu.Item onClick={() => setClosing(true)}>Close case</Menu.Item>}
         </Menu.Dropdown>
       </Menu>
+      {closing && (
+        <Suspense fallback={null}>
+          <CloseCase c={c} onClose={() => setClosing(false)} />
+        </Suspense>
+      )}
       <Modal opened={withdrawing} onClose={close} title={`Withdraw: ${c.code}`}>
         <Stack gap="sm">
           <Text size="sm">Every open task of this case goes, and the case ends as withdrawn.</Text>

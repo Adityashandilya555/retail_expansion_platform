@@ -8,6 +8,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { Notice, notifyError, notifyInfo } from "@zm/ui";
 import { useState } from "react";
+import { DroppedFlows } from "./DroppedFlows";
 import { api, must } from "./session";
 import { CASES, cap, nounsOf, useCaseNouns, type CaseNouns } from "./nouns";
 
@@ -227,6 +228,11 @@ export function PublishDialog({
     queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/unique-clashes", path)),
     enabled: opened,
   });
+  const dropped = useQuery({
+    queryKey: ["dropped-flows", clientId],
+    queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/dropped-flows", path)),
+    enabled: opened,
+  });
   const moves = useQuery({
     queryKey: ["org-moves", clientId],
     queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/moves", path)),
@@ -254,7 +260,8 @@ export function PublishDialog({
   // a check that failed doesn't block: publishing checks the draft again; a cached one waits for its
   // refetch, so the summary on screen is the one that gets published
   const blocked =
-    problems.isFetching || diff.isFetching || decisions.isFetching || clashes.isFetching || moves.isFetching || (problems.data?.length ?? 0) > 0 || stuck.length > 0;
+    problems.isFetching || diff.isFetching || decisions.isFetching || clashes.isFetching || moves.isFetching || dropped.isFetching ||
+    (problems.data?.length ?? 0) > 0 || stuck.length > 0 || (dropped.data?.flows.length ?? 0) > 0;
   // a type change waiting for the owner is asked for above, not listed again as a problem
   const asked = new Set((decisions.data ?? []).filter((d) => d.kind === "type").map((d) => `fields.${d.field}.type`));
   for (const c of clashes.data ?? []) asked.add(`unique.${c.rule}`);
@@ -281,7 +288,7 @@ export function PublishDialog({
         throw new Error(error?.detail ?? "Request failed");
       }
       await Promise.all(
-        ["client", "diff", "draft", "decisions", "unique-clashes", "migration", "moves", "org-moves"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })),
+        ["client", "diff", "draft", "decisions", "unique-clashes", "dropped-flows", "migration", "moves", "org-moves"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })),
       );
       const people = done.moved?.people ? ` ${count(done.moved.people, "person", "people")} moved with the org changes.` : "";
       if (done.created) notifyInfo("Published", `Release v${done.version} is live.${people}`);
@@ -386,6 +393,12 @@ export function PublishDialog({
         )}
         {decisions.data && decisions.data.length > 0 && <Decisions clientId={clientId} decisions={decisions.data} next={next} />}
         {clashes.data && clashes.data.length > 0 && <Clashes clientId={clientId} rules={clashes.data} />}
+        {dropped.data && dropped.data.flows.length > 0 && <DroppedFlows clientId={clientId} found={dropped.data} />}
+        {dropped.isError && (
+          <Notice tone="warning" title="Couldn't check for open cases of dropped flows">
+            <Text size="sm">Publishing checks them again.</Text>
+          </Notice>
+        )}
         {clashes.isError && (
           <Notice tone="warning" title="Couldn't check for shared values">
             <Text size="sm">Publishing checks them again.</Text>
