@@ -154,6 +154,32 @@ def test_a_person_field_needs_somebody_it_may_pick() -> None:
     assert missing(wf) == []
 
 
+@pytest.mark.parametrize("how", ["from_field", "people_from_field"])
+def test_a_field_that_assigns_a_step_needs_somebody_of_its_stages_department(how: str) -> None:
+    """With no `pick_from`, the form offers only that department's members."""
+    wf = doc(task({how: "lawyer"}))
+    wf["fields"]["lawyer"] = {"type": "user", "label": "Lawyer", "required": True}
+    [found] = needs(wf, [STARTER])
+    assert found.message == 'Somebody in Legal has no real person: picking "Lawyer"'
+    assert missing(wf, person(legal=3)) == []
+    boss = task({how: "lawyer"}, {"manager_of": "lawyer", "up": 1})
+    wf["flows"][0]["stages"][0]["tasks"] = [boss]
+    assert missing(wf, person(legal=3), person(bd=2, manager=STARTER.id)) == [
+        "Somebody in Legal with a manager"
+    ]
+
+
+def test_two_teams_of_one_name_are_each_asked_for() -> None:
+    wf = doc(task(level("legal", 1)), task(level("law", 1)), task({"role": "cfo"}))
+    wf["org"]["departments"] = [*DEPARTMENTS, {**DEPARTMENTS[0], "key": "law"}]
+    wf["org"]["roles"].append({"key": "cfo2", "name": "CFO"})
+    wf["flows"][0]["escalate_to"] = [{"role": "cfo2"}]
+    assert missing(wf, person("cfo", legal=1)) == ["Legal L1", 'Role "CFO"']
+    assert missing(wf, person("cfo", legal=1), person("cfo2", law=1)) == []
+    lone = [g for g in needs(wf, [STARTER]) if g.name == "Legal L1"]
+    assert len({g.id for g in lone}) == 2  # passing one never passes the other
+
+
 def test_every_template_can_be_read() -> None:
     for t in load_templates():
         assert needs(copy.deepcopy(t.workflow), [])
