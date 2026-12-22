@@ -85,7 +85,7 @@ async def _mine(ctx: ClientContext, uid: UUID, levels: Mapping[str, int]) -> fro
         sc, _ = await scope.user_scope(conn, uid, levels)
     if sc == "all":
         return None
-    inbox = await tasks.list_tasks(ctx, uid, "mine")
+    inbox = await tasks.list_tasks(ctx, uid, "mine", archived=True)
     who = await cases.viewer(ctx, uid, levels, inbox, archived=None)
     return None if who.scope == "all" else who.seen
 

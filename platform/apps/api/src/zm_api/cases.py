@@ -385,12 +385,13 @@ async def list_cases(
     status_key: str | None = None,
     *,
     archived: bool = False,
+    among: Collection[str] | None = None,
 ) -> tuple[list[CaseRow], bool]:
     """Cases, newest first: stages, start values (masked by level) and task counts, and whether
     more matched than the 500-row cap. `?status=` and the user's scope (#56) are applied before
     the cap, from the same history requests. `archived`: the archived ones instead (issue 555),
-    last archived first; else none of them."""
-    inbox = await tasks.list_tasks(ctx, user_id, "mine")
+    last archived first; else none of them. `among`: only the cases with these codes."""
+    inbox = await tasks.list_tasks(ctx, user_id, "mine", archived=archived)
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
     # without `?status=` the list shows the newest MAX_CASES + 1: no more are looked up
@@ -411,6 +412,7 @@ async def list_cases(
                         f"select {_COLUMNS} from app.cases where (cast(:f as text) is null"
                         " or flow_key = :f) and (cast(:sk as text) is null or status_key = :sk)"
                         " and (archived_at is not null) = :archived"
+                        + ("" if among is None else " and code = any(:among)")
                         # a restricted scope is a list of codes: filtered here, under the cap
                         + ("" if who.scope == "all" else " and code = any(:seen)")
                         + (" order by archived_at desc," if archived else " order by")
@@ -422,6 +424,7 @@ async def list_cases(
                         "f": flow,
                         "sk": status_key,
                         "archived": archived,
+                        "among": sorted(among or ()),
                         "n": MAX_CASES + 1,
                         "seen": sorted(who.seen),
                     },
@@ -919,7 +922,7 @@ async def visible(
     async with ctx.db.connect() as conn:
         if (await scope.user_scope(conn, user_id, levels))[0] == "all":
             return True
-    mine = await tasks.list_tasks(ctx, user_id, "mine", case=case.code)
+    mine = await tasks.list_tasks(ctx, user_id, "mine", case=case.code, archived=True)
     return (await viewer(ctx, user_id, levels, mine, case)).admits(case.code)
 
 
@@ -1449,7 +1452,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     # repair imports this module; the other way round is a call-time import
     from zm_api import archives, case_controls, corrections, endings, repair, uniques
 
-    mine = await tasks.list_tasks(ctx, user_id, "mine", case=code)
+    mine = await tasks.list_tasks(ctx, user_id, "mine", case=code, archived=True)
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
         case = (await tasks._cases_by_code(conn, [code])).get(code)
@@ -1457,6 +1460,8 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             raise NotFound("No such case")
     if not (await viewer(ctx, user_id, me.levels, mine, case)).admits(case.code):
         raise NotFound("No such case")
+    if case.archived_at is not None:  # they make it theirs, and aren't to be done
+        mine = []
     async with ctx.db.connect() as conn:
         release = (
             await conn.execute(

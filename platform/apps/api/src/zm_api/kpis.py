@@ -239,11 +239,13 @@ class _Index:
         return cls(cases, runs, reached, began, facts.pauses)
 
 
-def _open_at(c: CaseSpan, t: datetime) -> bool:
+def _open_at(c: CaseSpan, t: datetime, pauses: Iterable[Pause] = ()) -> bool:
+    """Open at `t`, and not archived then: now, or (`pauses`) before it was restored."""
     return (
         c.started_at < t
         and (c.ended_at is None or c.ended_at >= t)
         and (c.archived_at is None or c.archived_at >= t)
+        and not any(p.start < t <= p.end for p in pauses)
     )
 
 
@@ -285,7 +287,7 @@ def measure(
             and (r.stage == stage if stage is not None else r.stage in known)
         ]
         return _stat(spans, kpi.get("stat", "median"))
-    running = {c.case for c in ix.cases if _open_at(c, hi)}
+    running = {c.case for c in ix.cases if _open_at(c, hi, ix.pauses.get(c.case, ()))}
     if kind == "open":
         return len(running)
     # overdue: a running case with a stage run open at `hi` for longer than the stage's sla_days

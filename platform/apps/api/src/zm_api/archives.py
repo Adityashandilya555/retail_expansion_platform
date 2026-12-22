@@ -9,7 +9,8 @@ and only cases that have ended.
 A case archived while it runs is paused as a hold does (`case_controls.suspend_case`), and its due
 dates are written down. Restoring moves each due date on by the time it was away, so nothing is
 overdue because of it, then wakes the case; one that was on hold before stays on hold. The dates
-are counted from those written down, so a restore that failed half-way can simply be tried again.
+are counted from those written down (one that wasn't is added before anything moves), so a restore
+that failed half-way can simply be tried again; the case is paused until one is saved.
 A wait until a date in the outside world (a lease's start) isn't moved.
 
 Archive, restore, repair and close hold the case's one lock (`endings.locked`): never two at once.
@@ -26,9 +27,10 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import case_controls, cases, endings, hooks, releases, start_rules, tasks, uniques
@@ -265,33 +267,63 @@ async def restore(ctx: ClientContext, user_id: UUID, code: str, body: RestoreIn)
 async def restore_case(
     ctx: ClientContext, code: str, reason: str | None, *, by: UUID | None
 ) -> None:
-    """Bring the case back as it was, without a permission check."""
-    async with uniques.said(ctx, by, (), "/code"), ctx.db.begin() as conn:
-        case = await endings.locked(conn, code)
-        if case.archived_at is None:
-            raise Conflict("The case isn't archived")
-        status = await uniques.ending(conn, case.id)
-        await uniques.recheck(conn, case.id, status)
-        state = (
+    """Bring the case back as it was, without a permission check. A failure after it was woken
+    pauses it again."""
+    woken: tasks.Case | None = None
+    try:
+        async with uniques.said(ctx, by, (), "/code"), ctx.db.begin() as conn:
+            case = await endings.locked(conn, code)
+            if case.archived_at is None:
+                raise Conflict("The case isn't archived")
+            status = await uniques.ending(conn, case.id)
+            await uniques.recheck(conn, case.id, status)
+            state = (
+                await conn.execute(
+                    text("select archive_state from app.cases where id = :c"), {"c": case.id}
+                )
+            ).scalar_one()
+            if state is not None:
+                woken = case
+                await _wake(ctx, conn, case, state, datetime.now(UTC))
+                await conn.execute(
+                    text(
+                        "insert into app.case_pauses (case_id, started_at, ended_at)"
+                        " values (:c, :a, greatest(now(), :a))"
+                    ),
+                    {"c": case.id, "a": case.archived_at},
+                )
             await conn.execute(
-                text("select archive_state from app.cases where id = :c"), {"c": case.id}
+                text("update app.cases set archived_at = null, archive_state = null where id = :c"),
+                {"c": case.id},
             )
-        ).scalar_one()
-        if state is not None:
-            await _wake(ctx, conn, case, state, datetime.now(UTC))
-            await conn.execute(
-                text(
-                    "insert into app.case_pauses (case_id, started_at, ended_at)"
-                    " values (:c, :a, greatest(now(), :a))"
-                ),
-                {"c": case.id, "a": case.archived_at},
+            await endings.record_control(conn, case.id, "restore", reason, by, "client")
+            await uniques.settle(conn, case.id, state=status)
+    except BaseException:
+        if woken is not None:
+            await _pause_again(ctx, woken)
+        raise
+
+
+async def _pause_again(ctx: ClientContext, case: tasks.Case) -> None:
+    """The restore wasn't saved: the case is paused as the archive left it."""
+
+    async def pause() -> None:
+        found = await _running(ctx, case.code)
+        if any(i["id"] == case.process_instance_id for i in found):
+            await case_controls.suspend_case(
+                ctx.operaton, case.code, case.process_instance_id, found
             )
-        await conn.execute(
-            text("update app.cases set archived_at = null, archive_state = null where id = :c"),
-            {"c": case.id},
-        )
-        await endings.record_control(conn, case.id, "restore", reason, by, "client")
-        await uniques.settle(conn, case.id, state=status)
+
+    try:
+        try:
+            async with ctx.db.begin() as conn:
+                if (await endings.locked(conn, case.code)).archived_at is None:
+                    return  # it was saved after all, or by another restore since
+                await pause()
+        except (SQLAlchemyError, OSError):  # the database is away: the likely reason
+            await pause()
+    except ApiError:
+        _log.exception("archive: couldn't pause a case again after a failed restore")
 
 
 def moved(
@@ -352,6 +384,7 @@ async def _wake(
         for t in await _tasks(ctx, case.code)
         if (due := moved(state["tasks"].get(t["id"]), t.get("due"), t["created"], archived, now))
     }
+    await _write_down(ctx, case, state, jobs, dues, now)
     held = bool(state["held"])
     # on hold before: awake only while its tasks take their dates, with no timer due in between
     parked = {k: max(d, now + PARKED) for k, d in jobs.items()} if held and dues else jobs
@@ -360,16 +393,38 @@ async def _wake(
     if held and not dues:
         return
     await case_controls.activate_case(engine, main, instances)
-    try:
-        for task, due in dues.items():
-            await engine.set_task_due(task, due)
-    except BaseException:
-        await case_controls.suspend_case(engine, case.code, main, await _running(ctx, case.code))
-        raise
+    for task, due in dues.items():
+        await engine.set_task_due(task, due)
     if held:
         await case_controls.suspend_case(engine, case.code, main, await _running(ctx, case.code))
         for job, due in jobs.items():
             await _set_job(ctx, job, due)
+
+
+async def _write_down(
+    ctx: ClientContext,
+    case: tasks.Case,
+    state: Mapping[str, Any],
+    jobs: Mapping[str, datetime],
+    dues: Mapping[str, datetime],
+    now: datetime,
+) -> None:
+    """Where each date that is about to move starts from, saved on its own: a date the archive
+    couldn't write down (a timer made or first set since) is read from the engine only once, or a
+    restore tried again would move it twice."""
+    assert case.archived_at is not None
+    away = max(now - case.archived_at, timedelta(0))
+    starts = {
+        kind: {**state[kind], **{k: (at - away).isoformat() for k, at in found.items()}}
+        for kind, found in (("jobs", jobs), ("tasks", dues))
+    }
+    async with ctx.db.begin() as conn:
+        await conn.execute(
+            text("update app.cases set archive_state = :s where id = :c").bindparams(
+                bindparam("s", type_=JSONB)
+            ),
+            {"s": {**state, **starts}, "c": case.id},
+        )
 
 
 async def _running(ctx: ClientContext, code: str) -> list[Json]:
@@ -489,33 +544,48 @@ class ArchivedOut(BaseModel):
     can_restore: bool
 
 
-async def listed(ctx: ClientContext, user_id: UUID) -> tuple[list[ArchivedOut], bool]:
+async def listed(
+    ctx: ClientContext, user_id: UUID, before: datetime | None = None
+) -> tuple[list[ArchivedOut], bool]:
     """The archived cases in the user's scope, last archived first, of the flows whose cases they
-    may archive or restore; and whether there are more than the list's cap."""
+    may archive or restore; and whether there are more than the list's cap. `before`: only those
+    archived earlier, for the next page."""
     async with ctx.db.connect() as conn:
         who = await actor(conn, user_id)
         live = await releases.active_release(conn)
-    if live is None or not ever(live.workflow, who):
+        if live is None or not ever(live.workflow, who):
+            return [], False
+        # who may comes before the cap, or cases they may not touch could fill it
+        away = await conn.execute(
+            text(
+                "select id, code, flow_key, release_version, created_by from app.cases"
+                " where archived_at is not null"
+                " and (cast(:b as timestamptz) is null or archived_at < :b)"
+            ),
+            {"b": before},
+        )
+        theirs = {r.code: r for r in away}
+        own = await tasks._workflows(conn, {c.release_version for c in theirs.values()})
+
+    def rules(c: Any) -> Mapping[str, Any]:
+        return endings.rules_from(live.workflow, own[c.release_version], c.flow_key)
+
+    theirs = {
+        code: c
+        for code, c in theirs.items()
+        if any(named(control(rules(c), c.flow_key, k), who, c.created_by) for k in SAID)
+    }
+    if not theirs:
         return [], False
-    rows, more = await cases.list_cases(ctx, user_id, archived=True)
+    rows, more = await cases.list_cases(ctx, user_id, archived=True, among=theirs)
     out = []
     async with ctx.db.connect() as conn:
         found = await records(conn, [r.code for r in rows])
-        by_code = await tasks._cases_by_code(conn, [r.code for r in rows])
-        owners = await conn.execute(
-            text("select code, created_by from app.cases where code = any(:c)"),
-            {"c": sorted(by_code)},
-        )
-        starters = {r.code: r.created_by for r in owners}
-        own = await tasks._workflows(conn, {c.release_version for c in by_code.values()})
         for r in rows:
-            case, record = by_code.get(r.code), found.get(r.code)
-            if case is None or record is None:  # restored meanwhile
+            case, record = theirs[r.code], found.get(r.code)
+            if record is None:  # restored meanwhile
                 continue
-            rules = endings.rules_from(live.workflow, own[case.release_version], case.flow)
-            if not any(named(control(rules, r.flow, k), who, starters[r.code]) for k in SAID):
-                continue
-            rule = control(rules, r.flow, "restore")
+            rule = control(rules(case), r.flow, "restore")
             values = await uniques._current(conn, case.id) if rule.get("when") else {}
             out.append(
                 ArchivedOut(
@@ -526,7 +596,7 @@ async def listed(ctx: ClientContext, user_id: UUID) -> tuple[list[ArchivedOut], 
                     archived_at=record.at,
                     by_name=record.by_name,
                     reason=record.reason,
-                    can_restore=may(rules, r.flow, "restore", who, starters[r.code], values),
+                    can_restore=may(rules(case), r.flow, "restore", who, case.created_by, values),
                 )
             )
     return out, more
@@ -538,13 +608,22 @@ routes = client_router()
 @routes.get(
     "/archive",
     responses={
-        200: {"headers": {"X-Truncated": {"description": "`true`: more than 500 are archived."}}}
+        200: {
+            "headers": {
+                "X-Truncated": {
+                    "description": "`true`: there are older ones; ask again with `before`."
+                }
+            }
+        }
     },
 )
-async def get_archive(ctx: ClientCtx, uid: UserId, response: Response) -> list[ArchivedOut]:
+async def get_archive(
+    ctx: ClientCtx, uid: UserId, response: Response, before: AwareDatetime | None = None
+) -> list[ArchivedOut]:
     """The archived cases the user may see, last archived first, with who archived each, when and
-    why. Empty for someone no flow lets archive or restore."""
-    found, more = await listed(ctx, uid)
+    why, at most 500: `before` (the last one's `archived_at`) gives the next ones. Empty for someone
+    no flow lets archive or restore."""
+    found, more = await listed(ctx, uid, before)
     if more:
         response.headers["X-Truncated"] = "true"
     return found
