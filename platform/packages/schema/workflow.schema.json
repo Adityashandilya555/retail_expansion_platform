@@ -3822,11 +3822,11 @@
             }
           ],
           "default": null,
-          "description": "Which cases its holders see (#510): `own`, `all`, `{region_from}` (their region's) or\n`{when}` (those meeting a condition). The widest of a person's levels and roles wins. Unset:\nthe role adds no reach. A role that sets anything but `all` limits who sees what, as a level's\n`scope` does: people with no membership and no such role then see their own cases only."
+          "description": "Which cases its holders see (issue 510): `own`, `all`, `{region_from}` (their region's) or\n`{when}` (those meeting a condition). The widest of a person's levels and roles wins. Unset:\nthe role adds no reach. A role that sets anything but `all` limits who sees what, as a level's\n`scope` does: people with no membership and no such role then see their own cases only."
         },
         "may": {
           "default": [],
-          "description": "What its holders may do to a case they see, on every flow that has the control (#510).",
+          "description": "What its holders may do to a case they see, on every flow with the control (issue 510).",
           "items": {
             "enum": [
               "withdraw",
@@ -3838,7 +3838,7 @@
         },
         "read_only": {
           "default": false,
-          "description": "Its holders only look (#510): no step, flow start, control or capability names it.",
+          "description": "Its holders only look (issue 510): no step, flow start, control or capability names it.",
           "type": "boolean"
         }
       },
@@ -4048,7 +4048,7 @@
     },
     "RuleOutputRule": {
       "additionalProperties": false,
-      "description": "An output of a rule table (#228), as the table's `rule` step set it: `{rule, output, is}`.",
+      "description": "An output of a rule table (issue 228), as its `rule` step set it: `{rule, output, is}`.",
       "properties": {
         "rule": {
           "description": "The key of a `rules` table; a `rule` step for it runs before this point.",
@@ -4402,7 +4402,7 @@
     },
     "SeesRegion": {
       "additionalProperties": false,
-      "description": "The cases of the holder's region (#510): those whose `region_from` field holds the region\nthe client admin gave the person with the role. A holder without one sees only their own.",
+      "description": "The cases of the holder's region (issue 510): those whose `region_from` field holds the\nregion the client admin gave the person with the role. A holder without one sees only\ntheir own.",
       "properties": {
         "region_from": {
           "description": "A `select` field whose option ids are the `org.regions` keys.",
@@ -4417,7 +4417,7 @@
     },
     "SeesWhen": {
       "additionalProperties": false,
-      "description": "The cases whose fields meet a typed condition (#510), e.g. every flagship store.",
+      "description": "The cases whose fields meet a typed condition (issue 510), e.g. every flagship store.",
       "properties": {
         "when": {
           "description": "Over the case's latest field values: fields only, no outcome, stage or initiator.",
@@ -4773,7 +4773,7 @@
     },
     "StageRule": {
       "additionalProperties": false,
-      "description": "A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:\nend_stage`, or a watch with `end_stage`, #392) or `skipped` (its `run_if` didn't hold).\nOnly a later stage's `run_if` reads it.",
+      "description": "A stage's result (issue 216): `completed`, `rejected` (an approval with `on_reject:\nend_stage`, or a watch with `end_stage`, issue 392) or `skipped` (its `run_if` didn't hold).\nOnly a later stage's `run_if` reads it.",
       "properties": {
         "stage": {
           "type": "string"

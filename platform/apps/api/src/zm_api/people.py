@@ -80,9 +80,9 @@ class UserPatch(BaseModel):
     roles: list[str] | None = None
     """Replaces the roles held (keys of the active release's `org.roles`); leave out to keep."""
     role_regions: dict[str, str] | None = None
-    """Role key → the region (a key of `org.regions`) the person holds it for (#510): only for a
-    role that sees by region, which they hold (or get in `roles`). Replaces every role's region;
-    leave out to keep them."""
+    """Role key → the region (a key of `org.regions`) the person holds it for (issue 510):
+    only for a role that sees by region, which they hold (or get in `roles`). Replaces every
+    role's region; leave out to keep them."""
     reports_to: UUID | None = None
     """Issue 256: the person's reporting manager; null clears it, leave out to keep."""
     status: Literal["active", "deactivated"] | None = None
@@ -111,7 +111,7 @@ class UserOut(BaseModel):
     memberships: list[MembershipOut]
     roles: list[str]
     role_regions: dict[str, str] = {}
-    """Role key → the region they hold it for (#510); a role held for no region isn't in it."""
+    """Role key → the region they hold it for (issue 510); a role held for no region isn't in it."""
     reports_to: UUID | None = None
     """Issue 256: their reporting manager, or null."""
     created_at: datetime

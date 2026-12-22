@@ -108,25 +108,26 @@ class Department(_Model):
 
 
 class SeesRegion(_Model):
-    """The cases of the holder's region (#510): those whose `region_from` field holds the region
-    the client admin gave the person with the role. A holder without one sees only their own."""
+    """The cases of the holder's region (issue 510): those whose `region_from` field holds the
+    region the client admin gave the person with the role. A holder without one sees only
+    their own."""
 
     region_from: str
     """A `select` field whose option ids are the `org.regions` keys."""
 
 
 class SeesWhen(_Model):
-    """The cases whose fields meet a typed condition (#510), e.g. every flagship store."""
+    """The cases whose fields meet a typed condition (issue 510), e.g. every flagship store."""
 
     when: "Condition"
     """Over the case's latest field values: fields only, no outcome, stage or initiator."""
 
 
 RoleSees = Literal["own", "all"] | SeesRegion | SeesWhen
-"""Which cases a role's holders see besides their department levels' (#510)."""
+"""Which cases a role's holders see besides their department levels' (issue 510)."""
 
 RoleCapability = Literal["withdraw", "hold"]
-"""What a role's holders may do to any case they see whose flow has that control (#510): end it
+"""What a role's holders may do to any case they see whose flow has that control (issue 510): end it
 (`withdraw`), or hold and resume it (`hold`). Grows additively (D14)."""
 
 
@@ -137,14 +138,14 @@ class Role(_Model):
     department: str | None = None
     """Display only: the department it sits in, if any."""
     sees: RoleSees | None = None
-    """Which cases its holders see (#510): `own`, `all`, `{region_from}` (their region's) or
+    """Which cases its holders see (issue 510): `own`, `all`, `{region_from}` (their region's) or
     `{when}` (those meeting a condition). The widest of a person's levels and roles wins. Unset:
     the role adds no reach. A role that sets anything but `all` limits who sees what, as a level's
     `scope` does: people with no membership and no such role then see their own cases only."""
     may: list[RoleCapability] = []
-    """What its holders may do to a case they see, on every flow that has the control (#510)."""
+    """What its holders may do to a case they see, on every flow with the control (issue 510)."""
     read_only: bool = False
-    """Its holders only look (#510): no step, flow start, control or capability names it."""
+    """Its holders only look (issue 510): no step, flow start, control or capability names it."""
 
 
 class Region(_Model):
@@ -483,8 +484,8 @@ StageResult = Literal["completed", "rejected", "skipped"]
 
 
 class StageRule(_Model):
-    """A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:
-    end_stage`, or a watch with `end_stage`, #392) or `skipped` (its `run_if` didn't hold).
+    """A stage's result (issue 216): `completed`, `rejected` (an approval with `on_reject:
+    end_stage`, or a watch with `end_stage`, issue 392) or `skipped` (its `run_if` didn't hold).
     Only a later stage's `run_if` reads it."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
@@ -494,7 +495,7 @@ class StageRule(_Model):
 
 
 class RuleOutputRule(_Model):
-    """An output of a rule table (#228), as the table's `rule` step set it: `{rule, output, is}`."""
+    """An output of a rule table (issue 228), as its `rule` step set it: `{rule, output, is}`."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 

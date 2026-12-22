@@ -6145,7 +6145,7 @@ export interface components {
             reports_to?: string | null;
             /**
              * Role Regions
-             * @description Role key → the region they hold it for (#510); a role held for no region isn't in it.
+             * @description Role key → the region they hold it for (issue 510); a role held for no region isn't in it.
              * @default {}
              */
             role_regions: {
@@ -7790,7 +7790,7 @@ export interface components {
             key: string;
             /**
              * May
-             * @description What its holders may do to a case they see, on every flow that has the control (#510).
+             * @description What its holders may do to a case they see, on every flow with the control (issue 510).
              * @default []
              */
             may: ("withdraw" | "hold")[];
@@ -7798,13 +7798,13 @@ export interface components {
             name: string;
             /**
              * Read Only
-             * @description Its holders only look (#510): no step, flow start, control or capability names it.
+             * @description Its holders only look (issue 510): no step, flow start, control or capability names it.
              * @default false
              */
             read_only: boolean;
             /**
              * Sees
-             * @description Which cases its holders see (#510): `own`, `all`, `{region_from}` (their region's) or
+             * @description Which cases its holders see (issue 510): `own`, `all`, `{region_from}` (their region's) or
              *     `{when}` (those meeting a condition). The widest of a person's levels and roles wins. Unset:
              *     the role adds no reach. A role that sets anything but `all` limits who sees what, as a level's
              *     `scope` does: people with no membership and no such role then see their own cases only.
@@ -7888,7 +7888,7 @@ export interface components {
         };
         /**
          * RuleOutputRule
-         * @description An output of a rule table (#228), as the table's `rule` step set it: `{rule, output, is}`.
+         * @description An output of a rule table (issue 228), as its `rule` step set it: `{rule, output, is}`.
          */
         RuleOutputRule: {
             /** Is */
@@ -7998,8 +7998,9 @@ export interface components {
         };
         /**
          * SeesRegion
-         * @description The cases of the holder's region (#510): those whose `region_from` field holds the region
-         *     the client admin gave the person with the role. A holder without one sees only their own.
+         * @description The cases of the holder's region (issue 510): those whose `region_from` field holds the
+         *     region the client admin gave the person with the role. A holder without one sees only
+         *     their own.
          */
         SeesRegion: {
             /**
@@ -8010,7 +8011,7 @@ export interface components {
         };
         /**
          * SeesWhen
-         * @description The cases whose fields meet a typed condition (#510), e.g. every flagship store.
+         * @description The cases whose fields meet a typed condition (issue 510), e.g. every flagship store.
          */
         SeesWhen: {
             /**
@@ -8247,8 +8248,8 @@ export interface components {
         };
         /**
          * StageRule
-         * @description A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:
-         *     end_stage`, or a watch with `end_stage`, #392) or `skipped` (its `run_if` didn't hold).
+         * @description A stage's result (issue 216): `completed`, `rejected` (an approval with `on_reject:
+         *     end_stage`, or a watch with `end_stage`, issue 392) or `skipped` (its `run_if` didn't hold).
          *     Only a later stage's `run_if` reads it.
          */
         StageRule: {
@@ -8999,7 +9000,7 @@ export interface components {
             reports_to?: string | null;
             /**
              * Role Regions
-             * @description Role key → the region they hold it for (#510); a role held for no region isn't in it.
+             * @description Role key → the region they hold it for (issue 510); a role held for no region isn't in it.
              * @default {}
              */
             role_regions: {
