@@ -253,12 +253,15 @@ def patched(
 
 
 _POSITION = re.compile(r"\[\d+\]")
+_HINT = re.compile(r"; did you mean '[^']*'\?$")
 
 
 def _problem(error: Any) -> tuple[str, str]:
     """An error as a problem of the draft, independent of where lists put it right now: in its
-    path and in its message (e.g. "task id 'x' already used at flows[0].stages[0].tasks[1].id")."""
-    return _POSITION.sub("[]", error.path), _POSITION.sub("[]", error.message)
+    path and in its message (e.g. "task id 'x' already used at flows[0].stages[0].tasks[1].id").
+    Nor of the nearest name it suggests, which any new field can change (issue 469)."""
+    message = _HINT.sub("", error.message)
+    return _POSITION.sub("[]", error.path), _POSITION.sub("[]", message)
 
 
 def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:

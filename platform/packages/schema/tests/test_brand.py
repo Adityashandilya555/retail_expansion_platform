@@ -13,7 +13,7 @@ PHOTO = {  # a block taking an `image`, as the hero blocks (S3-40) will
     "description": "A photo",
     "props": {
         "type": "object",
-        "properties": {"image": {"type": "string"}},
+        "properties": {"image": {"type": "string", "x-zm-holds": "image"}},
         "additionalProperties": False,
     },
 }
@@ -79,5 +79,5 @@ def test_a_block_naming_a_removed_image_is_reported(
     assert page("store") == []
     assert page("old") == [
         "apps.pages[0].regions.main[0].props.image: page 'start', region 'main':"
-        " block 'photo': no brand image 'old'"
+        " block 'photo': 'old' is not a brand image"
     ]

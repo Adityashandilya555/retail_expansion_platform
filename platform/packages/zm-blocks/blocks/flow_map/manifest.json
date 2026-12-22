@@ -7,7 +7,7 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "flow": { "type": "string" }
+      "flow": { "type": "string", "x-zm-holds": "flow" }
     }
   }
 }

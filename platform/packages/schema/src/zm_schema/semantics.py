@@ -13,7 +13,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from zm_schema import audience, catalogue, formula
+from zm_schema import audience, catalogue, formula, page_names
 from zm_schema import rules as rule_tables
 from zm_schema.blocks import FOR_EACH_TYPES, count_var
 from zm_schema.conditions import (
@@ -39,6 +39,7 @@ from zm_schema.models import (
     AnyOf,
     Approval,
     ApprovalStep,
+    BlockRef,
     Condition,
     Decision,
     DeptLevel,
@@ -50,11 +51,13 @@ from zm_schema.models import (
     FieldValidate,
     Flow,
     ForEachBlock,
+    Form,
     InitiatorAtLeastRule,
     InitiatorInRule,
     InitiatorPerformer,
     Integration,
     IntegrationStep,
+    Kpi,
     LegacyRule,
     LevelPerformer,
     ListSource,
@@ -62,6 +65,7 @@ from zm_schema.models import (
     NotOf,
     OpensStep,
     OutcomeRule,
+    Page,
     Parallel,
     PeopleFromFieldPerformer,
     PriorityRule,
@@ -357,68 +361,60 @@ def ancestors(graph: dict[str, set[str]], key: str) -> set[str]:
     return seen
 
 
-def _case_block_stages(
-    block: str, props: dict[str, Any], flow_stages: dict[str, list[str]]
+def _known_in_flow(doc: WorkflowV1, flow: Flow) -> dict[str, list[str]]:
+    """What a page's blocks may name of `flow`, by kind (`page_names.IN_FLOW`), as the shell gets
+    it (zm_api.ui). An unknown start form is reported on the flow, so its kinds are left out."""
+    stages = flat_stage_models(doc, flow)
+    known = {"stage": [s.key for s in stages], "status": [s.key for s in flow.statuses]}
+    start = doc.forms.get(flow.start.form)
+    if start is None:
+        return known
+    steps = [doc.forms.get(t.form or "") for s in stages for t, _, _ in stage_tasks(s, "")]
+
+    def placed(form: Form | None, *types: str) -> list[str]:
+        cells = [c.field for s in (form.sections if form else []) for r in s.rows for c in r]
+        return [f for f in cells if not types or (f in doc.fields and doc.fields[f].type in types)]
+
+    return {
+        **known,
+        "start_field": placed(start),
+        "start_date": placed(start, "date"),
+        "start_section": [s.key for s in start.sections],
+        "document": [f for form in (start, *steps) for f in placed(form, "document")],
+    }
+
+
+def _unknown_names(
+    ref: BlockRef,
+    page: Page,
+    in_doc: Mapping[str, Iterable[str]],
+    in_flow: Mapping[str, Mapping[str, Iterable[str]]],
 ) -> Iterator[tuple[str, str]]:
-    """(path under `props`, message) for each stage a kpi_strip tile or a case_table (its `stages`
-    and, from v2, its `tabs`, S3-36) names that isn't a stage of the block's flow: the shell would
-    show an empty tile, tab or table without telling why (#94); likewise welcome_hero's tiles and
-    trend_chart's `measure.stage_done` (S3-40). The flow is the shell's
-    (cases.tsx `flowOf`): `flow`, else the first; a
-    `flow` that names none is an error, not the first (a removed flow's blocks must not quietly
-    show another flow's cases)."""
-    if block not in ("kpi_strip", "welcome_hero", "trend_chart", "case_table") or not flow_stages:
-        return
-    flow = props.get("flow")
-    if flow is None:
-        flow = next(iter(flow_stages))
-    elif flow not in flow_stages:
-        yield "flow", f"'{flow}' is not a flow"
-        return
-    if block in ("kpi_strip", "welcome_hero"):
-        tiles = props.get("tiles", [])
-        named = [(join("tiles", i, "stage"), t.get("stage")) for i, t in enumerate(tiles)]
-    elif block == "trend_chart":
-        named = [(join("measure", "stage_done"), props["measure"].get("stage_done"))]
-    else:
-        named = [(join("stages", i), k) for i, k in enumerate(props.get("stages", []))]
-        named += [
-            (join("tabs", i, "stage"), t.get("stage")) for i, t in enumerate(props.get("tabs", []))
-        ]
-    for at, stage in named:
-        if stage is not None and stage not in flow_stages[flow]:
-            yield at, f"'{stage}' is not a stage of flow '{flow}'"
+    """(path under `props`, message) for each name in a block's props that names nothing (issue
+    469): the shell would draw an empty column, tile or tab without telling why. Of a `flow` that
+    names none only that is said, not what it lacks: the shell would show the first flow's cases
+    instead (a removed flow's blocks must not quietly do that)."""
+    flow = page_names.flow_of(ref.block, ref.props, page.flow, next(iter(in_flow), None))
+    for n in page_names.names_in(ref.block, ref.props):
+        if n.holds in page_names.IN_DOC:
+            known, what = in_doc[n.holds], page_names.IN_DOC[n.holds]
+        elif flow in in_flow and n.holds in in_flow[flow]:
+            known = in_flow[flow][n.holds]
+            what = f"{page_names.IN_FLOW[n.holds]} flow '{flow}'"
+        else:  # its flow or its flow's start form is unknown: reported there
+            continue
+        if n.name not in known:
+            hint = page_names.did_you_mean(n.name, [*known, *n.others])
+            yield join(*n.at), f"'{n.name}' is not {what}{hint}"
 
 
-def _kpi_tiles(
-    block: str, props: dict[str, Any], kpis: Mapping[str, Any]
-) -> Iterator[tuple[str, str]]:
-    """(path under `props`, message) for each `kpi` tile of a kpi_strip or welcome_hero, and a
-    trend_chart's `measure.kpi`, naming no KPI of the document (S3-41, S3-40). `kpis`: the
-    document's KPIs by key. A trend charts a monthly count: adding up a series of snapshots
-    (`open`, `overdue`) or medians (`duration`, `stage_duration`) means nothing, and a KPI
-    without `per: month` has no monthly points."""
-    if block == "trend_chart" and "kpi" in props["measure"]:
-        key = props["measure"]["kpi"]
-        kpi = kpis.get(key)
-        if kpi is None:
-            yield join("measure", "kpi"), f"'{key}' is not a KPI"
-        elif kpi.type != "count" or kpi.per != "month":
-            yield join("measure", "kpi"), f"'{key}' is not a count per month: a trend adds it up"
-        return
-    if block not in ("kpi_strip", "welcome_hero"):
-        return
-    for i, t in enumerate(props.get("tiles", [])):
-        if t.get("kind") == "kpi" and t.get("kpi") not in kpis:
-            yield join("tiles", i, "kpi"), f"'{t.get('kpi')}' is not a KPI"
-
-
-def _brand_image(props: dict[str, Any], images: set[str]) -> Iterator[tuple[str, str]]:
-    """A block's `image` names one of the brand's images (S3-39): the shell draws the look's
-    pattern for one that is missing, so a removed image is caught here, not on the page."""
-    key = props.get("image")
-    if isinstance(key, str) and key not in images:
-        yield "image", f"no brand image '{key}'"
+def _trend_kpi(ref: BlockRef, kpis: Mapping[str, Kpi]) -> Iterator[tuple[str, str]]:
+    """A trend charts a monthly count (S3-40): adding up a series of snapshots (`open`,
+    `overdue`) or medians (`duration`, `stage_duration`) means nothing, and a KPI without
+    `per: month` has no monthly points."""
+    key = ref.props["measure"].get("kpi") if ref.block == "trend_chart" else None
+    if key in kpis and (kpis[key].type != "count" or kpis[key].per != "month"):
+        yield "measure.kpi", f"'{key}' is not a count per month: a trend adds it up"
 
 
 def _case_table_twin_tabs(block: str, props: dict[str, Any]) -> Iterator[tuple[str, str]]:
@@ -2380,9 +2376,6 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                         err(rp, f"{msg} always be refused: its source holds them")
 
     # ── apps: the look and each page against the UI packages (catalogue.json, #37) ──
-    flow_stages: dict[str, list[str]] = {}
-    for f in doc.flows:
-        flow_stages.setdefault(f.key, [s.key for s in flat_stage_models(doc, f)])
     ui = catalogue.load()
     if doc.apps.theme not in ui["presets"]:
         err("apps.theme", f"unknown theme preset '{doc.apps.theme}'")
@@ -2393,6 +2386,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if image.key in image_keys:
             err(join("apps.brand.images", ii, "key"), f"duplicate brand image key '{image.key}'")
         image_keys.add(image.key)
+    kpis = {k.key: k for k in doc.kpis}
+    in_flow: dict[str, dict[str, list[str]]] = {}
+    for f in doc.flows:
+        in_flow.setdefault(f.key, _known_in_flow(doc, f))
+    in_doc = {
+        "flow": list(in_flow),
+        "kpi": list(kpis),
+        "list": [x.key for x in doc.lists],
+        "image": sorted(image_keys),
+    }
     # The shell (apps/web Shell.tsx) opens `/app` on the menu's first page, routes a menu item
     # only to a non-case page, and draws a case on the first case page of its flow.
     page_keys: set[str] = set()
@@ -2410,7 +2413,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             # (who sees a case is its scope, #56)
             err(join(pp, "visible_to"), "a case page can't have visible_to: cases follow scope")
         if page.flow is not None and page.flow not in flow_keys:
-            err(join(pp, "flow"), f"unknown flow '{page.flow}'")
+            hint = page_names.did_you_mean(page.flow, flow_keys)
+            err(join(pp, "flow"), f"unknown flow '{page.flow}'{hint}")
         on = f"page '{page.key}'"
         if page.layout == "case" and page.flow is not None:
             first = case_pages.setdefault(page.flow, page.key)
@@ -2450,16 +2454,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     Draft202012Validator(m["props"]).is_valid(ref.props) for m in versions.values()
                 ):
                     for at, msg in [
-                        *_case_block_stages(ref.block, ref.props, flow_stages),
+                        # a wrong name draws an empty place, it breaks nothing: a live release
+                        # that has one keeps running (`rules=False`), its republish is refused
+                        *(_unknown_names(ref, page, in_doc, in_flow) if rules else ()),
                         *_case_table_twin_tabs(ref.block, ref.props),
-                    ]:
-                        err(
-                            join(bp, "props", at),
-                            f"{on}, region '{key}': block '{ref.block}': {msg}",
-                        )
-                    for at, msg in [
-                        *_kpi_tiles(ref.block, ref.props, {k.key: k for k in doc.kpis}),
-                        *_brand_image(ref.props, image_keys),
+                        *_trend_kpi(ref, kpis),
                     ]:
                         err(
                             join(bp, "props", at),
