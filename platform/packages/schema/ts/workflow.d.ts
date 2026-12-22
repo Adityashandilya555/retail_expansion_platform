@@ -1650,9 +1650,13 @@ export interface FieldDef {
       )
     | null;
   /**
-   * user: who may be picked; unset, the department of the step it assigns, else anyone.
+   * user: who may be picked, one entry or a list (anyone who fits any of them): a department's
+   * level, a role's holders, or the people in the case's region; unset, the department of the step
+   * it assigns, else anyone.
    */
-  pick_from?: PickFrom | null;
+  pick_from?:
+    | (PickFrom | PickRole | PickRegion | [PickFrom | PickRole | PickRegion, ...(PickFrom | PickRole | PickRegion)[]])
+    | null;
   /**
    * user: several people (a list of user ids), for a `people_from_field` performer (#250).
    */
@@ -1740,12 +1744,38 @@ export interface FieldValidate {
   message?: string | null;
 }
 /**
- * Who a `user` field may pick (#221): members of `department` at `level` (or above).
+ * Members of `department` at `level` (or above), #221.
  */
 export interface PickFrom {
   department: string;
   level?: number;
+  /**
+   * Also the levels above `level`; false: that level only.
+   */
   or_above?: boolean;
+  /**
+   * Issue 508: only those of them in the case's region, as `PickRegion` reads it.
+   */
+  region_from?: string | null;
+}
+/**
+ * Whoever holds the role (issue 508).
+ */
+export interface PickRole {
+  /**
+   * An `org.roles` key.
+   */
+  role: string;
+}
+/**
+ * Members of any department in the same region as the case (issue 508).
+ */
+export interface PickRegion {
+  /**
+   * The `select` field that says the case's region: its option ids are the `org.regions` keys.
+   * While it is empty, nobody fits.
+   */
+  region_from: string;
 }
 export interface ListSource {
   /**

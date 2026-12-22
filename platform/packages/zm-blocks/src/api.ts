@@ -66,10 +66,11 @@ export function fileApi(
   };
 }
 
-/** The people a `user` field may pick, for one task or one flow's start form. */
-export function peopleLoader(api: ApiClient, slot: { task_id: string } | { flow: string }): NonNullable<ZmFormProps["loadPeople"]> {
-  return async (field) => {
-    const { data, response } = await api.GET("/app/fields/{field}/people", { params: { path: { field }, query: slot } });
+/** The people a `user` field may pick, for one task, one flow's start form, a request for missing details or a correction
+ * on a case; `typed` is what the form holds of the case's region (issue 508). */
+export function peopleLoader(api: ApiClient, slot: { task_id: string } | { flow: string } | { missing_details: string } | { case_code: string }): NonNullable<ZmFormProps["loadPeople"]> {
+  return async (field, typed) => {
+    const { data, response } = await api.GET("/app/fields/{field}/people", { params: { path: { field }, query: { ...slot, ...(typed?.length ? { typed } : {}) } } });
     if (!data) throw new Error(`GET /app/fields/${field}/people answered ${response.status}`);
     return data;
   };

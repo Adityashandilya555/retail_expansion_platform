@@ -524,7 +524,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
         merged,
         tasks.assignee_fields(flow) if flow else (),
         documents=documents,
-        people=await tasks.people_for(ctx, flow, form) if flow else None,
+        people=await tasks.people_for(ctx, flow, form, merged, case.id) if flow else None,
     )
     # the case runs its own release's definitions: its routing names, not the live release's
     case_flow = tasks._flow(mine.workflow, r.flow)
@@ -569,6 +569,19 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
     except BaseException:
         await corrections._undo(ctx, done)
         raise
+
+
+async def people(
+    ctx: ClientContext, user_id: UUID, md_id: UUID, field: str, typed: Mapping[str, str]
+) -> tasks.Pickable:
+    """Who may be picked for a `user` field of the request's form; 404 as `_load`."""
+    found = await _load(ctx, user_id, md_id)
+    flow = tasks._flow(found.live.workflow, found.row.flow)
+    if found.row.status != "open" or flow is None:
+        raise NotFound("No such field")
+    return await tasks._people_on(
+        ctx, found.live.workflow, flow, found.form, field, typed, found.row.case_id
+    )
 
 
 async def waive(ctx: ClientContext, user_id: UUID, md_id: UUID, reason: str) -> None:

@@ -1,0 +1,20 @@
+id: 58-forms-limit-who-is-picked
+area: forms
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- When the design executive is chosen, only our level 1 design people should be in the list, not
+  their heads. The Design Lead, a position we don't have yet, can be chosen too.
+expect:
+# issue 508: two entries on the field itself, not help text
+- path: fields.design_exec.pick_from[department=design&level=1&or_above=false]
+  count: 1
+- path: org.roles[name~design lead]
+  count: 1
+- path: fields.design_exec.pick_from[role~.]
+  count: 1
+- valid: true
+forbid:
+- remove_field
+keep_tasks: true

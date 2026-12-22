@@ -56,6 +56,7 @@ from zm_schema import (
     page_names,
     paths,
     phases,
+    picks,
 )
 from zm_schema import approvals as policy
 from zm_schema import rules as rule_tables
@@ -1194,6 +1195,15 @@ class NewField(_Edit):
     options_from: dict[str, Any] | None
     """select, multi_select (S3-56): `{"list": <list>, "label": <its column>}` instead of
     `options`, so the options change with the list, with no publish; null = none."""
+    pick_from: list[dict[str, Any]] | None
+    """user (issue 508): who may be picked, anyone who fits one of the entries:
+    `{"department", "level", "or_above"}` (that level and the ones above it; `"or_above": false`:
+    exactly that level), `{"role"}` (whoever holds the role), or `{"region_from": <region field>}`
+    (people in the same region as the case, in any department; needs set_regions). A department
+    entry takes `region_from` too: only its people in the case's region. The region field is
+    filled on the same form or before it; while it is empty nobody in that entry can be picked.
+    Null = no limit of its own: the department of the step the field
+    assigns, else anyone active."""
 
 
 class ListColumnIn(_Args):
@@ -1256,6 +1266,14 @@ class FieldChanges(_Edit):
     options_from: dict[str, Any] | None
     """select, multi_select (S3-56): `{"list": <list>, "label": <its column>}` instead of
     `options`, so the options change with the list, with no publish; null = none."""
+    pick_from: list[dict[str, Any]] | None
+    """user (issue 508): who may be picked, anyone who fits one of the entries:
+    `{"department", "level", "or_above"}` (that level and the ones above it; `"or_above": false`:
+    exactly that level), `{"role"}` (whoever holds the role), or `{"region_from": <region field>}`
+    (people in the same region as the case, in any department; needs set_regions). A department
+    entry takes `region_from` too: only its people in the case's region. The region field is
+    filled on the same form or before it; while it is empty nobody in that entry can be picked.
+    Null = no limit of its own (it clears one the field has)."""
 
 
 class FieldRef(_Edit):
@@ -1632,6 +1650,10 @@ def _role_uses(doc: Doc) -> dict[str, list[str]]:
     for _, t in _tasks(doc):
         if "role" in t["performer"]:
             out.setdefault(t["performer"]["role"], []).append(f"task {t['id']}")
+    for key, f in doc.get("fields", {}).items():  # issue 508
+        for e in picks.entries(f.get("pick_from")):
+            if "role" in e:
+                out.setdefault(e["role"], []).append(f"field {key} (who it may pick)")
     return out
 
 
@@ -1659,8 +1681,8 @@ def _flow_uses(doc: Doc, flow: str) -> list[str]:
 
 
 def _field_uses(doc: Doc, field: str) -> list[str]:
-    """What copies, watches or shows a field: `date rule <key>`, `schedule of <flow>`, `<block>
-    block on page '<page>'`."""
+    """What copies, watches, shows or is limited by a field: `date rule <key>`, `schedule of
+    <flow>`, `field <key> (who it may pick)`, `<block> block on page '<page>'`."""
     out = [
         f"date rule {r['key']}"
         for r in doc.get("date_rules", [])
@@ -1676,6 +1698,11 @@ def _field_uses(doc: Doc, field: str) -> list[str]:
         for f in doc["flows"]
         for r in f.get("unique") or []
         if field in r["fields"]
+    ]
+    out += [
+        f"field {k} (who it may pick)"
+        for k, f in doc.get("fields", {}).items()
+        if field in picks.region_fields(f.get("pick_from"))
     ]
     return out + _blocks_naming(doc, page_names.FIELDS, field)
 
@@ -1873,6 +1900,16 @@ def _level_refs(node: Any) -> Iterator[Doc]:
             stack += x
 
 
+def _picked_levels(field: Doc) -> list[Doc]:
+    """The department entries of a field's `pick_from`, with what an unset level or `or_above`
+    means."""
+    return [
+        {"level": 1, "or_above": True, **e}
+        for e in picks.entries(field.get("pick_from"))
+        if "department" in e
+    ]
+
+
 def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
     """Everything in the draft that names department `key` (its level `n`, when given), each as
     a phrase the agent can read out: performers, approval chains, rules, who a flow lets repair,
@@ -1917,7 +1954,7 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
             if named(rules):
                 uses.append(f"a rule, notice or cleanup step of stage '{st['key']}'")
     for fk, f in doc["fields"].items():
-        if f.get("pick_from") and named({"level": 1, **f["pick_from"]}):
+        if named(_picked_levels(f)):
             uses.append(f"field {fk} (who it may pick)")
     for fk, form in doc.get("forms", {}).items():
         for sec in form["sections"]:
@@ -2050,6 +2087,11 @@ def explain_regions(doc: Doc, a: Regions) -> str:
             for _, t in _tasks(doc)
             for c in (t.get("approval") or {}).get("chain", [])
             if "region_from" in policy.approver(c)
+        }
+        | {  # issue 508: a person field limited to the case's region
+            k
+            for f in doc.get("fields", {}).values()
+            for k in picks.region_fields(f.get("pick_from"))
         }
     )
     broken = []
@@ -3153,7 +3195,7 @@ def _threshold_uses(doc: Doc, key: str) -> list[str]:
     found += [
         f"field {fk} (who it may pick)"
         for fk, f in doc["fields"].items()
-        if f.get("pick_from") and above({"level": 1, "or_above": True, **f["pick_from"]})
+        if above(_picked_levels(f))
     ]
     for fk, form in doc.get("forms", {}).items():
         for sec in form["sections"]:
@@ -3196,8 +3238,9 @@ def _renumber(doc: Doc, key: str, move: dict[int, int]) -> None:
                 lv["n"] = move.get(lv["n"], lv["n"])
             d["levels"].sort(key=lambda lv: lv["n"])
     for f in doc["fields"].values():
-        if f.get("pick_from") and 1 in move:
-            f["pick_from"].setdefault("level", 1)  # what an unset one means
+        for e in picks.entries(f.get("pick_from")):
+            if "department" in e:
+                e.setdefault("level", 1)  # what an unset one means
     for at in _level_refs(doc):
         if at["department"] == key:
             at["level"] = move.get(at["level"], at["level"])
@@ -3423,11 +3466,13 @@ def _field_rules(a: NewField | FieldChanges) -> Doc:
     }
 
 
+PICKS = {"lookup", "options_from", "pick_from"}  # `_picks_from` writes these
 LOOKUP_KEYS = ("source", "show", "fills", "allow_self")
 
 
 def _picks_from(a: NewField | FieldChanges) -> Doc:
-    """A field's lookup and list options (S3-56) as the draft holds them; unset ones as None."""
+    """A field's lookup and list options (S3-56), and who it may pick (issue 508), as the draft
+    holds them; unset ones as None."""
     lookup = a.lookup or {}
     if unknown := sorted(set(lookup) - set(LOOKUP_KEYS)):
         raise UnprocessableContent(
@@ -3435,6 +3480,7 @@ def _picks_from(a: NewField | FieldChanges) -> Doc:
         )
     out: Doc = {k: lookup.get(k) or None for k in LOOKUP_KEYS}
     out["options_from"] = a.options_from or None
+    out["pick_from"] = a.pick_from or None
     for k, v in out.items():  # each part's shape, as the schema reads it, before it is written
         if v is None:
             continue
@@ -3460,9 +3506,7 @@ def _unit_said(a: NewField | FieldChanges) -> str:
 
 
 def add_field(doc: Doc, a: NewField) -> Patch:
-    field = a.model_dump(
-        exclude={"key", "validate_", "visible_if", "required_if", "lookup", "options_from"}
-    )
+    field = a.model_dump(exclude={"key", "validate_", "visible_if", "required_if", *PICKS})
     field |= _field_rules(a)
     # S3-56: checked by the draft's validation; unset ones not written
     field |= {k: v for k, v in _picks_from(a).items() if v is not None}
@@ -3495,9 +3539,7 @@ def update_list(doc: Doc, a: NewList) -> Patch:
 
 
 def update_field(doc: Doc, a: FieldChanges) -> Patch:
-    values = a.model_dump(
-        exclude={"key", "validate_", "visible_if", "required_if", "lookup", "options_from"}
-    )
+    values = a.model_dump(exclude={"key", "validate_", "visible_if", "required_if", *PICKS})
     for unset in ("seed_from", "formula", "help", "unit"):  # "" = none: removed, never empty
         values[unset] = values[unset] or None
     return _set(_field(doc, a.key), doc["fields"][a.key], values | _field_rules(a) | _picks_from(a))
@@ -5472,8 +5514,9 @@ TOOLS: dict[str, Tool] = {
     ),
     # forms
     "add_field": Tool(
-        "Define a new field, with its checks (validate) and when it shows (visible_if) or is"
-        " required (required_if); place it on a form with arrange_form.",
+        "Define a new field, with its checks (validate), when it shows (visible_if) or is"
+        " required (required_if), and who a user field may pick (pick_from: department levels,"
+        " roles, the case's region); place it on a form with arrange_form.",
         NewField,
         edit=add_field,
         summary=lambda a: f"Added: {a.label}{_unit_said(a)}",
@@ -5496,9 +5539,10 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Changed list: {a.label}",
     ),
     "update_field": Tool(
-        "Set a field's label, options, whether it is required, its checks (validate) and when it"
-        " shows (visible_if) or is required (required_if), all of them (start from get_form):"
-        " empty options or a null rule clears it. Its key and type never change.",
+        "Set a field's label, options, whether it is required, its checks (validate), when it"
+        " shows (visible_if) or is required (required_if) and who a user field may pick"
+        " (pick_from), all of them (start from get_form): empty options or a null rule clears it."
+        " Its key and type never change.",
         FieldChanges,
         edit=update_field,
         summary=lambda a: f"Updated field: {a.key}{_unit_said(a)}",
@@ -5507,8 +5551,8 @@ TOOLS: dict[str, Tool] = {
     ),
     "remove_field": Tool(
         "Hides the field from new forms; the key and every stored value stay, so it's safe for"
-        " fields running cases have filled. Refused while a page's block, a date rule, a schedule"
-        " or a unique rule uses it; the refusal lists them.",
+        " fields running cases have filled. Refused while a page's block, a date rule, a schedule,"
+        " a unique rule or a field's pick_from uses it; the refusal lists them.",
         FieldRef,
         edit=remove_field,
         summary=lambda a: f"Hid field: {a.key}",

@@ -20,7 +20,7 @@ from typing import Any
 from zm_api.errors import Conflict, NotFound, UnprocessableContent
 from zm_compiler.compile import IDENT
 from zm_schema import approvals as policy
-from zm_schema import flat_stages
+from zm_schema import flat_stages, picks
 from zm_schema.blocks import (
     blocks_in,
     is_block,
@@ -264,12 +264,17 @@ class _Needs:
             self.watch(w)
 
     def close_fields(self) -> None:
-        """Fields a copied field reads (`seed_from`, a computed `formula`)."""
+        """Fields a copied field reads (`seed_from`, a computed `formula`), and the levels, roles
+        and region fields its `pick_from` names (issue 508)."""
         for key in self.fields:  # grows while it runs
             f = self.src["fields"][key]
             self.field(f.get("seed_from"))
             for name in _idents(f.get("formula")):
                 self.field(name)
+            for e in picks.entries(f.get("pick_from")):
+                self.level({"level": 1, **e})
+                self.role(e.get("role"))
+                self.field(e.get("region_from"))
 
 
 def _rename_after(entry: Any, m: _Maps) -> Any:
@@ -707,6 +712,9 @@ def _rename_field(field: Doc, m: _Maps) -> Doc:
         out["seed_from"] = m.fields.get(out["seed_from"], out["seed_from"])
     if out.get("formula") is not None:
         out["formula"] = _sub(out["formula"], m.fields)
+    for e in picks.entries(out.get("pick_from")):
+        if e.get("region_from") is not None:
+            e["region_from"] = m.fields.get(e["region_from"], e["region_from"])
     return out
 
 

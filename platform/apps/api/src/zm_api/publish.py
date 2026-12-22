@@ -128,8 +128,13 @@ def role_warnings(wf: Any, held: set[str]) -> tuple[str, ...]:
     """One warning for each role in use that nobody holds; they never block a publish."""
     names = {r.key: r.name for r in wf.org.roles}
     return tuple(
-        f'Nobody holds the role "{names[key]}" ({key}), used by {", ".join(uses)}; its steps'
-        " reach no one until a client admin assigns it on People"
+        f'Nobody holds the role "{names[key]}" ({key}), used by {", ".join(uses)}; '
+        + (
+            "nobody can be picked by it"  # issue 508: only person fields use it
+            if all(u.startswith("field ") for u in uses)
+            else "its steps reach no one"
+        )
+        + " until a client admin assigns it on People"
         for key, uses in roles_used(wf).items()
         if key not in held and key in names
     )
