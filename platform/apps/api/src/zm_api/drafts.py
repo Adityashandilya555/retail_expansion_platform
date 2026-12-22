@@ -48,6 +48,7 @@ from zm_api.registry import get_client
 from zm_schema import Error, SchemaVersionError, WorkflowV1, coverage, flat_stage_models, validate
 from zm_schema.coverage import BEFORE_PUBLISH
 from zm_schema.errors import join
+from zm_schema.missing import MAY_BE_EMPTY, missing_values
 from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleStep
 from zm_schema.semantics import (
     Place,
@@ -240,7 +241,12 @@ def patched(
     if errors:
         # problems are matched without list positions, counted: a change that moves stages or
         # tasks moves the old problems' paths too (stages[1] → stages[2]), and still adds none
-        old = Counter(_problem(e) for e in problems(doc, published))
+        # and as strict about missing values: raising them to errors adds no problem (issue 488)
+        level = _checks(after).get("missing_values")
+        same = doc
+        if level is not None and isinstance(doc, dict):
+            same = {**doc, "checks": {**_checks(doc), "missing_values": level}}
+        old = Counter(_problem(e) for e in problems(same, published))
         new = []
         for e in errors:
             if old[_problem(e)] > 0:
@@ -252,13 +258,21 @@ def patched(
     return after, inverse(doc, after)
 
 
+def _checks(doc: Any) -> dict[str, Any]:
+    """The draft's `checks`; empty for a draft too malformed to have them."""
+    checks = doc.get("checks") if isinstance(doc, dict) else None
+    return checks if isinstance(checks, dict) else {}
+
+
 _POSITION = re.compile(r"\[\d+\]")
 
 
 def _problem(error: Any) -> tuple[str, str]:
     """An error as a problem of the draft, independent of where lists put it right now: in its
-    path and in its message (e.g. "task id 'x' already used at flows[0].stages[0].tasks[1].id")."""
-    return _POSITION.sub("[]", error.path), _POSITION.sub("[]", error.message)
+    path and in its message (e.g. "task id 'x' already used at flows[0].stages[0].tasks[1].id").
+    Which ways leave a value empty (issue 488) isn't part of it: closing one of two adds none."""
+    message = error.message.partition(MAY_BE_EMPTY)[0]
+    return _POSITION.sub("[]", error.path), _POSITION.sub("[]", message)
 
 
 def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
@@ -558,8 +572,8 @@ async def validate_draft(ctx: ClientContext) -> list[FieldError]:
 
 async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
     """Advice (issue 249: a watch no stage can set off; S3-43: a page that doesn't look finished;
-    #350: what the draft is missing, whose error gaps Publish refuses); none for a draft that isn't
-    valid."""
+    #350: what the draft is missing, whose error gaps Publish refuses; issue 488: a value a rule
+    or `show` reads that may be empty); none for a draft that isn't valid."""
     async with ctx.db.connect() as conn:
         doc = await _draft(conn)
     try:
@@ -570,6 +584,7 @@ async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
         watch_warnings(wf)
         + start_rule_warnings(wf)
         + page_warnings(wf)
+        + missing_values(wf)
         + gap_errors(wf, errors_only=False)
     )
 

@@ -1,0 +1,22 @@
+id: 67-flow-named-person-or-fallback
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- On the site brief, let people name the designer who will draw the kitchen layout. They don't have to.
+  Whoever they name draws the layout; if they name nobody, a Design Lead draws it.
+expect:
+# issue 488: a person field that may be empty assigns the step, so the step names who else gets it
+- path: _fields[_new=true&type=user]
+  count: 1
+- path: _fields[_new=true&type=user&required=true]
+  absent: true
+- path: _tasks[id=qsr_layout].performer.from_field
+  count: 1
+- path: _tasks[id=qsr_layout][performer.fallback.department=design&performer.fallback.level=2]
+  count: 1
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

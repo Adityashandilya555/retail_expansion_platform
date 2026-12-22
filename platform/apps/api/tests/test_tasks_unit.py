@@ -221,6 +221,10 @@ def test_a_case_starts_with_every_routing_variable_of_its_flow() -> None:
 def test_a_form_that_shows_an_assignee_field_must_fill_it() -> None:
     doc = matrix_retail()
     doc["fields"]["design_exec"]["required"] = False  # optional in the form, yet it assigns
+    for stage in doc["flows"][0]["stages"]:
+        for t in stage["tasks"]:  # a draft needs a fallback for that (issue 488)
+            if t.get("performer", {}).get("from_field") == "design_exec":
+                t["performer"]["fallback"] = {"department": "design", "level": 2}
     spec = form(doc, "design_allocate")
     tasks._validate(spec, {})  # the schema alone lets it through
     with pytest.raises(FormInvalid) as e:
@@ -230,6 +234,28 @@ def test_a_form_that_shows_an_assignee_field_must_fill_it() -> None:
     ]
     tasks._validate(spec, {"design_exec": str(uuid.uuid4())}, {"design_exec"})
     tasks._validate(form(doc, "start:store_launch"), START, {"design_exec"})  # not on this form
+
+
+def test_a_field_may_stay_empty_when_every_step_it_assigns_does_without() -> None:
+    """Issue 488: with a fallback on each step, or an approval asked for only when it is set."""
+    flow = matrix_retail()["flows"][0]
+    steps = [
+        t
+        for stage in flow["stages"]
+        for t in stage["tasks"]
+        if t.get("performer", {}).get("from_field") == "design_exec"
+    ]
+    assert len(steps) > 1
+    steps[0]["performer"]["fallback"] = {"department": "design", "level": 2}
+    assert "design_exec" in tasks.assignee_fields(flow)  # the other steps need it still
+    for t in steps:
+        t["performer"]["fallback"] = {"department": "design", "level": 2}
+    assert "design_exec" not in tasks.assignee_fields(flow)
+    link: dict[str, Any] = {"approver": {"from_field": "design_exec"}}
+    steps[0]["approval"] = {"chain": [link]}
+    assert "design_exec" in tasks.assignee_fields(flow)
+    link["when"] = {"field": "design_exec", "op": "is_set"}
+    assert "design_exec" not in tasks.assignee_fields(flow)
 
 
 def test_who_can_be_picked_is_the_first_stage_of_the_steps_a_field_assigns() -> None:

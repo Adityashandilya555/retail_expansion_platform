@@ -1,0 +1,380 @@
+"""Issue 488: a value a step relies on is filled on every path that leads there."""
+
+from typing import Any
+
+import pytest
+
+from zm_schema import WorkflowV1, validate
+from zm_schema.missing import missing_values
+from zm_schema.semantics import roles_used
+
+Doc = dict[str, Any]
+OWNER = {"from_field": "owner"}
+L1 = {"department": "bd", "level": 1}
+SKIP = {"field": "size", "op": "gt", "value": 5}
+
+
+def step(sid: str, form: str | None = None, performer: Any = None, **more: Any) -> Doc:
+    out = {"id": sid, "name": sid.title(), "performer": performer or L1, **more}
+    return out | ({"form": form} if form else {})
+
+
+def build(*stages: Any, start: str = "size", **changed: Any) -> Doc:
+    """Stages (a list of steps, or a whole stage) after one another. Forms: one per field, of its
+    name. `size` and `city` are required, on the start form; `changed`: fields' other settings."""
+    fields: dict[str, Any] = {
+        "size": {"type": "number", "label": "Size", "required": True},
+        "owner": {"type": "user", "label": "Owner", "required": True},
+        "amount": {"type": "currency", "label": "Amount", "required": True},
+        "note": {"type": "text", "label": "Note"},
+    }
+    for key, more in changed.items():
+        fields[key] = fields.get(key, {"label": key}) | more
+    whole = []
+    for i, st in enumerate(stages):
+        base = {"key": f"s{i}", "name": f"S{i}", "department": "bd"}
+        base |= {"after": [f"s{i - 1}"]} if i else {}
+        whole.append(base | (st if isinstance(st, dict) else {"tasks": st}))
+    return {
+        "schema_version": 6,
+        "org": {
+            "departments": [
+                {
+                    "key": "bd",
+                    "name": "BD",
+                    "levels": [{"n": 1, "name": "E"}, {"n": 2, "name": "M"}],
+                }
+            ],
+            "roles": [{"key": "cfo", "name": "CFO"}],
+        },
+        "flows": [
+            {
+                "key": "site",
+                "name": "Site",
+                "case_label": "Site",
+                "case_code": {"pattern": "S-{seq:4}"},
+                "start": {"performers": [L1], "form": start},
+                "stages": whole,
+            }
+        ],
+        "fields": fields,
+        "forms": {
+            k: {"sections": [{"key": "main", "title": "Main", "rows": [[{"field": k}]]}]}
+            for k in fields
+        },
+    }
+
+
+def warnings(doc: Doc) -> list[str]:
+    assert validate(doc) == []
+    return [e.message for e in missing_values(WorkflowV1.model_validate(doc))]
+
+
+def errors(doc: Doc) -> list[str]:
+    return [e.message for e in validate(doc)]
+
+
+# ── who does a step ──
+
+
+def test_an_optional_person_field_cant_assign_a_step() -> None:
+    doc = build([step("pick", "owner"), step("visit", performer=OWNER)], owner={"required": False})
+    [error] = validate(doc)
+    assert error.path == "flows[0].stages[0].tasks[1].performer.from_field"
+    assert "step 'visit'" in error.message and "'owner'" in error.message
+    assert "it is optional in step 'pick'" in error.message and "fallback" in error.message
+
+
+@pytest.mark.parametrize("fallback", [{"department": "bd", "level": 2}, {"role": "cfo"}])
+def test_a_fallback_settles_it(fallback: Doc) -> None:
+    doc = build(
+        [step("pick", "owner"), step("visit", performer=OWNER | {"fallback": fallback})],
+        owner={"required": False},
+    )
+    assert warnings(doc) == []
+    uses = {"cfo": ["task visit"]} if "role" in fallback else {}
+    assert roles_used(WorkflowV1.model_validate(doc)) == uses
+
+
+def test_a_fallback_names_a_level_or_role_that_exists() -> None:
+    at = "flows[0].stages[0].tasks[1].performer.fallback"
+    for fallback, where in (({"department": "bd", "level": 7}, ".level"), ({"role": "cto"}, "")):
+        doc = build([step("pick", "owner"), step("a", performer=OWNER | {"fallback": fallback})])
+        assert [e.path for e in validate(doc)] == [at + where]
+
+
+def test_only_a_step_takes_a_fallback() -> None:
+    to = OWNER | {"fallback": {"role": "cfo"}}
+    sla = {"due": "P1D", "escalate": [{"after": "P2D", "to": to}]}
+    assert validate(build([step("pick", "owner"), step("a", sla=sla)])) != []
+
+
+def test_several_people_from_an_optional_field() -> None:
+    several = {"required": False, "multiple": True}
+    who = {"people_from_field": "owner"}
+    assert len(errors(build([step("pick", "owner"), step("a", performer=who)], owner=several))) == 1
+    who["fallback"] = {"role": "cfo"}  # type: ignore[assignment]
+    assert errors(build([step("pick", "owner"), step("a", performer=who)], owner=several)) == []
+
+
+def test_a_person_field_nobody_fills_before() -> None:
+    [message] = errors(build([step("visit", performer=OWNER), step("pick", "owner")]))
+    assert "no earlier step fills it" in message
+
+
+def approved(approver: Doc, **link: Any) -> Doc:
+    return {"chain": [{"approver": approver, **link}]}
+
+
+def test_an_approver_from_an_optional_field() -> None:
+    optional = {"required": False}
+    [message] = errors(build([step("pick", "owner", approval=approved(OWNER))], owner=optional))
+    assert "approval of step 'pick'" in message and "is_set" in message
+    # the way out: ask the person only when there is one, a level when there isn't
+    chain = [
+        {"approver": OWNER, "when": {"field": "owner", "op": "is_set"}},
+        {"approver": L1, "when": {"not": {"field": "owner", "op": "is_set"}}},
+    ]
+    assert warnings(build([step("pick", "owner", approval={"chain": chain})], owner=optional)) == []
+
+
+def test_an_approver_the_task_itself_fills() -> None:
+    assert warnings(build([step("pick", "owner", approval=approved(OWNER))])) == []
+
+
+def test_the_manager_of_an_optional_person() -> None:
+    boss = {"manager_of": "owner", "fallback": {"department": "bd", "level": 2}}
+    doc = build([step("pick", "owner", approval=approved(boss))], owner={"required": False})
+    assert "manager_of" in validate(doc)[0].path
+
+
+# ── the paths ──
+
+READS = {"field": "amount", "op": "gt", "value": 10}
+
+
+def test_a_rule_reading_a_field_one_path_skips_names_the_rule_and_the_path() -> None:
+    doc = build([step("price", "amount", skip_if=SKIP), step("check", skip_if=READS)])
+    [message] = warnings(doc)
+    assert "the skip rule of step 'check'" in message and "'amount'" in message
+    assert "step 'price' is skipped" in message
+
+
+def test_a_skipped_step_leaves_an_assignee_empty() -> None:
+    [m] = errors(build([step("pick", "owner", skip_if=SKIP), step("visit", performer=OWNER)]))
+    assert "step 'pick' is skipped" in m
+
+
+def test_a_button_that_jumps_past_the_step() -> None:
+    first = step("ask", outcomes=[{"id": "go", "label": "Go"},
+                                  {"id": "no", "label": "Not now", "to": "visit"}])  # fmt: skip
+    [m] = errors(build([first, step("pick", "owner"), step("visit", performer=OWNER)]))
+    assert "step 'ask' goes to 'visit' ('Not now')" in m
+
+
+def test_every_button_jumps_past_the_step() -> None:
+    first = step("ask", outcomes=[{"id": "go", "label": "Go", "to": "visit"}])
+    [m] = errors(build([first, step("pick", "owner"), step("visit", performer=OWNER)]))
+    assert "step 'ask' goes to 'visit' ('Go')" in m
+
+
+def test_a_route_that_jumps_past_the_step() -> None:
+    first = step("ask", route=[{"when": SKIP, "to": "visit", "label": "Big"}])
+    [m] = errors(build([first, step("pick", "owner"), step("visit", performer=OWNER)]))
+    assert "step 'ask' goes to 'visit' ('Big')" in m
+
+
+def test_a_stage_that_may_not_run() -> None:
+    first = {"tasks": [step("pick", "owner")], "run_if": SKIP}
+    [m] = errors(build(first, [step("visit", performer=OWNER)]))
+    assert "stage 's0' is skipped" in m
+
+
+@pytest.mark.parametrize(
+    "ends",
+    [
+        {"approval": approved(L1) | {"on_reject": "end_stage"}},
+        {"outcomes": [{"id": "a", "label": "A"}, {"id": "b", "label": "Stop", "to": "@end"}]},
+    ],
+)
+def test_a_stage_that_ends_early(ends: Doc) -> None:
+    doc = build([step("ask", **ends), step("pick", "owner")], [step("visit", performer=OWNER)])
+    [m] = errors(doc)
+    assert "stage 's0' ends early at step 'ask'" in m
+
+
+def test_a_watch_that_ends_the_stage() -> None:
+    first = {
+        "tasks": [step("pick", "owner")],
+        "watch": [{"key": "big", "when": SKIP, "then": {"end_stage": True}}],
+    }
+    [m] = errors(build(first, [step("visit", performer=OWNER)]))
+    assert "watch 'big' ends stage 's0'" in m
+
+
+def test_a_wait_that_times_out_past_the_step() -> None:
+    wait = {"event": "signed", "timeout": "P1D", "on_timeout": {"to": "visit"}}
+    doc = build(
+        [
+            {"id": "w", "name": "W", "wait": wait},
+            step("pick", "owner"),
+            step("visit", performer=OWNER),
+        ]
+    )
+    doc["events"] = [{"key": "signed", "label": "Signed", "case_code_from": "case"}]
+    [m] = errors(doc)
+    assert "step 'w' goes to 'visit' (timed out)" in m
+
+
+def test_an_optional_field_shown_or_read_is_a_warning() -> None:
+    doc = build([step("write", "note"), step("read", show=["note"])])
+    [m] = warnings(doc)
+    assert "step 'read' shows 'note'" in m and "it is optional in step 'write'" in m
+
+
+def test_a_draft_may_make_the_warnings_errors() -> None:
+    doc = build([step("write", "note"), step("read", show=["note"])])
+    doc["checks"] = {"missing_values": "error"}
+    [error] = validate(doc)
+    assert error.path == "flows[0].stages[0].tasks[1].show[0]"
+    assert validate(doc, rules=False) == []  # a live release keeps running
+
+
+def test_a_live_release_still_loads() -> None:
+    doc = build([step("pick", "owner"), step("visit", performer=OWNER)], owner={"required": False})
+    assert validate(doc) != [] and validate(doc, rules=False) == []
+
+
+def test_a_decision_a_table_and_a_stage_rule_read_it_too() -> None:
+    decide = {
+        "key": "d",
+        "name": "D",
+        "branches": [{"label": "Dear", "when": READS, "steps": [step("a")]}],
+    }
+    table = {
+        "name": "T",
+        "inputs": ["amount"],
+        "outputs": [{"key": "o", "type": "yes_no"}],
+        "rows": [{"when": [{"op": "gt", "value": 5}], "then": {"o": True}}],
+    }
+    doc = build(
+        [step("price", "amount"), decide, {"id": "look", "name": "Look", "rule": "t"}],
+        {"tasks": [step("b")], "run_if": READS},
+        amount={"required": False},
+    )
+    doc["rules"] = {"t": table}
+    found = warnings(doc)
+    assert len(found) == 3
+    assert "the rule of branch 'Dear' of decision 'd'" in found[0]
+    assert "rule table 't'" in found[1] and "the run_if of stage 's1'" in found[2]
+
+
+def test_a_sub_flow_reads_what_its_caller_filled() -> None:
+    doc = build([step("pick", "owner")], {"tasks": [step("last")], "after": ["used"]})
+    doc["flows"][0]["stages"].insert(1, {"use": "sub", "key": "used", "after": ["s0"]})
+    inner = {"key": "in", "name": "In", "department": "bd", "tasks": [step("v", performer=OWNER)]}
+    doc["subflows"] = {"sub": {"name": "Sub", "stages": [inner]}}
+    assert errors(doc) == []
+    doc["fields"]["owner"]["required"] = False
+    [error] = validate(doc)
+    assert error.path == "subflows.sub.stages[0].tasks[0].performer.from_field"
+
+
+# ── no false alarms ──
+
+
+def quiet(*stages: Any, **changed: Any) -> None:
+    assert warnings(build(*stages, **changed)) == []
+
+
+def test_a_field_every_path_fills() -> None:
+    quiet([step("pick", "owner"), step("price", "amount"), step("visit", performer=OWNER)])
+
+
+def test_a_step_sent_back_and_done_again() -> None:
+    back = approved(L1) | {"send_back_to": "pick"}
+    quiet([step("pick", "owner"), step("price", "amount"),
+           step("visit", performer=OWNER, approval=back)])  # fmt: skip
+
+
+def test_lanes_and_branches_that_all_fill_it() -> None:
+    lanes = {"key": "p", "lanes": [[step("pick", "owner")], [step("price", "amount")]]}
+    quiet([lanes, step("visit", performer=OWNER, skip_if=READS)])
+    decide = {
+        "key": "d",
+        "name": "D",
+        "branches": [{"label": "Big", "when": SKIP, "steps": [step("p1", "owner")]}],
+        "otherwise": [step("p2", "owner")],
+    }
+    quiet([decide, step("visit", performer=OWNER)])
+
+
+def test_a_reader_skipped_by_the_same_rule() -> None:
+    quiet([step("pick", "owner", skip_if=SKIP), step("visit", performer=OWNER, skip_if=SKIP)])
+    # the opposite rule, written the other way round
+    small = {"field": "size", "op": "lte", "value": 5}
+    branch = {"label": "Small", "when": small, "steps": [step("visit", performer=OWNER)]}
+    quiet([step("pick", "owner", skip_if=SKIP), {"key": "d", "name": "D", "branches": [branch]}])
+
+
+def test_the_same_rule_answers_otherwise_once_its_field_changed() -> None:
+    pick, again = step("pick", "owner", skip_if=SKIP), step("again", "size")
+    [m] = errors(build([pick, again, step("visit", performer=OWNER, skip_if=SKIP)]))
+    assert "step 'pick' is skipped" in m
+
+
+def test_a_send_back_goes_past_the_skip_rule() -> None:
+    back = approved(L1) | {"send_back_to": "visit"}
+    steps = [step("pick", "owner", skip_if=SKIP), step("visit", performer=OWNER, skip_if=SKIP)]
+    assert len(errors(build([*steps, step("last", approval=back)]))) == 1
+
+
+def test_a_stage_skipped_by_the_same_rule_or_by_the_others_result() -> None:
+    first = {"tasks": [step("pick", "owner")], "run_if": SKIP}
+    quiet(first, {"tasks": [step("visit", performer=OWNER)], "run_if": SKIP})
+    ran = {"stage": "s0", "is": "completed"}
+    quiet(first, {"tasks": [step("visit", performer=OWNER)], "run_if": ran})
+
+
+def test_a_branch_on_the_button_that_led_past_the_step() -> None:
+    ask = step("ask", outcomes=[{"id": "go", "label": "Go"},
+                                {"id": "no", "label": "No", "to": "last"}])  # fmt: skip
+    went = {"outcome": {"task": "ask", "is": "go"}}
+    branch = {"label": "Went", "when": went, "steps": [step("visit", performer=OWNER)]}
+    quiet(
+        [ask, step("pick", "owner"), step("last"), {"key": "d", "name": "D", "branches": [branch]}]
+    )
+
+
+def test_a_rule_that_checks_for_empty_itself() -> None:
+    empty = {"field": "amount", "op": "is_empty"}
+    quiet([step("price", "amount"), step("a", skip_if={"any": [empty, READS]}),
+           step("b", skip_if=empty)], amount={"required": False})  # fmt: skip
+    # two tests of one field don't vouch for each other
+    low = {"field": "amount", "op": "lt", "value": 90}
+    doc = build([step("price", "amount"), step("a", skip_if={"all": [READS, low]})],
+                amount={"required": False})  # fmt: skip
+    assert len(warnings(doc)) == 1
+
+
+def test_a_step_skipped_when_the_person_is_empty() -> None:
+    empty = {"not": {"field": "owner", "op": "is_set"}}
+    quiet([step("pick", "owner"), step("visit", performer=OWNER, skip_if=empty)],
+          owner={"required": False})  # fmt: skip
+
+
+def test_a_field_required_by_the_rule_that_reads_it() -> None:
+    """A field asked only of some cases, read only for them."""
+    doc = build(
+        [step("price", "both"), step("a", skip_if={"all": [READS, SKIP]})],
+        both={"type": "text"},
+        amount={"required": False, "required_if": SKIP},
+    )
+    del doc["forms"]["amount"]
+    doc["forms"]["both"]["sections"][0]["rows"] = [[{"field": "size"}], [{"field": "amount"}]]
+    assert warnings(doc) == []
+
+
+def test_a_count_of_no_rows_is_zero() -> None:
+    rule = {"count": "rows", "op": "gt", "value": 2}
+    quiet([step("list", "rows"), step("a", skip_if=rule)], rows={"type": "line_items"})

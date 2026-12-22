@@ -701,7 +701,12 @@ def qsr_extended() -> dict[str, Any]:
     doc["org"]["regions"] = [{"key": "west", "name": "West"}, {"key": "south", "name": "South"}]
     doc["org"]["roles"] = [{"key": "cfo", "name": "CFO", "department": "budget"}]
     options = [{"id": "west", "label": "West"}, {"id": "south", "label": "South"}]
-    doc["fields"]["zone"] = {"type": "select", "label": "Zone", "options": options}
+    doc["fields"]["zone"] = {
+        "type": "select",
+        "label": "Zone",
+        "options": options,
+        "required": True,
+    }
     doc["forms"]["start"]["sections"][0]["rows"].append([{"field": "zone"}])
     steps = _steps(doc)
     steps["qsr_licences"]["approval"]["chain"][0]["approver"]["region_from"] = "zone"

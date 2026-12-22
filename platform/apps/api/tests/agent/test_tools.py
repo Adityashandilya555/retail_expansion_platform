@@ -1036,6 +1036,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ],
     ),
     ("load_template", {"template": "qsr"}, lambda d: d == qsr(), True),  # the draft is untouched
+    (
+        "set_missing_values_check",  # issue 488; last: later edits would add errors
+        {"level": "error"},
+        lambda d: d["checks"]["missing_values"],
+        "error",
+    ),
 ]
 
 # where list_blocks places some blocks (#94's two): by layout, as `allowed_blocks` does
@@ -4188,6 +4194,69 @@ def test_validate_draft_warns_of_a_watch_no_stage_can_set_off(held: SimpleNamesp
     [warning] = [w for w in result["warnings"] if w not in before]
     assert "doesn't fill 'city'" in warning["message"]
     assert warning["path"].endswith("watch[0].when")
+
+
+def _named(performer: Doc) -> Doc:
+    return {"task_id": "design_recce", "performer": performer}
+
+
+def test_a_person_field_that_may_be_empty_needs_a_fallback(held: SimpleNamespace) -> None:
+    """Issue 488: refused without one, whichever edit empties the field; with one, kept by the
+    tool that can't say it."""
+    field = held.doc["fields"]["design_exec"]
+    assert field["required"]
+    field["required"] = False  # an old draft: its own problem doesn't block another edit
+    found = call(held, "validate_draft", {})
+    messages = [e["message"] for e in found["errors"]]
+    assert found["ok"] is False and len(messages) >= 2
+    assert all("'design_exec', which may be empty: it is optional in" in m for m in messages)
+    assert call(held, "set_show", sent("set_show", {"task_id": "design_recce", "show": []}))["ok"]
+
+    steps = [
+        t["id"]
+        for s in held.doc["flows"][0]["stages"]
+        for t in s["tasks"]
+        if t.get("performer", {}).get("from_field") == "design_exec"
+    ]
+    fallback = {"from_field": "design_exec", "fallback": {"department": "design", "level": 2}}
+    for sid in steps:
+        args = {"task_id": sid, "performer": fallback}
+        assert call(held, "set_performer", sent("set_performer", args))["ok"], sid
+    assert task(held.doc, "design_recce")["performer"] == fallback
+    assert call(held, "validate_draft", {})["ok"]
+
+    bare = {"from_field": "design_exec"}
+    refused = call(held, "set_performer", sent("set_performer", _named(bare)))
+    assert refused["ok"] is False and "fallback" in refused["errors"][0]["message"]
+    was = task(held.doc, "design_recce")
+    again = {k: was.get(k) for k in ("name", "form")} | {"show": [], **_named(bare)}
+    assert call(held, "update_task", sent("update_task", again))["ok"]
+    assert task(held.doc, "design_recce")["performer"] == fallback
+
+
+def test_validate_draft_names_a_value_that_may_be_missing_and_its_path(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 488: a rule reads what a skipped step fills; the setting makes it an error."""
+
+    def missing(found: list[Doc]) -> list[str]:
+        return [w["message"] for w in found if ", which may be empty" in w["message"]]
+
+    before = missing(call(held, "validate_draft", {})["warnings"])
+    big = {"field": "carpet_area", "op": "gt", "value": 5000}
+    held.doc["fields"]["bud_civil"]["required"] = True
+    task(held.doc, "pe_fill")["skip_if"] = big
+    task(held.doc, "prj_expected_review")["skip_if"] = CIVIL_HIGH
+    new = [m for m in missing(call(held, "validate_draft", {})["warnings"]) if m not in before]
+    want = "the skip rule of step 'prj_expected_review' reads 'bud_civil'"
+    assert any(m.startswith(want) and "step 'pe_fill' is skipped" in m for m in new), new
+
+    # the owner may turn it on before every one is settled: Publish then refuses the draft
+    level = sent("set_missing_values_check", {"level": "error"})
+    assert call(held, "set_missing_values_check", level)["ok"]
+    found = call(held, "validate_draft", {})
+    assert found["ok"] is False and missing(found["errors"])
+    assert set(new) <= {e.message for e in drafts.validate(held.doc)}
 
 
 def test_remove_stage_takes_its_own_watch_step_along(held: SimpleNamespace) -> None:

@@ -1767,6 +1767,7 @@ def _manager_chain(**extra: Any) -> dict[str, Any]:
         "type": "select",
         "label": "Site region",
         "options": [{"id": "west", "label": "West"}, {"id": "east", "label": "East"}],
+        "required": True,
     }
     wf["forms"]["start"]["sections"][0]["rows"].append([{"field": "site_region"}])
     chain: list[dict[str, Any]] = [
@@ -1854,6 +1855,34 @@ def test_a_fallback_sends_the_step_to_its_level_when_there_is_no_manager(rest, d
     assert _links(rest, _step(rest, again, "bd_task__appr_mgr_initiator_1")["id"]) == {
         ("ravi", None)
     }
+
+
+@pytest.mark.parametrize("several", [False, True])
+def test_a_steps_fallback_gets_it_when_its_field_is_empty(rest, deploy, several: bool) -> None:
+    """Issue 488: `{from_field}` and `{people_from_field}`, for an empty value, an unset one and
+    a person named."""
+    wf = copy.deepcopy(TWO_STAGE)
+    wf["schema_version"] = 6
+    wf["fields"]["owner"] = {"type": "user", "label": "Owner", "multiple": several}
+    wf["forms"]["start"]["sections"][0]["rows"].append([{"field": "owner"}])
+    wf["flows"][0]["stages"][0]["tasks"][0]["performer"] = {
+        "people_from_field" if several else "from_field": "owner",
+        "fallback": {"department": "bd", "level": 2},
+    }
+    release = compile(doc(wf), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "step-fallback-test")
+    for value in ({"value": None}, {"value": "", "type": "String"}):
+        key = f"T-{uuid.uuid4().hex[:6]}"
+        started = rest.post(
+            f"/process-definition/key/{release.process_keys['store_launch']}/start",
+            json={"businessKey": key, "variables": {"owner": value}},
+        )
+        assert started.status_code == 200, started.text
+        task = _step(rest, key, "bd_task")
+        assert task["assignee"] is None and _links(rest, task["id"]) == {(None, "bd__L2")}
+    task = _step(rest, _start_capex(rest, release, owner="ravi"), "bd_task")
+    named = (task["assignee"], _links(rest, task["id"]))
+    assert named == ((None, {("ravi", None)}) if several else ("ravi", set()))
 
 
 # --- #394: a stage started early by a start rule ------------------------------------------------

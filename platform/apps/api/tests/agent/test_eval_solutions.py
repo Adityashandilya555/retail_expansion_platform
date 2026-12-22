@@ -534,6 +534,26 @@ SOLUTIONS: dict[str, Calls] = {
     ],
     # issue 390: the approver matrix is one rule table, read by the approval step
     "57-rule-table-approval-matrix": [*CAPEX],
+    "67-flow-named-person-or-fallback": [
+        batch(
+            "A named designer, else a lead",
+            (
+                "add_field",
+                {**field("layout_designer", "user", "Layout designer")[1], "required": False},
+            ),
+            form("qsr_site_brief", "monthly_rent", "carpet_area", "layout_designer"),
+            (
+                "set_performer",
+                {
+                    "task_id": "qsr_layout",
+                    "performer": {
+                        "from_field": "layout_designer",
+                        "fallback": {"department": "design", "level": 2},
+                    },
+                },
+            ),
+        )
+    ],
 }
 
 

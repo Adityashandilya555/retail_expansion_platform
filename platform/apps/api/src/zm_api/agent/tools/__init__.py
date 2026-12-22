@@ -372,6 +372,11 @@ class MatrixCheckIn(_Edit):
     """False: no `condition_matrix` advice for this client at all."""
 
 
+class MissingValuesIn(_Edit):
+    level: Literal["warning", "error"]
+    """error: Publish refuses the draft while a rule or `show` reads a value that may be empty."""
+
+
 class FlowSchedule(_Edit):
     flow: str
     schedule: dict[str, Any] | None
@@ -429,14 +434,24 @@ class InitiatorPerformer(_Args):
     """The person who started the case."""
 
 
+class RolePerformer(_Args):
+    role: str
+    """A role of the draft's `org.roles`: whoever holds it when the task is created."""
+
+
+class FallbackLevel(_Args):
+    department: str
+    level: int
+
+
 class FieldPerformer(_Args):
     from_field: str
     """A user-type field filled earlier in the case."""
 
 
-class RolePerformer(_Args):
-    role: str
-    """A role of the draft's `org.roles`: whoever holds it when the task is created."""
+class FieldOrFallback(FieldPerformer):
+    fallback: FallbackLevel | RolePerformer
+    """Who gets the step when the field is empty (issue 488)."""
 
 
 Performer = LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer
@@ -1432,7 +1447,7 @@ class ShowIn(_Edit):
 
 class PerformerIn(_Edit):
     task_id: str
-    performer: Performer
+    performer: Performer | FieldOrFallback
 
 
 class NavItemAt(_Edit):
@@ -1603,8 +1618,9 @@ def _role_uses(doc: Doc) -> dict[str, list[str]]:
             if "role" in p:
                 out.setdefault(p["role"], []).append(f"start of {flow['key']}")
     for _, t in _tasks(doc):
-        if "role" in t["performer"]:
-            out.setdefault(t["performer"]["role"], []).append(f"task {t['id']}")
+        who = t["performer"].get("fallback") or t["performer"]
+        if "role" in who:
+            out.setdefault(who["role"], []).append(f"task {t['id']}")
     return out
 
 
@@ -2081,9 +2097,18 @@ def set_matrix_check(doc: Doc, a: MatrixCheckIn) -> Patch:
         for k, v in (("min_conditions", a.min_conditions), ("min_fields", a.min_fields))
         if v is not None
     } | ({} if a.enabled else {"enabled": False})
-    checks = {k: v for k, v in doc.get("checks", {}).items() if k != "condition_matrix"}
+    return _set_check(doc, "condition_matrix", setting)
+
+
+def set_missing_values_check(doc: Doc, a: MissingValuesIn) -> Patch:
+    """Issue 488: whether a value that may be missing stops Publish; the default is left out."""
+    return _set_check(doc, "missing_values", a.level if a.level == "error" else None)
+
+
+def _set_check(doc: Doc, key: str, setting: Any) -> Patch:
+    checks = {k: v for k, v in doc.get("checks", {}).items() if k != key}
     if setting:
-        checks["condition_matrix"] = setting
+        checks[key] = setting
     if checks:
         return [{"op": "add", "path": "/checks", "value": checks}]
     return [{"op": "remove", "path": "/checks"}] if "checks" in doc else []
@@ -2586,7 +2611,11 @@ def add_step(doc: Doc, a: StepIn) -> Patch:
 
 def update_task(doc: Doc, a: TaskChanges) -> Patch:
     at, task = _task(doc, a.task_id, steps=True)
-    return _set(at, task, a.model_dump(exclude={"task_id"}))
+    values = a.model_dump(exclude={"task_id"})
+    was = task["performer"]  # this tool can't say a fallback, so it keeps the field's (issue 488)
+    if was.get("fallback") and was.get("from_field") == values["performer"].get("from_field"):
+        values["performer"] = was
+    return _set(at, task, values)
 
 
 def move_task(doc: Doc, a: TaskMove) -> Patch:
@@ -4840,6 +4869,15 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"KPI scope: {a.scope or 'viewer'}",
         strict=False,
     ),
+    "set_missing_values_check": Tool(
+        "Whether a rule or a shown field that may be empty when it is read (issue 488) is a"
+        " warning of validate_draft (the default) or an error that stops Publish. Only when the"
+        " owner asks.",
+        MissingValuesIn,
+        edit=set_missing_values_check,
+        summary=lambda a: f"Values that may be missing: {a.level}",
+        strict=False,
+    ),
     "set_matrix_check": Tool(
         "Tune the condition_matrix advice (#388) to the client's policy: how many conditions"
         " (default 4) over how many fields (default 2) make branches, routes or chain steps a"
@@ -5246,7 +5284,8 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "set_performer": Tool(
-        "Set who does a task, replacing its performer. Nothing else changes.",
+        "Set who does a task, replacing its performer. Nothing else changes. A person field that"
+        " may be empty by then needs a `fallback`: the level or role that gets the task instead.",
         PerformerIn,
         edit=set_performer,
         summary=lambda a: f"Performer of {a.task_id} set",

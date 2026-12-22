@@ -346,8 +346,8 @@ export interface Start {
    * @minItems 1
    */
   performers: [
-    LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer,
-    ...(LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer)[]
+    LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer,
+    ...(LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer)[]
   ];
   form: string;
 }
@@ -365,23 +365,39 @@ export interface InitiatorPerformer {
    */
   initiator: true;
 }
-export interface FieldPerformer {
+/**
+ * A step's `{from_field}`, with who does it when the field is empty (issue 488).
+ */
+export interface FieldAssignee {
   /**
    * A `user`-type field filled earlier in the case.
    */
   from_field: string;
-}
-export interface PeopleFromFieldPerformer {
   /**
-   * A `user` field with `multiple: true`: each person named in it may take the task (#250).
+   * Needed where some way to the step leaves the field empty; null: the field is always
+   * filled by then.
    */
-  people_from_field: string;
+  fallback?: DeptLevel | RolePerformer | null;
+}
+export interface DeptLevel {
+  department: string;
+  level: number;
 }
 export interface RolePerformer {
   /**
    * A role of org.roles: whoever holds it when the task is created.
    */
   role: string;
+}
+export interface PeopleFromFieldPerformer {
+  /**
+   * A `user` field with `multiple: true`: each person named in it may take the task (#250).
+   */
+  people_from_field: string;
+  /**
+   * Who gets the step when the field is empty (issue 488), as `FieldAssignee.fallback`.
+   */
+  fallback?: DeptLevel | RolePerformer | null;
 }
 export interface Stage {
   key: string;
@@ -519,7 +535,7 @@ export interface StepRef {
 export interface Task {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer;
+  performer: LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.
@@ -642,10 +658,6 @@ export interface ApprovalStep {
    * `at_least`: how many approvals are enough, at most `of`.
    */
   k?: number | null;
-}
-export interface DeptLevel {
-  department: string;
-  level: number;
 }
 export interface RelativeApprover {
   relative: "initiator";
@@ -925,6 +937,12 @@ export interface Escalation {
    * `add`: the target may also do the task. `reassign`: only the target may.
    */
   action?: "add" | "reassign";
+}
+export interface FieldPerformer {
+  /**
+   * A `user`-type field filled earlier in the case.
+   */
+  from_field: string;
 }
 export interface Breach {
   after: string;
@@ -1384,7 +1402,7 @@ export interface Broadcast {
 export interface Task1 {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer;
+  performer: LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.
@@ -2248,6 +2266,11 @@ export interface BriefItem {
  */
 export interface Checks {
   condition_matrix?: MatrixCheck;
+  /**
+   * Issue 488: a rule or `show` that reads a field some way to it leaves empty. `error`: the
+   * draft can't be published until it is settled. Who does or approves a step always is one.
+   */
+  missing_values?: "warning" | "error";
 }
 /**
  * When a group of conditions counts as a matrix a rule table should hold (#388).

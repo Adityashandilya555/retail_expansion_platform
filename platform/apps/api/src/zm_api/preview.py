@@ -167,7 +167,8 @@ def _role_home(workflow: Mapping[str, Any], role: Mapping[str, Any]) -> tuple[st
             for flow in tasks.flat_flows(workflow)
             for stage in flow["stages"]
             for t in tasks_in(stage_steps(stage))
-            if t["performer"].get("role") == role["key"]
+            if role["key"]
+            in (t["performer"].get("role"), (t["performer"].get("fallback") or {}).get("role"))
         ),
         workflow["org"]["departments"][0]["key"],
     )

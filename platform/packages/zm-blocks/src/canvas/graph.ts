@@ -1,6 +1,6 @@
 // workflow.json → what the canvas draws, and what differs between two versions. No React here.
 
-export type Performer = { department?: string; level?: number; or_above?: boolean; initiator?: boolean; role?: string; from_field?: string; people_from_field?: string };
+export type Performer = { department?: string; level?: number; or_above?: boolean; initiator?: boolean; role?: string; from_field?: string; people_from_field?: string; fallback?: { department?: string; level?: number; role?: string } | null };
 type Approver = { department?: string; level?: number; region_from?: string; relative?: string; up?: number; from_field?: string; manager_of?: string; rule?: string };
 type Outcome = { id: string; label: string; to?: string; comment_required?: boolean };
 type Jump = { to: string };
@@ -104,6 +104,7 @@ export function who(wf: Workflow, p?: Performer): string {
   if (!p) return "The system";
   if (p.initiator) return "Whoever started it";
   if (p.role) return roleName(wf, p.role);
+  if (p.fallback) return `${who(wf, { ...p, fallback: null })}, or ${who(wf, p.fallback)} if it is empty`;
   if (p.from_field) return `The person in “${fieldName(wf, p.from_field)}”`;
   if (p.people_from_field) return `Everyone in “${fieldName(wf, p.people_from_field)}”`;
   return levelName(wf, p) + (p.or_above ? " or above" : "");

@@ -811,6 +811,9 @@ def rule_words(
 
 
 def _who(p: Mapping[str, Any], fields: Mapping[str, Any], names: Mapping[str, str]) -> str:
+    if "manager_of" not in p and p.get("fallback"):  # issue 488
+        named = _who({**p, "fallback": None}, fields, names)
+        return f"{named}, or {_who(p['fallback'], fields, names)} when it is empty"
     if p.get("initiator"):
         return "whoever started the case"
     if "from_field" in p:

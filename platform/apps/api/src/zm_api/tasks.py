@@ -320,12 +320,13 @@ def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str,
 
 def assignee_fields(flow: Mapping[str, Any]) -> set[str]:
     """`user` fields that assign a later step (`performer: {from_field}`): a form that shows one
-    must fill it, or that step would have nobody."""
+    must fill it, or that step would have nobody. Not for a step with a `fallback`, nor an
+    approval asked for only when the field is set (issue 488): those do without."""
     performers = {
         t["performer"][key]
         for t in _flow_tasks(flow)
         for key in ("from_field", "people_from_field")
-        if key in t["performer"]
+        if key in t["performer"] and not t["performer"].get("fallback")
     }
     # and the approvers named by a field (#217), and issue 256's manager and region fields
     return (
@@ -335,10 +336,15 @@ def assignee_fields(flow: Mapping[str, Any]) -> set[str]:
             for t in _flow_tasks(flow)
             for link in (t.get("approval") or {}).get("chain", [])
             for key in ("from_field", "region_from")
-            if key in (a := policy.approver(link))
+            if key in (a := policy.approver(link)) and not _only_when_set(link, a[key])
         }
         | {who for who in manager_steps(flow) if who != "initiator"}
     )
+
+
+def _only_when_set(link: Mapping[str, Any], field: str) -> bool:
+    """Whether an approval step's `when` is just that `field` is set."""
+    return link.get("when") == {"field": field, "op": "is_set"}
 
 
 SELF_APPROVER = "You can't approve your own task: pick someone else"
