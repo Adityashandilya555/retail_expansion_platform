@@ -597,7 +597,7 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         async def execute(self, stmt: Any, params: Any = None) -> _Rows:
             sql = str(stmt)
             if "from app.releases where version" in sql:
-                return _Rows([SimpleNamespace(workflow=wf, forms={}, active=True)])
+                return _Rows([SimpleNamespace(version=1, workflow=wf, forms={}, active=True)])
             return _Rows(next(v for k, v in answers.items() if k in sql))
 
     class Db:
