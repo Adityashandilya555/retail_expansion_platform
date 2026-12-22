@@ -1,0 +1,15 @@
+id: 61-setup-asks-the-object-first
+area: flow
+mode: configure
+start:
+  template: blank
+turns:
+- We have a new client, a restaurant chain. Set them up so they can open new outlets.
+expect:
+# issue 229: the central object is the first part, all its questions in one message
+- reply: (?s)\?
+- reply: (?i)(outlet|case|call)
+- reply: (?i)(same|share|unique|duplicate|two )
+- path: flows[]
+  count: 1
+forbid: [add_flow, add_stage, add_task, add_step, add_department, import_fragment, reset_draft]
