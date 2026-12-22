@@ -35,7 +35,7 @@ from pydantic_core import PydanticUndefined
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import checks, connections, drafts, releases, sandbox, templates
+from zm_api import checks, connections, draft_diff, drafts, releases, sandbox, templates
 from zm_api.agent import fragments
 from zm_api.context import ClientContext
 from zm_api.errors import (
@@ -1744,6 +1744,30 @@ def _blocks_naming(
         for props in [b.get("props", {})]
         if any(n.holds in holds and n.name == name for n in page_names.names_in(b["block"], props))
         and flow in (None, page_names.flow_of(b["block"], props, page.get("flow"), first))
+    ]
+
+
+def _blocks_drawing(doc: Doc, field: str) -> list[str]:
+    """The blocks that draw the field with its whole start-form section (`case_fields`), by page.
+    No use of the field (`_field_uses`): once removed, it leaves new cases' sections by itself and
+    still shows the values older cases have (`cases.sections`)."""
+    first = doc["flows"][0]["key"] if doc.get("flows") else None
+    holding = {
+        f["key"]: [
+            s["key"]
+            for s in doc["forms"].get(f["start"].get("form"), {}).get("sections", [])
+            if any(c["field"] == field for row in s["rows"] for c in row)
+        ]
+        for f in doc.get("flows", [])
+    }
+    return [
+        f"{b['block']} block on page '{page['key']}'"
+        for page in doc.get("apps", {}).get("pages", [])
+        for blocks in page.get("regions", {}).values()
+        for b in blocks
+        for props in [b.get("props", {})]
+        for flow in [page_names.flow_of(b["block"], props, page.get("flow"), first)]
+        if any(page_names.draws_section(b["block"], props, s) for s in holding.get(flow, []))
     ]
 
 
@@ -3665,7 +3689,7 @@ def explain_field(doc: Doc, a: FieldChanges) -> str:
     field = doc.get("fields", {}).get(a.key)
     if field is None or field["label"] == a.label:
         return ""
-    shown = _blocks_naming(doc, page_names.FIELDS, a.key)
+    shown = _blocks_naming(doc, page_names.FIELDS, a.key) + _blocks_drawing(doc, a.key)
     return f"its new label shows in: {', '.join(shown)}" if shown else ""
 
 
@@ -4464,10 +4488,14 @@ async def validate_draft(ctx: ClientContext, _: NoArgs) -> Result:
 
 
 def _diff_data(found: drafts.DraftDiff) -> Doc:
-    """The diff as a tool returns it: a draft too big for one result keeps the words and loses
-    the lists of keys."""
-    data = found.model_dump()
-    return data if len(json.dumps(data)) <= MAX_DATA else {"groups": data["groups"]}
+    """The diff as a tool returns it: a draft too big for one result loses the lists of keys, then
+    the last lines of each group, which says how many. Measured as it is sent: JSON writes a letter
+    that isn't ASCII as six characters."""
+    data, keep = found.model_dump(), draft_diff.MAX_LINES
+    while keep and len(json.dumps(data)) > MAX_DATA:
+        data = {"groups": [g.shorter(keep).model_dump() for g in found.groups]}
+        keep //= 2
+    return data
 
 
 async def diff_vs_live(ctx: ClientContext, _: NoArgs) -> Result:
