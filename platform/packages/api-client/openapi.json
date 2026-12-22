@@ -1236,7 +1236,7 @@
                 "type": "null"
               }
             ],
-            "description": "The name of the department whose active members may be picked; null when anyone active\nmay. With `people` empty, nobody there can be picked yet.",
+            "description": "Whose active members may be picked, by name: a department, or each department and role\nthe field lists (\"Design or CFO\"); null when anyone active may, or by region alone. With\n`people` empty, nobody there can be picked yet.",
             "title": "Department"
           },
           "has_group": {
@@ -1275,6 +1275,18 @@
             "description": "The flow's policy asks for a reason.",
             "title": "Reason Required",
             "type": "boolean"
+          },
+          "waits_for": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The label of the field that says the case's region, while it is empty and the list needs\nit: people limited to the case's region are left out until it is filled.",
+            "title": "Waits For"
           }
         },
         "required": [
@@ -3593,6 +3605,40 @@
         "title": "Department",
         "type": "object"
       },
+      "DiffGroup": {
+        "properties": {
+          "key": {
+            "enum": [
+              "people",
+              "flow",
+              "forms",
+              "deadlines",
+              "pages"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "lines": {
+            "description": "What changed, one line a thing, in the workflow's own names. A long list ends with how many\nmore there are.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "lines"
+        ],
+        "title": "DiffGroup",
+        "type": "object"
+      },
       "DocumentValue": {
         "properties": {
           "key": {
@@ -3617,7 +3663,7 @@
         "type": "object"
       },
       "DraftDiff": {
-        "description": "What publishing the draft would change; every list empty and both looks null = nothing.",
+        "description": "What publishing the draft would change; `groups` empty = nothing.",
         "properties": {
           "accent": {
             "anyOf": [
@@ -3646,6 +3692,14 @@
             "$ref": "#/components/schemas/KeyChanges",
             "description": "By field key."
           },
+          "groups": {
+            "description": "Every change in plain words, by people and access, flow, forms, deadlines and pages; a\ngroup without a change is left out. The rest names the keys of some parts, for a reader that\nworks by key.",
+            "items": {
+              "$ref": "#/components/schemas/DiffGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
           "rules": {
             "$ref": "#/components/schemas/KeyChanges",
             "description": "By rule table key (issue 228)."
@@ -3671,6 +3725,7 @@
           }
         },
         "required": [
+          "groups",
           "stages",
           "tasks",
           "fields",
@@ -7906,7 +7961,7 @@
                 "type": "null"
               }
             ],
-            "description": "The name of the department whose active members may be picked; null when anyone active\nmay. With `people` empty, nobody there can be picked yet.",
+            "description": "Whose active members may be picked, by name: a department, or each department and role\nthe field lists (\"Design or CFO\"); null when anyone active may, or by region alone. With\n`people` empty, nobody there can be picked yet.",
             "title": "Department"
           },
           "people": {
@@ -7916,6 +7971,18 @@
             },
             "title": "People",
             "type": "array"
+          },
+          "waits_for": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The label of the field that says the case's region, while it is empty and the list needs\nit: people limited to the case's region are left out until it is filled.",
+            "title": "Waits For"
           }
         },
         "required": [
@@ -16488,7 +16555,7 @@
     },
     "/app/fields/{field}/people": {
       "get": {
-        "description": "Who may be picked for a `user` field, by name: on an open task the user may submit\n(`task_id`, by the task's own release) or on the start form of a flow they may start\n(`flow`); send exactly one. The active members of the department of the earliest stage, in\nthe flow's order, that holds a step the field assigns, or anyone active when it assigns none.\nAny other task, flow or field: 404.",
+        "description": "Who may be picked for a `user` field, by name: on an open task the user may submit\n(`task_id`, by the task's own release), on the start form of a flow they may start (`flow`),\nin a request for missing details asked of them (`missing_details`), or as a correction of a\ncase's value they may correct (`case_code`); send exactly one. Those the field's `pick_from`\nnames; without one the active members of the department of the earliest stage, in the flow's\norder, that holds a step the field assigns, or anyone active when it assigns none.\n`typed` (`<field>:<value>`, repeated) is what the form holds now of the fields that say the\ncase's region: a region field's option (empty when cleared), or a lookup's pick.\nAny other task, flow or field: 404.",
         "operationId": "people_to_pick_app_fields__field__people_get",
         "parameters": [
           {
@@ -16530,6 +16597,59 @@
                 }
               ],
               "title": "Flow"
+            }
+          },
+          {
+            "in": "query",
+            "name": "missing_details",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Missing Details"
+            }
+          },
+          {
+            "in": "query",
+            "name": "case_code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Case Code"
+            }
+          },
+          {
+            "in": "query",
+            "name": "typed",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 20,
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Typed"
             }
           }
         ],

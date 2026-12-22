@@ -1339,9 +1339,13 @@ export interface paths {
         /**
          * People To Pick
          * @description Who may be picked for a `user` field, by name: on an open task the user may submit
-         *     (`task_id`, by the task's own release) or on the start form of a flow they may start
-         *     (`flow`); send exactly one. The active members of the department of the earliest stage, in
-         *     the flow's order, that holds a step the field assigns, or anyone active when it assigns none.
+         *     (`task_id`, by the task's own release), on the start form of a flow they may start (`flow`),
+         *     in a request for missing details asked of them (`missing_details`), or as a correction of a
+         *     case's value they may correct (`case_code`); send exactly one. Those the field's `pick_from`
+         *     names; without one the active members of the department of the earliest stage, in the flow's
+         *     order, that holds a step the field assigns, or anyone active when it assigns none.
+         *     `typed` (`<field>:<value>`, repeated) is what the form holds now of the fields that say the
+         *     case's region: a region field's option (empty when cleared), or a lookup's pick.
          *     Any other task, flow or field: 404.
          */
         get: operations["people_to_pick_app_fields__field__people_get"];
@@ -4421,8 +4425,9 @@ export interface components {
         CandidatesOut: {
             /**
              * Department
-             * @description The name of the department whose active members may be picked; null when anyone active
-             *     may. With `people` empty, nobody there can be picked yet.
+             * @description Whose active members may be picked, by name: a department, or each department and role
+             *     the field lists ("Design or CFO"); null when anyone active may, or by region alone. With
+             *     `people` empty, nobody there can be picked yet.
              */
             department: string | null;
             /**
@@ -4453,6 +4458,12 @@ export interface components {
              * @default true
              */
             reason_required: boolean;
+            /**
+             * Waits For
+             * @description The label of the field that says the case's region, while it is empty and the list needs
+             *     it: people limited to the case's region are left out until it is filled.
+             */
+            waits_for?: string | null;
         };
         /** CaseDetail */
         CaseDetail: {
@@ -5435,6 +5446,22 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** DiffGroup */
+        DiffGroup: {
+            /**
+             * Key
+             * @enum {string}
+             */
+            key: "people" | "flow" | "forms" | "deadlines" | "pages";
+            /**
+             * Lines
+             * @description What changed, one line a thing, in the workflow's own names. A long list ends with how many
+             *     more there are.
+             */
+            lines: string[];
+            /** Title */
+            title: string;
+        };
         /** DocumentValue */
         DocumentValue: {
             /** Key */
@@ -5446,7 +5473,7 @@ export interface components {
         };
         /**
          * DraftDiff
-         * @description What publishing the draft would change; every list empty and both looks null = nothing.
+         * @description What publishing the draft would change; `groups` empty = nothing.
          */
         DraftDiff: {
             /** @description Null when unchanged. */
@@ -5460,6 +5487,13 @@ export interface components {
             brief: components["schemas"]["KeyChanges"];
             /** @description By field key. */
             fields: components["schemas"]["KeyChanges"];
+            /**
+             * Groups
+             * @description Every change in plain words, by people and access, flow, forms, deadlines and pages; a
+             *     group without a change is left out. The rest names the keys of some parts, for a reader that
+             *     works by key.
+             */
+            groups: components["schemas"]["DiffGroup"][];
             /** @description By rule table key (issue 228). */
             rules: components["schemas"]["KeyChanges"];
             /**
@@ -7211,8 +7245,9 @@ export interface components {
         PeopleOut: {
             /**
              * Department
-             * @description The name of the department whose active members may be picked; null when anyone active
-             *     may. With `people` empty, nobody there can be picked yet.
+             * @description Whose active members may be picked, by name: a department, or each department and role
+             *     the field lists ("Design or CFO"); null when anyone active may, or by region alone. With
+             *     `people` empty, nobody there can be picked yet.
              */
             department: string | null;
             /**
@@ -7220,6 +7255,12 @@ export interface components {
              * @description By name.
              */
             people: components["schemas"]["PersonOut"][];
+            /**
+             * Waits For
+             * @description The label of the field that says the case's region, while it is empty and the list needs
+             *     it: people limited to the case's region are left out until it is filled.
+             */
+            waits_for?: string | null;
         };
         /**
          * PeopleSettings
@@ -11681,6 +11722,9 @@ export interface operations {
             query?: {
                 task_id?: string | null;
                 flow?: string | null;
+                missing_details?: string | null;
+                case_code?: string | null;
+                typed?: string[] | null;
             };
             header?: never;
             path: {

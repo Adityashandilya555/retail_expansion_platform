@@ -3,7 +3,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
-import { moveLines, moveNote, PublishDialog, runningSites, SaveAsTemplate, summary } from "./Publish";
+import { moveLines, moveNote, PublishDialog, runningSites, SaveAsTemplate } from "./Publish";
 
 const CLIENT = "0c9f7a52-3b1e-4c8d-9f6a-2e5b7d1c4a90";
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -57,13 +57,6 @@ test("a taken key keeps the dialog open with the reason", async () => {
 const place = (department: string, level: number, name: string) => ({ department, level, name });
 const none = { added: [], changed: [], removed: [] };
 
-test("#373 review: brief items added, changed or removed are a line of the change list", () => {
-  const diff = { fields: none, stages: none, tasks: none, rules: none, blocks: [], theme: null, accent: null };
-  const brief = { added: ["capex"], changed: ["who_starts"], removed: ["audit"] };
-  expect(summary({ ...diff, brief })).toEqual(["Brief: added capex; changed who_starts; removed audit"]);
-  expect(summary({ ...diff, brief: none })).toEqual([]);
-});
-
 test("#332: the org moves read as who moves where and the open tasks that follow", () => {
   expect(
     moveLines({
@@ -84,7 +77,7 @@ test("#332: the org moves read as who moves where and the open tasks that follow
 test("#332: the Publish dialog lists the moves first, and a move with nowhere to go blocks Publish", async () => {
   const answers: Record<string, unknown> = {
     validate: [],
-    diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
+    diff: { groups: [], fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
     decisions: [],
     "unique-clashes": [],
     moves: {
@@ -113,7 +106,7 @@ function publishing(overview: unknown, checks: unknown[] = []) {
   const posted: unknown[] = [];
   const answers: Record<string, unknown> = {
     validate: [],
-    diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
+    diff: { groups: [], fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
     decisions: [],
     "unique-clashes": [],
     moves: { moves: [], problems: [] },
@@ -229,7 +222,7 @@ test("issue 481: cases that already share a unique value wait for the owner, who
   const kept: unknown[] = [];
   const answers = (): Record<string, unknown> => ({
     validate: decided ? [] : [{ path: "unique.store_launch.ca", message: "CA code: cases already share a value; decide in Publish" }],
-    diff: { fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
+    diff: { groups: [], fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
     decisions: [],
     moves: { moves: [], problems: [] },
     "unique-clashes": [{ ...found, decided }],

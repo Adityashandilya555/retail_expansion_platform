@@ -249,6 +249,7 @@ def live(doc: dict[str, Any]) -> dict[str, Any]:
 
 def test_no_difference_between_draft_and_live_is_an_empty_diff() -> None:
     assert drafts.diff(live(matrix_retail()), matrix_retail()).model_dump() == {
+        "groups": [],
         "stages": {"added": [], "removed": [], "changed": []},
         "tasks": {"added": [], "removed": [], "changed": []},
         "fields": {"added": [], "removed": [], "changed": []},
@@ -278,9 +279,9 @@ def test_one_added_field_is_the_whole_diff() -> None:
     draft, _ = drafts.patched(matrix_retail(), CHANGES[1])
     found = drafts.diff(live(matrix_retail()), draft)
     assert found.fields.model_dump() == {"added": ["gst_no"], "removed": [], "changed": []}
-    assert found.model_dump(exclude={"fields"}) == drafts.diff(
+    assert found.model_dump(exclude={"fields", "groups"}) == drafts.diff(
         live(matrix_retail()), matrix_retail()
-    ).model_dump(exclude={"fields"})
+    ).model_dump(exclude={"fields", "groups"})
 
 
 def test_the_diff_names_changed_tasks_blocks_and_the_look() -> None:
@@ -318,9 +319,9 @@ def test_a_stage_whose_after_changed_is_changed() -> None:
         "removed": [],
         "changed": ["store_launch.design"],
     }
-    assert found.model_dump(exclude={"stages"}) == drafts.diff(
+    assert found.model_dump(exclude={"stages", "groups"}) == drafts.diff(
         live(matrix_retail()), matrix_retail()
-    ).model_dump(exclude={"stages"})
+    ).model_dump(exclude={"stages", "groups"})
 
 
 def test_before_the_first_publish_everything_is_added() -> None:
@@ -478,6 +479,7 @@ def test_the_diff_is_against_the_active_release(pilot: Clients) -> None:
         asyncio.run(add_field())
         one = api.get(f"{url}/diff", headers=auth).json()
     assert empty == {
+        "groups": [],
         "stages": {"added": [], "removed": [], "changed": []},
         "tasks": {"added": [], "removed": [], "changed": []},
         "fields": {"added": [], "removed": [], "changed": []},

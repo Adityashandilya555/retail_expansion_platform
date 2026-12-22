@@ -241,6 +241,9 @@ async def _roles(conn: AsyncConnection, at: Subject) -> list[Gap]:
     for key, where in uses.items():
         if key in held or key not in names:
             continue
+        # issue 508: only person fields use it
+        only_picks = all(w.startswith("field ") for w in where)
+        what = "nobody can be picked by it" if only_picks else "its steps reach no one"
         rule = "new_role" if at.ctx.client.stage != "rehearsal" and key not in given else None
         out.append(
             Gap(
@@ -248,8 +251,7 @@ async def _roles(conn: AsyncConnection, at: Subject) -> list[Gap]:
                 "warning",
                 "org.roles",
                 f'Nobody holds the role "{names[key]}" ({key}), used by'
-                f" {', '.join(dict.fromkeys(where))}; its steps reach no one until it is assigned"
-                " on People",
+                f" {', '.join(dict.fromkeys(where))}; {what} until it is assigned on People",
                 "",
             )
         )

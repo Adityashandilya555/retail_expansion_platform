@@ -56,7 +56,7 @@ function dockApi(routes: Record<string, Handler>, log: () => ChangeOut[] = () =>
     [`GET ${CLIENT}/preview/personas`]: () => json(PERSONAS),
     [`GET ${CLIENT}/draft`]: () => json({ workflow: { org: ORG }, template_key: "matrix-retail", base_version: 2, updated_at: AT, updated_by: OWNER }),
     [`GET ${CLIENT}/draft/diff`]: () =>
-      json({ stages: NONE, tasks: NONE, fields: { ...NONE, added: ["fire_noc"] }, rules: NONE, brief: NONE, blocks: [], theme: null, accent: null }),
+      json({ groups: [{ key: "forms", title: "Forms", lines: ["Field added: Fire NOC"] }], stages: NONE, tasks: NONE, fields: { ...NONE, added: ["fire_noc"] }, rules: NONE, brief: NONE, blocks: [], theme: null, accent: null }),
     [`GET ${CLIENT}/draft/changes`]: (r) => json(log().slice(0, Number(new URL(r.url).searchParams.get("limit") ?? 100))),
     ...routes,
   };
@@ -274,8 +274,8 @@ test("Preview opens the client app in a new tab as the picked role, beside the c
   const user = renderDock();
 
   await user.click(await screen.findByRole("button", { name: "Preview as" }));
-  const changes = await screen.findByRole("list", { name: "Changes against the live release" });
-  expect(within(changes).getByText("Fields: added fire_noc")).toBeDefined();
+  const changes = await screen.findByRole("group", { name: "Changes against the live release" });
+  expect(within(changes).getByText("Field added: Fire NOC")).toBeDefined();
   await screen.findByRole("option", { name: "Legal L2" });
   await user.selectOptions(screen.getByRole("combobox", { name: "Preview as" }), "Legal L1");
   await user.click(screen.getByRole("button", { name: "Preview" }));

@@ -1469,11 +1469,46 @@ class FieldValidate(_Model):
 
 
 class PickFrom(_Model):
-    """Who a `user` field may pick (#221): members of `department` at `level` (or above)."""
+    """Members of `department` at `level` (or above), #221."""
 
     department: str
     level: LevelNo = 1
     or_above: bool = True
+    """Also the levels above `level`; false: that level only."""
+    region_from: str | None = None
+    """Issue 508: only those of them in the case's region, as `PickRegion` reads it."""
+
+
+class PickRole(_Model):
+    """Whoever holds the role (issue 508)."""
+
+    role: str
+    """An `org.roles` key."""
+
+
+class PickRegion(_Model):
+    """Members of any department in the same region as the case (issue 508)."""
+
+    region_from: str
+    """The `select` field that says the case's region: its option ids are the `org.regions` keys.
+    While it is empty, nobody fits."""
+
+
+def _pick_tag(v: Any) -> str:
+    if isinstance(v, list):
+        return "Several"
+    keys = set(v) if isinstance(v, dict) else set(type(v).model_fields)
+    if "role" in keys:
+        return "PickRole"
+    return "PickRegion" if "region_from" in keys and "department" not in keys else "PickFrom"
+
+
+PickEntry = Annotated[
+    Annotated[PickFrom, Tag("PickFrom")]
+    | Annotated[PickRole, Tag("PickRole")]
+    | Annotated[PickRegion, Tag("PickRegion")],
+    Discriminator(_pick_tag),
+]
 
 
 # ── data lists and lookups (S3-56) ──────────────────────────────────────────
@@ -1561,8 +1596,19 @@ class FieldDef(_Model):
     and its value is cleared on submit."""
     required_if: Condition | None = None
     """Required when this holds over the form's values (#221)."""
-    pick_from: PickFrom | None = None
-    """user: who may be picked; unset, the department of the step it assigns, else anyone."""
+    pick_from: (
+        Annotated[
+            Annotated[PickFrom, Tag("PickFrom")]
+            | Annotated[PickRole, Tag("PickRole")]
+            | Annotated[PickRegion, Tag("PickRegion")]
+            | Annotated[list[PickEntry], Field(min_length=1), Tag("Several")],
+            Discriminator(_pick_tag),
+        ]
+        | None
+    ) = None
+    """user: who may be picked, one entry or a list (anyone who fits any of them): a department's
+    level, a role's holders, or the people in the case's region; unset, the department of the step
+    it assigns, else anyone."""
     multiple: bool = False
     """user: several people (a list of user ids), for a `people_from_field` performer (#250)."""
     help: HelpText | None = None
