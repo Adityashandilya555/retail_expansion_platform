@@ -33,13 +33,14 @@ def no_unique_rules(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
         return
     from zm_api import uniques
 
-    async def none(*_: object) -> list[Any]:
+    async def none(*_: object, **__: object) -> list[Any]:
         return []
 
     async def nothing(*_: object) -> None:
         return None
 
     monkeypatch.setattr(uniques, "live", none)
+    monkeypatch.setattr(uniques, "live_for", none)
     monkeypatch.setattr(uniques, "release", nothing)
 
 

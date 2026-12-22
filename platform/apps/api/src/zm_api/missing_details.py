@@ -543,8 +543,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
             if status != "open":
                 raise _not_open(status)
             await tasks._hold(conn, uploads)
-            rules = await uniques.live(conn, case.id)
-            await uniques.claim(conn, rules, case.id, merged)
+            await uniques.claim(conn, case.id, merged)
             if sent:
                 await corrections._send(ctx, r.code, sent, done)
             for field, value in merged.items():

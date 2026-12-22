@@ -76,11 +76,21 @@ def rules_for(workflow: Mapping[str, Any], flow: str) -> list[Rule]:
     return [r for r in rules_of(workflow) if flow in r.flows]
 
 
+def address_line(value: Mapping[str, Any]) -> str:
+    """An address as the one line people read (`addressText` in @zm/forms). Its parts and its
+    place on the map add nothing: an address saved before it had parts holds the line alone."""
+    line, pin = (str(value.get(k) or "").strip() for k in ("text", "pin"))
+    return line if pin in line else f"{line} {pin}"
+
+
 def _words(value: Any) -> Iterable[str]:
-    """The text of a value; an address's parts, in a fixed order."""
+    """The text of a value; an address's one line; the parts of anything else, in a fixed order."""
     if isinstance(value, Mapping):
         if "id" in value and "label" in value:  # a lookup's pick is the record, not its label
             yield str(value["id"])
+            return
+        if "text" in value:
+            yield address_line(value)
             return
         for k in sorted(value):
             yield from _words(value[k])

@@ -132,3 +132,56 @@ def test_a_rule_counts_once_every_field_is_filled() -> None:
     assert fingerprint(rule, {"site_name": "A", "city": " "}) is None
     ab, a_b = {"site_name": "ab", "city": "c"}, {"site_name": "a", "city": "bc"}
     assert fingerprint(rule, ab) != fingerprint(rule, a_b)
+
+
+# --- an approval must be able to see the clash (`on_clash: warn`) --------------------------------
+
+HEAD = {"department": "bd", "level": 2}
+
+
+def step(key: str, form: str | None = None, *, approved: bool = False) -> dict[str, Any]:
+    out: dict[str, Any] = {"id": key, "name": key.title(), "performer": HEAD}
+    if form:
+        out["form"] = form
+    if approved:
+        out["approval"] = {"chain": [{"approver": HEAD}]}
+    return out
+
+
+def refused(tasks: list[Any], **more: Any) -> bool:
+    doc = draft(RULE | {"on_clash": "warn"})
+    doc["flows"][0]["stages"][0]["tasks"] = tasks
+    doc |= more
+    found = errors(doc)
+    said = [e for e in found if "on_clash" in e]
+    assert found == said, found
+    return bool(said)
+
+
+def test_the_approval_must_come_after_every_step_that_fills_the_field() -> None:
+    assert not refused([step("a", "codes", approved=True)])
+    assert not refused([step("a", "codes"), step("ok", approved=True)])
+    assert refused([step("ok", approved=True), step("a", "codes")])
+    lanes = {"key": "both", "lanes": [[step("a", "codes")], [step("ok", approved=True)]]}
+    assert refused([lanes]), "side by side: the approval may be over first"
+    assert not refused([lanes, step("last", approved=True)])
+
+
+def test_an_event_that_fills_the_field_needs_an_approval_after_it() -> None:
+    events = [
+        {"key": "signed", "label": "Signed", "case_code_from": "code",
+         "sets": [{"from": "no", "field": "ca_code"}]}
+    ]  # fmt: skip
+    wait = {"id": "w", "name": "Signed", "wait": {"event": "signed"}}
+    assert refused([step("ok", approved=True), wait], events=events)
+    assert not refused([wait, step("ok", approved=True)], events=events)
+
+
+def test_an_address_is_the_same_with_or_without_its_parts() -> None:
+    old = {"text": "12 Main Rd, Pune, Maharashtra 411001", "lat": 18.5, "lng": 73.8}
+    parts = {"line1": "12 Main Rd", "city": "Pune", "state": "Maharashtra", "pin": "411001"}
+    new = {"text": "12 Main Rd, Pune, Maharashtra 411001", **parts, "lat": 18.6}
+    for match in ("normalised", "exact"):
+        assert same(old, new, match=match)
+    assert not same(old, new | {"text": "14 Main Rd, Pune, Maharashtra 411001"})
+    assert same({"text": "12 Main Rd", "pin": "411001"}, {"text": "12 Main Rd 411001"})
