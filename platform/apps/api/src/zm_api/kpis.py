@@ -74,11 +74,12 @@ class CaseSpan:
 
 @dataclass(frozen=True)
 class Counted:
-    """How many deleted cases first completed a stage on a day (`app.deleted_counts`)."""
+    """How many deleted cases first completed a stage in the quarter of an hour from `at`
+    (`app.deleted_counts`)."""
 
     flow: str
     stage: str
-    day: date
+    at: datetime
     n: int
 
 
@@ -256,11 +257,13 @@ class _Index:
         return cls(cases, runs, reached, began, facts.pauses, deleted)
 
 
-def _open_at(c: CaseSpan, t: datetime) -> bool:
+def _open_at(c: CaseSpan, t: datetime, pauses: Iterable[Pause] = ()) -> bool:
+    """Open at `t`, and not archived then: now, or (`pauses`) before it was restored."""
     return (
         c.started_at < t
         and (c.ended_at is None or c.ended_at >= t)
         and (c.archived_at is None or c.archived_at >= t)
+        and not any(p.start < t <= p.end for p in pauses)
     )
 
 
@@ -280,9 +283,7 @@ def measure(
     kind = kpi["type"]
     if kind == "count":  # a count from before S3-41 may name only `from`
         to = kpi.get("to") or kpi.get("from")
-        gone = sum(
-            d.n for d in ix.deleted if d.stage == to and lo <= _at(d.day, lo.tzinfo or UTC) < hi
-        )
+        gone = sum(d.n for d in ix.deleted if d.stage == to and lo <= d.at < hi)
         return gone + sum(lo <= t < hi for (_, s), t in ix.reached.items() if s == to)
     if kind == "duration":
         if not (kpi.get("from") and kpi.get("to")):
@@ -305,7 +306,7 @@ def measure(
             and (r.stage == stage if stage is not None else r.stage in known)
         ]
         return _stat(spans, kpi.get("stat", "median"))
-    running = {c.case for c in ix.cases if _open_at(c, hi)}
+    running = {c.case for c in ix.cases if _open_at(c, hi, ix.pauses.get(c.case, ()))}
     if kind == "open":
         return len(running)
     # overdue: a running case with a stage run open at `hi` for longer than the stage's sla_days
@@ -482,7 +483,7 @@ async def load_facts(conn: AsyncConnection) -> Facts:
             )
         )
     ).all()
-    kept = await conn.execute(text("select flow_key, stage, day, n from app.deleted_counts"))
+    kept = await conn.execute(text("select flow_key, stage, at, n from app.deleted_counts"))
     return Facts(
         deleted=[Counted(r[0], r[1], r[2], r[3]) for r in kept],
         cases=[CaseSpan(r[0], r[1], r[2], r[3], r[4]) for r in spans],

@@ -39,6 +39,7 @@ from zm_schema.locale import timezone_of
 _log = logging.getLogger(__name__)
 
 NOT_IN_JUNK = "The case isn't in Junk"
+CANT_DELETE = "You can't delete this case"
 UPLOADS = timedelta(hours=2, minutes=5)
 """A signed upload URL works that long (hosted Storage): a file may still land until then."""
 GRACE = timedelta(days=1)
@@ -171,7 +172,7 @@ async def _may(
     async with ctx.db.connect() as conn:
         rules = await archives._rules(conn, case)
     if not may_delete(rules, case.flow, who):
-        raise Forbidden("You can't delete this case")
+        raise Forbidden(CANT_DELETE)
     return case, archives.control(rules, case.flow, "delete")
 
 
@@ -221,14 +222,17 @@ def _typed(typed: str, code: str) -> None:
 
 async def delete(ctx: ClientContext, user_id: UUID, code: str, body: DeleteIn) -> DeleteOut:
     """Delete a case in Junk for good, or ask for it where a second person must agree."""
-    _, rule = await _may(ctx, user_id, code)
+    await _may(ctx, user_id, code)
     _typed(body.code, code)
     async with ctx.db.begin() as conn:
         case = await _junked(conn, code)
+        rule = await _rule(conn, case, user_id)
+        if not rule:  # taken away meanwhile
+            raise Forbidden(CANT_DELETE)
         asked = await _asked(conn, case)
         second = bool(rule.get("second_person"))
         # someone else's request stands while they may still ask; without them it would block
-        if second and asked and asked != user_id and await _still_may(conn, case, asked):
+        if second and asked and asked != user_id and await _rule(conn, case, asked):
             raise Conflict("Someone has asked to delete this case: agree to it instead")
         await conn.execute(
             text(
@@ -249,22 +253,31 @@ async def agree(ctx: ClientContext, user_id: UUID, code: str, body: AgreeIn) -> 
     _typed(body.code, code)
     async with ctx.db.begin() as conn:
         case = await _junked(conn, code)
+        if not await _rule(conn, case, user_id):
+            raise Forbidden(CANT_DELETE)
         asked = await _asked(conn, case)
         if asked is None:
             raise Conflict("Nobody has asked to delete this case")
         if asked == user_id:
             raise Forbidden("Someone else has to agree: you asked for it")
-        if not await _still_may(conn, case, asked):
+        if not await _rule(conn, case, asked):
             raise Conflict("Whoever asked may not delete it any more: ask for it yourself")
         await _begin(ctx, conn, case, user_id)
     return DeleteOut(code=code, state="deleting")
 
 
 async def _junked(conn: AsyncConnection, code: str) -> tasks.Case:
+    """The case, locked, and nobody's right to delete it taken away until this is over."""
     case = await endings.locked(conn, code)
     if case.junked_at is None:
         raise Conflict(NOT_IN_JUNK)
+    await _hold_requests(conn)
     return case
+
+
+async def _hold_requests(conn: AsyncConnection) -> None:
+    """Requests, and the rights they stand on, one at a time per client; always the last lock."""
+    await conn.execute(text("select pg_advisory_xact_lock(hashtext('zm_junk_requests'))"))
 
 
 async def _asked(conn: AsyncConnection, case: tasks.Case) -> UUID | None:
@@ -275,12 +288,38 @@ async def _asked(conn: AsyncConnection, case: tasks.Case) -> UUID | None:
     return found.scalar_one_or_none()
 
 
-async def _still_may(conn: AsyncConnection, case: tasks.Case, user_id: UUID) -> bool:
+async def _rule(conn: AsyncConnection, case: tasks.Case, user_id: UUID) -> Mapping[str, Any] | None:
+    """The flow's `controls.delete` as it is now, if the person may delete the case."""
     try:
         who = await archives.actor(conn, user_id)
     except ApiError:  # deactivated
-        return False
-    return may_delete(await archives._rules(conn, case), case.flow, who)
+        return None
+    rules = await archives._rules(conn, case)
+    if not may_delete(rules, case.flow, who):
+        return None
+    return archives.control(rules, case.flow, "delete")
+
+
+async def lapse(conn: AsyncConnection, user_id: UUID | None = None) -> None:
+    """Forget the requests (the person's, or all) of whoever may not delete the case any more. Last
+    in every transaction that can take the right away, so having it back revives none of them."""
+    await _hold_requests(conn)
+    asked = await conn.execute(
+        text(
+            "select code, by_user from app.case_deletions where state = 'asked'"
+            " and (cast(:u as uuid) is null or by_user = :u)"
+        ),
+        {"u": user_id},
+    )
+    by_code = {r.code: r.by_user for r in asked}
+    if not by_code:
+        return
+    for code, case in (await tasks._cases_by_code(conn, list(by_code))).items():
+        if not await _rule(conn, case, by_code[code]):
+            await conn.execute(
+                text("delete from app.case_deletions where case_id = :c and state = 'asked'"),
+                {"c": case.id},
+            )
 
 
 async def _begin(
@@ -303,17 +342,17 @@ async def _begin(
             ),
             {"r": result, "c": case.id},
         )
-    live = await releases.active_release(conn)
     await conn.execute(
         text(
-            "insert into app.deleted_counts (flow_key, stage, day, n)"
-            " select :f, stage, (min(ended_at) at time zone :tz)::date, 1"
+            # midnight is on a quarter of an hour (UTC) in every time zone
+            "insert into app.deleted_counts (flow_key, stage, at, n)"
+            " select :f, stage, date_bin('15 minutes', min(ended_at), 'epoch'), 1"
             " from app.wh_v2_stages('-infinity')"
             " where case_id = :c and end_state = 'completed' and ended_at is not null"
-            " group by stage on conflict (flow_key, stage, day)"
+            " group by stage on conflict (flow_key, stage, at)"
             " do update set n = app.deleted_counts.n + 1"
         ),
-        {"f": case.flow, "c": case.id, "tz": timezone_of(live and live.workflow)},
+        {"f": case.flow, "c": case.id},
     )
     await conn.execute(
         text(
@@ -566,11 +605,16 @@ async def _forget_picks(conn: AsyncConnection, code: str) -> None:
 
 
 async def _forget_sheets(conn: AsyncConnection, case_id: UUID) -> None:
-    """The case's row in every sheet of its flow's sites, by the ID it had there: emptied, not
-    taken out, so the rows after it keep their numbers."""
+    """The case's row in every sheet of sites of the flow it was imported into (it may have moved
+    since), by the ID it had there: emptied, not taken out, so the rows after it keep their
+    numbers."""
     ref = (
         await conn.execute(
-            text("select imported_ref, flow_key from app.cases where id = :c"), {"c": case_id}
+            text(
+                "select c.imported_ref, coalesce(i.target, c.flow_key) as target from app.cases c"
+                " left join app.imports i on i.id = c.import_id where c.id = :c"
+            ),
+            {"c": case_id},
         )
     ).one()
     if ref.imported_ref is None:
@@ -581,7 +625,7 @@ async def _forget_sheets(conn: AsyncConnection, case_id: UUID) -> None:
             " where kind = 'cases' and target = :f and mapping ->> 'id_column' is not null"
             " for update"
         ),
-        {"f": ref.flow_key},
+        {"f": ref.target},
     )
     for b in batches.all():
         mine = {i for i, r in enumerate(b.sheet_rows) if imports.ref_of(r, b.col) == ref[0]}
@@ -603,37 +647,49 @@ async def _forget_sheets(conn: AsyncConnection, case_id: UUID) -> None:
 # --- by itself -----------------------------------------------------------------------------------
 
 
-async def sweep(ctx: ClientContext, now: datetime | None = None) -> int:
-    """Begin deleting the cases that have been in Junk for their flow's `delete.after_days`. Only
-    where the flow names who may delete, and nobody has to agree; not in the first day after a
-    publish, so a wrong number can still be taken back."""
-    now = now or datetime.now(UTC)
-    done = 0
-    async with ctx.db.connect() as conn:
-        live = await releases.active_release(conn)
-        since = await conn.execute(text("select published_at from app.releases where active"))
-        if live is None or now - since.scalar_one() < GRACE:
-            return 0
+async def _limits(conn: AsyncConnection, now: datetime) -> dict[str, timedelta]:
+    """How long a case may be in Junk, for each flow that then deletes it by itself: where it names
+    who may delete, and nobody has to agree; none in the first day after a publish, so a wrong
+    number can still be taken back. The release is held: a publish waits for the transaction, and
+    one that came first leaves none."""
+    live = (
+        await conn.execute(
+            text("select workflow, published_at from app.releases where active for share")
+        )
+    ).one_or_none()
+    if live is None or now - live.published_at < GRACE:
+        return {}
+    out = {}
     for flow in live.workflow["flows"]:
         rule = archives.control(live.workflow, flow["key"], "delete")
-        days = rule.get("after_days")
-        if not days or not rule.get("who") or rule.get("second_person"):
-            continue
-        before = now - timedelta(days=days)
+        if rule.get("after_days") and rule.get("who") and not rule.get("second_person"):
+            out[flow["key"]] = timedelta(days=rule["after_days"])
+    return out
+
+
+async def sweep(ctx: ClientContext, now: datetime | None = None) -> int:
+    """Begin deleting the cases that have been in Junk for their flow's `delete.after_days`
+    (`_limits`), by the release that is live as each one begins."""
+    now = now or datetime.now(UTC)
+    done = 0
+    async with ctx.db.begin() as conn:
+        limits = await _limits(conn, now)
+    for flow, limit in limits.items():
         ripe = text(
             "select code from app.cases where flow_key = :f and junked_at < :b"
             " and deleting_at is null order by junked_at limit :n"
         )
         async with ctx.db.connect() as conn:
             codes = list(
-                (await conn.execute(ripe, {"f": flow["key"], "b": before, "n": SWEEP})).scalars()
+                (await conn.execute(ripe, {"f": flow, "b": now - limit, "n": SWEEP})).scalars()
             )
         for code in codes:
             try:
                 async with ctx.db.begin() as conn:
+                    limit_now = (await _limits(conn, now)).get(flow)
                     case = await _junked(conn, code)
-                    if case.junked_at is None or case.junked_at >= before:
-                        continue  # taken out and back meanwhile
+                    if limit_now is None or case.junked_at >= now - limit_now:
+                        continue  # another release, or taken out and back, meanwhile
                     await conn.execute(
                         text(
                             "insert into app.case_deletions (case_id, code, flow_key, reason)"
@@ -644,7 +700,7 @@ async def sweep(ctx: ClientContext, now: datetime | None = None) -> int:
                             "c": case.id,
                             "code": code,
                             "f": case.flow,
-                            "r": f"In Junk for more than {days} days",
+                            "r": f"In Junk for more than {limit_now.days} days",
                         },
                     )
                     await _begin(ctx, conn, case, None)
@@ -736,7 +792,7 @@ async def listed(ctx: ClientContext, user_id: UUID) -> tuple[list[JunkedOut], bo
             can_move = archives.named(archives.control(rules, r.flow, "junk"), who, had.created_by)
             if not (mine or can_move):
                 continue
-            stands = had.by_user is not None and await _still_may(conn, case, had.by_user)
+            stands = had.by_user is not None and bool(await _rule(conn, case, had.by_user))
             others = stands and had.by_user != user_id
             days = rule.get("after_days") if not rule.get("second_person") else None
             out.append(

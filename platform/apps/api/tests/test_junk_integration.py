@@ -43,6 +43,7 @@ MARKER = "Zanzibar-Quay"
 WHY = {"reason": "Opened twice by mistake"}
 GOOD: dict[str, Any] = {"delete": {"who": [{"role": "shredder"}]}}
 TWO: dict[str, Any] = {"delete": {**GOOD["delete"], "second_person": True}}
+NOT_THEM = {**TWO["delete"], "who": [{"role": "other"}]}
 
 
 def workflow(scope: str = "all", **controls: Any) -> dict[str, Any]:
@@ -87,7 +88,10 @@ def workflow(scope: str = "all", **controls: Any) -> dict[str, Any]:
                         ],
                     }
                 ],
-                "roles": [{"key": "shredder", "name": "Shredder"}],
+                "roles": [
+                    {"key": "shredder", "name": "Shredder"},
+                    {"key": "other", "name": "Other"},
+                ],
             },
             "flows": [launch, parent, audit],
             "fields": {
@@ -415,6 +419,8 @@ def test_a_deleted_case_leaves_one_line_and_nothing_else(world: World, bucket: B
     kpis._CACHE.clear()
     [done] = world.call("boss", "GET", "/app/kpis")
     assert done["value"] == 1  # the report still counts it
+    [[at]] = vault_sql("qsr", "select at from app.deleted_counts where stage = 'legal'")
+    assert timedelta(0) <= datetime.now(UTC) - at < timedelta(minutes=20)
     world.detail(other)  # the case that picked it still opens
     asyncio.run(relay.relay_all())
     assert copied() > 1
@@ -518,6 +524,33 @@ def test_a_second_person_agrees(world: World, bucket: Bucket) -> None:
     assert carry_on(world, bucket) == {"deleted": 1}
     [row] = world.call("boss", "GET", "/app/junk/deleted")
     assert (row["by_name"], row["agreed_by_name"]) == ("Vic", "Gail")
+
+
+def test_a_right_given_back_revives_no_request(world: World) -> None:
+    """The one who asked may not delete any more, and then may again: they have to ask again."""
+    live(world, **TWO)
+    code = junked(world)
+    gail = f"/app/admin/users/{world.users['gail']}"
+    patch = lambda **change: world.call("boss", "PATCH", gail, json=change)  # noqa: E731
+    for gone, back in (
+        (lambda: patch(roles=[]), lambda: patch(roles=["shredder"])),
+        (lambda: patch(status="deactivated"), lambda: patch(status="active")),
+        (lambda: live(world, delete=NOT_THEM), lambda: live(world, **TWO)),
+    ):
+        ask(world, code)
+        gone()
+        back()
+        [row] = world.call("vic", "GET", "/app/junk")
+        assert row["asked"] is None and row["can_delete"]
+        world.call("vic", "POST", f"/app/cases/{code}/junk/agree", 409, json={"code": code})
+    # a change that leaves the right alone leaves the request alone
+    bd = {"department": "bd", "scope": "all"}
+    ask(world, code)
+    patch(memberships=[{**bd, "level": 1}])
+    live(world, **TWO, junk={"admins": True})
+    patch(memberships=[{**bd, "level": 2}])
+    [row] = world.call("vic", "GET", "/app/junk")
+    assert row["can_agree"] and row["asked"]["by_name"] == "Gail"
 
 
 def test_nothing_touches_a_case_that_is_being_deleted(world: World, bucket: Bucket) -> None:
@@ -685,6 +718,68 @@ def test_junk_is_emptied_by_itself_only_where_it_says_so(world: World, bucket: B
     assert carry_on(world, bucket) == {"deleted": 1}
     [row] = world.call("boss", "GET", "/app/junk/deleted")
     assert (row["code"], row["automatic"], row["by_name"]) == (code, True, None)
+
+
+def test_a_publish_meanwhile_ends_the_sweep(
+    world: World, bucket: Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each case goes by the release that is live as it begins, and a publish waits for it."""
+    live(world, delete={**GOOD["delete"], "after_days": 30})
+    for name in ("One", "Two"):
+        junked(world, name)
+    later = datetime.now(UTC) + timedelta(days=31)
+    limits, calls = junk._limits, []
+
+    async def published_before_the_second(conn: Any, now: datetime) -> Any:
+        calls.append(now)
+        if len(calls) == 3:  # the pass itself, the first case, the second
+            await asyncio.to_thread(live, world, **GOOD)
+        return await limits(conn, now)
+
+    async def waits(ctx: Any) -> None:
+        waiting = (
+            "select count(*) from pg_stat_activity where wait_event_type = 'Lock'"
+            " and query like 'update app.releases set active = false%%'"
+        )
+        async with ctx.db.begin() as conn:
+            assert await limits(conn, later)
+            publishing = asyncio.create_task(asyncio.to_thread(live, world, **GOOD))
+            seen = lambda: vault_sql("qsr", waiting)[0][0] == 1  # noqa: E731
+            assert await asyncio.to_thread(eventually, seen)
+        await publishing
+
+    asyncio.run(in_vault(world, bucket, waits))
+    live(world, delete={**GOOD["delete"], "after_days": 30})
+    monkeypatch.setattr(junk, "_limits", published_before_the_second)
+    assert asyncio.run(in_vault(world, bucket, lambda ctx: junk.sweep(ctx, later))) == 1
+    assert vault_sql("qsr", "select count(*) from app.cases where deleting_at is null") == [(1,)]
+
+
+def test_a_case_that_changed_flow_leaves_the_sheet_it_came_from(
+    world: World, bucket: Bucket
+) -> None:
+    live(world, **GOOD, archive={"open": True})
+    code = junked(world)
+    batches = [
+        vault_sql(
+            "qsr",
+            "insert into app.imports (kind, target, file_name, headers, sheet_rows, mapping,"
+            " status, total, position, errors, created_by) values ('cases', %s, 'x.xlsx',"
+            " '[\"ID\", \"Site\"]', %s, '{\"id_column\": \"ID\"}', 'done', 1, 1, '[]', %s)"
+            " returning id",
+            *(target, json.dumps([{"ID": "S-2", "Site": name}]), world.users["asha"]),
+        )[0][0]
+        for target, name in (("audit", MARKER), ("launch", "Another's"))
+    ]
+    vault_sql(
+        "qsr",
+        "update app.cases set imported_ref = 'S-2', import_id = %s where code = %s",
+        *(batches[0], code),
+    )
+    ask(world, code)
+    assert carry_on(world, bucket) == {"deleted": 1}
+    left = dict(vault_sql("qsr", "select target, sheet_rows from app.imports"))
+    assert left == {"audit": [{}], "launch": [{"ID": "S-2", "Site": "Another's"}]}
 
 
 def test_an_upload_begun_before_is_waited_for(world: World, bucket: Bucket) -> None:

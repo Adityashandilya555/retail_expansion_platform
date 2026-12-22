@@ -1077,7 +1077,7 @@ def inbox(
     async def names_of(conn: Any, ids: Any) -> dict:
         return {}
 
-    async def no_requests(*_: Any) -> list:  # #424: no missing details open
+    async def no_requests(*_: Any, **__: Any) -> list:  # #424: no missing details open
         return []
 
     monkeypatch.setattr(tasks, "person", person)

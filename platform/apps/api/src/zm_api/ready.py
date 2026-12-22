@@ -21,15 +21,15 @@ draft page reads) answers without the engine.
 
 import hashlib
 import json
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import drafts, hooks, outbox, releases
+from zm_api import drafts, hooks, outbox, releases, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError
 from zm_api.operaton import OperatonError
@@ -222,9 +222,20 @@ async def real_people(conn: AsyncConnection) -> list[Person]:
     ]
 
 
+class Who(NamedTuple):
+    key: Hashable
+    """Which people: by the keys of their department, role and region. Two may share a name."""
+    name: str
+    """What a person calls them."""
+    fits: Fits
+
+
+SOMEBODY = Who("", "Somebody", lambda _: True)
+
+
 @dataclass
 class _Need:
-    fits: Fits
+    who: Who
     count: int = 1
     uses: list[str] = field(default_factory=list)
 
@@ -239,20 +250,17 @@ class _Needs:
         self.regions = {r["key"]: r["name"] for r in org.get("regions") or []}
         self.roles = {r["key"]: r["name"] for r in org.get("roles") or []}
         self.by_id = {p.id: p for p in people}
-        self.found: dict[str, _Need] = {}
+        self.found: dict[Hashable, _Need] = {}
 
-    def want(self, who: tuple[str, Fits], use: str, count: int = 1) -> None:
-        name, fits = who
-        need = self.found.setdefault(name, _Need(fits))
+    def want(self, who: Who, use: str, count: int = 1) -> None:
+        need = self.found.setdefault(who.key, _Need(who))
         need.count = max(need.count, count)
         if use not in need.uses:
             need.uses.append(use)
 
     # who
 
-    def level(
-        self, department: str, n: int, above: bool = False, region: str | None = None
-    ) -> tuple[str, Fits]:
+    def level(self, department: str, n: int, above: bool = False, region: str | None = None) -> Who:
         d = self.departments.get(department, {"name": department, "levels": []})
         more = above and any(lv["n"] > n for lv in d["levels"])
         name = f"{d['name']} L{n}" + (" or above" if more else "")
@@ -262,12 +270,12 @@ class _Needs:
             at, where = p.levels.get(department, (0, None))
             return (at == n or (above and at > n)) and (region is None or where == region)
 
-        return name, fits
+        return Who((department, n, more, region), name, fits)
 
-    def role(self, key: str) -> tuple[str, Fits]:
-        return f'Role "{self.roles.get(key, key)}"', lambda p: key in p.roles
+    def role(self, key: str) -> Who:
+        return Who(("role", key), f'Role "{self.roles.get(key, key)}"', lambda p: key in p.roles)
 
-    def group(self, group: str) -> tuple[str, Fits]:
+    def group(self, group: str) -> Who:
         """A rule table's `group` output: a level or a role."""
         if group.startswith("role__"):
             return self.role(group.removeprefix("role__"))
@@ -275,32 +283,40 @@ class _Needs:
         department, _, n = base.rpartition("__L")
         return self.level(department, int(n), region=region or None)
 
-    def any_of(self, who: Iterable[tuple[str, Fits]]) -> tuple[str, Fits]:
-        each = list(dict(who).items())
-        return " or ".join(n for n, _ in each), lambda p: any(f(p) for _, f in each)
+    def any_of(self, who: Iterable[Who]) -> Who:
+        each = {w.key: w for w in who}
+        if len(each) == 1:
+            return next(iter(each.values()))
+        name = " or ".join(w.name for w in each.values())
+        key = tuple(sorted(each, key=repr))  # one order: a problem's id is made of it
+        return Who(key, name, lambda p: any(w.fits(p) for w in each.values()))
 
-    def managed(self, who: tuple[str, Fits], up: int) -> tuple[str, Fits]:
-        name, fits = who
-
+    def managed(self, who: Who, up: int) -> Who:
         def has(p: Person) -> bool:
             at: Person | None = p
             for _ in range(up):
                 at = self.by_id.get(at.manager) if at and at.manager else None
-            return at is not None and fits(p)
+            return at is not None and who.fits(p)
 
-        return f"{name} with a {'manager' if up == 1 else 'manager who has a manager'}", has
+        boss = "manager" if up == 1 else "manager who has a manager"
+        return Who(("managed", who.key, up), f"{who.name} with a {boss}", has)
 
-    def entry(self, entry: Doc) -> tuple[str, Fits]:
+    def entry(self, entry: Doc) -> Who:
         """One entry of who a field may pick. In the case's region: any region will do."""
         if "role" in entry:
             return self.role(entry["role"])
         if "department" not in entry:
-            return "Somebody in a region", lambda p: any(r for _, r in p.levels.values())
+            placed = lambda p: any(r for _, r in p.levels.values())  # noqa: E731
+            return Who("region", "Somebody in a region", placed)
         key = entry["department"]
-        name, fits = self.level(key, entry.get("level", 1), entry.get("or_above", True))
+        who = self.level(key, entry.get("level", 1), entry.get("or_above", True))
         if not entry.get("region_from"):
-            return name, fits
-        return f"{name} in a region", lambda p: fits(p) and bool(p.levels[key][1])
+            return who
+        return Who(
+            ("region", who.key),
+            f"{who.name} in a region",
+            lambda p: who.fits(p) and bool(p.levels[key][1]),
+        )
 
     # what
 
@@ -326,7 +342,7 @@ class _Needs:
             if at and up is not None:
                 self.want(self.level(at[0], up, above), use)
         elif to == "holders_manager":
-            self.want(self.managed(("Somebody", lambda _: True), 1), use)
+            self.want(self.managed(SOMEBODY, 1), use)
         elif isinstance(to, Mapping):
             self.performer({**to, "or_above": above}, use)
 
@@ -350,14 +366,27 @@ class _Needs:
             if back := a.get("fallback"):
                 self.want(self.level(back["department"], back["level"]), use, count)
             else:
-                who = starts if a["manager_of"] == "initiator" else self.picked(a["manager_of"])
+                whose = a["manager_of"]
+                who = starts if whose == "initiator" else self.picked(whose, flow)
                 self.want(self.managed(who, a.get("up", 1)), use)
 
-    def picked(self, key: str) -> tuple[str, Fits]:
-        entries = picks.entries(self.doc["fields"].get(key, {}).get("pick_from"))
-        return self.any_of(map(self.entry, entries)) if entries else ("Somebody", lambda _: True)
+    def picked(self, key: str, flow: Doc) -> Who:
+        """Who a person field of `flow` may name (`tasks.pickable`): those its `pick_from` lists,
+        else the department of the stage it assigns a step of, else anyone."""
+        if entries := picks.entries(self.doc["fields"].get(key, {}).get("pick_from")):
+            return self.any_of(map(self.entry, entries))
+        department = tasks.pickable_department({"stages": flat_stages(self.doc, flow)}, key)
+        if department is None:
+            return SOMEBODY
+        name = self.departments.get(department, {"name": department})["name"]
+        return Who((department,), f"Somebody in {name}", lambda p: department in p.levels)
 
-    def starters(self, flow: Doc) -> list[tuple[str, Fits]]:
+    def picking(self, key: str, flow: Doc) -> None:
+        f = self.doc["fields"].get(key) or {}
+        if not f.get("hidden"):
+            self.want(self.picked(key, flow), f'picking "{f.get("label") or key}"')
+
+    def starters(self, flow: Doc) -> list[Who]:
         return [
             self.level(p["department"], p["level"], p.get("or_above", False))
             if "department" in p
@@ -370,7 +399,7 @@ class _Needs:
         """The levels `up` above whoever starts the flow: the levels it names, and those its real
         starters have."""
         levels = {lv["n"] for lv in self.departments[department]["levels"]}
-        starts = self.any_of(self.starters(flow))[1]
+        starts = self.any_of(self.starters(flow)).fits
         mine = {p["level"] for p in flow["start"]["performers"] if "department" in p}
         mine |= {
             p.levels[department][0] for p in self.people if department in p.levels and starts(p)
@@ -386,6 +415,8 @@ class _Needs:
         for t in steps:
             use, p = f'step "{t["name"]}"', t["performer"]
             self.performer(p, use)
+            if key := p.get("from_field") or p.get("people_from_field"):
+                self.picking(key, flow)
             own = (p["department"], p["level"]) if "department" in p else None
             self.deadlines(t.get("sla"), own, use)
             ranks = [own]
@@ -411,11 +442,12 @@ def needs(doc: Doc, people: Sequence[Person]) -> list[Gap]:
     for flow in doc["flows"]:
         all_.flow(flow)
     for key, f in (doc.get("fields") or {}).items():
-        if f.get("pick_from") and not f.get("hidden"):
-            all_.want(all_.picked(key), f'picking "{f.get("label") or key}"')
+        if f.get("pick_from"):
+            all_.picking(key, {"stages": []})
     out = []
-    for name, need in all_.found.items():
-        have = sum(need.fits(p) for p in people)
+    for need in all_.found.values():
+        key, name, fits = need.who
+        have = sum(fits(p) for p in people)
         if have >= need.count:
             continue
         more = f" and {len(need.uses) - SHOWN} more" if len(need.uses) > SHOWN else ""
@@ -425,7 +457,8 @@ def needs(doc: Doc, people: Sequence[Person]) -> list[Gap]:
             if need.count == 1
             else f"needs {need.count} real people and has {have}"
         )
-        # `about`: every use, so one behind the "and 2 more" asks again too
-        about = "\n".join(need.uses)
+        # `about`: which people, since two teams may share a name, and every use, so one behind
+        # the "and 2 more" asks again too
+        about = "\n".join([repr(key), *need.uses])
         out.append(_gap("real_person", "people", f"{name} {lacks}: {uses}", name, about))
     return out

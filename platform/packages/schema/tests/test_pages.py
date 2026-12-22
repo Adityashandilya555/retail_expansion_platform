@@ -475,6 +475,24 @@ def test_statuses_and_lists_are_checked_once_a_block_names_them(
     ]
 
 
+def test_a_name_inside_all_of_or_a_condition_is_checked_too() -> None:
+    held = {"type": "string", "x-zm-holds": "list"}
+    schema = {
+        "properties": {"kind": {"enum": ["a", "b"]}},
+        "allOf": [{"properties": {"every": held}}],
+        "if": {"properties": {"kind": {"const": "a"}}},
+        "then": {"properties": {"one": held}},
+        "else": {"properties": {"other": held}},
+    }
+    values = {"every": "x", "one": "x", "other": "x"}
+
+    def found(kind: str) -> list[Any]:
+        return [n.at for n in page_names._walk(schema, {"kind": kind, **values}, ())]
+
+    assert found("a") == [("every",), ("one",)]
+    assert found("b") == [("every",), ("other",)]
+
+
 def test_validation_knows_every_kind_a_manifest_can_declare() -> None:
     meta = json.loads((catalogue.CATALOGUE_FILE.parent / "manifest.schema.json").read_text())
     kinds = set(meta["$defs"]["holds"]["enum"]) - {"text"}

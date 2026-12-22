@@ -160,8 +160,9 @@ async def _running(ctx: ClientContext, case: tasks.Case) -> list[dict[str, Any]]
 
 async def _not_closing(ctx: ClientContext, case: tasks.Case) -> None:
     """Issue 247: 409 while the case runs its finished stages' cleanup. A withdraw would cancel
-    that cleanup, and a held cleanup would have nothing to resume it from."""
-    if await cases.status_of(ctx, case) == "closing":
+    that cleanup, and a held cleanup would have nothing to resume it from. A running case a person
+    closed (#526) reads `closed`."""
+    if await cases.status_of(ctx, case) != "open":
         raise Conflict("The case is closing: its cleanup is running")
 
 

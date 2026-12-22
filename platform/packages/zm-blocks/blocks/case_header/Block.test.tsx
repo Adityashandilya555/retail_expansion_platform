@@ -454,6 +454,28 @@ test("issue 526: someone who may close a case does so with a reason; a refusal k
   expect(await posts[1]?.clone().json()).toEqual({ reason: "Landlord backed out", skip_cleanup: false });
 });
 
+test("issue 526: a connection that drops while closing is said in the dialog", async () => {
+  const user = userEvent.setup();
+  drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ can_close: true }),
+      "GET /app/cases/MX-0001/close/preview": () => ({ tasks: [], cleanup: [], cleaning: false, linked: 0 }),
+      "POST /app/cases/MX-0001/close": () => {
+        throw new TypeError("Failed to fetch");
+      },
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Case" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Close case" }));
+  const dialog = await screen.findByRole("dialog", { name: "Close MX-0001" });
+  await user.type(await within(dialog).findByRole("textbox", { name: /Reason/ }), "x");
+  const confirm = within(dialog).getByRole("button", { name: "Close case" });
+  await vi.waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+  await user.click(confirm);
+  expect(await within(dialog).findByText("Couldn't close this case.")).toBeDefined();
+});
+
 test("issue 526: a case whose clean-up runs can only be ended by skipping it; a closed one offers nothing", async () => {
   const user = userEvent.setup();
   drawPage(header(), {

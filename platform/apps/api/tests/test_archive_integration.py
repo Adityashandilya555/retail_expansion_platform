@@ -7,6 +7,7 @@ Legal. `boss` is a client admin, who may archive by default; `asha` starts and w
 import argparse
 import asyncio
 import json
+import urllib.parse
 import uuid
 from collections import Counter
 from collections.abc import Iterator
@@ -18,7 +19,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import archives, kpis
+from zm_api import archives, cases, comments, kpis, tasks, uniques
 from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, OperatonError
@@ -415,6 +416,113 @@ def test_a_failed_archive_or_restore_leaves_the_case_as_it_was(
     [task] = world.call("asha", "GET", f"/app/tasks?scope=mine&case={code}")
     assert near(datetime.fromisoformat(task["due"]), timedelta(days=3))
     assert near(timers(code)[0], timedelta(days=2))
+
+
+def test_a_restore_that_isnt_saved_leaves_the_case_paused(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 555: the engine was woken, then the database refused the rest."""
+    live(world, **OPEN)
+    code = started(world)
+    archive(world, code)
+
+    async def down(*_: Any, **__: Any) -> None:
+        raise OperatonError("settle", None, None)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(uniques, "settle", down)
+        restore(world, code, 502)
+    with engine_client("qsr") as op:
+        found = op.get("process-instance", params={"businessKey": code}).json()
+    assert found and all(i["suspended"] for i in found)
+    assert world.detail(code)["archived"] and vault_sql("qsr", "table app.case_pauses") == []
+    restore(world, code)
+    assert world.names(code) == ["Visit"] and world.detail(code)["on_hold"] is False
+
+
+def test_a_date_set_while_the_case_was_away_moves_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The archive couldn't write it down, so a restore tried again mustn't read back the date the
+    first try moved."""
+    live(world, **OPEN)
+    code = started(world)
+    archive(world, code)
+    ten_days_pass(code)
+    vault_sql(
+        "qsr",
+        "update app.cases set archive_state = archive_state || '{\"jobs\": {}}' where code = %s",
+        code,
+    )
+
+    async def down(*_: Any, **__: Any) -> Any:
+        raise OperatonError("due", None, None)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(OperatonClient, "set_task_due", down)
+        for _ in range(2):
+            restore(world, code, 502)
+            assert near(timers(code)[0], timedelta(days=2))
+    restore(world, code)
+    assert near(timers(code)[0], timedelta(days=2))
+
+
+def test_an_open_step_makes_an_archived_case_theirs_to_restore(world: World) -> None:
+    """Somebody who neither started the case nor did anything in it yet."""
+    lead = {"who": [{"department": "bd", "level": 2}]}
+    live(world, scope="own", archive={**lead, "open": True}, restore=lead)
+    code = started(world)
+    [task] = world.call("asha", "GET", f"/app/tasks?scope=mine&case={code}")
+    with engine_client("qsr") as op:
+        head = {"userId": str(world.users["head"])}
+        op.post(f"task/{task['id']}/assignee", json=head).raise_for_status()
+    archive(world, code, user="head")
+    assert [c["code"] for c in world.call("head", "GET", "/app/archive")] == [code]
+    shown = world.call("head", "GET", f"/app/cases/{code}")
+    assert shown["can_restore"] and shown["my_tasks"] == 0
+    assert world.call("head", "GET", "/app/tasks?scope=mine") == []
+    restore(world, code, user="head")
+    assert [t["id"] for t in world.call("head", "GET", "/app/tasks?scope=mine")] == [task["id"]]
+
+
+def test_the_archive_page_reaches_every_case_they_may_restore(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cases of a flow that doesn't name them don't use up the page (here one long)."""
+    starter = {"who": [{"initiator": True}], "admins": False}
+    live(world, archive={"admins": True}, restore=starter)
+    codes = [ended(world), ended(world)]
+    vault_sql("qsr", "update app.cases set created_by = %s", str(world.users["head"]))
+    others = ended(world)  # asha's, archived last
+    for code in (*codes, others):
+        archive(world, code)
+    monkeypatch.setattr(cases, "MAX_CASES", 1)
+    [first] = world.call("head", "GET", "/app/archive")
+    before = urllib.parse.quote(first["archived_at"])
+    [second] = world.call("head", "GET", f"/app/archive?before={before}")
+    assert [first["code"], second["code"]] == codes[::-1]
+    before = urllib.parse.quote(second["archived_at"])
+    assert world.call("head", "GET", f"/app/archive?before={before}") == []
+
+
+def test_a_comment_waits_for_an_archive_and_is_refused(world: World) -> None:
+    """The archive wins after the comment's own check: nothing is written."""
+    code = ended(world)
+
+    async def late(ctx: Any) -> None:
+        async with ctx.db.connect() as conn:
+            case = (await tasks._cases_by_code(conn, [code]))[code]
+        said = await comments._insert(ctx, case, world.users["boss"], "Hi", None, [], [])
+        await archives.archive_case(ctx, code, "x", by=None, running=False)
+        for write in (
+            comments._insert(ctx, case, world.users["boss"], "Hi", None, [], []),
+            comments._edit(ctx, case.id, said.id, world.users["boss"], "Changed"),
+        ):
+            with pytest.raises(Conflict, match="archived"):
+                await write
+
+    asyncio.run(in_vault(world, late))
+    assert vault_sql("qsr", "select body from app.comments") == [("Hi",)]
 
 
 def test_an_archived_case_keeps_its_unique_value_unless_the_rule_says_not(world: World) -> None:
