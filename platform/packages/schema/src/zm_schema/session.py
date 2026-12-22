@@ -13,21 +13,27 @@ The steps' questions name what is around each step in the draft (`zm_schema.reac
 starts it, and what happens to it when that is skipped or rejected. Their default is what the draft
 does today, so a yes changes nothing."""
 
-from collections.abc import Iterator, Mapping
+import hashlib
+import re
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from zm_schema.models import (
     Approval,
     Flow,
+    IntegrationStep,
     RejectTo,
     RuleStep,
     Stage,
+    StartCaseStep,
     StepRef,
     Task,
+    TimeoutTo,
+    WaitStep,
     WorkflowV1,
 )
-from zm_schema.reach import END, Node, _Graph, _Sets, _walk
+from zm_schema.reach import CLOSE, END, Guard, Node, _Graph, _Sets, _walk
 from zm_schema.subflows import flat_stage_models
 
 Doc = Mapping[str, Any]
@@ -283,7 +289,13 @@ def _questions(doc: Doc, items: Mapping[str, Any], part: str) -> list[Question]:
 
 
 def _id(kind: str, key: str) -> str:
-    return f"{kind}_{key}"[:64]  # an `Id`'s limit
+    """The brief item's id: `<kind>_<key>`, or where that is no `Id` (a hyphen, over 64
+    characters), as much of it as fits and a fingerprint of the key."""
+    whole = f"{kind}_{key}"
+    if re.fullmatch(r"[A-Za-z0-9_]{1,64}", whole):
+        return whole
+    mark = hashlib.sha256(key.encode()).hexdigest()[:10]
+    return f"{re.sub('[^A-Za-z0-9_]', '_', whole)[:53]}_{mark}"
 
 
 def _departments(doc: Doc) -> Iterator[Question]:
@@ -306,7 +318,7 @@ def _departments(doc: Doc) -> Iterator[Question]:
 
 
 def _steps(doc: Doc) -> list[Question]:
-    """One question per task, in flow order; none while the draft can't be read."""
+    """One question per step, in flow order; none while the draft can't be read."""
     try:
         wf = WorkflowV1.model_validate(doc, context={"structural_only": True})
         found: dict[str, Question] = {}
@@ -328,84 +340,156 @@ class _Before:
     """The stage waits for this step only, not for the whole stage it is in."""
 
 
+@dataclass(frozen=True)
+class _Way:
+    """What starts a step: all of `parts` (lanes, the stages before), or else any one of them
+    (branches, buttons). None there: nothing before the step is needed."""
+
+    parts: tuple["_Before | _Way | None", ...]
+    every: bool
+    maybe: bool = False
+    """A `mode: all` branch: only when its rule holds."""
+
+    def steps(self) -> Iterator[_Before]:
+        for part in self.parts:
+            if isinstance(part, _Way):
+                yield from part.steps()
+            elif part is not None:
+                yield part
+
+
 class _Around:
     """What is before each step of a flow."""
 
     def __init__(self, wf: WorkflowV1, flow: Flow) -> None:
+        self.wf = wf
         self.departments = {d.key: d.name for d in wf.org.departments}
         self.stages = {s.key: s for s in flat_stage_models(wf, flow)}
         sets = _Sets(wf)
         self.graphs = {k: _Graph(s.tasks, [], sets) for k, s in self.stages.items()}
-        self.into: dict[str, dict[Node, list[Node]]] = {}
+        self.into: dict[str, dict[Node, list[tuple[Node, Guard | None]]]] = {}
         for key, graph in self.graphs.items():
             into = self.into[key] = {}
             for a, ways in graph.edges.items():
-                for b, _ in ways:
-                    into.setdefault(b, []).append(a)
+                for b, guard in ways:
+                    into.setdefault(b, []).append((a, guard))
 
-    def _straight_before(self, stage: str, node: Node) -> tuple[list[Any], bool]:
-        """The steps a case comes from to `node`, blocks and rule steps passed over, and whether
-        it can come from the start of the stage."""
-        graph, into = self.graphs[stage], self.into[stage]
-        found: dict[str, Any] = {}
-        seen: set[Node] = set()
-        first = False
-        todo = [node]
-        while todo:
-            at = todo.pop()
-            if at in seen:
-                continue
-            seen.add(at)
-            first = first or at == graph.first
-            for a in into.get(at, []):
-                step = graph.steps.get(a[1]) if a[0] in ("in", "do", "appr", "ms") else None
-                if step is None or isinstance(step, RuleStep):
-                    todo.append(a)
-                else:
-                    found[step.id] = step
-        return [x for x in _walk(self.stages[stage].tasks) if x.id in found], first
+    def _way(
+        self, stage: Stage, node: Node, among: Collection[str] | None, seen: set[Node]
+    ) -> _Way | None:
+        """How a case comes to `node`, blocks and rule steps passed over: by one of the steps
+        `among` (None: any), or by the start of the stage. None when only by others."""
+        if node in seen:
+            return None
+        seen.add(node)
+        graph = self.graphs[stage.key]
+        ways: list[_Before | _Way | None] = []
+        lanes: dict[str, list[_Before | _Way | None]] = {}
+        maybe = False
+        for a, guard in self.into[stage.key].get(node, []):
+            step = graph.steps.get(a[1]) if a[0] in ("in", "do", "appr", "ms") else None
+            if guard is not None and guard[0] == "not":
+                maybe = True  # the branch isn't needed: its lane is over at once
+            elif step is not None and not isinstance(step, RuleStep):
+                if among is None or step.id in among:
+                    ways.append(_Before(step, stage))
+            elif (way := self._way(stage, a, among, seen)) is not None:
+                (lanes.setdefault(a[1], []) if a[0] == "lane" else ways).append(way)
+        ways += [_Way(tuple(parts), every=True) for parts in lanes.values()]
+        if node == graph.first:
+            ways.append(self._opens(stage))
+        return _Way(tuple(ways), every=False, maybe=maybe) if ways else None
 
-    def before(self, stage: Stage, task: Task) -> list[_Before]:
-        steps, first = self._straight_before(stage.key, ("in", task.id))
-        # a button may lead back to it from a later step, which isn't what starts it
-        order = [x.id for x in _walk(stage.tasks)]
-        earlier = set(order[: order.index(task.id)])
-        found = [_Before(s, stage) for s in steps if s.id in earlier]
-        for entry in stage.after if first else []:
+    def _opens(self, stage: Stage) -> _Way | None:
+        """What starts a stage; None when it starts with the case."""
+        parts: list[_Before | _Way | None] = []
+        for entry in stage.after:
             if isinstance(entry, StepRef):
                 source = self.graphs[entry.stage].steps[entry.step]
-                found.append(_Before(source, self.stages[entry.stage], alone=True))
-            else:
-                last, _ = self._straight_before(entry, END)
-                found += [_Before(s, self.stages[entry]) for s in last]
-        return found
+                parts.append(_Before(source, self.stages[entry.stage], alone=True))
+            elif (way := self._way(self.stages[entry], END, None, set())) is not None:
+                parts.append(way)
+        return _Way(tuple(parts), every=True) if parts else None
 
     def questions(self) -> Iterator[Question]:
         for stage in self.stages.values():
-            for task in _walk(stage.tasks):
-                if isinstance(task, Task):
-                    yield self._question(stage, task)
+            for step in _walk(stage.tasks):
+                if not isinstance(step, RuleStep):  # it only looks a table up
+                    yield self._question(stage, step)
 
-    def _question(self, stage: Stage, task: Task) -> Question:
-        name = f"'{task.name}'"
-        found = self.before(stage, task)
+    def _question(self, stage: Stage, step: Any) -> Question:
+        name = f"'{step.name}'"
+        # a button may lead back to it from a later step, which isn't what starts it
+        order = [x.id for x in _walk(stage.tasks)]
+        way = self._way(stage, ("in", step.id), set(order[: order.index(step.id)]), set())
+        found = list({b.step.id: b for b in way.steps()}.values()) if way else []
         ask = f"{name} ({self.departments.get(stage.department, stage.department)}):"
-        if found:
+        if way and found:
             one = _any([f"'{b.step.name}'" for b in found])
             ask += f" what starts it, and what happens to {name} if {one} is skipped or rejected?"
-            says = [f"It starts when {_all([_done(b) for b in found])}."]
+            says = [f"It starts when {_when(way)}."]
             says += [f"If '{b.step.name}' is {self._unmet(b, stage, name)}." for b in found]
         else:
             ask += " what starts it?"
             says = ["It starts with the case."]
-        ask += (
-            f" If {name} itself is rejected or can't be done, what does that do to the case? How"
-            " long may it take?"
+        if isinstance(step, Task):
+            ask += (
+                f" If {name} itself is rejected or can't be done, what does that do to the case?"
+                " How long may it take?"
+            )
+            says.append(_fails(step))
+            due = step.sla.due if step.sla else None
+            deadline = "No deadline." if due is None else "Its deadline stays as the draft has it."
+            says.append(deadline)
+        else:
+            more, does = self._by_itself(stage, step)
+            ask += f" {more}"
+            says.append(f"{does[0].upper()}{does[1:]}.")
+        return Question(_id("step", step.id), "tasks", ask, " ".join(says))
+
+    def _by_itself(self, stage: Stage, step: Any) -> tuple[str, str]:
+        """What to ask about a step nobody does, and what the draft has it do today."""
+        if isinstance(step, WaitStep):
+            wait, ends = step.wait, f"what does that do to the case if '{step.name}' never comes?"
+            if wait.until is not None:
+                field = self.wf.fields.get(wait.until)
+                return (
+                    "How long does the case wait there?",
+                    f"the case waits until the date in '{field.label if field else wait.until}'",
+                )
+            if wait.after is not None:
+                return "How long does the case wait there?", f"the case waits {_time(wait.after)}"
+            event = next((e.label for e in self.wf.events if e.key == wait.event), wait.event)
+            ask = f"How long may it wait for '{event}', and {ends}"
+            if wait.timeout is None:
+                return ask, f"the case waits for '{event}' with no limit"
+            return ask, f"if '{event}' hasn't come after {_time(wait.timeout)}, " + (
+                "its department is reminded and the case waits again"
+                if wait.on_timeout == "remind"
+                else self._goes(stage, wait.on_timeout)
+            )
+        if isinstance(step, StartCaseStep):
+            key = step.start_case.flow
+            opened = next((f.name for f in self.wf.flows if f.key == key), key)
+            ask = f"Does the case wait until the {opened} case it opens ends, and what if that one"
+            return f"{ask} is rejected or withdrawn?", (
+                f"the case waits until the {opened} case ends, and goes on however it ended"
+                if step.start_case.wait
+                else f"the case goes on at once, without waiting for the {opened} case"
+            )
+        assert isinstance(step, IntegrationStep)
+        on_error = step.integration.on_error
+        return "What happens to the case if the other side refuses the data?", (
+            "if the other side refuses the data, "
+            + (self._goes(stage, on_error) if on_error else "the case waits under Needs attention")
         )
-        says.append(_fails(task))
-        due = task.sla.due if task.sla else None
-        says.append("No deadline." if due is None else "Its deadline stays as the draft has it.")
-        return Question(_id("step", task.id), "tasks", ask, " ".join(says))
+
+    def _goes(self, stage: Stage, to: TimeoutTo | str | None) -> str:
+        graph = self.graphs[stage.key]
+        node = graph._to(to.to) if isinstance(to, TimeoutTo) else CLOSE
+        if node in (CLOSE, END):
+            return "the case closes" if node == CLOSE else "the stage ends"
+        return f"the case goes to '{graph.steps[node[1]].name}'"
 
     def _unmet(self, b: _Before, stage: Stage, name: str) -> str:
         """What the draft does today when `b` doesn't go its normal way."""
@@ -414,7 +498,9 @@ class _Around:
             starts += f" once '{b.stage.name}' ends"
         if b.stage is not stage and stage.run_if is not None:
             starts += f", if the rule of '{stage.name}' holds"
-        approval = b.step.approval if isinstance(b.step, Task) else None
+        if not isinstance(b.step, Task):
+            return f"skipped, {starts}; {self._by_itself(b.stage, b.step)[1]}"
+        approval = b.step.approval
         if approval is None or not approval.allow_reject:
             if closes := _closes(b.step):
                 return f"skipped, {starts}; '{closes}' closes the case and {name} never starts"
@@ -433,6 +519,37 @@ class _Around:
 def _done(b: _Before) -> str:
     approved = isinstance(b.step, Task) and b.step.approval is not None
     return f"'{b.step.name}' is {'approved' if approved else 'done'}"
+
+
+def _when(way: _Way) -> str:
+    """`way` in words: "'A' is done and ('B' is done or 'C' is done)"."""
+    words: list[str] = []
+    # the way with no step before it reads best last
+    empty = lambda p: p is None or (isinstance(p, _Way) and not any(p.steps()))  # noqa: E731
+    for part in sorted(way.parts, key=empty):
+        if part is None:
+            words.append("nothing before it is needed")
+        elif isinstance(part, _Before):
+            words.append(_done(part))
+        else:
+            one = _when(part)
+            alone = len(way.parts) == 1 or (len(_leaves(part)) == 1 and not part.maybe)
+            words.append(one if alone or part.every == way.every else f"({one})")
+    said = (_all if way.every else _any)(words)
+    return f"{said}, if the case needs it" if way.maybe else said
+
+
+def _leaves(way: _Way) -> list[Any]:
+    return [x for p in way.parts for x in (_leaves(p) if isinstance(p, _Way) else [p])]
+
+
+_UNITS = {"W": "week", "D": "day", "H": "hour", "M": "minute", "S": "second"}
+
+
+def _time(iso: str) -> str:
+    """`P2DT4H` as "2 days and 4 hours"."""
+    found = re.findall(r"(\d+)([WDHMS])", iso)
+    return " and ".join(f"{n} {_UNITS[u]}{'' if n == '1' else 's'}" for n, u in found) or iso
 
 
 def _fails(task: Task) -> str:
