@@ -51,8 +51,9 @@ FORM = "zm:ppl_l1"
 def workflow() -> dict[str, Any]:
     """people's one-stage flow with only its Legal L1 step, which any Legal level may start."""
     doc = people_workflow()
-    lanes = doc["flows"][0]["stages"][0]["tasks"][0]["lanes"]
-    lanes[:] = [lane for lane in lanes if lane[0]["id"] == "ppl_l1"]
+    stage = doc["flows"][0]["stages"][0]
+    (lone,) = [lane[0] for lane in stage["tasks"][0]["lanes"] if lane[0]["id"] == "ppl_l1"]
+    stage["tasks"] = [lone]  # one step: a parallel block needs two lanes
     return doc
 
 
@@ -151,16 +152,24 @@ def world() -> Iterator[World]:
 
         async def setup() -> tuple[uuid.UUID, str]:
             client_id, slug = await register("pilot", "pilot")
-            vault_sql(
-                "pilot",
-                "insert into app.drafts (id, workflow, template_key) values (1, %s::jsonb, 'x')",
-                json.dumps(workflow()),
-            )
-            async with Stack() as stack:
-                ctx = await stack.ctx(slug)
-                await publish(ctx, stack.registry.engine(), None)
-                for uid in ids.values():
-                    await users.sync_user(ctx, uuid.UUID(uid))
+            try:
+                vault_sql(
+                    "pilot",
+                    "insert into app.drafts (id, workflow, template_key)"
+                    " values (1, %s::jsonb, 'x')",
+                    json.dumps(workflow()),
+                )
+                async with Stack() as stack:
+                    ctx = await stack.ctx(slug)
+                    await publish(ctx, stack.registry.engine(), None)
+                    for uid in ids.values():
+                        await users.sync_user(ctx, uuid.UUID(uid))
+            except BaseException:
+                # a registry row left behind is sealed with this module's key: the reconciler
+                # tests that run later read every client and couldn't open it
+                await platform_sql("delete from platform.clients where id = :id", id=client_id)
+                clear_vault()
+                raise
             return client_id, slug
 
         client_id, slug = asyncio.run(setup())
