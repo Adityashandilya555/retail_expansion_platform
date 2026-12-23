@@ -53,6 +53,7 @@ from zm_schema import (
     current_phase,
     flat_stages,
     migrate,
+    models,
     paths,
     phases,
 )
@@ -89,7 +90,7 @@ from zm_schema.models import (
     after_keys,
     after_words,
 )
-from zm_schema.versioning import upgrade
+from zm_schema.versioning import dated_slas, upgrade
 
 Doc = dict[str, Any]
 Patch = drafts.Patch
@@ -1120,13 +1121,19 @@ class SlaIn(_Edit):
     on: Literal["task", "approval"]
     """`task`: the performer's step. `approval`: every approval step of the task's chain."""
     sla: dict[str, Any] | None
-    """`{due, remind, escalate, on_breach}` (zm_schema's Sla; the draft's validation checks it);
-    null removes it. `due`: a duration like "P2D" (from the task's creation) or `{field}` of a date
-    field. `remind`: durations before due. `escalate`: `[{after, to, action}]`, `to` being
-    "next_level", "initiator", `{department, level}`, `{role}` or `{from_field}`, `action` `add`
-    (default) or `reassign`. `on_breach`: `{after, do}`, `do` being `close_case` (the only one on a
-    task) or, on an approval, `approve`, `reject` or `send_back`. `count`: `calendar` (default,
-    every hour) or `working` (days on the client's working days, set_calendar; no weeks)."""
+    """Any of `{due, remind, escalate, on_breach, count}` (zm_schema's Sla; the draft's validation
+    checks it): a key left out stays as it is, a key given as null goes, a list replaces the old
+    one; null for the whole removes the SLA. `due`: a duration like "P2D" (from when the task
+    opens) or `{field}` of a date field; the rest moves with the date. Each other thing happens
+    `after` or `before` its `from`: `due` (default) or `created` (when the task opened; `after`
+    only). So one day late is `{after: "P1D"}` and as it falls due `{after: "PT0S"}`: never add
+    the due's own days. `remind`: durations before due, or `{after | before, from}`. `escalate`:
+    `[{after | before, from, to, action}]`, `to` being "next_level", "initiator",
+    "holders_manager", `{department, level}`, `{role}` or `{from_field}`, `action` `add`
+    (default) or `reassign`. `on_breach`: `{after | before, from, do}`, `do` being
+    `close_case` (the only one on a task) or, on an approval, `approve`, `reject` or
+    `send_back`. `count`: `calendar` (default, every hour) or `working` (days on the client's
+    working days, set_calendar; no weeks)."""
 
 
 class DocumentSlot(_Edit):
@@ -3349,16 +3356,109 @@ def _chain_words(c: ChainStep) -> str:
     return who + (f" when {sandbox.rule_words(_rule(c.when), {}, {}, {})}" if c.when else "")
 
 
+def _dated(doc: Doc) -> Doc:
+    """`doc` with each SLA time's `from` written out (issue 514): one from before schema v7 counts
+    from the step's opening where v7 counts from due."""
+    try:
+        return dated_slas(doc)
+    except SchemaVersionError:  # as it is
+        return doc
+
+
+def _from_due(x: Any) -> Any:
+    return {"from": "due", **x} if isinstance(x, dict) else x
+
+
 def set_sla(doc: Doc, a: SlaIn) -> Patch:
-    at, task = _task(doc, a.task_id)
+    at, task = _task(_dated(doc), a.task_id)
     holder = task
     if a.on == "approval":
         if "approval" not in task:
             raise NotFound(f"Task {a.task_id} has no approval")
         at, holder = f"{at}/approval", task["approval"]
     if a.sla is not None:
-        return [{"op": "add", "path": f"{at}/sla", "value": a.sla}]
+        value = {k: v for k, v in {**holder.get("sla", {}), **a.sla}.items() if v is not None}
+        # `from` written always: a draft from before v7 would read a missing one as `created`
+        if isinstance(value.get("escalate"), list):
+            value["escalate"] = [_from_due(x) for x in value["escalate"]]
+        if "on_breach" in value:
+            value["on_breach"] = _from_due(value["on_breach"])
+        return [{"op": "add", "path": f"{at}/sla", "value": value}]
     return [{"op": "remove", "path": f"{at}/sla"}] if "sla" in holder else []
+
+
+_UNITS = {"W": "week", "D": "day", "H": "hour", "M": "minute", "S": "second"}
+_BREACH = {
+    "close_case": "closes the case",
+    "approve": "approves",
+    "reject": "rejects",
+    "send_back": "sends it back",
+}
+_PARTS = {
+    "due": "due date",
+    "remind": "reminders",
+    "escalate": "escalation",
+    "on_breach": "action when late",
+}
+
+
+def _span(iso: str, working: bool) -> str:
+    """`P1DT4H` as "1 day 4 hours" ("1 working day 4 hours"); "" for no time at all."""
+    out = []
+    for n, u in re.findall(r"(\d+)([WDHMS])", iso):
+        if int(n):
+            unit = f"working {_UNITS[u]}" if working and u == "D" else _UNITS[u]
+            out.append(f"{int(n)} {unit}{'' if int(n) == 1 else 's'}")
+    return " ".join(out)
+
+
+def _escalate_words(to: Any) -> str:
+    if isinstance(to, str):
+        return {"next_level": "the next level", "initiator": "the initiator"}.get(
+            to, "the holder's manager"
+        )
+    if isinstance(to, models.DeptLevel):
+        return f"{to.department} L{to.level}"
+    if isinstance(to, models.RolePerformer):
+        return f"role {to.role}"
+    return f"the person in {to.from_field}"
+
+
+def sla_words(doc: Doc, a: SlaIn) -> str:
+    """The parts `set_sla` sets, in words (issue 514): "escalates 1 working day after due to …"."""
+    if a.sla is None:
+        return ""
+    try:
+        sla = models.Sla.model_validate({k: v for k, v in a.sla.items() if v is not None})
+        task = _task(doc, a.task_id)[1]
+    except (ValidationError, ApiError):  # the edit says what is wrong
+        return ""
+    holder = (task.get("approval") or {}) if a.on == "approval" else task
+    working = a.sla.get("count", (holder.get("sla") or {}).get("count")) == "working"
+
+    def when(x: models.Reminder | models.Escalation | models.Breach) -> str:
+        start = "due" if x.from_ == "due" else "it opens"
+        span = _span(x.after or x.before or "", working)
+        if not span:
+            return f"when {start}"
+        return f"{span} {'before' if x.after is None else 'after'} {start}"
+
+    said = []
+    if isinstance(sla.due, str):
+        said.append(f"due {_span(sla.due, working)} after it opens")
+    elif sla.due is not None:
+        said.append(f"due on {sla.due.field}")
+    if "count" in a.sla:
+        said.append("counts working days" if working else "counts calendar time")
+    if sla.remind:
+        said.append("reminds " + " and ".join(when(r) for r in sla.reminders))
+    for e in sla.escalate:
+        how = "hands over" if e.action == "reassign" else "escalates"
+        said.append(f"{how} {when(e)} to {_escalate_words(e.to)}")
+    if sla.on_breach is not None:
+        said.append(f"{_BREACH[sla.on_breach.do]} {when(sla.on_breach)}")
+    said += [f"no {name}" for k, name in _PARTS.items() if k in a.sla and not a.sla[k]]
+    return "; ".join(said)
 
 
 def _slot_section(doc: Doc, task: Doc, a: DocumentSlot) -> tuple[int | None, Doc]:
@@ -3968,7 +4068,7 @@ async def get_overview(ctx: ClientContext, _: NoArgs) -> Result:
 
 async def get_task(ctx: ClientContext, a: TaskRef) -> Result:
     doc, sha = await _draft(ctx)
-    return _ok(f"Task {a.task_id}", _task(doc, a.task_id, steps=True)[1], draft_sha256=sha)
+    return _ok(f"Task {a.task_id}", _task(_dated(doc), a.task_id, steps=True)[1], draft_sha256=sha)
 
 
 async def get_rule_table(ctx: ClientContext, a: RuleTableRef) -> Result:
@@ -3981,7 +4081,7 @@ async def get_rule_table(ctx: ClientContext, a: RuleTableRef) -> Result:
 
 async def get_flow(ctx: ClientContext, a: FlowName) -> Result:
     doc, sha = await _draft(ctx)
-    return _ok(f"Flow {a.flow}", doc["flows"][_flow(doc, a.flow)], draft_sha256=sha)
+    return _ok(f"Flow {a.flow}", _dated(doc)["flows"][_flow(doc, a.flow)], draft_sha256=sha)
 
 
 async def list_changes(ctx: ClientContext, a: ChangeCount) -> Result:
@@ -4073,6 +4173,7 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -
     else:
         assert s.client is not None and s.version is not None
         src, name = await _release_of(ctx, s.client, s.version), f"{s.client} v{s.version}"
+    src = _dated(src)  # its SLAs keep their timing in a draft of another schema version
     what = f"flow {a.pick.flow}" if a.pick.flow else f"stage {a.pick.stage.key}"  # type: ignore[union-attr]
     first = fragments.plan(draft, src, a.pick, a.into, a.prefix)
     detail = "added " + (", ".join(first.added) if first.added else "nothing else")
@@ -5437,11 +5538,13 @@ TOOLS: dict[str, Tool] = {
         ),
     ),
     "set_sla": Tool(
-        "Set or clear (sla null) a task's SLA: a due date, due-soon reminders, escalation to"
-        " another level, role or person, and what happens on breach. `on` picks the performer's"
-        " step or the task's approval steps.",
+        "Set, change or clear (sla null) a task's SLA: a due date, reminders, escalation to"
+        " another level, role or person, and what happens past the deadline, each counted from"
+        " the due date. Give only the parts to change. `on` picks the performer's step or the"
+        " task's approval steps.",
         SlaIn,
         edit=set_sla,
+        explain=sla_words,
         summary=lambda a: (
             f"SLA set on {a.task_id}" if a.sla is not None else f"SLA cleared on {a.task_id}"
         ),
