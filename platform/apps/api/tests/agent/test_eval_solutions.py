@@ -270,7 +270,17 @@ SOLUTIONS: dict[str, Calls] = {
         approve("qsr_capex", by("budget", 2), by("bd", 2, rule("capex_total", "gt", 2500000)))
     ],
     "58-approvals-role-step": [  # issue 509: a role is a chain step, not a task of its own
-        ("add_role", {"key": "business_admin", "name": "Business admin", "department": None}),
+        (
+            "add_role",
+            {
+                "key": "business_admin",
+                "name": "Business admin",
+                "department": None,
+                "sees": None,
+                "may": [],
+                "read_only": False,
+            },
+        ),
         approve(
             "qsr_capex",
             by("budget", 2),

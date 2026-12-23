@@ -3811,6 +3811,45 @@
           ],
           "default": null,
           "description": "Display only: the department it sits in, if any."
+        },
+        "sees": {
+          "anyOf": [
+            {
+              "enum": [
+                "own",
+                "all"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/SeesRegion"
+            },
+            {
+              "$ref": "#/$defs/SeesWhen"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Which cases its holders see (issue 510): `own`, `all`, `{region_from}` (their region's) or\n`{when}` (those meeting a condition). The widest of a person's levels and roles wins. Unset:\nthe role adds no reach. A role that sets anything but `all` limits who sees what, as a level's\n`scope` does: people with no membership and no such role then see their own cases only."
+        },
+        "may": {
+          "default": [],
+          "description": "What its holders may do to a case they see, on every flow with the control (issue 510).",
+          "items": {
+            "enum": [
+              "withdraw",
+              "hold"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "read_only": {
+          "default": false,
+          "description": "Its holders only look (issue 510): no step, flow start, control or capability names it.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -4033,7 +4072,7 @@
     },
     "RuleOutputRule": {
       "additionalProperties": false,
-      "description": "An output of a rule table (#228), as the table's `rule` step set it: `{rule, output, is}`.",
+      "description": "An output of a rule table (issue 228), as its `rule` step set it: `{rule, output, is}`.",
       "properties": {
         "rule": {
           "description": "The key of a `rules` table; a `rule` step for it runs before this point.",
@@ -4385,6 +4424,73 @@
       "title": "Section",
       "type": "object"
     },
+    "SeesRegion": {
+      "additionalProperties": false,
+      "description": "The cases of the holder's region (issue 510): those whose `region_from` field holds the\nregion the client admin gave the person with the role. A holder without one sees only\ntheir own.",
+      "properties": {
+        "region_from": {
+          "description": "A `select` field whose option ids are the `org.regions` keys.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "region_from"
+      ],
+      "title": "SeesRegion",
+      "type": "object"
+    },
+    "SeesWhen": {
+      "additionalProperties": false,
+      "description": "The cases whose fields meet a typed condition (issue 510), e.g. every flagship store.",
+      "properties": {
+        "when": {
+          "description": "Over the case's latest field values: fields only, no outcome, stage or initiator.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FieldCondition"
+            },
+            {
+              "$ref": "#/$defs/SumCondition"
+            },
+            {
+              "$ref": "#/$defs/CountCondition"
+            },
+            {
+              "$ref": "#/$defs/AllOf"
+            },
+            {
+              "$ref": "#/$defs/AnyOf"
+            },
+            {
+              "$ref": "#/$defs/NotOf"
+            },
+            {
+              "$ref": "#/$defs/InitiatorAtLeastRule"
+            },
+            {
+              "$ref": "#/$defs/InitiatorInRule"
+            },
+            {
+              "$ref": "#/$defs/OutcomeRule"
+            },
+            {
+              "$ref": "#/$defs/StageRule"
+            },
+            {
+              "$ref": "#/$defs/RuleOutputRule"
+            },
+            {
+              "$ref": "#/$defs/LegacyRule"
+            }
+          ]
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "title": "SeesWhen",
+      "type": "object"
+    },
     "Sla": {
       "additionalProperties": false,
       "properties": {
@@ -4691,7 +4797,7 @@
     },
     "StageRule": {
       "additionalProperties": false,
-      "description": "A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:\nend_stage`, or a watch with `end_stage`, #392) or `skipped` (its `run_if` didn't hold).\nOnly a later stage's `run_if` reads it.",
+      "description": "A stage's result (issue 216): `completed`, `rejected` (an approval with `on_reject:\nend_stage`, or a watch with `end_stage`, issue 392) or `skipped` (its `run_if` didn't hold).\nOnly a later stage's `run_if` reads it.",
       "properties": {
         "stage": {
           "type": "string"
