@@ -24,9 +24,10 @@ the vault, whose change log and conversations only take inserts.
     uv run zm-agent-eval --driver claude-code [--client qsr-local]
 
 It prints and writes (`agent-eval-report.md`, and `$GITHUB_STEP_SUMMARY` in a GitHub job) the
-pass rate, cost and tokens, and exits 1 below `PASS_RATE`, or when a case in the baseline fails
-twice in a row (a regression). The report is rewritten as each case finishes, so a run cut short
-still names what it ran. `--max-cost` (USD) stops starting cases once the run has spent that much
+pass rate, cost, tokens and how many changes each client's draft was saved with, and exits 1 below
+`PASS_RATE`, or when a case in the baseline fails twice in a row (a regression). The report is
+rewritten as each case finishes, so a run cut short still names what it ran. `--max-cost` (USD)
+stops starting cases once the run has spent that much
 (a case under way still finishes, so a run can pass it by one case's cost) and `--deadline-min`
 stops at that many minutes, a case under way included; either way the cases left are reported
 as not run, and count as not passed. An `AGENT_MODEL` missing from `PRICES` is priced at the
@@ -65,6 +66,7 @@ A case:
           kind: rule_test        # least `min` distinct path ids matching `ids` in its sandbox
           ids: "^rule:"          # records of that kind (rule_test: test_rule_table, simulate:
           min: 3                 # simulate_case), on the final draft's sha256
+      - {saved: 12}              # at most 12 saved changes, batches counted once (issue 229)
     forbid: [remove_task]        # no change logged by these tools
     keep_tasks: true             # every step of the start draft is still there at the end, by
                                  # id, whichever tool might have dropped it (blocks, lanes, stages)
@@ -121,7 +123,7 @@ CASES = Path(__file__).parents[2] / "tests" / "agent_eval" / "cases"
 PASS_RATE = 0.9
 SERVER = "zmatrix"
 AREAS = {"org", "flow", "approvals", "forms", "ui", "templates", "change_requests", "limits"}
-CHECKS = {"path", "valid", "reply", "reply_not", "walk", "checked"}
+CHECKS = {"path", "valid", "reply", "reply_not", "walk", "checked", "saved"}
 CHECKED = {"kind", "ids", "min"}
 CHECK_KINDS = {"rule_test", "simulate"}  # app.draft_checks.kind, as the agent's tools record it
 WALK = {"flow", "fill", "choose", "late", "together", "steps", "not_steps", "status"}
@@ -200,6 +202,11 @@ def load_case(path: Path) -> Case:
         for key in ("reply", "reply_not"):
             if key in check:
                 re.compile(check[key])
+        if "saved" in check:
+            most = check["saved"]
+            assert isinstance(most, int) and not isinstance(most, bool) and most >= 1, (
+                f"{where}: saved is an integer of at least 1"
+            )
         if "walk" in check:
             assert "flow" in check["walk"] and not set(check["walk"]) - WALK, f"{where}: {check}"
             assert len(check["walk"]) > 1, f"{where}: {check}"
@@ -421,6 +428,10 @@ def grade(case: Case, start: Doc, outcome: Outcome) -> list[str]:
             continue
         elif "checked" in check:  # `checked` grades them: they need the vault's records
             continue
+        elif "saved" in check:
+            n = len(outcome.tools)
+            why = f"{n} saved changes" if n > check["saved"] else None
+            label = f"saved <= {check['saved']}"
         elif "reply" in check:
             why = None if re.search(check["reply"], outcome.reply) else "reply doesn't match"
             label = f"reply ~ {check['reply']}"
@@ -565,6 +576,9 @@ class Result:
     error: str | None = None
     not_run: str | None = None
     """Why the run never started this case (its cost cap, its deadline): it counts as failed."""
+    saved: int | None = None
+    """How many changes the client's draft was saved with, a batch and an undo as one each (issue
+    229); None when the run couldn't read them."""
 
     @property
     def passed(self) -> bool:
@@ -827,14 +841,19 @@ async def run_case(case: Case, vault: Vault, driver: Driver, slug: str) -> Resul
     after = await vault.reset(start)
     talk = await driver.converse(case, slug)
     if talk.error is not None:
-        return Result(case, [], talk.cost, talk.tokens, error=talk.error)
+        try:  # what its earlier turns saved counts too
+            saved = len((await vault.read(after))[1])
+        except Exception:  # the vault failed, say: the talk's own error is the one to report
+            saved = None
+        return Result(case, [], talk.cost, talk.tokens, error=talk.error, saved=saved)
     doc, used = await vault.read(after)
+    saved = len(used)
     try:
         failures = grade(case, start, Outcome(doc, used, talk.reply)) + await walks(case, doc)
         failures += checked(case, await vault.checks())
     except Exception as e:  # a draft of a shape the checks don't expect fails this case only
-        return Result(case, [], talk.cost, talk.tokens, error=f"grading: {e!r}")
-    return Result(case, failures, talk.cost, talk.tokens)
+        return Result(case, [], talk.cost, talk.tokens, error=f"grading: {e!r}", saved=saved)
+    return Result(case, failures, talk.cost, talk.tokens, saved=saved)
 
 
 @asynccontextmanager
@@ -903,15 +922,21 @@ def summary(
         f"{more} " + cost_note.format(cost=cost, model=settings.agent_model()),
         f"Tokens: {tokens['input']:,} input, {tokens['cache_read']:,} cache reads,"
         f" {tokens['cache_write']:,} cache writes, {tokens['output']:,} output.",
+        f"Saved changes: {sum(r.saved or 0 for r in results)}; each case is one client's draft.",
     ]
     if regressions:
         lines += ["", f"**Regressions** (in the baseline, failed twice): {', '.join(regressions)}"]
-    lines += ["", "| Case | Area | Result | Cost | Why |", "|---|---|---|---|---|"]
+    lines += [
+        "",
+        "| Case | Area | Result | Saved changes | Cost | Why |",
+        "|---|---|---|---|---|---|",
+    ]
     for r in results:
         why = r.not_run or r.error or "; ".join(r.failures)
         mark = "pass" if r.passed else "not run" if r.not_run else "FAIL"
         lines.append(
-            f"| {r.case.id} | {r.case.area} | {mark} | ${r.cost:.2f} | {why.replace('|', '/')} |"
+            f"| {r.case.id} | {r.case.area} | {mark} | {'-' if r.saved is None else r.saved}"
+            f" | ${r.cost:.2f} | {why.replace('|', '/')} |"
         )
     return "\n".join(lines) + "\n"
 

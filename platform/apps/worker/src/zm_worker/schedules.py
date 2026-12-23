@@ -101,7 +101,8 @@ async def _field_values(ctx: ClientContext, flow: str, field: str) -> list[tuple
             text(
                 "select distinct on (c.id) c.id, v.value from app.cases c"
                 " join app.case_values v on v.case_id = c.id"
-                " where c.flow_key = :f and v.field = :x order by c.id, v.at desc, v.id desc"
+                " where c.flow_key = :f and c.archived_at is null and v.field = :x"
+                " order by c.id, v.at desc, v.id desc"
             ),
             {"f": flow, "x": field},
         )
@@ -113,7 +114,7 @@ async def _cases_of(ctx: ClientContext, flow: str) -> list[Source]:
         rows = await conn.execute(
             text(
                 "select id, code, process_instance_id from app.cases where flow_key = :f"
-                " order by created_at, id"
+                " and archived_at is null order by created_at, id"
             ),
             {"f": flow},
         )

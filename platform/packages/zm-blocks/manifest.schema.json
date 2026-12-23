@@ -52,7 +52,7 @@
           "items": { "$ref": "#/$defs/name" }
         },
         "props": {
-          "description": "A JSON Schema for the block's props: an object that rejects unknown props and has no styling props.",
+          "description": "A JSON Schema for the block's props: an object that rejects unknown props, has no styling props and says what each string holds.",
           "type": "object",
           "required": ["type", "additionalProperties", "properties"],
           "properties": {
@@ -60,9 +60,36 @@
             "additionalProperties": { "const": false },
             "properties": { "type": "object" }
           },
-          "$ref": "#/$defs/no_styling"
+          "allOf": [{ "$ref": "#/$defs/no_styling" }, { "$ref": "#/$defs/says_what_it_holds" }]
         }
       }
+    },
+    "holds": {
+      "description": "What a string prop names (issue 469); zm_schema.page_names checks it against the draft. `flow`, `kpi`, `list` (a data list), `image` (a brand image); of the block's flow: `stage`, `status` (a business status), `start_field` (on the start form), `start_date` (a date field there), `start_section` (a section there), `document` (a document field of the start form or a step). `text`: words for people, which name nothing. The block's flow is its `flow` prop, else the release's first; a block with no `flow` prop takes its page's. `x-zm-or` beside it lists other values the block takes, e.g. a built-in column.",
+      "enum": ["flow", "kpi", "list", "image", "stage", "status", "start_field", "start_date", "start_section", "document", "text"]
+    },
+    "says_what_it_holds": {
+      "description": "Walks a props schema at every depth: a prop says its type or its values, and a string that isn't a fixed choice says what it holds, so a wrong name is refused in the draft rather than drawn empty.",
+      "if": {
+        "required": ["type"],
+        "properties": { "type": { "anyOf": [{ "const": "string" }, { "type": "array", "contains": { "const": "string" } }] } },
+        "not": { "anyOf": [{ "required": ["enum"] }, { "required": ["const"] }] }
+      },
+      "then": { "required": ["x-zm-holds"] },
+      "properties": {
+        "x-zm-holds": { "$ref": "#/$defs/holds" },
+        "x-zm-or": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "properties": {
+          "additionalProperties": {
+            "allOf": [
+              { "$ref": "#/$defs/says_what_it_holds" },
+              { "anyOf": [{ "required": ["type"] }, { "required": ["enum"] }, { "required": ["const"] }, { "required": ["oneOf"] }, { "required": ["anyOf"] }] }
+            ]
+          }
+        }
+      },
+      "additionalProperties": { "$ref": "#/$defs/says_what_it_holds" },
+      "items": { "$ref": "#/$defs/says_what_it_holds" }
     },
     "no_styling": {
       "description": "Walks a props schema at every depth (nested objects, array items, anyOf, …): no `properties` declares a styling prop, e.g. color, textColor, bg_colour, background, style, header_style, className, class_name, css, sx, theme.",

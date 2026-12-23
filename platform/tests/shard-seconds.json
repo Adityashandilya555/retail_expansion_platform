@@ -27,6 +27,7 @@
   "apps/api/tests/test_publish_flow.py": 4,
   "apps/api/tests/test_recheck_engine.py": 1,
   "apps/api/tests/test_registry.py": 0,
+  "apps/api/tests/test_proof_paths_integration.py": 86,
   "apps/api/tests/test_sandbox_integration.py": 1,
   "apps/api/tests/test_settle_engine.py": 1,
   "apps/api/tests/test_tasks.py": 30,

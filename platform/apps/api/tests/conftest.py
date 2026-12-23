@@ -2,7 +2,7 @@
 
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -23,6 +23,85 @@ QSR_URL = "http://operaton-qsr.test:8080/engine-rest"
 def env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SECRETS_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("JWT_SECRET", JWT_SECRET)
+
+
+@pytest.fixture(autouse=True)
+def no_unique_rules(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake databases of the unit tests hold no unique rules (#481): their live release has
+    none. `test_uniques_unit` and the tests on a real database read them as the app does."""
+    if request.node.get_closest_marker("integration") or "real_uniques" in request.fixturenames:
+        return
+    from zm_api import uniques
+
+    async def none(*_: object, **__: object) -> list[Any]:
+        return []
+
+    async def nothing(*_: object) -> None:
+        return None
+
+    monkeypatch.setattr(uniques, "live", none)
+    monkeypatch.setattr(uniques, "live_for", none)
+    monkeypatch.setattr(uniques, "release", nothing)
+
+
+@pytest.fixture(autouse=True)
+def no_pauses(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake databases hold no case that was ever archived while it ran (#555)."""
+    if request.node.get_closest_marker("integration"):
+        return
+    from zm_api import pauses
+
+    async def none(*_: object) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(pauses, "of_cases", none)
+    monkeypatch.setattr(pauses, "by_code", none)
+
+
+@pytest.fixture
+def real_uniques() -> None:
+    """Asks `no_unique_rules` to leave `zm_api.uniques` as it is."""
+
+
+@pytest.fixture(scope="session", autouse=True)
+def refuses() -> Iterator[Any]:
+    """The build checks (issue 539) never refuse a Publish or a Release here: the tests' small
+    flows have no brief and no proof. For the session, since module fixtures publish too."""
+    from zm_api import checks
+
+    refuse = checks.refuse
+    checks.refuse = lambda *_: None
+    yield refuse
+    checks.refuse = refuse
+
+
+@pytest.fixture(autouse=True)
+def no_checks(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, refuses: Any
+) -> None:
+    """The fake databases hold no check settings, passes or roles."""
+    from zm_api import checks
+
+    if "real_checks" in request.fixturenames:
+        monkeypatch.setattr(checks, "refuse", refuses)
+        return
+    if request.node.get_closest_marker("integration"):
+        return
+
+    async def kept(_conn: object) -> checks.Kept:
+        return checks.Kept()
+
+    async def same(ctx: Any, _platform: object) -> Any:
+        return ctx
+
+    monkeypatch.setattr(checks, "load", kept)
+    monkeypatch.setattr(checks, "fresh", same)
+    monkeypatch.setattr(checks, "SOURCES", ())
+
+
+@pytest.fixture
+def real_checks() -> None:
+    """Asks `no_checks` to leave `zm_api.checks` as it is."""
 
 
 @pytest.fixture
@@ -102,7 +181,7 @@ def with_flow_pages(doc: dict[str, Any]) -> dict[str, Any]:
     apps = doc.setdefault("apps", {})
     pages, nav = apps.setdefault("pages", []), apps.setdefault("nav", [])
     for gap in coverage(doc):
-        if gap.severity != "error":
+        if gap.rule not in ("flow_list_page", "flow_case_page"):
             continue
         flow = doc["flows"][int(gap.path.removeprefix("flows[").removesuffix("]"))]["key"]
         if gap.rule == "flow_list_page" and not any(p["key"] == f"{flow}_list" for p in pages):
@@ -110,7 +189,10 @@ def with_flow_pages(doc: dict[str, Any]) -> dict[str, Any]:
             pages.append({"key": f"{flow}_list", "layout": "standard", "regions": {"main": main}})
             nav.append({"page": f"{flow}_list", "label": flow, "visible_to": ["*"]})
         elif gap.rule == "flow_case_page":
-            regions = {"header": [{"block": "case_header"}], "tasks": [{"block": "case_tasks"}]}
+            regions = {
+                "header": [{"block": "case_header"}],
+                "tasks": [{"block": "case_tasks"}, {"block": "case_comments"}],
+            }
             page = {"key": f"{flow}_case", "layout": "case", "flow": flow, "regions": regions}
             pages.append(page)
     return doc

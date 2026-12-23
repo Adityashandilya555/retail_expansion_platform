@@ -798,7 +798,7 @@ def test_reassignable_lists_a_group_steps_people_and_a_field_steps_pickable(
     # a field step: who its field could pick, unless the field is hidden from the viewer
     view.task = {"id": "t1", "taskDefinitionKey": "fin_pick", "assignee": None}
 
-    async def people_for(c: Any, flow: Any, form: Any) -> dict:
+    async def people_for(c: Any, flow: Any, form: Any, *_: Any) -> dict:
         return {"payer": {"b1": ben}}
 
     monkeypatch.setattr(tasks, "people_for", people_for)

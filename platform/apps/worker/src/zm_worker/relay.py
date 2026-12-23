@@ -5,7 +5,8 @@ the rows changed since the client's watermark, read-only as zm_api, upserts them
 or `wh.tasks`, and moves the watermark, in one platform transaction: a pass that fails part-way
 copies nothing for that function and the next pass reads the same rows again. The worker runs it
 in its own thread (`zm_worker.__main__`), hourly, and once a day as a full pass. A row is written
-only when a value differs, so what a pass reports as copied is what changed. One client failing
+only when a value differs, so what a pass reports as copied is what changed; the full pass also
+removes the rows of cases that are gone from the vault. One client failing
 is logged and doesn't stop the others. Needs PLATFORM_DATABASE_URL and SECRETS_ENCRYPTION_KEY.
 """
 
@@ -108,8 +109,10 @@ async def relay_client(
                 {"since": None if full or last is None else last - OVERLAP},
             )
             rows = [dict(r) for r in found.mappings()]
+            have = await vconn.execute(text("select id from app.cases")) if full else None
+            kept = None if have is None else [str(i) for i in have.scalars()]
             await vconn.rollback()
-        if not rows:
+        if not rows and kept is None:
             continue
         # the copy and the watermark in one short transaction; `greatest` keeps the watermark
         # from moving back if another pass wrote meanwhile
@@ -132,6 +135,16 @@ async def relay_client(
             )
             if n := len(written.all()):
                 copied[fn] = n
+            if kept is not None:  # a case deleted for good (issue 556) leaves no row here either
+                await pconn.execute(
+                    text(
+                        f"delete from {table} where client_id = :client"
+                        " and not (case_id = any(cast(:cases as uuid[])))"
+                    ),
+                    {"client": ctx.client.id, "cases": kept},
+                )
+            if not rows:
+                continue
             await pconn.execute(
                 text(
                     "insert into wh.watermarks (client_id, view, last_at) values (:client, :view,"

@@ -333,7 +333,7 @@ def test_only_the_people_asked_see_the_request_in_their_inbox(
 
     assert inbox(["legal__L1"], [str(BOB)]) == ["missing_details MX-1 Fire NOC number"]
     assert inbox(["bd__L1", "legal__L2"], [str(ASHA)]) == []  # not Legal L1, not asked by name
-    assert seen[0] == "d.status = 'open'"
+    assert seen[0] == md.LISTED
     row.assignee = BOB  # given to Bob: his alone
     assert inbox(["legal__L1"], [str(ASHA)]) == []
     assert inbox([], [str(BOB)]) == ["missing_details MX-1 Fire NOC number"]
@@ -430,6 +430,8 @@ class Rows:
     def scalar_one_or_none(self) -> Any:
         return self.rows[0] if self.rows else None
 
+    one_or_none = scalar_one_or_none
+
     def all(self) -> list[Any]:
         return self.rows
 
@@ -438,7 +440,8 @@ class Store(Db):
     """`Db` whose answers also take `.one()` and `.scalar_one()`."""
 
     def __init__(self, answers: dict[str, list[Any]]) -> None:
-        super().__init__(answers)
+        held = {"select archived_at from app.cases": [SimpleNamespace(archived_at=None)]}
+        super().__init__(answers | held)
         store = self
 
         class Conn:
@@ -497,7 +500,7 @@ def loaded(monkeypatch: pytest.MonkeyPatch, row: Any) -> list[bool]:
 
 def filling(monkeypatch: pytest.MonkeyPatch, row: Any, status: str = "open") -> Any:
     loaded(monkeypatch, row)
-    case = SimpleNamespace(id=row.case_id, release_version=2, flow="site")
+    case = SimpleNamespace(id=row.case_id, release_version=2, flow="site", archived_at=None)
 
     async def by_code(conn: Any, codes: Any) -> dict[str, Any]:
         return {"MX-1": case}

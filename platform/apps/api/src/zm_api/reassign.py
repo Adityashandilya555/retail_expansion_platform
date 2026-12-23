@@ -2,7 +2,7 @@
 
 A step with `performer: {from_field: <field>}` goes to whoever the field holds (the compiled
 `operaton:assignee="${<field>}"`). Whoever the flow's policy lets may hand the open step to someone
-else the field could have picked (`tasks.pickable_department`).
+else the field could have picked (its `pick_from`, else `tasks.pickable_department`).
 
 Exactly the picked steps move (issue 499): the one that was opened and any `others`, of this case
 or another, each checked on its own. If one of them can't move, nothing does and the answer names
@@ -401,9 +401,11 @@ async def reassignable(
         field in view.hidden
     ):  # who holds it is that field's value (this release's rules or the active one's)
         raise Forbidden("You can't see who this step is for, so you can't reassign it")
-    form = {"schema": {"properties": {field: {"x-zm-type": "user"}}}}
-    found = await tasks.people_for(ctx, flow, form)
-    listed = tasks._listed(workflow, flow, field, found, form)
+    # by the field's own limit (issue 508): the step goes to whom the field could have named
+    limit = workflow.get("fields", {}).get(field, {}).get("pick_from")
+    rule = {"x-zm-pick-from": limit} if limit else {}
+    form = {"schema": {"properties": {field: {"x-zm-type": "user", **rule}}}}
+    listed = await tasks._people_on(ctx, workflow, flow, form, field, {}, view.case.id)
     able, taking = await _with_me(
         ctx, view, [p for p in listed.people if p.id not in barred], barred
     )

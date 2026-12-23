@@ -104,14 +104,17 @@ _COLUMNS = (
 
 
 async def _open_case(
-    ctx: ClientContext, user_id: UUID, code: str
+    ctx: ClientContext, user_id: UUID, code: str, *, write: bool = False
 ) -> tuple[tasks.Person, tasks.Case]:
-    """The case, for someone who may see it; 404 for any other (and for another client's code)."""
+    """The case, for someone who may see it; 404 for any other (and for another client's code).
+    `write`: 409 while it is archived."""
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
         case = (await tasks._cases_by_code(conn, [code])).get(code)
     if case is None or not await cases.visible(ctx, user_id, case, me.levels):
         raise NotFound("No such case")
+    if write:
+        tasks.refuse_archived(case)
     return me, case
 
 
@@ -327,6 +330,7 @@ async def _insert(
                 await tasks._claim(conn, case.id, loose, author)  # start uploads change hands
             except tasks.FileTaken as e:
                 raise Conflict("An upload went away: attach it again") from e
+        await tasks.hold_unarchived(conn, case.id)  # it may have been archived since it was read
         found = (
             await conn.execute(
                 text(
@@ -387,6 +391,7 @@ async def _edit(
     """The row, edited, or None when it isn't this author's, is another case's or is past the
     window: the one statement checks all three."""
     async with ctx.db.begin() as conn:
+        await tasks.hold_unarchived(conn, case_id)
         found = (
             await conn.execute(
                 text(
@@ -439,7 +444,7 @@ async def list_comments(
 async def post(ctx: ClientContext, user_id: UUID, code: str, body: CommentIn) -> CommentOut:
     """Add a comment: 404 out of the case's scope or for a task of another case, 422 for a
     mention of someone who can't see the case or a file that isn't the author's."""
-    _, case = await _open_case(ctx, user_id, code)
+    _, case = await _open_case(ctx, user_id, code, write=True)
     task = None
     if body.task_id is not None:
         task = (body.task_id, await _task_def_key(ctx, case, body.task_id))
@@ -467,7 +472,7 @@ async def edit(
 ) -> CommentOut:
     """Change a comment's body: its author only (403), within 15 minutes (409). One UPDATE
     decides; only when it changed nothing does a read tell the two refusals apart."""
-    _, case = await _open_case(ctx, user_id, code)
+    _, case = await _open_case(ctx, user_id, code, write=True)
     row = await _edit(ctx, case.id, comment_id, user_id, body)
     if row is None:
         found = await _get(ctx, case.id, comment_id)
