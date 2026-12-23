@@ -236,6 +236,17 @@ def _with_role(minimal: dict[str, Any]) -> dict[str, Any]:
     return minimal
 
 
+def test_repair_by_names_levels_or_roles_of_the_org(minimal: dict[str, Any]) -> None:
+    """#511: repair_by takes the entries the other policies take, checked like them."""
+    flow = minimal["flows"][0]
+    flow["repair_by"] = [{"role": "cfo"}, {"department": "nope", "level": 1}]
+    found = [(e.path, e.message) for e in validate(minimal)]
+    assert ("flows[0].repair_by[0]", "role 'cfo' is not in org.roles") in found
+    assert ("flows[0].repair_by[1].department", "unknown department 'nope'") in found
+    flow["repair_by"] = [{"role": "cfo"}, {"department": "bd", "level": 1}]
+    assert validate(_with_role(minimal)) == []
+
+
 def test_a_role_performer_must_name_a_role_of_the_org(minimal: dict[str, Any]) -> None:
     task = minimal["flows"][0]["stages"][0]["tasks"][0]
     task["performer"] = {"role": "cfo"}
@@ -562,7 +573,7 @@ def test_sla_durations_reject_months_and_years(minimal: dict[str, Any]) -> None:
 def test_next_level_past_the_top_is_an_error(minimal: dict[str, Any]) -> None:
     _levelled(minimal)
     t = _task(minimal)
-    t["sla"] = {"escalate": [{"after": "P1D", "to": "next_level"}]}
+    t["sla"] = {"due": "P1D", "escalate": [{"after": "P1D", "to": "next_level"}]}
     assert validate(minimal) == []
     t["performer"] = {"department": "bd", "level": 2}
     assert [e.path for e in validate(minimal)] == ["flows[0].stages[0].tasks[0].sla.escalate[0].to"]
@@ -597,7 +608,7 @@ def test_escalation_targets_and_due_field_must_exist(minimal: dict[str, Any]) ->
     }
     assert validate(minimal) == []
     t["sla"]["due"] = None
-    assert [e.path for e in validate(minimal)] == [f"{base}.remind"]
+    assert [e.path for e in validate(minimal)] == [f"{base}.remind[0]", f"{base}.escalate[0]"]
 
 
 def _due_on_visit(minimal: dict[str, Any]) -> list[str]:
@@ -649,7 +660,7 @@ def test_the_due_field_is_known_before_the_task_starts(minimal: dict[str, Any]) 
 
 def test_a_task_breach_may_only_close_the_case(minimal: dict[str, Any]) -> None:
     t = _task(minimal)
-    t["sla"] = {"on_breach": {"after": "P3D", "do": "close_case"}}
+    t["sla"] = {"due": "P1D", "on_breach": {"after": "P3D", "do": "close_case"}}
     assert validate(minimal) == []
     t["sla"]["on_breach"]["do"] = "reject"
     assert [e.path for e in validate(minimal)] == ["flows[0].stages[0].tasks[0].sla.on_breach.do"]
@@ -660,7 +671,7 @@ def test_send_back_breach_needs_one_target(minimal: dict[str, Any]) -> None:
     t = _task(minimal)
     t["approval"] = {
         "chain": [{"approver": {"department": "bd", "level": 2}}],
-        "sla": {"on_breach": {"after": "P3D", "do": "send_back"}},
+        "sla": {"due": "P1D", "on_breach": {"after": "P3D", "do": "send_back"}},
     }
     assert validate(minimal) == []
     t["approval"]["send_back_to"] = ["bd_qualify", "bd_qualify"]
@@ -737,7 +748,8 @@ def test_a_people_from_field_task_cannot_be_reassigned(minimal: dict[str, Any]) 
     minimal["fields"]["owner"]["multiple"] = True
     t = _task(minimal)
     t["performer"] = {"people_from_field": "owner"}
-    t["sla"] = {"escalate": [{"after": "P1D", "to": {"role": "cfo"}, "action": "reassign"}]}
+    escalate = {"after": "P1D", "to": {"role": "cfo"}, "action": "reassign"}
+    t["sla"] = {"due": "P1D", "escalate": [escalate]}
     errors = validate(minimal)
     assert [e.path for e in errors] == ["flows[0].stages[0].tasks[0].sla.escalate[0].action"]
     t["sla"]["escalate"][0]["action"] = "add"
@@ -790,4 +802,55 @@ def test_working_day_sla_and_the_calendar(minimal: dict[str, Any]) -> None:
         "options": [{"id": "ka", "label": "Karnataka"}],
     }
     minimal["org"]["calendar"] = {"region_field": "state"}
+    assert validate(minimal) == []
+
+
+# ── issue 514: SLA times count from the due date ──
+
+
+def test_sla_times_count_from_due_unless_they_say_created(minimal: dict[str, Any]) -> None:
+    minimal["schema_version"] = 7
+    base = "flows[0].stages[0].tasks[0].sla"
+    sla = _task(minimal)["sla"] = {
+        "due": "P5D",
+        "remind": ["P1D", {"after": "P1D"}, {"after": "P1D", "from": "created"}],
+        "escalate": [{"after": "P1D", "to": "initiator"}, {"before": "P1D", "to": "initiator"}],
+        "on_breach": {"after": "P7D", "from": "created", "do": "close_case"},
+    }
+    assert validate(minimal) == []
+    found = WorkflowV1.model_validate(minimal).flows[0].stages[0].tasks[0].sla
+    assert [e.from_ for e in found.escalate] == ["due", "due"]
+    assert [(r.before, r.after, r.from_) for r in found.reminders] == [
+        ("P1D", None, "due"),
+        (None, "P1D", "due"),
+        (None, "P1D", "created"),
+    ]
+    # exactly one of before and after, and nothing happens before the step opens
+    for bad in (
+        {"to": "initiator"},
+        {"to": "initiator", "after": "P1D", "before": "P1D"},
+        {"to": "initiator", "before": "P1D", "from": "created"},
+        {"to": "initiator", "before": "P6D"},
+    ):
+        sla["escalate"] = [bad]
+        assert [e.path for e in validate(minimal)] == [f"{base}.escalate[0]"], bad
+
+
+def test_counting_from_due_needs_a_due(minimal: dict[str, Any]) -> None:
+    minimal["schema_version"] = 7
+    base = "flows[0].stages[0].tasks[0].sla"
+    sla = _task(minimal)["sla"] = {
+        "remind": ["P1D"],
+        "escalate": [{"after": "P1D", "to": "initiator"}],
+        "on_breach": {"after": "P2D", "do": "close_case"},
+    }
+    found = validate(minimal)
+    assert [e.path for e in found] == [
+        f"{base}.remind[0]",
+        f"{base}.escalate[0]",
+        f"{base}.on_breach",
+    ]
+    assert all("from: created" in e.message for e in found)
+    sla["remind"] = [{"after": "PT4H", "from": "created"}]
+    sla["escalate"][0]["from"] = sla["on_breach"]["from"] = "created"
     assert validate(minimal) == []

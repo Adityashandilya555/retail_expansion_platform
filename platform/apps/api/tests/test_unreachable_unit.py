@@ -78,6 +78,9 @@ class Engine:
     async def set_assignee(self, task_id: str, user: str | None) -> None:
         self.calls.append(("assignee", task_id, user))
 
+    async def hand(self, task_id: str, user: str | None) -> None:  # #553: no owner here
+        await self.set_assignee(task_id, user)
+
     async def add_candidate_group(self, task_id: str, group: str) -> None:
         self.calls.append(("add", task_id, group))
 

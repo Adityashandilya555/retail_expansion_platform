@@ -8,7 +8,7 @@ const LEVELS: Level[] = ["flows", "stages", "steps"];
 /** Every kind of step and block the schema has, in one flow, with a shared sub-flow. */
 const by = { department: "ops", level: 1 };
 const every = {
-  schema_version: 6,
+  schema_version: 7,
   org: { departments: [{ key: "ops", name: "Operations", levels: [{ n: 1, name: "Executive" }, { n: 2, name: "Head" }] }], roles: [{ key: "cfo", name: "CFO" }] },
   fields: { rent: { type: "currency", label: "Rent" }, deed: { type: "document", label: "Deed" }, items: { type: "line_items", label: "Items" }, ends: { type: "date", label: "Lease ends" } },
   forms: { start: { sections: [{ key: "a", title: "A", rows: [[{ field: "rent" }]] }] }, deal: { sections: [{ key: "a", title: "A", rows: [[{ field: "rent" }, { field: "deed" }]] }] } },
@@ -159,7 +159,7 @@ describe("period", () => {
 
 it("reads a milestone as its stage and names the step it waits for (issue 409)", () => {
   const doc = {
-    schema_version: 6,
+    schema_version: 7,
     org: { departments: [{ key: "ops", name: "Operations", levels: [{ n: 1, name: "Executive" }] }] },
     flows: [
       {

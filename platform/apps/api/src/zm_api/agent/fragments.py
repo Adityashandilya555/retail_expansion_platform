@@ -14,6 +14,7 @@ field, form, sub-flow or rule table with the same definition is reused.
 
 import copy
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -139,8 +140,9 @@ def _performers(value: Any) -> list[Doc]:
 class _Needs:
     """What a pick refers to in `src`."""
 
-    def __init__(self, src: Doc) -> None:
-        self.src = src
+    def __init__(self, src: Doc, have_roles: Iterable[str] = ()) -> None:
+        """`have_roles`: the draft's own, which stay as they are and bring nothing."""
+        self.src, self._have_roles = src, frozenset(have_roles)
         self.fields: list[str] = []
         self.forms: list[str] = []
         self.departments: list[str] = []
@@ -162,7 +164,12 @@ class _Needs:
     def role(self, key: Any) -> None:
         if key in self._roles and key not in self.roles:
             self.roles.append(key)
-            self.department(self._roles[key].get("department"))
+            role = self._roles[key]
+            self.department(role.get("department"))
+            sees = role.get("sees")
+            if key not in self._have_roles and isinstance(sees, dict):  # issue 510: what it reads
+                self.field(sees.get("region_from"))
+                self.rule(sees.get("when"))
 
     def level(self, p: Any) -> None:
         d, n = p.get("department"), p.get("level")
@@ -230,8 +237,7 @@ class _Needs:
                 self.rule(r)
             for step in (t.get("approval") or {}).get("chain", []):
                 approver = policy.approver(step)  # #217: a step is {approver, when}
-                self.level(approver)
-                self.field(approver.get("from_field"))
+                self.performer(approver)  # a level, a role (issue 509) or a field
                 self.rule(step.get("when"))
         for step in _connectors(stage):
             it = step["integration"]
@@ -529,7 +535,7 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
                 raise NotFound(f"No sub-flow '{e['use']}' to copy")
             used[e["use"]] = copy.deepcopy(src_subflows[e["use"]])
 
-    needs = _Needs(src)
+    needs = _Needs(src, (r["key"] for r in doc["org"].get("roles", [])))
     if start is not None:
         needs.form(start["form"])
         for p in _performers(start["performers"]):
@@ -639,7 +645,7 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
     roles = [r for r in src["org"].get("roles", []) if r["key"] in needs.roles]
     have_roles = {r["key"] for r in doc["org"].get("roles", [])}
     new_depts = [copy.deepcopy(d) for d in depts if d["key"] not in have_depts]
-    new_roles = [copy.deepcopy(r) for r in roles if r["key"] not in have_roles]
+    new_roles = [_rename_role(r, maps) for r in roles if r["key"] not in have_roles]
 
     patch: list[Doc] = []
     patch += [{"op": "add", "path": "/org/departments/-", "value": d} for d in new_depts]
@@ -712,6 +718,17 @@ def _rename_field(field: Doc, m: _Maps) -> Doc:
 def _rename_table(table: Doc, m: _Maps) -> Doc:
     out = copy.deepcopy(table)
     out["inputs"] = [m.fields.get(k, k) for k in out["inputs"]]
+    return out
+
+
+def _rename_role(role: Doc, m: _Maps) -> Doc:
+    """A role with the fields its `sees` reads (issue 510) as the draft names them."""
+    out = copy.deepcopy(role)
+    sees = out.get("sees")
+    if isinstance(sees, dict) and "region_from" in sees:
+        sees["region_from"] = m.fields.get(sees["region_from"], sees["region_from"])
+    elif isinstance(sees, dict) and "when" in sees:
+        sees["when"] = _sub(sees["when"], m.fields)
     return out
 
 

@@ -6,12 +6,14 @@ import manifest from "./manifest.json";
 const TABS = manifest.regions.map((r) => r.key).filter((key) => key !== "header");
 const label = (key: string) => key.charAt(0).toUpperCase() + key.slice(1);
 
-/** `case`: the header, then one tab per non-empty region; the open tab lives in `?tab=`. */
-export function CaseLayout({ regions }: LayoutProps) {
+/** `case`: the header, then one tab per non-empty region; the open tab lives in `?tab=`. A link naming a comment
+ * (`?comment=`, a mention's notice) and no tab opens the tab holding `case_comments`. */
+export function CaseLayout({ regions, placed = {} }: LayoutProps) {
   const [params, setParams] = useSearchParams();
   const tabs = TABS.filter((key) => regions[key]);
   const asked = params.get("tab");
-  const open = asked && tabs.includes(asked) ? asked : (tabs[0] ?? null);
+  const comments = params.has("comment") ? tabs.find((key) => placed[key]?.includes("case_comments")) : undefined;
+  const open = asked && tabs.includes(asked) ? asked : (comments ?? tabs[0] ?? null);
 
   return (
     <Stack gap="lg">
@@ -25,6 +27,7 @@ export function CaseLayout({ regions }: LayoutProps) {
             setParams(
               (p) => {
                 p.set("tab", tab);
+                p.delete("comment"); // the comment was opened once; a tab picked later stays picked
                 return p;
               },
               { replace: true },

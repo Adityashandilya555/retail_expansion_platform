@@ -579,3 +579,60 @@ def test_a_steps_fallback_brings_its_role_along() -> None:
     need = fragments._Needs(source)
     need.stage(first)
     assert "cfo" in need.roles
+
+
+def test_a_copied_role_brings_the_fields_its_reach_reads() -> None:
+    """Issue 510: a role that sees by region or by a condition comes with those fields, under the
+    draft's names; one the draft has already stays as it is and brings nothing."""
+    level = {"key": "d", "name": "D", "levels": [{"n": 1, "name": "L"}]}
+    src = {
+        "org": {
+            "departments": [level],
+            "roles": [
+                {"key": "biz", "name": "Business admin", "sees": {"region_from": "zone"}},
+                {
+                    "key": "flag",
+                    "name": "Flagship lead",
+                    "sees": {"when": {"all": [{"field": "format", "op": "is_set"}]}},
+                },
+            ],
+        },
+        "fields": {
+            "zone": {"type": "select", "label": "Zone"},
+            "format": {"type": "select", "label": "Format"},
+        },
+        "forms": {},
+        "flows": [
+            {
+                "key": "f",
+                "stages": [
+                    {
+                        "key": "s",
+                        "department": "d",
+                        "tasks": [
+                            {"id": "a", "performer": {"role": "biz"}},
+                            {"id": "b", "performer": {"role": "flag"}},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    doc: dict = {
+        "org": {"departments": [level]},
+        "fields": {"zone": {"type": "text", "label": "Something else"}},
+        "forms": {},
+        "flows": [{"key": "g", "stages": []}],
+    }
+    pick = SimpleNamespace(flow=None, stage=SimpleNamespace(flow="f", key="s"))
+    into = SimpleNamespace(flow="g", after=[])
+    out = fragments.plan(doc, src, pick, into, "p")
+    assert {"field p_zone", "field format"} <= set(out.added)
+    [roles] = [p["value"] for p in out.patch if p["path"] == "/org/roles"]
+    assert [r["sees"] for r in roles] == [
+        {"region_from": "p_zone"},
+        {"when": {"all": [{"field": "format", "op": "is_set"}]}},
+    ]
+    doc["org"]["roles"] = copy.deepcopy(src["org"]["roles"])
+    again = fragments.plan(doc, src, pick, into, None)
+    assert not [a for a in again.added if a.startswith(("field", "role"))]

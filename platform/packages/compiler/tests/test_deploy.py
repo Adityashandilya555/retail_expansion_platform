@@ -223,7 +223,9 @@ def complete(rest: httpx.Client, business_key: str, task_key: str, **values: str
     assert done.status_code == 204, done.text
 
 
-def start_every(rest: httpx.Client, release: Release, area: int) -> tuple[str, str]:
+def start_every(
+    rest: httpx.Client, release: Release, area: int, visit: str | None = None
+) -> tuple[str, str]:
     """Start the every-construct flow; return (business key, main process instance id)."""
     business_key = f"EC-{uuid.uuid4().hex[:6]}"
     started = rest.post(
@@ -236,6 +238,8 @@ def start_every(rest: httpx.Client, release: Release, area: int) -> tuple[str, s
                 "site_owner": {"value": "someone", "type": "String"},
                 # the people_from_field step's candidate users: a comma-joined string of ids
                 "reviewers": {"value": "rev-one,rev-two", "type": "String"},
+                # as the API starts a case: a field nobody filled yet is null
+                "visit": {"value": visit, "type": "String" if visit else "Null"},
             },
         },
     )
@@ -602,7 +606,7 @@ def test_decisions_and_lanes_run_on_the_engine(rest, deploy) -> None:
         return {"id": task_id, "name": task_id.title(), "performer": legal, **more}
 
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 6
+    data["schema_version"] = 7
     data["flows"][0]["stages"][1]["tasks"] = [
         step("intake"),
         {
@@ -802,6 +806,82 @@ def test_a_conditional_chain_takes_two_steps_for_7_l_and_three_for_60_l(
         ran.append(step)
     assert len(ran) == steps
     # and Legal's own step follows the last approval that ran
+    legal = eventually(
+        lambda: rest.get(
+            "/task",
+            params={
+                "processInstanceBusinessKey": business_key,
+                "taskDefinitionKey": "legal_review",
+            },
+        ).json()
+    )
+    assert len(legal) == 1
+
+
+def role_chain() -> dict[str, Any]:
+    """Issue 509: BD's task approved by Finance L2 always, then by whoever holds the Business admin
+    role when the amount is above 10 L (in rupees)."""
+    wf = copy.deepcopy(TWO_STAGE)
+    levels = [{"n": 1, "name": "Analyst"}, {"n": 2, "name": "Controller"}]
+    wf["org"]["departments"].append({"key": "finance", "name": "Finance", "levels": levels})
+    wf["org"]["roles"] = [{"key": "business_admin", "name": "Business admin"}]
+    wf["fields"]["amount"] = {"type": "number", "label": "Amount"}
+    wf["forms"]["start"]["sections"][0]["rows"].append([{"field": "amount"}])
+    wf["flows"][0]["stages"][0]["tasks"][0]["approval"] = {
+        "chain": [
+            {"approver": {"department": "finance", "level": 2}},
+            {
+                "approver": {"role": "business_admin"},
+                "when": {"field": "amount", "op": "gt", "value": 1_000_000},
+            },
+        ],
+        "allow_self": False,
+    }
+    wf["schema_version"] = 3
+    return wf
+
+
+@pytest.mark.parametrize(("amount", "steps"), [(1_200_000, 2), (500_000, 1)])
+def test_a_role_step_opens_for_the_roles_holders_only_above_10_l(
+    rest, deploy, amount, steps
+) -> None:
+    """Issue 509, AC1: at 12 L the second step opens for `role__business_admin` alone (no level
+    group); at 5 L it is skipped and Legal follows Finance's approval."""
+    release = compile(doc(role_chain()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "role-approval-test")
+    business_key = f"T-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": {
+                "initiator_groups": {"value": ",bd__L1,", "type": "String"},
+                "amount": {"value": amount, "type": "Long"},
+            },
+        },
+    )
+    assert started.status_code == 200, started.text
+    complete(rest, business_key, "bd_task")
+    expected = [
+        ("bd_task__appr_finance_L2", {"finance__L2"}),
+        ("bd_task__appr_role_business_admin", {"role__business_admin"}),
+    ]
+    for i, (step, groups) in enumerate(expected):
+        found = eventually(
+            lambda s=step: rest.get(
+                "/task",
+                params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": s},
+            ).json(),
+            wait=20 if i < steps else 3,
+        )
+        if i >= steps:
+            assert found == [], f"{step} ran for {amount}"
+            continue
+        assert len(found) == 1, (step, found)
+        links = rest.get(f"/task/{found[0]['id']}/identity-links").json()
+        assert {x["groupId"] for x in links if x["type"] == "candidate"} == groups
+        assert not any(x.get("userId") for x in links if x["type"] == "candidate")
+        complete(rest, business_key, step, **{f"{step}_outcome": "approve"})
     legal = eventually(
         lambda: rest.get(
             "/task",
@@ -1762,7 +1842,7 @@ def _manager_chain(**extra: Any) -> dict[str, Any]:
     """BD's task approved by the initiator's manager, then their manager's manager, then (by
     region, when regions are set) Legal L2 of the site's region."""
     wf = copy.deepcopy(TWO_STAGE)
-    wf["schema_version"] = 6
+    wf["schema_version"] = 7
     wf["fields"]["site_region"] = {
         "type": "select",
         "label": "Site region",
@@ -1890,7 +1970,7 @@ def test_a_steps_fallback_gets_it_when_its_field_is_empty(rest, deploy, several:
 
 def _early_release(rest: httpx.Client, deploy: Any) -> Release:
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 6
+    data["schema_version"] = 7
     data["flows"][0]["stages"][0]["tasks"][0]["outcomes"] = [
         {"id": "approve", "label": "Approve"},
         {"id": "hold", "label": "Hold"},
@@ -2249,3 +2329,66 @@ def test_an_outcome_milestone_waits_for_that_outcome(rest, deploy) -> None:
     both = eventually(lambda: _open_keys(rest, business_key), lambda k: len(k) == 2)
     assert both == ["build", "register"]
     assert _flag(rest, main_id, "zm_ms_sign_loi__signed") == ["true"]
+
+
+def test_sla_times_count_from_a_duration_due_and_from_a_date_field(rest, deploy) -> None:
+    """Issue 514 on the engine: due in 5 days, an escalation 1 day after due fires on day 6. On a
+    date field, the timers follow the date when it is corrected (recalculated, as the worker
+    does), and one counted from the step's opening stays; with no date yet nothing fires."""
+    from .test_compile import dated_sla
+
+    def timers(due: Any, visit: str | None) -> tuple[str, datetime, dict[str, dict[str, Any]]]:
+        release = compile(doc(dated_sla(due)), f"t{uuid.uuid4().hex[:6]}")
+        deploy(release, "sla-from-due-test")
+        business_key, _ = start_every(rest, release, 50, visit=visit)
+        complete(rest, business_key, "bd_submit", bd_submit_outcome="submit")
+        complete(rest, business_key, "bd_route")
+        query = {"processInstanceBusinessKey": business_key, "taskDefinitionKey": "bd_small"}
+        (task,) = rest.get("/task", params=query).json()
+        return task["processInstanceId"], _at(task["created"]), read(task["processInstanceId"])
+
+    def read(instance: str) -> dict[str, dict[str, Any]]:
+        out = {}
+        for activity in ("bd_small", "bd_small_breach"):
+            query = {"processInstanceId": instance, "activityId": activity, "timers": "true"}
+            for job in rest.get("/job", params=query).json():
+                config = rest.get(f"/job-definition/{job['jobDefinitionId']}").json()
+                out[config["jobConfiguration"]] = job
+        return out
+
+    _, created, jobs = timers("P5D", None)
+    late = _at(jobs["DURATION: P6D"]["dueDate"]) - created
+    assert abs(late - timedelta(days=6)) < timedelta(minutes=1)
+
+    day = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=10)
+    instance, created, jobs = timers({"field": "visit"}, f"{day:%Y-%m-%d}")
+    esc, before, breach = (
+        next(j for k, j in jobs.items() if f"plusSeconds({s})" in k)
+        for s in (86400, -86400, 187200)
+    )
+    opened = jobs["DURATION: P1D"]
+    assert _at(esc["dueDate"]) == day + timedelta(days=1)
+    assert _at(before["dueDate"]) == day - timedelta(days=1)
+    assert _at(breach["dueDate"]) == day + timedelta(days=2, hours=4)
+    assert abs(_at(opened["dueDate"]) - created - timedelta(days=1)) < timedelta(minutes=1)
+
+    moved = {"value": f"{day + timedelta(days=7):%Y-%m-%d}", "type": "String"}
+    assert rest.put(f"/process-instance/{instance}/variables/visit", json=moved).is_success
+    for job in jobs.values():
+        done = rest.post(
+            f"/job/{job['id']}/duedate/recalculate", params={"creationDateBased": "true"}
+        )
+        assert done.status_code == 204, done.text
+    again = read(instance)
+    for key, job in jobs.items():
+        week = timedelta(0) if job is opened else timedelta(days=7)
+        shift = _at(again[key]["dueDate"]) - _at(job["dueDate"]) - week
+        assert abs(shift) < timedelta(seconds=1), key
+
+    _, created, jobs = timers({"field": "visit"}, None)
+    waiting = [_at(j["dueDate"]) - created for k, j in jobs.items() if "visit" in k]
+    assert len(waiting) == 3 and min(waiting) > timedelta(days=3000)
+
+
+def _at(value: str) -> datetime:
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%f%z")

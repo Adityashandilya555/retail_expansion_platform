@@ -1,7 +1,7 @@
 // workflow.json → what the canvas draws, and what differs between two versions. No React here.
 
 export type Performer = { department?: string; level?: number; or_above?: boolean; initiator?: boolean; role?: string; from_field?: string; people_from_field?: string; fallback?: { department?: string; level?: number; role?: string } | null };
-type Approver = { department?: string; level?: number; region_from?: string; relative?: string; up?: number; from_field?: string; manager_of?: string; rule?: string };
+type Approver = { department?: string; level?: number; region_from?: string; relative?: string; up?: number; from_field?: string; manager_of?: string; rule?: string; role?: string };
 type Outcome = { id: string; label: string; to?: string; comment_required?: boolean };
 type Jump = { to: string };
 export type Step = {
@@ -114,6 +114,7 @@ function approver(wf: Workflow, a: Approver): string {
   if (a.manager_of) return `The manager of ${a.manager_of === "initiator" ? "whoever started it" : `“${fieldName(wf, a.manager_of)}”`}`;
   if (a.from_field) return `The person in “${fieldName(wf, a.from_field)}”`;
   if (a.rule) return `Whoever “${wf.rules[a.rule]?.name ?? a.rule}” picks`;
+  if (a.role) return roleName(wf, a.role);
   return levelName(wf, a) + (a.region_from ? ` for the case's ${fieldName(wf, a.region_from)}` : "");
 }
 const fieldsOf = (wf: Workflow, form?: string) => (form ? (wf.forms[form]?.sections ?? []).flatMap((s) => (s.rows ?? []).flat().map((c) => c.field)) : []);

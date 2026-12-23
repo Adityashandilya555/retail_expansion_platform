@@ -6,7 +6,7 @@
 
 import calendar
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -39,10 +39,13 @@ from zm_schema.models import (
     AnyOf,
     Approval,
     ApprovalStep,
+    Breach,
+    BriefPerson,
     Condition,
     Decision,
     DeptLevel,
     DueField,
+    Escalation,
     FieldApprover,
     FieldDef,
     FieldPerformer,
@@ -68,11 +71,15 @@ from zm_schema.models import (
     RegionApprover,
     RejectTo,
     RelativeApprover,
+    Reminder,
+    RoleApprover,
     RolePerformer,
     RuleApprover,
     RuleOutputRule,
     RuleStep,
     Section,
+    SeesRegion,
+    SeesWhen,
     Sla,
     Stage,
     StageRule,
@@ -252,6 +259,17 @@ def duration_seconds(s: str) -> int:
         raise ValueError(f"'{s}' is not a duration like P2D or PT4H")
     w, d, h, mi, sec = (int(x or 0) for x in m.groups())
     return ((w * 7 + d) * 24 + h) * 3600 + mi * 60 + sec
+
+
+def sla_offset(sla: Sla, x: Reminder | Escalation | Breach) -> tuple[bool, int]:
+    """When `x` happens (issue 514): (whether that counts from the due date's field, else from
+    the step's opening, seconds from there, negative for before)."""
+    by = duration_seconds(x.after) if x.after is not None else -duration_seconds(x.before or "")
+    if x.from_ == "created" or sla.due is None:
+        return False, by
+    if isinstance(sla.due, DueField):
+        return True, by
+    return False, duration_seconds(sla.due) + by
 
 
 def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
@@ -435,7 +453,8 @@ def _case_table_twin_tabs(block: str, props: dict[str, Any]) -> Iterator[tuple[s
 
 
 def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
-    """Role key -> where flows use it: `start of <flow>` or `task <id>`."""
+    """Role key -> where flows use it: `start of <flow>`, `task <id>` or `approval of <task id>`
+    (issue 509: a chain step `{role}`)."""
     out: dict[str, list[str]] = {}
     stages: list[Stage] = [st for sub in wf.subflows.values() for st in sub.stages]
     for flow in wf.flows:
@@ -448,10 +467,41 @@ def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
             who = getattr(t.performer, "fallback", None) or t.performer
             if isinstance(who, RolePerformer):
                 out.setdefault(who.role, []).append(f"task {t.id}")
+            for step in t.approval.chain if t.approval else []:
+                if isinstance(step.approver, RoleApprover):
+                    uses = out.setdefault(step.approver.role, [])
+                    if f"approval of {t.id}" not in uses:
+                        uses.append(f"approval of {t.id}")
     return out
 
 
 UNREADABLE_WHY = "is an EL word or a name the engine sets"
+
+
+def brief_person_errors(
+    doc: WorkflowV1, who: BriefPerson, at: str, err: Callable[[str, str], None]
+) -> None:
+    """A person the brief describes (#528) holds something, and only what the org has."""
+    levels = {d.key: {lv.n for lv in d.levels} for d in doc.org.departments}
+    regions = {r.key for r in doc.org.regions}
+    roles = {r.key for r in doc.org.roles}
+    if not who.memberships and not who.roles:
+        err(at, f"'{who.name}' holds no department level or role")
+    seen: set[str] = set()
+    for k, m in enumerate(who.memberships):
+        path = join(f"{at}.memberships", k)
+        if m.department not in levels:
+            err(join(path, "department"), f"no department '{m.department}'")
+        elif m.level not in levels[m.department]:
+            err(join(path, "level"), f"'{m.department}' has no level {m.level}")
+        elif m.department in seen:
+            err(join(path, "department"), f"'{m.department}' is listed twice")
+        if m.region is not None and m.region not in regions:
+            err(join(path, "region"), f"no region '{m.region}'")
+        seen.add(m.department)
+    for k, r in enumerate(who.roles):
+        if r not in roles:
+            err(join(f"{at}.roles", k), f"no role '{r}'")
 
 
 def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
@@ -466,6 +516,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if item.id in brief_ids:
             err(join("brief.items", i, "id"), f"duplicate brief item id '{item.id}'")
         brief_ids.add(item.id)
+        for j, who in enumerate(item.people):  # #528: whom the cast and preview add
+            at = join("brief.items", i, "people", j)
+            brief_person_errors(doc, who, at, err)
 
     def check_validate(ftype: str, v: FieldValidate, path: str) -> None:
         """A field's checks suit its type (#221); bounds in order; a pattern RE2-safe."""
@@ -545,6 +598,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         role_keys.add(r.key)
         if r.department is not None and r.department not in levels:
             err(join(p, "department"), f"unknown department '{r.department}'")
+        if r.read_only and r.may:
+            err(join(p, "may"), "a read-only role may do nothing")
+        if len(set(r.may)) != len(r.may):
+            err(join(p, "may"), "a capability is listed twice")
+    read_only_roles = {r.key for r in doc.org.roles if r.read_only}
 
     region_keys: list[str] = []  # issue 256: opt-in region groups
     for i, rg in enumerate(doc.org.regions):
@@ -589,6 +647,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(path, "from_field"), msg)
         elif isinstance(a, RelativeApprover) and isinstance(unit, Flow):
             check_relative(a, path, unit)
+        elif isinstance(a, RoleApprover):  # issue 509
+            if a.role not in role_keys:
+                err(join(path, "role"), f"role '{a.role}' is not in org.roles")
+            elif a.role in read_only_roles:  # issue 510
+                msg = f"role '{a.role}' is read-only: its holders only look"
+                err(join(path, "role"), msg)
         elif isinstance(a, ManagerApprover):  # issue 256
             if a.manager_of != "initiator":
                 f = doc.fields.get(a.manager_of)
@@ -698,9 +762,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             "inside a for-each an approval step has one approver",
                         )
 
-    def check_audience(visible_to: list[str] | None, path: str) -> None:
-        """`visible_to` entries (#56): `"*"`, `"<dept>"` or `"<dept>:<n>"` of a real level."""
+    def check_audience(visible_to: list[str] | None, path: str, *, roles: bool = True) -> None:
+        """`visible_to` entries (#56): `"*"`, `"<dept>"` or `"<dept>:<n>"` of a real level, or
+        `"role:<key>"` of a role (#510) where `roles`: a page, menu item or KPI, not a section."""
         for vi, v in enumerate(visible_to or []):
+            if (role := audience.role_of(v)) is not None:
+                if not roles:
+                    err(join(path, vi), "a section's audience names departments, not roles")
+                elif role not in role_keys:
+                    err(join(path, vi), f"role '{role}' is not in org.roles")
+                continue
             try:
                 rule = audience.parse(v)
             except ValueError as e:
@@ -805,7 +876,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             sp = join("forms", fid, "sections", si)
             if s.hidden_below_level:
                 check_dept_level(s.hidden_below_level, join(sp, "hidden_below_level"))
-            check_audience(s.visible_to, join(sp, "visible_to"))
+            check_audience(s.visible_to, join(sp, "visible_to"), roles=False)
             for ri, row in enumerate(s.rows):
                 for ci, cell in enumerate(row):
                     if cell.field not in doc.fields:
@@ -875,6 +946,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 )
         elif isinstance(perf, RolePerformer) and perf.role not in role_keys:
             err(path, f"role '{perf.role}' is not in org.roles")
+        elif isinstance(perf, RolePerformer) and perf.role in read_only_roles:
+            err(path, f"role '{perf.role}' is read-only: its holders only look")
 
     def check_wait_until(key: str, path: str, before: set[str]) -> None:
         """A wait's date (issue 220): the timer reads it when the stage reaches the wait."""
@@ -890,14 +963,33 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         sla: Sla, path: str, task: Task, approval: Approval | None, before: set[str]
     ) -> None:
         """#219: `approval` set: the SLA of the chain's steps; else the task's own."""
-        if sla.remind and sla.due is None:
-            err(join(path, "remind"), "reminders need a due")
+        steps = [
+            *((join("remind", i), r) for i, r in enumerate(sla.reminders)),
+            *((join("escalate", i), e) for i, e in enumerate(sla.escalate)),
+            *((("on_breach", sla.on_breach),) if sla.on_breach else ()),
+        ]
+        for where, x in steps:  # issue 514
+            if x.from_ == "due" and sla.due is None:
+                err(
+                    join(path, where),
+                    "counts from the due date, and there is none: set due, or use from: created",
+                )
+            # a reminder may: published releases have them, and it goes out as the step opens
+            elif (
+                not isinstance(x, Reminder)
+                and isinstance(sla.due, str)
+                and sla_offset(sla, x)[1] < 0
+            ):
+                err(join(path, where), "falls before the step opens: due is sooner than that")
         if sla.count == "working":  # issue 257: a week of working days isn't a fixed length
             durations = [
                 *((("due", sla.due),) if isinstance(sla.due, str) else ()),
-                *((join("remind", i), w) for i, w in enumerate(sla.remind)),
-                *((join("escalate", i, "after"), e.after) for i, e in enumerate(sla.escalate)),
-                *((("on_breach.after", sla.on_breach.after),) if sla.on_breach else ()),
+                *(
+                    (join(where, k), d)
+                    for where, x in steps
+                    for k, d in (("after", x.after), ("before", x.before))
+                    if d is not None
+                ),
             ]
             for where, d in durations:
                 if "W" in d:
@@ -1550,6 +1642,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 )
             for pi, perf in enumerate(flow.start.performers):
                 check_performer(perf, join(fp, "start.performers", pi))
+            for ri, perf in enumerate(flow.repair_by or []):  # #511: levels or roles
+                check_performer(perf, join(fp, "repair_by", ri))
             for kind, control in (
                 ("withdraw", flow.controls.withdraw if flow.controls else None),
                 ("hold", flow.controls.hold if flow.controls else None),
@@ -2437,6 +2531,21 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             elif in_flow is not None and value not in in_flow:
                 err(join(kp, name), f"'{value}' is not a stage of flow '{k.flow}'")
         check_audience(k.visible_to, join(kp, "visible_to"))
+
+    # ── what a role's holders see (#510) ──
+    for ri, r in enumerate(doc.org.roles):
+        sp = join("org.roles", ri, "sees")
+        if isinstance(r.sees, SeesRegion):
+            for problem in region_field_problems(r.sees.region_from):
+                err(join(sp, "region_from"), problem)
+        elif isinstance(r.sees, SeesWhen):
+            for leaf in leaves(r.sees.when):
+                if not isinstance(leaf, FieldLeaf):
+                    msg = "a role sees by fields only: no outcome, initiator or stage"
+                    err(join(sp, "when"), msg)
+                    break
+            else:  # a case's latest values: any field may have been filled
+                check_condition(r.sees.when, join(sp, "when"), set(doc.fields), set(), frozenset())
 
     # ── data lists and lookups (S3-56) ──
     lists_by_key: dict[str, Any] = {}

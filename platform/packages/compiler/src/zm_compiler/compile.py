@@ -19,11 +19,13 @@ from zm_schema.blocks import count_var, steps_in, sum_var
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import (
     PRIORITY_VALUES,
+    Breach,
     Broadcast,
     Condition,
     Decision,
     DeptLevel,
     DueField,
+    Escalation,
     FieldApprover,
     FieldAssignee,
     FieldPerformer,
@@ -42,6 +44,7 @@ from zm_schema.models import (
     RegionApprover,
     RejectTo,
     RelativeApprover,
+    RoleApprover,
     RolePerformer,
     RuleApprover,
     RuleStep,
@@ -69,6 +72,7 @@ from zm_schema.semantics import (
     Place,
     broadcast_message,
     duration_seconds,
+    sla_offset,
     stage_fills,
     stage_items,
     stage_tasks,
@@ -366,7 +370,9 @@ class _Compiler:
         due = (
             f"${{{sla.due.field}}}"
             if isinstance(sla.due, DueField)
-            else sla_timer(sla, sla.due)
+            else DORMANT
+            if sla.count == "working"
+            else sla.due
             if sla.due
             else None
         )
@@ -394,29 +400,33 @@ class _Compiler:
         targets = [target(e.to) for e in escalate]
         for i, e in enumerate(escalate):
             eid, (kind, who) = f"{tid}_esc{i}", targets[i]
+            # a working-day one's index is in its seconds: all the worker can tell it by
+            when = f"{DORMANT}T{i}S" if sla.count == "working" else sla_timer(sla, e)
             if e.action == "reassign":
                 # the task is the target's alone: no assignee, and none of the links it has by
                 # then (its own groups, and what escalations before this one added) can claim it
-                timeouts.append((eid, sla_timer(sla, e.after), "${task.setAssignee(null)}"))
-                mine = duration_seconds(e.after)
+                timeouts.append((eid, when, "${task.setAssignee(null)}"))
+                dated, mine = sla_offset(sla, e)
                 gone = [("group", g) for g in groups] + [
                     targets[j]
                     for j, other in enumerate(escalate)
-                    if j != i and duration_seconds(other.after) <= mine
+                    # one counted from the other start may come first: dropped to be sure
+                    if j != i
+                    and (sla_offset(sla, other)[0] != dated or sla_offset(sla, other)[1] <= mine)
                 ]
                 links = [x for k, x in enumerate(gone) if x != (kind, who) and x not in gone[:k]]
                 for k, (gk, g) in enumerate(links):
                     call = "deleteCandidateGroup" if gk == "group" else "deleteCandidateUser"
                     arg = f"'{g}'" if gk == "group" else g
                     drop = f"${{task.{call}({arg})}}"
-                    timeouts.append((f"{eid}_del{k}", sla_timer(sla, e.after), drop))
+                    timeouts.append((f"{eid}_del{k}", when, drop))
                 eid += "_add"
             if kind == "user":
                 call = "setAssignee" if e.action == "reassign" else "addCandidateUser"
-                timeouts.append((eid, sla_timer(sla, e.after), f"${{task.{call}({who})}}"))
+                timeouts.append((eid, when, f"${{task.{call}({who})}}"))
             else:
                 group = f"${{task.addCandidateGroup('{who}')}}"
-                timeouts.append((eid, sla_timer(sla, e.after), group))
+                timeouts.append((eid, when, group))
         out: dict[str, object] = {"timeouts": timeouts}
         if due:
             out["due"] = due
@@ -1146,7 +1156,7 @@ class _Compiler:
                 "boundary",
                 "SLA breached",
                 host=tid,
-                timer=sla_timer(t.sla, t.sla.on_breach.after),
+                timer=sla_timer(t.sla, t.sla.on_breach),
             )
             p.flow(f"{tid}_breach", CLOSED)
 
@@ -1266,6 +1276,8 @@ class _Compiler:
             # unset (the step was skipped, or the case moved here past it) or null: the default
             got = f"execution.getVariable('{rule_var(a.rule, a.output)}')"
             return {"groups": f"${{{got} != null ? {got} : '{row.then[a.output]}'}}"}
+        if isinstance(a, RoleApprover):  # issue 509: whoever holds the role when it opens
+            return {"groups": role_group(a.role)}
         assert isinstance(a, DeptLevel)
         return {"groups": group_id(a.department, a.level)}
 
@@ -1348,10 +1360,14 @@ class _Compiler:
                 dept_level = step.approver
                 next_group = group_id(dept_level.department, dept_level.level + 1)
                 own = [group_id(dept_level.department, dept_level.level)]
-            elif sla is not None:
-                # a relative or by-field step has no fixed level above it: no `next_level`
-                keep = [e for e in sla.escalate if e.to != "next_level"]
-                sla = sla.model_copy(update={"escalate": keep})
+            else:
+                if isinstance(step.approver, RoleApprover):  # issue 509: a reassign removes it
+                    own = [role_group(step.approver.role)]
+                if sla is not None:
+                    # a relative, by-field or role step has no fixed level above it: no
+                    # `next_level`
+                    keep = [e for e in sla.escalate if e.to != "next_level"]
+                    sla = sla.model_copy(update={"escalate": keep})
             p.node(
                 aid,
                 "task",
@@ -1367,7 +1383,7 @@ class _Compiler:
             breach = t.approval.sla.on_breach if t.approval.sla else None
             if breach is not None:
                 assert t.approval.sla is not None  # it holds the breach
-                timer = sla_timer(t.approval.sla, breach.after)
+                timer = sla_timer(t.approval.sla, breach)
                 p.node(f"{aid}_breach", "boundary", "SLA breached", host=aid, timer=timer)
                 if breach.do == "close_case":
                     p.flow(f"{aid}_breach", CLOSED)
@@ -1436,9 +1452,27 @@ DORMANT = "P3650D"
 (`zm_worker.working_days`): it never fires early, even with the worker down."""
 
 
-def sla_timer(sla: Sla, duration: str) -> str:
-    """An SLA duration as the engine times it: as written, or dormant for `count: working`."""
-    return DORMANT if sla.count == "working" else duration
+def sla_timer(sla: Sla, x: Escalation | Breach) -> str:
+    """When `x` happens, as the engine times it: a duration from the task's creation, an
+    expression that reads the due date's field (issue 514; dormant while that is empty), or
+    dormant for `count: working`."""
+    if sla.count == "working":
+        return DORMANT
+    dated, seconds = sla_offset(sla, x)
+    if dated:
+        assert isinstance(sla.due, DueField)
+        name = sla.due.field
+        if not FIELD_KEY.fullmatch(name):
+            raise CompileError(f"due date {name!r} is not a field key")
+        at = f"dateTime().parse({name}).plusSeconds({seconds}).toDate()"
+        return f"${{empty {name} ? '{DORMANT}' : {at}}}"
+    if x.after is not None and seconds == duration_seconds(x.after):
+        return x.after  # counted from the opening: as written
+    minutes, s = divmod(seconds, 60)
+    hours, m = divmod(minutes, 60)
+    d, h = divmod(hours, 24)
+    clock = "".join(f"{n}{unit}" for n, unit in ((h, "H"), (m, "M"), (s, "S")) if n)
+    return f"P{d}D" + (f"T{clock}" if clock else "")
 
 
 def _sla_fields(sla: Sla | None) -> list[str]:

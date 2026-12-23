@@ -15,7 +15,10 @@ export function defaultCasePage(flow: string): UiPage {
       header: [{ block: "case_header", props: {} }],
       overview: [{ block: "case_fields", props: {} }],
       tasks: [{ block: "case_tasks", props: {} }],
-      activity: [{ block: "case_activity", props: {} }],
+      activity: [
+        { block: "case_activity", props: {} },
+        { block: "case_comments", props: {} },
+      ],
     },
   };
 }
@@ -102,5 +105,6 @@ export function PageRenderer({ page, ui, registry = blocks }: { page: UiPage; ui
       return [[region.key, slots]];
     }),
   );
-  return <layout.Layout regions={regions} />;
+  const placed = Object.fromEntries(Object.entries(page.regions).map(([key, refs]) => [key, (refs ?? []).map((at) => at.block)]));
+  return <layout.Layout regions={regions} placed={placed} />;
 }
