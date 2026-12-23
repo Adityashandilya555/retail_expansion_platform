@@ -31,6 +31,9 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
   const draft = t.draft ?? null;
   const holds = t.editable && t.task.assignee !== null;
   const waiting = draft !== null && !draft.visible; // saved answers taking the step opens: nothing to fill over them
+  // I am the colleague asked to help; a cover for someone away does the whole step
+  const asked = holds && t.delegation?.resolved_at === null && t.delegation.kind !== "away" ? t.delegation : null;
+  const mine = Object.entries(draft?.fields ?? {}).flatMap(([k, f]) => (f.by === t.task.assignee ? [k] : []));
   const [state, setState] = useState("");
   const [saver] = useState(() => {
     const send = async (values: Record<string, unknown>, version: number): Promise<SaveResult> => {
@@ -69,6 +72,8 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
   }, [saver, saverRef]);
 
   const submit: ZmFormProps["onSubmit"] = async (values, extra) => {
+    // a colleague's answer leaves out what is empty (issue 554): what they cleared is saved as cleared first
+    if (asked && !(await saver.flush())) return;
     await saver.pause(true);
     // submitting would put these older answers over the ones saved elsewhere
     if (saver.conflicted) return [{ path: "", message: "These answers changed elsewhere. Reload them, then submit." }];
@@ -112,6 +117,8 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
         onChange={(values, before) => saver.change(values, before)}
         onSubmit={submit}
         approval={t.approval ? { reasons: t.approval.reasons } : undefined}
+        partial={asked ? { only: asked.fields, mine } : undefined}
+        submitLabel={asked ? "Send your answer" : undefined}
       />
     </Stack>
   );

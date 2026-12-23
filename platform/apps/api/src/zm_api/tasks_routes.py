@@ -1,5 +1,6 @@
 """`/app/cases` and `/app/tasks` (#26): the HTTP side of `zm_api.tasks`."""
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -184,7 +185,16 @@ class DelegationOut(_Model):
     by_name: str
     """The colleague asked."""
     values: dict[str, Any] | None
+    """What they filled in; null until they answer."""
     resolved_at: datetime | None
+    fields: list[str] | None = None
+    """The fields they were asked for (issue 554); null: any."""
+    kind: str = "ask"
+    """`away`: a cover, who does the whole step, its decision too; else asked to help."""
+    filled: list[str] = []
+    """The labels of what they filled in."""
+    missing: list[str] = []
+    """Once they answered: the labels of the fields the step still needs before its submit."""
 
 
 class SavedFieldOut(_Model):
@@ -424,9 +434,21 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         prefill=prefill,
         approval=approval,
         clashes=clashes,
-        delegation=DelegationOut(**asked.__dict__) if asked is not None else None,
+        delegation=_delegation_out(asked, view, prefill) if asked is not None else None,
         draft=_draft_out(draft) if draft is not None else None,
         saving=saving,
+    )
+
+
+def _delegation_out(
+    asked: delegation.Delegation, view: tasks.TaskView, prefill: Mapping[str, Any]
+) -> DelegationOut:
+    props = view.form["schema"].get("properties", {})
+    done = asked.resolved_at is not None and asked.values is not None
+    return DelegationOut(
+        **asked.__dict__,
+        filled=[p.get("title") or k for k, p in props.items() if k in (asked.values or {})],
+        missing=tasks.still_missing(view.form, prefill) if done else [],
     )
 
 
@@ -629,13 +651,15 @@ async def unclaim_task(task_id: str, ctx: ClientCtx, uid: UserId) -> HeldOut:
 class DelegateIn(_Model):
     to: UUID
     reason: str | None = None
+    fields: list[str] | None = None
+    """The form's fields I need from them (issue 554); none: any."""
 
 
 @routes.post("/tasks/{task_id}/delegate")
 async def delegate_task(task_id: str, body: DelegateIn, ctx: ClientCtx, uid: UserId) -> HeldOut:
     """Ask a colleague to help with the step I hold: they get the task, I stay its owner and
     submit it after their answer."""
-    done = await delegation.delegate(ctx, uid, task_id, body.to, body.reason)
+    done = await delegation.delegate(ctx, uid, task_id, body.to, body.reason, body.fields or ())
     return HeldOut(
         task_id=done.task_id, assignee=UUID(done.assignee), assignee_name=done.assignee_name
     )

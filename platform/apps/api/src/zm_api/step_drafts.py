@@ -184,10 +184,38 @@ async def save(
                 raise Conflict("This step isn't open any more")
             if (found.version if found is not None else 0) != version:
                 raise Conflict(CHANGED, code=CHANGED_CODE)
+            if (asked := await _asked_for(conn, task_id, user_id)) is not None:
+                kept = {k: v for k, v in kept.items() if k in (*asked, f"{view.form_key}_comment")}
             row = await _write(conn, view, user_id, _row(found) if found else None, kept)
     except tasks.FileTaken:
         raise Conflict(tasks.FILE_GONE) from None
     return await _shown(ctx, user_id, view, row)
+
+
+async def _asked_for(conn: AsyncConnection, task_id: str, user_id: UUID) -> list[str] | None:
+    """The fields the user was asked to fill on this step (issue 554): the others are the owner's,
+    and stay as they are. None: any."""
+    return (
+        await conn.execute(
+            text(
+                "select fields from app.task_delegations where operaton_task_id = :t"
+                " and delegate = :me and resolved_at is null order by id desc limit 1"
+            ),
+            {"t": task_id, "me": user_id},
+        )
+    ).scalar_one_or_none()
+
+
+async def saved_values(
+    conn: AsyncConnection, view: tasks.TaskView, user_id: UUID
+) -> tuple[dict[str, Any], set[str]]:
+    """The answers saved so far on the step, those of its form; and which the user saved."""
+    found = await _read(conn, view.task["id"])
+    if found is None or found.ended_at is not None:
+        return {}, set()
+    props = view.form["schema"].get("properties", {})
+    mine = {k for k, s in found.saved.items() if s["by"] == str(user_id)}
+    return {k: v for k, v in found.values.items() if v is not None and k in props}, mine
 
 
 async def refuse_if_changed(conn: AsyncConnection, task_id: str, version: int) -> None:
@@ -200,19 +228,25 @@ async def refuse_if_changed(conn: AsyncConnection, task_id: str, version: int) -
 
 async def add_answer(
     conn: AsyncConnection, view: tasks.TaskView, user_id: UUID, values: Mapping[str, Any]
-) -> None:
+) -> dict[str, Any]:
     """A colleague's checked answer, over the draft, in the transaction that stores it with their
-    question: they hold the step, so there is no version to compare."""
+    question: they hold the step, so there is no version to compare. It may be part of the form
+    (issue 554), so a field left out keeps what was saved: their form clears one by saving it empty.
+    Returns the fields of the draft that are theirs."""
     found = await _read(conn, view.task["id"], " for update")
     if found is not None and found.ended_at is not None:
-        return
+        return dict(values)
     before = _row(found) if found else None
     kept = tasks.without_computed(view.release.forms[view.form_key], values)
-    if before is not None:  # what their form showed and they sent back empty is cleared
-        comment = f"{view.form_key}_comment"  # the check hands it back apart from the values
-        shown = {k for k in before.values if _theirs(view, before, user_id, k)} - {comment}
-        kept = dict.fromkeys(shown) | kept
-    await _write(conn, view, user_id, before, kept)
+    if before is None and not kept:
+        return {}
+    row = await _write(conn, view, user_id, before, kept)
+    me = str(user_id)
+    return {
+        k: v
+        for k, v in row.values.items()
+        if v is not None and row.saved.get(k, {}).get("by") == me
+    }
 
 
 # --- who sees it -------------------------------------------------------------------------------

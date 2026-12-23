@@ -255,6 +255,34 @@ def test_a_step_reassigned_to_the_colleague_asked_is_theirs(world: World) -> Non
     assert done["status"] == "committed", done
 
 
+def test_a_colleague_answers_part_of_the_form(world: World) -> None:
+    """Issue 554: Bina fills one of the fields Asha asked for and leaves the required one. Asha
+    sees whose it is and what is missing, is refused on just that, and submits once it is there."""
+    step = world.step(world.start())
+    world.ok("asha", step, "claim")
+    fields = ["licence_valid_until", "fssai_no"]
+    world.ok("asha", step, "delegate", to=world.ids["bina"], fields=fields)
+    asked = world.detail("bina", step)["delegation"]
+    assert asked["fields"] == fields and asked["values"] is None
+    wrong = world.post("bina", step, "submit", values={"licence_valid_until": "soon"})
+    assert wrong.status_code == 422, wrong.text
+    part = {"licence_valid_until": "2027-03-31"}
+    assert world.ok("bina", step, "submit", values=part)["status"] == "resolved"
+    mine = world.detail("asha", step)
+    assert mine["editable"] is True and mine["prefill"] == part
+    told = mine["delegation"]
+    assert (told["by_name"], told["filled"], told["missing"]) == (
+        "Bina",
+        ["Valid until"],
+        ["FSSAI number"],
+    )
+    refused = world.post("asha", step, "submit", values=part)
+    assert refused.status_code == 422, refused.text
+    assert [e["path"] for e in refused.json()["errors"]] == ["/fssai_no"]
+    done = world.ok("asha", step, "submit", values={**part, **ANSWER})
+    assert done["status"] == "committed", done
+
+
 def test_who_released_a_step_sees_it_as_the_new_holders(world: World) -> None:
     """AC 4: Asha asked a colleague (so the engine named her owner) and released; Bina took it.
     Asha reads it as Bina's and can't edit it."""

@@ -53,6 +53,9 @@ export type ZmFormProps = {
   checkUnique?: (values: Values) => Promise<UniqueClash[]>;
   /** The submit button's label (default "Submit"); an approval step's buttons are its outcomes. */
   submitLabel?: string;
+  /** A colleague's answer (issue 554), which may be part of the form: no field is required and the decision isn't theirs;
+   * with `only`, the other fields are read-only. Only what they changed, or saved before (`mine`), is checked and sent. */
+  partial?: { only?: string[] | null; mine?: string[] };
 };
 
 /** A unique value another case holds: `refused`, or an approver may accept it. */
@@ -375,7 +378,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
 }
 
 /** A compiled form (#19): sections → rows → a 12-column grid (one column on phones), outcomes as buttons, Ajv checks before `onSubmit`. */
-export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, onChange, files, loadPeople, loadPicks, checkUnique, approval, submitLabel = "Submit" }: ZmFormProps) {
+export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, onChange, files, loadPeople, loadPicks, checkUnique, approval, submitLabel = "Submit", partial }: ZmFormProps) {
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
   // a line items list with no value yet starts from its template rows (a seed comes in `values`, S2-12)
@@ -479,7 +482,13 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
       }
       for (const [k, v] of Object.entries(data)) if (v === undefined) Reflect.deleteProperty(data, k);
       setFormLevel([]);
-      const errors = formErrors(schema, data);
+      let errors = formErrors(schema, data, undefined, !!partial);
+      if (partial) {
+        // the rest is the owner's, perhaps half typed
+        const own = (k: string) => !!partial.mine?.includes(k) || JSON.stringify(data[k]) !== JSON.stringify(values[k]);
+        errors = errors.filter((e) => own(e.path.split("/")[1] ?? ""));
+        for (const k of Object.keys(data)) if (!own(k)) Reflect.deleteProperty(data, k);
+      }
       if (errors.length) return showErrors(errors);
       setPending(outcome ?? "submit");
       const server = await (reason === undefined ? onSubmit(data) : onSubmit(data, { reason }));
@@ -498,7 +507,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
       noValidate
       onSubmit={(e) => {
         e.preventDefault();
-        if (!outcomeKey && !readOnly) void submit();
+        if ((!outcomeKey || partial) && !readOnly) void submit();
       }}
     >
       <Stack>
@@ -552,7 +561,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                       );
                     return field && !hidden.has(cell.field) ? (
                       <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field} onBlur={(e: FocusEvent<HTMLDivElement>) => !e.currentTarget.contains(e.relatedTarget) && void leave(cell.field)}>
-                        <Field name={cell.field} field={field} form={form} required={!filled.has(cell.field) && (required.has(cell.field) || needed.has(cell.field))} readOnly={readOnly || filled.has(cell.field)} files={files} onUploading={onUploading} loadPeople={loadPeople} typed={field["x-zm-pick-from"] ? regionsTyped(schema, cell.field, form.getValues(), hidden) : undefined} loadPicks={loadPicks} derived={derived} />
+                        <Field name={cell.field} field={field} form={form} required={!partial && !filled.has(cell.field) && (required.has(cell.field) || needed.has(cell.field))} readOnly={readOnly || filled.has(cell.field) || (partial?.only ? !partial.only.includes(cell.field) : false)} files={files} onUploading={onUploading} loadPeople={loadPeople} typed={field["x-zm-pick-from"] ? regionsTyped(schema, cell.field, form.getValues(), hidden) : undefined} loadPicks={loadPicks} derived={derived} />
                         {warned[cell.field] && (
                           <Text size="xs" mt={4} role="status">
                             {warned[cell.field]}. You can go on: an approver will have to accept it.
@@ -591,9 +600,13 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
 
         {!readOnly && (
           <Group>
-            {outcomeKey && approval ? (
+            {partial || !outcomeKey ? (
+              <Button type="submit" loading={pending !== null} disabled={uploading > 0}>
+                {submitLabel}
+              </Button>
+            ) : approval ? (
               <ApprovalBar outcomes={outcomes} choices={approval} pending={pending} disabled={uploading > 0} onDecide={(o, reason) => void submit(o, reason)} />
-            ) : outcomeKey ? (
+            ) : (
               outcomes.map((o, i) => (
                 <Button
                   key={o.id}
@@ -606,10 +619,6 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                   {o.label}
                 </Button>
               ))
-            ) : (
-              <Button type="submit" loading={pending !== null} disabled={uploading > 0}>
-                {submitLabel}
-              </Button>
             )}
           </Group>
         )}

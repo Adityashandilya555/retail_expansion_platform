@@ -682,12 +682,14 @@ def _validate(
     *,
     documents: Mapping[str, list[dict[str, Any]]] | None = None,
     people: Mapping[str, Container[str]] | None = None,
+    only: Container[str] | None = None,
 ) -> None:
     """422 for what the schema refuses, an empty field that assigns a later step, a `user` field
     naming someone outside `people` (field → the ids it may hold, `people_for`), and a document
     value that isn't in `documents`: each document field's confirmed uploads for this slot (#51),
     as form values `{key, sha256, name}`, so a key of another case, task or field, or one never
-    confirmed, is refused."""
+    confirmed, is refused. `only` (issue 554): a partial answer's fields; what is wrong with any
+    other, or with a field left empty, is for whoever submits the step."""
     errors = submission_errors(form["schema"], dict(values))
     paths = {e["path"] for e in errors}
     for field in sorted(assignees):
@@ -709,9 +711,38 @@ def _validate(
             if one not in allowed:
                 where = f"/{field}/{i}" if isinstance(value, list) else f"/{field}"
                 errors.append({"path": where, "message": "Pick someone from the list"})
+    if only is not None:
+        errors = [e for e in errors if (f := _field_of(e)) in only and not blank(values.get(f))]
     if errors:
         errors.sort(key=lambda e: e["path"])
         raise FormInvalid([FieldError(**e) for e in errors])
+
+
+def _field_of(error: Mapping[str, str]) -> str:
+    """The form's field an error's JSON Pointer is in."""
+    return error["path"].split("/")[1].replace("~1", "/").replace("~0", "~")
+
+
+def blank(value: Any) -> bool:
+    return value is None or value in ("", [], {})
+
+
+def still_missing(form: Mapping[str, Any], values: Mapping[str, Any]) -> list[str]:
+    """The labels of the fields the step's submit would still refuse as empty (issue 554), in form
+    order. Not the decision and its comment, nor what a lookup's pick fills in."""
+    props = form["schema"].get("properties", {})
+    errors = submission_errors(
+        form["schema"], {k: v for k, v in values.items() if k in props and not blank(v)}
+    )
+    empty = {f for e in errors if blank(values.get(f := _field_of(e)))}
+    filled_in = {t for p in props.values() for t in (p.get("x-zm-lookup") or {}).get("fills", [])}
+    decided = {k for k, p in props.items() if p.get("x-zm-type") == "outcome"}
+    decided |= {f"{k.removesuffix('_outcome')}_comment" for k in decided}
+    return [
+        str(p.get("title") or k)
+        for k, p in props.items()
+        if k in empty and k not in filled_in | decided
+    ]
 
 
 def _shown(form: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
@@ -2448,9 +2479,12 @@ async def check(
     outcome: str | None,
     comment: str | None,
     reason: str | None,
+    *,
+    only: Container[str] | None = None,
 ) -> tuple[dict[str, Any], str | None, str | None, list[str]]:
     """Validate a submission of the open task, without recording it: `(values with the computed
-    ones, outcome, comment, the document keys it uploads)`; 422 when it doesn't fit."""
+    ones, outcome, comment, the document keys it uploads)`; 422 when it doesn't fit. `only`: a
+    colleague's partial answer (issue 554), checked on those fields alone (`_validate`)."""
     key = view.form_key
     merged = without_computed(view.release.forms[key], values)
     if outcome is not None:
@@ -2474,6 +2508,7 @@ async def check(
         people=await people_for(ctx, flow, view.form, merged | dict.fromkeys(hidden), view.case.id)
         if flow
         else None,
+        only=only,
     )
     outcome = merged.pop(f"{key}_outcome", None)
     comment = merged.pop(f"{key}_comment", None)

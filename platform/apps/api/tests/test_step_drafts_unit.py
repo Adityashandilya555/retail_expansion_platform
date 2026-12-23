@@ -43,6 +43,9 @@ class Result:
     def scalar_one(self) -> Any:
         return self.rows[0]
 
+    def scalar_one_or_none(self) -> Any:
+        return self.rows[0] if self.rows else None
+
     def __iter__(self) -> Any:
         return iter(self.rows)
 
@@ -55,6 +58,8 @@ class Vault:
         self.uploads: dict[str, uuid.UUID] = {}  # key -> who uploaded it
         self.writes: list[str] = []
         self.raced = False
+        self.only: dict[uuid.UUID, list[str]] = {}
+        """Who was asked for which fields of the step (issue 554)."""
 
     @asynccontextmanager
     async def begin(self) -> Any:
@@ -64,6 +69,8 @@ class Vault:
 
     async def execute(self, statement: Any, p: Any = None) -> Result:
         sql = " ".join(str(statement).split())
+        if sql.startswith("select fields from app.task_delegations"):
+            return Result([self.only[p["me"]]] if p["me"] in self.only else [])
         if sql.startswith("select version, values"):
             row = self.drafts.get(p["t"])
             return Result([SimpleNamespace(**row)] if row else [])
@@ -220,6 +227,17 @@ def test_the_next_holder_goes_on_from_what_was_saved(world: World) -> None:
     assert not asyncio.run(step_drafts.may_read_file(world.ctx, BINA, "cases/other.pdf"))
 
 
+def test_a_colleague_saves_only_the_fields_they_were_asked_for(world: World) -> None:
+    """Issue 554: what the owner saved in the others stays, whatever their form sends."""
+    world.save(ASHA, 0, note="Asha's", amount=2)
+    world.holder, world.owner = BINA, ASHA
+    world.db.only[BINA] = ["amount"]
+    world.save(BINA, 1, note="Bina's", amount=3)
+    row = world.db.drafts["t1"]
+    assert row["values"] == {"note": "Asha's", "amount": 3}
+    assert (row["saved"]["note"]["by"], row["saved"]["amount"]["by"]) == (str(ASHA), str(BINA))
+
+
 def test_who_cleared_an_answer_before_any_save_is_known(world: World) -> None:
     """A list seeded into the form, cleared first thing: the next holder sees who did it."""
     world.save(ASHA, 0, note=None)
@@ -331,17 +349,18 @@ def test_a_section_hidden_from_the_holder_is_neither_shown_nor_lost(world: World
 
 
 def test_a_colleagues_answer_goes_into_the_draft(world: World) -> None:
-    """What their form showed and they sent back empty is cleared; what it didn't show stays."""
+    """It may be part of the form (issue 554): a field they left out keeps what was saved, seen on
+    their form or not, and only what they changed is theirs."""
     world.save(ASHA, 0, note="n", amount=1, secret="s", bill=None)
     world.holder, world.owner, world.hidden[BINA] = BINA, ASHA, {"secret"}
 
-    async def answer(values: dict[str, Any]) -> None:
+    async def answer(values: dict[str, Any]) -> dict[str, Any]:
         view = await world.open_task(world.ctx, BINA, "t1")
-        await step_drafts.add_answer(world.db, view, BINA, values)  # type: ignore[arg-type]
+        return await step_drafts.add_answer(world.db, view, BINA, values)  # type: ignore[arg-type]
 
-    asyncio.run(answer({"amount": 2, "total": 4}))
+    assert asyncio.run(answer({"note": "n", "amount": 2, "total": 4})) == {"amount": 2}
     draft = world.db.drafts["t1"]
-    assert draft["values"] == {"note": None, "amount": 2, "secret": "s", "bill": None}
+    assert draft["values"] == {"note": "n", "amount": 2, "secret": "s", "bill": None}
     assert draft["saved"]["amount"]["by"] == str(BINA) and draft["version"] == 2
 
 

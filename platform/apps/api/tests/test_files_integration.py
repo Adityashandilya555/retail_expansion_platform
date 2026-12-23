@@ -630,8 +630,8 @@ def test_an_answer_whose_upload_the_cleanup_just_removed_is_refused(
     lost = confirmed_value(world, "legal2", "lost.pdf", pdf(1024), **slot)
     real = tasks.check
 
-    async def check(*args: Any) -> Any:
-        found = await real(*args)
+    async def check(*args: Any, **more: Any) -> Any:
+        found = await real(*args, **more)
         vault_sql("pilot", "delete from app.files where key = %s", lost["key"])
         return found
 
