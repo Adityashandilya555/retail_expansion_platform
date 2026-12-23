@@ -1,5 +1,5 @@
 {
-  "schema_version": 6,
+  "schema_version": 7,
   "org": {
     "departments": [
       {
@@ -119,6 +119,12 @@
         ],
         "form": "start"
       },
+      "repair_by": [
+        {
+          "department": "management",
+          "level": 1
+        }
+      ],
       "stages": [
         {
           "key": "bd_qualification",
@@ -2896,6 +2902,11 @@
           "tasks": [
             {
               "block": "case_tasks"
+            }
+          ],
+          "activity": [
+            {
+              "block": "case_comments"
             }
           ]
         }

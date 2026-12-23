@@ -53,6 +53,7 @@ from zm_schema import (
     current_phase,
     flat_stages,
     migrate,
+    models,
     page_names,
     paths,
     phases,
@@ -90,7 +91,7 @@ from zm_schema.models import (
     after_keys,
     after_words,
 )
-from zm_schema.versioning import upgrade
+from zm_schema.versioning import dated_slas, upgrade
 
 Doc = dict[str, Any]
 Patch = drafts.Patch
@@ -230,6 +231,14 @@ class NewRole(_Edit):
     name: str
     department: str | None
     """The department it sits in, shown only; null = none."""
+    sees: str | dict[str, Any] | None
+    """Which cases its holders see beyond their levels': `all`, `own`, `{"region_from": <select
+    field of region keys>}` (the region the client admin gives each holder) or `{"when": <rule
+    over fields>}`; null = nothing more."""
+    may: list[Literal["withdraw", "hold"]]
+    """What its holders may do to any case they see, on every flow with that control; [] none."""
+    read_only: bool
+    """Its holders only look: no step, start, control or capability may name it."""
 
 
 class RoleChanges(_Edit):
@@ -237,6 +246,12 @@ class RoleChanges(_Edit):
     name: str
     department: str | None
     """Null = none."""
+    sees: str | dict[str, Any] | None
+    """As add_role's; null removes it."""
+    may: list[Literal["withdraw", "hold"]]
+    """As add_role's."""
+    read_only: bool
+    """As add_role's."""
 
 
 class RoleRef(_Edit):
@@ -461,9 +476,9 @@ class FlowPolicy(_Edit):
     """Only the keys you give change; a key given as null is removed (back to its default)."""
 
     flow: str
-    repair_by: list[LevelPerformer] | None = None
-    """Who may repair a case: a user at or above an entry's level; unset: the top level of
-    `management`."""
+    repair_by: list[LevelPerformer | RolePerformer] | None = None
+    """Who may repair a case (move it to a stage, skip one, reopen it): a user at or above a level
+    entry's level, or a role's holders; unset: only platform owners."""
     reassign: ReassignPolicy | None = None
     """Who may reassign or delegate its steps; unset: `level_above`, with a reason."""
     correct_by: list[LevelPerformer | RolePerformer] | None = None
@@ -745,6 +760,22 @@ class FlowStart(_Edit):
     """As `start_form` of add_flow."""
 
 
+class BriefSeatIn(_Args):
+    department: str
+    level: int
+    region: str | None
+    """Null unless the membership is regional."""
+
+
+class BriefPersonIn(_Args):
+    name: str
+    """What the owner calls them, e.g. "Business admin"."""
+    memberships: list[BriefSeatIn]
+    """Their department levels, one per department."""
+    roles: list[str]
+    """Role keys they hold; [] for none."""
+
+
 class BriefItemIn(_Args):
     id: str
     """Stable id, e.g. `approvals_capex`: an item with the same id is replaced."""
@@ -758,6 +789,10 @@ class BriefItemIn(_Args):
     """The owner's words, or the default they accepted; null while open."""
     refs: list[str]
     """Paths in the draft the answer became, e.g. `flows[0].stages[2]`; [] for none yet."""
+    people: list[BriefPersonIn] | None
+    """Null unless the owner's answer says one person holds several department levels or roles at
+    once ("one person heads Legal and Design"): that person, named, with each membership and role.
+    The rehearsal cast and preview add them. Never guess one the owner didn't state."""
 
 
 class BriefItems(_Edit):
@@ -1065,8 +1100,10 @@ class ChainStep(_Args):
     """Someone the case itself names: `{"relative": "initiator", "up": 1}` (that many levels above
     whoever started it), `{"manager_of": "initiator", "up": 1, "fallback": {"department", "level"}}`
     (their reporting manager, or a `user` field's person's), `{"from_field": <user field>}`,
-    `{"rule": <rule table>, "output": <its group output>}` (its rule step runs before) or
-    `{"department", "level", "region_from": <region field>}`. Null = department and level."""
+    `{"rule": <rule table>, "output": <its group output>}` (its rule step runs before),
+    `{"department", "level", "region_from": <region field>}` or `{"role": <org role key>}`
+    (whoever holds the role, e.g. Business admin above an amount). Null = department and
+    level."""
     when: dict[str, Any] | None = None
     """The step is asked only when this rule holds, over fields the task or an earlier step fills,
     e.g. `{"field": "amount", "op": "gt", "value": 1000000}`; null = always."""
@@ -1112,13 +1149,19 @@ class SlaIn(_Edit):
     on: Literal["task", "approval"]
     """`task`: the performer's step. `approval`: every approval step of the task's chain."""
     sla: dict[str, Any] | None
-    """`{due, remind, escalate, on_breach}` (zm_schema's Sla; the draft's validation checks it);
-    null removes it. `due`: a duration like "P2D" (from the task's creation) or `{field}` of a date
-    field. `remind`: durations before due. `escalate`: `[{after, to, action}]`, `to` being
-    "next_level", "initiator", `{department, level}`, `{role}` or `{from_field}`, `action` `add`
-    (default) or `reassign`. `on_breach`: `{after, do}`, `do` being `close_case` (the only one on a
-    task) or, on an approval, `approve`, `reject` or `send_back`. `count`: `calendar` (default,
-    every hour) or `working` (days on the client's working days, set_calendar; no weeks)."""
+    """Any of `{due, remind, escalate, on_breach, count}` (zm_schema's Sla; the draft's validation
+    checks it): a key left out stays as it is, a key given as null goes, a list replaces the old
+    one; null for the whole removes the SLA. `due`: a duration like "P2D" (from when the task
+    opens) or `{field}` of a date field; the rest moves with the date. Each other thing happens
+    `after` or `before` its `from`: `due` (default) or `created` (when the task opened; `after`
+    only). So one day late is `{after: "P1D"}` and as it falls due `{after: "PT0S"}`: never add
+    the due's own days. `remind`: durations before due, or `{after | before, from}`. `escalate`:
+    `[{after | before, from, to, action}]`, `to` being "next_level", "initiator",
+    "holders_manager", `{department, level}`, `{role}` or `{from_field}`, `action` `add`
+    (default) or `reassign`. `on_breach`: `{after | before, from, do}`, `do` being
+    `close_case` (the only one on a task) or, on an approval, `approve`, `reject` or
+    `send_back`. `count`: `calendar` (default, every hour) or `working` (days on the client's
+    working days, set_calendar; no weeks)."""
 
 
 class DocumentSlot(_Edit):
@@ -1624,7 +1667,8 @@ def _department(doc: Doc, key: str) -> str:
 
 
 def _role_uses(doc: Doc) -> dict[str, list[str]]:
-    """Role key -> `start of <flow>` / `task <id>`, as `semantics.roles_used`, on the doc dict."""
+    """Role key -> `start of <flow>` / `task <id>` / `approval of <task id>`, as
+    `semantics.roles_used`, on the doc dict."""
     out: dict[str, list[str]] = {}
     for flow in doc["flows"]:
         for p in flow["start"]["performers"]:
@@ -1633,6 +1677,21 @@ def _role_uses(doc: Doc) -> dict[str, list[str]]:
     for _, t in _tasks(doc):
         if "role" in t["performer"]:
             out.setdefault(t["performer"]["role"], []).append(f"task {t['id']}")
+        for link in (t.get("approval") or {}).get("chain", []):  # issue 509
+            if "role" in (a := policy.approver(link)):
+                uses = out.setdefault(a["role"], [])
+                if f"approval of {t['id']}" not in uses:
+                    uses.append(f"approval of {t['id']}")
+    apps = doc.get("apps", {})
+    for what, items, name in (
+        ("page", apps.get("pages", []), "key"),
+        ("menu item", apps.get("nav", []), "page"),
+        ("KPI", doc.get("kpis", []), "key"),
+    ):
+        for item in items:
+            for entry in item.get("visible_to") or []:
+                if (role := audience.role_of(entry)) is not None:
+                    out.setdefault(role, []).append(f"{what} '{item[name]}' (audience)")
     return out
 
 
@@ -2020,6 +2079,9 @@ def add_role(doc: Doc, a: NewRole) -> Patch:
         "key": a.key,
         "name": a.name,
         **({} if a.department is None else {"department": a.department}),
+        **({} if a.sees is None else {"sees": a.sees}),
+        **({"may": a.may} if a.may else {}),
+        **({"read_only": True} if a.read_only else {}),
     }
     if "roles" in doc["org"]:
         return [{"op": "add", "path": "/org/roles/-", "value": value}]
@@ -2029,9 +2091,10 @@ def add_role(doc: Doc, a: NewRole) -> Patch:
 def update_role(doc: Doc, a: RoleChanges) -> Patch:
     at = _role(doc, a.role)
     current = JsonPointer(at).resolve(doc)
+    reach = {"sees": a.sees, "may": a.may, "read_only": a.read_only or None}  # False: left out
     return [
         {"op": "replace", "path": f"{at}/name", "value": a.name},
-        *_set(at, current, {"department": a.department}),
+        *_set(at, current, {"department": a.department, **reach}),
     ]
 
 
@@ -3357,16 +3420,109 @@ def _chain_words(c: ChainStep) -> str:
     return who + (f" when {sandbox.rule_words(_rule(c.when), {}, {}, {})}" if c.when else "")
 
 
+def _dated(doc: Doc) -> Doc:
+    """`doc` with each SLA time's `from` written out (issue 514): one from before schema v7 counts
+    from the step's opening where v7 counts from due."""
+    try:
+        return dated_slas(doc)
+    except SchemaVersionError:  # as it is
+        return doc
+
+
+def _from_due(x: Any) -> Any:
+    return {"from": "due", **x} if isinstance(x, dict) else x
+
+
 def set_sla(doc: Doc, a: SlaIn) -> Patch:
-    at, task = _task(doc, a.task_id)
+    at, task = _task(_dated(doc), a.task_id)
     holder = task
     if a.on == "approval":
         if "approval" not in task:
             raise NotFound(f"Task {a.task_id} has no approval")
         at, holder = f"{at}/approval", task["approval"]
     if a.sla is not None:
-        return [{"op": "add", "path": f"{at}/sla", "value": a.sla}]
+        value = {k: v for k, v in {**holder.get("sla", {}), **a.sla}.items() if v is not None}
+        # `from` written always: a draft from before v7 would read a missing one as `created`
+        if isinstance(value.get("escalate"), list):
+            value["escalate"] = [_from_due(x) for x in value["escalate"]]
+        if "on_breach" in value:
+            value["on_breach"] = _from_due(value["on_breach"])
+        return [{"op": "add", "path": f"{at}/sla", "value": value}]
     return [{"op": "remove", "path": f"{at}/sla"}] if "sla" in holder else []
+
+
+_UNITS = {"W": "week", "D": "day", "H": "hour", "M": "minute", "S": "second"}
+_BREACH = {
+    "close_case": "closes the case",
+    "approve": "approves",
+    "reject": "rejects",
+    "send_back": "sends it back",
+}
+_PARTS = {
+    "due": "due date",
+    "remind": "reminders",
+    "escalate": "escalation",
+    "on_breach": "action when late",
+}
+
+
+def _span(iso: str, working: bool) -> str:
+    """`P1DT4H` as "1 day 4 hours" ("1 working day 4 hours"); "" for no time at all."""
+    out = []
+    for n, u in re.findall(r"(\d+)([WDHMS])", iso):
+        if int(n):
+            unit = f"working {_UNITS[u]}" if working and u == "D" else _UNITS[u]
+            out.append(f"{int(n)} {unit}{'' if int(n) == 1 else 's'}")
+    return " ".join(out)
+
+
+def _escalate_words(to: Any) -> str:
+    if isinstance(to, str):
+        return {"next_level": "the next level", "initiator": "the initiator"}.get(
+            to, "the holder's manager"
+        )
+    if isinstance(to, models.DeptLevel):
+        return f"{to.department} L{to.level}"
+    if isinstance(to, models.RolePerformer):
+        return f"role {to.role}"
+    return f"the person in {to.from_field}"
+
+
+def sla_words(doc: Doc, a: SlaIn) -> str:
+    """The parts `set_sla` sets, in words (issue 514): "escalates 1 working day after due to …"."""
+    if a.sla is None:
+        return ""
+    try:
+        sla = models.Sla.model_validate({k: v for k, v in a.sla.items() if v is not None})
+        task = _task(doc, a.task_id)[1]
+    except (ValidationError, ApiError):  # the edit says what is wrong
+        return ""
+    holder = (task.get("approval") or {}) if a.on == "approval" else task
+    working = a.sla.get("count", (holder.get("sla") or {}).get("count")) == "working"
+
+    def when(x: models.Reminder | models.Escalation | models.Breach) -> str:
+        start = "due" if x.from_ == "due" else "it opens"
+        span = _span(x.after or x.before or "", working)
+        if not span:
+            return f"when {start}"
+        return f"{span} {'before' if x.after is None else 'after'} {start}"
+
+    said = []
+    if isinstance(sla.due, str):
+        said.append(f"due {_span(sla.due, working)} after it opens")
+    elif sla.due is not None:
+        said.append(f"due on {sla.due.field}")
+    if "count" in a.sla:
+        said.append("counts working days" if working else "counts calendar time")
+    if sla.remind:
+        said.append("reminds " + " and ".join(when(r) for r in sla.reminders))
+    for e in sla.escalate:
+        how = "hands over" if e.action == "reassign" else "escalates"
+        said.append(f"{how} {when(e)} to {_escalate_words(e.to)}")
+    if sla.on_breach is not None:
+        said.append(f"{_BREACH[sla.on_breach.do]} {when(sla.on_breach)}")
+    said += [f"no {name}" for k, name in _PARTS.items() if k in a.sla and not a.sla[k]]
+    return "; ".join(said)
 
 
 def _slot_section(doc: Doc, task: Doc, a: DocumentSlot) -> tuple[int | None, Doc]:
@@ -3730,6 +3886,9 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
         "header": [{"block": "case_header", "props": header}],
         "overview": [{"block": "case_fields"}],
         "tasks": [{"block": "case_tasks"}],
+        # every comment, step comments included, after the step is submitted too; a mention's
+        # notice opens it (issue 470)
+        "activity": [{"block": "case_comments"}],
     }
     # the page the app opens for the flow: its first case page (Shell's casePageFor)
     at = next(
@@ -3753,7 +3912,29 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
             patch.append(
                 {"op": "add", "path": _ptr("apps", "pages", at, "regions", "header"), "value": top}
             )
+    if at is not None and any((pages[at].get("regions") or {}).values()):
+        patch += _with_comments(pages[at], at)
     return patch
+
+
+def _with_comments(page: Doc, at: int) -> Patch:
+    """case_comments at the end of the Activity tab of a case page that places it nowhere: step
+    comments show nowhere else once the step is submitted (issue 470)."""
+    placed = page.get("regions") or {}
+    if any(
+        isinstance(b, dict) and b.get("block") == "case_comments"
+        for r in placed.values()
+        for b in r
+    ):
+        return []
+    ref = {"block": "case_comments"}
+    if placed.get("activity") is None:
+        return [
+            {"op": "add", "path": _ptr("apps", "pages", at, "regions", "activity"), "value": [ref]}
+        ]
+    return [
+        {"op": "add", "path": _ptr("apps", "pages", at, "regions", "activity", "-"), "value": ref}
+    ]
 
 
 def _has_case_header(page: Doc) -> bool:
@@ -3985,7 +4166,7 @@ async def get_overview(ctx: ClientContext, _: NoArgs) -> Result:
 
 async def get_task(ctx: ClientContext, a: TaskRef) -> Result:
     doc, sha = await _draft(ctx)
-    return _ok(f"Task {a.task_id}", _task(doc, a.task_id, steps=True)[1], draft_sha256=sha)
+    return _ok(f"Task {a.task_id}", _task(_dated(doc), a.task_id, steps=True)[1], draft_sha256=sha)
 
 
 async def get_rule_table(ctx: ClientContext, a: RuleTableRef) -> Result:
@@ -3998,7 +4179,7 @@ async def get_rule_table(ctx: ClientContext, a: RuleTableRef) -> Result:
 
 async def get_flow(ctx: ClientContext, a: FlowName) -> Result:
     doc, sha = await _draft(ctx)
-    return _ok(f"Flow {a.flow}", doc["flows"][_flow(doc, a.flow)], draft_sha256=sha)
+    return _ok(f"Flow {a.flow}", _dated(doc)["flows"][_flow(doc, a.flow)], draft_sha256=sha)
 
 
 async def list_changes(ctx: ClientContext, a: ChangeCount) -> Result:
@@ -4090,6 +4271,7 @@ async def import_fragment(ctx: ClientContext, author: UUID, a: ImportFragment) -
     else:
         assert s.client is not None and s.version is not None
         src, name = await _release_of(ctx, s.client, s.version), f"{s.client} v{s.version}"
+    src = _dated(src)  # its SLAs keep their timing in a draft of another schema version
     what = f"flow {a.pick.flow}" if a.pick.flow else f"stage {a.pick.stage.key}"  # type: ignore[union-attr]
     first = fragments.plan(draft, src, a.pick, a.into, a.prefix)
     detail = "added " + (", ".join(first.added) if first.added else "nothing else")
@@ -4783,8 +4965,11 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "add_role": Tool(
-        "Add a role: a named position (e.g. CFO) a task can be given to. People are assigned to"
-        " roles on People by the client admin, never here.",
+        "Add a role: a named position (e.g. CFO) a task can be given to, or a role outside the"
+        " departments with its own reach (Observer, Business admin, Management): `sees` (which"
+        " cases), `may` (withdraw, hold) and `read_only`. Pages, menu items and KPIs show to it"
+        " with `role:<key>` in `visible_to`. People are assigned to roles (and a region role's"
+        " region) on People by the client admin, never here.",
         NewRole,
         edit=add_role,
         summary=lambda a: f"Added role: {a.name}",
@@ -4792,14 +4977,14 @@ TOOLS: dict[str, Tool] = {
     ),
     "update_role": Tool(
         "Set a role's name and department, both of them (its key stays); a null department"
-        " clears it.",
+        " clears it; likewise its `sees`, `may` and `read_only`, all of them.",
         RoleChanges,
         edit=update_role,
         summary=lambda a: f"Updated role: {a.role}",
         strict=False,
     ),
     "remove_role": Tool(
-        "Remove a role no task or flow start uses.",
+        "Remove a role no task, flow start, page, menu item or KPI uses.",
         RoleRef,
         edit=remove_role,
         summary=lambda a: f"Removed role: {a.role}",
@@ -5049,8 +5234,9 @@ TOOLS: dict[str, Tool] = {
         " list page (a case_table of all its cases with the Active, Awaiting me, Completed and"
         " Closed tabs; cards up to 8 stages), the menu item to it and the case page. It also"
         " repairs the case page the app opens: one with no block is filled (header, fields,"
-        " tasks), one without a case_header gets it above its blocks. Other pages it has stay as"
-        " they are; adjust them with set_page and place_block.",
+        " tasks, comments), one without a case_header gets it above its blocks, one without"
+        " case_comments gets it in its Activity tab. Other pages it has stay as they are; adjust"
+        " them with set_page and place_block.",
         FlowRef,
         edit=add_object_views,
         summary=lambda a: f"Pages for flow {a.flow}",
@@ -5466,11 +5652,13 @@ TOOLS: dict[str, Tool] = {
         ),
     ),
     "set_sla": Tool(
-        "Set or clear (sla null) a task's SLA: a due date, due-soon reminders, escalation to"
-        " another level, role or person, and what happens on breach. `on` picks the performer's"
-        " step or the task's approval steps.",
+        "Set, change or clear (sla null) a task's SLA: a due date, reminders, escalation to"
+        " another level, role or person, and what happens past the deadline, each counted from"
+        " the due date. Give only the parts to change. `on` picks the performer's step or the"
+        " task's approval steps.",
         SlaIn,
         edit=set_sla,
+        explain=sla_words,
         summary=lambda a: (
             f"SLA set on {a.task_id}" if a.sla is not None else f"SLA cleared on {a.task_id}"
         ),

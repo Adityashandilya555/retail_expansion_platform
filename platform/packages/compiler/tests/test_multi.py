@@ -21,7 +21,7 @@ OPTIONS = [{"id": f"s{i}", "label": f"Store {i}"} for i in (1, 2, 3)]
 def n_of_m(mode: str = "at_least", **step: Any) -> dict[str, Any]:
     """Legal's review, then an approval by `of` (3) Legal L2 people: `k` (2) of them, or all."""
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 6
+    data["schema_version"] = 7
     link = {"approver": {"department": "legal", "level": 2}, "mode": mode, "of": 3}
     if mode == "at_least":
         link["k"] = 2
@@ -35,7 +35,7 @@ def n_of_m(mode: str = "at_least", **step: Any) -> dict[str, Any]:
 def per_store(kind: str = "multi_select") -> dict[str, Any]:
     """A `stores` field on the start form; Legal reviews each store's fit-out, then decides."""
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 6
+    data["schema_version"] = 7
     field: dict[str, Any] = {"type": kind, "label": "Stores"}
     if kind != "line_items":
         field["options"] = OPTIONS

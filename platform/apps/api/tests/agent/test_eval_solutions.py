@@ -117,7 +117,10 @@ def from_blank(
 
 def brief(id: str, part: str, ask: str, answer: str | None = None, state: str = "") -> Doc:
     state = state or ("answered" if answer else "open")
-    return {"id": id, "part": part, "ask": ask, "state": state, "answer": answer, "refs": []}
+    return {
+        "id": id, "part": part, "ask": ask, "state": state, "answer": answer, "refs": [],
+        "people": None,
+    }  # fmt: skip
 
 
 SMALL = rule("carpet_area", "lt", 800)
@@ -269,6 +272,24 @@ SOLUTIONS: dict[str, Calls] = {
     "43-approvals-by-amount": [
         approve("qsr_capex", by("budget", 2), by("bd", 2, rule("capex_total", "gt", 2500000)))
     ],
+    "59-approvals-role-step": [  # issue 509: a role is a chain step, not a task of its own
+        (
+            "add_role",
+            {
+                "key": "business_admin",
+                "name": "Business admin",
+                "department": None,
+                "sees": None,
+                "may": [],
+                "read_only": False,
+            },
+        ),
+        approve(
+            "qsr_capex",
+            by("budget", 2),
+            {"approver": {"role": "business_admin"}, "when": rule("capex_total", "gt", 1000000)},
+        ),
+    ],
     "44-approvals-one-level-up": [
         ("set_flow_start", {"flow": STORE, "performers": [who("bd", 1)], "form": "start"}),
         approve("qsr_site_brief", {"approver": {"relative": "initiator", "up": 1}}),
@@ -282,7 +303,7 @@ SOLUTIONS: dict[str, Calls] = {
                 "sla": {
                     "due": "P5D",
                     "remind": ["P1D"],
-                    "escalate": [{"after": "P7D", "to": "next_level"}],
+                    "escalate": [{"after": "P2D", "to": "next_level"}],
                 },
             },
         )
@@ -429,7 +450,7 @@ SOLUTIONS: dict[str, Calls] = {
             {
                 "task_id": "budget_check",
                 "on": "approval",
-                "sla": {"escalate": [{"after": "P2D", "to": HEAD}]},
+                "sla": {"escalate": [{"after": "P2D", "from": "created", "to": HEAD}]},
             },
         ),
     ),
@@ -534,6 +555,18 @@ SOLUTIONS: dict[str, Calls] = {
     ],
     # issue 390: the approver matrix is one rule table, read by the approval step
     "57-rule-table-approval-matrix": [*CAPEX],
+    # issue 514: the second edit sends the escalation only
+    "58-flow-sla-one-part": [
+        ("set_sla", {"task_id": "qsr_layout", "on": "task", "sla": sla})
+        for sla in (
+            {
+                "due": "P5D",
+                "remind": ["P1D"],
+                "escalate": [{"after": "P1D", "to": "next_level"}],
+            },
+            {"escalate": [{"after": "P2D", "to": "next_level"}]},
+        )
+    ],
 }
 
 

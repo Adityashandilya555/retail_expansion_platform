@@ -60,7 +60,7 @@ def section(*fields: str) -> dict[str, Any]:
 
 def workflow(rules: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     doc: dict[str, Any] = {
-        "schema_version": 6,
+        "schema_version": 7,
         "org": {
             "departments": [
                 {
