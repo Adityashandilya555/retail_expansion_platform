@@ -741,6 +741,14 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "people": {
+          "default": [],
+          "description": "People the answer says hold several department levels or roles at once (#528): only those\nthe owner stated, never guessed.",
+          "items": {
+            "$ref": "#/$defs/BriefPerson"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -749,6 +757,72 @@
         "ask"
       ],
       "title": "BriefItem",
+      "type": "object"
+    },
+    "BriefPerson": {
+      "additionalProperties": false,
+      "description": "One person who holds several positions at once, as the owner said it, e.g. \"one person\nheads Legal and Design\" (#528). The rehearsal cast and the preview studio include them.",
+      "properties": {
+        "name": {
+          "description": "What the owner calls them, e.g. \"Business admin\".",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "memberships": {
+          "default": [],
+          "description": "Their department levels, one per department.",
+          "items": {
+            "$ref": "#/$defs/BriefSeat"
+          },
+          "type": "array"
+        },
+        "roles": {
+          "default": [],
+          "description": "Keys of `org.roles` they hold.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "BriefPerson",
+      "type": "object"
+    },
+    "BriefSeat": {
+      "additionalProperties": false,
+      "description": "A department level a person the brief describes holds.",
+      "properties": {
+        "department": {
+          "description": "A key of `org.departments`.",
+          "type": "string"
+        },
+        "level": {
+          "description": "One of that department's levels.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A key of `org.regions`, when the membership is regional."
+        }
+      },
+      "required": [
+        "department",
+        "level"
+      ],
+      "title": "BriefSeat",
       "type": "object"
     },
     "Broadcast": {

@@ -3216,9 +3216,9 @@ export interface paths {
         put?: never;
         /**
          * Preview Token
-         * @description A 15-minute read-only token for the client app, showing the client's draft as one role
-         *     (the default persona: the studio switches it per read) over mock cases; 422 when the draft
-         *     can't be published yet or has no such role.
+         * @description A 15-minute read-only token for the client app, showing the client's draft as one persona
+         *     (the default: the studio switches it per read), with all its department levels and roles,
+         *     over mock cases; 422 when the draft can't be published yet or has no such persona.
          */
         post: operations["preview_token_owner_clients__client_id__preview_token_post"];
         delete?: never;
@@ -3388,8 +3388,8 @@ export interface paths {
         put?: never;
         /**
          * Add Member
-         * @description One more rehearsal member, checked against the draft (422); the email comes from the name
-         *     (409 when someone has it).
+         * @description One more rehearsal member, holding any department levels and roles of the draft (422 when
+         *     one doesn't fit it); the email comes from the name (409 when someone has it).
          */
         post: operations["add_member_owner_clients__client_id__rehearsal_members_post"];
         delete?: never;
@@ -4602,6 +4602,15 @@ export interface components {
              * @description The case's first text start field (e.g. the site's name), else its code.
              */
             title: string;
+        };
+        /** CastMembershipIn */
+        CastMembershipIn: {
+            /** Department */
+            department: string;
+            /** Level */
+            level: number;
+            /** Region */
+            region?: string | null;
         };
         /** ChangeDescription */
         ChangeDescription: {
@@ -6440,17 +6449,27 @@ export interface components {
              */
             admin: boolean;
             /** Department */
-            department: string;
+            department?: string | null;
             /** Level */
-            level: number;
+            level?: number | null;
             /** Manager */
             manager?: string | null;
+            /**
+             * Memberships
+             * @default []
+             */
+            memberships: components["schemas"]["CastMembershipIn"][];
             /** Name */
             name: string;
             /** Region */
             region?: string | null;
             /** Role */
             role?: string | null;
+            /**
+             * Roles
+             * @default []
+             */
+            roles: string[];
         };
         /** Membership */
         Membership: {
@@ -7161,13 +7180,32 @@ export interface components {
         /** PreviewAs */
         PreviewAs: {
             /** Department */
-            department: string;
+            department?: string | null;
             /** Level */
-            level: number;
+            level?: number | null;
+            /**
+             * Memberships
+             * @default []
+             */
+            memberships: components["schemas"]["PreviewMembershipIn"][];
+            /**
+             * Roles
+             * @default []
+             */
+            roles: string[];
         };
         /** PreviewIn */
         PreviewIn: {
             as: components["schemas"]["PreviewAs"];
+        };
+        /** PreviewMembershipIn */
+        PreviewMembershipIn: {
+            /** Department */
+            department: string;
+            /** Level */
+            level: number;
+            /** Region */
+            region?: string | null;
         };
         /** PreviewOut */
         PreviewOut: {

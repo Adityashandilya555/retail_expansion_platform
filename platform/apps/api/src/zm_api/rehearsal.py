@@ -1,11 +1,13 @@
 """The rehearsal cast (#359): test people for a client that isn't live yet.
 
 `POST /owner/clients/{id}/rehearsal/cast` makes one member per persona the preview knows
-(`preview.people_of`: each department level, each region approver, each role holder), seeded with
-the client's test password (#358) and mirrored into its Operaton by `users.seed_users`; managers
-are the next level up in the department, and the first top-level "admin" persona is the test
-client admin. Each member's email comes from its persona, so running it again creates nobody.
-Every route is a 409 unless the client's stage is `rehearsal`.
+(`preview.people_of`: each department level, each region approver, each role holder, and each
+person the brief says holds several positions), seeded with the client's test password (#358) and
+mirrored into its Operaton by `users.seed_users`. A member holds every department level and role
+of its persona (#528): a role outside departments makes a member with that role and no department.
+Managers are the next level up in the member's first department, and the first top-level "admin"
+persona is the test client admin. Each member's email comes from its persona, so running it again
+creates nobody. Every route is a 409 unless the client's stage is `rehearsal`.
 
 Sample sites (#360): `POST .../rehearsal/sites` makes cases with `preview_mock.dataset` (values and
 stage positions) and starts each through the import path (`imports.start_imported`) as the test
@@ -26,7 +28,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
 from zm_api import imports, lists, lookups, people, preview, preview_mock, release, tasks
-from zm_api.context import ClientContext, Preview, owner_router
+from zm_api.context import MAX_SEATS, ClientContext, Preview, Seat, owner_router
 from zm_api.drafts import owner_client
 from zm_api.errors import (
     ApiError,
@@ -59,11 +61,22 @@ def email_of(slug: str, *parts: object) -> str:
 
 
 def cast_of(slug: str, workflow: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """`seed_users` rows, one per persona."""
+    """`seed_users` rows, one per persona: its department levels and roles (#528)."""
     departments = {d["key"]: d for d in workflow["org"]["departments"]}
-
-    def email(p: Preview) -> str:
-        return email_of(slug, p.department, f"l{p.level}", p.region, p.role)
+    described = {(w.seats, w.roles): name for name, w in preview.described(workflow)}
+    found = preview.people_of(workflow)
+    emails: dict[tuple[Any, Any], str] = {}
+    for p in found:
+        # from the persona's positions, as before #528; a person the brief describes, from their
+        # name, then their positions too when someone has that email already: one email is one login
+        parts = [x for s in p.seats for x in (s.department, f"l{s.level}", s.region)] + [*p.roles]
+        name = described.get((p.seats, p.roles))
+        email = email_of(slug, *(parts if name is None else [name]))
+        n = 1
+        while email in emails.values():
+            email = email_of(slug, name, *parts, *([n] if n > 1 else []))
+            n += 1
+        emails[p.seats, p.roles] = email
 
     def above(department: str, level: int) -> int | None:
         return min(
@@ -71,32 +84,43 @@ def cast_of(slug: str, workflow: Mapping[str, Any]) -> list[dict[str, Any]]:
         )
 
     def top(p: Preview) -> bool:
-        return p.region is None and p.role is None and above(p.department, p.level) is None
+        [seat] = p.seats if len(p.seats) == 1 else [None]
+        return (
+            seat is not None
+            and seat.region is None
+            and not p.roles
+            and above(seat.department, seat.level) is None
+        )
 
-    found = preview.people_of(workflow)
+    def manager(p: Preview) -> str | None:
+        if not p.seats:
+            return None
+        home = p.seats[0]
+        up = above(home.department, home.level)
+        return None if up is None else emails[Preview.of(home.department, up).seats, ()]
+
     tops = [p for p in found if top(p)]
-    named = [p for p in tops if "admin" in _level_name(departments, p).lower()]
+    named = [p for p in tops if "admin" in _level_name(departments, p.seats[0]).lower()]
     admin = (named or tops)[0]
     return [
         {
-            "email": email(p),
+            "email": emails[p.seats, p.roles],
             "name": p.label,
-            "department": p.department,
-            "level": p.level,
-            "region": p.region,
-            "role": p.role,
-            "reports_to": email(Preview(p.department, up, ""))
-            if (up := above(p.department, p.level)) is not None
-            else None,
+            "memberships": [
+                {"department": s.department, "level": s.level, "region": s.region} for s in p.seats
+            ],
+            "roles": list(p.roles),
+            "role_regions": preview.role_regions(workflow, p),
+            "reports_to": manager(p),
             "admin": p is admin,
         }
         for p in found
     ]
 
 
-def _level_name(departments: Mapping[str, Any], p: Preview) -> str:
+def _level_name(departments: Mapping[str, Any], seat: Seat) -> str:
     return next(
-        lv.get("name", "") for lv in departments[p.department]["levels"] if lv["n"] == p.level
+        lv.get("name", "") for lv in departments[seat.department]["levels"] if lv["n"] == seat.level
     )
 
 
@@ -124,36 +148,94 @@ async def list_members(client_id: UUID, ctx: RehearsalClient) -> list[UserOut]:
     return await members(ctx)
 
 
-class MemberIn(BaseModel):
-    name: Name
+class CastMembershipIn(BaseModel):
     department: str
+    """A key of the draft's `org.departments`."""
     level: int
-    role: str | None = None
-    """A key of the draft's `org.roles`."""
+    """One of that department's levels."""
     region: str | None = None
     """A key of the draft's `org.regions`."""
+
+
+Held = tuple[Any, str]
+"""A membership or role of `MemberIn` and the path of its errors ("": the single fields')."""
+
+
+class MemberIn(BaseModel):
+    name: Name
+    department: str | None = None
+    """With `level`: one department level, as before a member could hold several; else
+    `memberships`."""
+    level: int | None = None
+    role: str | None = None
+    """A key of the draft's `org.roles`; more in `roles`."""
+    region: str | None = None
+    """The region of `department`'s membership: a key of the draft's `org.regions`."""
+    memberships: list[CastMembershipIn] = Field([], max_length=MAX_SEATS)
+    """The department levels they hold, one per department; none: they hold only roles."""
+    roles: list[str] = Field([], max_length=MAX_SEATS)
+    """Keys of the draft's `org.roles` they hold."""
     manager: UUID | None = None
     """Another rehearsal member."""
     admin: bool = False
     """A test client admin too (the cast makes one; the owner may add more)."""
 
+    def held(self) -> tuple[list[Held], list[Held]]:
+        """Every membership and role with the path an error about it names; the single fields
+        first."""
+        seats = [(m, f"/memberships/{i}") for i, m in enumerate(self.memberships)]
+        if self.department is not None or self.level is not None:
+            one = CastMembershipIn(
+                department=self.department or "", level=self.level or 0, region=self.region
+            )
+            seats.insert(0, (one, ""))
+        roles = [(r, f"/roles/{i}") for i, r in enumerate(self.roles)]
+        if self.role:
+            roles.insert(0, (self.role, "/role"))
+        return seats, roles
+
+
+def member_errors(org: Mapping[str, Any], seats: list[Held], roles: list[Held]) -> list[FieldError]:
+    """Why a member's positions don't fit the draft's org: the draft, not the published release
+    People checks, since a rehearsal tries the draft (issue 528)."""
+    departments = {d["key"]: {lv["n"] for lv in d["levels"]} for d in org["departments"]}
+    regions = {r["key"] for r in org.get("regions", [])}
+    known = {r["key"] for r in org.get("roles", [])}
+    errors, seen = [], set()
+    if not seats and not roles:
+        errors.append(FieldError(path="/memberships", message="Give a department or a role"))
+    for m, at in seats:
+        if m.department not in departments:
+            message, path = "The draft has no such department", at or "/department"
+        elif m.level not in departments[m.department]:
+            message, path = "The department has no such level", at or "/level"
+        elif m.department in seen:
+            message, path = f"{m.department} is listed twice", at or "/department"
+        else:
+            message = path = ""
+        if message:
+            errors.append(FieldError(path=path, message=message))
+        seen.add(m.department)
+        if m.region and m.region not in regions:
+            path = f"{at}/region" if at else "/region"
+            errors.append(FieldError(path=path, message="The draft has no such region"))
+    for r, at in roles:
+        if r not in known:
+            errors.append(FieldError(path=at, message="The draft has no such role"))
+    return errors
+
 
 @routes.post("/clients/{client_id}/rehearsal/members", status_code=201)
 async def add_member(client_id: UUID, body: MemberIn, ctx: RehearsalClient) -> UserOut:
-    """One more rehearsal member, checked against the draft (422); the email comes from the name
-    (409 when someone has it)."""
+    """One more rehearsal member, holding any department levels and roles of the draft (422 when
+    one doesn't fit it); the email comes from the name (409 when someone has it)."""
     password = people.rehearsal_password(ctx.client)
-    org = (await preview.draft_release(ctx)).workflow["org"]
-    department = next((d for d in org["departments"] if d["key"] == body.department), None)
-    errors = []
-    if department is None:
-        errors.append(FieldError(path="/department", message="The draft has no such department"))
-    elif body.level not in {lv["n"] for lv in department["levels"]}:
-        errors.append(FieldError(path="/level", message="The department has no such level"))
-    if body.role and body.role not in {r["key"] for r in org.get("roles", [])}:
-        errors.append(FieldError(path="/role", message="The draft has no such role"))
-    if body.region and body.region not in {r["key"] for r in org.get("regions", [])}:
-        errors.append(FieldError(path="/region", message="The draft has no such region"))
+    workflow = (await preview.draft_release(ctx)).workflow
+    org = workflow["org"]
+    held, holds = body.held()
+    errors = member_errors(org, held, holds)
+    seats = [m for m, _ in held]
+    roles = list(dict.fromkeys(r for r, _ in holds))
     email = email_of(ctx.client.slug, body.name)
     async with ctx.db.connect() as conn:
         manager = (
@@ -166,7 +248,18 @@ async def add_member(client_id: UUID, body: MemberIn, ctx: RehearsalClient) -> U
         errors.append(FieldError(path="/manager", message="No such rehearsal member"))
     if errors:
         raise UnprocessableContent("The member doesn't fit the draft", errors=errors)
-    row = {**body.model_dump(exclude={"manager"}), "email": email, "reports_to": manager}
+    row = {
+        "name": body.name,
+        "email": email,
+        "memberships": [m.model_dump() for m in seats],
+        "roles": roles,
+        "role_regions": preview.role_regions(
+            workflow,
+            Preview(tuple(Seat(m.department, m.level, m.region) for m in seats), "", tuple(roles)),
+        ),
+        "reports_to": manager,
+        "admin": body.admin,
+    }
     try:  # the insert decides: two adds of one name at once give one 201 and one 409
         [seeded] = await seed_users(ctx, [row], password=password, rehearsal=True, only_new=True)
     except Conflict:
