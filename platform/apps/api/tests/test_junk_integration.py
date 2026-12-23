@@ -76,7 +76,7 @@ def workflow(scope: str = "all", **controls: Any) -> dict[str, Any]:
     }
     return with_flow_pages(
         {
-            "schema_version": 6,
+            "schema_version": 7,
             "org": {
                 "departments": [
                     {

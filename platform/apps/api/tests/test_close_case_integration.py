@@ -86,7 +86,7 @@ def workflow(*, close: bool = False, old: bool = True) -> dict[str, Any]:
     )
     return with_flow_pages(
         {
-            "schema_version": 6,
+            "schema_version": 7,
             "org": {
                 "departments": [
                     {

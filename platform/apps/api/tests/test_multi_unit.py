@@ -487,7 +487,12 @@ def test_a_for_each_approval_never_shows_another_items_answer(
     monkeypatch.setattr(tasks, "shown_values", shown)
     monkeypatch.setattr(tasks, "open_task", open_task)
     monkeypatch.setattr(delegation, "for_task", no_delegation)
+    monkeypatch.setattr(tasks, "unsaved", _nothing_unsaved)  # issue 446
     with TestClient(create_app(Resolver(FakeRegistry(rows)))) as http:
         detail = http.get("/app/tasks/t1", headers=bearer(token())).json()
     assert asked == [["site_name"]]
     assert detail["show"] == {"site_name": 1}
+
+
+async def _nothing_unsaved(*_: Any) -> bool:
+    return False

@@ -3,15 +3,16 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { putFile } from "@zm/forms";
 import { notifyError, timeText } from "@zm/ui";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fileApi, useBlocksApi } from "./api";
 
 type Comment = components["schemas"]["CommentOut"];
 
 /** Comments on a case (`taskId` absent) or on one of its tasks (S3-52): the thread, oldest first, and a box to
- * add one with people to mention and files to attach. Whoever can see the case sees every comment; mentions are only
- * stored until notifications exist. */
-export function CommentThread({ code, taskId, title = "Comments" }: { code: string; taskId?: string; title?: string }) {
+ * add one with people to mention and files to attach. Whoever can see the case sees every comment; each person
+ * mentioned gets a notice (bell and email) that opens the case's thread at the comment: `focus` names it, and the
+ * thread scrolls to it and marks it. */
+export function CommentThread({ code, taskId, title = "Comments", focus }: { code: string; taskId?: string; title?: string; focus?: number }) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const key = ["app", "case", code, "comments", taskId ?? null];
@@ -19,6 +20,7 @@ export function CommentThread({ code, taskId, title = "Comments" }: { code: stri
   const [mentions, setMentions] = useState<string[]>([]);
   const [files, setFiles] = useState<{ id: string; name: string }[]>([]);
   const [uploading, setUploading] = useState(false);
+  const focused = useRef<HTMLLIElement>(null);
 
   const thread = useQuery({
     queryKey: key,
@@ -80,13 +82,24 @@ export function CommentThread({ code, taskId, title = "Comments" }: { code: stri
     }
     window.open(data.url, "_blank", "noopener");
   };
+  const found = focus !== undefined && (thread.data ?? []).some((c) => c.id === focus);
+  useEffect(() => {
+    if (found) focused.current?.scrollIntoView?.({ block: "center" }); // jsdom has no scrollIntoView
+  }, [found, focus]);
+
   const label = (c: Comment) => `${c.author_name}, ${timeText(c.at)}${c.edited_at ? " (edited)" : ""}`;
   return (
     <Stack gap="sm" component="section" aria-label={title}>
       {(thread.data ?? []).length > 0 && (
         <Stack gap="xs" component="ul" m={0} p={0} style={{ listStyle: "none" }}>
           {(thread.data ?? []).map((c) => (
-          <Paper component="li" key={c.id} withBorder p="sm">
+          <Paper
+            component="li"
+            key={c.id}
+            withBorder
+            p="sm"
+            {...(c.id === focus && { ref: focused, "aria-current": true, bg: "var(--mantine-primary-color-light)" })}
+          >
             <Text size="xs">
               {label(c)}
               {!taskId && c.task_def_key ? ` · on ${c.task_def_key}` : ""}

@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from zm_api import kpis, tasks, uniques
-from zm_api.archives import Actor, date_waits, ever, may, moved
+from zm_api import approvals, kpis, tasks, uniques
+from zm_api.archives import Actor, dated, ever, may, moved
 from zm_api.errors import Conflict
 from zm_api.kpis import CaseSpan, Facts, Run
 from zm_api.pauses import Pause, paused
@@ -90,12 +90,14 @@ def test_a_working_day_date_not_worked_out_yet_stays() -> None:
     assert moved(None, None, None, NOW - DAY, NOW) is None
 
 
-def test_a_wait_until_a_date_in_the_world_is_not_moved() -> None:
-    until = {"id": "lease", "wait": {"until": "lease_start"}}
-    cool = {"id": "cool", "wait": {"after": "P2D"}}
-    branch = {"branches": [{"steps": [until]}]}
-    wf = {"flows": [{"key": "f", "stages": [{"tasks": [cool, branch]}]}]}
-    assert date_waits(wf) == {"lease"}
+def test_the_steps_due_on_a_real_date_are_known_approvals_too() -> None:
+    on = {"due": {"field": "lease_start"}}
+    cfo = {"approver": {"role": "cfo"}}
+    lease = {"id": "lease", "sla": on, "approval": {"chain": [cfo], "sla": {"due": "P2D"}}}
+    visit = {"id": "visit", "sla": {"due": "P2D"}, "approval": {"chain": [cfo], "sla": on}}
+    lanes = {"key": "both", "lanes": [[lease], [visit]]}
+    wf = {"flows": [{"key": "f", "stages": [{"key": "s", "tasks": [lanes]}]}]}
+    assert dated(wf) == {"lease", *approvals.step_ids(visit)}
 
 
 def test_only_the_overlap_of_a_pause_counts() -> None:

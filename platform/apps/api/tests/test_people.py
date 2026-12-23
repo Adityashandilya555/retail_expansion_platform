@@ -591,7 +591,14 @@ def test_moving_a_role_moves_the_next_lookup(world: World) -> None:
     cache_clear()
     admin = world.admin()
     assert world.http.get("/app/admin/roles", headers=admin).json() == [
-        {"key": "cfo", "name": "CFO", "department": None}
+        {
+            "key": "cfo",
+            "name": "CFO",
+            "department": None,
+            "sees": None,
+            "may": [],
+            "read_only": False,
+        }
     ]
     priya, boss = f"/app/admin/users/{world.ids[PRIYA]}", f"/app/admin/users/{world.ids[ADMIN]}"
     nope = world.http.patch(priya, json={"roles": ["ceo"]}, headers=admin)

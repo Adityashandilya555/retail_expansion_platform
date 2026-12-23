@@ -256,7 +256,7 @@ def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
         link = step.approval["chain"][step.ids.index(task_def_key)]
         names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
         fields = tasks.field_labels(workflow, workflow.get("fields", {}))
-        who = approvals.approver_name(link, names, fields, step.rules)
+        who = approvals.approver_name(link, names, fields, step.rules, step.roles)
         return f"{step.task['name']}: {who} approval"
     for flow in tasks.flat_flows(workflow):
         for t in tasks._flow_tasks(flow):
@@ -1736,7 +1736,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
 
     return CaseDetail(
         row=row,
-        can_repair=live and repair.may_repair(workflow, case.flow, me.levels),
+        can_repair=live and repair.may_repair(workflow, case.flow, me.levels, me.roles),
         started_from=started_from,
         linked=linked,
         started_automatically=auto,

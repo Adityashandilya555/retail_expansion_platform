@@ -108,6 +108,16 @@ class Engine:
     async def set_assignee(self, task_id: str, user_id: str | None) -> None:
         self._do("assignee", task_id, user_id)
 
+    async def hand(self, task_id: str, user_id: str | None) -> None:
+        # #553: a fresh hand-over; these tasks carry no owner, so it is the plain call
+        if user_id is None:
+            self._do("unclaim", task_id)
+        else:
+            self._do("assignee", task_id, user_id)
+
+    async def set_owner(self, task_id: str, user_id: str) -> None:
+        self._do("owner", task_id, user_id)
+
     async def all_tasks(self, query: Any) -> list[dict]:
         return self.held
 
@@ -310,6 +320,77 @@ def test_a_claim_lost_to_someone_else_is_409(monkeypatch: pytest.MonkeyPatch, pe
     other = Engine(fail={"claim": OperatonError("claim", 500, None)})
     with pytest.raises(OperatonError):
         run(delegation.claim(ctx_of(Db(), other), ASHA, "t1"))
+
+
+def test_two_claims_at_once_lose_with_409_not_a_server_error(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """#553: the loser of a simultaneous claim gets Operaton's optimistic lock, not its "already
+    claimed": it is the same answer to the person."""
+    locked = OperatonError("claim", 500, "OptimisticLockingException")
+    opens(monkeypatch, view())
+    with pytest.raises(Conflict, match="Someone else has taken this step"):
+        run(delegation.claim(ctx_of(Db(), Engine(fail={"claim": locked})), ASHA, "t1"))
+    by_code = OperatonError("claim", 500, "RestException")
+    by_code.upstream_code = 1  # OPTIMISTIC_LOCKING, as a RestException carries it
+    with pytest.raises(Conflict):
+        run(delegation.claim(ctx_of(Db(), Engine(fail={"claim": by_code})), ASHA, "t1"))
+
+
+def test_asking_after_an_earlier_askers_release_makes_me_the_owner(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """#553: Asha asked and released; Cat (here ASHA's id holds it) asks again. The engine still
+    names the old owner, so the owner is set first and the answer comes back to the asker."""
+    shown = view(assignee=ASHA)
+    shown.task["owner"] = str(CAT)
+    shown.task["delegationState"] = "RESOLVED"
+    db, engine = Db(), Engine()
+    opens(monkeypatch, shown)
+    run(delegation.delegate(ctx_of(db, engine), ASHA, "t1", BOB))
+    assert engine.calls == [("owner", "t1", str(ASHA)), ("delegate", "t1", str(BOB))]
+
+
+def test_releasing_withdraws_an_open_question_and_tells_the_colleague(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """#553: a supervisor releases a step while Bob is asked about it: the question ends (its
+    answers stay in the row), Bob is told, and anyone may take and ask again."""
+    db = Db()
+    db.answer(
+        "update app.task_delegations set resolved_at",
+        [SimpleNamespace(operaton_task_id="t1", task_def_key="k", delegate=BOB, kind="ask")],
+    )
+    opens(monkeypatch, view(assignee=BOB, me=CAT, levels={"finance": 3}))
+    run(delegation.unclaim(ctx_of(db, Engine()), CAT, "t1"))
+    ended = db.ran("update app.task_delegations set resolved_at")
+    assert ended == [{"ids": ["t1"]}]
+    told = db.ran("insert into app.events")
+    assert [e["kind"] for e in told] == [reassign.HELP_CANCELLED]
+    assert told[0]["payload"] == {"user": str(BOB)} and told[0]["actor"] == CAT
+
+
+def test_an_away_cover_or_the_colleague_themselves_is_not_told(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    db = Db()
+    db.answer(
+        "update app.task_delegations set resolved_at",
+        [
+            SimpleNamespace(operaton_task_id="t1", task_def_key="k", delegate=BOB, kind="away"),
+            SimpleNamespace(operaton_task_id="t1", task_def_key="k", delegate=CAT, kind="ask"),
+        ],
+    )
+    opens(monkeypatch, view(assignee=CAT, me=CAT, levels={"finance": 3}))
+    run(delegation.unclaim(ctx_of(db, Engine()), CAT, "t1"))
+    assert db.ran("insert into app.events") == []
+
+
+def test_a_claim_ends_no_question(monkeypatch: pytest.MonkeyPatch, people: dict) -> None:
+    db = Db()
+    opens(monkeypatch, view())
+    run(delegation.claim(ctx_of(db, Engine()), ASHA, "t1"))
+    assert db.ran("update app.task_delegations") == []
 
 
 def test_unclaim_gives_the_step_back_to_its_group(
