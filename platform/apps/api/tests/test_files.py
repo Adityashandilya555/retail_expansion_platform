@@ -959,6 +959,7 @@ def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
             form=dd_form(),
             case=SimpleNamespace(id=uuid.uuid4(), flow="store_launch"),
             task={"id": "t1", "taskDefinitionKey": "legal_dd_checklist"},
+            item=SimpleNamespace(item_key=None),
             release=SimpleNamespace(
                 workflow=matrix_retail(), forms={"legal_dd_checklist": dd_form()}
             ),
@@ -981,7 +982,11 @@ def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
         )
     assert seen["keys"] == [VALUE["key"]]
     assert seen["slot"] == (
-        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u"
+        "case_id = :c and task_def_key = :t and ((version is not null and (not cast(:each as"
+        " boolean) or exists (select 1 from app.submissions b where b.case_id = :c"
+        " and b.task_def_key = :t and b.item = :item and b.status = 'committed'"
+        " and strpos(cast(b.values -> app.files.field as text), app.files.key) > 0)))"
+        " or (version is null and uploaded_by = :u)"
         " or exists (select 1 from app.task_delegations d where d.operaton_task_id = :task"
         " and d.owner = :u and jsonb_path_exists(d.values -> app.files.field,"
         " '$.key ? (@ == $k)', jsonb_build_object('k', app.files.key)))"
@@ -989,6 +994,7 @@ def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
         " and s.ended_at is null and app.files.key = any(s.files)))"
     )
     assert (seen["params"]["u"], seen["params"]["task"]) == (me, "t1")
+    assert (seen["params"]["each"], seen["params"]["item"]) == (False, None)
 
 
 def test_a_submission_holds_its_uploads_under_the_cleanups_lock() -> None:
@@ -1025,6 +1031,7 @@ def test_a_submit_whose_upload_the_cleanup_removed_after_validation_is_409(
             form=dd_form(),
             case=SimpleNamespace(id=uuid.uuid4(), flow="store_launch"),
             task={"id": "t1", "taskDefinitionKey": "legal_dd_checklist"},
+            item=SimpleNamespace(item_key=None),
             release=SimpleNamespace(
                 workflow=matrix_retail(), forms={"legal_dd_checklist": dd_form()}
             ),

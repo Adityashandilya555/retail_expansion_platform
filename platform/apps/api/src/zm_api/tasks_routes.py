@@ -15,6 +15,7 @@ from zm_api import (
     preview,
     reassign,
     releases,
+    returned,
     step_drafts,
     tasks,
     uniques,
@@ -148,7 +149,8 @@ class TaskDetail(_Model):
     339. A field without one is left out."""
     prefill: dict[str, Any] = {}
     """Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
-    rows the case recorded for that field, when the user may see it."""
+    rows the case recorded for that field, when the user may see it. Over them, on a step that came
+    back, its earlier answers (issue 474), and over those the ones saved since."""
     approval: ApprovalOut | None = None
     """Only on an approval step (#52)."""
     clashes: list[ClashOut] = []
@@ -159,6 +161,11 @@ class TaskDetail(_Model):
     draft: "StepDraftOut | None" = None
     """The answers saved for this step so far (issue 478), when the user may know of them; the form
     is prefilled from them."""
+    earlier: "EarlierOut | None" = None
+    """On a step that came back (issue 474): the submission its form opens with. On an approval
+    step: what was submitted the round before, to compare."""
+    returned: "ReturnedOut | None" = None
+    """Who sent the step back (issue 474), when it was a person."""
     saving: bool = False
     """True while an earlier step's details are still being saved (issue 446): the step waits for
     them (`editable` is false and `read_only_reason` says so), instead of a form missing them."""
@@ -195,6 +202,26 @@ class DelegationOut(_Model):
     """The labels of what they filled in."""
     missing: list[str] = []
     """Once they answered: the labels of the fields the step still needs before its submit."""
+
+
+class EarlierOut(_Model):
+    by_name: str
+    """Who submitted it."""
+    at: datetime
+    latest: bool = False
+    """The form opens with the case's latest values instead (`on_return`)."""
+    form: FormOut | None = None
+    """Only on an approval step: the approved step's form as this user sees it, to draw `values`
+    read-only."""
+    values: dict[str, Any] = {}
+    """Only with `form`: people by name, without what is hidden from this user."""
+
+
+class ReturnedOut(_Model):
+    by_name: str
+    at: datetime
+    comment: str | None
+    """What they wrote, as the case's history shows it."""
 
 
 class SavedFieldOut(_Model):
@@ -378,7 +405,10 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         found = await tasks.shown_values(ctx, view.case.id, sorted(set(seeds.values())), defs)
         prefill = {k: found[src] for k, src in seeds.items() if isinstance(found.get(src), list)}
     asked = draft = None
+    came = returned.Returned()
     if made_up is None:
+        came = await returned.for_view(ctx, uid, view)
+        prefill |= came.answers
         asked = await delegation.for_task(ctx, uid, view.task["id"])
         if asked is not None and asked.values:
             props = view.form["schema"].get("properties", {})
@@ -386,6 +416,8 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         draft = await step_drafts.for_view(ctx, uid, view)
         if draft is not None:  # issue 478: over both, a cleared field stays cleared
             prefill = {k: v for k, v in (prefill | draft.values).items() if v is not None}
+        if not view.editable or (draft is not None and not draft.visible):  # read-only: by name
+            prefill = await returned.named(ctx, view, prefill)
     # the form key is the step id (`zm:<id>`; preview tasks carry only that)
     step = approvals.step_of(view.release.workflow, view.form_key)
     approval = None
@@ -436,6 +468,8 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         clashes=clashes,
         delegation=_delegation_out(asked, view, prefill) if asked is not None else None,
         draft=_draft_out(draft) if draft is not None else None,
+        earlier=EarlierOut(**came.earlier.__dict__) if came.earlier else None,
+        returned=ReturnedOut(**came.by.__dict__) if came.by else None,
         saving=saving,
     )
 

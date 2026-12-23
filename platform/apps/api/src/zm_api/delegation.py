@@ -33,7 +33,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, notifications, reassign, releases, step_drafts, tasks
+from zm_api import approvals, notifications, reassign, releases, returned, step_drafts, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -370,8 +370,9 @@ async def submit_as_delegate(
         async with ctx.db.begin() as conn:
             await _resolved(conn, waiting.id)
         return None
+    came = await returned.for_view(ctx, user_id, view)  # issue 474: what the form opened with
     async with ctx.db.connect() as conn:
-        known, mine = await step_drafts.saved_values(conn, view, user_id)
+        known, mine = await step_drafts.saved_values(conn, view, user_id, came.answers)
     said = f"{view.form_key}_comment"  # a word to the owner, who decides
     sent = {
         k: v

@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import delegation, reassign, step_drafts, tasks
+from zm_api import delegation, reassign, returned, step_drafts, tasks
 from zm_api.context import Resolver
 from zm_api.main import create_app
 from zm_api.registry import Client
@@ -179,12 +179,17 @@ def test_the_task_detail_carries_the_delegation_and_prefills_the_owners_form(
         return {}
 
     saved: list[step_drafts.Shown | None] = [None]
+    came = [returned.Returned()]
+
+    async def earlier(*_: Any) -> returned.Returned:
+        return came[0]
 
     async def for_view(*_: Any) -> step_drafts.Shown | None:
         return saved[0]
 
     monkeypatch.setattr(delegation, "for_task", for_task)
     monkeypatch.setattr(step_drafts, "for_view", for_view)
+    monkeypatch.setattr(returned, "for_view", earlier)
     monkeypatch.setattr(tasks, "shown_values", shown)
     item = tasks.TaskItem(
         id="t1",
@@ -227,6 +232,7 @@ def test_the_task_detail_carries_the_delegation_and_prefills_the_owners_form(
     assert detail["prefill"] == {"note": "ok"}  # not a field of the form, not a hidden one
     assert detail["delegation"]["by_name"] == "Bob"
     assert detail["draft"] is None
+    assert (detail["earlier"], detail["returned"]) == (None, None)
 
     # issue 478: what was saved since is over the answer, and a field cleared by hand stays empty
     saved[0] = step_drafts.Shown(3, True, {"note": "better"}, when, "Asha")
@@ -235,6 +241,21 @@ def test_the_task_detail_carries_the_delegation_and_prefills_the_owners_form(
     assert (detail["draft"]["version"], detail["draft"]["saved_by_name"]) == (3, "Asha")
     saved[0] = step_drafts.Shown(4, True, {"note": None}, when, "Asha")
     assert api.get("/app/tasks/t1", headers=bearer(token())).json()["prefill"] == {}
+
+    # issue 474: a step that came back opens with its earlier answers, under both
+    came[0] = returned.Returned(
+        {"note": "first", "extra": "kept"},
+        returned.Earlier("Asha", when),
+        returned.By("Sup", when, "Wrong amount"),
+    )
+    detail = api.get("/app/tasks/t1", headers=bearer(token())).json()
+    assert detail["prefill"] == {"extra": "kept"}  # cleared since: it stays cleared
+    assert (detail["earlier"]["by_name"], detail["earlier"]["form"]) == ("Asha", None)
+    assert (detail["returned"]["by_name"], detail["returned"]["comment"]) == ("Sup", "Wrong amount")
+    saved[0] = None
+    detail = api.get("/app/tasks/t1", headers=bearer(token())).json()
+    assert detail["prefill"] == {"note": "ok", "extra": "kept"}
+    assert detail["draft"] is None  # what the form opens with isn't a draft
 
 
 def test_the_colleagues_route_lists_people_by_name(

@@ -39,6 +39,7 @@ def view(who: Any) -> Any:
     release = SimpleNamespace(workflow={"flows": [], "fields": {}, "org": {}}, forms={KEY: FORM})
     return SimpleNamespace(
         task={"id": "t1", "taskDefinitionKey": KEY, "assignee": str(who)},
+        item=SimpleNamespace(item_key=None),
         case=SimpleNamespace(id="c", code="SP-0001", flow="spend"),
         release=release,
         form_key=KEY,
@@ -68,7 +69,7 @@ def ask(monkeypatch: pytest.MonkeyPatch, people: dict) -> Any:  # noqa: F811
     ) -> tuple[Any, Any]:
         draft: dict[str, Any] = {}
 
-        async def saved_values(conn: Any, v: Any, uid: Any) -> tuple[dict[str, Any], set[str]]:
+        async def saved_values(*_: Any) -> tuple[dict[str, Any], set[str]]:
             return dict(saved or {}), mine or set()
 
         async def add_answer(conn: Any, v: Any, uid: Any, sent: dict[str, Any]) -> dict[str, Any]:

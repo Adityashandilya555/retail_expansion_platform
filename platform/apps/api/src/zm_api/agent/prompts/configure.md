@@ -167,6 +167,8 @@ skip one, reopen it) unset means only platform owners, from the console: no depa
 `repair_by`. `set_delegable` forbids asking a colleague about one task.
 Answers saved on a step before it is submitted stay with the step; `set_draft_visibility` lets its
 supervisors or its whole group see them, not only its holder.
+A step sent back opens with what was submitted on it before; `set_on_return` makes it open with the
+case's latest values or empty instead (e.g. a check that must be done afresh each time).
 
 A case can start by itself: `add_date_rule` (when a date field plus an offset comes due, start a case of another flow, e.g. a renewal 30 days before a contract ends; `update_date_rule`, `remove_date_rule`) and `set_schedule` (a flow starts every period, or once per case of another flow). The system starts them, so that flow can't give a step to its initiator.
 

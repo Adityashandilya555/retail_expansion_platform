@@ -34,6 +34,8 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
   // I am the colleague asked to help; a cover for someone away does the whole step
   const asked = holds && t.delegation?.resolved_at === null && t.delegation.kind !== "away" ? t.delegation : null;
   const mine = Object.entries(draft?.fields ?? {}).flatMap(([k, f]) => (f.by === t.task.assignee ? [k] : []));
+  const earlier = t.earlier; // issue 474
+  const sent = earlier && `Earlier answers: ${earlier.by_name}, ${timeText(earlier.at)}`;
   const [state, setState] = useState("");
   const [saver] = useState(() => {
     const send = async (values: Record<string, unknown>, version: number): Promise<SaveResult> => {
@@ -105,6 +107,17 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
           </Text>
         </Group>
       )}
+      {t.returned && (
+        <Alert title={`Sent back by ${t.returned.by_name}, ${timeText(t.returned.at)}`}>{t.returned.comment}</Alert>
+      )}
+      {earlier?.form ? (
+        <details>
+          <summary>{sent}</summary>
+          <ZmForm {...form} files={files} schema={earlier.form.schema as FormSchema} layout={earlier.form.layout as ZmFormProps["layout"]} values={earlier.values} readOnly onSubmit={async () => {}} />
+        </details>
+      ) : (
+        earlier && <Text size="sm">{earlier.latest ? "Filled in with the case's latest values" : sent}</Text>
+      )}
       {draft && <DraftFiles draft={draft} schema={t.form.schema as FormSchema} files={files} />}
       <ZmForm
         {...form}
@@ -112,8 +125,9 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
         schema={t.form.schema as FormSchema}
         layout={t.form.layout as ZmFormProps["layout"]}
         readOnly={!t.editable || waiting}
-        // a line items list seeded from the case's earlier one, to fill (S2-12), and the answers saved so far
-        values={t.editable || draft?.visible ? t.prefill : undefined}
+        // a line items list seeded from the case's earlier one, to fill (S2-12), the answers of a step that came back
+        // (issue 474), and those saved so far
+        values={t.editable || draft?.visible || earlier ? t.prefill : undefined}
         onChange={(values, before) => saver.change(values, before)}
         onSubmit={submit}
         approval={t.approval ? { reasons: t.approval.reasons } : undefined}

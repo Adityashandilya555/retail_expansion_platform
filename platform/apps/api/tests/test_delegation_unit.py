@@ -143,6 +143,7 @@ def view(
             "taskDefinitionKey": key,
             "assignee": str(assignee) if assignee else None,
         },
+        item=SimpleNamespace(item_key=None, stage="pay"),
         case=SimpleNamespace(id=uuid.uuid4(), code="SP-0001", flow="spend"),
         release=SimpleNamespace(
             workflow=approval_workflow(), forms={key: {"schema": {"properties": {"note": {}}}}}
@@ -882,6 +883,7 @@ def test_check_validates_a_submission_without_recording_it(monkeypatch: pytest.M
         release=SimpleNamespace(workflow=doc, forms={"legal_dd_checklist": {"schema": {}}}),
         case=SimpleNamespace(id=uuid.uuid4(), flow="store_launch"),
         task={"id": "t1", "taskDefinitionKey": "legal_dd_checklist"},
+        item=SimpleNamespace(item_key=None),
         form_key="legal_dd_checklist",
         form=form(doc, "legal_dd_checklist"),
     )

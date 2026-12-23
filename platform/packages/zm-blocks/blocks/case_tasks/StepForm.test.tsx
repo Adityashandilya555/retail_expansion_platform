@@ -160,3 +160,51 @@ test("a step nobody holds saves nothing and says how to", async () => {
   expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   expect(patches(calls)).toEqual([]);
 });
+
+const back = { by_name: "Ravi", at: AT, comment: "Wrong survey number" };
+
+test("a step sent back says who, when and why, and opens with its earlier answers, which are no unsaved change", async () => {
+  const calls = drawPage(page, {
+    path,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => held({ prefill: { dd_title_doc: true }, earlier: { by_name: "Asha Rao", at: AT, latest: false, form: null, values: {} }, returned: back }),
+    },
+  });
+  expect(((await titleClear()).getByRole("radio", { name: "Yes" }) as HTMLInputElement).checked).toBe(true);
+  expect(screen.getByText(/^Sent back by Ravi, /)).toBeDefined();
+  expect(screen.getByText("Wrong survey number")).toBeDefined();
+  expect(screen.getByText(/^Earlier answers: Asha Rao, /)).toBeDefined();
+  expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(patches(calls)).toEqual([]);
+  await expectNoAxeViolations(document.body);
+});
+
+test("a step that opens empty still says who sent it back", async () => {
+  drawPage(page, {
+    path,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/tasks/t-dd": () => held({ returned: back }) },
+  });
+  expect(((await titleClear()).getByRole("radio", { name: "Yes" }) as HTMLInputElement).checked).toBe(false);
+  expect(screen.getByText(/^Sent back by Ravi, /)).toBeDefined();
+  expect(screen.queryByText(/^Earlier answers/)).toBeNull();
+});
+
+test("an approver reads the round before, read-only, beside their own form", async () => {
+  const form = {
+    schema: { type: "object", properties: { note: { type: "string", title: "Survey number", "x-zm-type": "text" } } },
+    layout: [{ key: "s", title: "Before", rows: [[{ field: "note" }]] }],
+  };
+  drawPage(page, {
+    path,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => held({ earlier: { by_name: "Asha Rao", at: AT, latest: false, form, values: { note: "41/2" } } }),
+    },
+  });
+  await userEvent.setup().click(await screen.findByText(/^Earlier answers: Asha Rao, /));
+  const before = screen.getByLabelText("Survey number") as HTMLInputElement;
+  expect([before.value, before.readOnly]).toEqual(["41/2", true]);
+  expect(screen.getAllByRole("button", { name: "Submit" })).toHaveLength(1); // their own form's
+  await expectNoAxeViolations(document.body);
+});

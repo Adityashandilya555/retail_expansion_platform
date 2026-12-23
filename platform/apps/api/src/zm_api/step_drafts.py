@@ -207,15 +207,20 @@ async def _asked_for(conn: AsyncConnection, task_id: str, user_id: UUID) -> list
 
 
 async def saved_values(
-    conn: AsyncConnection, view: tasks.TaskView, user_id: UUID
+    conn: AsyncConnection,
+    view: tasks.TaskView,
+    user_id: UUID,
+    earlier: Mapping[str, Any],
 ) -> tuple[dict[str, Any], set[str]]:
-    """The answers saved so far on the step, those of its form; and which the user saved."""
+    """The answers of the step's form so far: those saved, over the `earlier` ones it opened with
+    (issue 474); and which the user saved."""
     found = await _read(conn, view.task["id"])
     if found is None or found.ended_at is not None:
-        return {}, set()
+        return dict(earlier), set()
     props = view.form["schema"].get("properties", {})
     mine = {k for k, s in found.saved.items() if s["by"] == str(user_id)}
-    return {k: v for k, v in found.values.items() if v is not None and k in props}, mine
+    now = {**earlier, **found.values}
+    return {k: v for k, v in now.items() if v is not None and k in props}, mine
 
 
 async def refuse_if_changed(conn: AsyncConnection, task_id: str, version: int) -> None:
@@ -255,8 +260,8 @@ async def add_answer(
 def visible_to(view: tasks.TaskView) -> str:
     """The step's `draft_visible_to`; an approval step follows the task it approves."""
     flow = tasks._flow(view.release.workflow, view.case.flow)
-    step = reassign._step_def(flow, view.task["taskDefinitionKey"]) if flow else None
-    return (step or {}).get("draft_visible_to") or "holder"
+    step = reassign.step_settings(flow, view.task["taskDefinitionKey"])
+    return step.get("draft_visible_to") or "holder"
 
 
 async def may_see(ctx: ClientContext, user_id: UUID, view: tasks.TaskView) -> bool:
