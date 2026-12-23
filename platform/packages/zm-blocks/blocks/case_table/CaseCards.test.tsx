@@ -87,6 +87,17 @@ test("cards show the chosen columns by name, without repeating the title or the 
   await expectNoAxeViolations();
 });
 
+test("a chosen field that reads like the title stays on the card", async () => {
+  const [site] = sampleCases;
+  if (!site) throw new Error("the fixtures have a case");
+  const pune = [{ ...site, title: "Pune", fields: { ...site.fields, site_name: "Pune", city: "Pune" } }];
+  const named = flow.start_fields.find((f) => f.type === "text")?.key;
+  expect(named).toBe("site_name");
+  drawPage(cardsPage({ columns: ["site_name", "city"], subtitle_fields: [] }), { path: "/app/sites", routes: { "GET /app/cases": () => pune }, ui });
+  await screen.findByRole("article", { name: /^MX-0001 / });
+  expect([...card("MX-0001").querySelectorAll("dt")].map((x) => x.textContent)).toEqual(["City"]);
+});
+
 test("without `columns` a card has only its own parts", async () => {
   drawPage(cardsPage(), { path: "/app/sites", routes, ui });
   await screen.findByRole("article", { name: /^MX-0001 / });
