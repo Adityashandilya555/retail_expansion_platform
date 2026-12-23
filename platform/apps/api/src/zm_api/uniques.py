@@ -759,7 +759,8 @@ async def apply(
     kept = await conn.execute(
         text(
             "delete from app.unique_values where rule = any(:r)"
-            " returning rule, fingerprint, case_id, accepted_by, accepted_reason, accepted_at"
+            " returning rule, fingerprint, case_id, accepted_by, accepted_reason, accepted_at,"
+            " accepted_submission"
         ),
         {"r": ids},
     )
@@ -779,6 +780,8 @@ async def apply(
                     "by": was.accepted_by if was else None,
                     "why": was.accepted_reason if was else None,
                     "at": was.accepted_at if was else None,
+                    # still waiting for the engine: `release` finds what it accepted by this
+                    "sub": was.accepted_submission if was else None,
                 }
             )
             first.add(h.fingerprint)
@@ -786,7 +789,8 @@ async def apply(
             await conn.execute(
                 text(
                     "insert into app.unique_values (rule, fingerprint, case_id, clash, accepted_by,"
-                    " accepted_reason, accepted_at) values (:r, :f, :c, :x, :by, :why, :at)"
+                    " accepted_reason, accepted_at, accepted_submission)"
+                    " values (:r, :f, :c, :x, :by, :why, :at, :sub)"
                 ),
                 rows,
             )
