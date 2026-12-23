@@ -246,7 +246,9 @@ def test_exactly_one_level_is_offered_and_accepted(world: World) -> None:
 
 def test_two_entries_offer_people_from_either(world: World) -> None:
     west = {"asha", "west1", "west2"}
-    assert world.listed("lead", flow="launch", typed=["zone:west"]) == ({*west, "cfo"}, None)
+    # a form has no limit on its fields, nor has what it sends
+    many = [*(f"region_{n}:" for n in range(40)), "zone:west"]
+    assert world.listed("lead", flow="launch", typed=many) == ({*west, "cfo"}, None)
     assert world.listed("lead", flow="launch", typed="zone:east") == ({"east1", "cfo"}, None)
     world.start(lead=world.id("cfo"))
     world.start(lead=world.id("west2"))
