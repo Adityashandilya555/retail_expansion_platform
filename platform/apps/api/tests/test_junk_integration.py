@@ -43,8 +43,7 @@ USERS = {"asha": 1, "boss": 2, "gail": 2, "vic": 2}
 MARKER = "Zanzibar-Quay"
 WHY = {"reason": "Opened twice by mistake"}
 GOOD: dict[str, Any] = {"delete": {"who": [{"role": "shredder"}]}}
-TWO: dict[str, Any] = {"delete": {**GOOD["delete"], "second_person": True}}
-NOT_THEM = {**TWO["delete"], "who": [{"role": "other"}]}
+NOT_THEM = {"who": [{"role": "other"}]}
 
 
 def workflow(scope: str = "all", **controls: Any) -> dict[str, Any]:
@@ -250,6 +249,17 @@ def ask(world: World, code: str, user: str = "gail", status: int = 200, typed: s
     return world.call(user, "POST", f"/app/cases/{code}/junk/delete", status, json=body)
 
 
+def agree(world: World, code: str, user: str = "vic", status: int = 200) -> Any:
+    body = {"code": code}
+    return world.call(user, "POST", f"/app/cases/{code}/junk/agree", status, json=body)
+
+
+def remove(world: World, code: str) -> None:
+    """Gail asks, Vic agrees."""
+    assert ask(world, code) == {"code": code, "state": "asked"}
+    assert agree(world, code) == {"code": code, "state": "deleting"}
+
+
 async def in_vault(world: World, bucket: Any, run: Any) -> Any:
     async with Stack() as stack:
         ctx = dataclasses.replace(await stack.ctx(world.slug), storage=bucket)
@@ -391,7 +401,7 @@ def test_a_deleted_case_leaves_one_line_and_nothing_else(world: World, bucket: B
 
     found = world.call("gail", "GET", f"/app/cases/{code}/junk/delete")
     assert (found["files"], found["comments"]) == (3, 1) and found["steps"] >= 4
-    assert ask(world, code) == {"code": code, "state": "deleting"}
+    remove(world, code)
     [row] = world.call("gail", "GET", "/app/junk/deleted")
     assert (row["code"], row["state"], row["by_name"]) == (code, "deleting", "Gail")
 
@@ -410,11 +420,12 @@ def test_a_deleted_case_leaves_one_line_and_nothing_else(world: World, bucket: B
         "flow_key": "launch",
         "reason": WHY["reason"],
         "by_user": str(world.users["gail"]),
+        "agreed_by": str(world.users["vic"]),
         "state": "done",
-        **dict.fromkeys(("case_id", "agreed_by", "instances", "error")),
+        **dict.fromkeys(("case_id", "instances", "error")),
     }
     [row] = world.call("boss", "GET", "/app/junk/deleted")
-    assert (row["state"], row["reason"], row["automatic"]) == ("done", WHY["reason"], False)
+    assert (row["state"], row["reason"], row["agreed_by_name"]) == ("done", WHY["reason"], "Vic")
     assert world.call("asha", "GET", "/app/junk/deleted") == []
     world.call("boss", "GET", f"/app/cases/{code}", 404)
     kpis._CACHE.clear()
@@ -436,7 +447,7 @@ def test_its_unique_value_is_free_only_once_it_is_gone(world: World, bucket: Buc
     code = junked(world)
     body = {"flow": "launch", "values": {"site_name": MARKER, "cost": 5}}
     world.call("asha", "POST", "/app/cases", 422, json=body)
-    ask(world, code)
+    remove(world, code)
     world.call("asha", "POST", "/app/cases", 422, json=body)
     assert carry_on(world, bucket) == {"deleted": 1}
     world.call("asha", "POST", "/app/cases", 201, json=body)
@@ -467,7 +478,8 @@ def test_who_may(world: World, bucket: Bucket) -> None:
     [row] = world.call("gail", "GET", "/app/junk")
     assert (row["can_take_out"], row["can_delete"]) == (False, True)
     ask(world, code, "gail", 422, typed="JK-0000")
-    live(world, scope="own", **TWO)  # out of the person's reach: 404, not 403
+    # out of the person's reach: 404, not 403 (a scope that changes alone isn't live yet, #573)
+    live(world, scope="own", **GOOD, junk={"admins": True})
     ask(world, code, "gail", 404)
     ask(world, code, "asha", 403)  # it is hers, but the flow doesn't name her
     live(world, **GOOD)
@@ -510,7 +522,7 @@ def test_an_import_isnt_undone_while_one_of_its_cases_is_being_deleted(
         world.users["asha"],
     )
     vault_sql("qsr", "update app.cases set import_id = %s where code = %s", batch, code)
-    ask(world, code)
+    remove(world, code)
 
     async def undo(ctx: Any) -> int:
         async with ctx.db.connect() as conn:
@@ -545,7 +557,8 @@ def test_linked_cases_out_of_reach_are_only_counted(world: World, bucket: Bucket
         *(world.users["gail"], child),
     )
     into_junk(world, child)
-    live(world, scope="own", **TWO)  # a scope that changes alone isn't live yet (#573)
+    # a scope that changes alone isn't live yet (#573)
+    live(world, scope="own", **GOOD, junk={"admins": True})
     found = world.call("gail", "GET", f"/app/cases/{child}/junk/delete")
     assert found["parent"] == {"code": None, "waiting": True}
     assert (found["children"], found["hidden_children"]) == ([], 0)
@@ -566,34 +579,31 @@ def test_whoever_covers_for_someone_doesnt_delete_for_them(world: World) -> None
         vault_sql("qsr", "delete from app.away")
 
 
-def test_a_second_person_agrees(world: World, bucket: Bucket) -> None:
-    live(world, **TWO)
+def test_nothing_is_deleted_before_someone_else_agrees(world: World, bucket: Bucket) -> None:
+    live(world, **GOOD)
     code = junked(world)
-    agree = lambda user, status=200: world.call(  # noqa: E731
-        user, "POST", f"/app/cases/{code}/junk/agree", status, json={"code": code}
-    )
-    agree("vic", 409)  # nobody asked
+    agree(world, code, "vic", 409)  # nobody asked
     assert ask(world, code)["state"] == "asked"
     assert carry_on(world, bucket) == {}  # nothing goes yet
-    agree("gail", 403)
-    agree("boss", 403)
+    agree(world, code, "gail", 403)
+    agree(world, code, "boss", 403)
     ask(world, code, "vic", 409)
     [row] = world.call("vic", "GET", "/app/junk")
     assert row["can_agree"] and not row["can_delete"] and row["asked"]["by_name"] == "Gail"
     # it lapses once the case is taken out
     world.call("boss", "POST", f"/app/cases/{code}/junk/restore", json={})
     world.call("boss", "POST", f"/app/cases/{code}/junk", json=WHY)
-    agree("vic", 409)
+    agree(world, code, "vic", 409)
     # and when whoever asked may not any more
     ask(world, code)
     gone = "update app.users set status = %s where id = %s"
     vault_sql("qsr", gone, "deactivated", world.users["gail"])
     try:
-        agree("vic", 409)
+        agree(world, code, "vic", 409)
         assert ask(world, code, "vic")["state"] == "asked"  # the request is theirs now
     finally:
         vault_sql("qsr", gone, "active", world.users["gail"])
-    assert agree("gail")["state"] == "deleting"
+    assert agree(world, code, "gail")["state"] == "deleting"
     assert carry_on(world, bucket) == {"deleted": 1}
     [row] = world.call("boss", "GET", "/app/junk/deleted")
     assert (row["by_name"], row["agreed_by_name"]) == ("Vic", "Gail")
@@ -601,14 +611,14 @@ def test_a_second_person_agrees(world: World, bucket: Bucket) -> None:
 
 def test_a_right_given_back_revives_no_request(world: World) -> None:
     """The one who asked may not delete any more, and then may again: they have to ask again."""
-    live(world, **TWO)
+    live(world, **GOOD)
     code = junked(world)
     gail = f"/app/admin/users/{world.users['gail']}"
     patch = lambda **change: world.call("boss", "PATCH", gail, json=change)  # noqa: E731
     for gone, back in (
         (lambda: patch(roles=[]), lambda: patch(roles=["shredder"])),
         (lambda: patch(status="deactivated"), lambda: patch(status="active")),
-        (lambda: live(world, delete=NOT_THEM), lambda: live(world, **TWO)),
+        (lambda: live(world, delete=NOT_THEM), lambda: live(world, **GOOD)),
     ):
         ask(world, code)
         gone()
@@ -620,7 +630,7 @@ def test_a_right_given_back_revives_no_request(world: World) -> None:
     bd = {"department": "bd", "scope": "all"}
     ask(world, code)
     patch(memberships=[{**bd, "level": 1}])
-    live(world, **TWO, junk={"admins": True})
+    live(world, **GOOD, junk={"admins": True})
     patch(memberships=[{**bd, "level": 2}])
     [row] = world.call("vic", "GET", "/app/junk")
     assert row["can_agree"] and row["asked"]["by_name"] == "Gail"
@@ -630,7 +640,7 @@ def test_nothing_touches_a_case_that_is_being_deleted(world: World, bucket: Buck
     live(world, **GOOD)
     code = junked(world)
     cid = case_id(code)
-    ask(world, code)
+    remove(world, code)
     for path in ("junk/restore", "restore", "archive", "comments", "junk", "withdraw"):
         world.call("boss", "POST", f"/app/cases/{code}/{path}", 404, json={**WHY, "body": "x"})
     world.call("boss", "GET", f"/app/cases/{code}", 404)
@@ -651,7 +661,7 @@ def test_an_engine_that_goes_away_half_way(
 ) -> None:
     live(world, **GOOD)
     code = junked(world)
-    ask(world, code)
+    remove(world, code)
 
     async def down(*_: Any, **__: Any) -> None:
         raise OperatonError("delete_history_instance", 503)
@@ -682,7 +692,7 @@ def test_a_deletion_goes_on_wherever_it_was_cut(world: World, bucket: Bucket) ->
     live(world, **GOOD)
     code = lived_in(world, bucket)
     into_junk(world, code)
-    ask(world, code)
+    remove(world, code)
 
     async def one(ctx: Any, stop: int) -> bool:
         made = 0
@@ -745,7 +755,7 @@ def test_a_waiting_parent_goes_on_and_children_stay(world: World, bucket: Bucket
     found = world.call("gail", "GET", f"/app/cases/{child}/junk/delete")
     assert found["parent"] == {"code": parent, "waiting": True}
     assert found["children"] == [] and found["hidden_children"] == 0
-    ask(world, child)
+    remove(world, child)
     assert carry_on(world, bucket) == {"deleted": 1}
 
     def goes_on() -> list[str]:
@@ -771,64 +781,6 @@ def test_a_waiting_parent_goes_on_and_children_stay(world: World, bucket: Bucket
     assert world.detail(kid)["status"] == "open"
 
 
-def test_junk_is_emptied_by_itself_only_where_it_says_so(world: World, bucket: Bucket) -> None:
-    sweep = lambda now=None: asyncio.run(  # noqa: E731
-        in_vault(world, bucket, lambda ctx: junk.sweep(ctx, now))
-    )
-    later = datetime.now(UTC) + timedelta(days=31)
-    live(world, **GOOD)
-    code = junked(world)
-    assert sweep(later) == 0
-    live(world, **TWO)
-    assert sweep(later) == 0
-    live(world, delete={**GOOD["delete"], "after_days": 30})
-    assert world.call("gail", "GET", "/app/junk")[0]["deletes_on"]
-    assert sweep() == 0 and sweep(later - timedelta(days=2)) == 0
-    # long enough in Junk, but the setting is minutes old
-    vault_sql("qsr", "update app.cases set junked_at = junked_at - interval '40 days'")
-    assert sweep() == 0
-    vault_sql("qsr", "update app.releases set published_at = published_at - interval '2 days'")
-    assert sweep() == 1 and sweep() == 0
-    assert carry_on(world, bucket) == {"deleted": 1}
-    [row] = world.call("boss", "GET", "/app/junk/deleted")
-    assert (row["code"], row["automatic"], row["by_name"]) == (code, True, None)
-
-
-def test_a_publish_meanwhile_ends_the_sweep(
-    world: World, bucket: Bucket, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Each case goes by the release that is live as it begins, and a publish waits for it."""
-    live(world, delete={**GOOD["delete"], "after_days": 30})
-    for name in ("One", "Two"):
-        junked(world, name)
-    later = datetime.now(UTC) + timedelta(days=31)
-    limits, calls = junk._limits, []
-
-    async def published_before_the_second(conn: Any, now: datetime) -> Any:
-        calls.append(now)
-        if len(calls) == 3:  # the pass itself, the first case, the second
-            await asyncio.to_thread(live, world, **GOOD)
-        return await limits(conn, now)
-
-    async def waits(ctx: Any) -> None:
-        waiting = (
-            "select count(*) from pg_stat_activity where wait_event_type = 'Lock'"
-            " and query like 'update app.releases set active = false%%'"
-        )
-        async with ctx.db.begin() as conn:
-            assert await limits(conn, later)
-            publishing = asyncio.create_task(asyncio.to_thread(live, world, **GOOD))
-            seen = lambda: vault_sql("qsr", waiting)[0][0] == 1  # noqa: E731
-            assert await asyncio.to_thread(eventually, seen)
-        await publishing
-
-    asyncio.run(in_vault(world, bucket, waits))
-    live(world, delete={**GOOD["delete"], "after_days": 30})
-    monkeypatch.setattr(junk, "_limits", published_before_the_second)
-    assert asyncio.run(in_vault(world, bucket, lambda ctx: junk.sweep(ctx, later))) == 1
-    assert vault_sql("qsr", "select count(*) from app.cases where deleting_at is null") == [(1,)]
-
-
 def test_a_case_that_changed_flow_leaves_the_sheet_it_came_from(
     world: World, bucket: Bucket
 ) -> None:
@@ -850,7 +802,7 @@ def test_a_case_that_changed_flow_leaves_the_sheet_it_came_from(
         "update app.cases set imported_ref = 'S-2', import_id = %s where code = %s",
         *(batches[0], code),
     )
-    ask(world, code)
+    remove(world, code)
     assert carry_on(world, bucket) == {"deleted": 1}
     left = dict(vault_sql("qsr", "select target, sheet_rows from app.imports"))
     assert left == {"audit": [{}], "launch": [{"ID": "S-2", "Site": "Another's"}]}
@@ -861,7 +813,7 @@ def test_an_upload_begun_before_is_waited_for(world: World, bucket: Bucket) -> N
     code = junked(world)
     add_file(world, bucket, code, f"cases/{code}/late", 1)
     vault_sql("qsr", "update app.files set status = 'pending', version = null, confirmed_at = null")
-    ask(world, code)
+    remove(world, code)
     assert carry_on(world, bucket) == {"delete_waits": 1}
     assert case_id(code)
     vault_sql(  # the guard skips a plain update

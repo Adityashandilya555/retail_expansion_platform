@@ -6077,8 +6077,6 @@ export interface components {
             hidden_children: number;
             /** @description The case whose step opened this one. */
             parent: components["schemas"]["LinkedOut"] | null;
-            /** Second Person */
-            second_person: boolean;
             /**
              * Steps
              * @description Steps done, the start form included.
@@ -6094,11 +6092,9 @@ export interface components {
              * Format: date-time
              */
             at: string;
-            /** Automatic */
-            automatic: boolean;
             /**
              * By Name
-             * @description Null: deleted by itself, or by someone who is gone.
+             * @description Null: someone who is gone.
              */
             by_name: string | null;
             /** Code */
@@ -7146,7 +7142,7 @@ export interface components {
         };
         /** JunkedOut */
         JunkedOut: {
-            /** @description A deletion that waits for a second person. */
+            /** @description A deletion that waits for someone else to agree. */
             asked: components["schemas"]["zm_api__junk__AskedOut"] | null;
             /** By Name */
             by_name: string | null;
@@ -7157,18 +7153,13 @@ export interface components {
             can_agree: boolean;
             /**
              * Can Delete
-             * @description The flow names the user, and no request waits for a second person: `POST /junk/delete`.
+             * @description The flow names the user, and nobody has asked yet: `POST /junk/delete`.
              */
             can_delete: boolean;
             /** Can Take Out */
             can_take_out: boolean;
             /** Code */
             code: string;
-            /**
-             * Deletes On
-             * @description The day it is deleted by itself, at the earliest; null: never.
-             */
-            deletes_on: string | null;
             /** Flow */
             flow: string;
             /**

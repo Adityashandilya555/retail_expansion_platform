@@ -14,7 +14,6 @@ type JunkedOut = components["schemas"]["JunkedOut"];
 type DeletedOut = components["schemas"]["DeletedOut"];
 type Act = "junk" | "out" | "delete" | "agree";
 
-const day = (at: string) => new Date(`${at}T00:00`).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 const some = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 const flowName = (ui: AppUi, key: string) => ui.flows.find((f) => f.key === key)?.name ?? key;
 
@@ -25,7 +24,7 @@ const TITLE: Record<Act, (code: string) => string> = {
   delete: (code) => `Delete ${code} for good`,
   agree: (code) => `Delete ${code} for good`,
 };
-const SEND: Record<Act, string> = { junk: "Move to Junk", out: "Take out", delete: "Delete for good", agree: "Agree and delete" };
+const SEND: Record<Act, string> = { junk: "Move to Junk", out: "Take out", delete: "Ask to delete", agree: "Agree and delete" };
 
 /** What goes, and the linked cases: read before anyone can confirm. */
 function WhatGoes({ code, children: form }: { code: string; children: ReactNode }) {
@@ -36,7 +35,7 @@ function WhatGoes({ code, children: form }: { code: string; children: ReactNode 
   });
   if (found.isPending) return <Skeleton h={120} />;
   if (found.isError) return <Alert color="red">Couldn't read what would be deleted. Close this and try again.</Alert>;
-  const { steps, files, comments, parent, children, hidden_children, second_person } = found.data;
+  const { steps, files, comments, parent, children, hidden_children } = found.data;
   const opened = [...children, ...(hidden_children > 0 ? [`${some(hidden_children, "case")} you can't see`] : [])];
   return (
     <>
@@ -52,7 +51,7 @@ function WhatGoes({ code, children: form }: { code: string; children: ReactNode 
         </Text>
       )}
       {opened.length > 0 && <Text size="sm">Cases it opened, which aren't deleted: {opened.join(", ")}.</Text>}
-      {second_person && <Text size="sm">Two people have to want this: one asks, another agrees.</Text>}
+      <Text size="sm">Two people have to want this: one asks, another agrees.</Text>
       {form}
     </>
   );
@@ -162,7 +161,6 @@ export function Junk({ ui, onDeleted }: { ui: AppUi; onDeleted: () => void }) {
         <>
           {c.reason ?? "—"}
           {c.asked && <Text size="xs">{c.asked.by_name ?? "Someone"} asked to delete it: someone else has to agree.</Text>}
-          {c.deletes_on && <Text size="xs">Deleted for good by itself from {day(c.deletes_on)}</Text>}
         </>
       ),
     },
@@ -207,7 +205,7 @@ export function Deleted({ ui }: { ui: AppUi }) {
     { key: "code", header: "Code", sortValue: (c) => c.code },
     ...(ui.flows.length > 1 ? [{ key: "flow", header: "Flow", render: (c: DeletedOut) => flowName(ui, c.flow) }] : []),
     { key: "state", header: "Status", render: (c) => <StatusPill tone={c.state === "done" ? "closed" : "warning"}>{c.state === "done" ? "Deleted" : "Being deleted"}</StatusPill> },
-    { key: "by_name", header: "By", render: (c) => (c.automatic ? "By itself" : `${c.by_name ?? "Someone who left"}${c.agreed_by_name ? `, agreed by ${c.agreed_by_name}` : ""}`) },
+    { key: "by_name", header: "By", render: (c) => `${c.by_name ?? "Someone who left"}, agreed by ${c.agreed_by_name ?? "someone who left"}` },
     { key: "at", header: "When", render: (c) => archivedAt(c.at), sortValue: (c) => c.at },
     { key: "reason", header: "Why" },
   ];

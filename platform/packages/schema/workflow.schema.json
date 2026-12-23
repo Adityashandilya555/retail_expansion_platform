@@ -1190,7 +1190,7 @@
     },
     "DeleteControl": {
       "additionalProperties": false,
-      "description": "Who may delete a case in Junk for good, with all its data (issue 556). It can't be undone.\nUnset: nobody, client admins included.",
+      "description": "Who may delete a case in Junk for good, with all its data (issue 556). It can't be undone, so\none of them asks and another agrees, each time. Unset: nobody, client admins included.",
       "properties": {
         "who": {
           "description": "A role's holders (never whoever covers for them), or a department level: that level alone,\nunless `or_above`. Client admins only if named here.",
@@ -1206,25 +1206,6 @@
           },
           "minItems": 1,
           "type": "array"
-        },
-        "second_person": {
-          "default": false,
-          "description": "Someone else of `who` must agree to each deletion.",
-          "type": "boolean"
-        },
-        "after_days": {
-          "anyOf": [
-            {
-              "maximum": 3650,
-              "minimum": 1,
-              "type": "integer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "description": "Delete a case by itself this many days after it went to Junk; null: never."
         }
       },
       "required": [

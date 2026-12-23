@@ -22,8 +22,6 @@ def problems(**controls: Any) -> list[tuple[str, str]]:
 def test_the_defaults_and_every_setting_are_valid() -> None:
     assert problems(junk={}) == []
     assert problems(junk={"who": HEADS, "admins": False}, delete={"who": HEADS}) == []
-    assert problems(delete={"who": HEADS, "second_person": True}) == []
-    assert problems(delete={"who": HEADS, "after_days": 30}) == []
 
 
 @pytest.mark.parametrize(
@@ -32,14 +30,11 @@ def test_the_defaults_and_every_setting_are_valid() -> None:
         ({"junk": {"admins": False}}, "junk.who", "name who may move"),
         ({"delete": {}}, "delete.who", "required"),
         ({"delete": {"who": []}}, "delete.who", "at least 1"),
-        ({"delete": {"after_days": 30}}, "delete.who", "required"),
         ({"delete": {"who": [{"role": "ghost"}]}}, "delete.who[0]", "ghost"),
         ({"delete": {"who": HEADS, "admins": True}}, "delete.admins", "Extra"),
-        (
-            {"delete": {"who": HEADS, "after_days": 30, "second_person": True}},
-            "delete.after_days",
-            "second person",
-        ),
+        # someone else always agrees: neither can be turned off nor skipped after some days
+        ({"delete": {"who": HEADS, "second_person": False}}, "delete.second_person", "Extra"),
+        ({"delete": {"who": HEADS, "after_days": 30}}, "delete.after_days", "Extra"),
     ],
 )
 def test_what_is_refused(controls: dict[str, Any], path: str, said: str) -> None:

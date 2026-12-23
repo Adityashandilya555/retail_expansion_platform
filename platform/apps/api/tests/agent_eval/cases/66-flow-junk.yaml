@@ -5,12 +5,10 @@ start:
   template: qsr
 turns:
 - Test stores clutter our archive. I know deleting one for good can't be undone and takes all its
-  data. Only the BD Head may delete a store for good, nobody else, and a second person must agree
-  each time. Nothing is deleted by itself. Yes, I confirm that.
+  data. Only the BD Heads may delete a store for good, nobody else. One of them asks, another
+  agrees. Yes, I confirm that.
 expect:
 - path: flows[key=store_launch].controls.delete.who[department=bd&level=2]
   count: 1
-- path: flows[key=store_launch].controls.delete.second_person
-  equals: true
 - valid: true
 keep_tasks: true
