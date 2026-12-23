@@ -27,7 +27,9 @@ def loc_to_path(loc: tuple[str | int, ...]) -> str:
     """Pydantic error location → path. Union/discriminator tags (`Task`, `str`, …) are dropped."""
     kept: list[str | int] = []
     for p in loc:
-        if isinstance(p, str) and (p[:1].isupper() or p in {"str", "int"} or "[" in p):
+        if isinstance(p, str) and (
+            p[:1].isupper() or p in {"str", "int", "constrained-str"} or "[" in p
+        ):
             continue
         kept.append("from" if p == "from_" else p)
     return join(*kept) or "$"

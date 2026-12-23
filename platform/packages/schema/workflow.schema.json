@@ -267,6 +267,9 @@
             },
             {
               "$ref": "#/$defs/RegionApprover"
+            },
+            {
+              "$ref": "#/$defs/RoleApprover"
             }
           ]
         },
@@ -606,7 +609,38 @@
       "additionalProperties": false,
       "properties": {
         "after": {
-          "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long after `from`; `PT0S`: right then."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long before the due date."
+        },
+        "from": {
+          "default": "due",
+          "description": "`due`: the task's due date, and it moves with it. `created`: when the task opened.",
+          "enum": [
+            "due",
+            "created"
+          ],
           "type": "string"
         },
         "do": {
@@ -621,7 +655,6 @@
         }
       },
       "required": [
-        "after",
         "do"
       ],
       "title": "Breach",
@@ -708,6 +741,14 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "people": {
+          "default": [],
+          "description": "People the answer says hold several department levels or roles at once (#528): only those\nthe owner stated, never guessed.",
+          "items": {
+            "$ref": "#/$defs/BriefPerson"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -716,6 +757,72 @@
         "ask"
       ],
       "title": "BriefItem",
+      "type": "object"
+    },
+    "BriefPerson": {
+      "additionalProperties": false,
+      "description": "One person who holds several positions at once, as the owner said it, e.g. \"one person\nheads Legal and Design\" (#528). The rehearsal cast and the preview studio include them.",
+      "properties": {
+        "name": {
+          "description": "What the owner calls them, e.g. \"Business admin\".",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "memberships": {
+          "default": [],
+          "description": "Their department levels, one per department.",
+          "items": {
+            "$ref": "#/$defs/BriefSeat"
+          },
+          "type": "array"
+        },
+        "roles": {
+          "default": [],
+          "description": "Keys of `org.roles` they hold.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "BriefPerson",
+      "type": "object"
+    },
+    "BriefSeat": {
+      "additionalProperties": false,
+      "description": "A department level a person the brief describes holds.",
+      "properties": {
+        "department": {
+          "description": "A key of `org.departments`.",
+          "type": "string"
+        },
+        "level": {
+          "description": "One of that department's levels.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A key of `org.regions`, when the membership is regional."
+        }
+      },
+      "required": [
+        "department",
+        "level"
+      ],
+      "title": "BriefSeat",
       "type": "object"
     },
     "Broadcast": {
@@ -1172,8 +1279,38 @@
       "additionalProperties": false,
       "properties": {
         "after": {
-          "description": "Time since the task was created.",
-          "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long after `from`; `PT0S`: right then."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long before the due date."
+        },
+        "from": {
+          "default": "due",
+          "description": "`due`: the task's due date, and it moves with it. `created`: when the task opened.",
+          "enum": [
+            "due",
+            "created"
+          ],
           "type": "string"
         },
         "to": {
@@ -1213,7 +1350,6 @@
         }
       },
       "required": [
-        "after",
         "to"
       ],
       "title": "Escalation",
@@ -2044,7 +2180,14 @@
           "anyOf": [
             {
               "items": {
-                "$ref": "#/$defs/LevelPerformer"
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/LevelPerformer"
+                  },
+                  {
+                    "$ref": "#/$defs/RolePerformer"
+                  }
+                ]
               },
               "type": "array"
             },
@@ -2053,7 +2196,7 @@
             }
           ],
           "default": null,
-          "description": "Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a\nuser in the department of an entry at its level or above. Unset: the top level of the\n`management` department; without that department, only platform owners."
+          "description": "Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a\nuser in the department of a level entry at its level or above, or a role entry's holders\n(#511). Unset: only platform owners, through the console; no department name is special."
         },
         "reassign": {
           "anyOf": [
@@ -3855,6 +3998,48 @@
       "title": "RelativeApprover",
       "type": "object"
     },
+    "Reminder": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long after `from`; `PT0S`: right then."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long before the due date."
+        },
+        "from": {
+          "default": "due",
+          "description": "`due`: the task's due date, and it moves with it. `created`: when the task opened.",
+          "enum": [
+            "due",
+            "created"
+          ],
+          "type": "string"
+        }
+      },
+      "title": "Reminder",
+      "type": "object"
+    },
     "Role": {
       "additionalProperties": false,
       "properties": {
@@ -3879,6 +4064,45 @@
           ],
           "default": null,
           "description": "Display only: the department it sits in, if any."
+        },
+        "sees": {
+          "anyOf": [
+            {
+              "enum": [
+                "own",
+                "all"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/SeesRegion"
+            },
+            {
+              "$ref": "#/$defs/SeesWhen"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Which cases its holders see (issue 510): `own`, `all`, `{region_from}` (their region's) or\n`{when}` (those meeting a condition). The widest of a person's levels and roles wins. Unset:\nthe role adds no reach. A role that sets anything but `all` limits who sees what, as a level's\n`scope` does: people with no membership and no such role then see their own cases only."
+        },
+        "may": {
+          "default": [],
+          "description": "What its holders may do to a case they see, on every flow with the control (issue 510).",
+          "items": {
+            "enum": [
+              "withdraw",
+              "hold"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "read_only": {
+          "default": false,
+          "description": "Its holders only look (issue 510): no step, flow start, control or capability names it.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -3886,6 +4110,20 @@
         "name"
       ],
       "title": "Role",
+      "type": "object"
+    },
+    "RoleApprover": {
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "description": "Issue 509: a role of `org.roles`; the step goes to `role__<key>`, whoever holds it then.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "RoleApprover",
       "type": "object"
     },
     "RolePerformer": {
@@ -4087,7 +4325,7 @@
     },
     "RuleOutputRule": {
       "additionalProperties": false,
-      "description": "An output of a rule table (#228), as the table's `rule` step set it: `{rule, output, is}`.",
+      "description": "An output of a rule table (issue 228), as its `rule` step set it: `{rule, output, is}`.",
       "properties": {
         "rule": {
           "description": "The key of a `rules` table; a `rule` step for it runs before this point.",
@@ -4439,6 +4677,73 @@
       "title": "Section",
       "type": "object"
     },
+    "SeesRegion": {
+      "additionalProperties": false,
+      "description": "The cases of the holder's region (issue 510): those whose `region_from` field holds the\nregion the client admin gave the person with the role. A holder without one sees only\ntheir own.",
+      "properties": {
+        "region_from": {
+          "description": "A `select` field whose option ids are the `org.regions` keys.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "region_from"
+      ],
+      "title": "SeesRegion",
+      "type": "object"
+    },
+    "SeesWhen": {
+      "additionalProperties": false,
+      "description": "The cases whose fields meet a typed condition (issue 510), e.g. every flagship store.",
+      "properties": {
+        "when": {
+          "description": "Over the case's latest field values: fields only, no outcome, stage or initiator.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/FieldCondition"
+            },
+            {
+              "$ref": "#/$defs/SumCondition"
+            },
+            {
+              "$ref": "#/$defs/CountCondition"
+            },
+            {
+              "$ref": "#/$defs/AllOf"
+            },
+            {
+              "$ref": "#/$defs/AnyOf"
+            },
+            {
+              "$ref": "#/$defs/NotOf"
+            },
+            {
+              "$ref": "#/$defs/InitiatorAtLeastRule"
+            },
+            {
+              "$ref": "#/$defs/InitiatorInRule"
+            },
+            {
+              "$ref": "#/$defs/OutcomeRule"
+            },
+            {
+              "$ref": "#/$defs/StageRule"
+            },
+            {
+              "$ref": "#/$defs/RuleOutputRule"
+            },
+            {
+              "$ref": "#/$defs/LegacyRule"
+            }
+          ]
+        }
+      },
+      "required": [
+        "when"
+      ],
+      "title": "SeesWhen",
+      "type": "object"
+    },
     "Sla": {
       "additionalProperties": false,
       "properties": {
@@ -4460,10 +4765,17 @@
         },
         "remind": {
           "default": [],
-          "description": "Due-soon reminders: how long before `due` the worker sends each.",
+          "description": "Reminders the worker sends: a plain duration is how long before `due`.",
           "items": {
-            "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/Reminder"
+              }
+            ]
           },
           "type": "array"
         },
@@ -4745,7 +5057,7 @@
     },
     "StageRule": {
       "additionalProperties": false,
-      "description": "A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:\nend_stage`, or a watch with `end_stage`, #392) or `skipped` (its `run_if` didn't hold).\nOnly a later stage's `run_if` reads it.",
+      "description": "A stage's result (issue 216): `completed`, `rejected` (an approval with `on_reject:\nend_stage`, or a watch with `end_stage`, issue 392) or `skipped` (its `run_if` didn't hold).\nOnly a later stage's `run_if` reads it.",
       "properties": {
         "stage": {
           "type": "string"
@@ -5775,10 +6087,10 @@
     }
   },
   "additionalProperties": false,
-  "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v6).",
+  "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v7).",
   "properties": {
     "schema_version": {
-      "const": 6,
+      "const": 7,
       "type": "integer"
     },
     "org": {

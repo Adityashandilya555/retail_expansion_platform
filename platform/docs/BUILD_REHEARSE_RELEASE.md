@@ -177,7 +177,7 @@ The page recipes in `configure.md:145-172` move into code:
 
 - `add_object_views(flow)` makes the list page (`case_table` with the Active, Awaiting me,
   Completed and Closed tabs; cards for 8 stages or fewer), the case page (`case_header`,
-  `case_fields`, `case_tasks`) and the nav item.
+  `case_fields`, `case_tasks`, and `case_comments` in the Activity tab) and the nav item.
 - `add_flow` and `import_fragment` call it, so a new flow can't arrive without its pages.
 - `add_department_page(department)` does the same for a department page.
 
