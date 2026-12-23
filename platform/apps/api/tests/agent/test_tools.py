@@ -1121,12 +1121,13 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         lambda r: [t["key"] for t in r["data"]],
         ["blank", "matrix-retail"],  # #439: qsr is a test fixture, not offered
     ),
+    ("get_procedure", {}, lambda r: "Central object" in r["text"], True),
     ("validate_draft", {}, lambda r: (r["ok"], "errors" in r), (True, False)),
     (  # #350: the template misses nothing but its proof, which a live client's Publish needs
         "next_steps",
         {},
         lambda r: (r["ok"], {g["rule"] for g in r["gaps"] if g["severity"] == "error"}),
-        (True, {"paths_proved"}),
+        (True, {"paths_proved", "brief_example"}),
     ),
     ("diff_vs_live", {}, lambda r: "site_name" in r["data"]["fields"]["added"], True),
     # #226: the unit tests have no sandbox engine; CI's integration run has one, where both pass
@@ -1533,6 +1534,12 @@ class FakeDb:
             return [(n,) for n in self.levels]
 
         yield SimpleNamespace(execute=execute)
+
+
+def own_brief(held: SimpleNamespace) -> None:
+    """The template's brief, answered by the client's owner."""
+    for item in held.doc["brief"]["items"]:
+        item["state"] = "answered"
 
 
 @pytest.fixture
@@ -5433,9 +5440,23 @@ def test_next_steps_on_a_blank_draft_with_open_brief_items_is_phase_1_asking_the
     assert [g["rule"] for g in steps["phases"][0]["gaps"]] == ["brief_open", "brief_open"]
 
 
+def test_a_templates_own_brief_stops_going_live_until_the_owner_answers(
+    held: SimpleNamespace,
+) -> None:
+    """Review of #580: the examples ship a filled brief, so nobody was ever asked."""
+    held.ctx.client.stage = "rehearsal"
+    [gap] = [g for g in call(held, "next_steps", {})["gaps"] if g["rule"] == "brief_example"]
+    assert (gap["severity"], gap["stops"], gap["tool"]) == ("warning", "release", "set_brief")
+    held.ctx.client.stage = "live"
+    assert call(held, "next_steps", {})["phase"] == 1
+    own_brief(held)
+    assert "brief_example" not in [g["rule"] for g in call(held, "next_steps", {})["gaps"]]
+
+
 def test_next_steps_for_a_flow_without_its_pages_is_phase_6_naming_add_object_views(
     held: SimpleNamespace,
 ) -> None:
+    own_brief(held)
     apps = held.doc["apps"]
     apps["pages"] = [p for p in apps["pages"] if p["key"] != "sites"]
     apps["nav"] = [n for n in apps["nav"] if n["page"] != "sites"]
@@ -5545,6 +5566,7 @@ def test_a_sandbox_that_cant_check_is_a_proof_gap_as_publish_takes_it(
 ) -> None:
     """Issue 531: it stops a live client's Proof phase; in rehearsal Publish goes on."""
     monkeypatch.setattr(sandbox, "unavailable", lambda: asyncio.sleep(0, sandbox.DOWN))
+    own_brief(held)
     held.ctx.client.stage = stage
     steps = call(held, "next_steps", {})
     [gap] = [g for g in steps["phases"][6]["gaps"] if g["rule"] == "sandbox_engine"]
@@ -5572,6 +5594,7 @@ def test_unproved_paths_are_phase_7_beside_their_scripts(
 ) -> None:
     """#353 with #354 and issue 539: in rehearsal the proof gaps stop Release only, on a live
     client Publish; `scripts` gives a skeleton for each."""
+    own_brief(held)
     held.ctx.client.stage = stage
     steps = call(held, "next_steps", {})
     proof = steps["phases"][6]

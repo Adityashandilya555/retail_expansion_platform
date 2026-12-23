@@ -403,7 +403,7 @@ async def of_draft(ctx: ClientContext, doc: Any, sha: str) -> list[Check]:
     show. A client admin's private copy (`ctx.working`) is never published, so only what the
     document itself says counts, without the brief it doesn't show."""
     if ctx.working is not None:
-        gaps = [g for g in coverage(_read(doc)[0]) if g.rule != "brief_empty"]
+        gaps = [g for g in coverage(_read(doc)[0]) if not g.rule.startswith("brief_")]
         return decide(gaps, Kept(), "live")
     stage = ctx.client.stage
     found = _invalid(await drafts.findings(ctx))

@@ -25,6 +25,7 @@ from .test_tools import (  # noqa: F401 (held: the fixture)
     call,
     dept,
     held,
+    own_brief,
     refused,
     sent,
     sha,
@@ -240,6 +241,7 @@ def empty_stage(state: SimpleNamespace) -> None:
 def test_an_empty_stage_is_saved_and_next_steps_stops_at_the_steps_phase(
     held: SimpleNamespace,
 ) -> None:
+    own_brief(held)
     empty_stage(held)
     assert stage(held.doc, "fitout")["tasks"] == []
     found = call(held, "next_steps", {})
@@ -260,6 +262,7 @@ def test_an_empty_stage_is_saved_and_next_steps_stops_at_the_steps_phase(
 
 
 def test_a_flow_with_no_stage_is_saved_and_stops_the_steps_phase(held: SimpleNamespace) -> None:
+    own_brief(held)
     args = {
         **{"key": "vendor", "name": "Vendors", "case_label": "Vendor", "icon": "flag"},
         **{"case_label_plural": "Vendors", "case_code": "VN-{seq:4}", "start_form": "vendor"},

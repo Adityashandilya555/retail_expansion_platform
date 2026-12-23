@@ -9,7 +9,8 @@ and those that see and start a client's setup (`zm_api.client_setup`, issue 559)
 through `agent.tools.call` as the dock's do, with the same validation, change log (its `tool` is
 `mcp:<tool>`, its author the owner) and undo. There is no publish tool:
 publishing stays a person's click in the console (PRODUCT.md). Resources are the read-only
-catalogues the tools pick from: field types, layouts, blocks and the starter templates.
+catalogues the tools pick from: field types, layouts, blocks and the starter templates, and the
+guided setup procedure (`zm_api.procedure`), which the first tool results name with its version.
 """
 
 import json
@@ -34,6 +35,7 @@ from zm_api import (
     mcp_oauth,
     mcp_prompts,
     owner_tokens,
+    procedure,
     releases,
     settings,
     templates,
@@ -171,7 +173,8 @@ async def list_clients(request: Request) -> dict[str, Any]:
     said = f"{len(found)} clients"
     if waiting:
         said += f", {len(waiting)} more proposed: they don't exist until an owner confirms them"
-    return {"ok": True, "summary": said, "data": found, "proposed": waiting}
+    return {"ok": True, "summary": said, "data": found, "proposed": waiting,
+            "procedure": procedure.named()}  # fmt: skip
 
 
 async def client_context(request: Request, client_id: Any) -> ClientContext:
@@ -245,12 +248,19 @@ async def propose_import_mapping(ctx: ClientContext, args: dict[str, Any]) -> di
 # --- resources -----------------------------------------------------------------------------------
 
 _JSON = "application/json"
+_MARKDOWN = "text/markdown"
 
 
 def _resources() -> dict[str, tuple[str, Any]]:
-    """uri → (description, contents), from the catalogues the tools read."""
+    """uri → (description, contents), from the catalogues the tools read; the procedure is text,
+    the others JSON."""
     ui = catalogue.load()
     found: dict[str, tuple[str, Any]] = {
+        procedure.URI: (
+            f"The guided setup procedure, version {procedure.version()}: read it before setting"
+            " a client up. The get_procedure tool answers the same text.",
+            procedure.text(),
+        ),
         "zm://field-types": (
             "The field types a field can have, each with whether the app can fill it yet.",
             [{"type": t, "v1_renders": t in drafts.FILLABLE} for t in get_args(FieldType)],
@@ -264,6 +274,10 @@ def _resources() -> dict[str, tuple[str, Any]]:
     for t in templates.load_templates():
         found[f"zm://templates/{t.key}"] = (f"Starter template: {t.name}", t.workflow)
     return found
+
+
+def _mime(contents: Any) -> str:
+    return _MARKDOWN if isinstance(contents, str) else _JSON
 
 
 # --- the server ----------------------------------------------------------------------------------
@@ -289,8 +303,8 @@ async def _on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.
 
 async def _on_list_resources(ctx: Any, _params: Any) -> types.ListResourcesResult:
     found = [
-        types.Resource(uri=uri, name=uri.removeprefix("zm://"), description=d, mime_type=_JSON)
-        for uri, (d, _) in _resources().items()
+        types.Resource(uri=uri, name=uri.removeprefix("zm://"), description=d, mime_type=_mime(c))
+        for uri, (d, c) in _resources().items()
     ]
     return types.ListResourcesResult(resources=found)
 
@@ -301,7 +315,8 @@ async def _on_read_resource(
     found = _resources().get(str(params.uri))
     if found is None:
         raise ValueError(f"No resource {params.uri}")
-    body = types.TextResourceContents(uri=params.uri, mime_type=_JSON, text=json.dumps(found[1]))
+    said = found[1] if isinstance(found[1], str) else json.dumps(found[1])
+    body = types.TextResourceContents(uri=params.uri, mime_type=_mime(found[1]), text=said)
     return types.ReadResourceResult(contents=[body])
 
 

@@ -2,9 +2,11 @@
   "schema_version": 7,
   "brief": {
     "items": [
-      {"id": "case", "part": "objects", "ask": "What is a case, and what names it?", "state": "default", "answer": "One piece of work, named by its title."},
-      {"id": "starter", "part": "actors", "ask": "Who starts a case?", "state": "default", "answer": "Anyone in Admin."},
-      {"id": "stages", "part": "lifecycle", "ask": "Which stages does it go through?", "state": "default", "answer": "One stage, Work, with one step."}
+      {"id": "central_name", "part": "central_object", "ask": "What is one case about, and what do you call it?", "state": "example", "answer": "A case: one piece of work."},
+      {"id": "central_start", "part": "central_object", "ask": "Which details are filled in when a case is started, and which one names it?", "state": "example", "answer": "Its title."},
+      {"id": "central_unique", "part": "central_object", "ask": "Which of its details may no two cases share?", "state": "example", "answer": "None."},
+      {"id": "org_departments", "part": "organisation", "ask": "Which departments work on a case, and what are their levels?", "state": "example", "answer": "Admin, with one level."},
+      {"id": "org_starters", "part": "organisation", "ask": "Which department and level start a case?", "state": "example", "answer": "Anyone in Admin."}
     ]
   },
   "org": {

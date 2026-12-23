@@ -24,11 +24,11 @@ def case(cid: str) -> ev.Case:
 
 
 def test_the_cases_cover_the_areas_the_issue_names() -> None:
-    assert [int(c.id[:2]) for c in CASES] == list(range(1, 63))
+    assert [int(c.id[:2]) for c in CASES] == list(range(1, 67))
     counts = {a: sum(c.area == a for c in CASES) for a in ev.AREAS}
     assert counts == {
         "org": 6,
-        "flow": 22,
+        "flow": 26,
         "approvals": 11,
         "forms": 8,
         "ui": 6,
@@ -241,6 +241,15 @@ def checked_case(tmp_path: Path) -> ev.Case:
     return ev.load_case(tmp_path / "x.yaml")
 
 
+def test_saved_counts_the_changes_a_draft_was_saved_with() -> None:
+    c = ev.Case("63-x", "flow", "configure", {"template": "blank"}, ["Hi"], [{"saved": 2}])
+    start = ev.start_doc(c)
+    assert ev.grade(c, start, ev.Outcome(start, ["apply_batch", "undo"], "")) == []
+    assert ev.grade(c, start, ev.Outcome(start, ["apply_batch"] * 3, "")) == [
+        "saved <= 2: 3 saved changes"
+    ]
+
+
 def test_checked_counts_distinct_matching_paths_of_its_kind(tmp_path: Path) -> None:
     """Issue 390: what the agent proved on the final draft, from its sandbox records."""
     c = checked_case(tmp_path)
@@ -339,13 +348,19 @@ def test_a_case_resumes_its_session_for_each_turn_and_sums_the_cost() -> None:
     assert "`pilot-local`" in first and c.turns[0] in first and none is None
     assert (second, session) == (c.turns[1], "s1")
     assert result.cost == 1.0 and result.tokens["cache_read"] == 200
+    assert result.saved == 1  # issue 229: what the client's draft was saved with
+    report = ev.summary([result, ev.Result(c, [], not_run="no time")], [])
+    assert "Saved changes: 1;" in report and f"| {c.id} | templates | pass | 1 | $1.00 |" in report
+    assert f"| {c.id} | templates | not run | - |" in report
 
 
 def test_a_claude_error_fails_the_case_without_grading() -> None:
     c = case("26-ui-kpi-strip")
     claude = FakeClaude(answer("", is_error=True, subtype="error_max_turns"))
-    result = asyncio.run(ev.run_case(c, FakeVault(), ev.ClaudeCode(claude), "pilot-local"))  # type: ignore[arg-type]
+    vault = FakeVault(used=["add_field", "add_task"])  # an earlier turn's
+    result = asyncio.run(ev.run_case(c, vault, ev.ClaudeCode(claude), "pilot-local"))  # type: ignore[arg-type]
     assert not result.passed and result.error and "error_max_turns" in result.error
+    assert result.saved == 2 and "Saved changes: 2;" in ev.summary([result], [])
 
 
 def test_a_draft_the_checks_cant_read_fails_that_case_only() -> None:
@@ -416,7 +431,7 @@ def test_past_the_cost_cap_no_case_starts_and_the_rest_are_not_run(
     assert results[2].not_run == "cost cap $10.00 reached ($12.00 spent)"
     report = ev.summary(results, [])
     assert "2/3 passed" in report and "1 not run" in report
-    assert f"| {cs[2].id} | ui | not run | $0.00 | cost cap $10.00" in report
+    assert f"| {cs[2].id} | ui | not run | - | $0.00 | cost cap $10.00" in report
 
 
 def test_a_baseline_case_isnt_run_again_past_the_cost_cap(
@@ -476,7 +491,7 @@ def test_each_result_reaches_the_report_and_the_job_summary_as_it_finishes(
     report = ev.Report(ev.DOCK_COST, 2)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(ev.run_all([first, second], set(), args(tmp_path), "t", report))
-    assert f"| {first.id} | approvals | pass | $0.50 |" in seen[0]
+    assert f"| {first.id} | approvals | pass | - | $0.50 |" in seen[0]
     assert "**1/1 passed (100%) so far**" in seen[0] and "1 still to run" in seen[0]
     assert job.read_text() == "earlier step\n" + seen[0]
 

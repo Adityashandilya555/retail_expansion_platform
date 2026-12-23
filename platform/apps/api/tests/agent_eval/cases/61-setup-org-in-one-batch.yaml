@@ -6,6 +6,7 @@ start:
 turns:
 - |-
   Keep the blank template. Set up only the organisation for now, nothing else: the process comes later.
+  A case will be a Store opening, started with its name, which names it; nothing in it has to be unique.
   Departments: Stores (Store Manager, Area Manager), Procurement (Buyer, Procurement Head), Finance
   (Accountant, Finance Controller), Legal (Legal Executive, Legal Head), Projects (Site Engineer,
   Project Head). Roles: CFO in Finance and Company Secretary in Legal. Also add a stage "Fit-out" for

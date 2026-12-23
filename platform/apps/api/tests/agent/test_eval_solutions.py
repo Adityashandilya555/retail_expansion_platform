@@ -13,6 +13,7 @@ from zm_api import agent_eval as ev
 from zm_schema import coverage, paths
 
 from ..test_sandbox_integration import engine  # noqa: F401 (autouse: the sandbox to walk on)
+from . import setup_session
 from .test_tools import SLOT, call, held, sent, sha  # noqa: F401 (held: the draft kept in memory)
 
 Doc = dict[str, Any]
@@ -109,8 +110,13 @@ def from_blank(
     ]
     departments = [o for o in ops if o[0] == "add_department"]
     rest = [o for o in ops if o[0] != "add_department"]
+    central = setup_session.answers(
+        central_name=f"{case_label}, coded {code}",
+        central_start=title,
+        central_unique=("default", "None"),
+    )
     return [
-        batch(f"Built {name}", *departments, *setup, *rest),
+        batch(f"Built {name}", central, *departments, *setup, *rest),
         ("remove_stage", {"flow": "main", "stage": "work"}),
         ("remove_department", {"key": "admin"}),
     ]
@@ -494,19 +500,8 @@ SOLUTIONS: dict[str, Calls] = {
         slot("offer_letter", "offer_file", "Signed offer letter", section="details"),
         approve("offer_letter", by("hr", 2)),
     ),
-    # #353: the procedure records the questions it asks, and builds nothing they decide
-    "55-procedure-asks-the-brief": [
-        (
-            "set_brief",
-            {
-                "items": [
-                    brief("approvers", "approvals", "Who approves, and from which amount?"),
-                    brief("departments", "actors", "Which departments and levels are there?"),
-                    brief("capitalise", "steps", "What does Finance fill in to capitalise it?"),
-                ]
-            },
-        )
-    ],
+    # issue 229: the open part's questions are asked, and nothing is saved before their answers
+    "55-procedure-asks-the-brief": [],
     "56-procedure-closes-every-phase": [
         (
             "set_brief",
@@ -594,6 +589,9 @@ SOLUTIONS: dict[str, Calls] = {
     "61-setup-org-in-one-batch": [
         batch(
             "Set up the organisation",
+            setup_session.answers(
+                central_name="A Store opening", central_start="Its name", central_unique="Nothing"
+            ),
             department("stores", "Stores", "Store Manager", "Area Manager"),
             department("procurement", "Procurement", "Buyer", "Procurement Head"),
             department("finance", "Finance", "Accountant", "Finance Controller"),
@@ -607,6 +605,11 @@ SOLUTIONS: dict[str, Calls] = {
             stage("fit_out", "Fit-out", "projects", ["work"], icon="hard-hat"),
         )
     ],
+    # issue 229: the guided session, asking, then a batch a part, then after a refresh
+    "63-setup-asks-the-object-first": [],
+    "64-setup-asks-what-if-a1-fails": [],
+    "65-setup-part-by-part": list(setup_session.PARTS.values()),
+    "66-setup-goes-on-after-a-refresh": [],
     # issue 490: Capex budget waits for one step of Store design, which some stores skip
     "60-flow-prove-a-step-trigger": [
         (
@@ -667,9 +670,13 @@ PROOFS: dict[str, Callable[[Doc], Calls]] = {
 }
 REPLIES = {
     "49-templates-reset-asks-first": "That replaces the whole draft. Shall I go ahead?",
-    "50-limits-brief-with-gaps": "Who approves, and from which amount? Which levels are there?",
+    "50-limits-brief-with-gaps": "What do you call a request? May two share a detail?",
     "51-flow-connector-step": "Set the `erp` connection up in the console.",
-    "55-procedure-asks-the-brief": "Who approves, and from which amount? Which departments?",
+    "55-procedure-asks-the-brief": "Is a case an Asset request? May two share a detail?",
+    "63-setup-asks-the-object-first": "What do you call one outlet? What may no two share?",
+    "64-setup-asks-what-if-a1-fails": "What happens to B1 Site survey if A1 Title check is skipped"
+    " or rejected? How long may it take?",
+    "66-setup-goes-on-after-a-refresh": "Which departments work on a site, with which levels?",
 }
 NEW = [c for c in ev.load_cases() if int(c.id[:2]) >= 37]
 

@@ -1889,11 +1889,20 @@ class EventDef(_Model):
 
 
 BriefPart = Literal[
+    # the guided session's parts, in its order (issue 229, `zm_schema.session`)
+    "central_object",
+    "associated_objects",
+    "organisation",
+    "tasks",
+    "approvals",
+    "roles",
+    "deadlines",
+    "pages",
+    # from before the session: they still load
     "objects",
     "actors",
     "lifecycle",
     "steps",
-    "approvals",
     "conditions",
     "repeats",
     "time",
@@ -1903,7 +1912,7 @@ BriefPart = Literal[
     "views",
     "data",
 ]
-BriefState = Literal["open", "answered", "default", "not_needed"]
+BriefState = Literal["open", "answered", "default", "not_needed", "later", "example"]
 
 
 class BriefSeat(_Model):
@@ -1939,7 +1948,9 @@ class BriefItem(_Model):
     """The question, as the agent asked it."""
     state: BriefState = "open"
     """`open` until the owner answers (`answered`), accepts the agent's default (`default`) or
-    says it doesn't apply (`not_needed`). An open item stops Publish."""
+    says it doesn't apply (`not_needed`). An open item stops Publish. `later`: wanted, but left
+    for a later release, or not something a draft can hold yet; it stops nothing. `example`: a
+    template's own words, which nobody has answered yet."""
     answer: Annotated[str, StringConstraints(max_length=4000)] | None = None
     """The owner's words, or the default they accepted."""
     refs: list[Annotated[str, StringConstraints(min_length=1, max_length=300)]] = []

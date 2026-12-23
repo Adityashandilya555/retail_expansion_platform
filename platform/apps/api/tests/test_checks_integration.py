@@ -44,6 +44,8 @@ class Site:
     def __init__(self, http: TestClient, client_id: uuid.UUID, slug: str, owner: uuid.UUID) -> None:
         self.http, self.id, self.slug = http, client_id, slug
         self.doc = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == "qsr"))
+        for item in self.doc["brief"]["items"]:  # else its answers are still the template's
+            item["state"] = "answered"
         self.auth = bearer(token("owner", client=None, sub=str(owner)))
         self.save()
 

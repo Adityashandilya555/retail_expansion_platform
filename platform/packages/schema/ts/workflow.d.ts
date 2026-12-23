@@ -2376,11 +2376,18 @@ export interface BriefItem {
    * Which part of the process the question is about.
    */
   part:
+    | "central_object"
+    | "associated_objects"
+    | "organisation"
+    | "tasks"
+    | "approvals"
+    | "roles"
+    | "deadlines"
+    | "pages"
     | "objects"
     | "actors"
     | "lifecycle"
     | "steps"
-    | "approvals"
     | "conditions"
     | "repeats"
     | "time"
@@ -2395,9 +2402,11 @@ export interface BriefItem {
   ask: string;
   /**
    * `open` until the owner answers (`answered`), accepts the agent's default (`default`) or
-   * says it doesn't apply (`not_needed`). An open item stops Publish.
+   * says it doesn't apply (`not_needed`). An open item stops Publish. `later`: wanted, but left
+   * for a later release, or not something a draft can hold yet; it stops nothing. `example`: a
+   * template's own words, which nobody has answered yet.
    */
-  state?: "open" | "answered" | "default" | "not_needed";
+  state?: "open" | "answered" | "default" | "not_needed" | "later" | "example";
   /**
    * The owner's words, or the default they accepted.
    */
