@@ -968,8 +968,6 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "junk": None,
             "delete": {
                 "who": [{"department": "bd", "level": 2, "or_above": True}],
-                "second_person": True,
-                "after_days": None,
             },
             "owner_confirmed": True,
         },
@@ -977,7 +975,6 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {
             "delete": {
                 "who": [{"department": "bd", "level": 2, "or_above": True}],
-                "second_person": True,
             }
         },
     ),
@@ -5796,7 +5793,7 @@ def test_who_may_archive_and_who_may_close_keep_one_another() -> None:
         "archive": None,
         "restore": {"who": [{"role": "cfo"}], "admins": False, "when": None},
     }
-    cfo = {"who": [{"role": "cfo"}], "second_person": False, "after_days": None}
+    cfo = {"who": [{"role": "cfo"}]}
     junk = {"flow": "f", "junk": None, "delete": cfo, "owner_confirmed": True}
     for name, args in (
         ("set_junk", junk),
@@ -5810,7 +5807,7 @@ def test_who_may_archive_and_who_may_close_keep_one_another() -> None:
     assert doc["flows"][0]["controls"] == {
         "close": {"who": [{"role": "cfo"}]},
         "restore": {"who": [{"role": "cfo"}], "admins": False},
-        "delete": {"who": [{"role": "cfo"}], "second_person": False},
+        "delete": {"who": [{"role": "cfo"}]},
     }
     off = {"flow": "f", "archive": None, "restore": None}
     tool = tools.TOOLS["set_archiving"]
@@ -5826,7 +5823,7 @@ def test_naming_who_deletes_needs_the_owners_word_and_a_client_never_does() -> N
 
     tool = tools.TOOLS["set_junk"]
     assert tool.edit is not None
-    cfo = {"who": [{"role": "cfo"}], "second_person": True, "after_days": None}
+    cfo = {"who": [{"role": "cfo"}]}
     args = {"draft_sha256": "0" * 64, "flow": "f", "junk": None, "owner_confirmed": False}
     doc: dict[str, Any] = {"flows": [{"key": "f"}]}
     with pytest.raises(UnprocessableContent, match="can't be undone"):

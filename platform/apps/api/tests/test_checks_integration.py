@@ -177,9 +177,8 @@ def test_a_rehearsal_publishes_unproved_and_release_stops_until_proved_or_passed
     # the rest is issue 542's (`test_ready_integration`)
     assert "checks.paths_proved" in {e["path"] for e in refused["errors"]}
     assert s.call("GET", "")["stage"] == "rehearsal"
-    for rule in ("rehearsal_case", "real_person"):
-        said = {"mode": "warn", "reason": "Not tested here"}
-        s.call("PUT", f"/checks/{rule}/setting", 204, json=said)
+    said = {"mode": "warn", "reason": "Not tested here"}
+    s.call("PUT", "/checks/rehearsal_case/setting", 204, json=said)
     # what the draft proves since holds for its release: they compile alike
     s.prove(but=REJECT)
     [problem] = s.stopping("release")["paths_proved"]["problems"]
@@ -190,7 +189,6 @@ def test_a_rehearsal_publishes_unproved_and_release_stops_until_proved_or_passed
     assert set(log) == {
         ("release", "paths_proved", "Seen in the workshop"),
         ("release", "rehearsal_case", "Set to warn: Not tested here"),
-        ("release", "real_person", "Set to warn: Not tested here"),
     }
 
 
@@ -255,8 +253,8 @@ def test_a_step_waits_for_its_connection_to_be_set_and_tested(
 
     warned = s.call("POST", "/publish")["warnings"]
     assert any("'erp' isn't set up" in w and "Create vendor" in w for w in warned)
-    for rule in ("rehearsal_case", "real_person"):  # what Release asks besides (issue 542)
-        s.pass_(rule, "Not what is tested here", "release")
+    # what Release asks besides (issue 542)
+    s.pass_("rehearsal_case", "Not what is tested here", "release")
     refused("connection_unset", "isn't set up")
     s.call("POST", "/connections/erp/test", 404)
 

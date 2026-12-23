@@ -350,16 +350,12 @@ class JunkControl(_Model):
 
 
 class DeleteControl(_Model):
-    """Who may delete a case in Junk for good, with all its data (issue 556). It can't be undone.
-    Unset: nobody, client admins included."""
+    """Who may delete a case in Junk for good, with all its data (issue 556). It can't be undone, so
+    one of them asks and another agrees, each time. Unset: nobody, client admins included."""
 
     who: list[PolicyPerformer] = Field(min_length=1)
     """A role's holders (never whoever covers for them), or a department level: that level alone,
     unless `or_above`. Client admins only if named here."""
-    second_person: bool = False
-    """Someone else of `who` must agree to each deletion."""
-    after_days: Annotated[int, Field(ge=1, le=3650)] | None = None
-    """Delete a case by itself this many days after it went to Junk; null: never."""
 
 
 class FlowControls(_Model):

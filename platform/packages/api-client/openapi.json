@@ -3878,10 +3878,6 @@
             ],
             "description": "The case whose step opened this one."
           },
-          "second_person": {
-            "title": "Second Person",
-            "type": "boolean"
-          },
           "steps": {
             "description": "Steps done, the start form included.",
             "title": "Steps",
@@ -3894,8 +3890,7 @@
           "comments",
           "parent",
           "children",
-          "hidden_children",
-          "second_person"
+          "hidden_children"
         ],
         "title": "DeletePreview",
         "type": "object"
@@ -3918,10 +3913,6 @@
             "title": "At",
             "type": "string"
           },
-          "automatic": {
-            "title": "Automatic",
-            "type": "boolean"
-          },
           "by_name": {
             "anyOf": [
               {
@@ -3931,7 +3922,7 @@
                 "type": "null"
               }
             ],
-            "description": "Null: deleted by itself, or by someone who is gone.",
+            "description": "Null: someone who is gone.",
             "title": "By Name"
           },
           "code": {
@@ -3963,7 +3954,6 @@
           "at",
           "by_name",
           "agreed_by_name",
-          "automatic",
           "reason"
         ],
         "title": "DeletedOut",
@@ -6581,7 +6571,7 @@
                 "type": "null"
               }
             ],
-            "description": "A deletion that waits for a second person."
+            "description": "A deletion that waits for someone else to agree."
           },
           "by_name": {
             "anyOf": [
@@ -6600,7 +6590,7 @@
             "type": "boolean"
           },
           "can_delete": {
-            "description": "The flow names the user, and no request waits for a second person: `POST /junk/delete`.",
+            "description": "The flow names the user, and nobody has asked yet: `POST /junk/delete`.",
             "title": "Can Delete",
             "type": "boolean"
           },
@@ -6611,19 +6601,6 @@
           "code": {
             "title": "Code",
             "type": "string"
-          },
-          "deletes_on": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The day it is deleted by itself, at the earliest; null: never.",
-            "title": "Deletes On"
           },
           "flow": {
             "title": "Flow",
@@ -6673,8 +6650,7 @@
           "can_take_out",
           "can_delete",
           "can_agree",
-          "asked",
-          "deletes_on"
+          "asked"
         ],
         "title": "JunkedOut",
         "type": "object"

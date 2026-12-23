@@ -7,23 +7,23 @@ Who may is the live release's `controls.junk` (unset: client admins) and `contro
 nobody, client admins included). `may_delete` never reads the archive's client-admin default, and a
 role counts for its own holders only, not for whoever covers for them.
 
-A deletion is one row of `app.case_deletions`: `asked` while a second person has to agree, then
-`deleting`, then `done`, the one line that stays. `_begin` stores `deleting_at` before anything is
-removed: from there the case is gone for everybody (`tasks._cases_by_code`), a trigger skips every
-write to it (0058), and only `carry_on` (the worker's) works on it, again and again until all is
-gone. Each part can be repeated; what the next one needs to find its share goes last: the engine
-(whose instance ids are written down first), the files, and at last the case's row, whose going
-takes every table with it, frees its unique values, and leaves the line.
+A deletion is one row of `app.case_deletions`: `asked` until someone else the flow names agrees,
+then `deleting`, then `done`, the one line that stays. Nothing is deleted without that second
+person. `_begin` stores `deleting_at` before anything is removed: from there the case is gone for
+everybody (`tasks._cases_by_code`), a trigger skips every write to it (0058), and only `carry_on`
+(the worker's) works on it, again and again until all is gone. Each part can be repeated; what the
+next one needs to find its share goes last: the engine (whose instance ids are written down first),
+the files, and at last the case's row, whose going takes every table with it, frees its unique
+values, and leaves the line.
 """
 
 import asyncio
 import logging
 from collections import Counter
 from collections.abc import Mapping
-from datetime import UTC, date, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
-from zoneinfo import ZoneInfo
 
 from fastapi import Response
 from pydantic import BaseModel, ConfigDict
@@ -34,7 +34,6 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import archives, case_controls, cases, endings, imports, releases, start_rules, tasks
 from zm_api.context import ClientContext, ClientCtx, UserId, client_router
 from zm_api.errors import ApiError, Conflict, Forbidden, NotFound, UnprocessableContent
-from zm_schema.locale import timezone_of
 
 _log = logging.getLogger(__name__)
 
@@ -43,10 +42,6 @@ CANT_DELETE = "You can't delete this case"
 SELF_GRANT = "You can't give yourself the right to delete cases for good: ask another client admin"
 UPLOADS = timedelta(hours=2, minutes=5)
 """A signed upload URL works that long (hosted Storage): a file may still land until then."""
-GRACE = timedelta(days=1)
-"""The least time between a publish that lets cases be deleted by themselves and the first one."""
-SWEEP = 50
-"""Cases one automatic pass deletes at most."""
 
 
 # --- who may (pure) ------------------------------------------------------------------------------
@@ -207,7 +202,6 @@ class DeletePreview(BaseModel):
     """The cases its own steps opened: they are not deleted."""
     hidden_children: int
     """More of them, that the user can't see."""
-    second_person: bool
 
 
 class DeleteIn(BaseModel):
@@ -228,21 +222,19 @@ class DeleteOut(BaseModel):
     state: Literal["asked", "deleting"]
 
 
-async def _may(
-    ctx: ClientContext, user_id: UUID, code: str
-) -> tuple[tasks.Case, Mapping[str, Any]]:
-    """The case and its flow's `controls.delete`, for someone it names: 404 before 403."""
+async def _may(ctx: ClientContext, user_id: UUID, code: str) -> tasks.Case:
+    """The case, for someone its flow's `controls.delete` names: 404 before 403."""
     case, who = await _in(ctx, user_id, code)
     async with ctx.db.connect() as conn:
         rules = await archives._rules(conn, case)
     if not may_delete(rules, case.flow, who):
         raise Forbidden(CANT_DELETE)
-    return case, archives.control(rules, case.flow, "delete")
+    return case
 
 
 async def preview(ctx: ClientContext, user_id: UUID, code: str) -> DeletePreview:
     """What deleting the case would remove; changes nothing."""
-    case, rule = await _may(ctx, user_id, code)
+    case = await _may(ctx, user_id, code)
     if case.junked_at is None:
         raise Conflict(NOT_IN_JUNK)
     async with ctx.db.connect() as conn:
@@ -282,7 +274,6 @@ async def preview(ctx: ClientContext, user_id: UUID, code: str) -> DeletePreview
         and LinkedOut(code=above.code if above.code in seen else None, waiting=above.waiting),
         children=[r.code for r in links if r.own and r.code in seen],
         hidden_children=sum(r.own and r.code not in seen for r in links),
-        second_person=bool(rule.get("second_person")),
     )
 
 
@@ -292,19 +283,16 @@ def _typed(typed: str, code: str) -> None:
 
 
 async def delete(ctx: ClientContext, user_id: UUID, code: str, body: DeleteIn) -> DeleteOut:
-    """Delete a case in Junk for good, or ask for it where a second person must agree."""
-    case, _ = await _may(ctx, user_id, code)
+    """Ask to delete a case in Junk for good; nothing goes before someone else agrees."""
+    await _may(ctx, user_id, code)
     _typed(body.code, code)
-    result = await _result(ctx, case)
     async with ctx.db.begin() as conn:
         case = await _junked(conn, code)
-        rule = await _rule(conn, case, user_id)
-        if not rule:  # taken away meanwhile
+        if not await _named(conn, case, user_id):  # taken away meanwhile
             raise Forbidden(CANT_DELETE)
         asked = await _asked(conn, case)
-        second = bool(rule.get("second_person"))
         # someone else's request stands while they may still ask; without them it would block
-        if second and asked and asked != user_id and await _rule(conn, case, asked):
+        if asked and asked != user_id and await _named(conn, case, asked):
             raise Conflict("Someone has asked to delete this case: agree to it instead")
         await conn.execute(
             text(
@@ -314,26 +302,24 @@ async def delete(ctx: ClientContext, user_id: UUID, code: str, body: DeleteIn) -
             ),
             {"c": case.id, "code": code, "f": case.flow, "r": body.reason, "u": user_id},
         )
-        if not second:
-            await _begin(conn, case, None, result)
-    return DeleteOut(code=code, state="asked" if second else "deleting")
+    return DeleteOut(code=code, state="asked")
 
 
 async def agree(ctx: ClientContext, user_id: UUID, code: str, body: AgreeIn) -> DeleteOut:
     """The second person: someone else the flow names, while the one who asked still may."""
-    case, _ = await _may(ctx, user_id, code)
+    case = await _may(ctx, user_id, code)
     _typed(body.code, code)
     result = await _result(ctx, case)
     async with ctx.db.begin() as conn:
         case = await _junked(conn, code)
-        if not await _rule(conn, case, user_id):
+        if not await _named(conn, case, user_id):
             raise Forbidden(CANT_DELETE)
         asked = await _asked(conn, case)
         if asked is None:
             raise Conflict("Nobody has asked to delete this case")
         if asked == user_id:
             raise Forbidden("Someone else has to agree: you asked for it")
-        if not await _rule(conn, case, asked):
+        if not await _named(conn, case, asked):
             raise Conflict("Whoever asked may not delete it any more: ask for it yourself")
         await _begin(conn, case, user_id, result)
     return DeleteOut(code=code, state="deleting")
@@ -361,16 +347,13 @@ async def _asked(conn: AsyncConnection, case: tasks.Case) -> UUID | None:
     return found.scalar_one_or_none()
 
 
-async def _rule(conn: AsyncConnection, case: tasks.Case, user_id: UUID) -> Mapping[str, Any] | None:
-    """The flow's `controls.delete` as it is now, if the person may delete the case."""
+async def _named(conn: AsyncConnection, case: tasks.Case, user_id: UUID) -> bool:
+    """Whether the person may delete the case, by the rules as they are now."""
     try:
         who = await archives.actor(conn, user_id)
     except ApiError:  # deactivated
-        return None
-    rules = await archives._rules(conn, case)
-    if not may_delete(rules, case.flow, who):
-        return None
-    return archives.control(rules, case.flow, "delete")
+        return False
+    return may_delete(await archives._rules(conn, case), case.flow, who)
 
 
 async def lapse(conn: AsyncConnection, user_id: UUID | None = None) -> None:
@@ -388,7 +371,7 @@ async def lapse(conn: AsyncConnection, user_id: UUID | None = None) -> None:
     if not by_code:
         return
     for code, case in (await tasks._cases_by_code(conn, list(by_code))).items():
-        if not await _rule(conn, case, by_code[code]):
+        if not await _named(conn, case, by_code[code]):
             await conn.execute(
                 text("delete from app.case_deletions where case_id = :c and state = 'asked'"),
                 {"c": case.id},
@@ -414,9 +397,7 @@ async def _result(ctx: ClientContext, case: tasks.Case) -> str:
     return "completed" if status == "completed" else "withdrawn"
 
 
-async def _begin(
-    conn: AsyncConnection, case: tasks.Case, agreed_by: UUID | None, result: str
-) -> None:
+async def _begin(conn: AsyncConnection, case: tasks.Case, agreed_by: UUID, result: str) -> None:
     """The point of no return, in the caller's transaction: how the case ended (`_result`) for a
     stage that waits for it, the counts reports keep, and last the mark that shuts the case."""
     await conn.execute(
@@ -725,77 +706,6 @@ async def _forget_sheets(conn: AsyncConnection, case_id: UUID) -> None:
         )
 
 
-# --- by itself -----------------------------------------------------------------------------------
-
-
-async def _limits(conn: AsyncConnection, now: datetime) -> dict[str, timedelta]:
-    """How long a case may be in Junk, for each flow that then deletes it by itself: where it names
-    who may delete, and nobody has to agree; none in the first day after a publish, so a wrong
-    number can still be taken back. The release is held: a publish waits for the transaction, and
-    one that came first leaves none."""
-    live = (
-        await conn.execute(
-            text("select workflow, published_at from app.releases where active for share")
-        )
-    ).one_or_none()
-    if live is None or now - live.published_at < GRACE:
-        return {}
-    out = {}
-    for flow in live.workflow["flows"]:
-        rule = archives.control(live.workflow, flow["key"], "delete")
-        if rule.get("after_days") and rule.get("who") and not rule.get("second_person"):
-            out[flow["key"]] = timedelta(days=rule["after_days"])
-    return out
-
-
-async def sweep(ctx: ClientContext, now: datetime | None = None) -> int:
-    """Begin deleting the cases that have been in Junk for their flow's `delete.after_days`
-    (`_limits`), by the release that is live as each one begins."""
-    now = now or datetime.now(UTC)
-    done = 0
-    async with ctx.db.begin() as conn:
-        limits = await _limits(conn, now)
-    for flow, limit in limits.items():
-        ripe = text(
-            "select code from app.cases where flow_key = :f and junked_at < :b"
-            " and deleting_at is null order by junked_at limit :n"
-        )
-        async with ctx.db.connect() as conn:
-            codes = list(
-                (await conn.execute(ripe, {"f": flow, "b": now - limit, "n": SWEEP})).scalars()
-            )
-        for code in codes:
-            try:
-                async with ctx.db.connect() as conn:
-                    found = (await tasks._cases_by_code(conn, [code])).get(code)
-                if found is None:
-                    continue
-                result = await _result(ctx, found)
-                async with ctx.db.begin() as conn:
-                    limit_now = (await _limits(conn, now)).get(flow)
-                    case = await _junked(conn, code)
-                    if limit_now is None or case.junked_at >= now - limit_now:
-                        continue  # another release, or taken out and back, meanwhile
-                    await conn.execute(
-                        text(
-                            "insert into app.case_deletions (case_id, code, flow_key, reason)"
-                            " values (:c, :code, :f, :r) on conflict (case_id) do update"
-                            " set reason = excluded.reason, by_user = null"
-                        ),
-                        {
-                            "c": case.id,
-                            "code": code,
-                            "f": case.flow,
-                            "r": f"In Junk for more than {limit_now.days} days",
-                        },
-                    )
-                    await _begin(conn, case, None, result)
-                done += 1
-            except (Conflict, NotFound):
-                continue
-    return done
-
-
 # --- the page ------------------------------------------------------------------------------------
 
 
@@ -818,13 +728,11 @@ class JunkedOut(BaseModel):
     reason: str | None
     can_take_out: bool
     can_delete: bool
-    """The flow names the user, and no request waits for a second person: `POST /junk/delete`."""
+    """The flow names the user, and nobody has asked yet: `POST /junk/delete`."""
     can_agree: bool
     """Someone else has asked, and the user may agree: `POST /junk/agree`."""
     asked: AskedOut | None
-    """A deletion that waits for a second person."""
-    deletes_on: date | None
-    """The day it is deleted by itself, at the earliest; null: never."""
+    """A deletion that waits for someone else to agree."""
 
 
 class DeletedOut(BaseModel):
@@ -836,9 +744,8 @@ class DeletedOut(BaseModel):
     """`deleting`: being deleted; it goes on until everything is gone."""
     at: datetime
     by_name: str | None
-    """Null: deleted by itself, or by someone who is gone."""
+    """Null: someone who is gone."""
     agreed_by_name: str | None
-    automatic: bool
     reason: str
 
 
@@ -873,14 +780,13 @@ async def listed(ctx: ClientContext, user_id: UUID) -> tuple[list[JunkedOut], bo
             if case is None or record is None:  # taken out meanwhile
                 continue
             rules = endings.rules_from(live.workflow, own[case.release_version], case.flow)
-            had, rule = more_of[r.code], archives.control(rules, r.flow, "delete")
+            had = more_of[r.code]
             mine = may_delete(rules, r.flow, who)
             can_move = archives.named(archives.control(rules, r.flow, "junk"), who, had.created_by)
             if not (mine or can_move):
                 continue
-            stands = had.by_user is not None and bool(await _rule(conn, case, had.by_user))
+            stands = had.by_user is not None and await _named(conn, case, had.by_user)
             others = stands and had.by_user != user_id
-            days = rule.get("after_days") if not rule.get("second_person") else None
             out.append(
                 JunkedOut(
                     code=r.code,
@@ -891,17 +797,10 @@ async def listed(ctx: ClientContext, user_id: UUID) -> tuple[list[JunkedOut], bo
                     by_name=record.by_name,
                     reason=record.reason,
                     can_take_out=can_move,
-                    can_delete=mine and not (stands and rule.get("second_person")),
+                    can_delete=mine and not stands,
                     can_agree=mine and others,
                     asked=(
                         AskedOut(by_name=had.name, at=had.at, reason=had.reason) if stands else None
-                    ),
-                    deletes_on=(
-                        (record.at + timedelta(days=days))
-                        .astimezone(ZoneInfo(timezone_of(live.workflow)))
-                        .date()
-                        if days
-                        else None
                     ),
                 )
             )
@@ -916,7 +815,7 @@ async def log(ctx: ClientContext, user_id: UUID) -> list[DeletedOut]:
         rows = await conn.execute(
             text(
                 "select d.code, d.flow_key, d.state, d.at, d.reason,"
-                " d.by_user is null as automatic, b.name as by_name,"
+                " b.name as by_name,"
                 " a.name as agreed_by_name from app.case_deletions d"
                 " left join app.users b on b.id = d.by_user"
                 " left join app.users a on a.id = d.agreed_by"

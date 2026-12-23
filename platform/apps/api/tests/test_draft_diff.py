@@ -192,10 +192,10 @@ def test_who_may_delete_a_case_for_good_is_always_told_in_full(controlled: dict[
     del bare["flows"][0]["controls"]
     draft = copy.deepcopy(controlled)
     who = [{"role": "coo"}, {"department": "legal", "level": 2, "or_above": True}]
-    draft["flows"][0]["controls"]["delete"] = {"who": who, "after_days": 30}
+    draft["flows"][0]["controls"]["delete"] = {"who": who}
     line = (
         f"{name}: cases can be deleted for good, by the COO role; cases can be deleted for good, by"
-        " Legal L2 or above; nobody else has to agree; each case by itself after 30 days in Junk"
+        " Legal L2 or above; another one of them must agree each time"
     )
     first = said(bare, draft)["people"]
     assert first[0] == line and "withdraw" in first[1]

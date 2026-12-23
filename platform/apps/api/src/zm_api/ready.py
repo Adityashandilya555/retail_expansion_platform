@@ -12,6 +12,7 @@ never waits for them, and a live client has none.
   without a repair. Not counted: sample and imported cases (placed part of the way), cases moved
   from an older release, those another case or a schedule opened, and closed or withdrawn ones.
 - **Real people**: anyone not marked `rehearsal` and not deactivated; Release removes the rest.
+  They are invited only after Release, so who is missing is advice and never stops it.
 - **Email**: the worker reports which of its mail settings are missing (issue 472). With them set,
   a rehearsal still sends nothing, so that is said, never that email works.
 

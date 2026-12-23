@@ -1560,12 +1560,6 @@ def semantic_errors(
         if controls and controls.junk and not (controls.junk.who or controls.junk.admins):
             # the same people take it out again (issue 556)
             err(join(fp, "controls.junk.who"), "name who may move a case to Junk")
-        delete = controls.delete if controls else None
-        if delete and delete.after_days and delete.second_person:  # issue 556
-            err(
-                join(fp, "controls.delete.after_days"),
-                "a case can't be deleted by itself while a second person must agree",
-            )
 
     def check_broadcasts(flow: Flow, fp: str, own: set[str], start_fields: set[str]) -> None:
         """Issue 248: a broadcast's step opens at any moment its stage runs, in a sequence of its

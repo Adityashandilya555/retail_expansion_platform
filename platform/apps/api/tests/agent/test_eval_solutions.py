@@ -328,7 +328,7 @@ SOLUTIONS: dict[str, Calls] = {
             {
                 "flow": STORE,
                 "junk": None,
-                "delete": {"who": [who("bd", 2)], "second_person": True, "after_days": None},
+                "delete": {"who": [who("bd", 2)]},
                 "owner_confirmed": True,
             },
         )

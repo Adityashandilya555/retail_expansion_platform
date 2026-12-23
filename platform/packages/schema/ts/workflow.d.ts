@@ -1469,8 +1469,8 @@ export interface JunkControl {
   admins?: boolean;
 }
 /**
- * Who may delete a case in Junk for good, with all its data (issue 556). It can't be undone.
- * Unset: nobody, client admins included.
+ * Who may delete a case in Junk for good, with all its data (issue 556). It can't be undone, so
+ * one of them asks and another agrees, each time. Unset: nobody, client admins included.
  */
 export interface DeleteControl {
   /**
@@ -1480,14 +1480,6 @@ export interface DeleteControl {
    * @minItems 1
    */
   who: [LevelPerformer | RolePerformer, ...(LevelPerformer | RolePerformer)[]];
-  /**
-   * Someone else of `who` must agree to each deletion.
-   */
-  second_person?: boolean;
-  /**
-   * Delete a case by itself this many days after it went to Junk; null: never.
-   */
-  after_days?: number | null;
 }
 export interface NotifyRule {
   on: string;

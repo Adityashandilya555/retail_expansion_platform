@@ -52,7 +52,6 @@ def no_archives(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.setattr(pauses, "of_instances", none)
     monkeypatch.setattr(archives, "sweep", nothing)
-    monkeypatch.setattr(junk, "sweep", nothing)  # nor one in Junk (#556)
     monkeypatch.setattr(junk, "carry_on", counted)
 
 

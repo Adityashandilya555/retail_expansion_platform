@@ -106,21 +106,13 @@ def test_release_waits_for_each_check_then_goes_on(site: Site) -> None:
     s.call("POST", "/publish")
     app = App(s)
     stopping = s.stopping("release")
-    assert set(stopping) == {"rehearsal_case", "real_person", "event_secret_unset"}
-
-    # AC1: a level with no real person is named, though test users hold it
-    assert "BD L2 has no real person" in " ".join(stopping["real_person"]["problems"])
+    assert set(stopping) == {"rehearsal_case", "event_secret_unset"}
     refused = s.call("POST", "/release", 422)
-    said = {e["path"]: e["message"] for e in refused["errors"]}
-    assert "BD L1" in said["checks.real_person"] and "BD L2" in said["checks.real_person"]
+    assert {e["path"] for e in refused["errors"]} == {f"checks.{rule}" for rule in stopping}
     assert s.call("GET", "")["stage"] == "rehearsal"
 
     secret = {"kind": "bearer", "secret": "x" * 20}
     s.call("PUT", "/events/signed/secret", 204, json=secret)
-    seed(s, ("asha", 1), rehearsal=False)
-    [left] = s.stopping("release")["real_person"]["problems"]
-    assert left.startswith("BD L2 has no real person")
-    seed(s, ("meera", 2), rehearsal=False)
     assert set(s.stopping("release")) == {"rehearsal_case"}
 
     # a rejected case, one half done, a repaired and an imported one aren't a full run
@@ -146,10 +138,14 @@ def test_release_waits_for_each_check_then_goes_on(site: Site) -> None:
     app.finish(app.start())
     eventually(lambda: s.stopping("release") == {})
 
+    # AC1: a level with no real person is named, though test users hold it; it doesn't stop, since
+    # real people are invited only after Release
+    seed(s, ("asha", 1), rehearsal=False)
+    found = {c["rule"]: c for c in s.call("GET", "/checks?step=release")["checks"]}
+    [left] = found["real_person"]["problems"]
+    assert not found["real_person"]["stops"] and left.startswith("BD L2 has no real person")
     # AC2: every check passes, so Release goes on; email is never said to work
-    [mail] = [
-        c for c in s.call("GET", "/checks?step=release")["checks"] if c["rule"] == "email_unchecked"
-    ]
+    mail = found["email_unchecked"]
     assert not mail["stops"] and "can't be seen" in mail["problems"][0]
     vault_sql("qsr", "insert into app.mail_state (missing) values ('{EMAIL_FROM}')")  # issue 472
     unset = [c for c in s.call("GET", "/checks?step=release")["checks"] if "email" in c["rule"]]
@@ -173,21 +169,15 @@ def test_a_setting_that_makes_no_version_never_traps_the_owner(site: Site) -> No
 def test_passes_are_kept_by_the_next_publish_and_logged_at_release(site: Site) -> None:
     s = site
     s.call("POST", "/publish")
-    s.pass_("real_person", "Asha and Meera are invited on day one", "release")
+    s.pass_("event_secret_unset", "Their system sends none yet", "release")
     s.doc["fields"]["site_name"]["label"] = "Name of the site"
     s.save()
     s.call("POST", "/publish")
-    left = s.stopping("release")
-    assert set(left) == {"rehearsal_case", "event_secret_unset"}
-    for rule in left:
-        s.pass_(rule, "Agreed", "release")
+    assert set(s.stopping("release")) == {"rehearsal_case"}
+    s.pass_("rehearsal_case", "Agreed", "release")
     s.call("POST", "/release", 202)
     passed = {(step, rule) for step, rule, why in s.log()[0] if not why.startswith("Set to warn")}
-    assert passed == {
-        ("release", "real_person"),
-        ("release", "rehearsal_case"),
-        ("release", "event_secret_unset"),
-    }
+    assert passed == {("release", "rehearsal_case"), ("release", "event_secret_unset")}
 
 
 def test_an_engine_that_doesnt_answer_refuses_release_and_next_steps_still_reads(
@@ -215,4 +205,5 @@ def test_an_engine_that_doesnt_answer_refuses_release_and_next_steps_still_reads
     found = {c.gap.rule: c for c in asyncio.run(read())}
     assert "didn't answer" in found["rehearsal_case"].gap.message
     assert found["rehearsal_case"].stops == "release"
+    assert found["real_person"].stops is None
     assert {found[r].phase for r in ("rehearsal_case", "real_person")} == {8, 9}

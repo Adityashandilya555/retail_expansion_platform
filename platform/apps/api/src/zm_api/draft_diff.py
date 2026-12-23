@@ -308,7 +308,6 @@ LABELS: dict[str, str] = {
     "run_if": "runs only if",
     "schedule": "schedule",
     "scope": "cases they see",
-    "second_person": "a second person must agree",
     "sections": "sections",
     "seed_from": "rows start from",
     "send_back_to": "sends back to",
@@ -1002,11 +1001,7 @@ def _deletes(a: Doc, b: Doc) -> Iterator[str]:
         parts = [
             f"cases can be deleted for good, by {who}" for who in Words(b).items("who", now.who)
         ]
-        parts.append(
-            "a second one of them must agree" if now.second_person else "nobody else has to agree"
-        )
-        if now.after_days:
-            parts.append(f"each case by itself after {now.after_days} days in Junk")
+        parts.append("another one of them must agree each time")
         yield from _packed(subject, parts)
 
 

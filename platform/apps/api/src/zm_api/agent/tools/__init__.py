@@ -574,14 +574,9 @@ class JunkRuleIn(_Args):
 
 class DeleteRuleIn(_Args):
     who: list[LevelPerformer | RolePerformer]
-    """Who may delete a case for good: a role's holders (for one person, a role only they hold), or
-    a department level (that level alone, unless `or_above`). Client admins may not unless they are
-    among them."""
-    second_person: bool
-    """Someone else of `who` must agree to each deletion."""
-    after_days: int | None
-    """Delete a case by itself this many days after it went to Junk; null: never. Not with
-    `second_person`."""
+    """Who may delete a case for good: a role's holders, or a department level (that level alone,
+    unless `or_above`). Client admins may not unless they are among them. One of them asks and
+    another agrees, each time, so at least two people have to hold what you name."""
 
 
 class FlowJunkIn(_Edit):
@@ -592,8 +587,7 @@ class FlowJunkIn(_Edit):
     """Who may delete a case in Junk for good; null: nobody, client admins included."""
     owner_confirmed: bool
     """True only once the owner, told that a deletion can't be undone, has said in this
-    conversation exactly who may delete (and after how many days, if by itself). `delete` is
-    refused without it."""
+    conversation exactly who may delete. `delete` is refused without it."""
 
 
 class StartRuleIn(_Args):
@@ -5652,9 +5646,9 @@ TOOLS: dict[str, Tool] = {
         " good. A deletion can't be undone: the case goes with its steps, files, comments and"
         " history, and one line stays (its code, who, when, why). By default client admins move"
         " cases to Junk and NOBODY deletes. Never set `delete` on your own account or as a guess:"
-        " tell the owner it can't be undone, ask exactly who may, whether a second person must"
-        " agree (suggest it), and set `owner_confirmed` only on their clear answer. Deleting by"
-        " itself after some days only if they ask for it. Both replace what the flow has.",
+        " tell the owner it can't be undone and that each deletion is asked for by one of those"
+        " named and agreed to by another, ask exactly who may, and set `owner_confirmed` only on"
+        " their clear answer. Nothing is ever deleted by itself. Both replace what the flow has.",
         FlowJunkIn,
         edit=set_junk,
         summary=lambda a: (
