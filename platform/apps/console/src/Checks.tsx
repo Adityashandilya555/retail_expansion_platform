@@ -156,13 +156,21 @@ export function BuildChecks({ clientId }: { clientId: string }) {
   const checks = useChecks(clientId, "publish");
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState<string | null>(null);
+  /** The check being turned down, which needs a reason. */
+  const [down, setDown] = useState<SettingOut | null>(null);
+  const [reason, setReason] = useState("");
 
-  async function set(s: SettingOut, mode: "stop" | "warn") {
+  async function set(s: SettingOut, mode: "stop" | "warn", why?: string) {
     setSaving(s.rule);
     try {
       await must(
-        api.PUT("/owner/clients/{client_id}/checks/{rule}/setting", { params: { path: { client_id: clientId, rule: s.rule } }, body: { mode } }),
+        api.PUT("/owner/clients/{client_id}/checks/{rule}/setting", {
+          params: { path: { client_id: clientId, rule: s.rule } },
+          body: { mode, reason: why },
+        }),
       );
+      setDown(null);
+      setReason("");
     } catch (e) {
       notifyError(said(e, "Couldn't change the check."));
     } finally {
@@ -212,7 +220,12 @@ export function BuildChecks({ clientId }: { clientId: string }) {
                   size="xs"
                   value={s.mode}
                   disabled={saving !== null}
-                  onChange={(e) => void set(s, e.currentTarget.value === "stop" ? "stop" : "warn")}
+                  description={s.reason}
+                  onChange={(e) => {
+                    const mode = e.currentTarget.value === "stop" ? "stop" : "warn";
+                    if (mode === "warn" && s.default === "stop") setDown(s);
+                    else void set(s, mode);
+                  }}
                   data={[
                     { value: "stop", label: s.default === "stop" ? "Stop (default)" : "Stop" },
                     { value: "warn", label: s.default === "warn" ? "Warn (default)" : "Warn" },
@@ -222,6 +235,24 @@ export function BuildChecks({ clientId }: { clientId: string }) {
             },
           ]}
         />
+      )}
+      {open && down && (
+        <Stack gap={4} role="group" aria-label={`Only warn: ${down.title}`}>
+          <Reason
+            label={`Why may "${down.title}" only warn?`}
+            description="Kept with every release that goes out with a problem it would have stopped."
+            value={reason}
+            onChange={setReason}
+          />
+          <Group justify="flex-end" gap="xs">
+            <Button variant="default" size="compact-sm" onClick={() => setDown(null)}>
+              Keep it stopping
+            </Button>
+            <Button size="compact-sm" loading={saving !== null} disabled={!reason.trim()} onClick={() => void set(down, "warn", reason.trim())}>
+              Only warn, for this reason
+            </Button>
+          </Group>
+        </Stack>
       )}
     </Stack>
   );

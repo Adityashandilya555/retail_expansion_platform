@@ -124,8 +124,15 @@ def normalise(value: Any, match: str) -> str | None:
     if match == "exact":
         return text
     folded = unicodedata.normalize("NFKC", unicodedata.normalize("NFKC", text).casefold())
-    # letters, marks (vowel signs in Indian scripts are marks) and digits
-    kept = "".join(c for c in folded if unicodedata.category(c)[0] in "LMN")
+    # १०१ is 101: a digit counts as its value, whichever script it is typed in
+    folded = "".join(str(unicodedata.decimal(c, c)) for c in folded)
+    # letters, marks (vowel signs in Indian scripts are marks) and digits; what stands between two
+    # numbers stays, as one space, so "Shop 1, 12 MG Road" isn't "Shop 11, 2 MG Road"
+    runs = "".join(c if unicodedata.category(c)[0] in "LMN" else " " for c in folded).split()
+    kept = ""
+    for run in runs:
+        apart = kept[-1:].isdecimal() and run[0].isdecimal()
+        kept += f" {run}" if apart else run
     return kept or "".join(folded.split())  # only punctuation: compared as it is
 
 
