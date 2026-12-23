@@ -46,6 +46,10 @@ test.each(["light", "dark"] as const)("issue 539: Build checks shows what was pa
   expect(select.value).toBe("stop");
   await expectNoAxeViolations();
   await user.selectOptions(select, "warn");
+  expect(put).toEqual([]); // it stops by default, so turning it down needs a reason
+  await user.type(screen.getByRole("textbox", { name: 'Why may "Paths not proved" only warn?' }), "Tried by hand");
+  await expectNoAxeViolations();
+  await user.click(screen.getByRole("button", { name: "Only warn, for this reason" }));
   await vi.waitFor(() => expect(select.value).toBe("warn"));
-  expect(put).toEqual([{ path: `/owner/clients/${CLIENT}/checks/paths_proved/setting`, body: { mode: "warn" } }]);
+  expect(put).toEqual([{ path: `/owner/clients/${CLIENT}/checks/paths_proved/setting`, body: { mode: "warn", reason: "Tried by hand" } }]);
 });

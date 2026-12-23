@@ -10259,6 +10259,20 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Needed to make a check that stops by default only warn; kept with each release that goes out\nwith a problem it would have stopped.",
+            "title": "Reason"
           }
         },
         "required": [
@@ -10292,6 +10306,18 @@
           "phase_name": {
             "title": "Phase Name",
             "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it only warns although it stops by default, and who said so.",
+            "title": "Reason"
           },
           "rule": {
             "title": "Rule",
@@ -20427,7 +20453,7 @@
     },
     "/owner/clients/{client_id}/checks/{rule}/setting": {
       "put": {
-        "description": "Whether the check stops this client or only warns.",
+        "description": "Whether the check stops this client or only warns; turning one down needs a reason.",
         "operationId": "set_check_owner_clients__client_id__checks__rule__setting_put",
         "parameters": [
           {

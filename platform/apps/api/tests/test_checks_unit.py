@@ -54,6 +54,17 @@ def test_a_setting_turns_a_check_up_or_down_but_never_one_that_cant_be_passed() 
             assert checks.stops_at(rule, kept, "live") == want, rule
 
 
+def test_a_check_set_to_warn_leaves_its_reason_on_each_release_it_would_have_stopped() -> None:
+    """Review of #580: turned down, published and turned up again, it left no trace."""
+    kept = Kept({"paths_proved": "warn", "home_hero": "warn"}, relaxed={"paths_proved": BY})
+    gaps = [gap("paths_proved"), gap("home_hero")]
+    live = {c.gap.rule: c for c in decide(gaps, kept, "live")}
+    assert live["paths_proved"].let("publish") == BY and not live["paths_proved"].stop("publish")
+    assert live["home_hero"].let("publish") is None  # it only warns by default
+    [paths, _] = sorted(decide(gaps, kept, "rehearsal"), key=lambda c: c.gap.rule, reverse=True)
+    assert paths.let("publish") is None and paths.let("release") == BY
+
+
 def test_a_pass_covers_exactly_what_was_seen() -> None:
     seen, other = gap("paths_proved", "path a isn't simulated"), gap("paths_proved", "path b")
     kept = Kept(passes={seen.id: BY})

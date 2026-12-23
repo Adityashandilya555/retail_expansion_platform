@@ -135,16 +135,28 @@ async def _delete(engine: Any, deployment_id: str) -> None:
             await asyncio.sleep(0.2 * (attempt + 1))
 
 
+SAID_FOR = 30.0
+_said: tuple[float, str | None] | None = None
+"""When the sandbox was last asked, and its answer."""
+
+
 async def unavailable() -> str | None:
-    """Why no check can run now; None when the sandbox answers a signed-in query."""
+    """Why no check can run now; None when the sandbox answers a signed-in query. An answer holds
+    for `SAID_FOR` seconds: every `next_steps` asks, and a dead sandbox takes `PING_TIMEOUT` to
+    show. Publish doesn't ask here; it runs the check itself."""
+    global _said
     engine = client(PING_TIMEOUT)
     if engine is None:
         return UNSET
     try:
-        await engine.count("deployment")
-        return None
-    except ApiError:  # an OperatonError, or the NotFound of a URL with no engine behind it
-        return DOWN
+        if _said is None or time.monotonic() - _said[0] > SAID_FOR:
+            try:
+                await engine.count("deployment")
+                why = None
+            except ApiError:  # an OperatonError, or the NotFound of a URL with no engine there
+                why = DOWN
+            _said = (time.monotonic(), why)
+        return _said[1]
     finally:
         await engine.aclose()
 
