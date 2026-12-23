@@ -183,3 +183,31 @@ test.each(["light", "dark"] as const)("the page with a new token's panel passes 
   await screen.findByDisplayValue(SECRET); // the warning panel with the token
   await expectNoAxeViolations();
 });
+
+test("#559: a token and a signed-in assistant create clients without asking only once switched on here", async () => {
+  let token = { ...OLD, may_create_clients: false };
+  const sent: unknown[] = [];
+  const grant = { id: "1b2c3d4e-0000-4000-8000-00000000000a", name: "ChatGPT", redirect_hosts: ["chatgpt.com"], created_at: AT, last_used_at: null, may_create_clients: false };
+  api({
+    "GET /owner/tokens": () => json([token]),
+    "GET /owner/assistants": () => json([grant]),
+    [`PATCH /owner/tokens/${OLD.id}`]: async (r) => {
+      const body = (await r.json()) as { may_create_clients: boolean };
+      sent.push(body);
+      token = { ...token, ...body };
+      return new Response(null, { status: 204 });
+    },
+    [`PATCH /owner/assistants/${grant.id}`]: () => json({ detail: "No such assistant" }, 404),
+  });
+  renderAt("/assistants");
+  const user = userEvent.setup();
+  const laptop = await screen.findByRole("switch", { name: "Laptop may create clients" });
+  expect((laptop as HTMLInputElement).checked).toBe(false);
+  await user.click(laptop);
+  await waitFor(() => expect((screen.getByRole("switch", { name: "Laptop may create clients" }) as HTMLInputElement).checked).toBe(true));
+  expect(sent).toEqual([{ may_create_clients: true }]);
+
+  await user.click(screen.getByRole("switch", { name: "ChatGPT may create clients" }));
+  expect(await screen.findByText("No such assistant")).toBeDefined();
+  expect((screen.getByRole("switch", { name: "ChatGPT may create clients" }) as HTMLInputElement).checked).toBe(false);
+});

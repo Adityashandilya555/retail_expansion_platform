@@ -77,6 +77,9 @@ class FakeEngine:
     def connect(self) -> "FakeEngine":
         return self
 
+    def begin(self) -> "FakeEngine":
+        raise OSError("no such table")  # the tidying before the clients: never in their way
+
     async def __aenter__(self) -> "FakeEngine":
         return self
 
