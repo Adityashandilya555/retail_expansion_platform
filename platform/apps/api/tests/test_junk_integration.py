@@ -12,9 +12,11 @@ import dataclasses
 import json
 import urllib.parse
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from alembic import command
@@ -22,7 +24,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import event, text
 
-from zm_api import cases, endings, imports, junk, kpis
+from zm_api import cases, endings, files, imports, junk, kpis
 from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.operaton import OperatonError
@@ -476,6 +478,82 @@ def test_a_publish_keeps_the_unique_value_of_a_case_being_deleted(
     world.call("asha", "POST", "/app/cases", 422, json=body)
     assert carry_on(world, bucket) == {"deleted": 1}
     world.call("asha", "POST", "/app/cases", 201, json=body)
+
+
+@pytest.mark.parametrize(("ended", "status"), [("completed", 422), ("open", 201)])
+def test_a_case_being_deleted_holds_the_values_it_held_before(
+    world: World, bucket: Bucket, ended: str, status: int
+) -> None:
+    """Its history goes first, and without it a completed case would read as open."""
+    doc = workflow(**GOOD)
+    doc["flows"][0]["unique"][0]["counts"] = [ended, "archived"]
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+    world.call("owner", "POST", "/publish", json={})
+    code = start(world, MARKER)
+    finish(world, code)
+    into_junk(world, code)
+    remove(world, code)
+    cid = case_id(code)
+    asyncio.run(in_vault(world, bucket, lambda ctx: junk._erase_engine(ctx, cid, code)))
+    body = {"flow": "launch", "values": {"site_name": MARKER, "cost": 5}}
+    world.call("asha", "POST", "/app/cases", status, json=body)
+    assert carry_on(world, bucket) == {"deleted": 1}
+
+
+def test_a_report_read_as_a_deletion_begins_counts_the_case_once(world: World) -> None:
+    live(world, **GOOD)
+    code = start(world, MARKER)
+    finish(world, code)
+    into_junk(world, code)
+    ask(world, code)
+
+    async def read(ctx: Any) -> int:
+        async with ctx.db.connect() as conn:
+
+            async def execute(statement: Any, *args: Any) -> Any:
+                found = await conn.execute(statement, *args)
+                if "wh_v2_stages" in str(statement):  # Vic agrees between the two reads
+                    async with ctx.db.begin() as other:
+                        case = await junk._junked(other, code)
+                        await junk._begin(other, case, world.users["vic"], "completed")
+                return found
+
+            facts = await kpis.load_facts(cast(Any, SimpleNamespace(execute=execute)))
+        signed = [r for r in facts.runs if r.stage == "legal" and r.end_state == "completed"]
+        return len(signed) + sum(d.n for d in facts.deleted if d.stage == "legal")
+
+    vault_sql("qsr", "delete from app.deleted_counts")
+    assert asyncio.run(in_vault(world, None, read)) == 1
+
+
+def test_an_upload_confirmed_as_its_case_is_deleted_is_refused_once(
+    world: World, bucket: Bucket, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nothing is written to the case, so it stays pending: that isn't another confirm's work."""
+    live(world, **GOOD)
+    code = junked(world)
+    add_file(world, bucket, code, f"cases/{code}/late", 1)
+    vault_sql("qsr", "update app.files set status = 'pending', version = null, confirmed_at = null")
+    remove(world, code)
+    [(file_id,)] = vault_sql("qsr", "select id from app.files")
+    read: list[str] = []
+
+    @asynccontextmanager
+    async def stored(key: str) -> AsyncIterator[Any]:
+        read.append(key)
+        assert len(read) < 5, "it goes on for ever"
+        yield SimpleNamespace(chunks=None, content_type="application/pdf")
+
+    async def measure(*_: Any) -> Any:
+        return SimpleNamespace(sha256="0" * 64)
+
+    monkeypatch.setattr(files, "measure", measure)
+    monkeypatch.setattr(files, "content_error", lambda *_: None)
+    store = SimpleNamespace(read=stored)
+    confirm = lambda ctx: files.confirm(ctx, world.users["asha"], file_id)  # noqa: E731
+    with pytest.raises(Conflict, match="being deleted"):
+        asyncio.run(in_vault(world, store, confirm))
+    assert len(read) == 1
 
 
 def test_who_may(world: World, bucket: Bucket) -> None:

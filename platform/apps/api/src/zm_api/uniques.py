@@ -203,8 +203,25 @@ def _reachable(
 
 def _counts(rule: Rule, row: Any) -> bool:
     """Whether a case still holds its value: as it stood when it was archived (issue 555), and only
-    if the rule counts archived cases, so archiving a case never takes a value."""
-    return row.state in rule.counts and (row.archived_at is None or "archived" in rule.counts)
+    if the rule counts archived cases, so archiving a case never takes a value. One being deleted
+    for good (issue 556) holds what it has left (`keep_counted`) until its row goes: the history
+    that says how it stood goes before."""
+    return row.deleting_at is not None or (
+        row.state in rule.counts and (row.archived_at is None or "archived" in rule.counts)
+    )
+
+
+async def keep_counted(conn: AsyncConnection, case_id: UUID) -> None:
+    """An archived case is about to be deleted for good: the values it doesn't hold any more go now,
+    while its history can still tell."""
+    state = await ending(conn, case_id)
+    # without `RULES`: a publish takes that first and then the requests' lock, held here already
+    rules = await live(conn, case_id, lock=False)
+    gone = [r.id for r in rules if not {state, "archived"} <= r.counts]
+    await conn.execute(
+        text("delete from app.unique_values where case_id = :c and rule = any(:r)"),
+        {"c": case_id, "r": gone},
+    )
 
 
 def _binds(rule: Rule, state: str | None) -> bool:
@@ -232,7 +249,8 @@ async def _others(
     rows = (
         await conn.execute(
             text(
-                f"select u.id, u.case_id, c.code, {ENDING_SQL} as state, c.archived_at"
+                f"select u.id, u.case_id, c.code, {ENDING_SQL} as state, c.archived_at,"
+                " c.deleting_at"
                 " from app.unique_values u"
                 f" join app.cases c on c.id = u.case_id {CASE_STATUS_SQL}"
                 " where u.rule = :r and u.fingerprint = :f"
@@ -257,7 +275,7 @@ async def holders(conn: AsyncConnection, rule: Rule, values: Collection[str]) ->
         return {}
     rows = await conn.execute(
         text(
-            f"select u.fingerprint, c.code, {ENDING_SQL} as state, c.archived_at"
+            f"select u.fingerprint, c.code, {ENDING_SQL} as state, c.archived_at, c.deleting_at"
             " from app.unique_values u"
             f" join app.cases c on c.id = u.case_id {CASE_STATUS_SQL}"
             " where u.rule = :r and u.fingerprint = any(:f) order by u.clash desc, u.id desc"
@@ -701,7 +719,7 @@ async def scan(conn: AsyncConnection, rules: Iterable[Rule]) -> list[Found]:
     for rule in rules:
         rows = await conn.execute(
             text(
-                f"select c.id, c.code, {ENDING_SQL} as state, c.archived_at, l.found"
+                f"select c.id, c.code, {ENDING_SQL} as state, c.archived_at, c.deleting_at, l.found"
                 " from app.cases c"
                 f" {CASE_STATUS_SQL} left join lateral (select jsonb_object_agg(x.field, x.value)"
                 " as found from (select distinct on (field) field, value from app.case_values v"
