@@ -193,8 +193,8 @@ export function CaseTable({ props, ui }: BlockProps) {
 
   /** Whole days in the stage the case is overdue in, else in its current stage. */
   const daysIn = (c: CaseRow): number | null => {
-    const started = ageStage(c, flow)?.started_at;
-    return started ? daysSince(started) : null;
+    const stage = ageStage(c, flow);
+    return stage?.started_at ? daysSince(stage.started_at, stage.paused_seconds) : null;
   };
   const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c.stages)?.key);
   const known: Record<string, Column<CaseRow>> = {

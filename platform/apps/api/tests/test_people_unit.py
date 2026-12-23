@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import people
+from zm_api import junk, people
 from zm_api.auth import Membership
 from zm_api.context import Resolver
 from zm_api.main import create_app
@@ -76,7 +76,7 @@ def test_an_invite_token_for_no_client_is_404() -> None:
         assert response.json()["detail"] == "This invite link is invalid or has expired"
 
 
-def test_only_the_two_invite_posts_answer_an_invite_link() -> None:
+def test_only_the_invite_posts_answer_an_invite_link() -> None:
     """No GET (the people list included) can carry a token: only these POSTs answer InviteOut."""
     doc = create_app().openapi()
     answering = [
@@ -88,11 +88,13 @@ def test_only_the_two_invite_posts_answer_an_invite_link() -> None:
     assert sorted(answering) == [
         ("POST", "/app/admin/users"),
         ("POST", "/owner/clients/{client_id}/client-admin"),
+        # #559: an owner adds someone an assistant proposed
+        ("POST", "/owner/clients/{client_id}/people-proposals/{proposal_id}/confirm"),
     ]
     schemas = doc["components"]["schemas"]
     embedding = [n for n, s in schemas.items() if "InviteOut" in json.dumps(s)]
     assert embedding == ["InviteOut"]  # its own title; no other shape carries it
-    assert {"invite_path", "invite_expires_at"} <= set(schemas["InviteOut"]["required"])
+    assert {"invite_path", "invite_expires_at", "emailed"} <= set(schemas["InviteOut"]["required"])
     for _, path in answering:
         created = doc["paths"][path]["post"]["responses"]["201"]
         assert "Cache-Control" in created["headers"], path
@@ -104,7 +106,9 @@ def test_invite_responses_carry_the_link_and_no_store(
     pilot = rows["pilot-local"]
     calls: list[tuple[str, bool]] = []
 
-    async def invite(ctx: Any, body: people.UserIn, *, admin: bool = False) -> InviteOut:
+    async def invite(
+        ctx: Any, body: people.UserIn, *, admin: bool = False, by: Any = None
+    ) -> InviteOut:
         calls.append((body.email, admin))
         return InviteOut(
             id=uuid.uuid4(),
@@ -117,6 +121,7 @@ def test_invite_responses_carry_the_link_and_no_store(
             created_at=datetime.now(UTC),
             invite_path=f"/invite/{ctx.client.slug}.abc",
             invite_expires_at=datetime.now(UTC),
+            emailed=True,
         )
 
     async def get_client(_conn: Any, by: str, value: Any) -> Client | None:
@@ -271,6 +276,12 @@ def test_deactivate_sends_open_steps_back_to_the_group(monkeypatch: pytest.Monke
     async def user(ctx: Any, user_id: uuid.UUID) -> str:
         return "done"
 
+    async def lapse(*_: Any) -> None:
+        return None
+
+    monkeypatch.setattr(junk, "lapse", lapse)
+    monkeypatch.setattr(junk, "rights", lapse)
+    monkeypatch.setattr(junk, "granted", lapse)
     monkeypatch.setattr(delegation, "hand_over", hand_over)
     monkeypatch.setattr(people, "sync_user", sync)
     monkeypatch.setattr(people, "_user", user)
@@ -322,7 +333,7 @@ def test_the_system_user_is_not_listed_or_pickable() -> None:
 
     ctx = SimpleNamespace(db=Db())
     form = {"schema": {"properties": {"lead": {"x-zm-type": "user"}}}}
-    asyncio.run(tasks.people_for(ctx, {"stages": []}, form))  # type: ignore[arg-type]
+    asyncio.run(tasks.people_for(ctx, {"stages": []}, form, {}))  # type: ignore[arg-type]
     assert "not u.is_system" in conn.sql[-1]
     asyncio.run(reassign.people(ctx))  # type: ignore[arg-type]
     assert "not u.is_system" in conn.sql[-1]
@@ -541,6 +552,8 @@ def test_deactivating_locks_the_admins_and_the_person_in_one_id_order(
     for name in ("sync_user", "_user"):
         monkeypatch.setattr(people, name, nothing)
     monkeypatch.setattr(people.delegation, "hand_over", nothing)
+    for name in ("lapse", "rights", "granted"):
+        monkeypatch.setattr(junk, name, nothing)
     body = people.UserPatch(status="deactivated")
     ctx: Any = SimpleNamespace(db=db([admin]))
     assert asyncio.run(people.update_user(leaver, body, ctx, admin)) == "done"

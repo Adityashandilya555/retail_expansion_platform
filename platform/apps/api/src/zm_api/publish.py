@@ -3,6 +3,10 @@
 1. Compile the draft (`zm_compiler.compile`, #19), refuse a required field the client app can't
    fill (#172, `drafts.fill_errors`) and check it against every published release's fields
    (S2-25, `zm_api.versioning`).
+   The build phases' checks (issue 539, `zm_api.checks`) refuse it next, unless a person passed
+   what stops it; step 5 keeps their reason on the release.
+   Then the sandbox engine tries it (`_engine_check`, #531): when that can't run, a live client's
+   Publish is refused unless the owner gave a reason, which step 5 records.
 2. Make sure its level groups (`<dept>__L<n>`) exist in the client's Operaton.
 3. Deploy every BPMN resource plus `zm-release.json` as one deployment named `<slug>-release`,
    with duplicate filtering and `deploy-changed-only=false`: an unchanged draft gives back the
@@ -21,7 +25,9 @@
    clears the draft's moves. A draft whose only change is its moves, or its brief (#352, which
    the compiler ignores), is refused (409): the deployment would be the existing release's, and
    moves go out with the org change they serve, the brief with the draft's next change.
-5. Index it in `platform.releases` (idempotent, so a retried publish repairs a missing row), and
+5. Index it in `platform.releases`, just before step 4 commits: should the index fail, nothing
+   goes live. Should the client's own commit fail after it, the console lists a version the client
+   doesn't have until the next publish writes that row again. Then
    ship the client's approved change requests whose edits a release carries (S2-24b,
    `cr_review.ship`): `shipped`, with the first release that carried them as
    `shipped_in_version`. A retried publish ships what the failed one didn't.
@@ -42,16 +48,17 @@ import logging
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from zm_api import (
+    checks,
     cr_review,
     decisions,
     drafts,
@@ -59,6 +66,7 @@ from zm_api import (
     release_change,
     releases,
     sandbox,
+    uniques,
     users,
     versioning,
 )
@@ -77,9 +85,6 @@ from zm_api.registry import get_client
 from zm_compiler import CompileError, Release, compile, process_key
 from zm_schema import SchemaVersionError, migrate
 from zm_schema import rules as rule_tables
-from zm_schema.paths import paths
-from zm_schema.semantics import roles_used
-from zm_schema.versioning import upgrade
 
 RELEASE_RESOURCE = "zm-release.json"
 SOURCE = "zm-publish"
@@ -118,37 +123,23 @@ class PublishResult:
     """False when the draft was unchanged and the existing release came back."""
     sha256: str
     warnings: tuple[str, ...] = ()
-    """Roles a flow uses that no active user holds, rule table rows no case reaches: the publish
-    goes ahead."""
+    """What the checks found and didn't stop, rule table rows no case reaches: the publish goes
+    ahead."""
     moved: Moved = field(default_factory=Moved)
 
 
-def role_warnings(wf: Any, held: set[str]) -> tuple[str, ...]:
-    """One warning for each role in use that nobody holds; they never block a publish."""
-    names = {r.key: r.name for r in wf.org.roles}
-    return tuple(
-        f'Nobody holds the role "{names[key]}" ({key}), used by {", ".join(uses)}; its steps'
-        " reach no one until a client admin assigns it on People"
-        for key, uses in roles_used(wf).items()
-        if key not in held and key in names
+def not_live(row: releases.ReleaseRow, draft: dict[str, Any]) -> tuple[str, ...]:
+    """What the draft changes although Publish gave back release `row`: settings that aren't
+    compiled (issue 573), such as who may withdraw. The diff (issue 538) listed them, so the owner
+    must hear that the old ones still hold."""
+    lines = [line for g in drafts.diff(row.workflow, draft).groups for line in g.lines]
+    if not lines:
+        return ()
+    more = f"; and {len(lines) - 3} more" if len(lines) > 3 else ""
+    return (
+        f"Not live: v{row.version} stays as it was, since these changes alone make no new version:"
+        f" {'; '.join(lines[:3])}{more}. They go live with the next change to a step, form or page",
     )
-
-
-UNPROVED_SHOWN = 5
-
-
-def path_warnings(draft: Any, proved: set[str]) -> tuple[str, ...]:
-    """The paths no sandbox run on this draft took (#354), a rule table's untested rows (#389)
-    included: a warning, never a refusal."""
-    try:
-        missing = [p.id for p in paths(upgrade(draft)) if p.id not in proved]
-    except (SchemaVersionError, AttributeError, KeyError, TypeError, ValueError):
-        return ()
-    if not missing:
-        return ()
-    shown = ", ".join(missing[:UNPROVED_SHOWN]) + ("…" if len(missing) > UNPROVED_SHOWN else "")
-    n = len(missing)
-    return (f"{n} path{'s' if n != 1 else ''} not proved: {shown}",)
 
 
 def rule_warnings(wf: Any) -> tuple[str, ...]:
@@ -197,12 +188,18 @@ def _compile(
     draft: dict[str, Any],
     published: Sequence[dict[str, Any]] = (),
     decided: versioning.Decisions | None = None,
-    gaps: bool = False,
 ) -> tuple[Any, Release]:
     """`published`: every release's fields, which the draft may only add to; `decided`: the
     owner's migration decisions (#66), which a compatible type change waits for (None: don't
-    wait, as preview doesn't); `gaps`: refuse the coverage errors too (#350), as Publish does
-    (the sandbox tools compile a draft whose pages aren't done yet)."""
+    wait, as preview doesn't). What the draft is missing isn't refused here but by Publish itself
+    (`checks.at_publish`): the sandbox tools compile a draft whose pages aren't done yet."""
+    if empty := drafts.empty_errors(draft):  # before migrate, whose message is pydantic's
+        raise UnprocessableContent(
+            "The draft can't be published or run yet: "
+            + "; ".join(e.message for e in empty[:5])
+            + (f"; and {len(empty) - 5} more" if len(empty) > 5 else ""),
+            errors=drafts._errors(empty),
+        )
     try:
         wf = migrate(draft)
         release = compile(wf, slug)
@@ -214,7 +211,6 @@ def _compile(
         + versioning.errors(published, draft)
         # preview (decided None) shows a draft whose type change still waits for the owner
         + (versioning.pending(published, draft, decided) if decided is not None else [])
-        + (drafts.gap_errors(wf) if gaps else [])
     )
     if errors:
         raise UnprocessableContent(
@@ -304,18 +300,48 @@ async def _refuse_dropped_flows_with_open_cases(
         if n:
             raise Conflict(
                 f"Flow '{flow['key']}' has {n} open cases on the live release;"
-                " publish once they close"
+                " close them or move them to another flow in Publish first"
             )
 
 
+async def _engine_check(
+    ctx: ClientContext, release: Release, reason: str | None, waits: bool
+) -> str | None:
+    """The sandbox's check of the release: BadRequest with its messages when it refuses. When it
+    can't run (#531), a client in rehearsal goes on (it tries the flow on its own engine, and
+    Release removes its cases); any other `waits` (`checks`' `sandbox_engine`) for the owner's
+    `reason` for this one Publish.
+    Answers why the check was skipped, for the release log; None when it ran."""
+    try:
+        messages = await sandbox.check_release(
+            ctx.client.slug, release, per_call=sandbox.PUBLISH_TIMEOUT
+        )
+    except sandbox.Unavailable as e:
+        if reason:
+            return reason
+        if not waits:
+            return str(e)
+        raise ServiceUnavailable(
+            f"{e}. Publish again once it's back, or give a reason to publish without it",
+            code=NO_ENGINE_CHECK,
+        ) from None
+    if messages:
+        raise BadRequest("The process engine refused the release", engine=messages)
+    return None
+
+
 def _index_conflict_sql() -> str:
-    # a reset vault restarts at v1: the index follows the vault rather than keeping a stale row
+    # a reset vault restarts at v1: the index follows the vault rather than keeping a stale row.
+    # `created`: the vault had no such release yet, so a row here is of a publish that failed after
+    # writing it, with that attempt's check (#531)
     return (
         "insert into platform.releases (client_id, version, deployment_id, published_by,"
-        " workflow_sha256) values (:c, :v, :d, :by, :sha)"
+        " workflow_sha256, engine_check_skipped) values (:c, :v, :d, :by, :sha, :skipped)"
         " on conflict (client_id, version) do update set deployment_id = excluded.deployment_id,"
         " published_by = excluded.published_by, workflow_sha256 = excluded.workflow_sha256,"
-        " published_at = now() where platform.releases.deployment_id <> excluded.deployment_id"
+        " engine_check_skipped = excluded.engine_check_skipped, checks_passed = '[]',"
+        " published_at = now()"
+        " where platform.releases.deployment_id <> excluded.deployment_id or :created"
     )
 
 
@@ -324,22 +350,27 @@ async def publish(
     platform: AsyncEngine,
     published_by: UUID | None,
     move_running: bool = False,
+    without_sandbox: str | None = None,
+    pass_reason: str | None = None,
 ) -> PublishResult:
+    """`pass_reason`: the command line's, which passes every check that stops a local stack's
+    first Publish; a person passes them one by one in the console (`zm_api.checks`)."""
+    from zm_api import junk  # which imports this module
+
     slug = ctx.client.slug
     try:
         # One transaction holds the per-client lock from reading the draft to recording the
         # release, so concurrent publishes deploy and number their versions in the same order.
         async with ctx.db.begin() as conn:
-            await conn.execute(
-                text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": f"zm_publish:{slug}"}
-            )
+            await checks.hold(conn, slug)
+            ctx = await checks.fresh(ctx, platform)
             # locked: the release's last_change_id (0011) is exactly what it carries
             draft = await releases.get_draft(conn, lock=True)
             if draft is None:
                 raise Conflict("This client has no draft to publish yet")
             published = await releases.published_fields(conn)
             decided = await decisions.load(conn)
-            wf, release = _compile(slug, draft, published, decided, gaps=True)
+            wf, release = _compile(slug, draft, published, decided)
             live = await releases.active_release(conn)
             await _refuse_dropped_flows_with_open_cases(ctx, live, wf)
             moves = org_moves.moves_of(draft)
@@ -349,11 +380,15 @@ async def publish(
                 )
                 if problems:
                     raise UnprocessableContent(org_moves.REFUSED + "; ".join(problems))
-            # the sandbox (#226) tries the release first: a refusal leaves no group or deployment;
-            # a sandbox that is down or slow is skipped (fail_open), the engine below still refuses
-            messages = await sandbox.check_release(slug, release, fail_open=True)
-            if messages:
-                raise BadRequest("The process engine refused the release", engine=messages)
+            # #481: cases that already break a new unique rule; a rehearsal's only warn (Release
+            # removes them), a live client's wait for the owner
+            _, waiting = await uniques.undecided(conn, live.workflow if live else None, draft)
+            if waiting and checks.stops_at("unique_clash", checks.Kept(), ctx.client.stage):
+                uniques.refuse_undecided(waiting)
+            # issue 539: what the build phases' checks stop, unless the owner passed it
+            checked, waits = await checks.at_publish(conn, ctx, draft, live, pass_reason)
+            # the sandbox (#226) tries the release first: a refusal leaves no group or deployment
+            skipped = await _engine_check(ctx, release, without_sandbox, waits)
 
             await _ensure_groups(ctx, release)
             files = {**release.bpmn, RELEASE_RESOURCE: release_json(release)}
@@ -385,6 +420,7 @@ async def publish(
                 raise Conflict(ONLY_BRIEF.format(version=row.version))
             elif not row.active:  # Operaton's latest is an older release: make it current again
                 row = await releases.activate(conn, row.version)
+            clashing = await uniques.apply(ctx, conn, live.workflow if live else None, row.workflow)
             await conn.execute(
                 text("update app.drafts set base_version = :v where id = 1"), {"v": row.version}
             )
@@ -398,38 +434,40 @@ async def publish(
             # read on every publish, not only a new release: a retry after the control plane
             # failed still ships them (`ship` only touches approved requests)
             shipping = await cr_review.carried(conn)
-            held = set(
-                (
-                    await conn.execute(
-                        text(
-                            "select distinct h.role from app.role_holders h"
-                            " join app.users u on u.id = h.user_id where u.status = 'active'"
-                        )
-                    )
-                ).scalars()
-            )
-            warnings = (
-                role_warnings(wf, held)
-                + rule_warnings(wf)
-                + path_warnings(draft, await drafts.proved_now(conn))
-            )
+            await checks.forget_fixed(conn, checked)
+            warnings = checks.warnings(checked) + rule_warnings(wf) + clashing
+            if skipped is not None:
+                checked = [*checked, *await checks.unchecked(conn, ctx, skipped)]
+            if not created:
+                warnings = not_live(row, draft) + warnings
             unplaced = await org_moves.unplaced(conn, row.workflow)
+            await junk.lapse(conn)  # of whoever this release, or its moves, let delete no more
+
+            # the release log first: should it fail, nothing goes live, and the retry's own engine
+            # check is the one the log keeps (#531). A row whose release then isn't recorded here
+            # is repaired by publishing again
+            async with platform.begin() as log:
+                await log.execute(
+                    text(_index_conflict_sql()),
+                    {
+                        "c": ctx.client.id,
+                        "v": row.version,
+                        "d": row.deployment_id,
+                        "by": row.published_by,
+                        "sha": row.sha256,
+                        "skipped": skipped,
+                        "created": created,
+                    },
+                )
+                await checks.log(log, ctx.client.id, row.version, "publish", checked)
 
         async with platform.begin() as conn:
-            await conn.execute(
-                text(_index_conflict_sql()),
-                {
-                    "c": ctx.client.id,
-                    "v": row.version,
-                    "d": row.deployment_id,
-                    "by": row.published_by,
-                    "sha": row.sha256,
-                },
-            )
             await cr_review.ship(conn, ctx.client.id, shipping)
     except (SQLAlchemyError, OSError) as e:
         # Operaton may already hold the deployment; publishing again is safe and completes it.
         raise ServiceUnavailable("Couldn't record the release; publish again to retry") from e
+    if skipped is not None:
+        warnings += ("The engine check was skipped: the sandbox engine couldn't run it",)
     warnings += await _follow_moves(ctx, applied)
     if unplaced:
         warnings += (org_moves.unplaced_warning(unplaced, row.version),)
@@ -491,6 +529,12 @@ async def _follow_moves(ctx: ClientContext, applied: org_moves.Applied) -> tuple
 # --- API: POST /owner/clients/{client_id}/publish ---------------------------------------------
 
 
+NO_ENGINE_CHECK = "no_engine_check"
+"""`Problem.code` of a Publish refused because the sandbox can't check it: the console then asks
+for a reason."""
+Reason = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
 class PublishIn(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
@@ -498,6 +542,10 @@ class PublishIn(BaseModel):
     """Issue 333: move running sites of older releases to this release once it is live (the
     worker moves those that move cleanly; the rest stay, listed under Running sites). No body
     means false."""
+    without_sandbox: Reason | None = None
+    """Issue 531: why this one Publish may go on if the sandbox engine can't check the release,
+    kept on the release (`ReleaseOut.engine_check_skipped`). Ignored when the check runs. Without
+    it a live client's Publish is a 503 with code `no_engine_check`."""
 
 
 class PublishOut(BaseModel):
@@ -509,8 +557,9 @@ class PublishOut(BaseModel):
     """False when nothing changed since the last publish (no new version)."""
     sha256: str
     warnings: list[str] = []
-    """Roles a flow uses that nobody holds yet, rule table rows no case reaches, people the org
-    moves left without a department; shown after Publish, never blocking."""
+    """What the checks found and didn't stop, or a person passed (issue 539), rule table rows no
+    case reaches, people the org moves left without a department; shown after Publish, never
+    blocking."""
     moved: Moved = Moved()
     """What the release's org moves did (issue 332)."""
 
@@ -530,7 +579,7 @@ async def publish_client(
     if row is None:
         raise NotFound("No such client")
     ctx = await request.app.state.resolver.context(row)
-    move_running = body.move_running if body is not None else False
-    result = await publish(ctx, platform, owner.owner_id, move_running)
+    asked = body or PublishIn()
+    result = await publish(ctx, platform, owner.owner_id, asked.move_running, asked.without_sandbox)
     forget_overview(request)  # the dashboard shows the new release
     return PublishOut(**result.__dict__)

@@ -2,10 +2,10 @@ import { Accordion, Button, Group, Modal, Select, Stack, Text, Textarea, Title }
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
 import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
-import { DataTable, notifyError, notifyInfo, StatusPill, timeText } from "@zm/ui";
-import { lazy, Suspense, useMemo, useState } from "react";
+import { DataTable, Notice, notifyError, notifyInfo, StatusPill, timeText } from "@zm/ui";
+import { lazy, Suspense, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
-import { fileApi, peopleLoader, picksLoader, useBlocksApi } from "../../src/api";
+import { fileApi, peopleLoader, picksLoader, uniqueChecker, useBlocksApi } from "../../src/api";
 import { CommentThread } from "../../src/CommentThread";
 import { Failed, flowOf, Loading, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
@@ -88,6 +88,7 @@ export function Reassign({ task }: { task: Pick<OpenTask, "id" | "name" | "assig
                 onChange={setPicked}
                 disabled={people.isPending}
               />
+              {people.data?.waits_for && <Text size="xs">The case has no {people.data.waits_for} yet, so people limited to it aren't listed.</Text>}
               {people.data && (
                 <Text size="xs" c="dimmed">
                   {people.data.moves_field
@@ -239,19 +240,35 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
   // the release's form key is the task's: Operaton's `zm:<task id>` without its prefix (S3-56)
   const formKey = (task.data?.task.form_key ?? "").replace(/^zm:/, "");
   const loadPicks = useMemo(() => picksLoader(api, formKey, id), [api, formKey, id]);
+  const checkUnique = useMemo(() => uniqueChecker(api, { task_id: id }), [api, id]);
+  const why = useRef<HTMLTextAreaElement>(null); // why a clash is accepted (issue 481)
+  const [unsaid, setUnsaid] = useState(false);
   if (task.isPending) return <Loading />;
   if (task.isError) return <Failed message="Couldn't load this task." onRetry={() => void task.refetch()} />;
 
   const t = task.data;
   // with each field's type and unit, so a value reads as its type does (a currency with ₹, issue 338; 1,200 sq ft, issue 339)
   const caseData = Object.fromEntries(Object.entries(t.show).map(([key, value]) => [key, { label: t.show_labels[key] ?? key, value, type: t.show_types[key], unit: t.show_units[key] }]));
+  const waiting = (t.clashes ?? []).some((c) => !c.accepted_at);
+  const props = (t.form.schema as FormSchema).properties;
   const submit: ZmFormProps["onSubmit"] = async (values, extra) => {
+    const approving = Object.entries(values).some(([k, v]) => props[k]?.["x-zm-type"] === "outcome" && v === "approve");
+    const reason = why.current?.value.trim() ?? "";
+    setUnsaid(waiting && approving && !reason);
+    if (waiting && approving && !reason) {
+      why.current?.focus();
+      return;
+    }
     const { data, error, response } = await api.POST("/app/tasks/{task_id}/submit", {
       params: { path: { task_id: id }, header: { "Idempotency-Key": crypto.randomUUID() } },
-      body: { values, ...(extra?.reason !== undefined && { reason: extra.reason }) },
+      body: { values, ...(extra?.reason !== undefined && { reason: extra.reason }), ...(waiting && approving && { clash_reason: reason }) },
     });
     if (!data) {
-      if (response.status === 422 && error?.errors) return error.errors;
+      if (response.status === 422 && error?.errors) {
+        // a clash that came up after the step was opened: load it, with its reason to fill
+        if (error.errors.some((e) => e.path === "/clash_reason")) void task.refetch();
+        return error.errors;
+      }
       notifyError(error?.detail ?? "Couldn't submit this task.");
       // issue 446: a 409 may say an earlier step's details are still being saved; the step then waits
       if (response.status === 409) await queries.invalidateQueries({ queryKey: ["app", "task", id] });
@@ -276,6 +293,29 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
     <Stack gap="sm">
       <TaskActions detail={t} />
       {t.approval && <ChainProgress chain={t.approval.chain} />}
+      {(t.clashes ?? []).length > 0 && (
+        <Notice tone="warning" title="Another case has the same details">
+          <Stack gap="xs">
+            {(t.clashes ?? []).map((c) => (
+              <Text key={c.message} size="sm">
+                {c.message}.{c.accepted_reason && ` ${c.accepted_by ?? "An approver"} accepted it: ${c.accepted_reason}`}
+              </Text>
+            ))}
+            {waiting && t.editable && (
+              <Textarea
+                ref={why}
+                label="Why may both have it?"
+                description="Needed to approve; not to send back or reject."
+                error={unsaid ? "Say why, or send it back" : undefined}
+                onChange={() => setUnsaid(false)}
+                maxLength={1000}
+                autosize
+                minRows={2}
+              />
+            )}
+          </Stack>
+        </Notice>
+      )}
       {t.saving ? (
         // issue 446: the message (read_only_reason, in TaskActions) instead of a form missing the earlier step's values
         <Group>
@@ -296,6 +336,7 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
           files={files}
           loadPeople={loadPeople}
           loadPicks={loadPicks}
+          checkUnique={checkUnique}
           approval={t.approval ? { reasons: t.approval.reasons } : undefined}
         />
       )}

@@ -4,12 +4,14 @@ The API seals each invite's one-time token into `app.invites.sealed` (`zm_api.pe
 `CLIENT_APP_BASE_URL/invite/<token>` from `EMAIL_FROM`, then forgets the token (`sealed` null, so
 only its hash is left), as it does an expired invite's. Until RESEND_API_KEY, EMAIL_FROM and
 CLIENT_APP_BASE_URL are all set the invites wait; a failed send is tried again on the next pass.
+The console says which are missing (`report`), and why each mail hasn't gone (`why`; #472).
 Tokens never reach the log.
 """
 
 import logging
 import os
 from collections import Counter
+from uuid import UUID
 
 import httpx
 from cryptography.fernet import InvalidToken
@@ -26,13 +28,44 @@ MAIL_ENV = ("RESEND_API_KEY", "EMAIL_FROM", "CLIENT_APP_BASE_URL")
 _warned = False
 
 
+def missing() -> list[str]:
+    return [v for v in MAIL_ENV if not os.environ.get(v)]
+
+
+async def report(ctx: ClientContext) -> None:
+    """Tells the client's API which mail settings this worker lacks; writes only a change. Only a
+    notice: one that can't be written is logged, and the client's pass goes on."""
+    try:
+        async with ctx.db.begin() as conn:
+            await conn.execute(
+                text(
+                    "insert into app.mail_state (missing) values (:missing) on conflict (id)"
+                    " do update set missing = excluded.missing"
+                    " where app.mail_state.missing <> excluded.missing"
+                ),
+                {"missing": missing()},
+            )
+    except Exception:
+        log.exception("couldn't say whether email is set up", extra={"client": ctx.client.slug})
+
+
+def why(e: httpx.HTTPError) -> str:
+    """Why a mail wasn't sent, for the owner: Resend's own words when it gives them."""
+    if not isinstance(e, httpx.HTTPStatusError):
+        return f"The mail service didn't answer ({type(e).__name__})"
+    try:
+        said = str(e.response.json()["message"])[:200]
+    except (ValueError, KeyError, TypeError):
+        said = ""
+    return f"The mail service answered {e.response.status_code}" + (f": {said}" if said else "")
+
+
 def client() -> httpx.AsyncClient | None:
     """An HTTP client holding the Resend key; None (said once) while email isn't configured."""
     global _warned
-    missing = [v for v in MAIL_ENV if not os.environ.get(v)]
-    if missing:
+    if unset := missing():
         if not _warned:
-            log.warning("invite emails off, invites wait: set %s", " and ".join(missing))
+            log.warning("invite emails off, invites wait: set %s", " and ".join(unset))
             _warned = True
         return None
     key = os.environ["RESEND_API_KEY"]
@@ -56,6 +89,14 @@ async def email(
         headers={"Idempotency-Key": key} if key else {},
     )
     response.raise_for_status()
+
+
+async def _unsent(ctx: ClientContext, invite_id: UUID, reason: str) -> None:
+    async with ctx.db.begin() as conn:
+        await conn.execute(
+            text("update app.invites set send_error = :why where id = :id"),
+            {"id": invite_id, "why": reason},
+        )
 
 
 async def send(ctx: ClientContext, mail: httpx.AsyncClient) -> Counter[str]:
@@ -84,6 +125,7 @@ async def send(ctx: ClientContext, mail: httpx.AsyncClient) -> Counter[str]:
             token = secrets.unseal(row.sealed)["token"]
         except InvalidToken:  # sealed under an older SECRETS_ENCRYPTION_KEY: invite them again
             log.warning("invite token can't be unsealed (%s)", row.id, extra={"client": who.slug})
+            await _unsent(ctx, row.id, "The link can't be read any more: invite them again")
             out["unsent"] += 1
             continue
         try:
@@ -104,6 +146,7 @@ async def send(ctx: ClientContext, mail: httpx.AsyncClient) -> Counter[str]:
                 status or type(e).__name__,
                 extra={"client": who.slug},
             )
+            await _unsent(ctx, row.id, why(e))
             out["unsent"] += 1
             continue
         async with ctx.db.begin() as conn:

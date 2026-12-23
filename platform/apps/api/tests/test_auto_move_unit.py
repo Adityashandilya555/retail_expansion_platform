@@ -506,10 +506,10 @@ def test_the_publish_route_passes_the_box_and_no_body_means_false(
     rows: dict[str, Client],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen: list[bool] = []
+    seen: list[tuple[bool, str | None]] = []
 
-    async def fake_publish(ctx: Any, platform: Any, by: Any, move_running: bool = False) -> Any:
-        seen.append(move_running)
+    async def fake_publish(ctx: Any, platform: Any, by: Any, *choices: Any) -> Any:
+        seen.append(choices)
         return publish.PublishResult(2, "dep-2", True, "s", ())
 
     async def context(_row: Client) -> Any:
@@ -519,10 +519,13 @@ def test_the_publish_route_passes_the_box_and_no_body_means_false(
     monkeypatch.setattr(api.app.state.resolver, "context", context)  # type: ignore[attr-defined]
     url = f"/owner/clients/{rows['pilot-local'].id}/publish"
     owner = bearer(token("owner", client=None))
-    for body in ({"move_running": True}, {"move_running": False}, {}, None):
+    reason = {"without_sandbox": " Railway is down "}  # issue 531
+    for body in ({"move_running": True}, {"move_running": False}, {}, None, reason):
         response = api.post(url, headers=owner, json=body)
         assert response.status_code == 200, response.text
-    assert seen == [True, False, False, False]
+    assert seen == [(True, None), *[(False, None)] * 3, (False, "Railway is down")]
+    blank = api.post(url, headers=owner, json={"without_sandbox": "  "})
+    assert blank.status_code == 422 and len(seen) == 5
 
 
 async def no_missing(*_: Any) -> list[Any]:

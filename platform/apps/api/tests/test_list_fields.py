@@ -159,6 +159,8 @@ def listed(
     monkeypatch.setattr(cases, "_start_forms", answer({(1, FLOW): live.forms[f"start:{FLOW}"]}))
     monkeypatch.setattr(cases, "history_variables", history)
     monkeypatch.setattr(cases, "_task_counts", answer({}))
+    monkeypatch.setattr(cases, "_cleaning_up", answer(set()))
+    monkeypatch.setattr(cases.pauses, "of_cases", answer({}))
     ctx: Any = SimpleNamespace(db=Db(), operaton=None, client=SimpleNamespace(slug="pilot-local"))
     return asyncio.run(cases.list_cases(ctx, ME))[0], conn
 

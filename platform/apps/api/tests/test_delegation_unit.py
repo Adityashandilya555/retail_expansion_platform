@@ -237,7 +237,9 @@ def test_a_taken_step_reads_with_a_and_b_cannot_submit(
             "created": "2026-12-01T09:00:00.000+0000",
         },
     ]
-    case = SimpleNamespace(id=uuid.uuid4(), code="SP-0001", flow="spend", release_version=1)
+    case = SimpleNamespace(
+        id=uuid.uuid4(), code="SP-0001", flow="spend", release_version=1, archived_at=None
+    )
 
     async def instances(ids: Any) -> list[dict]:
         return [{"id": "p1", "businessKey": "SP-0001"}]
@@ -862,7 +864,7 @@ def test_check_validates_a_submission_without_recording_it(monkeypatch: pytest.M
     shown = SimpleNamespace(
         release=SimpleNamespace(workflow=doc, forms={"legal_dd_checklist": {"schema": {}}}),
         case=SimpleNamespace(id=uuid.uuid4(), flow="store_launch"),
-        task={"taskDefinitionKey": "legal_dd_checklist"},
+        task={"id": "t1", "taskDefinitionKey": "legal_dd_checklist"},
         form_key="legal_dd_checklist",
         form=form(doc, "legal_dd_checklist"),
     )

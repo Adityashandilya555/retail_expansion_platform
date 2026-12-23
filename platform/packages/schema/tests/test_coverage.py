@@ -5,13 +5,14 @@ flow's list page, case page and nav item, department pages, Home's hero, statuse
 
 import copy
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from zm_schema import WorkflowV1, coverage
-from zm_schema.coverage import Gap
+from zm_schema.coverage import Gap, reaches_nobody
 from zm_schema.models import Checks
 
 TEMPLATES = Path(__file__).resolve().parents[2] / "templates"
@@ -33,6 +34,8 @@ def gaps(doc: dict[str, Any], rule: str) -> list[Gap]:
 def full() -> dict[str, Any]:
     """The blank template made complete: a department page, a hero on Home, statuses set."""
     doc = template("blank")
+    for item in doc["brief"]["items"]:
+        item["state"] = "answered"
     doc["apps"]["pages"].append(
         {
             "key": "admin",
@@ -48,6 +51,7 @@ def full() -> dict[str, Any]:
     flow = doc["flows"][0]
     flow["statuses"] = [{"key": "open", "label": "Open"}]
     flow["stages"][0]["sets_status"] = {"start": "open"}
+    flow["controls"] = {"close": {"who": [{"initiator": True}]}}
     flow["repair_by"] = [{"department": "admin", "level": 1}]
     WorkflowV1.model_validate(doc)
     assert coverage(doc) == [], coverage(doc)
@@ -281,12 +285,13 @@ def test_list_sources(full: dict[str, Any]) -> None:
     full["lists"] = []
     found = gaps(full, "list_sources")
     assert [g.path for g in found] == ["fields.city.options_from.list", "fields.vendor.source.list"]
-    assert all(g.severity == "warning" and g.tool == "add_list" for g in found)
+    assert all(g.severity == "error" and g.tool == "add_list" for g in found)
 
 
 def test_a_draft_that_isnt_valid_still_gets_its_gaps() -> None:
-    assert coverage({"flows": "nope"}) == []
-    assert rules({"flows": [{"key": "f"}]}, "error") == ["flow_list_page", "flow_case_page"]
+    assert rules({"flows": "nope"}) == ["brief_empty"]
+    want = ["flow_list_page", "flow_case_page", "brief_empty"]
+    assert rules({"flows": [{"key": "f"}]}, "error") == want
 
 
 def test_a_table_with_an_empty_stages_filter_lists_nothing(full: dict[str, Any]) -> None:
@@ -339,10 +344,65 @@ def test_a_malformed_draft_never_raises(doc: dict[str, Any]) -> None:
 
 def test_a_flow_key_that_isnt_a_string_has_no_pages() -> None:
     doc: dict[str, Any] = {"schema_version": 7, "flows": [{"key": []}]}
-    assert rules(doc, "error") == ["flow_list_page", "flow_case_page"]
+    assert rules(doc, "error") == ["flow_list_page", "flow_case_page", "brief_empty"]
 
 
 # --- #353: phases ------------------------------------------------------------------------------
+
+
+def test_who_a_case_that_skips_stages_would_reach() -> None:
+    """Issue 526: a step's field is there when the case holds it or a step still ahead asks."""
+    doc = template("blank")
+    dept = doc["org"]["departments"][0]
+    me = {"department": dept["key"], "level": dept["levels"][0]["n"]}
+    people = ("lead", "boss", "helper")
+    doc["fields"] |= {k: {"type": "user", "label": k.title()} for k in people}
+    doc["forms"] |= {
+        k: {"sections": [{"key": "s", "title": "S", "rows": [[{"field": k}]]}]} for k in people
+    }
+
+    def task(tid: str, form: str | None = None, **more: Any) -> dict[str, Any]:
+        out = {"id": tid, "name": tid.title(), "performer": me, **more}
+        return out | ({"form": form} if form else {})
+
+    def stage(key: str, *tasks: Any, after: Sequence[str] = ()) -> dict[str, Any]:
+        base = {"key": key, "name": key, "department": dept["key"], "after": list(after)}
+        return {**base, "tasks": list(tasks)}
+
+    by = {k: {"performer": {"from_field": k}} for k in people}
+    approval = {"chain": [{"approver": {"from_field": "boss"}}]}
+    lanes = [[task("ask_boss", "boss")], [task("helped", **by["helper"])]]
+    doc["subflows"] = {"sub": {"name": "Sub", "stages": [stage("inner", task("do", **by["lead"]))]}}
+    doc["flows"][0]["stages"] = [
+        stage("one", task("ask_lead", "lead"), task("ask_helper", "helper")),
+        stage("two", {"key": "both", "lanes": lanes}, task("sign", approval=approval))
+        | {"after": ["one"]},
+        {"key": "three", "use": "sub", "after": ["two"]},
+    ]
+    WorkflowV1.model_validate(doc)
+    key = doc["flows"][0]["key"]
+    assert reaches_nobody(doc, key, [], []) == []
+    assert reaches_nobody(doc, key, ["one"], []) == [("Helped", "helper"), ("Do", "lead")]
+    assert reaches_nobody(doc, key, ["one"], ["lead", "helper"]) == []
+    assert reaches_nobody(doc, key, ["one", "two"], []) == [("Do", "lead")]
+    assert reaches_nobody(doc, key, ["one", "two", "three"], []) == []
+    # a step done per item, one a watch adds, and one that cleans up after a stage behind it
+    doc["fields"]["helpers"] = {"type": "user", "label": "Helpers", "multiple": True}
+    doc["fields"]["fee"] = {"type": "number", "label": "Fee"}
+    one, two, _ = doc["flows"][0]["stages"]
+    refund = task("refund", **by["boss"])
+    each = {"key": "each", "for_each": "helpers", "steps": [task("ring", **by["lead"])]}
+    alert = {"add_step": task("warn", **by["helper"])}
+    watch = {"key": "dear", "when": {"field": "fee", "op": "gt", "value": 5}, "then": alert}
+    many = {**two, "tasks": [each], "watch": [watch]}
+    doc["flows"][0]["stages"] = [{**one, "cleanup": [refund]}, many]
+    lost = [("Ring", "lead"), ("Warn", "helper"), ("Refund", "boss")]
+    assert sorted(reaches_nobody(doc, key, ["one"], [])) == sorted(lost)
+    assert reaches_nobody(doc, key, ["one"], people) == []
+    doc["flows"][0]["stages"] = [one, two]
+    # an approver its own task's form names is known by then
+    doc["flows"][0]["stages"][1]["tasks"] = [task("sign", "boss", approval=approval)]
+    assert reaches_nobody(doc, key, ["one"], ["lead"]) == []
 
 
 def test_every_rule_and_brief_part_has_one_phase() -> None:
@@ -357,7 +417,7 @@ def test_every_rule_and_brief_part_has_one_phase() -> None:
     emitted = set(re.findall(r'Gap\(\s*"(\w+)"', Path(module.__file__).read_text()))
     assert emitted <= set(module.RULE_PHASE), emitted - set(module.RULE_PHASE)
     assert set(module.PART_PHASE) == set(get_args(BriefPart))
-    assert all(1 <= n <= module.BEFORE_PUBLISH for n in module.RULE_PHASE.values())
+    assert all(1 <= n <= len(PHASES) for n in module.RULE_PHASE.values())
     assert all(1 < n < module.BEFORE_PUBLISH for n in module.PART_PHASE.values())
     assert len(PHASES) == 9 and PHASES[module.BEFORE_PUBLISH - 1] == "Proof"
 
@@ -581,3 +641,132 @@ def test_a_client_sets_its_own_matrix_thresholds(
     doc["checks"] = {"condition_matrix": setting}
     Checks.model_validate(doc["checks"])  # the setting itself is valid
     assert bool(gaps(doc, "condition_matrix")) is warns
+
+
+def test_a_flow_nobody_can_withdraw_or_close_a_case_of_warns(full: dict[str, Any]) -> None:
+    """Issue 526: either control is a way out; hold alone isn't."""
+    who = {"who": [{"initiator": True}]}
+    full["flows"][0]["controls"] = {"withdraw": who}
+    assert gaps(full, "flow_exits") == []
+    full["flows"][0]["controls"] = {"hold": who}
+    [gap] = gaps(full, "flow_exits")
+    assert (gap.severity, gap.path, gap.tool) == ("warning", "flows[0]", "set_flow_controls")
+    del full["flows"][0]["controls"]
+    assert len(gaps(full, "flow_exits")) == 1
+
+
+# --- issue 539: a case that names nothing, reaches nobody or has no place ----------------------
+
+
+def test_every_rule_has_a_title_and_what_nobody_can_pass() -> None:
+    from zm_schema.coverage import RULES
+
+    assert all(rule.title and 1 <= rule.phase <= 9 for rule in RULES.values())
+    fixed = {k for k, rule in RULES.items() if not rule.passable}
+    draft = {"invalid", "page_name", "owner_decision", "unique_clash", "empty_stage"}
+    assert fixed == draft | {"not_published"}
+
+
+def test_an_empty_brief_is_phase_1(full: dict[str, Any]) -> None:
+    from zm_schema import current_phase
+
+    full["brief"] = {"items": []}
+    assert rules(full, "error") == ["brief_empty"] and current_phase(coverage(full)) == 1
+
+
+def test_a_start_that_asks_nothing_has_no_central_object(full: dict[str, Any]) -> None:
+    form = full["forms"][full["flows"][0]["start"]["form"]]
+    form["sections"] = []
+    (gap,) = gaps(full, "central_object")
+    assert (gap.path, gap.severity, gap.tool) == ("flows[0].start.form", "error", "arrange_form")
+    full["flows"][0]["schedule"] = {"every": "month"}  # the platform makes its cases
+    assert gaps(full, "central_object") == []
+    full["flows"] = []
+    assert [g.message for g in gaps(full, "central_object")] == ["there is no flow yet"]
+
+
+def test_a_step_whose_field_may_be_empty_may_reach_nobody(full: dict[str, Any]) -> None:
+    start, task = full["flows"][0]["start"]["form"], full["flows"][0]["stages"][0]["tasks"][0]
+    full["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    task["performer"] = {"from_field": "owner"}
+    (gap,) = gaps(full, "step_holder")
+    assert gap.path.endswith("tasks[0].performer") and "no form asks for 'owner'" in gap.message
+    full["forms"][start]["sections"][0]["rows"].append([{"field": "owner"}])
+    assert gaps(full, "step_holder") == []  # the start form refuses it empty
+    section = full["forms"][start]["sections"][0]
+    section["hidden_below_level"] = {"department": "admin", "level": 2}  # not on everyone's form
+    assert "make it required" in gaps(full, "step_holder")[0].message
+    del section["hidden_below_level"]
+    task["performer"] = {"initiator": True}
+    task["sla"] = {"due": "P1D", "escalate": [{"after": "P2D", "to": {"from_field": "owner"}}]}
+    assert gaps(full, "step_holder") == []
+    (gap,) = gaps(full, "deadline_nobody")  # no form asks for it on an escalation's behalf
+    assert gap.severity == "warning" and "make it required" in gap.message
+    task["approval"] = {"chain": [{"approver": {"from_field": "owner"}}]}
+    assert gaps(full, "deadline_nobody") == gaps(full, "approver_holder") == []
+    full["fields"]["owner"]["hidden"] = True
+    (gap,) = gaps(full, "approver_holder")
+    assert gap.severity == "error" and "approval 1" in gap.message
+
+
+def test_a_step_reads_only_a_field_asked_for_before_it() -> None:
+    """A later form, one in a lane beside it, or one no step uses fills nothing in time."""
+
+    def step(key: str, form: str | None = None, **more: Any) -> dict[str, Any]:
+        who = {"performer": {"initiator": True}} | more
+        return {"id": key, "name": key.title(), **who} | ({"form": form} if form else {})
+
+    own = {"performer": {"from_field": "owner"}}
+    ask, do = step("ask", "pick"), step("act", **own)
+    doc = template("blank")
+    doc["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    doc["forms"]["pick"] = {"sections": [
+        {"key": "who", "title": "Who", "rows": [[{"field": "owner"}]]}]}  # fmt: skip
+    first, department = doc["flows"][0]["stages"], doc["org"]["departments"][0]["key"]
+
+    def stage(key: str, *tasks: Any, after: Sequence[Any] = ()) -> dict[str, Any]:
+        return {"key": key, "name": key.title(), "department": department, "after": [*after],
+                "tasks": [*tasks]}  # fmt: skip
+
+    def late(*stages: Any, sub: Any = None) -> bool:
+        first[:] = stages
+        doc["subflows"] = {"shared": {"name": "Shared", "stages": sub}} if sub else {}
+        WorkflowV1.model_validate(doc, context={"structural_only": True})
+        found = gaps(doc, "step_holder")
+        assert all("no form asks for 'owner' before it" in g.message for g in found)
+        return bool(found)
+
+    assert late(stage("one", do))  # nothing uses the form
+    assert late(stage("one", do, ask))
+    assert not late(stage("one", ask, do))
+    assert late(stage("one", {"key": "both", "lanes": [[ask], [do]]}))
+    assert not late(stage("one", {"key": "both", "lanes": [[ask], [step("x")]]}, do))
+    assert late(stage("one", ask), stage("two", do))  # at the same time
+    assert not late(stage("one", ask), stage("two", do, after=["one"]))
+    shared = {"use": "shared", "key": "us"}
+    assert late(stage("one", ask), shared, sub=[stage("two", do)])
+    assert not late(stage("one", ask), shared | {"after": ["one"]}, sub=[stage("two", do)])
+
+
+def test_a_case_page_has_a_place_for_what_people_do(full: dict[str, Any]) -> None:
+    page = next(p for p in full["apps"]["pages"] if p["layout"] == "case")
+    page["regions"] = {"header": [{"block": "case_header"}]}
+    found = gaps(full, "feature_place")
+    assert ["case_tasks" in g.message or "case_comments" in g.message for g in found] == [True] * 2
+    full["flows"][0]["correct_by"] = {"who": []}
+    assert "correct a value" in gaps(full, "feature_place")[2].message
+
+
+def test_an_unproved_path_is_a_new_problem_once_the_process_changes() -> None:
+    doc = template("blank")
+
+    def ids(d: dict[str, Any]) -> list[str]:
+        return [g.id for g in coverage(d, ()) if g.rule == "paths_proved"]
+
+    before = ids(doc)
+    looks = copy.deepcopy(doc)
+    looks["apps"]["nav"][0]["label"] = "Start here"
+    assert before and ids(looks) == before
+    moved = copy.deepcopy(doc)
+    moved["flows"][0]["stages"][0]["name"] = "Another stage"
+    assert not set(ids(moved)) & set(before)

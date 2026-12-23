@@ -187,7 +187,7 @@ function SentLink({ invite }: { invite: InviteOut }) {
   if (!invite.invite_path || !invite.invite_expires_at) {
     return <Text size="sm">Added as a test user: they can sign in now with this workspace's test password.</Text>;
   }
-  return <InviteLink url={window.location.origin + invite.invite_path} expiresAt={invite.invite_expires_at} />;
+  return <InviteLink url={window.location.origin + invite.invite_path} expiresAt={invite.invite_expires_at} emailed={invite.emailed} />;
 }
 
 function InviteForm({ departments, onInvited, onDone }: { departments: Department[]; onInvited: () => void; onDone: () => void }) {

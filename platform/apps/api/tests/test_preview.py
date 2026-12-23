@@ -848,3 +848,34 @@ def test_a_dataset_never_makes_more_than_its_cap_per_flow() -> None:
     big = preview_mock.dataset("pilot-local", doc, 0, DAY.date(), 10_000)
     assert len(big.cases) == flows * preview_mock.MAX_PER_FLOW
     assert len(preview_mock.dataset("pilot-local", doc, 0, DAY.date(), -5).cases) == flows
+
+
+def test_a_person_field_limited_to_a_region_has_a_persona_per_region() -> None:
+    """Issue 508: a rehearsal's cast holds someone each such pick can name."""
+    doc = {
+        "org": {
+            "departments": [
+                {"key": d, "name": d, "levels": [{"n": 1, "name": "A"}, {"n": 2, "name": "B"}]}
+                for d in ("bd", "design")
+            ],
+            "regions": [{"key": "west", "name": "West"}, {"key": "east", "name": "East"}],
+        },
+        "flows": [],
+        "fields": {
+            "lead": {
+                "type": "user",
+                "pick_from": [
+                    {"department": "design", "level": 2, "region_from": "zone"},
+                    {"region_from": "zone"},
+                    {"department": "design"},
+                ],
+            }
+        },
+    }
+    regional = [
+        (s.department, s.level, s.region)
+        for p in preview.people_of(doc)
+        for s in p.seats
+        if s.region
+    ]
+    assert regional == [(d, n, r) for d, n in (("bd", 1), ("design", 2)) for r in ("west", "east")]

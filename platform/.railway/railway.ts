@@ -39,7 +39,10 @@ export default defineRailway((ctx) => {
       `railway.ts: unknown environment ${ctx.environment ?? "(none)"}; expected test or production`,
     );
   }
-  const source = github(REPO, { branch, rootDirectory: "platform" });
+  // Wait for CI (#560): a commit on main deploys once its GitHub Actions runs have passed; a failed one
+  // keeps the running version. Not on release: Railway waits for runs of the push, and nothing runs on
+  // a push there (.github/workflows/zm-platform.yml), since the promotion PR has tested the commit.
+  const source = github(REPO, { branch, rootDirectory: "platform", checkSuites: branch === "main" });
 
   const api = service("api", {
     source,
@@ -51,14 +54,19 @@ export default defineRailway((ctx) => {
     },
     healthcheck: "/healthz",
     // Before each deploy (WORKDIR /app), in order: control-plane migrations (S1-04) on
-    // PLATFORM_DATABASE_URL, then every ready client's vault migrations, so this version never
-    // serves a vault without the columns it reads, then the live-release gate (S2-09, #43): every
+    // PLATFORM_DATABASE_URL; then every ready client's vault migrations, so this version never
+    // serves a vault without the columns it reads; then the live-release gate (S2-09, #43): every
     // client's active release must still validate and compile with this build. If any fails, the
-    // running version stays.
+    // running version stays. Last, so a build these refuse changes no new client's start: the starter
+    // templates this build ships (packages/templates → platform.templates, #18), so the new-client
+    // picker offers what the code expects (Blank as the default, #439) without a manual sync. One
+    // that passes here and then fails its health check leaves its templates behind: the version that
+    // goes on running offers them until the next deploy.
     preDeploy: [
       "alembic -c apps/api/alembic.ini -x db=platform upgrade head",
       "python -m zm_worker vault-migrate --ready",
       "python -m zm_worker compat-live",
+      "python -m zm_api.cli templates sync",
     ],
     replicas: { [REGION]: 1 },
     env: {
