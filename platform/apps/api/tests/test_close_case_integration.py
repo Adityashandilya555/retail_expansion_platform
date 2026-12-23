@@ -331,6 +331,22 @@ def test_a_close_runs_the_finished_stages_cleanup_then_ends(world: World) -> Non
     assert kinds.count("cleanup_done") == 1 and kinds.count("closed") == 1
 
 
+def test_a_stage_a_repair_ran_again_is_cleaned_up_for_each_run(world: World) -> None:
+    code = in_legal(world)
+    body = {"action": "move", "stage": "bd", "reason": "Visit it again"}
+    world.call("owner", "POST", f"/cases/{code}/repair", json=body)
+    world.submit(code, "Visit")
+    assert eventually(lambda: world.names(code) == ["Draw", "Sign"]), world.names(code)
+    found = world.call("owner", "GET", f"/cases/{code}/close/preview")
+    assert found["cleanup"] == ["Bd (2 times)"]
+    assert world.close(code)["status"] == "closing"
+    assert eventually(lambda: world.names(code) == ["Refund", "Refund"]), world.names(code)
+    world.submit(code, "Refund")
+    assert world.detail(code)["status"] == "closing" and world.names(code) == ["Refund"]
+    world.submit(code, "Refund")
+    assert engine_rows(code)[0] == 0 and world.detail(code)["status"] == "closed"
+
+
 @pytest.mark.parametrize("started", [False, True])
 def test_a_close_can_skip_the_cleanup(world: World, started: bool) -> None:
     code = in_legal(world)
