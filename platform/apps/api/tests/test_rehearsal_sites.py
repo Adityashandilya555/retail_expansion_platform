@@ -6,16 +6,28 @@ in the inbox of the member of its group, and the cases show in the Sites list an
 values. Undo removes them from the app and the engine."""
 
 import uuid
+from datetime import UTC, datetime
 
 import pytest
+
+from zm_api import preview_mock
 
 from .conftest import eventually
 from .test_publish import engine_client
 from .test_rehearsal_cast import VAULT, World, env, world  # noqa: F401  # its fixtures, here too
+from .test_tasks_unit import matrix_retail
 
 pytestmark = pytest.mark.integration
 
 FLOW = "store_launch"
+
+
+def drawn(slug: str, batch_id: str, count: int) -> set[str]:
+    """The statuses the batch's sites were drawn with: its id is their seed. About 1 batch of 20
+    in 300 has no completed site, so a test can't expect one of every batch."""
+    seed, day = uuid.UUID(batch_id).int % 2**31, datetime.now(UTC).date()
+    data = preview_mock.dataset(slug, matrix_retail(), seed, day, per_flow=count)
+    return {c.status for c in data.cases if c.flow == FLOW}
 
 
 def test_sample_sites_land_in_inboxes_and_undo_removes_them(world: World) -> None:  # noqa: F811
@@ -35,7 +47,8 @@ def test_sample_sites_land_in_inboxes_and_undo_removes_them(world: World) -> Non
     admin = world.sign_in("management.l1", password)
     sites = world.http.get("/app/cases", params={"flow": FLOW}, headers=admin).json()
     assert len(sites) == 20
-    assert {s["status"] for s in sites} >= {"open", "completed"}
+    expected = drawn(world.slug, batch["id"], 20) & {"open", "completed"}
+    assert {s["status"] for s in sites} >= expected
     assert all(s["title"] and s["title"] != s["code"] for s in sites)  # a site name
     case = world.http.get(f"/app/cases/{sites[0]['code']}", headers=admin)
     assert case.status_code == 200 and case.json()["sections"], case.text
