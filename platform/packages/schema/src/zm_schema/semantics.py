@@ -2218,6 +2218,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True, draft: bool = False)
                 )
         if isinstance(flow, Flow):
             check_broadcasts(flow, fp, real_keys, start_fields)
+            for b in flow.broadcasts:
+                asked = form_fields.get(b.step.form or "", set())
+                check_pick_regions(b.step.form, start_fields | asked, asked)
             pending = {t.id for _, st in own for t, _, _ in stage_tasks(st, fp)}
             check_start_rules(flow, fp, pending | {b.step.id for b in flow.broadcasts})
         if not isinstance(flow, Flow):
