@@ -707,7 +707,8 @@ def changed(old: Mapping[str, Any] | None, new: Mapping[str, Any]) -> tuple[list
 
 async def scan(conn: AsyncConnection, rules: Iterable[Rule]) -> list[Found]:
     """Every counted case's value of each rule, the oldest case first; also what its waiting
-    submissions may still make of it, as `claim` reserves."""
+    submissions may still make of it, as `claim` reserves. One being deleted for good only keeps
+    what it holds, so a value it has given up is no clash for the owner to settle."""
     from zm_api.lookups import CASE_STATUS_SQL, ENDING_SQL
 
     waiting: dict[UUID, list[dict[str, Any]]] = {}
@@ -724,9 +725,11 @@ async def scan(conn: AsyncConnection, rules: Iterable[Rule]) -> list[Found]:
                 f" {CASE_STATUS_SQL} left join lateral (select jsonb_object_agg(x.field, x.value)"
                 " as found from (select distinct on (field) field, value from app.case_values v"
                 " where v.case_id = c.id and v.field = any(:f) order by field, at desc, id desc) x"
-                ") l on true where c.flow_key = any(:flows) order by c.created_at, c.id"
+                ") l on true where c.flow_key = any(:flows) and (c.deleting_at is null or exists"
+                " (select 1 from app.unique_values u where u.case_id = c.id and u.rule = :r))"
+                " order by c.created_at, c.id"
             ),
-            {"f": list(rule.fields), "flows": list(rule.flows)},
+            {"f": list(rule.fields), "flows": list(rule.flows), "r": rule.id},
         )
         held = []
         for r in rows:
