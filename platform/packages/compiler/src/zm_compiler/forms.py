@@ -5,6 +5,7 @@
 from typing import Any
 
 from zm_compiler.release import FormSpec
+from zm_schema import picks
 from zm_schema.countries import INDIA, address_rules
 from zm_schema.models import FieldDef, Form, ListSource, Outcome, WorkflowV1
 from zm_schema.semantics import many_files
@@ -194,10 +195,12 @@ def field_schema(key: str, f: FieldDef, country: str = "IN") -> dict[str, Any] |
     for name, rule in (
         ("visible-if", f.visible_if),
         ("required-if", f.required_if),
-        ("pick-from", f.pick_from),
     ):
         if rule is not None:
             s[f"x-zm-{name}"] = rule.model_dump(mode="json", by_alias=True, exclude_none=True)
+    if f.pick_from is not None:  # as written: one entry, or a list (issue 508)
+        found = [e.model_dump(mode="json", exclude_none=True) for e in picks.entries(f.pick_from)]
+        s["x-zm-pick-from"] = found if isinstance(f.pick_from, list) else found[0]
     return s
 
 

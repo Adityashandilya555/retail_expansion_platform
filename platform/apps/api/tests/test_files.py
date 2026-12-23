@@ -983,7 +983,8 @@ def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
     assert seen["slot"] == (
         "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u"
         " or exists (select 1 from app.task_delegations d where d.operaton_task_id = :task"
-        " and d.owner = :u and strpos(cast(d.values as text), app.files.key) > 0)"
+        " and d.owner = :u and jsonb_path_exists(d.values -> app.files.field,"
+        " '$.key ? (@ == $k)', jsonb_build_object('k', app.files.key)))"
         " or exists (select 1 from app.step_drafts s where s.operaton_task_id = :task"
         " and s.ended_at is null and app.files.key = any(s.files)))"
     )

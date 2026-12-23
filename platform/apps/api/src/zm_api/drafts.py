@@ -28,8 +28,9 @@ import copy
 import json
 import re
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Annotated, Any, Literal, get_args
 from uuid import UUID
@@ -41,12 +42,19 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases, versioning
+from zm_api import draft_diff, releases, versioning
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.registry import get_client
-from zm_schema import Error, SchemaVersionError, WorkflowV1, coverage, flat_stage_models, validate
-from zm_schema.coverage import BEFORE_PUBLISH
+from zm_schema import (
+    Error,
+    SchemaVersionError,
+    WorkflowV1,
+    coverage,
+    flat_stage_models,
+    semantics,
+    validate,
+)
 from zm_schema.errors import join
 from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleStep
 from zm_schema.semantics import (
@@ -118,9 +126,14 @@ class LiveOut(BaseModel):
 
 
 class DraftDiff(BaseModel):
-    """What publishing the draft would change; every list empty and both looks null = nothing."""
+    """What publishing the draft would change; `groups` empty = nothing."""
 
     model_config = ConfigDict(use_attribute_docstrings=True)
+
+    groups: list[draft_diff.DiffGroup]
+    """Every change in plain words, by people and access, flow, forms, deadlines and pages; a
+    group without a change is left out. The rest names the keys of some parts, for a reader that
+    works by key."""
 
     stages: KeyChanges
     """By `<flow>.<stage>`: its name, department, `after`, the order of its tasks and its rule
@@ -220,11 +233,25 @@ def fill_errors(doc: Any, published: Sequence[dict[str, Any]] = ()) -> list[Erro
 
 def problems(doc: Any, published: Sequence[dict[str, Any]]) -> list[Error]:
     """The draft's schema problems, the required fields the app can't fill, then what it does to
-    the published fields (S2-25). A draft that isn't an object has only the first."""
-    errors = validate(doc)
+    the published fields (S2-25). A draft that isn't an object has only the first. An empty flow or
+    stage isn't one: a draft may hold it (`empty_errors`)."""
+    errors = validate(doc, draft=True)
     if not isinstance(doc, dict):  # "a workflow document must be a JSON object"
         return errors
     return errors + fill_errors(doc, published) + versioning.errors(published, doc)
+
+
+def empty_errors(doc: Any) -> list[Error]:
+    """Issue 536: the flows with no stage and stages with no step, which a change may leave in a
+    draft but Publish, preview and the sandbox refuse. A broken draft has none: validate says
+    why."""
+    if not isinstance(doc, dict):
+        return []
+    try:
+        wf = WorkflowV1.model_validate(upgrade(dict(doc)), context={"structural_only": True})
+    except ValueError:  # ValidationError and SchemaVersionError are ValueErrors
+        return []
+    return semantics.empty_errors(wf)
 
 
 def patched(
@@ -253,17 +280,27 @@ def patched(
 
 
 _POSITION = re.compile(r"\[\d+\]")
+_HINT = re.compile(r"; did you mean '[^']*'\?$")
 
 
 def _problem(error: Any) -> tuple[str, str]:
     """An error as a problem of the draft, independent of where lists put it right now: in its
-    path and in its message (e.g. "task id 'x' already used at flows[0].stages[0].tasks[1].id")."""
-    return _POSITION.sub("[]", error.path), _POSITION.sub("[]", error.message)
+    path and in its message (e.g. "task id 'x' already used at flows[0].stages[0].tasks[1].id").
+    Nor of the nearest name it suggests, which any new field can change (issue 469)."""
+    message = _HINT.sub("", error.message)
+    return _POSITION.sub("[]", error.path), _POSITION.sub("[]", message)
 
 
-def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
-    """What the diff compares, with defaults filled in, so an unset default equals a set one."""
-    if doc is None:  # nothing published yet
+def _model(doc: dict[str, Any] | None) -> WorkflowV1 | None:
+    """With defaults filled in, so an unset default equals a set one; None: nothing published."""
+    if doc is None:
+        return None
+    return WorkflowV1.model_validate(upgrade(dict(doc)), context={"structural_only": True})
+
+
+def _outline(wf: WorkflowV1 | None) -> dict[str, Any]:
+    """The parts the diff names by key. `draft_diff` compares the whole document."""
+    if wf is None:  # nothing published yet
         return {
             "stages": {},
             "tasks": {},
@@ -274,7 +311,6 @@ def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
             "theme": None,
             "accent": None,
         }
-    wf = WorkflowV1.model_validate(upgrade(dict(doc)), context={"structural_only": True})
     stages: dict[str, Any] = {}
     tasks: dict[str, Any] = {}
     for flow in wf.flows:
@@ -334,9 +370,14 @@ def _changed(live: str | None, draft: str | None) -> ValueChange | None:
 
 def diff(live: dict[str, Any] | None, draft: dict[str, Any]) -> DraftDiff:
     """The draft against the live release's workflow (None before the first publish)."""
-    old, new = _outline(live), _outline(draft)
+    was, now = _model(live), _model(draft)
+    assert now is not None
+    if was is not None:  # carried out when it was published, which cleared the draft's (issue 332)
+        was.org.moves = []
+    old, new = _outline(was), _outline(now)
     blocks = _by_key(old["blocks"], new["blocks"])
     return DraftDiff(
+        groups=draft_diff.groups(was, now),
         stages=_by_key(old["stages"], new["stages"]),
         tasks=_by_key(old["tasks"], new["tasks"]),
         fields=_by_key(old["fields"], new["fields"]),
@@ -387,12 +428,15 @@ async def record_check(
     paths: Sequence[str],
     ok: bool,
     created_by: UUID | None,
+    release_sha256: str,
 ) -> None:
-    """A sandbox run on the draft (#354): what it ran and the path ids it took."""
+    """A sandbox run on the draft (#354): what it ran and the path ids it took.
+    `release_sha256`: the digest of the draft as compiled, which its release keeps."""
     await conn.execute(
         text(
             "insert into app.draft_checks (draft_sha256, kind, flow_key, script, paths, ok,"
-            " created_by) values (:sha, :kind, :flow, cast(:script as jsonb), :paths, :ok, :by)"
+            " created_by, release_sha256) values (:sha, :kind, :flow, cast(:script as jsonb),"
+            " :paths, :ok, :by, :release)"
         ),
         {
             "sha": draft_sha256,
@@ -402,6 +446,7 @@ async def record_check(
             "paths": list(paths),
             "ok": ok,
             "by": created_by,
+            "release": release_sha256,
         },
     )
 
@@ -422,6 +467,15 @@ async def proved_now(conn: AsyncConnection) -> set[str]:
             "select distinct unnest(c.paths) from app.draft_checks c join app.drafts d on d.id = 1"
             " and c.draft_sha256 = encode(sha256(convert_to(d.workflow::text, 'UTF8')), 'hex')"
         )
+    )
+    return set(rows.scalars())
+
+
+async def proved_release(conn: AsyncConnection, release_sha256: str) -> set[str]:
+    """The path ids the runs on any draft that compiles to this release took (issue 539)."""
+    rows = await conn.execute(
+        text("select distinct unnest(paths) from app.draft_checks where release_sha256 = :sha"),
+        {"sha": release_sha256},
     )
     return set(rows.scalars())
 
@@ -449,14 +503,24 @@ async def _log(conn: AsyncConnection, after: dict[str, Any], change: dict[str, A
     return ChangeOut(**result.mappings().one())
 
 
+Check = Callable[[AsyncConnection, dict[str, Any], dict[str, Any]], Awaitable[None]]
+"""Refuses a change (raises) by what the database holds, given the draft before and after it."""
+
+
 async def _change(
-    conn: AsyncConnection, doc: dict[str, Any], change: dict[str, Any]
+    conn: AsyncConnection,
+    doc: dict[str, Any],
+    change: dict[str, Any],
+    check: Check | None = None,
 ) -> ChangeOut | None:
     """Validate and log one change to `doc`, the draft as locked by the caller; None when the
-    patch changes nothing (nothing is logged)."""
+    patch changes nothing (nothing is logged). `check` runs on the end result, in the same
+    transaction as the save."""
     after, undo_patch = patched(doc, change["patch"], await releases.published_fields(conn))
     if _canonical(after) == _canonical(doc):
         return None
+    if check is not None:
+        await check(conn, doc, after)
     return await _log(conn, after, {**change, "inverse": undo_patch})
 
 
@@ -469,12 +533,14 @@ async def apply_change(
     conversation_id: UUID | None = None,
     change_request_id: UUID | None = None,
     draft_sha256: str | None = None,
+    check: Check | None = None,
 ) -> ChangeOut | None:
     """Apply and log one change; None when the patch changes nothing (nothing is logged). A patch
     that points into lists (the agent's tools, #36) is a function of the draft, built from the
     locked one, so a change landing just before can't shift what it points at. With
     `draft_sha256`, the sha256 of the draft the caller read, a draft changed since is a 409: the
-    change would overwrite an edit the caller hasn't seen."""
+    change would overwrite an edit the caller hasn't seen. `check` may still refuse the change
+    once it is known to be valid (it uses the connection it is given: never a second one)."""
     async with ctx.db.begin() as conn:
         doc = await _draft(conn, lock=True)
         if draft_sha256 is not None and (await read(conn))[1] != draft_sha256:
@@ -490,6 +556,7 @@ async def apply_change(
                 "patch": patch(doc) if callable(patch) else patch,
                 "summary": summary,
             },
+            check,
         )
 
 
@@ -540,49 +607,66 @@ async def undo(ctx: ClientContext, author: UUID, *, own_only: bool = False) -> C
         )
 
 
-async def validate_draft(ctx: ClientContext) -> list[FieldError]:
-    """`problems`, then the type changes the owner hasn't confirmed yet (#66): publish refuses
-    both, while a draft change is only refused for the first (the agent may make a compatible
-    type change; the owner decides on it)."""
+@dataclass(frozen=True)
+class Findings:
+    """Why Publish refuses a draft as it stands."""
+
+    problems: list[Error]
+    empty: list[Error]
+    """Flows with no stage and stages with no step (issue 536)."""
+    waiting: list[Error]
+    """What the owner decides in Publish: a type change (#66), values cases share (#481)."""
+
+
+async def findings(ctx: ClientContext) -> Findings:
     from zm_api import decisions  # decisions imports this module
 
     async with ctx.db.connect() as conn:
         doc = await _draft(conn)
         published = await releases.published_fields(conn)
         decided = await decisions.load(conn)
-    found = problems(doc, published)
-    if isinstance(doc, dict):
-        found += versioning.pending(published, doc, decided)
-    return _errors(found)
+    found, empty = problems(doc, published), empty_errors(doc)
+    if not isinstance(doc, dict):
+        return Findings(found, empty, [])
+    waiting = versioning.pending(published, doc, decided)
+    if not found and not empty and not waiting and any(f.get("unique") for f in doc["flows"]):
+        from zm_api import uniques  # it imports this module
+
+        waiting = [
+            Error(f"unique.{g.rule}", f"{g.label}: cases already share a value; decide in Publish")
+            for g in await uniques.listed(ctx)
+            if not g.decided
+        ]
+    return Findings(found, empty, waiting)
+
+
+async def validate_draft(ctx: ClientContext) -> list[FieldError]:
+    """`problems`, then the type changes the owner hasn't confirmed yet (#66): publish refuses
+    both, while a draft change is only refused for the first (the agent may make a compatible
+    type change; the owner decides on it)."""
+    found = await findings(ctx)
+    return _errors(found.problems + found.empty + found.waiting)
 
 
 async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
     """Advice (issue 249: a watch no stage can set off; S3-43: a page that doesn't look finished;
-    #350: what the draft is missing, whose error gaps Publish refuses); none for a draft that isn't
+    #350: what the draft is missing); none for a draft that isn't
     valid."""
     async with ctx.db.connect() as conn:
         doc = await _draft(conn)
     try:
-        wf = WorkflowV1.model_validate(upgrade(doc))
+        wf = WorkflowV1.model_validate(upgrade(doc), context={"draft": True})
     except (SchemaVersionError, ValueError):
         return []
     return _errors(
-        watch_warnings(wf)
-        + start_rule_warnings(wf)
-        + page_warnings(wf)
-        + gap_errors(wf, errors_only=False)
+        watch_warnings(wf) + start_rule_warnings(wf) + page_warnings(wf) + gap_errors(wf)
     )
 
 
-def gap_errors(doc: WorkflowV1 | dict[str, Any], errors_only: bool = True) -> list[Error]:
-    """The draft's coverage gaps (#350) as problems, each saying which tool closes it: the error
-    gaps of the phases before Publish (#353: a flow nobody can list or open, an open brief item),
-    which Publish refuses, or every gap."""
-    return [
-        Error(g.path, f"{g.message} (fix with {g.tool})")
-        for g in coverage(doc)
-        if (g.severity == "error" and g.phase <= BEFORE_PUBLISH) or not errors_only
-    ]
+def gap_errors(doc: WorkflowV1 | dict[str, Any]) -> list[Error]:
+    """The draft's coverage gaps (#350) as problems, each saying which tool closes it. What they
+    stop is `zm_api.checks`' to say."""
+    return [Error(g.path, f"{g.message} (fix with {g.tool})") for g in coverage(doc)]
 
 
 async def diff_vs_live(ctx: ClientContext) -> DraftDiff:

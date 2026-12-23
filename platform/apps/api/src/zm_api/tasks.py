@@ -13,6 +13,7 @@ task a second time.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -22,7 +23,7 @@ from collections.abc import Collection, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 from uuid import UUID
 
 from sqlalchemy import bindparam, text
@@ -30,7 +31,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, lookups, releases
+from zm_api import approvals, lookups, releases, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -47,7 +48,15 @@ from zm_api.operaton import Json, OperatonError, time_of, time_or_none
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
 from zm_schema import approvals as policy
-from zm_schema import audience, flat_stages, formula, group_id, role_group, submission_errors
+from zm_schema import (
+    audience,
+    flat_stages,
+    formula,
+    group_id,
+    picks,
+    role_group,
+    submission_errors,
+)
 from zm_schema import forms as form_rules
 from zm_schema.blocks import (
     blocks_in,
@@ -59,6 +68,7 @@ from zm_schema.blocks import (
 )
 from zm_schema.conditions import engine_value, rows_value, rows_vars
 from zm_schema.groups import region_group
+from zm_schema.uniques import Rule, rules_for
 
 _log = logging.getLogger("zm_api.tasks")
 
@@ -294,10 +304,11 @@ def _flow_tasks(flow: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
 
 
 def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str, Any]) -> set[str]:
-    """Every routing variable a step of `flow` passes to Operaton. A case starts with each of
-    them set to null, so a rule reading one that no form has filled yet sees null instead of
-    failing, and a later form that leaves it out doesn't overwrite it."""
-    ids = {t["id"] for t in _flow_tasks(flow)}
+    """Every routing variable the start form or a step of `flow` passes to Operaton. A case starts
+    with each of them set to null, so a rule reading one that no form has filled yet sees null
+    instead of failing, and a later form that leaves it out doesn't overwrite it. Not who started
+    the case: each start sets that, never null."""
+    ids = {f"start:{flow['key']}"} | {t["id"] for t in _flow_tasks(flow)}
     ids |= {
         i["id"]
         for st in flow["stages"]
@@ -315,7 +326,7 @@ def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str,
     for key, found in routing_vars.items():
         if key.split("__appr_", 1)[0] in ids:
             names |= set(found)
-    return names
+    return names - {"initiator", "initiator_groups"}
 
 
 def assignee_fields(flow: Mapping[str, Any]) -> set[str]:
@@ -394,62 +405,96 @@ class Candidate:
     """Tells two people of the same name apart."""
 
 
+class Active(NamedTuple):
+    """An active person, as `pickable` reads them."""
+
+    id: UUID
+    name: str
+    email: str
+    memberships: Iterable[str]
+    """Each `<department>:<level>`, `<department>:<level>:<region>` or a bare department."""
+    roles: Iterable[str] = ()
+    """The `org.roles` keys they hold."""
+
+
 def pickable(
     flow: Mapping[str, Any],
     fields: Iterable[str],
-    people: Iterable[tuple[UUID, str, str, Iterable[str]]],
-    pick_from: Mapping[str, Mapping[str, Any]] | None = None,
+    people: Iterable[tuple[Any, ...]],
+    pick_from: Mapping[str, Any] | None = None,
+    values: Mapping[str, Any] | None = None,
 ) -> dict[str, dict[str, Candidate]]:
-    """Each of `fields` → who may be picked for it, by id: those its `pick_from` names (a
-    department's level, or above: issue 221), else the members of its `pickable_department`,
-    else everyone. `people` are the active ones as `(id, name, email, memberships)`, each
-    membership `<department>:<level>` (or a bare department), by name; each list keeps their
-    order."""
-    found = [(Candidate(str(i), n, e), [m.split(":") for m in ms]) for i, n, e, ms in people]
-
-    def fits(memberships: list[list[str]], rule: Mapping[str, Any]) -> bool:
-        level, above = rule.get("level", 1), rule.get("or_above", True)
-        return any(
-            m[0] == rule["department"]
-            and len(m) > 1
-            and (int(m[1]) == level or (above and int(m[1]) >= level))
-            for m in memberships
-        )
-
+    """Each of `fields` → who may be picked for it, by id: those who fit any entry of its
+    `pick_from` (a department's level, a role, the case's region in `values`: issues 221, 508),
+    else the members of its `pickable_department`, else everyone. `people` are the `Active`
+    ones, by name; each list keeps their order."""
+    found = [
+        (Candidate(str(p.id), p.name, p.email), [m.split(":") for m in p.memberships], p.roles)
+        for p in (Active(*x) for x in people)
+    ]
     out: dict[str, dict[str, Candidate]] = {}
     for field in fields:
-        if rule := (pick_from or {}).get(field):
-            out[field] = {c.id: c for c, ms in found if fits(ms, rule)}
+        if entries := picks.entries((pick_from or {}).get(field)):
+            out[field] = {
+                c.id: c
+                for c, ms, roles in found
+                if any(picks.matches(e, ms, frozenset(roles), values or {}) for e in entries)
+            }
             continue
         department = pickable_department(flow, field)
         out[field] = {
-            c.id: c for c, ms in found if department is None or department in {m[0] for m in ms}
+            c.id: c for c, ms, _ in found if department is None or department in {m[0] for m in ms}
         }
     return out
 
 
+async def case_regions(
+    ctx: ClientContext,
+    form: Mapping[str, Any],
+    values: Mapping[str, Any],
+    case_id: UUID | None,
+) -> dict[str, Any]:
+    """The value of each region field the form's person fields are limited by (issue 508), as the
+    case will hold it once `values` are written: theirs (None clears one), else the case's."""
+    props = form["schema"].get("properties", {})
+    read = {f for p in props.values() for f in picks.region_fields(p.get("x-zm-pick-from"))}
+    out = {f: values[f] for f in read if f in values}
+    if case_id is not None and (rest := sorted(read - out.keys())):
+        async with ctx.db.connect() as conn:
+            out |= await latest_values(conn, case_id, rest)
+    return out
+
+
 async def people_for(
-    ctx: ClientContext, flow: Mapping[str, Any], form: Mapping[str, Any]
+    ctx: ClientContext,
+    flow: Mapping[str, Any],
+    form: Mapping[str, Any],
+    values: Mapping[str, Any],
+    case_id: UUID | None = None,
 ) -> dict[str, dict[str, Candidate]]:
     """`pickable` for the `user` fields of `form`, from one query; a form without one asks
-    nothing."""
+    nothing. `values` are those being written, over what the case `case_id` holds: they say its
+    region."""
     fields = user_fields(form)
     if not fields:
         return {}
+    regions = await case_regions(ctx, form, values, case_id)
     async with ctx.db.connect() as conn:
         rows = await conn.execute(
             text(
                 "select u.id, u.name, u.email,"
-                " array_remove(array_agg(m.department || ':' || m.level), null) as departments"
+                " array_remove(array_agg(m.department || ':' || m.level"
+                " || coalesce(':' || m.region, '')), null) as departments,"
+                " array(select h.role from app.role_holders h where h.user_id = u.id) as roles"
                 " from app.users u left join app.memberships m on m.user_id = u.id"
                 " where u.status = 'active' and not u.is_system"
                 " group by u.id order by u.name, u.email"
             )
         )
-        people = [(r.id, r.name, str(r.email), r.departments) for r in rows]
+        people = [Active(r.id, r.name, str(r.email), r.departments, r.roles) for r in rows]
     props = form["schema"].get("properties", {})
     rules = {k: props[k]["x-zm-pick-from"] for k in fields if "x-zm-pick-from" in props[k]}
-    return pickable(flow, fields, people, rules)
+    return pickable(flow, fields, people, rules, regions)
 
 
 def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
@@ -853,11 +898,36 @@ class Case:
     status_key: str | None = None
     status_label: str | None = None
     """The business status (#231, 0026): what `sets_status` last set, as the release labelled it."""
+    archived_at: datetime | None = None
+    """Archived then (issue 555): in no list or queue until it is restored."""
+    junked_at: datetime | None = None
+    """Moved to Junk then (issue 556); still archived."""
+
+
+ARCHIVED = "The case is archived: restore it first"
+
+
+def refuse_archived(case: Case) -> None:
+    """Nothing of an archived case (issue 555) changes: 409."""
+    if case.archived_at is not None:
+        raise Conflict(ARCHIVED)
+
+
+async def hold_unarchived(conn: AsyncConnection, case_id: UUID) -> None:
+    """409 on an archived case, else nobody archives it until `conn`'s transaction ends. The lock
+    `uniques` takes later in one, or two writes on a case could wait for each other."""
+    found = await conn.execute(
+        text("select archived_at from app.cases where id = :c for no key update"), {"c": case_id}
+    )
+    if (case := found.one_or_none()) is None:
+        raise NotFound("No such case")
+    if case.archived_at is not None:
+        raise Conflict(ARCHIVED)
 
 
 _CASE_COLUMNS = (
     "id, code, flow_key as flow, release_version, process_instance_id, created_at, started_version,"
-    " status_key, status_label"
+    " status_key, status_label, archived_at, junked_at"
 )
 
 
@@ -940,7 +1010,10 @@ async def save_step(
         )
     ).scalar_one_or_none()
     if saved is not None:
+        # refused before the engine hears of it (#481); `settle` once the values are in
+        await uniques.claim(conn, case.id, values)
         await _insert_values(conn, case.id, values, case.release_version, saved)
+        await uniques.settle(conn, case.id)
         await _version_files(conn, case.id, values)
     return saved
 
@@ -982,10 +1055,20 @@ def event_routing(
     return _routing(workflow, routing_vars, f"event:{key}", values)
 
 
+def file_in(values: str, file: str) -> str:
+    """SQL: the jsonb `values` hold the upload `file` (a row of `app.files`) as the value of its own
+    document field, one file or a list of them. Its key anywhere else is only text."""
+    return (
+        f"jsonb_path_exists({values} -> {file}.field, '$.key ? (@ == $k)',"
+        f" jsonb_build_object('k', {file}.key))"
+    )
+
+
 FILES_LOCK = "zm_files_cleanup"
 """The advisory lock between submits and the storage cleanup (#178). A submit holds it shared
-while it records the submission that holds its uploads. The cleanup holds it exclusively while it
-deletes uncommitted uploads, so it never deletes one that a submission has just taken."""
+while it records the submission, or the colleague's answer, that holds its uploads. The cleanup
+holds it exclusively while it deletes uncommitted uploads, so it never deletes one that either has
+just taken."""
 FILE_GONE = "A file on this form is no longer available; upload it again"
 
 
@@ -1086,7 +1169,7 @@ async def start_case(
             text("select pg_advisory_xact_lock(hashtext(:k))"),
             {"k": f"zm_start:{user_id}:{start_key}"},
         )
-        return await _start_case(ctx, user_id, flow_key, values, start_key, check_starter)
+        return await _start_case(ctx, user_id, flow_key, values, start_key, check_starter, conn)
 
 
 async def _start_case(
@@ -1096,6 +1179,7 @@ async def _start_case(
     values: Mapping[str, Any],
     start_key: str | None,
     check_starter: bool = True,
+    held: AsyncConnection | None = None,
 ) -> tuple[Case, bool]:
     async with ctx.db.connect() as conn:
         # before validation: the first request claimed the form's uploads, so a retry's values
@@ -1124,7 +1208,7 @@ async def _start_case(
         values,
         assignee_fields(flow),
         documents=documents,
-        people=await people_for(ctx, flow, form),
+        people=await people_for(ctx, flow, form, values),
     )
     # computed after validation, over the release's whole form: a computed field in a section
     # hidden from this user is still the case's when its inputs are what they sent (#53)
@@ -1133,94 +1217,103 @@ async def _start_case(
     bosses = await managers(ctx, flow, "initiator", user_id)
     bosses |= await field_managers(ctx, flow, values)
 
-    pattern = flow["case_code"]["pattern"]
-    code = case_code(pattern, await _next_seq(ctx, counter_key(pattern)))
-    engine_values = {
-        **dict.fromkeys(flow_routing_names(release.routing_vars, flow)),
-        **routing_values(
-            release.routing_vars.get(key, []),
-            values,
-            encode=encodes_lists(release.workflow),
-            counts=count_names(release.workflow),
-        ),
-        # set after Operaton's own `initiator` (the service account): ours wins (#26 plan)
-        "initiator": str(user_id),
-        "initiator_groups": initiator_groups(me.groups),
-        **ups,
-        **bosses,
-    }
-    # the active release's own definition, not the latest by key: a deploy whose release
-    # wasn't recorded (a publish that failed halfway) must not get cases
-    definition = await ctx.operaton.definition_in(
-        release.deployment_id, release.process_keys[flow_key]
-    )
-    try:
-        instance = await ctx.operaton.start(
-            definition["id"], business_key=code, values=engine_values
+    # #481: refused before a number is taken or the engine starts anything; nobody else can take
+    # the values until the case is recorded
+    async with uniques.guard(ctx, flow_key, values, user_id, held):
+        pattern = flow["case_code"]["pattern"]
+        code = case_code(pattern, await _next_seq(ctx, counter_key(pattern)))
+        engine_values = {
+            **dict.fromkeys(flow_routing_names(release.routing_vars, flow)),
+            **routing_values(
+                release.routing_vars.get(key, []),
+                values,
+                encode=encodes_lists(release.workflow),
+                counts=count_names(release.workflow),
+            ),
+            # set after Operaton's own `initiator` (the service account): ours wins (#26 plan)
+            "initiator": str(user_id),
+            "initiator_groups": initiator_groups(me.groups),
+            **ups,
+            **bosses,
+        }
+        # the active release's own definition, not the latest by key: a deploy whose release
+        # wasn't recorded (a publish that failed halfway) must not get cases
+        definition = await ctx.operaton.definition_in(
+            release.deployment_id, release.process_keys[flow_key]
         )
-    except OperatonError as e:
-        if refused(e):
-            raise
-        # no clear answer: the engine may have started it anyway; find it by its code
-        found = await ctx.operaton.find_instances(
-            {"businessKey": code, "processDefinitionId": definition["id"]}
-        )
-        if not found:
-            raise ServiceUnavailable(
-                "The process engine didn't answer; start the case again"
-            ) from e
-        instance = found[0]
-    try:
-        async with ctx.db.begin() as conn:
-            row = (
-                (
-                    await conn.execute(
-                        text(
-                            "insert into app.cases (flow_key, code, release_version,"
-                            " process_instance_id, created_by, start_key, start_hash)"
-                            f" values (:f, :c, :r, :p, :u, :k, :h) returning {_CASE_COLUMNS}"
-                        ),
-                        {
-                            "f": flow_key,
-                            "c": code,
-                            "r": release.version,
-                            "p": instance["id"],
-                            "u": user_id,
-                            "k": start_key,
-                            "h": start_hash(flow_key, values) if start_key else None,
-                        },
+        try:
+            instance = await ctx.operaton.start(
+                definition["id"], business_key=code, values=engine_values
+            )
+        except OperatonError as e:
+            if refused(e):
+                raise
+            # no clear answer: the engine may have started it anyway; find it by its code
+            found = await ctx.operaton.find_instances(
+                {"businessKey": code, "processDefinitionId": definition["id"]}
+            )
+            if not found:
+                raise ServiceUnavailable(
+                    "The process engine didn't answer; start the case again"
+                ) from e
+            instance = found[0]
+        try:
+            async with ctx.db.begin() as conn:
+                row = (
+                    (
+                        await conn.execute(
+                            text(
+                                "insert into app.cases (flow_key, code, release_version,"
+                                " process_instance_id, created_by, start_key, start_hash)"
+                                f" values (:f, :c, :r, :p, :u, :k, :h) returning {_CASE_COLUMNS}"
+                            ),
+                            {
+                                "f": flow_key,
+                                "c": code,
+                                "r": release.version,
+                                "p": instance["id"],
+                                "u": user_id,
+                                "k": start_key,
+                                "h": start_hash(flow_key, values) if start_key else None,
+                            },
+                        )
                     )
+                    .mappings()
+                    .one()
                 )
-                .mappings()
-                .one()
-            )
-            await _insert_values(conn, row["id"], values, release.version, None)
-            await _claim(conn, row["id"], uploads, user_id)
-    except (SQLAlchemyError, OSError, FileTaken) as e:
-        try:  # don't leave a running case nobody can see
-            await ctx.operaton.delete_process_instance(instance["id"])
-        except ApiError:
-            _log.exception(
-                "orphan process instance %s for case %s",
-                instance["id"],
-                code,
-                extra={"client": ctx.client.slug},
-            )
-        if start_key is not None and isinstance(e, IntegrityError):
-            # the same key raced us in (cases_start_key): theirs is the case
-            async with ctx.db.connect() as conn:
-                first = await _started_with(conn, user_id, start_key)
-            if first is not None:
-                return _same_start(first, flow_key, values), False
-        if isinstance(e, FileTaken):
-            raise Conflict(FILE_GONE) from e
-        raise ServiceUnavailable("Couldn't record the case; start it again") from e
+                await _insert_values(conn, row["id"], values, release.version, None)
+                await uniques.settle(conn, row["id"], locked=True)
+                await _claim(conn, row["id"], uploads, user_id)
+        except (SQLAlchemyError, OSError, FileTaken) as e:
+            try:  # don't leave a running case nobody can see
+                await ctx.operaton.delete_process_instance(instance["id"])
+            except ApiError:
+                _log.exception(
+                    "orphan process instance %s for case %s",
+                    instance["id"],
+                    code,
+                    extra={"client": ctx.client.slug},
+                )
+            if start_key is not None and isinstance(e, IntegrityError):
+                # the same key raced us in (cases_start_key): theirs is the case
+                async with ctx.db.connect() as conn:
+                    first = await _started_with(conn, user_id, start_key)
+                if first is not None:
+                    return _same_start(first, flow_key, values), False
+            if isinstance(e, FileTaken):
+                raise Conflict(FILE_GONE) from e
+            raise ServiceUnavailable("Couldn't record the case; start it again") from e
     return Case(**row), True
 
 
 async def _cases_by_code(conn: AsyncConnection, codes: Iterable[str]) -> dict[str, Case]:
+    """The cases by code. One that is being deleted for good (issue 556) is already gone here, so
+    nothing opens or changes it."""
     rows = await conn.execute(
-        text(f"select {_CASE_COLUMNS} from app.cases where code = any(:codes)"),
+        text(
+            f"select {_CASE_COLUMNS} from app.cases"
+            " where code = any(:codes) and deleting_at is null"
+        ),
         {"codes": sorted(set(codes))},
     )
     return {r["code"]: Case(**r) for r in rows.mappings()}
@@ -1278,11 +1371,12 @@ def _form_key(task: Mapping[str, Any]) -> str:
 
 
 async def _items(
-    ctx: ClientContext, tasks: list[Json], flow: str | None
+    ctx: ClientContext, tasks: list[Json], flow: str | None, *, archived: bool = False
 ) -> list[tuple[TaskItem, Case, dict[str, Any] | None]]:
     """Tasks → (item, case, stage), in one Operaton call and two queries whatever the count.
     `TaskDto` has no business key, so it comes from the tasks' process instances (stage processes
-    get it from their call activity). Tasks of no case of ours are left out. A task inside a
+    get it from their call activity). Tasks of no case of ours are left out, and those of an
+    archived case (issue 555) unless `archived`. A task inside a
     for-each block costs one engine call each and one query (`_for_each_items`)."""
     instances = await ctx.operaton.process_instances(
         sorted({t["processInstanceId"] for t in tasks if t.get("processInstanceId")})
@@ -1300,6 +1394,8 @@ async def _items(
     for t in tasks:
         case = cases.get(business.get(t.get("processInstanceId")) or "")
         if case is None or (flow is not None and case.flow != flow):
+            continue
+        if case.archived_at is not None and not archived:
             continue
         workflow = workflows.get(case.release_version)
         stage = stage_of(workflow, t["taskDefinitionKey"]) if workflow else None
@@ -1414,9 +1510,12 @@ async def list_tasks(
     scope: Literal["mine", "team"] = "mine",
     flow: str | None = None,
     case: str | None = None,
+    *,
+    archived: bool = False,
 ) -> list[TaskItem]:
     """`mine`: assigned to the user, or unassigned and offered to one of their groups. `team`
-    (level 2 and above): every task of their departments' groups, assigned or not."""
+    (level 2 and above): every task of their departments' groups, assigned or not. `archived`:
+    those of archived cases (issue 555) too, to tell which cases are theirs; no list shows them."""
     members: list[UUID] = []
     async with ctx.db.connect() as conn:
         me = await person(conn, user_id)
@@ -1446,14 +1545,15 @@ async def list_tasks(
         for t in result:
             found.setdefault(t["id"], t)
     ordered = sorted(found.values(), key=lambda t: (t["created"], t["id"]))
-    items = [item for item, _, _ in await _items(ctx, ordered, flow)]
+    items = [item for item, _, _ in await _items(ctx, ordered, flow, archived=archived)]
     from zm_api import missing_details  # it reads this module
 
     # #424: the missing details asked of them, beside their steps
     if scope == "team":
-        items += await missing_details.items(ctx, groups, map(str, members), flow, case)
+        asked: tuple[Iterable[str], Iterable[str]] = (groups, map(str, members))
     else:
-        items += await missing_details.items(ctx, me.groups, [str(user_id)], flow, case)
+        asked = (me.groups, [str(user_id)])
+    items += await missing_details.items(ctx, *asked, flow, case, archived=archived)
     # most urgent first, then the earlier due date (none last), then the oldest (#250)
     never = datetime.max.replace(tzinfo=UTC)
     return sorted(items, key=lambda i: (-i.priority, i.due or never, i.created, i.id))
@@ -1477,6 +1577,8 @@ class TaskView:
     """Who holds the task, by name (#232)."""
     read_only_reason: str | None = None
     """Why a task the user is a candidate for is read-only to them: separation of duties (#217)."""
+    unique: tuple[Rule, ...] = ()
+    """The live release's unique rules that bind the case (#481)."""
 
 
 def may_open(
@@ -1546,7 +1648,18 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     form = binding(form, release.workflow.get("fields", {}), case.started_version)
     hidden = frozenset(newly | hidden_fields(release.workflow, me.levels))  # as `hidden_now`
     return TaskView(
-        item, task, case, release, me, editable, key, form, hidden, item.assignee_name, reason
+        item,
+        task,
+        case,
+        release,
+        me,
+        editable,
+        key,
+        form,
+        hidden,
+        item.assignee_name,
+        reason,
+        tuple(rules_for(active.workflow, case.flow)) if active is not None else (),
     )
 
 
@@ -1572,8 +1685,12 @@ def binding(
 @dataclass(frozen=True)
 class Pickable:
     department: str | None
-    """The name of the department whose active members may be picked; None: anyone active."""
+    """Whose members may be picked, by name: a department, or each department and role a
+    `pick_from` lists ("Design or CFO"); None: anyone active, or by region alone."""
     people: list[Candidate]
+    waits_for: str | None = None
+    """The label of the region field the list still needs (issue 508): until it is filled, people
+    who depend on it are left out."""
 
 
 def _listed(
@@ -1582,31 +1699,91 @@ def _listed(
     field: str,
     found: Mapping[str, dict[str, Candidate]],
     form: Mapping[str, Any] | None = None,
+    regions: Mapping[str, Any] | None = None,
 ) -> Pickable:
-    """`field`'s list from `people_for`, with its department's name; 404 if the form hasn't it."""
+    """`field`'s list from `people_for`, with whose members they are; 404 if the form hasn't it.
+    `regions`: `case_regions`, for what the list still waits for."""
     if field not in found:
         raise NotFound("No such field")
-    key = pickable_department(flow, field)
+    org = workflow["org"]
+    departments = {d["key"]: d["name"] for d in org["departments"]}
+    roles = {r["key"]: r["name"] for r in org.get("roles", [])}
     props = form["schema"].get("properties", {}) if form else {}
-    if rule := props.get(field, {}).get("x-zm-pick-from"):
-        key = rule["department"]
-    names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
-    return Pickable(names.get(key, key) if key else None, list(found[field].values()))
+    rule = props.get(field, {}).get("x-zm-pick-from")
+    if rule:
+        named = [
+            roles.get(e["role"], e["role"])
+            if "role" in e
+            else departments.get(e["department"], e["department"])
+            for e in picks.entries(rule)
+            if "role" in e or "department" in e
+        ]
+    else:
+        key = pickable_department(flow, field)
+        named = [departments.get(key, key)] if key else []
+    empty = next((f for f in picks.region_fields(rule) if not (regions or {}).get(f)), None)
+    return Pickable(
+        " or ".join(dict.fromkeys(named)) or None,
+        list(found[field].values()),
+        field_labels(workflow, [empty])[empty] if empty else None,
+    )
 
 
-async def people_for_task(ctx: ClientContext, user_id: UUID, task_id: str, field: str) -> Pickable:
+async def _people_on(
+    ctx: ClientContext,
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    form: Mapping[str, Any],
+    field: str,
+    typed: Mapping[str, str],
+    case_id: UUID | None = None,
+) -> Pickable:
+    """`field`'s list on a form being filled. `typed` is what the form holds now of the fields
+    that say the case's region, over what the case holds: a region field's option (empty: none,
+    also when a rule hides it, whatever a lookup would fill in), or the id a lookup that fills one
+    picks. A field the form doesn't have is ignored."""
+    props = form["schema"].get("properties", {})
+    if field not in props:
+        raise NotFound("No such field")
+    alone = {"schema": {"properties": {field: props[field]}}}
+    values: dict[str, Any] = {}
+    for k in typed.keys() & props.keys():
+        lookup = props[k].get("x-zm-type") == "lookup"
+        values[k] = ({"id": typed[k]} if lookup else typed[k]) if typed[k] else None
+    if picks.region_fields(props[field].get("x-zm-pick-from")):
+        # a pick no longer offered fills nothing: the submit is what refuses it
+        with contextlib.suppress(FormInvalid):
+            filled_in = await lookups.apply(ctx, workflow, props, values, case_id)
+            values = filled_in | {k: None for k, v in values.items() if v is None}
+    regions = await case_regions(ctx, alone, values, case_id)
+    found = await people_for(ctx, flow, alone, regions)
+    return _listed(workflow, flow, field, found, alone, regions)
+
+
+async def people_for_task(
+    ctx: ClientContext,
+    user_id: UUID,
+    task_id: str,
+    field: str,
+    typed: Mapping[str, str] | None = None,
+) -> Pickable:
     """Who may be picked for `field` on an open task the user may submit, by the task's own
     release (a running v1 case keeps v1's rules); 404 for any other task or field."""
     view = await open_task(ctx, user_id, task_id)
     flow = _flow(view.release.workflow, view.case.flow)
     if not view.editable or flow is None:
         raise NotFound("No such field")
-    found = await people_for(ctx, flow, view.form)
-    return _listed(view.release.workflow, flow, field, found, view.form)
+    return await _people_on(
+        ctx, view.release.workflow, flow, view.form, field, typed or {}, view.case.id
+    )
 
 
 async def people_for_start(
-    ctx: ClientContext, user_id: UUID, flow_key: str, field: str
+    ctx: ClientContext,
+    user_id: UUID,
+    flow_key: str,
+    field: str,
+    typed: Mapping[str, str] | None = None,
 ) -> Pickable:
     """Who may be picked for `field` on the start form of `flow_key` as the user sees it, on the
     active release; 404 unless they may start the flow and the form has the field."""
@@ -1619,7 +1796,7 @@ async def people_for_start(
     if flow is None or not starter_groups(release.workflow, flow) & me.groups:
         raise NotFound("No such field")
     form = visible_form(release.forms[f"start:{flow_key}"], me.levels)
-    return _listed(release.workflow, flow, field, await people_for(ctx, flow, form), form)
+    return await _people_on(ctx, release.workflow, flow, form, field, typed or {})
 
 
 UNKNOWN_PERSON = "Unknown person"
@@ -1786,6 +1963,8 @@ async def _set_status(
             ),
             {"s": status, "e": error, "id": submission_id},
         )
+        if status == "failed":
+            await uniques.release(conn, submission_id)
 
 
 async def _version_files(conn: AsyncConnection, case_id: UUID, values: Mapping[str, Any]) -> None:
@@ -1867,6 +2046,7 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
                 ),
                 {"t": sub.operaton_task_id},
             )
+            await uniques.settle(conn, sub.case_id)  # #481: no longer waiting, so as saved
             await _decided(conn, sub)
         return await _submission(conn, "id = :v", submission_id)  # type: ignore[return-value]
 
@@ -1996,12 +2176,15 @@ async def submit(
     outcome: str | None = None,
     comment: str | None = None,
     reason: str | None = None,
+    clash_reason: str | None = None,
     idempotency_key: str,
     draft_version: int | None = None,
 ) -> Submission:
     """Validate, record `pending`, claim if unassigned, complete with the routing variables
     (`completed`), write the values (`committed`). The same key again returns the first result.
-    `draft_version`: the saved answers the form showed (issue 478); 409 when newer ones exist."""
+    `clash_reason`: why an approver accepts a value another case holds (#481), needed to approve
+    a case that has one. `draft_version`: the saved answers the form showed (issue 478); 409
+    when newer ones exist."""
     async with ctx.db.connect() as conn:
         prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
     if prior is not None:
@@ -2026,9 +2209,10 @@ async def submit(
     await refuse_self_approval(ctx, view, user_id)
     flow = _flow(view.release.workflow, view.case.flow)
     bosses = await field_managers(ctx, flow, merged) if flow else {}  # issue 256: 422 first
+    accepting = await _clashes_to_accept(ctx, view, outcome, clash_reason)
 
     try:
-        async with ctx.db.begin() as conn:
+        async with uniques.said(ctx, user_id, merged), ctx.db.begin() as conn:
             await _hold(conn, uploads)
             if draft_version is not None:
                 await step_drafts.refuse_if_changed(conn, task_id, draft_version)
@@ -2059,6 +2243,10 @@ async def submit(
                 .mappings()
                 .one()
             )
+            # before the engine hears of it: refused, nothing moved and the step stays open
+            await uniques.claim(conn, view.case.id, merged, waits=True)
+            if accepting and clash_reason is not None:
+                await uniques.accept(conn, accepting, user_id, clash_reason, row["id"])
     except IntegrityError:
         async with ctx.db.connect() as conn:
             prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
@@ -2164,6 +2352,29 @@ async def refuse_if_unsaved(ctx: ClientContext, case_id: UUID, task_id: str) -> 
         raise Conflict(UNSAVED)
 
 
+async def _clashes_to_accept(
+    ctx: ClientContext, view: TaskView, outcome: str | None, reason: str | None
+) -> list[int]:
+    """The clashes (#481, `on_clash: warn`) this approval accepts: 422 without a reason for them.
+    Sending back or rejecting needs none: the value isn't accepted then."""
+    step = approvals.step_of(view.release.workflow, view.task["taskDefinitionKey"])
+    if step is None or outcome != "approve" or not view.unique:
+        return []
+    async with ctx.db.connect() as conn:
+        found = await uniques.clashes_of(conn, view.unique, view.case.id)
+    waiting = [c for c in found if c.accepted_at is None]
+    if waiting and reason is None:
+        what = ", ".join(c.label for c in waiting)
+        raise FormInvalid(
+            [
+                FieldError(
+                    path="/clash_reason", message=f"{what}: say why another case may hold it too"
+                )
+            ]
+        )
+    return [c.id for c in waiting]
+
+
 LOCK_RETRIES = 3
 
 
@@ -2217,7 +2428,7 @@ async def step_documents(
         # step's draft (issue 478), whoever's the step is now
         "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u"
         " or exists (select 1 from app.task_delegations d where d.operaton_task_id = :task"
-        " and d.owner = :u and strpos(cast(d.values as text), app.files.key) > 0)"
+        f" and d.owner = :u and {file_in('d.values', 'app.files')})"
         " or exists (select 1 from app.step_drafts s where s.operaton_task_id = :task"
         " and s.ended_at is null and app.files.key = any(s.files)))",
         {
@@ -2259,7 +2470,10 @@ async def check(
         merged,
         assignee_fields(flow) if flow else (),
         documents=documents,
-        people=await people_for(ctx, flow, view.form) if flow else None,
+        # a field a rule hides is written as null below: the case's region too, if it is one
+        people=await people_for(ctx, flow, view.form, merged | dict.fromkeys(hidden), view.case.id)
+        if flow
+        else None,
     )
     outcome = merged.pop(f"{key}_outcome", None)
     comment = merged.pop(f"{key}_comment", None)
@@ -2481,6 +2695,8 @@ async def reconcile(
                     text(
                         "select id from app.submissions where status in ('pending', 'completed')"
                         " and updated_at < now() - make_interval(secs => :age)"
+                        " and not exists (select 1 from app.cases c"
+                        " where c.id = case_id and c.deleting_at is not null)"
                         " order by updated_at limit :n"
                     ),
                     {"age": older_than, "n": limit},

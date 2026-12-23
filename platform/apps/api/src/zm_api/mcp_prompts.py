@@ -1,8 +1,9 @@
 """MCP prompts (#353): the build procedure as a prompt an outside assistant can start from.
 
 `/mcp` (a platform owner) offers `build_client` and `change_flow`; `/app/mcp` (a client admin)
-offers `change_flow` without `client_id`. Each starts with `next_steps`, so the procedure is the
-tool's answer, the same on every surface, and not prose the model may skip."""
+offers `change_flow` without `client_id`. `build_client` starts with the one procedure document
+(`zm_api.procedure`), and both ask `next_steps` where the draft is, so what to do is the tools'
+answer, the same on every surface."""
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -10,6 +11,9 @@ from typing import Any
 
 import mcp_types as types
 from mcp.shared.exceptions import MCPError
+
+from zm_api import procedure
+from zm_schema.session import PARTS
 
 
 @dataclass(frozen=True)
@@ -30,20 +34,28 @@ def _for_client(args: dict[str, str]) -> str:
 
 def _build_client(args: dict[str, str]) -> str:
     brief = args.get("brief", "").strip()
+    parts = ", ".join(title.lower() for title in PARTS.values())
     return (
-        f"Build this client's draft{_for_client(args)}.\n\n"
-        "1. Record the brief: hold the owner's words against each part of the brief (objects,"
-        " actors, lifecycle, steps, data, approvals, conditions, repeats, time, automation, exits,"
-        " telling, views) and call `set_brief` with one item per part: `answered` with their"
-        " words, `not_needed`, or `open` with your question.\n"
-        "2. Call `next_steps`. Ask everything in its `ask` in one message, and record each answer"
-        " with `set_brief`.\n"
-        "3. Work on its `phase`: close that phase's error gaps with the tool each gap names.\n"
-        "4. Call `next_steps` again, and repeat until `phase` is null (no coverage error left).\n"
-        "5. Prove it: `validate_draft`, `check_publish` and `simulate_case`, since Publish also"
-        " checks the draft against earlier releases.\n"
-        "6. Hand over with one line per change and anything still open. Never publish: a person"
-        " does that in the owner console." + (f"\n\nThe owner's brief:\n{brief}" if brief else "")
+        f"Set this client up{_for_client(args)}, from its central object to Release.\n\n"
+        "1. Read the procedure with `get_procedure` (version"
+        f" {procedure.version()}): it says what to ask and what each answer becomes.\n"
+        "2. Call `next_steps`. `session.part` is the part of the brief to work on; they go in this"
+        f" order: {parts}.\n"
+        "3. Hold what the owner has said against the part. Ask what is left of `session.ask` in one"
+        " message, each question with its default; read the answers back in plain words; then save"
+        " the part in one `apply_batch`, with its `set_brief` items.\n"
+        "4. Call `next_steps` again, and repeat until `session.part` is null. After a refresh, go"
+        " on from the part it names.\n"
+        "5. Close the gaps of its `phase` with the tool each names, until `phase` is null (nothing"
+        " stops Publish).\n"
+        "6. Prove it: `validate_draft`, `check_publish`, and every script `next_steps` gives, with"
+        " `simulate_case` or `test_rule_table`.\n"
+        "7. Rehearse: ask the owner to publish it in the owner console and try it with test users."
+        " Fix what they find and prove it again.\n"
+        "8. Release: name what still stops it (`stops: release`) and close what you can. Hand over"
+        " with what was built, the defaults taken and what is left for later. Never publish or"
+        " release: a person does that in the owner console."
+        + (f"\n\nThe owner's brief:\n{brief}" if brief else "")
     )
 
 
@@ -63,8 +75,8 @@ _CHANGE = ("change", "What to change, in the owner's words.", True)
 
 OWNER: dict[str, Prompt] = {
     "build_client": Prompt(
-        "Build a client's draft from its brief: next_steps, ask its open questions in one"
-        " message, close each phase's gaps, until nothing stops Publish.",
+        "Set a client up part by part, from its central object to Release: ask each part's"
+        " questions in one message, save it in one batch, then prove, rehearse and release it.",
         (_CLIENT, _BRIEF),
         _build_client,
     ),

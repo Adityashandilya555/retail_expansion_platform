@@ -335,7 +335,7 @@ async def submit_as_delegate(
     view = await tasks.open_task(ctx, user_id, task_id)
     if view.task.get("assignee") != str(user_id):
         return None
-    merged, *_ = await tasks.check(ctx, view, user_id, values, outcome, comment, reason)
+    merged, _, _, uploads = await tasks.check(ctx, view, user_id, values, outcome, comment, reason)
     if waiting.kind == "away":  # a cover does the step itself: the normal submit completes it
         async with ctx.db.begin() as conn:
             await _resolved(conn, waiting.id)
@@ -343,9 +343,14 @@ async def submit_as_delegate(
     save = text("update app.task_delegations set values = :v where id = :id").bindparams(
         bindparam("v", type_=JSONB)
     )
-    async with ctx.db.begin() as conn:  # first: a failed resolve leaves them to send again
-        await conn.execute(save, {"v": merged, "id": waiting.id})
-        await step_drafts.add_answer(conn, view, user_id, merged)  # issue 478: outlives the ask
+    try:
+        async with ctx.db.begin() as conn:  # first: a failed resolve leaves them to send again
+            await tasks._hold(conn, uploads)  # the storage cleanup sees the answer, or it is a 409
+            await conn.execute(save, {"v": merged, "id": waiting.id})
+            # issue 478: in the step's draft it outlives the question
+            await step_drafts.add_answer(conn, view, user_id, merged)
+    except tasks.FileTaken:
+        raise Conflict(tasks.FILE_GONE) from None
     await ctx.operaton.resolve(task_id)
     async with ctx.db.begin() as conn:
         await _resolved(conn, waiting.id)

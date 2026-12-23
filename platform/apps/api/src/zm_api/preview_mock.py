@@ -33,7 +33,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from zm_api import cases, kpis, tasks
 from zm_compiler.forms import percent_checks
 from zm_schema import approvals as policy
-from zm_schema import group_id, role_group
+from zm_schema import group_id, picks, role_group
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import RuleTable, after_keys
@@ -511,16 +511,25 @@ class _Cast:
     picked: dict[str, Person] = field(default_factory=dict)
 
     def chosen(self, user_field: str) -> Person:
-        """Whom a `user` field names in this case: someone of the department its picker lists
-        (`tasks.pickable_department`), half the time the first of its first level."""
+        """Whom a `user` field names in this case: someone its picker lists (its `pick_from`'s
+        department levels, else `tasks.pickable_department`), half the time the first of its
+        first level. Mock people hold no role or region: a limit by those alone takes anyone."""
         if user_field not in self.picked:
             department = tasks.pickable_department(self.flow, user_field)
-            pool = [
-                p
-                for (d, _), ps in sorted(self.group.items())
-                if department in (None, d)
-                for p in ps
+            rule = self.workflow.get("fields", {}).get(user_field, {}).get("pick_from")
+            levels = [
+                {k: v for k, v in e.items() if k != "region_from"}
+                for e in picks.entries(rule)
+                if "department" in e
             ]
+
+            def listed(d: str, n: int) -> bool:
+                if rule:
+                    at = [[d, str(n)]]
+                    return not levels or any(picks.matches(e, at, frozenset(), {}) for e in levels)
+                return department in (None, d)
+
+            pool = [p for (d, n), ps in sorted(self.group.items()) if listed(d, n) for p in ps]
             first = self.rng.random() < 0.5
             self.picked[user_field] = pool[0] if first else self.rng.choice(pool)
         return self.picked[user_field]

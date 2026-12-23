@@ -37,7 +37,10 @@ class ActivityOut(BaseModel):
     """Who; null for the system."""
 
 
-_SEEN = "(cast(:flow as text) is null or c.flow_key = :flow) and (:every or c.code = any(:codes))"
+_SEEN = (
+    "c.archived_at is null and (cast(:flow as text) is null or c.flow_key = :flow)"
+    " and (:every or c.code = any(:codes))"
+)
 _NEWEST = f"""
 select c.code, c.flow_key, c.release_version, x.kind, x.what, x.outcome, x.at, u.name
 from (

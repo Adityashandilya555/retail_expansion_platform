@@ -1,4 +1,4 @@
--- 0060: the saved answers of an open step (#478). One row per engine task, whoever holds it: taking,
+-- 0064: the saved answers of an open step (#478). One row per engine task, whoever holds it: taking,
 -- releasing, reassigning, asking a colleague or a hold never touches it. Nothing here is a case
 -- value: rules, KPIs and `case_values` read a step's answers only once they are submitted.
 create table app.step_drafts (

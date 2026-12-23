@@ -308,8 +308,9 @@ def test_a_reason_is_at_most_1000_characters() -> None:
 
 
 def test_a_closing_case_cant_be_withdrawn_or_held(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Issue 247: a withdraw would cancel the running cleanup, and a hold would strand it."""
-    for status in ("closing:legal", "closing"):
+    """Issue 247: a withdraw would cancel the running cleanup, and a hold would strand it. #526:
+    `closed`, with the cleanup still running, once a person closed it."""
+    for status in ("closing:legal", "closing", "closed"):
         ctx = world(monkeypatch, engine=Engine(status=status))
         with pytest.raises(Conflict, match="cleanup"):
             asyncio.run(
@@ -399,3 +400,14 @@ def test_hold_case_and_the_sandbox_both_hold_through_suspend_case(
         "withdrawn_by": "u",
         "case_on_hold": False,
     }
+
+
+@pytest.fixture(autouse=True)
+def unlocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The case's lock, on a fake database; no case is archived (#555)."""
+    from zm_api import endings
+
+    async def locked(_conn: Any, code: str) -> Any:
+        return SimpleNamespace(code=code, archived_at=None)
+
+    monkeypatch.setattr(endings, "locked", locked)

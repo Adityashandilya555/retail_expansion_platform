@@ -1,7 +1,7 @@
 import { Alert, Anchor, Box, Button, CloseButton, Fieldset, Grid, Group, Input, MultiSelect, NumberInput, Paper, Radio, Select, SimpleGrid, Skeleton, Stack, Text, TextInput, Textarea, Title, type MultiSelectProps, type SelectProps, type TextInputProps } from "@mantine/core";
 import { useForm, type UseFormReturnType } from "@mantine/form";
 import { numberFormat } from "@zm/ui";
-import { Suspense, lazy, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useId, useRef, useState, type FocusEvent, type ReactNode } from "react";
 import { ApprovalBar, type ApprovalChoices } from "./ApprovalBar";
 import { CurrencyInput, describedBy } from "./CurrencyInput";
 import { ChecklistField, ComputedField, LineItemsField, startingRows, untouchedRowsDropped } from "./FieldTypes";
@@ -17,7 +17,7 @@ const RatingField = lazy(() => more().then((m) => ({ default: m.RatingField })))
 const AddressField = lazy(() => more().then((m) => ({ default: m.AddressField })));
 import { withComputed } from "./formula";
 import { FileSlot, FileVersions, isDocument, type DocumentRule, type DocumentValue, type FileApi } from "./FileSlot";
-import { dateBounds, fillTargets, formErrors, hiddenFields, requiredNow, visibleValues, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
+import { dateBounds, fillTargets, formErrors, hiddenFields, regionsTyped, requiredNow, visibleValues, type FieldError, type FieldSchema, type FormSchema, type FormSection } from "./validate";
 
 type Values = Record<string, unknown>;
 
@@ -42,18 +42,26 @@ export type ZmFormProps = {
   approval?: ApprovalChoices;
   /** How `document` fields upload and list their files (#51); without it they say uploads aren't available. */
   files?: FileApi;
-  /** Who a `user` field may pick (`GET /app/fields/{field}/people`); keep it stable (useCallback). Without it the picker is disabled. */
-  loadPeople?: (field: string) => Promise<People>;
+  /** Who a `user` field may pick (`GET /app/fields/{field}/people`), given what the form holds of the case's region when the
+   * field is limited to it (`regionsTyped`, issue 508); keep it stable (useCallback). Without it the picker is disabled. */
+  loadPeople?: (field: string, typed?: string[]) => Promise<People>;
   /** What a `lookup` field (or a select whose options come from a list) may pick on this form (`GET
    * /app/lookups/{form}/{field}`, S3-56); keep it stable (useCallback). Without it those fields can't search. */
   loadPicks?: LoadPicks;
+  /** Whether another case already holds a unique value on this form (`POST /app/unique-check`, issue 481), given the unique
+   * fields filled so far. Asked as the person leaves one; a failed check says nothing, as submitting checks again. */
+  checkUnique?: (values: Values) => Promise<UniqueClash[]>;
   /** The submit button's label (default "Submit"); an approval step's buttons are its outcomes. */
   submitLabel?: string;
 };
 
+/** A unique value another case holds: `refused`, or an approver may accept it. */
+export type UniqueClash = { fields: string[]; message: string; refused: boolean };
+
 export type Person = { id: string; name: string; email: string };
-/** The department whose active members a `user` field may pick (null: anyone active), and them, by name. */
-export type People = { department: string | null; people: Person[] };
+/** Whose active members a `user` field may pick (a department, "Design or CFO"; null: anyone active, or by region alone),
+ * them by name, and the label of the region field the list still needs, if one is empty (issue 508). */
+export type People = { department: string | null; people: Person[]; waits_for?: string | null };
 
 // ponytail: reject-type by outcome id (the compiler's and both templates' id); flag it in x-zm-options if others appear.
 const isReject = (id: string) => id === "reject";
@@ -117,34 +125,43 @@ function personOf(value: unknown): { id: string; name?: string } | null {
   return null;
 }
 
-/** A `user` field: a searchable list from `load`, fetched once per field; disabled without one. Each option shows
+const NOTHING: string[] = [];
+
+/** A `user` field: a searchable list from `load`, fetched once per field, and again when the case's region changes on the
+ * form and limits it (`typed`, issue 508); disabled without one. Each option shows
  * the person's email under their name (two people may share one). The value it holds always shows, by its name when
  * known; loading, a failed load (with Try again) and an empty list each say so. */
-function PersonPicker({ name, load, value, editable, multiple = false, ...props }: Omit<SelectProps, "value" | "onChange"> & { name: string; load?: ZmFormProps["loadPeople"]; value: unknown; editable: boolean; multiple?: boolean; onChange: (v: string | string[] | null) => void }) {
+function PersonPicker({ name, load, typed = NOTHING, value, editable, multiple = false, ...props }: Omit<SelectProps, "value" | "onChange"> & { name: string; load?: ZmFormProps["loadPeople"]; typed?: string[]; value: unknown; editable: boolean; multiple?: boolean; onChange: (v: string | string[] | null) => void }) {
   const [attempt, setAttempt] = useState(0);
-  // what a load gave (null when it failed), kept with the loader and attempt it answers: a new
-  // loader or a retry makes it stale, so the list and the failure reset without a setState here
-  const [loaded, setLoaded] = useState<{ load: unknown; attempt: number; found: People | null } | null>(null);
+  // what a load gave (null when it failed), kept with what it answers: a new
+  // loader, a retry or another region makes it stale, so the list and the failure reset without a setState here
+  const [loaded, setLoaded] = useState<{ load: unknown; asked: string; found: People | null } | null>(null);
+  const regions = JSON.stringify(typed);
+  const asked = `${attempt} ${regions}`;
   useEffect(() => {
     if (!load) return;
     let live = true;
-    load(name).then(
+    const now = JSON.parse(regions) as string[];
+    (now.length ? load(name, now) : load(name)).then(
       (found) => {
-        if (live) setLoaded({ load, attempt, found });
+        if (live) setLoaded({ load, asked, found });
       },
       () => {
-        if (live) setLoaded({ load, attempt, found: null });
+        if (live) setLoaded({ load, asked, found: null });
       },
     );
     return () => {
       live = false;
     };
-  }, [load, name, attempt]);
-  const settled = loaded && loaded.load === load && loaded.attempt === attempt ? loaded : null;
+  }, [load, name, asked, regions]);
+  const settled = loaded && loaded.load === load && loaded.asked === asked ? loaded : null;
   const found = settled?.found ?? null;
   const failed = settled !== null && found === null;
-  const nobody =
-    found?.people.length === 0 ? `No one${found.department ? ` in ${found.department}` : ""} can be picked yet. Ask your client admin to add someone.` : undefined;
+  const nobody = found?.waits_for
+    ? `Fill in ${found.waits_for} to see ${found.people.length ? "everyone" : "who"} you can pick.`
+    : found?.people.length === 0
+      ? `No one${found.department ? ` in ${found.department}` : ""} can be picked yet. Ask your client admin to add someone.`
+      : undefined;
   const emails = new Map(found?.people.map((p) => [p.id, p.email]));
   const data = (found?.people ?? []).map((p) => ({ value: p.id, label: p.name }));
   // a `multiple` field holds a list of people; a single one holds one
@@ -233,7 +250,7 @@ function FileList({ name, label, rule, value, onChange, error, required, readOnl
 /** The types whose input announces its help as its description (aria-describedby); the others draw it under the field. */
 const DESCRIBED = new Set(["text", "date", "date_range", "rating", "address", "textarea", "number", "currency", "percent", "select", "multi_select", "yes_no"]);
 
-function Field({ name, field, form, required, readOnly, files, onUploading, loadPeople, loadPicks, derived }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void; loadPeople?: ZmFormProps["loadPeople"]; loadPicks?: LoadPicks; derived?: Values }) {
+function Field({ name, field, form, required, readOnly, files, onUploading, loadPeople, typed, loadPicks, derived }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void; loadPeople?: ZmFormProps["loadPeople"]; typed?: string[]; loadPicks?: LoadPicks; derived?: Values }) {
   const { value, onChange, error, onFocus, onBlur } = form.getInputProps(name);
   const type = field["x-zm-type"] ?? "text";
   const common = { label: field.title ?? name, withAsterisk: required, error, readOnly, onFocus, onBlur };
@@ -315,7 +332,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
         </Radio.Group>
       );
     case "user":
-      return <PersonPicker {...common} multiple={field["x-zm-multiple"] === true} name={name} load={readOnly ? undefined : loadPeople} editable={!readOnly} value={value} onChange={onChange} />;
+      return <PersonPicker {...common} multiple={field["x-zm-multiple"] === true} name={name} load={readOnly ? undefined : loadPeople} typed={typed} editable={!readOnly} value={value} onChange={onChange} />;
     case "checklist":
       return <ChecklistField {...common} field={field} value={value} onChange={onChange} />;
     case "line_items":
@@ -358,7 +375,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
 }
 
 /** A compiled form (#19): sections → rows → a 12-column grid (one column on phones), outcomes as buttons, Ajv checks before `onSubmit`. */
-export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, onChange, files, loadPeople, loadPicks, approval, submitLabel = "Submit" }: ZmFormProps) {
+export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, onChange, files, loadPeople, loadPicks, checkUnique, approval, submitLabel = "Submit" }: ZmFormProps) {
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
   // a line items list with no value yet starts from its template rows (a seed comes in `values`, S2-12)
@@ -420,6 +437,33 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
     const first = [...(root.current?.querySelectorAll<HTMLElement>("[data-zm-field]") ?? [])].find((el) => (el.dataset.zmField ?? "") in byField);
     // a document slot that can't upload (unavailable, read-only) has no button: its group takes focus (S3-11)
     (first?.querySelector<HTMLElement>("input:not([type=hidden]):not([type=file]), textarea, [data-dates-input], [data-zm-drop] button") ?? first?.querySelector<HTMLElement>("[data-zm-slot]"))?.focus();
+  }
+
+  // issue 481: unique values another case holds, by field, as last checked; a refused one is the field's error
+  const unique = schema["x-zm-unique"] ?? [];
+  const [warned, setWarned] = useState<Record<string, string>>({});
+  const refused = useRef<Record<string, string>>({});
+  const checks = useRef(0);
+
+  async function leave(field: string) {
+    if (!checkUnique || readOnly || !unique.includes(field)) return;
+    const seen = () => {
+      const now = answered(visibleValues(schema, form.getValues()));
+      return withNumbers(props, Object.fromEntries(unique.flatMap((k) => (k in now ? [[k, now[k]]] : []))));
+    };
+    const values = seen();
+    // left blank with nothing said yet: nothing to ask
+    if (!(field in values) && Object.keys({ ...refused.current, ...warned }).length === 0) return;
+    const mine = ++checks.current;
+    const found = Object.keys(values).length === 0 ? [] : await checkUnique(values).catch(() => null);
+    // a later check, or typing since, makes this answer stale
+    if (found === null || mine !== checks.current || JSON.stringify(seen()) !== JSON.stringify(values)) return;
+    const at = (refuse: boolean) => Object.fromEntries(found.filter((c) => c.refused === refuse).flatMap((c) => c.fields.map((f) => [f, c.message])));
+    const now = at(true);
+    for (const f of Object.keys(refused.current)) if (!(f in now) && form.errors[f] === refused.current[f]) form.clearFieldError(f);
+    for (const [f, message] of Object.entries(now)) form.setFieldError(f, message);
+    refused.current = now;
+    setWarned(at(false));
   }
 
   async function submit(outcome?: string, reason?: string) {
@@ -507,8 +551,13 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                         </Grid.Col>
                       );
                     return field && !hidden.has(cell.field) ? (
-                      <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field}>
-                        <Field name={cell.field} field={field} form={form} required={!filled.has(cell.field) && (required.has(cell.field) || needed.has(cell.field))} readOnly={readOnly || filled.has(cell.field)} files={files} onUploading={onUploading} loadPeople={loadPeople} loadPicks={loadPicks} derived={derived} />
+                      <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field} onBlur={(e: FocusEvent<HTMLDivElement>) => !e.currentTarget.contains(e.relatedTarget) && void leave(cell.field)}>
+                        <Field name={cell.field} field={field} form={form} required={!filled.has(cell.field) && (required.has(cell.field) || needed.has(cell.field))} readOnly={readOnly || filled.has(cell.field)} files={files} onUploading={onUploading} loadPeople={loadPeople} typed={field["x-zm-pick-from"] ? regionsTyped(schema, cell.field, form.getValues(), hidden) : undefined} loadPicks={loadPicks} derived={derived} />
+                        {warned[cell.field] && (
+                          <Text size="xs" mt={4} role="status">
+                            {warned[cell.field]}. You can go on: an approver will have to accept it.
+                          </Text>
+                        )}
                         {typeof field.description === "string" && field.description && !DESCRIBED.has(field["x-zm-type"] ?? "text") && (
                           <Box mt={4}>
                             <Guidance text={field.description} />

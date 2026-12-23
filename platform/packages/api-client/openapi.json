@@ -174,6 +174,19 @@
         "title": "AddSelectOption",
         "type": "object"
       },
+      "AgreeIn": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "AgreeIn",
+        "type": "object"
+      },
       "AllOf": {
         "additionalProperties": false,
         "properties": {
@@ -305,6 +318,11 @@
       },
       "AppUi": {
         "properties": {
+          "archive": {
+            "default": false,
+            "title": "Archive",
+            "type": "boolean"
+          },
           "client": {
             "$ref": "#/components/schemas/UiClient"
           },
@@ -496,6 +514,157 @@
         "title": "ApproveIn",
         "type": "object"
       },
+      "ArchiveIn": {
+        "properties": {
+          "reason": {
+            "description": "Shown on the Archive page and in the case's activity.",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "ArchiveIn",
+        "type": "object"
+      },
+      "ArchiveOut": {
+        "properties": {
+          "archived": {
+            "title": "Archived",
+            "type": "boolean"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "archived"
+        ],
+        "title": "ArchiveOut",
+        "type": "object"
+      },
+      "ArchivedOut": {
+        "properties": {
+          "archived_at": {
+            "format": "date-time",
+            "title": "Archived At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: archived by itself, some days after it ended.",
+            "title": "By Name"
+          },
+          "can_junk": {
+            "description": "The user may move it to Junk (issue 556).",
+            "title": "Can Junk",
+            "type": "boolean"
+          },
+          "can_restore": {
+            "title": "Can Restore",
+            "type": "boolean"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "description": "How it ended; `open`: it still ran, and is paused.",
+            "enum": [
+              "open",
+              "closing",
+              "completed",
+              "closed",
+              "withdrawn"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "flow",
+          "title",
+          "status",
+          "archived_at",
+          "by_name",
+          "reason",
+          "can_restore",
+          "can_junk"
+        ],
+        "title": "ArchivedOut",
+        "type": "object"
+      },
+      "ArchivedState": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: archived by itself, some days after the case ended.",
+            "title": "By Name"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "at",
+          "by_name",
+          "reason"
+        ],
+        "title": "ArchivedState",
+        "type": "object"
+      },
       "AskIn": {
         "additionalProperties": false,
         "properties": {
@@ -584,28 +753,6 @@
         "title": "Asked",
         "type": "object"
       },
-      "AskedOut": {
-        "description": "A field asked of the moving sites as missing details once they moved (issue 424).",
-        "properties": {
-          "label": {
-            "title": "Label",
-            "type": "string"
-          },
-          "sites": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Sites",
-            "type": "array"
-          }
-        },
-        "required": [
-          "label",
-          "sites"
-        ],
-        "title": "AskedOut",
-        "type": "object"
-      },
       "AssistantOut": {
         "description": "An assistant an owner approved (S3-06): it reaches `/mcp` until revoked.",
         "properties": {
@@ -630,6 +777,11 @@
               }
             ],
             "title": "Last Used At"
+          },
+          "may_create_clients": {
+            "default": false,
+            "title": "May Create Clients",
+            "type": "boolean"
           },
           "name": {
             "title": "Name",
@@ -1356,7 +1508,7 @@
                 "type": "null"
               }
             ],
-            "description": "The name of the department whose active members may be picked; null when anyone active\nmay. With `people` empty, nobody there can be picked yet.",
+            "description": "Whose active members may be picked, by name: a department, or each department and role\nthe field lists (\"Design or CFO\"); null when anyone active may, or by region alone. With\n`people` empty, nobody there can be picked yet.",
             "title": "Department"
           },
           "has_group": {
@@ -1395,6 +1547,18 @@
             "description": "The flow's policy asks for a reason.",
             "title": "Reason Required",
             "type": "boolean"
+          },
+          "waits_for": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The label of the field that says the case's region, while it is empty and the list needs\nit: people limited to the case's region are left out until it is filled.",
+            "title": "Waits For"
           }
         },
         "required": [
@@ -1408,6 +1572,29 @@
       },
       "CaseDetail": {
         "properties": {
+          "archived": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArchivedState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set while the case is archived (issue 555): it is in no list, and nothing of it can be done\nuntil it is restored."
+          },
+          "can_archive": {
+            "default": false,
+            "description": "The user may archive the case as it is now: `POST /app/cases/{code}/archive`.",
+            "title": "Can Archive",
+            "type": "boolean"
+          },
+          "can_close": {
+            "default": false,
+            "description": "The user may close the case: `POST /app/cases/{code}/close` (issue 526).",
+            "title": "Can Close",
+            "type": "boolean"
+          },
           "can_correct": {
             "default": false,
             "description": "The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`.",
@@ -1423,6 +1610,12 @@
             "default": false,
             "description": "The user may repair the case: move it to a stage, skip one, reopen it. `POST\n/app/cases/{code}/repair`.",
             "title": "Can Repair",
+            "type": "boolean"
+          },
+          "can_restore": {
+            "default": false,
+            "description": "The user may bring the archived case back: `POST /app/cases/{code}/restore`.",
+            "title": "Can Restore",
             "type": "boolean"
           },
           "can_withdraw": {
@@ -1465,6 +1658,12 @@
             },
             "title": "History",
             "type": "array"
+          },
+          "junked": {
+            "default": false,
+            "description": "It is in Junk (issue 556): it has to be taken out before it can be restored.",
+            "title": "Junked",
+            "type": "boolean"
           },
           "linked": {
             "default": [],
@@ -2385,6 +2584,96 @@
         "title": "ChangedFlow",
         "type": "object"
       },
+      "CheckOut": {
+        "properties": {
+          "passable": {
+            "description": "The owner may pass it here with a reason.",
+            "title": "Passable",
+            "type": "boolean"
+          },
+          "passed": {
+            "description": "What was let through, shown until it is fixed.",
+            "items": {
+              "$ref": "#/components/schemas/PassedOut"
+            },
+            "title": "Passed",
+            "type": "array"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "integer"
+          },
+          "phase_name": {
+            "title": "Phase Name",
+            "type": "string"
+          },
+          "problems": {
+            "description": "What isn't passed, in words.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Problems",
+            "type": "array"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "seen": {
+            "description": "Names exactly these problems: what a pass is for.",
+            "title": "Seen",
+            "type": "string"
+          },
+          "stops": {
+            "description": "It stops this step until it is fixed or passed.",
+            "title": "Stops",
+            "type": "boolean"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "title",
+          "phase",
+          "phase_name",
+          "stops",
+          "passable",
+          "problems",
+          "seen",
+          "passed"
+        ],
+        "title": "CheckOut",
+        "type": "object"
+      },
+      "ChecksOut": {
+        "properties": {
+          "checks": {
+            "description": "Each check that found something, those stopping this step first.",
+            "items": {
+              "$ref": "#/components/schemas/CheckOut"
+            },
+            "title": "Checks",
+            "type": "array"
+          },
+          "settings": {
+            "description": "Every check that can be set, in the build phases' order.",
+            "items": {
+              "$ref": "#/components/schemas/SettingOut"
+            },
+            "title": "Settings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "checks",
+          "settings"
+        ],
+        "title": "ChecksOut",
+        "type": "object"
+      },
       "Chip": {
         "properties": {
           "change_id": {
@@ -2407,6 +2696,62 @@
           "summary"
         ],
         "title": "Chip",
+        "type": "object"
+      },
+      "ClashOut": {
+        "description": "A unique value of this case (issue 481) another case held first, on a rule that warns.",
+        "properties": {
+          "accepted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: whoever approves this step must accept it, with a reason.",
+            "title": "Accepted At"
+          },
+          "accepted_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accepted By"
+          },
+          "accepted_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Accepted Reason"
+          },
+          "label": {
+            "description": "The rule's name, e.g. \"CA code\".",
+            "title": "Label",
+            "type": "string"
+          },
+          "message": {
+            "description": "Names the other case only when the user may see it.",
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "message"
+        ],
+        "title": "ClashOut",
         "type": "object"
       },
       "ClientDetail": {
@@ -2755,6 +3100,57 @@
         "title": "ClientOverview",
         "type": "object"
       },
+      "ClientProposal": {
+        "description": "A client an assistant proposed. Nothing exists until an owner confirms it.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "proposed_by": {
+            "title": "Proposed By",
+            "type": "string"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "template_key": {
+            "title": "Template Key",
+            "type": "string"
+          },
+          "via": {
+            "title": "Via",
+            "type": "string"
+          },
+          "workspace_code": {
+            "title": "Workspace Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "workspace_code",
+          "template_key",
+          "proposed_by",
+          "via",
+          "created_at"
+        ],
+        "title": "ClientProposal",
+        "type": "object"
+      },
       "ClientTokenIn": {
         "additionalProperties": false,
         "properties": {
@@ -2808,6 +3204,88 @@
           "last_used_at"
         ],
         "title": "ClientTokenOut",
+        "type": "object"
+      },
+      "CloseIn": {
+        "properties": {
+          "reason": {
+            "description": "Shown in the case's activity.",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "skip_cleanup": {
+            "default": false,
+            "description": "End the case at once, without the finished stages' clean-up steps.",
+            "title": "Skip Cleanup",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "CloseIn",
+        "type": "object"
+      },
+      "CloseOut": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "closed",
+              "closing"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "status"
+        ],
+        "title": "CloseOut",
+        "type": "object"
+      },
+      "ClosePreviewOut": {
+        "properties": {
+          "cleaning": {
+            "description": "Clean-up steps run already: only skipping them ends the case now.",
+            "title": "Cleaning",
+            "type": "boolean"
+          },
+          "cleanup": {
+            "description": "The finished stages whose clean-up steps would run first; one that finished more than once\nsays how often (`BD (2 times)`), as its steps run for each.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Cleanup",
+            "type": "array"
+          },
+          "linked": {
+            "description": "Open cases this one started: they go on.",
+            "title": "Linked",
+            "type": "integer"
+          },
+          "tasks": {
+            "description": "The open steps that go.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Tasks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tasks",
+          "cleanup",
+          "cleaning",
+          "linked"
+        ],
+        "title": "ClosePreviewOut",
         "type": "object"
       },
       "ColumnOut": {
@@ -3059,6 +3537,16 @@
               }
             ],
             "title": "Set At"
+          },
+          "test": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TestOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "used_by": {
             "items": {
@@ -3539,17 +4027,142 @@
         "title": "DelegationOut",
         "type": "object"
       },
-      "DeleteIn": {
+      "DeleteOut": {
         "properties": {
-          "confirm": {
-            "title": "Confirm",
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "asked",
+              "deleting"
+            ],
+            "title": "State",
             "type": "string"
           }
         },
         "required": [
-          "confirm"
+          "code",
+          "state"
         ],
-        "title": "DeleteIn",
+        "title": "DeleteOut",
+        "type": "object"
+      },
+      "DeletePreview": {
+        "properties": {
+          "children": {
+            "description": "The cases its own steps opened: they are not deleted.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Children",
+            "type": "array"
+          },
+          "comments": {
+            "title": "Comments",
+            "type": "integer"
+          },
+          "files": {
+            "description": "Every version.",
+            "title": "Files",
+            "type": "integer"
+          },
+          "hidden_children": {
+            "description": "More of them, that the user can't see.",
+            "title": "Hidden Children",
+            "type": "integer"
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LinkedOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The case whose step opened this one."
+          },
+          "steps": {
+            "description": "Steps done, the start form included.",
+            "title": "Steps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "steps",
+          "files",
+          "comments",
+          "parent",
+          "children",
+          "hidden_children"
+        ],
+        "title": "DeletePreview",
+        "type": "object"
+      },
+      "DeletedOut": {
+        "properties": {
+          "agreed_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agreed By Name"
+          },
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: someone who is gone.",
+            "title": "By Name"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "state": {
+            "description": "`deleting`: being deleted; it goes on until everything is gone.",
+            "enum": [
+              "deleting",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "flow",
+          "state",
+          "at",
+          "by_name",
+          "agreed_by_name",
+          "reason"
+        ],
+        "title": "DeletedOut",
         "type": "object"
       },
       "DeliveryOut": {
@@ -3673,6 +4286,40 @@
         "title": "DeptLevel",
         "type": "object"
       },
+      "DiffGroup": {
+        "properties": {
+          "key": {
+            "enum": [
+              "people",
+              "flow",
+              "forms",
+              "deadlines",
+              "pages"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "lines": {
+            "description": "What changed, one line a thing, in the workflow's own names. A long list ends with how many\nmore there are.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "lines"
+        ],
+        "title": "DiffGroup",
+        "type": "object"
+      },
       "DocumentValue": {
         "properties": {
           "key": {
@@ -3697,7 +4344,7 @@
         "type": "object"
       },
       "DraftDiff": {
-        "description": "What publishing the draft would change; every list empty and both looks null = nothing.",
+        "description": "What publishing the draft would change; `groups` empty = nothing.",
         "properties": {
           "accent": {
             "anyOf": [
@@ -3726,6 +4373,14 @@
             "$ref": "#/components/schemas/KeyChanges",
             "description": "By field key."
           },
+          "groups": {
+            "description": "Every change in plain words, by people and access, flow, forms, deadlines and pages; a\ngroup without a change is left out. The rest names the keys of some parts, for a reader that\nworks by key.",
+            "items": {
+              "$ref": "#/components/schemas/DiffGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
           "rules": {
             "$ref": "#/components/schemas/KeyChanges",
             "description": "By rule table key (issue 228)."
@@ -3751,6 +4406,7 @@
           }
         },
         "required": [
+          "groups",
           "stages",
           "tasks",
           "fields",
@@ -3849,6 +4505,226 @@
           "updated_by"
         ],
         "title": "DraftOut",
+        "type": "object"
+      },
+      "DroppedCaseOut": {
+        "properties": {
+          "closing": {
+            "description": "Closed already: its clean-up steps still run. Closing it without them ends it now.",
+            "title": "Closing",
+            "type": "boolean"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "half_deleted": {
+            "description": "Its process is gone and its data isn't, as when a delete stopped half-way: deleting it again\nremoves the rest, and nothing else can be done with it.",
+            "title": "Half Deleted",
+            "type": "boolean"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "leftover": {
+            "description": "A process of the engine that no case points at.",
+            "title": "Leftover",
+            "type": "boolean"
+          },
+          "release_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for a leftover.",
+            "title": "Release Version"
+          }
+        },
+        "required": [
+          "instance_id",
+          "code",
+          "release_version",
+          "leftover",
+          "closing",
+          "half_deleted"
+        ],
+        "title": "DroppedCaseOut",
+        "type": "object"
+      },
+      "DroppedCasesIn": {
+        "properties": {
+          "action": {
+            "enum": [
+              "close",
+              "move",
+              "delete"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "instances": {
+            "description": "The `instance_id`s to act on.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Instances",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required to close or move; shown in each case's activity.",
+            "title": "Reason"
+          },
+          "skip_cleanup": {
+            "default": false,
+            "description": "close: without the finished stages' clean-up steps.",
+            "title": "Skip Cleanup",
+            "type": "boolean"
+          },
+          "to_flow": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Flow"
+          },
+          "to_stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Stage"
+          }
+        },
+        "required": [
+          "action",
+          "instances"
+        ],
+        "title": "DroppedCasesIn",
+        "type": "object"
+      },
+      "DroppedDoneOut": {
+        "properties": {
+          "done": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Done",
+            "type": "array"
+          },
+          "failed": {
+            "items": {
+              "$ref": "#/components/schemas/DroppedFailure"
+            },
+            "title": "Failed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "done",
+          "failed"
+        ],
+        "title": "DroppedDoneOut",
+        "type": "object"
+      },
+      "DroppedFailure": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "reason"
+        ],
+        "title": "DroppedFailure",
+        "type": "object"
+      },
+      "DroppedFlowOut": {
+        "properties": {
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/DroppedCaseOut"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow",
+          "name",
+          "cases"
+        ],
+        "title": "DroppedFlowOut",
+        "type": "object"
+      },
+      "DroppedFlowsOut": {
+        "properties": {
+          "can_delete": {
+            "description": "Only while the client rehearses.",
+            "title": "Can Delete",
+            "type": "boolean"
+          },
+          "flows": {
+            "description": "The flows the draft drops that still have open cases: Publish waits for them.",
+            "items": {
+              "$ref": "#/components/schemas/DroppedFlowOut"
+            },
+            "title": "Flows",
+            "type": "array"
+          },
+          "targets": {
+            "description": "Where their cases can move: the live release's flows the draft keeps.",
+            "items": {
+              "$ref": "#/components/schemas/TargetFlowOut"
+            },
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "flows",
+          "targets",
+          "can_delete"
+        ],
+        "title": "DroppedFlowsOut",
         "type": "object"
       },
       "DryRunOut": {
@@ -4316,6 +5192,12 @@
               "corrected",
               "sla_breach",
               "withdrawn",
+              "closed",
+              "flow_changed",
+              "archived",
+              "restored",
+              "junked",
+              "unjunked",
               "held",
               "resumed",
               "escalated",
@@ -5898,6 +6780,18 @@
             "title": "Email",
             "type": "string"
           },
+          "emailed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The worker emails them the link too (issue 472). False while email isn't set up: the\ninviter hands the link over. Null until the worker's first pass over this client has said\nwhether it is.",
+            "title": "Emailed"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -6015,12 +6909,142 @@
           "roles",
           "created_at",
           "invite_path",
-          "invite_expires_at"
+          "invite_expires_at",
+          "emailed"
         ],
         "title": "InviteOut",
         "type": "object"
       },
       "JsonValue": {},
+      "JunkIn": {
+        "properties": {
+          "reason": {
+            "description": "Shown in Junk and in the case's activity.",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "JunkIn",
+        "type": "object"
+      },
+      "JunkOut": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "junked": {
+            "title": "Junked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "junked"
+        ],
+        "title": "JunkOut",
+        "type": "object"
+      },
+      "JunkedOut": {
+        "properties": {
+          "asked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/zm_api__junk__AskedOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A deletion that waits for someone else to agree."
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "can_agree": {
+            "description": "Someone else has asked, and the user may agree: `POST /junk/agree`.",
+            "title": "Can Agree",
+            "type": "boolean"
+          },
+          "can_delete": {
+            "description": "The flow names the user, and nobody has asked yet: `POST /junk/delete`.",
+            "title": "Can Delete",
+            "type": "boolean"
+          },
+          "can_take_out": {
+            "title": "Can Take Out",
+            "type": "boolean"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "junked_at": {
+            "format": "date-time",
+            "title": "Junked At",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "description": "How it ended; `open`: it still ran, and is paused.",
+            "enum": [
+              "open",
+              "closing",
+              "completed",
+              "closed",
+              "withdrawn"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "flow",
+          "title",
+          "status",
+          "junked_at",
+          "by_name",
+          "reason",
+          "can_take_out",
+          "can_delete",
+          "can_agree",
+          "asked"
+        ],
+        "title": "JunkedOut",
+        "type": "object"
+      },
       "KeyChanges": {
         "properties": {
           "added": {
@@ -6326,6 +7350,12 @@
       },
       "LinkedCase": {
         "properties": {
+          "archived": {
+            "default": false,
+            "description": "It is archived (issue 555): in no list, its page still opens.",
+            "title": "Archived",
+            "type": "boolean"
+          },
           "code": {
             "title": "Code",
             "type": "string"
@@ -6364,6 +7394,33 @@
           "step"
         ],
         "title": "LinkedCase",
+        "type": "object"
+      },
+      "LinkedOut": {
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: a case the user can't see.",
+            "title": "Code"
+          },
+          "waiting": {
+            "description": "The parent waits for this case: it goes on, as when this one was withdrawn.",
+            "title": "Waiting",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "waiting"
+        ],
+        "title": "LinkedOut",
         "type": "object"
       },
       "ListOut": {
@@ -6494,6 +7551,51 @@
           "password"
         ],
         "title": "LoginIn",
+        "type": "object"
+      },
+      "MailOut": {
+        "properties": {
+          "missing": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The worker's mail settings that aren't set; none when email is set up. Null until the\nworker's first pass over this client.",
+            "title": "Missing"
+          },
+          "unsent": {
+            "items": {
+              "$ref": "#/components/schemas/UnsentMail"
+            },
+            "title": "Unsent",
+            "type": "array"
+          }
+        },
+        "required": [
+          "missing",
+          "unsent"
+        ],
+        "title": "MailOut",
+        "type": "object"
+      },
+      "MayCreateIn": {
+        "properties": {
+          "may_create_clients": {
+            "title": "May Create Clients",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "may_create_clients"
+        ],
+        "title": "MayCreateIn",
         "type": "object"
       },
       "Me": {
@@ -7396,6 +8498,11 @@
             ],
             "title": "Last Used At"
           },
+          "may_create_clients": {
+            "default": false,
+            "title": "May Create Clients",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -7964,6 +9071,11 @@
             ],
             "title": "Last Used At"
           },
+          "may_create_clients": {
+            "default": false,
+            "title": "May Create Clients",
+            "type": "boolean"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -8072,6 +9184,120 @@
         "title": "PairOut",
         "type": "object"
       },
+      "PassIn": {
+        "properties": {
+          "reason": {
+            "description": "Why it may go on, kept with each release it lets through.",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "seen": {
+            "description": "`CheckOut.seen` as the owner saw it; 409 when the problems have changed since.",
+            "title": "Seen",
+            "type": "string"
+          },
+          "step": {
+            "default": "publish",
+            "enum": [
+              "publish",
+              "release"
+            ],
+            "title": "Step",
+            "type": "string"
+          }
+        },
+        "required": [
+          "seen",
+          "reason"
+        ],
+        "title": "PassIn",
+        "type": "object"
+      },
+      "PassedCheck": {
+        "properties": {
+          "by_name": {
+            "title": "By Name",
+            "type": "string"
+          },
+          "passed_at": {
+            "format": "date-time",
+            "title": "Passed At",
+            "type": "string"
+          },
+          "problems": {
+            "title": "Problems",
+            "type": "integer"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "step": {
+            "description": "What it let go on: the version's Publish, or Release to client.",
+            "enum": [
+              "publish",
+              "release"
+            ],
+            "title": "Step",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "step",
+          "rule",
+          "title",
+          "summary",
+          "problems",
+          "reason",
+          "by_name",
+          "passed_at"
+        ],
+        "title": "PassedCheck",
+        "type": "object"
+      },
+      "PassedOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "title": "By Name",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "summary",
+          "reason",
+          "by_name",
+          "at"
+        ],
+        "title": "PassedOut",
+        "type": "object"
+      },
       "PastImport": {
         "properties": {
           "by": {
@@ -8166,7 +9392,7 @@
                 "type": "null"
               }
             ],
-            "description": "The name of the department whose active members may be picked; null when anyone active\nmay. With `people` empty, nobody there can be picked yet.",
+            "description": "Whose active members may be picked, by name: a department, or each department and role\nthe field lists (\"Design or CFO\"); null when anyone active may, or by region alone. With\n`people` empty, nobody there can be picked yet.",
             "title": "Department"
           },
           "people": {
@@ -8176,6 +9402,18 @@
             },
             "title": "People",
             "type": "array"
+          },
+          "waits_for": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The label of the field that says the case's region, while it is empty and the list needs\nit: people limited to the case's region are left out until it is filled.",
+            "title": "Waits For"
           }
         },
         "required": [
@@ -8235,6 +9473,63 @@
           "email"
         ],
         "title": "PersonOut",
+        "type": "object"
+      },
+      "PersonProposal": {
+        "description": "A person an assistant proposed for a client. No account or email until confirmed.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "memberships": {
+            "items": {
+              "$ref": "#/components/schemas/Membership"
+            },
+            "title": "Memberships",
+            "type": "array"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "proposed_by": {
+            "title": "Proposed By",
+            "type": "string"
+          },
+          "roles": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Roles",
+            "type": "array"
+          },
+          "via": {
+            "title": "Via",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "email",
+          "memberships",
+          "roles",
+          "proposed_by",
+          "via",
+          "created_at"
+        ],
+        "title": "PersonProposal",
         "type": "object"
       },
       "PersonRef": {
@@ -8500,7 +9795,7 @@
         "properties": {
           "asked": {
             "items": {
-              "$ref": "#/components/schemas/AskedOut"
+              "$ref": "#/components/schemas/zm_api__release_change__AskedOut"
             },
             "title": "Asked",
             "type": "array"
@@ -8808,6 +10103,20 @@
             "description": "Issue 333: move running sites of older releases to this release once it is live (the\nworker moves those that move cleanly; the rest stay, listed under Running sites). No body\nmeans false.",
             "title": "Move Running",
             "type": "boolean"
+          },
+          "without_sandbox": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Issue 531: why this one Publish may go on if the sandbox engine can't check the release,\nkept on the release (`ReleaseOut.engine_check_skipped`). Ignored when the check runs. Without\nit a live client's Publish is a 503 with code `no_engine_check`.",
+            "title": "Without Sandbox"
           }
         },
         "title": "PublishIn",
@@ -8841,7 +10150,7 @@
           },
           "warnings": {
             "default": [],
-            "description": "Roles a flow uses that nobody holds yet, rule table rows no case reaches, people the org\nmoves left without a department; shown after Publish, never blocking.",
+            "description": "What the checks found and didn't stop, or a person passed (issue 539), rule table rows no\ncase reaches, people the org moves left without a department; shown after Publish, never\nblocking.",
             "items": {
               "type": "string"
             },
@@ -9429,9 +10738,34 @@
       },
       "ReleaseOut": {
         "properties": {
+          "checks_passed": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/PassedCheck"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checks Passed"
+          },
           "deployment_id": {
             "title": "Deployment Id",
             "type": "string"
+          },
+          "engine_check_skipped": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Engine Check Skipped"
           },
           "published_at": {
             "format": "date-time",
@@ -9688,6 +11022,25 @@
           "after"
         ],
         "title": "RequestedFlow",
+        "type": "object"
+      },
+      "RestoreIn": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "RestoreIn",
         "type": "object"
       },
       "ReviewDetail": {
@@ -10635,6 +11988,95 @@
         "title": "SetRequired",
         "type": "object"
       },
+      "SettingIn": {
+        "properties": {
+          "mode": {
+            "enum": [
+              "stop",
+              "warn"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Needed to make a check that stops by default only warn; kept with each release that goes out\nwith a problem it would have stopped.",
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "title": "SettingIn",
+        "type": "object"
+      },
+      "SettingOut": {
+        "properties": {
+          "default": {
+            "enum": [
+              "stop",
+              "warn"
+            ],
+            "title": "Default",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "stop",
+              "warn"
+            ],
+            "title": "Mode",
+            "type": "string"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "integer"
+          },
+          "phase_name": {
+            "title": "Phase Name",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it only warns although it stops by default, and who said so.",
+            "title": "Reason"
+          },
+          "rule": {
+            "title": "Rule",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "title",
+          "phase",
+          "phase_name",
+          "mode",
+          "default"
+        ],
+        "title": "SettingOut",
+        "type": "object"
+      },
       "SettledOut": {
         "description": "A case's changed decisions as the owner settled them on the move (issue 367).",
         "properties": {
@@ -11021,6 +12463,12 @@
             "title": "Name",
             "type": "string"
           },
+          "paused_seconds": {
+            "default": 0,
+            "description": "How long the case stood still since the stage started (issue 555): leave it out of the days\nin the stage.",
+            "title": "Paused Seconds",
+            "type": "integer"
+          },
           "started_at": {
             "anyOf": [
               {
@@ -11386,6 +12834,20 @@
       },
       "SubmitIn": {
         "properties": {
+          "clash_reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why another case may hold the same value too (issue 481): to approve a case with a clash.",
+            "title": "Clash Reason"
+          },
           "comment": {
             "anyOf": [
               {
@@ -11572,6 +13034,51 @@
         "title": "SumCondition",
         "type": "object"
       },
+      "TakeOutIn": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "TakeOutIn",
+        "type": "object"
+      },
+      "TargetFlowOut": {
+        "properties": {
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/TargetStageOut"
+            },
+            "title": "Stages",
+            "type": "array"
+          }
+        },
+        "required": [
+          "flow",
+          "name",
+          "stages"
+        ],
+        "title": "TargetFlowOut",
+        "type": "object"
+      },
       "TargetForm": {
         "properties": {
           "fields": {
@@ -11629,6 +13136,24 @@
         "title": "TargetOut",
         "type": "object"
       },
+      "TargetStageOut": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name"
+        ],
+        "title": "TargetStageOut",
+        "type": "object"
+      },
       "TaskDetail": {
         "properties": {
           "approval": {
@@ -11644,6 +13169,15 @@
           },
           "case": {
             "$ref": "#/components/schemas/CaseOut"
+          },
+          "clashes": {
+            "default": [],
+            "description": "On an approval step only: approving needs `clash_reason` while one isn't accepted.",
+            "items": {
+              "$ref": "#/components/schemas/ClashOut"
+            },
+            "title": "Clashes",
+            "type": "array"
           },
           "delegation": {
             "anyOf": [
@@ -12140,6 +13674,31 @@
         "title": "TemplateOut",
         "type": "object"
       },
+      "TestOut": {
+        "description": "The connection's last test call (issue 533).",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "said": {
+            "title": "Said",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "ok",
+          "said"
+        ],
+        "title": "TestOut",
+        "type": "object"
+      },
       "ThemeIn": {
         "additionalProperties": false,
         "properties": {
@@ -12584,6 +14143,152 @@
         "title": "UiStatus",
         "type": "object"
       },
+      "UniqueCheckIn": {
+        "properties": {
+          "flow": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The flow whose start form is being filled\u2026",
+            "title": "Flow"
+          },
+          "missing_details": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "\u2026or the request for missing details. Exactly one of the three.",
+            "title": "Missing Details"
+          },
+          "task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "\u2026or the open task\u2026",
+            "title": "Task Id"
+          },
+          "values": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "title": "UniqueCheckIn",
+        "type": "object"
+      },
+      "UniqueClashOut": {
+        "properties": {
+          "case_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The other case, when the person may see it.",
+            "title": "Case Code"
+          },
+          "fields": {
+            "description": "The rule's fields on this form.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "refused": {
+            "description": "False: the rule only warns, and an approver decides.",
+            "title": "Refused",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "fields",
+          "message",
+          "case_code",
+          "refused"
+        ],
+        "title": "UniqueClashOut",
+        "type": "object"
+      },
+      "UniqueDecisionIn": {
+        "properties": {
+          "groups": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Groups",
+            "type": "array"
+          }
+        },
+        "required": [
+          "groups"
+        ],
+        "title": "UniqueDecisionIn",
+        "type": "object"
+      },
+      "UniqueGroupsOut": {
+        "properties": {
+          "decided": {
+            "description": "The owner chose to publish with these clashes as they are.",
+            "title": "Decided",
+            "type": "boolean"
+          },
+          "groups": {
+            "description": "The cases that share one value, the one that held it first in front.",
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "rule": {
+            "description": "`<flow>.<key>`.",
+            "title": "Rule",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "label",
+          "groups",
+          "decided"
+        ],
+        "title": "UniqueGroupsOut",
+        "type": "object"
+      },
       "UnreachableCause": {
         "properties": {
           "department": {
@@ -12759,6 +14464,40 @@
           "unread"
         ],
         "title": "UnreadOut",
+        "type": "object"
+      },
+      "UnsentMail": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "to",
+          "subject",
+          "created_at",
+          "reason"
+        ],
+        "title": "UnsentMail",
         "type": "object"
       },
       "UploadIn": {
@@ -13448,6 +15187,94 @@
           "brand"
         ],
         "title": "WorkspaceOut",
+        "type": "object"
+      },
+      "zm_api__clients__DeleteIn": {
+        "properties": {
+          "confirm": {
+            "title": "Confirm",
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirm"
+        ],
+        "title": "DeleteIn",
+        "type": "object"
+      },
+      "zm_api__junk__AskedOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "by_name",
+          "at",
+          "reason"
+        ],
+        "title": "AskedOut",
+        "type": "object"
+      },
+      "zm_api__junk__DeleteIn": {
+        "properties": {
+          "code": {
+            "description": "The case's code, typed by the person.",
+            "title": "Code",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Stays in the log for good: nothing personal.",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "code"
+        ],
+        "title": "DeleteIn",
+        "type": "object"
+      },
+      "zm_api__release_change__AskedOut": {
+        "description": "A field asked of the moving sites as missing details once they moved (issue 424).",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "sites": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sites",
+            "type": "array"
+          }
+        },
+        "required": [
+          "label",
+          "sites"
+        ],
+        "title": "AskedOut",
         "type": "object"
       }
     }
@@ -14867,7 +16694,7 @@
     },
     "/app/admin/imports/{import_id}/undo": {
       "post": {
-        "description": "Remove what the import made, while nothing has been done on it since; who undid it and\nwhen are kept on the import. Refused while a batch of it is importing; the next batch then\nfinds it undone and stops.",
+        "description": "Remove what the import made, while nothing has been done on it since (in rehearsal, whatever\nwas done); who undid it and when are kept on the import. Refused while a batch of it is\nimporting; the next batch then finds it undone and stops.",
         "operationId": "undo_import_app_admin_imports__import_id__undo_post",
         "parameters": [
           {
@@ -15591,7 +17418,7 @@
     },
     "/app/admin/users/{user_id}": {
       "patch": {
-        "description": "New memberships and/or status, then the Operaton mirror. If Operaton fails (502) the change\nis kept, and the reconciler finishes the mirror (`users.resync`), as does sending it again.",
+        "description": "New memberships and/or status, then the Operaton mirror. If Operaton fails (502) the change\nis kept, and the reconciler finishes the mirror (`users.resync`), as does sending it again.\n403 for a change that lets the client admin themselves delete cases for good (issue 556).",
         "operationId": "update_user_app_admin_users__user_id__patch",
         "parameters": [
           {
@@ -15779,6 +17606,66 @@
           }
         },
         "summary": "Send",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/archive": {
+      "get": {
+        "description": "The archived cases the user may see, last archived first, with who archived each, when and\nwhy, at most 500: `before` (the last one's `archived_at`) gives the next ones. Empty for someone\nno flow lets archive or restore.",
+        "operationId": "get_archive_app_archive_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ArchivedOut"
+                  },
+                  "title": "Response Get Archive App Archive Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Truncated": {
+                "description": "`true`: there are older ones; ask again with `before`."
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Archive",
         "tags": [
           "app"
         ]
@@ -15990,6 +17877,155 @@
           }
         },
         "summary": "Get Case",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/archive": {
+      "post": {
+        "description": "Take the case out of every list, queue, search and open count, with a reason; nothing of it\nis deleted. 403 unless the live release's `controls.archive` admits the user, 409 for a case\nthat still runs when the flow archives ended cases only.",
+        "operationId": "post_archive_app_cases__code__archive_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArchiveIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Archive",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/close": {
+      "post": {
+        "description": "Close the case with a reason (issue 526): every open task goes and it ends as closed, after\nits finished stages' clean-up steps unless they are skipped. 403 unless the live release's\n`controls.close` admits the user, 409 when the case has already ended.",
+        "operationId": "post_close_app_cases__code__close_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloseIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloseOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Close",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/close/preview": {
+      "get": {
+        "description": "What closing the case would do: the open steps that go and the clean-up that would run;\nchanges nothing. 403 unless the flow's `controls.close` admits the user, 409 once it ended.",
+        "operationId": "preview_close_app_cases__code__close_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClosePreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Preview Close",
         "tags": [
           "app"
         ]
@@ -16594,6 +18630,259 @@
         ]
       }
     },
+    "/app/cases/{code}/junk": {
+      "post": {
+        "description": "Move an archived case to Junk, with a reason; nothing is deleted. 403 unless the live\nrelease's `controls.junk` admits the user (unset: client admins), 409 unless archived.",
+        "operationId": "post_junk_app_cases__code__junk_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JunkIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JunkOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Junk",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/junk/agree": {
+      "post": {
+        "description": "Agree to a deletion someone else asked for: it begins. 403 for the one who asked.",
+        "operationId": "post_agree_app_cases__code__junk_agree_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgreeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Agree",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/junk/delete": {
+      "get": {
+        "description": "What deleting the case would remove, and its linked cases; changes nothing.",
+        "operationId": "get_delete_preview_app_cases__code__junk_delete_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletePreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Delete Preview",
+        "tags": [
+          "app"
+        ]
+      },
+      "post": {
+        "description": "Delete a case in Junk for good, with all its data: it can't be undone. 403 unless the live\nrelease's `controls.delete` names the user (unset: nobody), 422 unless `code` is the case's\nown. Where a second person must agree, this only asks.",
+        "operationId": "post_delete_app_cases__code__junk_delete_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/zm_api__junk__DeleteIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Delete",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/junk/restore": {
+      "post": {
+        "description": "Take a case out of Junk, back to the Archive; a deletion someone asked for lapses.",
+        "operationId": "post_take_out_app_cases__code__junk_restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakeOutIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JunkOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Take Out",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/cases/{code}/repair": {
       "post": {
         "description": "Move the case to a stage, skip a running stage or reopen a closed case, with a reason that\nthe case's activity shows. 422 with the engine's message when it refuses, and nothing is\nrecorded.",
@@ -16727,6 +19016,59 @@
           }
         },
         "summary": "Preview Repair",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/restore": {
+      "post": {
+        "description": "Bring an archived case back as it was, its deadlines later by the time it was away. 403\nunless the live release's `controls.restore` admits the user, 422 when another case took one\nof its unique values meanwhile.",
+        "operationId": "post_restore_app_cases__code__restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArchiveOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Restore",
         "tags": [
           "app"
         ]
@@ -16939,7 +19281,7 @@
     },
     "/app/fields/{field}/people": {
       "get": {
-        "description": "Who may be picked for a `user` field, by name: on an open task the user may submit\n(`task_id`, by the task's own release) or on the start form of a flow they may start\n(`flow`); send exactly one. The active members of the department of the earliest stage, in\nthe flow's order, that holds a step the field assigns, or anyone active when it assigns none.\nAny other task, flow or field: 404.",
+        "description": "Who may be picked for a `user` field, by name: on an open task the user may submit\n(`task_id`, by the task's own release), on the start form of a flow they may start (`flow`),\nin a request for missing details asked of them (`missing_details`), or as a correction of a\ncase's value they may correct (`case_code`); send exactly one. Those the field's `pick_from`\nnames; without one the active members of the department of the earliest stage, in the flow's\norder, that holds a step the field assigns, or anyone active when it assigns none.\n`typed` (`<field>:<value>`, repeated) is what the form holds now of the fields that say the\ncase's region: a region field's option (empty when cleared), or a lookup's pick.\nAny other task, flow or field: 404.",
         "operationId": "people_to_pick_app_fields__field__people_get",
         "parameters": [
           {
@@ -16981,6 +19323,58 @@
                 }
               ],
               "title": "Flow"
+            }
+          },
+          {
+            "in": "query",
+            "name": "missing_details",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Missing Details"
+            }
+          },
+          {
+            "in": "query",
+            "name": "case_code",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Case Code"
+            }
+          },
+          {
+            "in": "query",
+            "name": "typed",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Typed"
             }
           }
         ],
@@ -17147,6 +19541,102 @@
           }
         },
         "summary": "Download File",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/junk": {
+      "get": {
+        "description": "The cases in Junk the user may see, last moved first, and what the user may do with each, at\nmost 500: `before` (the last one's `junked_at`) gives the next ones.",
+        "operationId": "get_junk_app_junk_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/JunkedOut"
+                  },
+                  "title": "Response Get Junk App Junk Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Truncated": {
+                "description": "`true`: there are older ones; ask again with `before`."
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Junk",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/junk/deleted": {
+      "get": {
+        "description": "The cases being deleted for good, and one line for each that was: code, flow, who, when and\nwhy, at most the last 500. A client admin sees all, others those they deleted or agreed to.",
+        "operationId": "get_deleted_app_junk_deleted_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DeletedOut"
+                  },
+                  "title": "Response Get Deleted App Junk Deleted Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Deleted",
         "tags": [
           "app"
         ]
@@ -18718,6 +21208,52 @@
         ]
       }
     },
+    "/app/unique-check": {
+      "post": {
+        "description": "Whether another case already holds a unique value on a form being filled (issue 481).\nReserves nothing: starting or submitting checks again. 429 past 60 checks a minute: it tells\nwhether a value exists, in cases the person may not see too.",
+        "operationId": "check_unique_app_unique_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UniqueCheckIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UniqueClashOut"
+                  },
+                  "title": "Response Check Unique App Unique Check Post",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Check Unique",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/auth/invite/accept": {
       "post": {
         "description": "An invited person (S2-23) sets their password and is signed in. The token\n(`<slug>.<random>`, `zm_api.people`) works once, for 7 days. The Operaton mirror runs inside\nthe transaction, so if it fails the invite still works. Until the client is live (issue 358) no\ninvite is accepted (403), not even one made before it.",
@@ -19131,6 +21667,51 @@
         "tags": [
           "owner"
         ]
+      },
+      "patch": {
+        "description": "Whether a signed-in assistant may create clients without asking (issue 559); it goes with\nthe sign-in, so allowing the assistant again after signing it out starts at off.",
+        "operationId": "set_assistant_right_owner_assistants__grant_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "grant_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Grant Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MayCreateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Set Assistant Right",
+        "tags": [
+          "owner"
+        ]
       }
     },
     "/owner/auth/login": {
@@ -19528,6 +22109,132 @@
           }
         },
         "summary": "Reject",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/client-proposals": {
+      "get": {
+        "description": "The clients assistants proposed that wait for an owner, oldest first.",
+        "operationId": "list_client_proposals_owner_client_proposals_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ClientProposal"
+                  },
+                  "title": "Response List Client Proposals Owner Client Proposals Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List Client Proposals",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/client-proposals/{proposal_id}": {
+      "delete": {
+        "operationId": "dismiss_client_owner_client_proposals__proposal_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Proposal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Dismiss Client",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/client-proposals/{proposal_id}/confirm": {
+      "post": {
+        "description": "Create the client from `body`, what the owner saw and may have changed; its setup starts.\n409 once the proposal is decided, so it is never created twice.",
+        "operationId": "confirm_client_owner_client_proposals__proposal_id__confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Proposal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClientIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Confirm Client",
         "tags": [
           "owner"
         ]
@@ -20283,6 +22990,122 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/cases/{code}/close": {
+      "post": {
+        "description": "Close one of the client's cases as a platform owner: always allowed, on any flow and\nrelease, with a reason.",
+        "operationId": "post_close_owner_clients__client_id__cases__code__close_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloseIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloseOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Close",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/cases/{code}/close/preview": {
+      "get": {
+        "description": "What closing the case would do; changes nothing.",
+        "operationId": "get_close_preview_owner_clients__client_id__cases__code__close_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClosePreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Close Preview",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/cases/{code}/fields/{field}/correct": {
       "post": {
         "description": "Correct a value of one of the client's cases as a platform owner (always allowed).",
@@ -20641,6 +23464,185 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/checks": {
+      "get": {
+        "description": "What the build phases' checks find, and what stops `step`: `publish` reads the draft,\n`release` (to the client) the published release.",
+        "operationId": "get_checks_owner_clients__client_id__checks_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "step",
+            "required": false,
+            "schema": {
+              "default": "publish",
+              "enum": [
+                "publish",
+                "release"
+              ],
+              "title": "Step",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChecksOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Checks",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/checks/{rule}/pass": {
+      "put": {
+        "description": "Let the step go on with these problems, for a reason. A new or different one stops it\nagain.",
+        "operationId": "pass_check_owner_clients__client_id__checks__rule__pass_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule",
+            "required": true,
+            "schema": {
+              "maxLength": 60,
+              "title": "Rule",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PassIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChecksOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Pass Check",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/checks/{rule}/setting": {
+      "put": {
+        "description": "Whether the check stops this client or only warns; turning one down needs a reason.",
+        "operationId": "set_check_owner_clients__client_id__checks__rule__setting_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule",
+            "required": true,
+            "schema": {
+              "maxLength": 60,
+              "title": "Rule",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Set Check",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/client-admin": {
       "post": {
         "description": "The client's admin (they manage people, never the flow, forms or UI), with their link.",
@@ -20750,7 +23752,7 @@
     },
     "/owner/clients/{client_id}/connections/{key}": {
       "put": {
-        "description": "Set (or replace) where the connection sends and its secret.",
+        "description": "Set (or replace) where the connection sends and its secret. It has to be tested again.",
         "operationId": "put_connection_owner_clients__client_id__connections__key__put",
         "parameters": [
           {
@@ -20804,6 +23806,59 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/connections/{key}/test": {
+      "post": {
+        "description": "Send the connection a signed `HEAD` with no body and keep what came of it. Release to client\nand a live client's Publish wait for one that worked; they never call out themselves.",
+        "operationId": "try_connection_owner_clients__client_id__connections__key__test_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Try Connection",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/delete": {
       "post": {
         "description": "Queue the client's deletion: access off at once, then the worker's `delete` step removes its\nRailway service and Supabase project (vault, files, users) and last its registry row, which\ncascades to everything the platform keeps about it. Refused while a provisioning step runs,\nso nothing is created after the delete has passed it.",
@@ -20824,7 +23879,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DeleteIn"
+                "$ref": "#/components/schemas/zm_api__clients__DeleteIn"
               }
             }
           },
@@ -21382,6 +24437,113 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/draft/dropped-flows": {
+      "get": {
+        "description": "The flows the draft drops that still have open cases, each case listed, and what may be\ndone with them before Publish.",
+        "operationId": "get_dropped_flows_owner_clients__client_id__draft_dropped_flows_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DroppedFlowsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Dropped Flows",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/dropped-flows/{flow}/cases": {
+      "post": {
+        "description": "Close, move or (in rehearsal only) delete up to 20 open cases of a flow the draft drops.\nEach answers for itself: `failed` says why it didn't go.",
+        "operationId": "post_dropped_cases_owner_clients__client_id__draft_dropped_flows__flow__cases_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "flow",
+            "required": true,
+            "schema": {
+              "title": "Flow",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DroppedCasesIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DroppedDoneOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Dropped Cases",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/draft/kpi-scope": {
       "patch": {
         "description": "Whose cases the client's KPIs count (S3-41), as the agent's `set_kpi_scope` sets it.",
@@ -21625,6 +24787,122 @@
           }
         },
         "summary": "Undo Change",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/unique-clashes": {
+      "get": {
+        "description": "The cases that already break a unique rule the draft adds or changes: Publish waits until\neach rule is decided, or the values are corrected.",
+        "operationId": "get_unique_clashes_owner_clients__client_id__draft_unique_clashes_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UniqueGroupsOut"
+                  },
+                  "title": "Response Get Unique Clashes Owner Clients  Client Id  Draft Unique Clashes Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Unique Clashes",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/unique-clashes/{rule}": {
+      "put": {
+        "description": "Publish the rule with these clashes: the cases keep their values, and no other case can\ntake them.",
+        "operationId": "keep_unique_clashes_owner_clients__client_id__draft_unique_clashes__rule__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "rule",
+            "required": true,
+            "schema": {
+              "maxLength": 200,
+              "title": "Rule",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UniqueDecisionIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/UniqueGroupsOut"
+                  },
+                  "title": "Response Keep Unique Clashes Owner Clients  Client Id  Draft Unique Clashes  Rule  Put",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Keep Unique Clashes",
         "tags": [
           "owner"
         ]
@@ -21909,6 +25187,50 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/mail": {
+      "get": {
+        "description": "Whether email is set up, and the mail that can't go out, newest first (at most 200).",
+        "operationId": "client_mail_owner_clients__client_id__mail_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Client Mail",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/migration": {
       "get": {
         "description": "The impact screen: each older release's running cases and whether each can move to the\nactive release (nothing moves until the owner confirms with POST).",
@@ -22077,6 +25399,159 @@
           }
         },
         "summary": "Get Moves",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/people-proposals": {
+      "get": {
+        "description": "The people assistants proposed for the client that wait for an owner, oldest first.",
+        "operationId": "list_people_proposals_owner_clients__client_id__people_proposals_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PersonProposal"
+                  },
+                  "title": "Response List People Proposals Owner Clients  Client Id  People Proposals Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "List People Proposals",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/people-proposals/{proposal_id}": {
+      "delete": {
+        "operationId": "dismiss_person_owner_clients__client_id__people_proposals__proposal_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Proposal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Dismiss Person",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/people-proposals/{proposal_id}/confirm": {
+      "post": {
+        "description": "Add the person as the client admin's Add person does: an invite with its one-time link on a\nlive client, a test user on one in rehearsal. Their levels and roles must be in the published\nrelease (422). A failure leaves the proposal waiting, and confirming again finishes it: the\naccount has the proposal's id, so one that an earlier try saved is known, with a new link.",
+        "operationId": "confirm_person_owner_clients__client_id__people_proposals__proposal_id__confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "proposal_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Proposal Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteOut"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "Cache-Control": {
+                "description": "`no-store`: the body holds the link."
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Confirm Person",
         "tags": [
           "owner"
         ]
@@ -22830,7 +26305,7 @@
     },
     "/owner/clients/{client_id}/rehearsal/sites/{import_id}/undo": {
       "post": {
-        "description": "The batch's cases gone from the app and the engine, its list rows deactivated: the Sites\nimport's Undo, done as the test client admin (409 once a case has had a step done).",
+        "description": "The batch's cases gone from the app and the engine, its list rows deactivated: the Sites\nimport's Undo, done as the test client admin, whatever was done on them since.",
         "operationId": "undo_samples_owner_clients__client_id__rehearsal_sites__import_id__undo_post",
         "parameters": [
           {
@@ -22884,7 +26359,7 @@
     },
     "/owner/clients/{client_id}/release": {
       "post": {
-        "description": "Release to client (issue 363): stage `releasing` at once, which takes the client out of the\nworker's loops, and the worker's `release` step queued after its provisioning steps. That\nstep purges the rehearsal from the engine, the vault and the bucket, then makes it live; a\nfailed one is retried like any step. Asked again while releasing, it changes nothing.",
+        "description": "Release to client (issue 363): stage `releasing` at once, which takes the client out of the\nworker's loops, and the worker's `release` step queued after its provisioning steps. That\nstep purges the rehearsal from the engine, the vault and the bucket, then makes it live; a\nfailed one is retried like any step. Asked again while releasing, it changes nothing.\nA check that stops the published release refuses it (issue 539, 422 with code `checks`).",
         "operationId": "release_client_owner_clients__client_id__release_post",
         "parameters": [
           {
@@ -23721,6 +27196,51 @@
           }
         },
         "summary": "Revoke Token",
+        "tags": [
+          "owner"
+        ]
+      },
+      "patch": {
+        "description": "Whether one of the calling owner's tokens may create clients without asking (issue 559).\nOnly here, signed in to the console: a token can't reach this route. 404 for another owner's.",
+        "operationId": "set_token_right_owner_tokens__token_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Token Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MayCreateIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Set Token Right",
         "tags": [
           "owner"
         ]

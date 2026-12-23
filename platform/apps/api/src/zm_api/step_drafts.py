@@ -1,6 +1,6 @@
 """Saved answers of an open step (issue 478): one draft per engine task, whoever holds it.
 
-`app.step_drafts` (client vault 0060) holds the form's values so far, who saved each field and when,
+`app.step_drafts` (client vault 0064) holds the form's values so far, who saved each field and when,
 and the storage keys of its files. Taking, releasing, reassigning, asking a colleague and a hold
 change who holds the engine's task, never the draft, so whoever holds the step next goes on from it
 and may submit its files (`app.files.uploaded_by` stays who uploaded each).

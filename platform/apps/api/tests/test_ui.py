@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import preview, releases, tasks, ui
+from zm_api import archives, junk, preview, releases, tasks, ui
 from zm_api.errors import Forbidden, NotFound, Unauthorized
 from zm_api.main import create_app
 from zm_api.registry import Client
@@ -366,6 +366,16 @@ def vault(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(releases, "active_release", active)
     monkeypatch.setattr(tasks, "person", person)
+
+    async def rules(_conn: Any, _live: Any) -> list[Any]:
+        return []
+
+    async def none(_conn: Any, _who: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(archives, "actor", nobody)
+    monkeypatch.setattr(archives, "every_rule", rules)
+    monkeypatch.setattr(junk, "logged", none)
     return state
 
 
@@ -540,3 +550,7 @@ def test_a_stage_waiting_for_one_step_draws_an_arrow_named_for_it() -> None:
         ("legal", [], None),
         ("fit", ["legal"], {"legal": "Sign LOI"}),
     ]
+
+
+async def nobody(_conn: object, uid: uuid.UUID, me: tasks.Person) -> archives.Actor:
+    return archives.Actor(uid, False, me.levels, me.roles)
