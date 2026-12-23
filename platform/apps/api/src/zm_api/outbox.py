@@ -85,6 +85,9 @@ _UNSENT = text(
     " from app.notifications n join app.users u on u.id = n.user_id"
     " where n.channel = 'email' and n.sent_at is null"
     " and u.preferences->>'email_notifications' is distinct from 'off'"
+    " union all"
+    " select 'reminder-' || s.operaton_task_id || '-' || s.kind || '-' || u.id, u.email, s.subject,"
+    " s.sent_at, s.send_error from app.sla_notices s join app.users u on u.id = any(s.user_ids)"
     ") m where :off or m.send_error is not null order by m.created_at desc, m.id limit :n"
 )
 
