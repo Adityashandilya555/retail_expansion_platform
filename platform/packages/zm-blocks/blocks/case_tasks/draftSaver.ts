@@ -5,9 +5,11 @@ type Values = Record<string, unknown>;
 
 export const AUTOSAVE_MS = 2000;
 
-export type SaveState =
-  | { is: "clean" | "changed" | "saving" | "conflict" }
-  | { is: "failed"; message: string };
+/** Where saving stands, as the form says it: "" when everything is saved. */
+export type SaveState = string;
+export const CHANGED = "Not saved yet";
+export const SAVING = "Saving…";
+export const CONFLICT = "conflict"; // drawn as an alert with Reload
 
 /** What a save came to: the draft's new version, a conflict (someone else saved in between), or why it failed. */
 export type SaveResult = { version: number } | { conflict: true } | { message: string };
@@ -23,7 +25,6 @@ export class DraftSaver {
   private allowed = false;
   private paused = false;
   private conflict = false;
-  private told: SaveState["is"] = "clean";
 
   constructor(
     private version: number,
@@ -69,29 +70,25 @@ export class DraftSaver {
     }
   }
 
-  private tell(state: SaveState) {
-    if (state.is === this.told && state.is !== "failed") return;
-    this.told = state.is;
-    this.onState(state);
-  }
-
   private changes(): Values {
-    const now = this.values ?? {};
-    const keys = new Set([...Object.keys(this.saved), ...Object.keys(now)]);
-    return Object.fromEntries([...keys].filter((k) => this.values && !same(now[k], this.saved[k])).map((k) => [k, empty(now[k]) ? null : now[k]]));
+    return Object.fromEntries(
+      Object.entries(this.values ?? {})
+        .filter(([k, v]) => !same(v, this.saved[k]))
+        .map(([k, v]) => [k, empty(v) ? null : v]),
+    );
   }
 
   private schedule() {
     clearTimeout(this.timer);
     if (!this.allowed || this.paused || this.conflict) return;
     const changed = Object.keys(this.changes()).length > 0;
-    if (!this.running) this.tell({ is: changed ? "changed" : "clean" });
+    if (!this.running) this.onState(changed ? CHANGED : "");
     if (!changed) return;
     this.timer = setTimeout(() => void this.flush(), AUTOSAVE_MS);
   }
 
   private async save(changes: Values): Promise<boolean> {
-    this.tell({ is: "saving" });
+    this.onState(SAVING);
     let result: SaveResult;
     try {
       result = await this.send(changes, this.version);
@@ -101,14 +98,14 @@ export class DraftSaver {
     if ("version" in result) {
       this.version = result.version;
       this.saved = { ...this.saved, ...changes };
-      this.tell({ is: "clean" });
+      this.onState("");
       this.schedule(); // typed while it was on its way
       return true;
     }
     if ("conflict" in result) {
       this.conflict = true;
-      this.tell({ is: "conflict" });
-    } else this.tell({ is: "failed", message: result.message }); // the next change, or Save, tries again
+      this.onState(CONFLICT);
+    } else this.onState(`Not saved: ${result.message}`); // the next change, or Save, tries again
     return false;
   }
 }

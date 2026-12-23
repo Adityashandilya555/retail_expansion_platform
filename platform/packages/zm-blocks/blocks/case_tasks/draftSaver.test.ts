@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { AUTOSAVE_MS, DraftSaver, type SaveResult, type SaveState } from "./draftSaver";
+import { AUTOSAVE_MS, CHANGED, CONFLICT, DraftSaver, SAVING, type SaveResult, type SaveState } from "./draftSaver";
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 function saver(answers: SaveResult[] = [], version = 0) {
   const sent: { changes: Record<string, unknown>; version: number }[] = [];
-  const states: SaveState["is"][] = [];
+  const states: SaveState[] = [];
   let next = version;
   const s = new DraftSaver(
     version,
@@ -15,7 +15,7 @@ function saver(answers: SaveResult[] = [], version = 0) {
       await new Promise((r) => setTimeout(r, 100));
       return answers.shift() ?? { version: ++next };
     },
-    (state) => states.push(state.is),
+    (state) => states.at(-1) !== state && states.push(state),
   );
   return { s, sent, states };
 }
@@ -35,7 +35,7 @@ test("only what changed is saved, two seconds after the last change, and each sa
     { changes: { a: "xy" }, version: 0 },
     { changes: { a: null, b: 2 }, version: 1 },
   ]);
-  expect(states).toEqual(["changed", "saving", "clean", "changed", "saving", "clean"]);
+  expect(states).toEqual(["", CHANGED, SAVING, "", CHANGED, SAVING, ""]);
 });
 
 test("two saves asked for at once send one, and what is typed meanwhile goes with the next", async () => {
@@ -68,7 +68,7 @@ test("a conflict stops saving for good; another failure is tried again", async (
   s.allow(true);
   s.change({ a: 1 }, {});
   await vi.advanceTimersByTimeAsync(AUTOSAVE_MS + 200);
-  expect(states.at(-1)).toBe("failed");
+  expect(states.at(-1)).toBe("Not saved: down");
   const again = s.flush();
   await vi.advanceTimersByTimeAsync(200);
   expect(await again).toBe(false);
@@ -76,7 +76,7 @@ test("a conflict stops saving for good; another failure is tried again", async (
   await vi.advanceTimersByTimeAsync(AUTOSAVE_MS * 2);
   expect(await s.flush()).toBe(false);
   expect(sent.map((x) => x.version)).toEqual([3, 3]);
-  expect(states.at(-1)).toBe("conflict");
+  expect(states.at(-1)).toBe(CONFLICT);
 });
 
 test("a submit waits for the save on its way and starts no other until it failed", async () => {

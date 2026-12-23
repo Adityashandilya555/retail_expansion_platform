@@ -5,7 +5,7 @@ import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
 import { notifyError, timeText } from "@zm/ui";
 import { useEffect, useState, type RefObject } from "react";
 import { useBlocksApi } from "../../src/api";
-import { DraftSaver, type SaveResult, type SaveState } from "./draftSaver";
+import { CONFLICT, DraftSaver, SAVING, type SaveResult } from "./draftSaver";
 
 type TaskDetail = components["schemas"]["TaskDetail"];
 type Draft = NonNullable<TaskDetail["draft"]>;
@@ -28,8 +28,7 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
   const draft = t.draft ?? null;
   const holds = t.editable && t.task.assignee !== null;
   const waiting = draft !== null && !draft.visible; // saved answers taking the step opens: nothing to fill over them
-  const [state, setState] = useState<SaveState>({ is: "clean" });
-  const [reloading, setReloading] = useState(false);
+  const [state, setState] = useState("");
   const [saver] = useState(() => {
     const send = async (values: Record<string, unknown>, version: number): Promise<SaveResult> => {
       const { data, error, response } = await api.PATCH("/app/tasks/{task_id}/draft", { params: { path: { task_id: id } }, body: { values, version } });
@@ -75,32 +74,22 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
 
   return (
     <Stack gap="sm">
-      {state.is === "conflict" ? (
+      {state === CONFLICT ? (
         <Alert color="yellow" title="These answers changed elsewhere">
-          <Stack gap="xs" align="flex-start">
-            <Text size="sm">Someone else saved this step's answers since you opened it. Reload to see them; what you typed since your last save isn't kept.</Text>
-            <Button
-              size="compact-sm"
-              variant="default"
-              loading={reloading}
-              onClick={() => {
-                setReloading(true);
-                void onReload().finally(() => setReloading(false));
-              }}
-            >
-              Reload
-            </Button>
-          </Stack>
+          <Text size="sm">Reload to see what was saved. What you typed since your last save isn't kept.</Text>
+          <Button mt="xs" size="compact-sm" variant="default" onClick={() => void onReload()}>
+            Reload
+          </Button>
         </Alert>
       ) : (
         <Group gap="sm">
           {holds && (
-            <Button size="compact-sm" variant="default" disabled={state.is === "clean"} loading={state.is === "saving"} onClick={() => void saver.flush()}>
+            <Button size="compact-sm" variant="default" disabled={!state} loading={state === SAVING} onClick={() => void saver.flush()}>
               Save
             </Button>
           )}
-          <Text size="sm" c={state.is === "failed" ? "red" : "dimmed"} role="status">
-            {saidOf(state, draft, t.editable, holds)}
+          <Text size="sm" c="dimmed" role="status">
+            {state || saidOf(draft, t.editable, holds)}
           </Text>
         </Group>
       )}
@@ -121,10 +110,7 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
   );
 }
 
-function saidOf(state: SaveState, draft: Draft | null, editable: boolean, holds: boolean): string {
-  if (state.is === "failed") return `Not saved: ${state.message}`;
-  if (state.is === "saving") return "Saving…";
-  if (state.is === "changed") return "Not saved yet";
+function saidOf(draft: Draft | null, editable: boolean, holds: boolean): string {
   if (draft && !draft.visible) return "Answers are saved for this step. Take it to open them.";
   const last = draft?.saved_at ? `${draft.saved_by_name ?? "someone"}, ${timeText(draft.saved_at)}` : null;
   if (!editable) return last ? `Saved, not submitted yet: ${last}` : "";
@@ -135,25 +121,17 @@ function saidOf(state: SaveState, draft: Draft | null, editable: boolean, holds:
 /** The draft's uploads, which nobody has submitted yet, so the case's versions don't list them. */
 function DraftFiles({ draft, schema, files }: { draft: Draft; schema: FormSchema; files: ZmFormProps["files"] }) {
   if (draft.files.length === 0 || !files) return null;
-  const open = async (fileId: string) => {
-    try {
-      const a = document.createElement("a");
-      a.href = await files.url(fileId, true);
-      a.rel = "noopener";
-      a.click();
-    } catch (e) {
-      notifyError(e instanceof Error ? e.message : "Couldn't open this file.");
-    }
-  };
+  const open = (fileId: string) =>
+    files.url(fileId, true).then(
+      (url) => window.location.assign(url), // Storage answers with an attachment, so the page stays
+      (e: Error) => notifyError(e.message),
+    );
   return (
-    <Stack component="ul" gap={4} m={0} p={0} style={{ listStyle: "none" }} aria-label="Files saved with these answers">
+    <Stack gap={4} role="list" aria-label="Files saved with these answers">
       {draft.files.map((f) => (
-        <Group component="li" key={f.id} gap="xs">
+        <Group role="listitem" key={f.id} gap="xs">
           <Text size="sm">
-            {schema.properties[f.field]?.title ?? f.field}: {f.name}
-          </Text>
-          <Text size="xs" c="dimmed">
-            {f.uploaded_by_name}
+            {schema.properties[f.field]?.title ?? f.field}: {f.name} · {f.uploaded_by_name}
           </Text>
           <Button variant="subtle" size="compact-xs" aria-label={`Download ${f.name}`} onClick={() => void open(f.id)}>
             Download
