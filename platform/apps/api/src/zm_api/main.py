@@ -50,6 +50,7 @@ from zm_api import (
     settings,
     tasks_routes,
     ui,
+    uniques,
 )
 from zm_api.agent import loop
 from zm_api.context import PREVIEW_HEADERS, PlatformRegistry, Resolver
@@ -74,6 +75,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
     app.state.draft_limit = auth.RateLimit(20, 3600.0)
     # /app/admin/workflow/ask: one message can take a dozen calls
     app.state.flow_limit = auth.RateLimit(90, 3600.0)
+    # POST /app/unique-check: a form asks as each unique field is left; no probing for values
+    app.state.unique_limit = auth.RateLimit(60, 60.0)
     app.state.hook_limit = auth.RateLimit(*hooks.RATE)  # POST /hooks/{client}/…, per client and IP
     app.state.oauth = mcp_oauth.SqlStore(app.state.platform)  # MCP sign-in (S3-06)
     app.state.oauth_limit = mcp_oauth.limit()
@@ -89,6 +92,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         brand.public,
         publish.routes,
         decisions.routes,
+        uniques.routes,
+        uniques.app_routes,
         org_moves.routes,
         migration.routes,
         release_change.owner_routes,

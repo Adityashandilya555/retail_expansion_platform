@@ -5,9 +5,9 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import Header, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from zm_api import approvals, delegation, preview, reassign, releases, tasks
+from zm_api import approvals, delegation, preview, reassign, releases, tasks, uniques
 from zm_api import scope as case_scope
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 from zm_api.errors import BadRequest
@@ -103,6 +103,19 @@ class ApprovalOut(_Model):
     send_back_targets: list[SendBackTargetOut]
 
 
+class ClashOut(_Model):
+    """A unique value of this case (issue 481) another case held first, on a rule that warns."""
+
+    label: str
+    """The rule's name, e.g. "CA code"."""
+    message: str
+    """Names the other case only when the user may see it."""
+    accepted_by: str | None = None
+    accepted_reason: str | None = None
+    accepted_at: datetime | None = None
+    """Null: whoever approves this step must accept it, with a reason."""
+
+
 class TaskDetail(_Model):
     task: TaskItem
     case: CaseOut
@@ -126,6 +139,8 @@ class TaskDetail(_Model):
     rows the case recorded for that field, when the user may see it."""
     approval: ApprovalOut | None = None
     """Only on an approval step (#52)."""
+    clashes: list[ClashOut] = []
+    """On an approval step only: approving needs `clash_reason` while one isn't accepted."""
     delegation: "DelegationOut | None" = None
     """The colleague asked about this step and their answers, for whoever asked or was asked
     (S3-34); the form is prefilled from the answers."""
@@ -142,6 +157,10 @@ class SubmitIn(_Model):
     reason: str | None = None
     """A rejection's reason id, when the approval lists reasons (#52): required then, and only
     with `reject`."""
+    clash_reason: Annotated[
+        str | None, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
+    ] = None
+    """Why another case may hold the same value too (issue 481): to approve a case with a clash."""
 
 
 class DelegationOut(_Model):
@@ -255,6 +274,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         view = await tasks.open_task(ctx, uid, task_id)  # 404 outside the user's scope (#56)
     # issue 446: an earlier step's values aren't written yet: the step waits for them
     saving = made_up is None and view.editable and await tasks.unsaved(ctx, view.case.id, task_id)
+    editable = view.editable and not saving
     # the task's release's rules and the active one's (#56), read once with the task
     hidden = (
         view.hidden
@@ -309,18 +329,31 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
             reasons=[ReasonOut(**r) for r in step.reasons],
             send_back_targets=[SendBackTargetOut(**t) for t in step.targets()],
         )
+    clashes = []
+    if step is not None and made_up is None and view.unique and isinstance(uid, UUID):
+        clashes = [
+            ClashOut(
+                label=c.label,
+                message=c.message,
+                accepted_by=c.accepted_by,
+                accepted_reason=c.accepted_reason,
+                accepted_at=c.accepted_at,
+            )
+            for c in await uniques.clashes_for(ctx, uid, view.unique, view.case.id)
+        ]
     return TaskDetail(
         task=_task(view.item),
         case=CaseOut(**view.case.__dict__),
-        editable=view.editable and not saving,
+        editable=editable,
         read_only_reason=tasks.UNSAVED if saving else view.read_only_reason,
-        form=FormOut(**view.form),
+        form=FormOut(**(uniques.marked(view.form, view.unique) if editable else view.form)),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),
         show_types=tasks.field_types(view.release.workflow, fields),
         show_units=tasks.field_units(view.release.workflow, fields),
         prefill=prefill,
         approval=approval,
+        clashes=clashes,
         delegation=DelegationOut(**asked.__dict__) if asked is not None else None,
         saving=saving,
     )
@@ -385,6 +418,7 @@ async def submit_task(
         outcome=body.outcome,
         comment=body.comment,
         reason=body.reason,
+        clash_reason=body.clash_reason,
         idempotency_key=idempotency_key,
     )
     taken = sub.status == "completed"

@@ -785,3 +785,61 @@ describe("issue 221: form and document rules", () => {
     expect(screen.getByRole("button", { name: "Remove front.jpg" })).toBeDefined();
   });
 });
+
+describe("unique fields (issue 481)", () => {
+  const schema: FormSchema = {
+    type: "object",
+    properties: {
+      name: { type: "string", title: "Site name", "x-zm-type": "text" },
+      ca_code: { type: "string", title: "CA code", "x-zm-type": "text" },
+      city: { type: "string", title: "City", "x-zm-type": "text" },
+    },
+    "x-zm-unique": ["ca_code", "city"],
+    "x-zm-layout": [{ key: "s", title: "Site", rows: [[{ field: "name" }], [{ field: "ca_code" }], [{ field: "city" }]] }],
+  };
+  const taken = { fields: ["ca_code"], message: "CA code is already used by MX-0001", refused: true };
+
+  test("leaving a unique field asks, and says on it which case has the value; a free one clears it", async () => {
+    const checkUnique = vi.fn(async (v: Record<string, unknown>) => (v.ca_code === "ca 101" ? [taken] : []));
+    const { user } = renderForm({ schema, checkUnique });
+    await user.type(screen.getByLabelText("Site name"), "Koramangala");
+    await user.tab();
+    expect(checkUnique).not.toHaveBeenCalled(); // not a unique field, and none is filled
+    await user.type(screen.getByLabelText("CA code"), "ca 101");
+    expect(checkUnique).not.toHaveBeenCalled(); // not while typing
+    await user.tab();
+    expect(await screen.findByText(taken.message)).toBeDefined();
+    expect(checkUnique).toHaveBeenCalledWith({ ca_code: "ca 101" });
+    expect(screen.getByLabelText("CA code").getAttribute("aria-invalid")).toBe("true");
+    await expectNoAxeViolations();
+    await user.clear(screen.getByLabelText("CA code"));
+    await user.type(screen.getByLabelText("CA code"), "CA-102");
+    await user.tab();
+    await waitFor(() => expect(checkUnique).toHaveBeenLastCalledWith({ ca_code: "CA-102" }));
+    expect(screen.queryByText(taken.message)).toBeNull();
+  });
+
+  test("a rule that only warns says so and doesn't mark the field wrong", async () => {
+    const { user, onSubmit } = renderForm({ schema, checkUnique: async () => [{ ...taken, refused: false }] });
+    await user.type(screen.getByLabelText("CA code"), "ca 101");
+    await user.tab();
+    expect((await screen.findByRole("status")).textContent).toBe(`${taken.message}. You can go on: an approver will have to accept it.`);
+    expect(screen.getByLabelText("CA code").getAttribute("aria-invalid")).not.toBe("true");
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ ca_code: "ca 101" }));
+  });
+
+  test("an answer for a value since changed, and a check that fails, say nothing", async () => {
+    let answer: (found: (typeof taken)[]) => void = () => undefined;
+    const checkUnique = vi.fn().mockImplementationOnce(() => new Promise((r) => (answer = r))).mockRejectedValue(new Error("down"));
+    const { user } = renderForm({ schema, checkUnique });
+    await user.type(screen.getByLabelText("CA code"), "ca 101");
+    await user.tab();
+    await user.type(screen.getByLabelText("CA code"), "2");
+    await act(async () => answer([taken]));
+    expect(screen.queryByText(taken.message)).toBeNull();
+    await user.tab();
+    await waitFor(() => expect(checkUnique).toHaveBeenLastCalledWith({ ca_code: "ca 1012" }));
+    expect(screen.queryByText(taken.message)).toBeNull();
+  });
+});

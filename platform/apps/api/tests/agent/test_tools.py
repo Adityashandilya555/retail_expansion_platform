@@ -970,6 +970,25 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ],
     ),
     (
+        "set_unique",  # #481
+        {
+            "flow": "store_launch",
+            "rules": [
+                {
+                    "key": "site",
+                    "label": None,
+                    "fields": ["site_name"],
+                    "counts": ["open", "completed"],
+                    "match": None,
+                    "on_clash": None,
+                    "across": [],
+                }
+            ],
+        },
+        lambda d: d["flows"][0]["unique"],
+        [{"key": "site", "fields": ["site_name"], "counts": ["open", "completed"]}],
+    ),
+    (
         "set_start_rules",  # #394: Design starts while Legal's agreement is still pending
         {
             "flow": "store_launch",
@@ -2335,6 +2354,7 @@ NEW_TOOLS = [
     "set_kpi_scope",
     "set_broadcasts",
     "set_start_rules",
+    "set_unique",
     "set_skip_if",
     "set_routes",
 ]

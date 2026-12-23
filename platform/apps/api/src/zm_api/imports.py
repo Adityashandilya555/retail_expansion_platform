@@ -42,13 +42,14 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import lists, people, releases, sheets, tasks
+from zm_api import lists, people, releases, sheets, tasks, uniques
 from zm_api.auth import Membership
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
 from zm_api.errors import ApiError, Conflict, FormInvalid, NotFound, UnprocessableContent
 from zm_api.releases import ReleaseRow
 from zm_schema.conditions import rows_vars
 from zm_schema.models import after_keys
+from zm_schema.uniques import Rule, fingerprint, rules_for
 
 _log = logging.getLogger(__name__)
 
@@ -588,6 +589,54 @@ def with_formulas(forms: Mapping[str, Mapping[str, Any]], planned: list[Planned]
             p.values |= {k: v for k, v in got.items() if k not in p.values and v is not None}
 
 
+def shared_values(
+    planned: list[Planned], rules: Sequence[Rule], taken: Mapping[tuple[str, str], str]
+) -> list[str]:
+    """Rows whose unique value (#481) another row of the sheet has, or a case holds (`taken`:
+    (rule, fingerprint) → its code): every one of them refused, since the sheet can't say which is
+    right; the warnings instead for a rule that only warns."""
+    warnings = []
+    for rule in rules:
+        rows: dict[str, list[Planned]] = {}
+        for p in planned:
+            if p.plan.action == "import" and (v := fingerprint(rule, p.values)) is not None:
+                rows.setdefault(v, []).append(p)
+        for value, same in rows.items():
+            holder = taken.get((rule.id, value))
+            if holder is None and len(same) == 1:
+                continue
+            for p in same:
+                others = [str(o.plan.row) for o in same if o is not p]
+                said = (
+                    uniques.message(rule, holder)
+                    if holder is not None
+                    else f"{rule.label} is also on row {', '.join(others[:SHOWN_REFS])}"
+                )
+                if rule.on_clash == "warn":
+                    warnings.append(f"Row {p.plan.row}: {said}; an approver must accept it")
+                    continue
+                kind = "value_taken" if holder is not None else "value_twice"
+                group = "already used" if holder is not None else "used twice in the sheet"
+                p.refuse(kind, said, f"{rule.label}: {group}")
+    for p in planned:
+        if p.plan.action == "import" and p.plan.errors:
+            p.plan.action = "refuse"
+    return warnings
+
+
+async def _taken(
+    conn: AsyncConnection, planned: list[Planned], rules: Sequence[Rule]
+) -> dict[tuple[str, str], str]:
+    """The rows' unique values that a counted case holds."""
+    ready = [p.values for p in planned if p.plan.action == "import"]
+    out = {}
+    for rule in rules:
+        wanted = {v for values in ready if (v := fingerprint(rule, values)) is not None}
+        for value, code in (await uniques.holders(conn, rule, wanted)).items():
+            out[rule.id, value] = code
+    return out
+
+
 SHOWN_REFS = 10
 """Rows a rule warning names before "and N more"."""
 
@@ -1026,7 +1075,9 @@ async def plan(
         rule = {n for names in release.routing_vars.values() for n in names if n in wf["fields"]}
         rule |= {n.rpartition("_")[0] for n in rows_vars(tasks._flow(wf, str(batch.target)))}
         labels = {k: f.get("label", k) for k, f in wf["fields"].items()}
-        warnings = rule_warnings(planned, rule, labels)
+        binding = rules_for(wf, flow)
+        clashing = shared_values(planned, binding, await _taken(conn, planned, binding))
+        warnings = rule_warnings(planned, rule, labels) + clashing
     elif batch.kind == "people":
         planned = plan_people(
             await people.departments(conn),
@@ -1078,64 +1129,66 @@ async def start_imported(
     if p.plan.outcome == "open":
         engine_values["case_status"] = "open"
         engine_values["stage"] = ", ".join(stage_names[k] for k in p.plan.stages)
-    pattern = flow["case_code"]["pattern"]
-    code = tasks.case_code(pattern, await tasks._next_seq(ctx, tasks.counter_key(pattern)))
-    definition = await ctx.operaton.definition_in(
-        release.deployment_id, release.process_keys[flow_key]
-    )
-    instance = await ctx.operaton.start(
-        definition["id"], business_key=code, values=engine_values, before=p.before
-    )
-    try:
-        async with ctx.db.begin() as conn:
-            case_id = (
-                await conn.execute(
-                    text(
-                        "insert into app.cases (flow_key, code, release_version,"
-                        " process_instance_id, created_by, imported_ref, import_id)"
-                        " values (:f, :c, :r, :p, :u, :ref, :i) returning id"
-                    ),
-                    {
-                        "f": flow_key,
-                        "c": code,
-                        "r": release.version,
-                        "p": instance["id"],
-                        "u": importer.id,
-                        "ref": p.plan.ref,
-                        "i": import_id,
-                    },
-                )
-            ).scalar_one()
-            if p.values:
-                await conn.execute(
-                    text(
-                        "insert into app.case_values (case_id, field, value, release_version,"
-                        " import_id) values (:c, :f, :v, :r, :i)"
-                    ).bindparams(bindparam("v", type_=JSONB)),
-                    [
-                        {"c": case_id, "f": k, "v": v, "r": release.version, "i": import_id}
-                        for k, v in p.values.items()
-                    ],
-                )
-            if p.done:
-                await conn.execute(
-                    text(
-                        "insert into app.case_stage_imports (case_id, stage, started_at, ended_at)"
-                        " values (:c, :s, :a, :b)"
-                    ),
-                    [
+    async with uniques.guard(ctx, flow_key, p.values, importer.id):  # #481
+        pattern = flow["case_code"]["pattern"]
+        code = tasks.case_code(pattern, await tasks._next_seq(ctx, tasks.counter_key(pattern)))
+        definition = await ctx.operaton.definition_in(
+            release.deployment_id, release.process_keys[flow_key]
+        )
+        instance = await ctx.operaton.start(
+            definition["id"], business_key=code, values=engine_values, before=p.before
+        )
+        try:
+            async with ctx.db.begin() as conn:
+                case_id = (
+                    await conn.execute(
+                        text(
+                            "insert into app.cases (flow_key, code, release_version,"
+                            " process_instance_id, created_by, imported_ref, import_id)"
+                            " values (:f, :c, :r, :p, :u, :ref, :i) returning id"
+                        ),
                         {
-                            "c": case_id,
-                            "s": k,
-                            "a": _at(p.dates.get(k, (None, None))[0]),
-                            "b": _at(p.dates.get(k, (None, None))[1]),
-                        }
-                        for k in p.done
-                    ],
-                )
-    except Exception:
-        await _remove_instance(ctx, instance["id"], code)
-        raise
+                            "f": flow_key,
+                            "c": code,
+                            "r": release.version,
+                            "p": instance["id"],
+                            "u": importer.id,
+                            "ref": p.plan.ref,
+                            "i": import_id,
+                        },
+                    )
+                ).scalar_one()
+                if p.values:
+                    await conn.execute(
+                        text(
+                            "insert into app.case_values (case_id, field, value, release_version,"
+                            " import_id) values (:c, :f, :v, :r, :i)"
+                        ).bindparams(bindparam("v", type_=JSONB)),
+                        [
+                            {"c": case_id, "f": k, "v": v, "r": release.version, "i": import_id}
+                            for k, v in p.values.items()
+                        ],
+                    )
+                await uniques.settle(conn, case_id, locked=True)
+                if p.done:
+                    await conn.execute(
+                        text(
+                            "insert into app.case_stage_imports"
+                            " (case_id, stage, started_at, ended_at) values (:c, :s, :a, :b)"
+                        ),
+                        [
+                            {
+                                "c": case_id,
+                                "s": k,
+                                "a": _at(p.dates.get(k, (None, None))[0]),
+                                "b": _at(p.dates.get(k, (None, None))[1]),
+                            }
+                            for k in p.done
+                        ],
+                    )
+        except Exception:
+            await _remove_instance(ctx, instance["id"], code)
+            raise
     return code
 
 

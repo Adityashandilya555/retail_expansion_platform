@@ -43,6 +43,7 @@ from zm_api import (
     recheck,
     releases,
     tasks,
+    uniques,
     unreachable,
 )
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
@@ -54,6 +55,7 @@ from zm_schema.forms import hidden_fields
 from zm_schema.groups import level_groups
 from zm_schema.models import Calendar, Weekday
 from zm_schema.semantics import role_group
+from zm_schema.uniques import rules_for
 
 START = "start"
 """The step of a start-form field: always behind a running case."""
@@ -458,7 +460,10 @@ async def view(ctx: ClientContext, user_id: UUID, md_id: UUID) -> MissingDetails
     async with ctx.db.connect() as conn:
         names = await _names(conn, found.who.users)
     return _out(
-        found.live.workflow, found.row, found.form, _label(found.live.workflow, found.who, names)
+        found.live.workflow,
+        found.row,
+        uniques.marked(found.form, rules_for(found.live.workflow, found.row.flow)),
+        _label(found.live.workflow, found.who, names),
     )
 
 
@@ -528,7 +533,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
     sent = tasks.routing_values(names, merged, counts=tasks.count_names(mine.workflow))
     done = corrections._Done()
     try:
-        async with ctx.db.begin() as conn:
+        async with uniques.said(ctx, user_id, merged), ctx.db.begin() as conn:
             status = (
                 await conn.execute(
                     text("select status from app.missing_details where id = :id for update"),
@@ -538,6 +543,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
             if status != "open":
                 raise _not_open(status)
             await tasks._hold(conn, uploads)
+            await uniques.claim(conn, case.id, merged)
             if sent:
                 await corrections._send(ctx, r.code, sent, done)
             for field, value in merged.items():
@@ -548,6 +554,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
                     ).bindparams(bindparam("v", type_=JSONB)),
                     {"c": case.id, "f": field, "v": value, "r": case.release_version, "m": md_id},
                 )
+            await uniques.settle(conn, case.id)
             await tasks._version_files(conn, case.id, merged)
             await conn.execute(
                 text(

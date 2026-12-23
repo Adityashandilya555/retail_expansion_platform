@@ -38,6 +38,9 @@ class Release:
     """Flow key → main process key."""
     subflow_keys: dict[str, str] = field(default_factory=dict)
     """Sub-flow key → process key, for the sub-flows some flow uses (S3-54)."""
+    unique: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    """Flow key → its unique rules (#481), for the flows that have any. The engine never sees
+    them; they are here so that a change to them alone makes a new release."""
 
     def canonical(self) -> dict[str, Any]:
         return {
@@ -48,6 +51,7 @@ class Release:
             "routing_vars": self.routing_vars,
             "process_keys": self.process_keys,
             **({"subflow_keys": self.subflow_keys} if self.subflow_keys else {}),
+            **({"unique": self.unique} if self.unique else {}),
         }
 
     def digest(self) -> str:

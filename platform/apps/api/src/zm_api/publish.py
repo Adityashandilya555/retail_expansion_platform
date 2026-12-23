@@ -59,6 +59,7 @@ from zm_api import (
     release_change,
     releases,
     sandbox,
+    uniques,
     users,
     versioning,
 )
@@ -349,6 +350,11 @@ async def publish(
                 )
                 if problems:
                     raise UnprocessableContent(org_moves.REFUSED + "; ".join(problems))
+            # #481: cases that already break a new unique rule; a rehearsal's only warn (Release
+            # removes them), a live client's wait for the owner
+            _, waiting = await uniques.undecided(conn, live.workflow if live else None, draft)
+            if waiting and ctx.client.stage == "live":
+                uniques.refuse_undecided(waiting)
             # the sandbox (#226) tries the release first: a refusal leaves no group or deployment;
             # a sandbox that is down or slow is skipped (fail_open), the engine below still refuses
             messages = await sandbox.check_release(slug, release, fail_open=True)
@@ -385,6 +391,7 @@ async def publish(
                 raise Conflict(ONLY_BRIEF.format(version=row.version))
             elif not row.active:  # Operaton's latest is an older release: make it current again
                 row = await releases.activate(conn, row.version)
+            clashing = await uniques.apply(ctx, conn, live.workflow if live else None, row.workflow)
             await conn.execute(
                 text("update app.drafts set base_version = :v where id = 1"), {"v": row.version}
             )
@@ -412,6 +419,7 @@ async def publish(
                 role_warnings(wf, held)
                 + rule_warnings(wf)
                 + path_warnings(draft, await drafts.proved_now(conn))
+                + clashing
             )
             unplaced = await org_moves.unplaced(conn, row.workflow)
 

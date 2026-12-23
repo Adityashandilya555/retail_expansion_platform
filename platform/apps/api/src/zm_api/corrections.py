@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
-from zm_api import cases, field_history, lookups, tasks
+from zm_api import cases, field_history, lookups, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -347,8 +347,9 @@ async def correct(
         _routing_names(found), written, counts=tasks.count_names(found.workflow)
     )
     done = _Done()
+    who = actor if kind == "client" else None
     try:
-        async with ctx.db.begin() as conn:
+        async with uniques.said(ctx, who, written, "/value"), ctx.db.begin() as conn:
             # two corrections of one field queue here; the second sees the first's value. Checked
             # before the engine is touched: once a write fires an exit watch (#392) the case has
             # ended and can't be put back, so after that the correction is always recorded
@@ -366,6 +367,7 @@ async def correct(
             ).scalar_one_or_none()
             if latest != old:
                 raise Conflict("The value changed meanwhile; reload")
+            await uniques.claim(conn, found.case.id, written)
             if sent:
                 await _send(ctx, code, sent, done)
             row = (
@@ -399,6 +401,7 @@ async def correct(
                         "x": row,
                     },
                 )
+            await uniques.settle(conn, found.case.id)
     except BaseException:
         await _undo(ctx, done)
         raise

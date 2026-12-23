@@ -2302,6 +2302,14 @@
             "$ref": "#/$defs/StartRule"
           },
           "type": "array"
+        },
+        "unique": {
+          "default": [],
+          "description": "Fields that identify a case: no two cases may hold the same value (#481).",
+          "items": {
+            "$ref": "#/$defs/UniqueRule"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -5619,6 +5627,93 @@
         "to"
       ],
       "title": "TimeoutTo",
+      "type": "object"
+    },
+    "UniqueRule": {
+      "additionalProperties": false,
+      "description": "Values no two cases may both hold (#481): one field, or several taken together. Checked on\nevery write by the live release's rules, whichever release a case runs on.",
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What people see in the message, e.g. \"Site address\"; null: the fields' labels."
+        },
+        "fields": {
+          "description": "Together they are one value (address + city); it counts once every one is filled.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 5,
+          "minItems": 1,
+          "type": "array"
+        },
+        "counts": {
+          "default": [
+            "open",
+            "completed",
+            "closed",
+            "withdrawn",
+            "archived"
+          ],
+          "description": "The states in which another case still holds its value. Unset: all of them; only a case\ndeleted for good gives its value back.",
+          "items": {
+            "enum": [
+              "open",
+              "completed",
+              "closed",
+              "withdrawn",
+              "archived"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "match": {
+          "default": "normalised",
+          "description": "`normalised`: upper and lower case, spaces and punctuation don't count, except that two\nnumbers next to each other stay apart (`CA 10-1` isn't `CA 101`).",
+          "enum": [
+            "exact",
+            "normalised"
+          ],
+          "type": "string"
+        },
+        "on_clash": {
+          "default": "refuse",
+          "description": "`warn`: the value is taken, and the case's next approver must accept it with a reason.",
+          "enum": [
+            "refuse",
+            "warn"
+          ],
+          "type": "string"
+        },
+        "across": {
+          "default": [],
+          "description": "Other flows whose cases share the rule: they are checked too, by the same fields.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "fields"
+      ],
+      "title": "UniqueRule",
       "type": "object"
     },
     "WaitFor": {

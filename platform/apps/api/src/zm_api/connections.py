@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import secrets, tasks
+from zm_api import secrets, tasks, uniques
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, NotFound, UnprocessableContent
@@ -78,7 +78,7 @@ async def save_run(
     """Save the run (once per external task: an earlier one stays) and return the values the
     engine gets. A person's values take the place of a refusal that never reached the engine;
     409 when an earlier try left values, as theirs would be dropped."""
-    async with ctx.db.begin() as conn:
+    async with uniques.said(ctx, None, run.values), ctx.db.begin() as conn:
         if run.outcome == BY_HAND:
             await conn.execute(
                 text("delete from app.submissions where operaton_task_id = :t and outcome = :o"),

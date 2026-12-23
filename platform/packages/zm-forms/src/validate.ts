@@ -27,6 +27,8 @@ export type FormSchema = {
   additionalProperties?: boolean;
   "x-zm-layout"?: FormSection[];
   "x-zm-show"?: string[];
+  /** Fields no two cases may share (issue 481): checked as the person leaves them. */
+  "x-zm-unique"?: string[];
   /** `info` fields (S3-55): guidance the form shows where the layout places them, with no value. */
   "x-zm-info"?: Record<string, { title: string; description?: string; visible_if?: Condition }>;
   [keyword: string]: unknown;
@@ -42,7 +44,7 @@ export const ajv = new Ajv2020({
   verbose: true,
 }); // verbose: an error's schema, for `x-zm-message`
 addFormats(ajv);
-ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit", "x-zm-message", "x-zm-numeric"]);
+ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-unique", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit", "x-zm-message", "x-zm-numeric"]);
 
 const escape = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
 

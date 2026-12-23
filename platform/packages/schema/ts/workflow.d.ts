@@ -569,6 +569,10 @@ export interface Flow {
    * Who may start an on-demand step, or a held-up stage early, on one case (#394).
    */
   start_rules?: StartRule[];
+  /**
+   * Fields that identify a case: no two cases may hold the same value (#481).
+   */
+  unique?: UniqueRule[];
 }
 export interface CaseCode {
   /**
@@ -1579,6 +1583,52 @@ export interface OpensStage {
    * A stage of the flow with an `after`: it starts now, before those stages have ended.
    */
   stage: string;
+}
+/**
+ * Values no two cases may both hold (#481): one field, or several taken together. Checked on
+ * every write by the live release's rules, whichever release a case runs on.
+ */
+export interface UniqueRule {
+  key: string;
+  /**
+   * What people see in the message, e.g. "Site address"; null: the fields' labels.
+   */
+  label?: string | null;
+  /**
+   * Together they are one value (address + city); it counts once every one is filled.
+   *
+   * @minItems 1
+   * @maxItems 5
+   */
+  fields:
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string];
+  /**
+   * The states in which another case still holds its value. Unset: all of them; only a case
+   * deleted for good gives its value back.
+   *
+   * @minItems 1
+   */
+  counts?: [
+    "open" | "completed" | "closed" | "withdrawn" | "archived",
+    ...("open" | "completed" | "closed" | "withdrawn" | "archived")[]
+  ];
+  /**
+   * `normalised`: upper and lower case, spaces and punctuation don't count, except that two
+   * numbers next to each other stay apart (`CA 10-1` isn't `CA 101`).
+   */
+  match?: "exact" | "normalised";
+  /**
+   * `warn`: the value is taken, and the case's next approver must accept it with a reason.
+   */
+  on_clash?: "refuse" | "warn";
+  /**
+   * Other flows whose cases share the rule: they are checked too, by the same fields.
+   */
+  across?: string[];
 }
 /**
  * A set of stages several flows use (S3-54); one process, called by each user.
