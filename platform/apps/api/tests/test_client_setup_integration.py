@@ -139,7 +139,7 @@ def test_a_proposal_nobody_decides_on_goes_with_its_name_and_email(session: Sess
     sql(f"update platform.setup_proposals set {old}")
 
     async def go() -> None:
-        async with Stack() as stack, stack.platform().begin() as conn:
+        async with Stack() as stack, stack.registry.engine().begin() as conn:
             await client_setup.expire(conn)
 
     asyncio.run(go())
