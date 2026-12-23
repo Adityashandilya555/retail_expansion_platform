@@ -8,7 +8,9 @@ For each ready client with Storage (qsr-local has none, D11), in its vault and i
    submitted). Pending and rejected rows aren't kept for audit: nothing reads them once their
    upload URL has expired. An upload a live (`pending`/`completed`) submission holds stays:
    its commit, maybe the reconciler's, versions it. So does one a comment attaches (#250,
-   `app.comments.file_ids`): comment files never get a version.
+   `app.comments.file_ids`): comment files never get a version. And so does one in a colleague's
+   answer (`app.task_delegations.values`) while the step is open, for its owner to submit; once
+   the step has gone without it (the case withdrawn, its stage closed) nobody can.
 2. objects under `cases/` and `start/` older than GRACE that match no `app.files.key`
    (`orphans`): a deleted case's (its rows go with it, `on delete cascade`), an object whose
    delete above failed, anything written outside the API. Skipped while another ready client
@@ -16,9 +18,9 @@ For each ready client with Storage (qsr-local has none, D11), in its vault and i
 A row with a version is committed and never touched (S3-D1). Rows go first, in the one statement
 that skips versioned ones, so a start claiming an upload at that moment either keeps it or
 fails, and never versions a deleted object. That statement runs under `tasks.FILES_LOCK`, so a
-submit recording its submission either finishes first (and the statement sees it) or finds its
-upload gone (409). An object whose delete then fails is an orphan the next pass removes. Safe to
-run again. Logs counts per client and op, never keys or URLs.
+submit recording its submission, or a colleague's answer, either finishes first (and the
+statement sees it) or finds its upload gone (409). An object whose delete then fails is an orphan
+the next pass removes. Safe to run again. Logs counts per client and op, never keys or URLs.
 """
 
 import argparse
@@ -34,7 +36,7 @@ from sqlalchemy import text
 from zm_api.context import ClientContext, PlatformRegistry, open_context
 from zm_api.registry import ready_clients
 from zm_api.storage import Storage
-from zm_api.tasks import FILES_LOCK
+from zm_api.tasks import FILES_LOCK, file_in
 
 log = logging.getLogger("zm_worker.storage_cleanup")
 
@@ -59,8 +61,11 @@ async def clean(ctx: ClientContext, now: datetime, sweep: bool = True) -> Counte
                     "delete from app.files f where f.version is null and f.created_at < :cutoff"
                     " and not exists (select 1 from app.submissions s"
                     " where s.status in ('pending', 'completed')"
-                    " and s.values -> f.field ->> 'key' = f.key)"
+                    f" and {file_in('s.values', 'f')})"
                     " and not exists (select 1 from app.comments c where f.id = any(c.file_ids))"
+                    " and not exists (select 1 from app.task_delegations d"
+                    " join operaton.act_ru_task t on t.id_ = d.operaton_task_id"
+                    f" where d.case_id = f.case_id and {file_in('d.values', 'f')})"
                     " returning f.key, f.status"
                 ),
                 {"cutoff": cutoff},

@@ -660,7 +660,7 @@ def test_department_list_makes_one_history_call_per_501_cases(
     async def workflows(_: Any, versions: Any) -> dict:
         return {1: workflow}
 
-    async def items(_: Any, found: list[dict], __: Any) -> list:
+    async def items(_: Any, found: list[dict], __: Any, **___: Any) -> list:
         by = {r["process_instance_id"]: r["code"] for r in rows}
         return [(SimpleNamespace(case_code=by[t["processInstanceId"]]), None, None) for t in found]
 
@@ -789,7 +789,7 @@ def _prefilter(monkeypatch: pytest.MonkeyPatch, imports_table: bool) -> tuple[li
     async def workflows(_: Any, versions: Any) -> dict:
         return {1: workflow}
 
-    async def items(*_: Any) -> list:
+    async def items(*_: Any, **__: Any) -> list:
         return []
 
     monkeypatch.setattr(tasks, "_workflows", workflows)
@@ -1122,6 +1122,8 @@ def test_case_detail_shows_started_from_and_linked_cases() -> None:
             "parent_case_id": parent,
             "child_case_id": child,
             "parent_code": p,
+            "parent_archived": False,
+            "child_archived": False,
             "child_code": c,
             "step": step,
             "result": result,
@@ -1179,6 +1181,8 @@ def test_case_detail_shows_started_automatically_and_the_link() -> None:
             "key": key,
             "source_case_id": source,
             "started_case_id": started,
+            "source_archived": False,
+            "started_archived": False,
             "source_code": None if source is None else "CT-0001",
             "started_code": code,
         }

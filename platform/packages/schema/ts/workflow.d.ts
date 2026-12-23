@@ -515,9 +515,9 @@ export interface Flow {
   case_code: CaseCode;
   start: Start;
   /**
-   * @minItems 1
+   * Empty only in a draft (issue 536): Publish refuses a flow with no stage.
    */
-  stages: [Stage | SubflowUse, ...(Stage | SubflowUse)[]];
+  stages: (Stage | SubflowUse)[];
   /**
    * Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
    * user in the department of a level entry at its level or above, or a role entry's holders
@@ -541,7 +541,7 @@ export interface Flow {
    */
   statuses?: StatusDef[];
   /**
-   * Withdraw and hold a running case (issue 220). Unset: neither.
+   * Withdraw, hold and close a running case (issue 220, issue 526). Unset: none of them.
    */
   controls?: FlowControls | null;
   /**
@@ -569,6 +569,10 @@ export interface Flow {
    * Who may start an on-demand step, or a held-up stage early, on one case (#394).
    */
   start_rules?: StartRule[];
+  /**
+   * Fields that identify a case: no two cases may hold the same value (#481).
+   */
+  unique?: UniqueRule[];
 }
 export interface CaseCode {
   /**
@@ -695,12 +699,9 @@ export interface Stage {
    */
   after?: (string | StepRef)[];
   /**
-   * @minItems 1
+   * Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none.
    */
-  tasks: [
-    Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | IntegrationStep | RuleStep,
-    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | IntegrationStep | RuleStep)[]
-  ];
+  tasks: (Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | IntegrationStep | RuleStep)[];
   /**
    * Days a case may spend in this stage; longer shows it as overdue (S2-29).
    */
@@ -1421,6 +1422,28 @@ export interface FlowControls {
    * Pauses the case (its tasks can't be done and its timers wait) until resumed.
    */
   hold?: HoldControl | null;
+  /**
+   * Who of the client may close a case, always with a reason (issue 526): it ends as `closed`.
+   * Read from the live release for every running case. Unset: only platform owners, who always
+   * may.
+   */
+  close?: CloseControl | null;
+  /**
+   * Read from the live release for every case. Unset: client admins, ended cases only.
+   */
+  archive?: ArchiveControl | null;
+  /**
+   * Read from the live release for every case. Unset: client admins.
+   */
+  restore?: RestoreControl | null;
+  /**
+   * Read from the live release for every case. Unset: client admins.
+   */
+  junk?: JunkControl | null;
+  /**
+   * Read from the live release for every case. Unset: nobody may delete a case for good.
+   */
+  delete?: DeleteControl | null;
 }
 export interface WithdrawControl {
   /**
@@ -1440,6 +1463,110 @@ export interface HoldControl {
     LevelPerformer | RolePerformer | InitiatorPerformer,
     ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
   ];
+}
+export interface CloseControl {
+  /**
+   * @minItems 1
+   */
+  who: [
+    LevelPerformer | RolePerformer | InitiatorPerformer,
+    ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
+  ];
+}
+/**
+ * Who may archive a case, and which cases (issue 555). An archived case leaves every list,
+ * queue, search and open count; nothing of it is deleted.
+ */
+export interface ArchiveControl {
+  /**
+   * A department level (that level or above), a role's holders, or the case's initiator.
+   */
+  who?: (LevelPerformer | RolePerformer | InitiatorPerformer)[];
+  /**
+   * Client admins may too.
+   */
+  admins?: boolean;
+  /**
+   * A rule on the case's fields that must hold; null: always.
+   */
+  when?:
+    | (
+        | FieldCondition
+        | SumCondition
+        | CountCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | RuleOutputRule
+        | LegacyRule
+      )
+    | null;
+  /**
+   * Cases that still run may be archived too: they are paused, and their deadlines with them.
+   * Off: only cases that have ended.
+   */
+  open?: boolean;
+  /**
+   * Archive a case by itself this many days after it ended; null: never.
+   */
+  after_days?: number | null;
+  /**
+   * Past KPI figures keep archived cases (open counts never do). Off: no figure counts them.
+   */
+  in_kpis?: boolean;
+}
+/**
+ * Who may bring an archived case back (issue 555).
+ */
+export interface RestoreControl {
+  who?: (LevelPerformer | RolePerformer | InitiatorPerformer)[];
+  /**
+   * Client admins may too.
+   */
+  admins?: boolean;
+  when?:
+    | (
+        | FieldCondition
+        | SumCondition
+        | CountCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | RuleOutputRule
+        | LegacyRule
+      )
+    | null;
+}
+/**
+ * Who may move an archived case to Junk (issue 556). Nothing is deleted by it.
+ */
+export interface JunkControl {
+  who?: (LevelPerformer | RolePerformer | InitiatorPerformer)[];
+  /**
+   * Client admins may too.
+   */
+  admins?: boolean;
+}
+/**
+ * Who may delete a case in Junk for good, with all its data (issue 556). It can't be undone, so
+ * one of them asks and another agrees, each time. Unset: nobody, client admins included.
+ */
+export interface DeleteControl {
+  /**
+   * A role's holders (never whoever covers for them), or a department level: that level alone,
+   * unless `or_above`. Client admins only if named here.
+   *
+   * @minItems 1
+   */
+  who: [LevelPerformer | RolePerformer, ...(LevelPerformer | RolePerformer)[]];
 }
 export interface NotifyRule {
   on: string;
@@ -1581,6 +1708,52 @@ export interface OpensStage {
   stage: string;
 }
 /**
+ * Values no two cases may both hold (#481): one field, or several taken together. Checked on
+ * every write by the live release's rules, whichever release a case runs on.
+ */
+export interface UniqueRule {
+  key: string;
+  /**
+   * What people see in the message, e.g. "Site address"; null: the fields' labels.
+   */
+  label?: string | null;
+  /**
+   * Together they are one value (address + city); it counts once every one is filled.
+   *
+   * @minItems 1
+   * @maxItems 5
+   */
+  fields:
+    | [string]
+    | [string, string]
+    | [string, string, string]
+    | [string, string, string, string]
+    | [string, string, string, string, string];
+  /**
+   * The states in which another case still holds its value. Unset: all of them; only a case
+   * deleted for good gives its value back.
+   *
+   * @minItems 1
+   */
+  counts?: [
+    "open" | "completed" | "closed" | "withdrawn" | "archived",
+    ...("open" | "completed" | "closed" | "withdrawn" | "archived")[]
+  ];
+  /**
+   * `normalised`: upper and lower case, spaces and punctuation don't count, except that two
+   * numbers next to each other stay apart (`CA 10-1` isn't `CA 101`).
+   */
+  match?: "exact" | "normalised";
+  /**
+   * `warn`: the value is taken, and the case's next approver must accept it with a reason.
+   */
+  on_clash?: "refuse" | "warn";
+  /**
+   * Other flows whose cases share the rule: they are checked too, by the same fields.
+   */
+  across?: string[];
+}
+/**
  * A set of stages several flows use (S3-54); one process, called by each user.
  *
  * This interface was referenced by `undefined`'s JSON-Schema definition
@@ -1688,9 +1861,13 @@ export interface FieldDef {
       )
     | null;
   /**
-   * user: who may be picked; unset, the department of the step it assigns, else anyone.
+   * user: who may be picked, one entry or a list (anyone who fits any of them): a department's
+   * level, a role's holders, or the people in the case's region; unset, the department of the step
+   * it assigns, else anyone.
    */
-  pick_from?: PickFrom | null;
+  pick_from?:
+    | (PickFrom | PickRole | PickRegion | [PickFrom | PickRole | PickRegion, ...(PickFrom | PickRole | PickRegion)[]])
+    | null;
   /**
    * user: several people (a list of user ids), for a `people_from_field` performer (#250).
    */
@@ -1778,12 +1955,38 @@ export interface FieldValidate {
   message?: string | null;
 }
 /**
- * Who a `user` field may pick (#221): members of `department` at `level` (or above).
+ * Members of `department` at `level` (or above), #221.
  */
 export interface PickFrom {
   department: string;
   level?: number;
+  /**
+   * Also the levels above `level`; false: that level only.
+   */
   or_above?: boolean;
+  /**
+   * Issue 508: only those of them in the case's region, as `PickRegion` reads it.
+   */
+  region_from?: string | null;
+}
+/**
+ * Whoever holds the role (issue 508).
+ */
+export interface PickRole {
+  /**
+   * An `org.roles` key.
+   */
+  role: string;
+}
+/**
+ * Members of any department in the same region as the case (issue 508).
+ */
+export interface PickRegion {
+  /**
+   * The `select` field that says the case's region: its option ids are the `org.regions` keys.
+   * While it is empty, nobody fits.
+   */
+  region_from: string;
 }
 export interface ListSource {
   /**
@@ -2299,11 +2502,18 @@ export interface BriefItem {
    * Which part of the process the question is about.
    */
   part:
+    | "central_object"
+    | "associated_objects"
+    | "organisation"
+    | "tasks"
+    | "approvals"
+    | "roles"
+    | "deadlines"
+    | "pages"
     | "objects"
     | "actors"
     | "lifecycle"
     | "steps"
-    | "approvals"
     | "conditions"
     | "repeats"
     | "time"
@@ -2318,9 +2528,11 @@ export interface BriefItem {
   ask: string;
   /**
    * `open` until the owner answers (`answered`), accepts the agent's default (`default`) or
-   * says it doesn't apply (`not_needed`). An open item stops Publish.
+   * says it doesn't apply (`not_needed`). An open item stops Publish. `later`: wanted, but left
+   * for a later release, or not something a draft can hold yet; it stops nothing. `example`: a
+   * template's own words, which nobody has answered yet.
    */
-  state?: "open" | "answered" | "default" | "not_needed";
+  state?: "open" | "answered" | "default" | "not_needed" | "later" | "example";
   /**
    * The owner's words, or the default they accepted.
    */

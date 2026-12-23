@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from zm_api import releases
+from zm_api import pauses, releases
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
 from zm_schema.models import Calendar
@@ -209,6 +209,8 @@ class Db:
             return SimpleNamespace(all=lambda: self.holidays)
         if "app.sla_notices" in sql or "update app.events" in sql:  # test_moved_dates.py
             return SimpleNamespace()
+        if "app.case_pauses" in sql:  # issue 555: no case was ever archived
+            return []
         assert "insert into app.sla_adjusted" in sql
         self.adjusted.setdefault((p["i"], p["k"]), p["d"])
         return SimpleNamespace()
@@ -359,6 +361,21 @@ def test_a_job_of_another_release_is_left_alone() -> None:
     assert run(Db(), engine, FRIDAY) == Counter()
 
 
+def test_a_date_worked_out_after_a_restore_leaves_the_time_away_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 555: the case was archived before its dates were worked out, for a week."""
+    back = FRIDAY + timedelta(days=7)
+
+    async def still(*_: Any) -> dict[str, list[pauses.Pause]]:
+        return {i: [pauses.Pause(FRIDAY, back)] for i in ("p1", "pi", "pi1", "i1")}
+
+    monkeypatch.setattr(pauses, "of_instances", still)
+    engine = Engine(FRIDAY)
+    run(Db(), engine, back)
+    assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 22, 17, 0))
+
+
 # ── issue 514: from the due date, and dates that move ──
 
 
@@ -467,3 +484,35 @@ def test_a_step_with_no_date_yet_stays_dormant(monkeypatch: pytest.MonkeyPatch) 
     assert engine.jobs["j_esc"]["dueDate"] > stamp(FRIDAY + timedelta(days=3000))
     engine.day = "2026-12-17"  # filled in later
     assert follow(engine) == Counter(date_followed=1)
+
+
+def stood_still(monkeypatch: pytest.MonkeyPatch, end: datetime | None) -> None:
+    async def still(*_: Any) -> dict[str, list[pauses.Pause]]:
+        return {"p1": [pauses.Pause(FRIDAY, end)]}
+
+    monkeypatch.setattr(pauses, "of_instances", still)
+
+
+def test_a_real_date_stays_after_an_archive_and_the_rest_moves_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 555 with 514: a week away moves what counts from the opening, not from the date."""
+    engine = dated(monkeypatch, "2026-12-24")
+    stood_still(monkeypatch, FRIDAY + timedelta(days=7))
+    run(Db(), engine, FRIDAY + timedelta(days=7))
+    assert engine.jobs["j_esc"]["dueDate"] == stamp(datetime(2026, 12, 25, tzinfo=UTC))
+    assert engine.jobs["j_breach"]["dueDate"] == stamp(ist(2026, 12, 23, 17, 0))  # was the 16th
+
+
+def test_a_case_that_is_away_waits_for_its_restore(monkeypatch: pytest.MonkeyPatch) -> None:
+    stood_still(monkeypatch, None)
+    engine = Engine(FRIDAY)
+    assert run(Db(), engine, FRIDAY + timedelta(days=1)) == Counter()
+
+
+def test_following_a_date_leaves_a_timer_a_restore_moved(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine = dated(monkeypatch, "2026-12-17")
+    engine.definitions["d_br"]["jobConfiguration"] = "DURATION: P3D"  # counted from its opening
+    engine.day = "2026-12-24"
+    assert follow(engine) == Counter(date_followed=1)
+    assert engine.recalculated == ["j_esc"]

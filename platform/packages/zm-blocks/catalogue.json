@@ -102,7 +102,8 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "limit": {
               "type": "integer",
@@ -160,7 +161,11 @@
             "sections": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "start_section",
+                "x-zm-or": [
+                  "_other"
+                ]
               }
             }
           }
@@ -180,12 +185,14 @@
           "additionalProperties": false,
           "properties": {
             "title_field": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "field"
             },
             "fields": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field"
               }
             }
           }
@@ -205,18 +212,31 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "columns": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field",
+                "x-zm-or": [
+                  "code",
+                  "title",
+                  "stage",
+                  "status",
+                  "age",
+                  "open_tasks",
+                  "my_tasks",
+                  "status_label"
+                ]
               }
             },
             "stages": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "stage"
               }
             }
           }
@@ -234,18 +254,31 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "columns": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field",
+                "x-zm-or": [
+                  "code",
+                  "title",
+                  "stage",
+                  "status",
+                  "age",
+                  "open_tasks",
+                  "my_tasks",
+                  "status_label"
+                ]
               }
             },
             "stages": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "stage"
               }
             },
             "tabs": {
@@ -270,10 +303,12 @@
                     ]
                   },
                   "stage": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "stage"
                   },
                   "label": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "text"
                   }
                 },
                 "if": {
@@ -305,18 +340,31 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "columns": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field",
+                "x-zm-or": [
+                  "code",
+                  "title",
+                  "stage",
+                  "status",
+                  "age",
+                  "open_tasks",
+                  "my_tasks",
+                  "status_label"
+                ]
               }
             },
             "stages": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "stage"
               }
             },
             "tabs": {
@@ -341,10 +389,12 @@
                     ]
                   },
                   "stage": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "stage"
                   },
                   "label": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "text"
                   }
                 },
                 "if": {
@@ -370,7 +420,8 @@
             "subtitle_fields": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field"
               }
             }
           }
@@ -388,18 +439,32 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "columns": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field",
+                "x-zm-or": [
+                  "code",
+                  "title",
+                  "stage",
+                  "status",
+                  "age",
+                  "open_tasks",
+                  "my_tasks",
+                  "status_label",
+                  "holders"
+                ]
               }
             },
             "stages": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "stage"
               }
             },
             "tabs": {
@@ -424,10 +489,12 @@
                     ]
                   },
                   "stage": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "stage"
                   },
                   "label": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "text"
                   }
                 },
                 "if": {
@@ -453,14 +520,16 @@
             "subtitle_fields": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field"
               }
             },
             "filters": {
               "type": "array",
               "maxItems": 4,
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field"
               }
             }
           }
@@ -497,7 +566,8 @@
             "fields": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "document"
               },
               "minItems": 1,
               "uniqueItems": true
@@ -520,7 +590,8 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             }
           }
         }
@@ -542,7 +613,8 @@
           ],
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "tiles": {
               "type": "array",
@@ -566,13 +638,16 @@
                     ]
                   },
                   "stage": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "stage"
                   },
                   "label": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "text"
                   },
                   "kpi": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "kpi"
                   }
                 },
                 "allOf": [
@@ -626,7 +701,8 @@
           ],
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "tiles": {
               "type": "array",
@@ -650,13 +726,16 @@
                     ]
                   },
                   "stage": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "stage"
                   },
                   "label": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "text"
                   },
                   "kpi": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "kpi"
                   }
                 },
                 "allOf": [
@@ -716,7 +795,8 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             }
           }
         }
@@ -743,7 +823,8 @@
               "default": "mine"
             },
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "group_by": {
               "enum": [
@@ -789,7 +870,8 @@
               "default": "mine"
             },
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "group_by": {
               "enum": [
@@ -839,7 +921,8 @@
           ],
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "measure": {
               "oneOf": [
@@ -851,7 +934,8 @@
                   ],
                   "properties": {
                     "stage_done": {
-                      "type": "string"
+                      "type": "string",
+                      "x-zm-holds": "stage"
                     }
                   }
                 },
@@ -875,14 +959,16 @@
                   ],
                   "properties": {
                     "kpi": {
-                      "type": "string"
+                      "type": "string",
+                      "x-zm-holds": "kpi"
                     }
                   }
                 }
               ]
             },
             "planned_field": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "start_date"
             },
             "ranges": {
               "type": "array",
@@ -898,7 +984,8 @@
               }
             },
             "title": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "text"
             }
           }
         }
@@ -917,10 +1004,12 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "image": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "image"
             },
             "summary": {
               "enum": [
@@ -949,13 +1038,16 @@
                     ]
                   },
                   "stage": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "stage"
                   },
                   "label": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "text"
                   },
                   "kpi": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "kpi"
                   }
                 },
                 "allOf": [

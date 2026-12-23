@@ -7,7 +7,7 @@ import caEntry from "../../schema/tests/fixtures/fin_ca_entry.schema.json";
 import vendorRules from "../../schema/tests/fixtures/vendor_rules.schema.json";
 import { sampleAllocate as ALLOC, sampleApproval as APPR, sampleDdChecklist as DD } from "./samples";
 import { pickDate } from "./test/pickDate";
-import type { FormSchema } from "./validate";
+import { regionsTyped, type FormSchema } from "./validate";
 import { ZmForm, type ZmFormProps } from "./ZmForm";
 
 const CA = caEntry as FormSchema;
@@ -369,6 +369,37 @@ describe("user field", () => {
     await user.click(screen.getByRole("option", { name: /asha\.b@matrix\.test/ }));
     await user.click(screen.getByRole("button", { name: "Submit" }));
     expect(onSubmit).toHaveBeenCalledWith({ design_exec: "u-asha-b" });
+  });
+
+  const LIMITED = {
+    type: "object",
+    properties: {
+      zone: { type: "string", title: "Zone", "x-zm-type": "select", "x-zm-options": [{ id: "west", label: "West" }, { id: "east", label: "East" }] },
+      design_exec: { type: "string", title: "Design executive", "x-zm-type": "user", "x-zm-pick-from": [{ role: "cfo" }, { region_from: "zone" }] },
+    },
+    "x-zm-layout": [{ key: "s", title: "Who", rows: [[{ field: "zone" }], [{ field: "design_exec" }]] }],
+  } as unknown as typeof ALLOC;
+
+  test("a field limited to the case's region asks again as the region changes, and says what it waits for (issue 508)", async () => {
+    const loadPeople = vi.fn<Loader>(async (_, typed) => (typed?.[0] === "zone:west" ? PEOPLE : { department: "CFO", people: [], waits_for: "Zone" }));
+    const { user } = renderForm({ schema: LIMITED, loadPeople });
+    await waitFor(() => expect(screen.getAllByText("Fill in Zone to see who you can pick.").length).toBeGreaterThan(0)); // under the field, and in the list
+    expect(loadPeople).toHaveBeenCalledWith("design_exec", ["zone:"]);
+    await user.click(screen.getByLabelText("Zone", { selector: "input" }));
+    await user.click(await screen.findByRole("option", { name: "West" }));
+    await waitFor(() => expect(loadPeople).toHaveBeenLastCalledWith("design_exec", ["zone:west"]));
+    await waitFor(() => expect(screen.queryAllByText(/Fill in Zone/)).toEqual([]));
+    expect(loadPeople).toHaveBeenCalledTimes(2); // not on other keystrokes
+  });
+
+  test("what the form holds of the region: hidden is empty, and a lookup that fills it sends its pick", () => {
+    const schema = { ...LIMITED, properties: { ...LIMITED.properties, city: { type: "object", "x-zm-type": "lookup", "x-zm-lookup": { source: "list:cities", show: ["name"], fills: ["zone"] } } } } as unknown as typeof ALLOC;
+    const values = { zone: "west", city: { id: "row-1" } };
+    expect(regionsTyped(schema, "design_exec", values, new Set())).toEqual(["city:row-1"]); // the pick fills the zone
+    expect(regionsTyped(schema, "design_exec", { zone: "west", city: null }, new Set())).toEqual(["zone:west", "city:"]);
+    expect(regionsTyped(schema, "design_exec", values, new Set(["city"]))).toEqual(["zone:west", "city:"]);
+    expect(regionsTyped(schema, "design_exec", values, new Set(["zone"]))).toEqual(["zone:", "city:row-1"]);
+    expect(regionsTyped(ALLOC, "design_exec", values, new Set())).toEqual([]);
   });
 
   test("while loading the list says so; a search that matches nobody says that", async () => {
@@ -783,5 +814,63 @@ describe("issue 221: form and document rules", () => {
     renderForm({ schema: RULES, values: { site_photos: [doc("front"), doc("back")] } });
     expect(screen.getByText("2 added: at least 2, at most 3")).toBeDefined();
     expect(screen.getByRole("button", { name: "Remove front.jpg" })).toBeDefined();
+  });
+});
+
+describe("unique fields (issue 481)", () => {
+  const schema: FormSchema = {
+    type: "object",
+    properties: {
+      name: { type: "string", title: "Site name", "x-zm-type": "text" },
+      ca_code: { type: "string", title: "CA code", "x-zm-type": "text" },
+      city: { type: "string", title: "City", "x-zm-type": "text" },
+    },
+    "x-zm-unique": ["ca_code", "city"],
+    "x-zm-layout": [{ key: "s", title: "Site", rows: [[{ field: "name" }], [{ field: "ca_code" }], [{ field: "city" }]] }],
+  };
+  const taken = { fields: ["ca_code"], message: "CA code is already used by MX-0001", refused: true };
+
+  test("leaving a unique field asks, and says on it which case has the value; a free one clears it", async () => {
+    const checkUnique = vi.fn(async (v: Record<string, unknown>) => (v.ca_code === "ca 101" ? [taken] : []));
+    const { user } = renderForm({ schema, checkUnique });
+    await user.type(screen.getByLabelText("Site name"), "Koramangala");
+    await user.tab();
+    expect(checkUnique).not.toHaveBeenCalled(); // not a unique field, and none is filled
+    await user.type(screen.getByLabelText("CA code"), "ca 101");
+    expect(checkUnique).not.toHaveBeenCalled(); // not while typing
+    await user.tab();
+    expect(await screen.findByText(taken.message)).toBeDefined();
+    expect(checkUnique).toHaveBeenCalledWith({ ca_code: "ca 101" });
+    expect(screen.getByLabelText("CA code").getAttribute("aria-invalid")).toBe("true");
+    await expectNoAxeViolations();
+    await user.clear(screen.getByLabelText("CA code"));
+    await user.type(screen.getByLabelText("CA code"), "CA-102");
+    await user.tab();
+    await waitFor(() => expect(checkUnique).toHaveBeenLastCalledWith({ ca_code: "CA-102" }));
+    expect(screen.queryByText(taken.message)).toBeNull();
+  });
+
+  test("a rule that only warns says so and doesn't mark the field wrong", async () => {
+    const { user, onSubmit } = renderForm({ schema, checkUnique: async () => [{ ...taken, refused: false }] });
+    await user.type(screen.getByLabelText("CA code"), "ca 101");
+    await user.tab();
+    expect((await screen.findByRole("status")).textContent).toBe(`${taken.message}. You can go on: an approver will have to accept it.`);
+    expect(screen.getByLabelText("CA code").getAttribute("aria-invalid")).not.toBe("true");
+    await user.click(screen.getByRole("button", { name: "Submit" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ ca_code: "ca 101" }));
+  });
+
+  test("an answer for a value since changed, and a check that fails, say nothing", async () => {
+    let answer: (found: (typeof taken)[]) => void = () => undefined;
+    const checkUnique = vi.fn().mockImplementationOnce(() => new Promise((r) => (answer = r))).mockRejectedValue(new Error("down"));
+    const { user } = renderForm({ schema, checkUnique });
+    await user.type(screen.getByLabelText("CA code"), "ca 101");
+    await user.tab();
+    await user.type(screen.getByLabelText("CA code"), "2");
+    await act(async () => answer([taken]));
+    expect(screen.queryByText(taken.message)).toBeNull();
+    await user.tab();
+    await waitFor(() => expect(checkUnique).toHaveBeenLastCalledWith({ ca_code: "ca 1012" }));
+    expect(screen.queryByText(taken.message)).toBeNull();
   });
 });

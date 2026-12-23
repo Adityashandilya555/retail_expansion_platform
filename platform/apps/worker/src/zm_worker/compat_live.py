@@ -56,13 +56,14 @@ def check(clients: Iterable[tuple[str, bytes | None]], load: Load | None = None)
             continue  # nothing published yet
         version, workflow = found
         source = f"client {slug} v{version}"
-        # #213's rule check is new: a live release that fails only it already runs, so it
-        # warns (the client republishes to fix it) instead of blocking every client's deploy
+        # #213's rule check and issue 469's page names are newer than some releases: a live
+        # release that fails only those already runs, so it warns (the client republishes to fix
+        # it) instead of blocking every client's deploy
         live = check_document(source, workflow, rules=False)
         problems += live
         if not live:
             for p in check_document(source, workflow):
-                log.warning("rule refused on republish: %s", p, extra={"client": slug})
+                log.warning("refused on republish: %s", p, extra={"client": slug})
     return problems
 
 

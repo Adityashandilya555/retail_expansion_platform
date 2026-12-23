@@ -329,3 +329,23 @@ test("S3-61: a step-form select is corrected from the options its property carri
   await vi.waitFor(() => expect(calls.find((c) => c.method === "POST")).toBeDefined());
   expect(await calls.find((c) => c.method === "POST")?.clone().json()).toEqual({ value: "mall", reason: "wrong type" });
 });
+
+test("correcting a person offers the people that field may name on this case (issue 508)", async () => {
+  const user = userEvent.setup();
+  const base = sampleCase({ can_correct: true });
+  const sections = base.sections.map((s) => ({ ...s, fields: s.fields.map((f) => (f.key === "city" ? { ...f, type: "user", label: "Lead", value: null, property: { type: "string", "x-zm-type": "user", "x-zm-pick-from": [{ region_from: "zone" }] } } : f)) }));
+  const calls = drawPage(overview(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => ({ ...base, sections }),
+      "GET /app/fields/city/people": () => ({ department: null, people: [{ id: "u-1", name: "Asha Rao", email: "asha@x.test" }], waits_for: null }),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Options for Lead" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Correct value" }));
+  const dialog = await screen.findByRole("dialog", { name: "Correct value: Lead" });
+  await user.click(await within(dialog).findByLabelText(/Lead/, { selector: "input" }));
+  expect(await screen.findByRole("option", { name: /Asha Rao/ })).toBeDefined();
+  const asked = calls.find((c) => new URL(c.url).pathname === "/app/fields/city/people");
+  expect(new URL(asked?.url ?? "").search).toBe("?case_code=MX-0001");
+});

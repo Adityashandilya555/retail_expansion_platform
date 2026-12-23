@@ -272,6 +272,8 @@ def test_the_list_shows_both_holders_from_one_query_each(monkeypatch: pytest.Mon
     monkeypatch.setattr(cases, "_start_forms", answer({}))
     monkeypatch.setattr(cases, "start_fields", lambda *_: [])
     monkeypatch.setattr(cases, "history_variables", history)
+    monkeypatch.setattr(cases, "_cleaning_up", answer(set()))
+    monkeypatch.setattr(cases.pauses, "of_cases", answer({}))
     ctx: Any = SimpleNamespace(
         db=Db(conn), operaton=engine, client=SimpleNamespace(slug="pilot-local")
     )

@@ -721,7 +721,7 @@ async def _older(conn: AsyncConnection, below: int) -> list[tuple[int, UUID, str
     rows = await conn.execute(
         text(
             "select release_version, id, process_instance_id from app.cases"
-            " where release_version < :v order by release_version"
+            " where release_version < :v and deleting_at is null order by release_version"
         ),
         {"v": below},
     )

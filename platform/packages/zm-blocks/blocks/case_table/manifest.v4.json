@@ -10,18 +10,22 @@
     "additionalProperties": false,
     "properties": {
       "flow": {
-        "type": "string"
+        "type": "string",
+        "x-zm-holds": "flow"
       },
       "columns": {
         "type": "array",
         "items": {
-          "type": "string"
+          "type": "string",
+          "x-zm-holds": "field",
+          "x-zm-or": ["code", "title", "stage", "status", "age", "open_tasks", "my_tasks", "status_label", "holders"]
         }
       },
       "stages": {
         "type": "array",
         "items": {
-          "type": "string"
+          "type": "string",
+          "x-zm-holds": "stage"
         }
       },
       "tabs": {
@@ -46,10 +50,12 @@
               ]
             },
             "stage": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "stage"
             },
             "label": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "text"
             }
           },
           "if": {
@@ -75,14 +81,16 @@
       "subtitle_fields": {
         "type": "array",
         "items": {
-          "type": "string"
+          "type": "string",
+          "x-zm-holds": "field"
         }
       },
       "filters": {
         "type": "array",
         "maxItems": 4,
         "items": {
-          "type": "string"
+          "type": "string",
+          "x-zm-holds": "field"
         }
       }
     }
