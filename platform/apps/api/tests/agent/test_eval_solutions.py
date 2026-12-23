@@ -188,6 +188,7 @@ CAPEX: Calls = from_blank(
     approve("confirm_request", {"approver": {"rule": "capex_approver", "output": "approver"}}),
 )
 
+PLAIN_ROLE: dict[str, Any] = {"sees": None, "may": [], "read_only": False}
 SOLUTIONS: dict[str, Calls] = {
     "37-flow-skip-step": [("set_skip_if", {"task_id": "qsr_layout_review", "condition": SMALL})],
     "38-flow-decision-first": [
@@ -555,7 +556,10 @@ SOLUTIONS: dict[str, Calls] = {
         ),
     ],
     "62-forms-limit-who-is-picked": [
-        ("add_role", {"key": "design_lead", "name": "Design Lead", "department": "design"}),
+        (
+            "add_role",
+            {"key": "design_lead", "name": "Design Lead", "department": "design", **PLAIN_ROLE},
+        ),
         (
             "update_field",
             {
@@ -595,8 +599,11 @@ SOLUTIONS: dict[str, Calls] = {
             department("finance", "Finance", "Accountant", "Finance Controller"),
             department("legal", "Legal", "Legal Executive", "Legal Head"),
             department("projects", "Projects", "Site Engineer", "Project Head"),
-            ("add_role", {"key": "cfo", "name": "CFO", "department": "finance"}),
-            ("add_role", {"key": "cs", "name": "Company Secretary", "department": "legal"}),
+            ("add_role", {"key": "cfo", "name": "CFO", "department": "finance", **PLAIN_ROLE}),
+            (
+                "add_role",
+                {"key": "cs", "name": "Company Secretary", "department": "legal", **PLAIN_ROLE},
+            ),
             stage("fit_out", "Fit-out", "projects", ["work"], icon="hard-hat"),
         )
     ],
