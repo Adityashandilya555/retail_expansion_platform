@@ -21,7 +21,7 @@ import pytest
 
 from zm_api import connections, decisions, drafts, releases, sandbox
 from zm_api.agent import tools
-from zm_api.errors import BadRequest
+from zm_api.errors import BadRequest, UnprocessableContent
 from zm_api.templates import load_templates
 from zm_compiler import compile as compile_release
 from zm_schema import coverage, migrate
@@ -3058,12 +3058,102 @@ def test_remove_stage_is_refused_while_a_kpi_or_a_block_names_it(held: SimpleNam
     for block, props in (
         ("welcome_hero", {"tiles": [{"label": "S", "stage": "scratch"}]}),
         ("trend_chart", {"measure": {"stage_done": "scratch"}}),
+        ("case_table", {"tabs": [{"kind": "in_stage", "stage": "scratch"}]}),
     ):
         held.doc["apps"]["pages"][0]["regions"]["main"].append({"block": block, "props": props})
         said = refused(held, "remove_stage", gone)
         assert f"{block} block on page '{held.doc['apps']['pages'][0]['key']}' names it" in said
         held.doc["apps"]["pages"][0]["regions"]["main"].pop()
     assert call(held, "remove_stage", sent("remove_stage", gone))["ok"]
+
+
+def test_remove_field_is_refused_listing_the_pages_that_show_it(held: SimpleNamespace) -> None:
+    """Issue 469: by each block's manifest, not a list of blocks kept here."""
+    before = copy.deepcopy(held.doc)
+    assert refused(held, "remove_field", {"key": "city"}) == (
+        "Field 'city' is used by: case_table block on page 'sites', case_header block on page"
+        " 'site'"
+    )
+    assert held.doc == before
+    main = held.doc["apps"]["pages"][0]["regions"]["main"]
+    main.append({"block": "trend_chart", "props": {"measure": {}, "planned_field": "address"}})
+    assert refused(held, "remove_field", {"key": "address"}) == (
+        "Field 'address' is used by: trend_chart block on page 'home'"
+    )
+
+
+def test_a_built_in_column_is_no_use_of_a_field_of_that_name(held: SimpleNamespace) -> None:
+    table = {"block": "case_table", "props": {"columns": ["title"], "subtitle_fields": ["code"]}}
+    held.doc["apps"]["pages"] = [{"key": "p", "layout": "standard", "regions": {"main": [table]}}]
+    assert tools._field_uses(held.doc, "title") == []  # the shell draws the case's title
+    assert tools._field_uses(held.doc, "code") == ["case_table block on page 'p'"]
+
+
+def test_a_renamed_field_says_where_its_label_shows(held: SimpleNamespace) -> None:
+    def said(label: str) -> str:
+        field = tools.FieldChanges.model_construct(key="city", label=label)
+        return tools.explain_field(held.doc, field)
+
+    named = "case_table block on page 'sites', case_header block on page 'site'"
+    assert said("Town") == f"its new label shows in: {named}, case_fields block on page 'site'"
+    assert said(held.doc["fields"]["city"]["label"]) == ""
+    unknown = tools.FieldChanges.model_construct(key="nope", label="x")
+    assert tools.explain_field(held.doc, unknown) == ""  # the edit says there is no such field
+
+
+def test_a_block_that_draws_a_fields_section_shows_its_label_but_names_no_field(
+    held: SimpleNamespace,
+) -> None:
+    """`case_fields` draws whole sections: a new label shows there, yet removing the field is
+    fine, or no start-form field could ever be removed."""
+    start = held.doc["forms"][held.doc["flows"][0]["start"]["form"]]
+    sections = [s["key"] for s in start["sections"]]
+    home = next(s["key"] for s in start["sections"] for r in s["rows"] for c in r
+                if c["field"] == "address")  # fmt: skip
+    block: dict[str, Any] = {"block": "case_fields"}
+    page = {"key": "p", "layout": "case", "regions": {"overview": [block]}}
+    held.doc["apps"]["pages"] = [page | {"flow": held.doc["flows"][0]["key"]}]
+
+    def said() -> str:
+        field = tools.FieldChanges.model_construct(key="address", label="Where")
+        return tools.explain_field(held.doc, field)
+
+    shows = "its new label shows in: case_fields block on page 'p'"
+    assert said() == shows
+    block["props"] = {"sections": [home]}
+    assert said() == shows
+    block["props"] = {"sections": [k for k in [*sections, "_other"] if k != home]}
+    assert said() == ""
+    del block["props"]
+    assert tools._field_uses(held.doc, "address") == []
+
+
+def test_a_block_with_a_wrong_name_is_refused_with_the_nearest(held: SimpleNamespace) -> None:
+    block = {**ARGS["place_block"], "page": "home", "region": "main", "block": "case_table"}
+    result = call(held, "place_block", {**block, "props": {"columns": ["code", "citty"]}})
+    assert result["ok"] is False
+    assert [e["message"] for e in result["errors"]] == [
+        "page 'home', region 'main': block 'case_table': 'citty' is not a field on the start form"
+        " of flow 'store_launch'; did you mean 'city'?"
+    ]
+
+
+def test_taking_a_field_off_the_start_form_names_the_blocks_showing_it(
+    held: SimpleNamespace,
+) -> None:
+    form = held.doc["flows"][0]["start"]["form"]
+    sections = copy.deepcopy(held.doc["forms"][form]["sections"])
+    for section in sections:
+        rows = [[c for c in row if c["field"] != "city"] for row in section["rows"]]
+        section["rows"] = [row for row in rows if row]
+    with pytest.raises(UnprocessableContent) as e:
+        drafts.patched(
+            held.doc, [{"op": "replace", "path": f"/forms/{form}/sections", "value": sections}]
+        )
+    on_pages = [x.message for x in e.value.errors if x.path.startswith("apps.")]
+    assert len(on_pages) == 3  # a column, the cards' subtitle and the case header
+    assert all("'city' is not a field on the start form" in m for m in on_pages)
+    assert "page 'site', region 'header': block 'case_header'" in on_pages[-1]
 
 
 def test_a_document_slot_does_not_reuse_a_documents_section_with_a_level_threshold(
@@ -3798,7 +3888,8 @@ def test_remove_flow_refuses_when_a_date_rule_names_it(held: SimpleNamespace) ->
     assert field["summary"] == "Field 'contract_end' is used by: date rule renewal"
     copied = call(held, "remove_field", {"key": "title", "draft_sha256": READ})
     assert copied["summary"] == (
-        "Field 'title' is used by: date rule renewal, schedule of vendor_onboarding"
+        "Field 'title' is used by: date rule renewal, schedule of vendor_onboarding,"
+        " case_header block on page 'vendor'"
     )
     last = call(held, "remove_flow", {"flow": "store_launch", "draft_sha256": READ})
     assert last["summary"] == (

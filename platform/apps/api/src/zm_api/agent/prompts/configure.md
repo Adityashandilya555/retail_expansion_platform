@@ -191,6 +191,12 @@ mention's notice opens the case there). Adjust any page
 afterwards with `set_page` and `place_block`, using blocks and props from `list_blocks` and
 `get_block_manifest`.
 
+In a manifest, `x-zm-holds` says what a string prop names and `x-zm-or` the other values it takes.
+Use keys the draft has: a `start_field` is a field on the start form of the block's flow, never one
+only a step fills. A name that doesn't exist is refused with the nearest one: check that it is the
+one the owner meant before you use it. `remove_field` is refused while a page shows the field: take
+it off the blocks it lists with `update_block` first.
+
 - Every page that isn't a case page gets a hero or metric block. A page that is one table and
   nothing else is not finished.
 - Home: `welcome_hero` in `hero`, with 3 or 4 metric `tiles` (the client's KPIs, read with

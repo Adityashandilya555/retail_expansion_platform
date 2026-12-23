@@ -78,6 +78,28 @@ def test_an_invalid_draft_takes_a_change_that_adds_no_problem_and_refuses_one_th
     ]  # only what the change brings in
 
 
+def test_a_new_nearest_name_for_an_old_wrong_one_is_no_new_problem() -> None:
+    """Issue 469: a draft from before the check still takes edits, also ones that change which
+    name a refusal suggests."""
+    broken = matrix_retail()
+    header = next(p for p in broken["apps"]["pages"] if p["key"] == "site")["regions"]["header"][0]
+    header["props"]["fields"] = ["ca_cod"]
+    [old] = drafts.validate(broken)
+    assert "did you mean" not in old.message
+    ca_code = {"type": "text", "label": "CA code", "required": False}
+    form = broken["flows"][0]["start"]["form"]
+    row = [{"field": "ca_code", "span": 12}]
+    after, _ = drafts.patched(
+        broken,
+        [
+            {"op": "add", "path": "/fields/ca_code", "value": ca_code},
+            {"op": "add", "path": f"/forms/{form}/sections/0/rows/-", "value": row},
+        ],
+    )
+    [now] = drafts.validate(after)
+    assert now.message == f"{old.message}; did you mean 'ca_code'?"
+
+
 def test_a_change_that_moves_stages_or_tasks_on_an_invalid_draft_adds_no_problem() -> None:
     """Old problems' paths move with their list items; they still aren't the change's fault."""
     broken = matrix_retail()

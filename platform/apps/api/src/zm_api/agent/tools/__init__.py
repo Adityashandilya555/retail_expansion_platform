@@ -54,6 +54,7 @@ from zm_schema import (
     flat_stages,
     migrate,
     models,
+    page_names,
     paths,
     phases,
 )
@@ -1718,7 +1719,8 @@ def _flow_uses(doc: Doc, flow: str) -> list[str]:
 
 
 def _field_uses(doc: Doc, field: str) -> list[str]:
-    """What copies or watches a field: `date rule <key>`, `schedule of <flow>`."""
+    """What copies, watches or shows a field: `date rule <key>`, `schedule of <flow>`, `<block>
+    block on page '<page>'`."""
     out = [
         f"date rule {r['key']}"
         for r in doc.get("date_rules", [])
@@ -1735,7 +1737,48 @@ def _field_uses(doc: Doc, field: str) -> list[str]:
         for r in f.get("unique") or []
         if field in r["fields"]
     ]
-    return out
+    return out + _blocks_naming(doc, page_names.FIELDS, field)
+
+
+def _blocks_naming(
+    doc: Doc, holds: Collection[str], name: str, flow: str | None = None
+) -> list[str]:
+    """The blocks whose props name `name`, by page, as their manifests say what a prop names
+    (`x-zm-holds`, issue 469): only those showing `flow`, when given."""
+    first = doc["flows"][0]["key"] if doc.get("flows") else None
+    return [
+        f"{b['block']} block on page '{page['key']}'"
+        for page in doc.get("apps", {}).get("pages", [])
+        for blocks in page.get("regions", {}).values()
+        for b in blocks
+        for props in [b.get("props", {})]
+        if any(n.holds in holds and n.name == name for n in page_names.names_in(b["block"], props))
+        and flow in (None, page_names.flow_of(b["block"], props, page.get("flow"), first))
+    ]
+
+
+def _blocks_drawing(doc: Doc, field: str) -> list[str]:
+    """The blocks that draw the field with its whole start-form section (`case_fields`), by page.
+    No use of the field (`_field_uses`): once removed, it leaves new cases' sections by itself and
+    still shows the values older cases have (`cases.sections`)."""
+    first = doc["flows"][0]["key"] if doc.get("flows") else None
+    holding = {
+        f["key"]: [
+            s["key"]
+            for s in doc["forms"].get(f["start"].get("form"), {}).get("sections", [])
+            if any(c["field"] == field for row in s["rows"] for c in row)
+        ]
+        for f in doc.get("flows", [])
+    }
+    return [
+        f"{b['block']} block on page '{page['key']}'"
+        for page in doc.get("apps", {}).get("pages", [])
+        for blocks in page.get("regions", {}).values()
+        for b in blocks
+        for props in [b.get("props", {})]
+        for flow in [page_names.flow_of(b["block"], props, page.get("flow"), first)]
+        if any(page_names.draws_section(b["block"], props, s) for s in holding.get(flow, []))
+    ]
 
 
 def _role(doc: Doc, key: str) -> str:
@@ -2192,29 +2235,9 @@ def set_matrix_check(doc: Doc, a: MatrixCheckIn) -> Patch:
     return [{"op": "remove", "path": "/checks"}] if "checks" in doc else []
 
 
-def _kpi_tiles(doc: Doc, key: str) -> list[str]:
-    """The blocks that show the KPI, by page: a kpi_strip or welcome_hero tile, or a
-    trend_chart's `measure` (S3-40)."""
-
-    def shows(b: Doc) -> bool:
-        props = b.get("props", {})
-        if b["block"] == "trend_chart":
-            return props.get("measure", {}).get("kpi") == key
-        tiles = props.get("tiles", []) if b["block"] in ("kpi_strip", "welcome_hero") else []
-        return any(t.get("kpi") == key for t in tiles)
-
-    return [
-        f"{b['block']} block on page '{page['key']}'"
-        for page in doc.get("apps", {}).get("pages", [])
-        for blocks in page.get("regions", {}).values()
-        for b in blocks
-        if shows(b)
-    ]
-
-
 def remove_kpi(doc: Doc, a: KpiRef) -> Patch:
     at = _kpi(doc, a.key)
-    if used := _kpi_tiles(doc, a.key):
+    if used := _blocks_naming(doc, ("kpi",), a.key):
         raise Conflict(f"KPI '{a.key}' is shown by: {', '.join(used)}")
     return [{"op": "remove", "path": at}]
 
@@ -3096,24 +3119,7 @@ def remove_stage(doc: Doc, a: StageRef) -> Patch:
             for k in doc.get("kpis", [])
             if a.stage in (k.get("from"), k.get("to"))
         ]
-    first = doc["flows"][0]["key"]
-    for page in doc.get("apps", {}).get("pages", []):
-        for blocks in page.get("regions", {}).values():
-            for b in blocks:
-                props = b.get("props", {})
-                if props.get("flow", first) != a.flow:
-                    continue
-                named = (
-                    [t.get("stage") for t in props.get("tiles", [])]
-                    if b["block"] in ("kpi_strip", "welcome_hero")
-                    else props.get("stages", [])
-                    if b["block"] == "case_table"
-                    else [props.get("measure", {}).get("stage_done")]
-                    if b["block"] == "trend_chart"
-                    else []
-                )
-                if a.stage in named:
-                    blockers.append(f"{b['block']} block on page '{page['key']}' names it")
+    blockers += [f"{b} names it" for b in _blocks_naming(doc, ("stage",), a.stage, a.flow)]
     _must_be_unused(blockers, f"Stage '{a.stage}'")
     return [{"op": "remove", "path": at}]
 
@@ -3676,6 +3682,15 @@ def update_field(doc: Doc, a: FieldChanges) -> Patch:
     for unset in ("seed_from", "formula", "help", "unit"):  # "" = none: removed, never empty
         values[unset] = values[unset] or None
     return _set(_field(doc, a.key), doc["fields"][a.key], values | _field_rules(a) | _picks_from(a))
+
+
+def explain_field(doc: Doc, a: FieldChanges) -> str:
+    """The pages a field's new label shows on (issue 469)."""
+    field = doc.get("fields", {}).get(a.key)
+    if field is None or field["label"] == a.label:
+        return ""
+    shown = _blocks_naming(doc, page_names.FIELDS, a.key) + _blocks_drawing(doc, a.key)
+    return f"its new label shows in: {', '.join(shown)}" if shown else ""
 
 
 def remove_field(doc: Doc, a: FieldRef) -> Patch:
@@ -5197,8 +5212,9 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "remove_stage": Tool(
-        "Remove a stage and its tasks. Refused while another stage runs after it or a task"
-        " elsewhere shows a field only its tasks collect; the refusal names each.",
+        "Remove a stage and its tasks. Refused while another stage runs after it, a task elsewhere"
+        " shows a field only its tasks collect, or a KPI or a page's block names it; the refusal"
+        " names each.",
         StageRef,
         edit=remove_stage,
         summary=lambda a: f"Removed stage: {a.stage}",
@@ -5699,11 +5715,13 @@ TOOLS: dict[str, Tool] = {
         FieldChanges,
         edit=update_field,
         summary=lambda a: f"Updated field: {a.key}{_unit_said(a)}",
+        explain=explain_field,
         strict=False,  # free-form rules: checked by the draft's validation
     ),
     "remove_field": Tool(
         "Hides the field from new forms; the key and every stored value stay, so it's safe for"
-        " fields running cases have filled.",
+        " fields running cases have filled. Refused while a page's block, a date rule, a schedule"
+        " or a unique rule uses it; the refusal lists them.",
         FieldRef,
         edit=remove_field,
         summary=lambda a: f"Hid field: {a.key}",
@@ -5743,7 +5761,8 @@ TOOLS: dict[str, Tool] = {
     ),
     "get_block_manifest": Tool(
         "One block's manifest: what it shows, where it goes (`goes_in`, as list_blocks) and the"
-        " JSON Schema of its props.",
+        " JSON Schema of its props, where `x-zm-holds` says what a string names (a `start_field` is"
+        " a key on the flow's start form) and `x-zm-or` the other values it takes.",
         BlockName,
         read=get_block_manifest,
     ),
@@ -5761,14 +5780,16 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Page {a.key}: {a.layout}",
     ),
     "place_block": Tool(
-        "Put a block, with its props, in a region of a page.",
+        "Put a block, with its props, in a region of a page. Refused when a prop names a field,"
+        " flow, stage or other thing that doesn't exist; the refusal says the nearest name.",
         NewBlock,
         edit=place_block,
         summary=lambda a: f"Placed {a.block} on {a.page}",
         strict=False,
     ),
     "update_block": Tool(
-        "Set a placed block's props, all of them (start from get_page).",
+        "Set a placed block's props, all of them (start from get_page). Names in them are checked"
+        " as place_block does.",
         BlockProps,
         edit=update_block,
         summary=lambda a: f"Updated a block on {a.page}",
