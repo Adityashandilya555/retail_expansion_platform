@@ -55,6 +55,8 @@ log = logging.getLogger("zm_worker.notify")
 
 OVERLAP = timedelta(minutes=2)
 FIRST_ACTIVITY = timedelta(seconds=1)
+SAME_MOVE = timedelta(minutes=1)
+"""A `reassign` escalation clears the holder and adds its target by a timer each, due together."""
 SOURCES = (
     "task_assigned",
     "stage_started",
@@ -392,6 +394,7 @@ async def _handed_over(ctx: ClientContext, now: datetime, out: Counter[str]) -> 
         if found:
             histories[task_id] = found[0]
     known = await _cases(ctx, {h["rootProcessInstanceId"] for h in histories.values()})
+    added = await ctx.operaton.identity_link_log_after(since, "add") if entries else []
     for e in entries:
         task = histories.get(e["taskId"])
         case = known.get(task["rootProcessInstanceId"]) if task else None
@@ -408,6 +411,16 @@ async def _handed_over(ctx: ClientContext, now: datetime, out: Counter[str]) -> 
             g, u = await _target_users(ctx, case, x["to"], task_def, link)
             groups |= g
             users |= u
+        # only those it went to now, whom `escalated` tells: another timer may never fire
+        given = [
+            x
+            for x in added
+            if x.get("assignerId") is None
+            and x.get("taskId") == e["taskId"]
+            and abs(time_of(x["time"]) - time_of(e["time"])) <= SAME_MOVE
+        ]
+        groups &= {x["groupId"] for x in given if x.get("groupId")}
+        users &= {x["userId"] for x in given if x.get("userId")}
         async with ctx.db.connect() as conn:
             asked = (
                 await conn.execute(

@@ -70,6 +70,17 @@ def test_whoever_held_it_sees_who_has_it_and_still_opens_nothing(
         w.open()
 
 
+def test_an_old_lost_step_is_found_however_many_came_after(monkeypatch: pytest.MonkeyPatch) -> None:
+    w = world(monkeypatch, L1, doc(by=NOBODY_ELSE), lost=True)
+    # the ids sort before and after it: it is on neither the first page nor the last
+    many = [f"a{n}" for n in range(300)] + ["t1"] + [f"z{n}" for n in range(300)]
+    w.db.answer("from app.events", many)
+    assert w.seen(None) == [("Approve", "Boss")]
+    pages = [q["taskIdIn"] for q in w.asked if "taskIdIn" in q]
+    assert sorted(t for p in pages for t in p) == sorted(many)
+    assert max(len(p) for p in pages) <= taken.PAGE
+
+
 def test_someone_who_neither_held_it_nor_is_offered_it_learns_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

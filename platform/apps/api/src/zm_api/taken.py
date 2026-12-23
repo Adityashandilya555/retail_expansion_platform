@@ -27,8 +27,8 @@ from zm_api.context import ClientContext
 
 EVERYONE = ("previous_holder", "group")
 """What `Flow.taken_visible_to` unset means."""
-RECENT = 200
-"""The most lost steps looked up at once, the latest: most of them ended long ago."""
+PAGE = 200
+"""The most lost steps the engine is asked for at once."""
 
 
 @dataclass(frozen=True)
@@ -54,24 +54,30 @@ async def find(ctx: ClientContext, user_id: UUID, case: str | None = None) -> li
         me = await tasks.person(conn, user_id)
         # the outbox, not `task_reassignments`: a row there may be a field's change only, whose
         # `from_user` never held the step. Written whatever the flow's `notify` says
+        on = (await tasks._cases_by_code(conn, [case])).get(case) if case is not None else None
+        if case is not None and on is None:
+            return []
         lost = (
             await conn.execute(
                 text(
-                    "select task_id from app.events where kind in"
+                    "select distinct e.task_id from app.events e where e.kind in"
                     " ('step_taken', 'step_released', 'step_reassigned')"
-                    " and payload ->> 'user' = :u group by task_id order by max(id) desc limit :n"
+                    " and e.payload ->> 'user' = :u"
+                    " and (cast(:c as uuid) is null or e.case_id = cast(:c as uuid))"
+                    # most were submitted long ago: no need to ask the engine about those
+                    " and not exists (select 1 from app.submissions s where"
+                    " s.case_id = e.case_id and s.operaton_task_id = e.task_id"
+                    " and s.status = 'committed')"
                 ),
-                {"u": str(user_id), "n": RECENT},
+                {"u": str(user_id), "c": on.id if on is not None else None},
             )
         ).scalars()
         mine = {t for t in lost if t}
-        on = (await tasks._cases_by_code(conn, [case])).get(case) if case is not None else None
-    if case is not None and on is None:
-        return []
     raw: dict[str, tasks.Json] = {}
     only = {} if case is None else {"processInstanceBusinessKey": case}
-    if mine:
-        for t in await ctx.operaton.all_tasks({"taskIdIn": sorted(mine), **only}):
+    ids = sorted(mine)
+    for n in range(0, len(ids), PAGE):
+        for t in await ctx.operaton.all_tasks({"taskIdIn": ids[n : n + PAGE], **only}):
             raw[t["id"]] = t
     offered: set[str] = set()
     if on is not None and await cases.visible(ctx, user_id, on, me.levels):

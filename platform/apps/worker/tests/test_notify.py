@@ -758,6 +758,17 @@ def test_an_sla_that_reassigns_tells_who_lost_the_step_once(
     assert told(db) == [(CFO, "in_app", "Escalated to you: Check (T-001)")]
 
 
+def test_a_holder_a_later_escalation_would_give_it_back_to_is_told_too(
+    sees_the_case: dict[str, bool],
+) -> None:
+    engine = Engine()
+    db = reassigning(engine, ANA)
+    (step,) = db.workflow["flows"][0]["stages"][0]["tasks"]
+    step["sla"]["escalate"].append({"after": "P9D", "to": "initiator", "action": "reassign"})
+    cycle(db, engine)
+    assert (ANA, "in_app", "Reassigned after its SLA: Check (T-001)") in told(db)
+
+
 def test_an_sla_that_reassigns_ends_an_open_question(sees_the_case: dict[str, bool]) -> None:
     """Exec asked Ben, so Ben is the engine's assignee: Exec lost the step, Ben's help is no longer
     needed, and the engine waits for no answer."""
