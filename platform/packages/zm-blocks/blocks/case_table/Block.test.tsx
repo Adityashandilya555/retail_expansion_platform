@@ -506,6 +506,26 @@ test("issue 462: the search doesn't look in a field the page doesn't show", asyn
   expect(table.textContent).toContain("No sites here");
 });
 
+test("issue 462: a unique field is searched though the page doesn't show it, by the text people read", async () => {
+  const unique_fields = [
+    { key: "ca_code", label: "CA code", type: "text" },
+    { key: "vendor", label: "Vendor", type: "select", options: [{ id: "v9", label: "Acme Power" }] },
+  ];
+  const ui = { ...sampleUi, flows: sampleUi.flows.map((f) => ({ ...f, unique_fields })) };
+  const rows = sampleCases.map((c, i) => ({ ...c, fields: { ...c.fields, ...filled[i], ...(i === 1 && { vendor: "v9" }) } }));
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes: { "GET /app/cases": () => rows }, ui });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  expect(headers(table)).toEqual(["Code", "Site name", "City", "Stage", "Status"]);
+  const user = userEvent.setup();
+  const search = screen.getByRole("searchbox", { name: "Search sites" });
+  await user.type(search, "ca-07");
+  expect(codes(table)).toEqual(["MX-0003"]);
+  await user.clear(search);
+  await user.type(search, "acme");
+  expect(codes(table)).toEqual(["MX-0002"]);
+});
+
 test("issue 462: a field hidden from the user reads Hidden, and can't be sorted, searched or filtered by", async () => {
   // a link with a filter on it is ignored: an empty list would answer "is it this one?"
   drawPage(sitesPage(CA), { path: "/app/sites?f_ca_code=CA-20", routes: hiddenRoutes, ui: withCaCode() });

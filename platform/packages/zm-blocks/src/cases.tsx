@@ -74,9 +74,9 @@ export function display(value: unknown): string {
 }
 
 /** A field a list, card or case header may show: a start field, or one a later step fills that the release's pages
- * name (issue 462). */
+ * name (issue 462). Else a unique field, which a list only searches. */
 export const fieldOf = (flow: Flow | undefined, key: string) =>
-  flow?.start_fields.find((f) => f.key === key) ?? flow?.step_fields?.find((f) => f.key === key);
+  flow?.start_fields.find((f) => f.key === key) ?? flow?.step_fields?.find((f) => f.key === key) ?? flow?.unique_fields?.find((f) => f.key === key);
 
 /** Whether the user may not see the field on this case (issue 462): the API sent no value and says so, whether or
  * not the case has one. */

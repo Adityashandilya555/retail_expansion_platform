@@ -10577,6 +10577,11 @@ export interface components {
              * @default []
              */
             step_fields: components["schemas"]["UiField"][];
+            /**
+             * Unique Fields
+             * @default []
+             */
+            unique_fields: components["schemas"]["UiField"][];
         };
         /**
          * UiLocale

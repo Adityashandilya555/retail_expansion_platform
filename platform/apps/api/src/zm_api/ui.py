@@ -116,6 +116,9 @@ class UiFlow(BaseModel):
     """The other fields the release's lists, cards and case headers name for the flow (issue 462):
     those a later step fills. A viewer who may not see one still gets its label (the column reads
     Hidden); its values are masked per case."""
+    unique_fields: list[UiField] = []
+    """The fields of the unique rules that bind the flow's cases (issue 481) the user may see. A
+    list's search looks in them whether or not the page shows them (issue 462)."""
     start_form: FormOut | None
     """The start form as `POST /app/cases` validates it for this user, without sections hidden
     from their level; null when they may not start the flow."""
@@ -166,6 +169,16 @@ def step_fields(wf: WorkflowV1, release: ReleaseRow, flow: Any) -> list[UiField]
     start = {f.key for f in form_fields(wf, flow.start.form)}
     named = cases.page_fields(release.ui, release.workflow, flow.key)
     return [ui_field(wf, k) for k in named if k not in start]
+
+
+def unique_fields(
+    wf: WorkflowV1, release: ReleaseRow, flow: Any, levels: Mapping[str, int]
+) -> list[UiField]:
+    """The flow's unique fields, without those hidden from the user."""
+    start = release.forms.get(f"start:{flow.key}")
+    unseen = cases.unseen_fields(start, release.workflow, levels)
+    named = cases.unique_fields(release.workflow, flow.key)
+    return [ui_field(wf, k) for k in named if k not in unseen]
 
 
 def document_fields(wf: WorkflowV1, flow: Any, hidden: set[str]) -> list[UiField]:
@@ -277,6 +290,7 @@ def visible_ui(
             stages=ui_stages(release.workflow, flows_raw[f.key]),
             start_fields=form_fields(wf, f.start.form),
             step_fields=step_fields(wf, release, f),
+            unique_fields=unique_fields(wf, release, f, levels),
             start_form=start_form(release, f.key, levels, groups),
             document_fields=document_fields(wf, f, hidden),
             statuses=[UiStatus(key=x.key, label=x.label) for x in f.statuses],

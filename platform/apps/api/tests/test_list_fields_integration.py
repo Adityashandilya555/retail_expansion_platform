@@ -57,12 +57,14 @@ def workflow() -> dict[str, Any]:
     (lone,) = [lane[0] for lane in stage["tasks"][0]["lanes"] if lane[0]["id"] == "ppl_l1"]
     stage["tasks"] = [lone]  # one step: a parallel block needs two lanes
     doc["fields"]["ca_code"] = {"type": "text", "label": "CA code"}
+    doc["fields"]["meter_no"] = {"type": "text", "label": "Meter number"}  # on no page
+    doc["flows"][0]["unique"] = [{"key": "meter", "fields": ["meter_no"]}]
     doc["forms"][lone["form"]]["sections"].append(
         {
             "key": "ca",
             "title": "CA",
             "visible_to": ["legal"],
-            "rows": [[{"field": "ca_code"}]],
+            "rows": [[{"field": "ca_code"}], [{"field": "meter_no"}]],
         }
     )
     blocks = [b for p in doc["apps"]["pages"] for region in p["regions"].values() for b in region]
@@ -208,6 +210,23 @@ def test_a_steps_field_shows_on_the_list_and_the_header_once_filled(world: World
         page = world.get("bela", f"/app/cases/{code}")
         assert page["hidden"] == ["ca_code"] and "ca_code" not in page["fields"]
     assert "CA-20" not in json.dumps([masked[filled], world.get("bela", f"/app/cases/{filled}")])
+
+
+def test_a_unique_field_no_page_shows_comes_with_the_list(world: World) -> None:
+    code = world.start()
+    world.submit("dev", world.step(code), {**ANSWER, "ca_code": "CA-30", "meter_no": "M-77"})
+
+    def row(who: str) -> dict[str, Any]:
+        (found,) = [r for r in world.get(who, "/app/cases") if r["code"] == code]
+        return dict(found)
+
+    def searched(who: str) -> list[str]:
+        return [f["key"] for f in world.get(who, "/app/ui")["flows"][0]["unique_fields"]]
+
+    assert row("dev")["fields"]["meter_no"] == "M-77" and searched("dev") == ["meter_no"]
+    # BD may not see it: neither the value nor that the field exists
+    assert "M-77" not in json.dumps(row("bela")) and "meter_no" not in json.dumps(row("bela"))
+    assert searched("bela") == []
 
 
 def test_a_correction_is_the_latest_value(world: World) -> None:

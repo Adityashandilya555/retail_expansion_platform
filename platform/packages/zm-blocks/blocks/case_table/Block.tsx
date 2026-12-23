@@ -194,9 +194,10 @@ export function CaseTable({ props, ui }: BlockProps) {
       },
       { replace: true },
     );
-  // the fields the search looks in, besides the code and the title: those the page shows. The flow's unique fields
-  // (issue 481) join this list, shown or not, once the API sends them with the row
-  const searched = [...new Set([...columns.filter((key) => !BUILT_IN.has(key)), ...subtitleFields])];
+  // the fields the search looks in, besides the code and the title: those the page shows, and the flow's unique fields
+  // (issue 481) shown or not. The API leaves out the ones hidden from the user
+  const unique = (flow.unique_fields ?? []).map((f) => f.key);
+  const searched = [...new Set([...columns.filter((key) => !BUILT_IN.has(key)), ...subtitleFields, ...unique])];
   const found = (c: CaseRow, key: string) => {
     const value = c.fields[key];
     if (value === null || value === undefined || value === "") return false; // no answer, or hidden: never sent

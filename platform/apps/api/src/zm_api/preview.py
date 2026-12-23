@@ -460,7 +460,10 @@ def _seen(view: View) -> list[_Seen]:
             continue
         start = view.release.forms.get(f"start:{case.flow}")
         paged = cases.page_fields(view.release.ui, view.workflow, case.flow)
-        may_see, hidden = cases.row_fields(start, view.workflow, view.levels, paged)
+        searched = cases.unique_fields(view.workflow, case.flow)
+        may_see, hidden = cases.row_fields(
+            start, view.workflow, view.levels, paged, searched=searched
+        )
         unseen = cases.unseen_fields(start, view.workflow, view.levels)
         may_see -= _not_yet(view, flow, case)
         shown = {k: v for k, v in case.values.items() if k in may_see}
