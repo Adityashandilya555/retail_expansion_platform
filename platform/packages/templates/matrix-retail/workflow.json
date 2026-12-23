@@ -119,6 +119,12 @@
         ],
         "form": "start"
       },
+      "repair_by": [
+        {
+          "department": "management",
+          "level": 1
+        }
+      ],
       "stages": [
         {
           "key": "bd_qualification",

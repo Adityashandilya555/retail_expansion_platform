@@ -2017,7 +2017,14 @@
           "anyOf": [
             {
               "items": {
-                "$ref": "#/$defs/LevelPerformer"
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/LevelPerformer"
+                  },
+                  {
+                    "$ref": "#/$defs/RolePerformer"
+                  }
+                ]
               },
               "type": "array"
             },
@@ -2026,7 +2033,7 @@
             }
           ],
           "default": null,
-          "description": "Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a\nuser in the department of an entry at its level or above. Unset: the top level of the\n`management` department; without that department, only platform owners."
+          "description": "Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a\nuser in the department of a level entry at its level or above, or a role entry's holders\n(#511). Unset: only platform owners, through the console; no department name is special."
         },
         "reassign": {
           "anyOf": [

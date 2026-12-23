@@ -236,6 +236,17 @@ def _with_role(minimal: dict[str, Any]) -> dict[str, Any]:
     return minimal
 
 
+def test_repair_by_names_levels_or_roles_of_the_org(minimal: dict[str, Any]) -> None:
+    """#511: repair_by takes the entries the other policies take, checked like them."""
+    flow = minimal["flows"][0]
+    flow["repair_by"] = [{"role": "cfo"}, {"department": "nope", "level": 1}]
+    found = [(e.path, e.message) for e in validate(minimal)]
+    assert ("flows[0].repair_by[0]", "role 'cfo' is not in org.roles") in found
+    assert ("flows[0].repair_by[1].department", "unknown department 'nope'") in found
+    flow["repair_by"] = [{"role": "cfo"}, {"department": "bd", "level": 1}]
+    assert validate(_with_role(minimal)) == []
+
+
 def test_a_role_performer_must_name_a_role_of_the_org(minimal: dict[str, Any]) -> None:
     task = minimal["flows"][0]["stages"][0]["tasks"][0]
     task["performer"] = {"role": "cfo"}
