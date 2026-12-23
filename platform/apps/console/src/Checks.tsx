@@ -34,10 +34,10 @@ const FIX: Record<string, { label: string; to: Place }> = {
   email_unchecked: { label: "See the mail held back", to: { tab: "rehearsal", id: "outbox" } },
 };
 const IN_DRAFT: { label: string; to: Place } = { label: "Open Configure", to: { tab: "configure" } };
-/** Can't be fixed in the console before Release: what to do instead of a link. */
+/** Not fixed before Release: what to do instead of a link. */
 const NOTE: Record<string, string> = {
   real_person:
-    "People added during a rehearsal are test users, and Release removes them. Real people can be invited only after Release: pass this with a note of who gets each level and role.",
+    "People added during a rehearsal are test users, and Release removes them. Real people can be invited only after Release: invite someone for each of these then.",
 };
 
 function Fix({ rule, go }: { rule: string; go: Go }) {
