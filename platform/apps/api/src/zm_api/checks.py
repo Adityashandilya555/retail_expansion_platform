@@ -275,12 +275,16 @@ async def _roles(conn: AsyncConnection, at: Subject) -> list[Gap]:
 
 
 async def _managers(conn: AsyncConnection, at: Subject) -> list[Gap]:
-    """`deadline_nobody`: a deadline escalates to the holder's manager and nobody has one."""
+    """`deadline_nobody`: a deadline escalates to the holder's manager and nobody has an
+    active one."""
     where = [w for w, to in _escalations(at.doc) if to == "holders_manager"]
     if not where:
         return []
     found = await conn.execute(
-        text("select 1 from app.users where reports_to is not null and status = 'active' limit 1")
+        text(  # as `reminders` looks for them: a manager who was deactivated is told nothing
+            "select 1 from app.users u join app.users m on m.id = u.reports_to"
+            " and m.status = 'active' where u.status = 'active' limit 1"
+        )
     )
     if found.first() is not None:
         return []

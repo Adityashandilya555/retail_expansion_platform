@@ -205,6 +205,42 @@ def test_an_empty_brief_stops_a_rehearsal_and_a_setting_makes_it_warn(
     assert vault_sql("qsr", "select count(*) from app.check_settings") == [(0,)]
 
 
+def test_a_manager_who_was_deactivated_is_nobody_to_escalate_to(
+    make: Callable[[str], Site],
+) -> None:
+    """The worker passes over them (`reminders`), so the deadline would reach no one."""
+    s = make("rehearsal")
+    task = s.doc["flows"][0]["stages"][0]["tasks"][0]
+    task["sla"] = {"due": "P1D", "escalate": [{"after": "P2D", "to": "holders_manager"}]}
+    s.save()
+
+    def told() -> bool:
+        found = s.call("GET", "/checks")["checks"]
+        return "deadline_nobody" in {c["rule"] for c in found}
+
+    emails = [f"{who}-{uuid.uuid4().hex[:8]}@example.com" for who in ("lead", "exec")]
+    try:
+        [(lead,)] = vault_sql(
+            "qsr",
+            "insert into app.users (email, name, status) values (%s, 'Lead', 'active')"
+            " returning id",
+            emails[0],
+        )
+        vault_sql(
+            "qsr",
+            "insert into app.users (email, name, status, reports_to)"
+            " values (%s, 'Exec', 'active', %s)",
+            emails[1],
+            lead,
+        )
+        assert not told()
+        vault_sql("qsr", "update app.users set status = 'deactivated' where id = %s", lead)
+        assert told()
+    finally:
+        for email in reversed(emails):
+            vault_sql("qsr", "delete from app.users where email = %s", email)
+
+
 def test_a_release_keeps_who_let_it_out_without_the_engine_check(
     make: Callable[[str], Site], monkeypatch: pytest.MonkeyPatch
 ) -> None:
