@@ -422,7 +422,7 @@ test("publishing an unchanged draft says so, not as an error", async () => {
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "Publish draft as v2" }));
   await user.click(within(await screen.findByRole("dialog", { name: "Publish v2?" })).getByRole("button", { name: "Publish" }));
-  expect(await screen.findByText("Nothing changed since v1.")).toBeDefined();
+  expect(await screen.findByText("v1 stays live.")).toBeDefined();
   expect(screen.getByText("No new release")).toBeDefined();
   expect(screen.queryByText("Couldn't continue")).toBeNull();
 });
