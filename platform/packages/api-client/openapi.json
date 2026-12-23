@@ -4292,7 +4292,9 @@
               "escalated",
               "broadcast",
               "settled",
-              "details"
+              "details",
+              "help_asked",
+              "help_answered"
             ],
             "title": "Kind",
             "type": "string"
@@ -4401,7 +4403,7 @@
                 "type": "null"
               }
             ],
-            "description": "`reassigned`: who holds it now.",
+            "description": "`reassigned`: who holds it now. `help_asked`: the colleague asked; `help_answered`: who had\nasked (issue 500).",
             "title": "To Name"
           }
         },
@@ -11500,6 +11502,72 @@
         "title": "SumCondition",
         "type": "object"
       },
+      "TakenOut": {
+        "properties": {
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who has it; null when the user may not see who.",
+            "title": "By Name"
+          },
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "item": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The item it is for inside a for-each block; null outside one.",
+            "title": "Item"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "name",
+          "item",
+          "case_code",
+          "flow",
+          "stage",
+          "by_name"
+        ],
+        "title": "TakenOut",
+        "type": "object"
+      },
       "TargetForm": {
         "properties": {
           "fields": {
@@ -17927,6 +17995,60 @@
           }
         },
         "summary": "List Tasks",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/taken": {
+      "get": {
+        "description": "Open steps someone else has now, as \"Taken by <name>\" (issue 500): those the user held\nbefore and, with `case` (a case code they see), those offered to them. A status only, as the\nflow's `taken_visible_to` allows: it opens nothing the user couldn't open.",
+        "operationId": "taken_steps_app_tasks_taken_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "case",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Case"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TakenOut"
+                  },
+                  "title": "Response Taken Steps App Tasks Taken Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Taken Steps",
         "tags": [
           "app"
         ]

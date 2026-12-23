@@ -1012,6 +1012,10 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
             why = " with a reason" if control.get("reason_required") else ""
             lines.append(f"A case may be {verb} by {who}{why}.")
     lines += _step_policy(flow, stages, fields, names, steps)
+    if (shown := flow.get("taken_visible_to")) is not None:  # issue 500
+        told = {"previous_holder": "whoever held it before", "group": "the people it is offered to"}
+        whom = " and ".join(told[k] for k in shown) or "nobody"
+        lines.append(f'"Taken by <name>" on a step someone else has is shown to {whom}.')
     lines += _start_rules(flow, stages, fields, names, steps)
     for st in stages:
         after = [after_words(a) for a in st.get("after") or []]

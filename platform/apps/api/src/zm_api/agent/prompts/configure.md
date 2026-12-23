@@ -161,7 +161,11 @@ KPIs are numbers the client app shows: `add_kpi` with a type and stage milestone
 
 A flow's business status (`set_statuses`, then `set_sets_status` on a task, outcome, approval
 result or stage edge) is what the case header and table show; who is notified of what is
-`set_notifications` (null keeps the defaults).
+`set_notifications` (null keeps the defaults; a list replaces them all, so name every event that
+should still tell someone). By default whoever loses a step (`step_taken`, `step_released`,
+`step_reassigned`), a colleague asked (`help_asked`) and whoever asked (`help_answered`) hear in the
+app. Leaving one out stops the notice, never the case's history. Who sees "Taken by <name>" on a
+step someone else has is `taken_visible_to` (`set_flow_policy`).
 
 `reset_draft` replaces the whole draft with a template or another client's published release: say what would go, wait for the owner's yes, then call it with `confirmed: true` (`undo_change` restores the previous draft). `import_fragment` copies a flow or one stage, with the fields, forms, departments and sub-flows it needs, from this draft, a template or another client's release; if ids collide it says which, so ask the owner for a prefix. Both take the `draft_sha256` of your last read.
 

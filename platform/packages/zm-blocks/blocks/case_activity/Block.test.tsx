@@ -200,6 +200,27 @@ test("issue 248: an escalation names its step, target, actor and reason; a broad
   ]);
 });
 
+test("issue 500: a question to a colleague says who was asked and whose was answered; the line under it, by whom and when", async () => {
+  const step = { stage: "legal", task: "legal_dd_checklist", task_name: "Fill DD checklist" };
+  const asked = sampleCase({
+    events: [
+      { kind: "help_asked", at: "2026-10-19T09:00:00Z", ...step, by: "u-a", by_name: "Asha", to_name: "Bina" },
+      { kind: "help_answered", at: "2026-10-19T10:00:00Z", ...step, by: "u-b", by_name: "Bina", to_name: "Asha" },
+      // the asker is a hidden person field's value
+      { kind: "help_answered", at: "2026-10-19T11:00:00Z", ...step, by: "u-b", by_name: "Bina", to_name: null },
+    ],
+  });
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => asked } });
+  const lines = await items();
+  expect(titles(lines)).toEqual([
+    "Fill DD checklist: Bina asked to help",
+    "Fill DD checklist: Asha's question answered",
+    "Fill DD checklist: question answered",
+  ]);
+  expect(lines[0]?.textContent).toContain("Asha · ");
+  expect(lines[1]?.textContent).toContain("Bina · ");
+});
+
 test("issue 367 review: a move's settled decisions read as kept, or as the stage reopened and how it went", async () => {
   const settled = { kind: "settled" as const, by: "o-1", by_name: "Owner", label: "v3", stage: "legal" };
   drawPage(activityPage, {

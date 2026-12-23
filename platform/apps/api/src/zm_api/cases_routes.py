@@ -153,7 +153,8 @@ class EventOut(_Model):
     from_name: str | None = None
     """`reassigned` (S3-12): who held the step before; null if nobody did."""
     to_name: str | None = None
-    """`reassigned`: who holds it now."""
+    """`reassigned`: who holds it now. `help_asked`: the colleague asked; `help_answered`: who had
+    asked (issue 500)."""
     action: Literal["move", "skip", "reopen", "keep", "filled", "waived", "later_steps"] | None = (
         None
     )

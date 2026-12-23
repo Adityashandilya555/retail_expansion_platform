@@ -9,6 +9,7 @@ import { fileApi, peopleLoader, picksLoader, useBlocksApi } from "../../src/api"
 import { CommentThread } from "../../src/CommentThread";
 import { Failed, flowOf, Loading, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
+import { TakenSteps } from "../../src/Taken";
 
 // issue 248: each step dialog's form loads when it first opens, outside the initial bundle
 const forms = () => import("../../src/onDemand");
@@ -355,6 +356,7 @@ export function CaseTasks({ ui, page }: BlockProps) {
                   ))}
                 </Accordion>
               )}
+              <TakenSteps code={c.code} />
             </Stack>
             {movable.length > 0 && (
               <Stack gap="sm">

@@ -7,7 +7,9 @@ than the one standing (`set_case_status`), so a late worker read never overwrite
 Everything worth telling someone goes through `app.events`, an outbox unique by `dedupe`: the
 commit emits `approved`, `rejected`, `sent_back` and `status_changed:<key>` inside its own
 transaction (once, however often the reconciler repeats it); comments emit `mentioned`, a reassign
-or delegation `task_assigned`. The worker turns events into `app.notifications` rows (the bell
+or an away cover `task_assigned`. A step that changes hands emits one of `STEP_MOVED` and a
+question to a colleague `HELP` (issue 500), whatever the flow's rules: those decide only who is
+told. The worker turns events into `app.notifications` rows (the bell
 and the mail), by the release's `Flow.notify` rules. This module also serves the bell.
 """
 
@@ -24,6 +26,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import approvals, tasks
 from zm_api.context import ClientContext
 from zm_schema import approvals as policy
+
+STEP_MOVED = ("step_taken", "step_released", "step_reassigned")
+"""A step changed hands (issue 500): `payload.user` lost it (null: nobody held it), `payload.to` has
+it now."""
+HELP = ("help_asked", "help_answered")
+"""A colleague was asked, or answered (issue 500): `payload.user` is the one to tell."""
 
 BELL = 50
 """How many notifications the bell lists."""

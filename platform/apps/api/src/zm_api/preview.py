@@ -44,6 +44,7 @@ from zm_api import (
     reassign,
     releases,
     scope,
+    taken,
     takeover,
     tasks,
     team,
@@ -524,6 +525,26 @@ def list_tasks(
         for mock, task in s.tasks
         if scope == "team" or task.id in s.mine
     ]
+
+
+def taken_steps(view: View, case: str | None) -> list[taken.Taken]:
+    """As `taken.find` on one made-up case (issue 500): a step of the persona's
+    groups that someone else holds. Nothing changed hands on it, so nobody is a previous holder."""
+    flows = _flows(view)
+    hidden = tasks.hidden_fields(view.workflow, view.levels)
+    out = []
+    for s in _seen(view):
+        flow = flows[s.row.flow]
+        if s.row.code != case or "group" not in taken.visible_to(flow):
+            continue
+        for t in s.case.open:
+            if t.assignee is None or t.assignee == view.me or not t.groups & view.person.groups:
+                continue
+            i = _item(s.row, t)
+            secret = reassign.assigned_from(flow, t.step["id"]) in hidden
+            who = None if secret else i.assignee_name
+            out.append(taken.Taken(i.id, i.name, None, i.case_code, i.flow, i.stage, who))
+    return out
 
 
 def open_task(view: View, task_id: str) -> tuple[tasks.TaskView, dict]:

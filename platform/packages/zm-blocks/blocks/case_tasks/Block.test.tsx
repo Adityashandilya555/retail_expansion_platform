@@ -78,7 +78,7 @@ test("a task opens from the list and its id goes into the URL", async () => {
   // the form's document slot then lists the case's versions of its field
   await waitFor(() =>
     expect(calls.map((c) => new URL(c.url).pathname).sort()).toEqual(
-      ["/app/cases/MX-0001", "/app/cases/MX-0001/comments", "/app/cases/MX-0001/comments/people", "/app/cases/MX-0001/files", "/app/tasks/t-dd"].sort(),
+      ["/app/cases/MX-0001", "/app/cases/MX-0001/comments", "/app/cases/MX-0001/comments/people", "/app/cases/MX-0001/files", "/app/tasks/t-dd", "/app/tasks/taken"].sort(),
     ),
   );
 });
@@ -809,4 +809,23 @@ test("issue 248: a step whose flow allows no escalation shows no Escalate", asyn
   });
   await screen.findByRole("group", { name: "Fill DD checklist" });
   expect(screen.queryByRole("button", { name: /^Escalate/ })).toBeNull();
+});
+
+test("issue 500: a step taken from me reads Taken by <name> under the tasks, with nothing to open", async () => {
+  let asked = "";
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [], open_tasks: 1, my_tasks: 0 }),
+      "GET /app/tasks/taken": (r) => {
+        asked = new URL(r.url).search;
+        return [{ task_id: "t-dd", name: "Fill DD checklist", item: null, case_code: "MX-0001", flow: "store_launch", stage: "legal", by_name: "Ravi" }];
+      },
+    },
+  });
+  const list = await screen.findByRole("list", { name: "Taken by others" });
+  expect(list.textContent).toBe("Fill DD checklistTaken by Ravi");
+  expect(within(list).queryByRole("button")).toBeNull();
+  expect(asked).toBe("?case=MX-0001");
+  expect(screen.getByText("Nothing for you to do on this site")).toBeDefined();
 });

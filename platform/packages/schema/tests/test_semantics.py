@@ -795,6 +795,28 @@ def test_due_soon_email_to_performer_is_refused(minimal: dict[str, Any]) -> None
     assert validate(minimal) == []
 
 
+def test_the_step_and_help_events_can_be_notified_like_any_other(minimal: dict[str, Any]) -> None:
+    """Issue 500."""
+    flow = minimal["flows"][0]
+    kinds = ("step_taken", "step_released", "step_reassigned", "help_asked", "help_answered")
+    flow["notify"] = [{"on": k, "to": "performer", "channel": "email"} for k in kinds]
+    assert validate(minimal) == []
+    flow["notify"][0]["on"] = "step_stolen"
+    assert [e.path for e in validate(minimal)] == ["flows[0].notify[0].on"]
+
+
+def test_who_sees_taken_by_is_a_list_of_two_known_audiences(minimal: dict[str, Any]) -> None:
+    """Issue 500: unset, empty or either; not twice, and nobody else."""
+    flow = minimal["flows"][0]
+    for given in (None, [], ["group"], ["previous_holder", "group"]):
+        flow["taken_visible_to"] = given
+        assert validate(minimal) == []
+    flow["taken_visible_to"] = ["group", "group"]
+    assert [e.path for e in validate(minimal)] == ["flows[0].taken_visible_to[1]"]
+    flow["taken_visible_to"] = ["everyone"]
+    assert [e.path for e in validate(minimal)] == ["flows[0].taken_visible_to[0]"]
+
+
 def test_a_people_from_field_task_cannot_be_reassigned(minimal: dict[str, Any]) -> None:
     """Its candidates come from a field at run time, so a reassign can't remove them (#219)."""
     _levelled(minimal)

@@ -615,7 +615,10 @@ def test_reassigning_to_the_colleague_asked_makes_the_step_theirs(
     ended = [e[2] for e in db.log if e[0] == "sql" and "app.task_delegations" in e[1]]
     assert ended == [{"ids": ["t-fin_check"]}]
     told = [e[2]["kind"] for e in db.log if e[0] == "sql" and "app.events" in e[1]]
-    assert told == ["task_assigned"]  # no "no longer needed" for the person who has it now
+    assert told == [
+        "step_reassigned",
+        "task_assigned",
+    ]  # no "no longer needed" for the person who has it now
 
 
 def test_a_field_steps_colleague_counts_as_helping_its_holder(
@@ -965,7 +968,11 @@ def test_every_picked_step_gets_its_own_line_and_notice(monkeypatch: pytest.Monk
         ("A:fin_pick", "payer", uuid.UUID(ASHA), "cover"),
         ("A:fin_check", "", uuid.UUID(ASHA), "cover"),
     ]
-    assert len(site.rows("events")) == 2
+    # issue 500: for each step one event to Asha, who lost it, and one to Bob, who has it
+    assert [(e["kind"], e["payload"]["user"]) for e in site.rows("events")] == [
+        ("step_reassigned", ASHA),
+        ("task_assigned", BOB),
+    ] * 2
     ended = [e[2] for e in site.db.log if e[0] == "sql" and "app.task_delegations" in e[1]]
     assert ended == [{"ids": ["A:fin_pick"]}, {"ids": ["A:fin_check"]}]
     assert site.variables == [] and site.rows("case_values") == []
@@ -1069,3 +1076,27 @@ def test_one_person_never_gets_two_votes_on_one_approval(monkeypatch: pytest.Mon
     with pytest.raises(UnprocessableContent, match="only one of this step's approvals"):
         site.move("A:fin_check#1", "A:fin_check#2")
     assert site.steps == votes
+
+
+# --- issue 500: whoever lost the step is told ----------------------------------------------------
+
+
+def test_reassigning_a_step_to_oneself_is_taking_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Asha is told, once, and nobody tells the taker of their own act."""
+    site = Site(monkeypatch, {"A:fin_check": ASHA})
+    asyncio.run(
+        reassign.reassign(site.ctx, uuid.UUID(BOB), "A:fin_check", uuid.UUID(BOB), reason="mine")
+    )
+    (event,) = site.rows("events")
+    assert (event["kind"], event["actor"]) == ("step_taken", uuid.UUID(BOB))
+    assert event["payload"] == {"user": ASHA, "to": BOB}
+
+
+def test_whoever_only_the_field_named_lost_no_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The step is Bob's already and only the field changes to him: history has the line, and no
+    event says that the person the field named held it ("Taken by" reads these)."""
+    site = Site(monkeypatch, {"A:fin_pick": BOB})
+    monkeypatch.setattr(reassign, "changes_the_field", lambda *_: True)
+    site.move("A:fin_pick", later_steps=True)
+    assert [r["fr"] for r in site.rows("task_reassignments")] == [uuid.UUID(ASHA)]
+    assert [e["kind"] for e in site.rows("events")] == ["task_assigned"]

@@ -1702,6 +1702,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/tasks/taken": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Taken Steps
+         * @description Open steps someone else has now, as "Taken by <name>" (issue 500): those the user held
+         *     before and, with `case` (a case code they see), those offered to them. A status only, as the
+         *     flow's `taken_visible_to` allows: it opens nothing the user couldn't open.
+         */
+        get: operations["taken_steps_app_tasks_taken_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/tasks/{task_id}": {
         parameters: {
             query?: never;
@@ -5528,7 +5550,7 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -5555,7 +5577,8 @@ export interface components {
             task_name?: string | null;
             /**
              * To Name
-             * @description `reassigned`: who holds it now.
+             * @description `reassigned`: who holds it now. `help_asked`: the colleague asked; `help_answered`: who had
+             *     asked (issue 500).
              */
             to_name?: string | null;
         };
@@ -8495,6 +8518,29 @@ export interface components {
             sum: string;
             /** Value */
             value: number | (number)[] | components["schemas"]["FieldRef"];
+        };
+        /** TakenOut */
+        TakenOut: {
+            /**
+             * By Name
+             * @description Who has it; null when the user may not see who.
+             */
+            by_name: string | null;
+            /** Case Code */
+            case_code: string;
+            /** Flow */
+            flow: string;
+            /**
+             * Item
+             * @description The item it is for inside a for-each block; null outside one.
+             */
+            item: string | null;
+            /** Name */
+            name: string;
+            /** Stage */
+            stage: string | null;
+            /** Task Id */
+            task_id: string;
         };
         /** TargetForm */
         TargetForm: {
@@ -12248,6 +12294,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskItem"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    taken_steps_app_tasks_taken_get: {
+        parameters: {
+            query?: {
+                case?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TakenOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */

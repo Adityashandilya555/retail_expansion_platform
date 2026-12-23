@@ -26,7 +26,18 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, escalate, hooks, reassign, releases, scope, takeover, tasks, team
+from zm_api import (
+    approvals,
+    delegation,
+    escalate,
+    hooks,
+    reassign,
+    releases,
+    scope,
+    takeover,
+    tasks,
+    team,
+)
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import Json, time_of, time_or_none
@@ -938,6 +949,8 @@ EventKind = Literal[
     "broadcast",
     "settled",
     "details",
+    "help_asked",
+    "help_answered",
 ]
 
 
@@ -955,7 +968,8 @@ class Event:
     from_name: str | None = None
     """`reassigned`: who held the step before (null if nobody did)."""
     to_name: str | None = None
-    """`reassigned`: who holds it now."""
+    """`reassigned`: who holds it now. `help_asked`: the colleague asked; `help_answered`: who had
+    asked (issue 500)."""
     action: str | None = None
     """`repaired` (#243): `move`, `skip` or `reopen`; `stage` is its target. `reassigned`:
     `later_steps` when its person field changed too (issue 499)."""
@@ -976,6 +990,36 @@ class Event:
     # `broadcast` names the broadcast in `label` and the stage it opened in
     # #367: `settled`, the owner's choice for a case moved with changed decisions: `action` keep or
     # reopen, `label` the release it moved to, `stage` the one reopened, `reason` how that went
+
+
+def question_events(
+    rows: Iterable[Any], workflow: Mapping[str, Any], flow: Mapping[str, Any], hidden: set[str]
+) -> list[Event]:
+    """Who asked a colleague about a step, and who answered, when (issue 500). Whoever asked holds
+    the step: unnamed when it is assigned from a field the viewer can't see."""
+    out = []
+    for q in rows:
+        secret = reassign.assigned_from(flow, q.task_def_key) in hidden
+        asker = None if secret else q.owner_name
+        step: dict[str, Any] = {
+            "stage": (tasks.stage_of(workflow, q.task_def_key) or {}).get("key"),
+            "task": q.task_def_key,
+            "task_name": task_name(workflow, q.task_def_key),
+        }
+        by = None if secret else q.owner
+        out.append(Event("help_asked", q.at, by=by, by_name=asker, to_name=q.delegate_name, **step))
+        if q.answered:
+            out.append(
+                Event(
+                    "help_answered",
+                    q.resolved_at,
+                    by=q.delegate,
+                    by_name=q.delegate_name,
+                    to_name=asker,
+                    **step,
+                )
+            )
+    return out
 
 
 def _settled_by(m: Any) -> str:
@@ -1406,6 +1450,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 {"c": case.id},
             )
         ).all()
+        asked = await delegation.questions(conn, case.id)
         creator = (
             await conn.execute(
                 text(
@@ -1733,6 +1778,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 for r in repairs
             ]
             + settled_events(settled)
+            + question_events(asked, workflow, flow_def, hidden)
             + [
                 Event(
                     "details",

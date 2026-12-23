@@ -20,7 +20,7 @@ import re
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
@@ -976,13 +976,15 @@ class OperatonClient:
             "history_ended_externally_after", "history/process-instance", params
         )
 
-    async def identity_link_log_after(self, at: datetime) -> list[Json]:
-        """`GET /history/identity-link-log` of added links after `at`, oldest first (query
-        params at v2.2.2: dateAfter, operationType, sortBy=time): id, time, type, userId,
+    async def identity_link_log_after(
+        self, at: datetime, operation: Literal["add", "delete"] = "add"
+    ) -> list[Json]:
+        """`GET /history/identity-link-log` of added (or deleted) links after `at`, oldest first
+        (query params at v2.2.2: dateAfter, operationType, sortBy=time): id, time, type, userId,
         groupId, taskId, operationType, assignerId (#231: an escalation adds a candidate)."""
         params = {
             "dateAfter": operaton_time(at),
-            "operationType": "add",
+            "operationType": operation,
             "sortBy": "time",
             "sortOrder": "asc",
         }

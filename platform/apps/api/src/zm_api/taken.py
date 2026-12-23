@@ -1,0 +1,124 @@
+"""The "Taken by <name>" status (issue 500): the open steps someone else has now that a person held
+before, or that are offered to them, for the inbox and the case page.
+
+A status and nothing more: the step's name, its case's code and who has it. It carries no value of
+the case and changes no access: opening, taking or submitting the step answers as `tasks.open_task`
+and the flow's `reassign` policy say, 404 included. The flow's `taken_visible_to` says who sees it:
+
+- `previous_holder`: whoever held the step and lost it. They knew the step, so neither the policy
+  nor their scope hides who has it now (a level that sees only its `own` cases loses the case with
+  the step). The policy refuses the step itself all the same.
+- `group`: its candidates, only when a case is asked for and it is in their scope: exactly those
+  `open_task` lets read the step. Someone who is neither learns nothing.
+
+Who holds a step assigned from a person field is that field's value: not named to someone the field
+is hidden from.
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import text
+
+from zm_api import cases, reassign, releases, tasks
+from zm_api.context import ClientContext
+
+EVERYONE = ("previous_holder", "group")
+"""What `Flow.taken_visible_to` unset means."""
+RECENT = 200
+"""The most lost steps looked up at once, the latest: most of them ended long ago."""
+
+
+@dataclass(frozen=True)
+class Taken:
+    task_id: str
+    name: str
+    item: str | None
+    case_code: str
+    flow: str
+    stage: str | None
+    by_name: str | None
+    """Who has it; None when the user may not know."""
+
+
+def visible_to(flow: Mapping[str, Any] | None) -> tuple[str, ...]:
+    found = (flow or {}).get("taken_visible_to")
+    return EVERYONE if found is None else tuple(found)
+
+
+async def find(ctx: ClientContext, user_id: UUID, case: str | None = None) -> list[Taken]:
+    """The steps the user sees as taken, oldest first; with `case`, that case's, its group's too."""
+    async with ctx.db.connect() as conn:
+        me = await tasks.person(conn, user_id)
+        # the outbox, not `task_reassignments`: a row there may be a field's change only, whose
+        # `from_user` never held the step. Written whatever the flow's `notify` says
+        lost = (
+            await conn.execute(
+                text(
+                    "select task_id from app.events where kind in"
+                    " ('step_taken', 'step_released', 'step_reassigned')"
+                    " and payload ->> 'user' = :u group by task_id order by max(id) desc limit :n"
+                ),
+                {"u": str(user_id), "n": RECENT},
+            )
+        ).scalars()
+        mine = {t for t in lost if t}
+        on = (await tasks._cases_by_code(conn, [case])).get(case) if case is not None else None
+    if case is not None and on is None:
+        return []
+    raw: dict[str, tasks.Json] = {}
+    only = {} if case is None else {"processInstanceBusinessKey": case}
+    if mine:
+        for t in await ctx.operaton.all_tasks({"taskIdIn": sorted(mine), **only}):
+            raw[t["id"]] = t
+    offered: set[str] = set()
+    if on is not None and await cases.visible(ctx, user_id, on, me.levels):
+        queries: list[dict[str, Any]] = [{"candidateUser": str(user_id)}]
+        if me.groups:  # an empty candidateGroups list is an error in Operaton
+            queries.append({"candidateGroups": sorted(me.groups)})
+        for q in queries:
+            for t in await ctx.operaton.all_tasks({**q, "includeAssignedTasks": True, **only}):
+                raw[t["id"]] = t
+                offered.add(t["id"])
+    # whose step it is: its owner while a colleague helps. Not one that is mine, or that I help with
+    holders = {
+        k: h
+        for k, t in raw.items()
+        if (h := reassign._holder(t)) and str(user_id) not in (h, t.get("assignee"))
+    }
+    if not holders:
+        return []
+    found = await tasks._items(ctx, [raw[k] for k in holders], None)
+    async with ctx.db.connect() as conn:
+        workflows = await tasks._workflows(conn, {c.release_version for _, c, _ in found})
+        active = await releases.active_release(conn)
+        people = {u for h in holders.values() if (u := tasks._person_uuid(h)) is not None}
+        names = await tasks.names_of(conn, people)
+    newly = tasks.hidden_fields(active.workflow, me.levels) if active else set()
+    out = []
+    for item, on_case, _ in sorted(found, key=lambda f: (f[0].created, f[0].id)):
+        workflow = workflows[on_case.release_version]
+        flow = tasks._flow(workflow, on_case.flow)
+        seen_by = visible_to(flow)
+        if not (
+            ("previous_holder" in seen_by and item.id in mine)
+            or ("group" in seen_by and item.id in offered)
+        ):
+            continue
+        hidden = newly | tasks.hidden_fields(workflow, me.levels)
+        key = raw[item.id]["taskDefinitionKey"]
+        secret = flow is not None and reassign.assigned_from(flow, key) in hidden
+        out.append(
+            Taken(
+                item.id,
+                item.name,
+                None if tasks.for_each_field(workflow, key) in hidden else item.item,
+                item.case_code,
+                item.flow,
+                item.stage,
+                None if secret else names.get(holders[item.id], tasks.UNKNOWN_PERSON),
+            )
+        )
+    return out
