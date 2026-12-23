@@ -73,7 +73,7 @@ function draw(scheme?: "light" | "dark") {
   );
   renderWithZm(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <RehearsalTab clientId={ID} workspaceCode="MATRIX-7Q2K" />
+      <RehearsalTab clientId={ID} workspaceCode="MATRIX-7Q2K" go={() => {}} />
     </QueryClientProvider>,
     { scheme },
   );
@@ -186,6 +186,7 @@ const UNPROVED: CheckOut = {
 
 function drawRelease(checks: CheckOut[] = []) {
   const passes: unknown[] = [];
+  const went: unknown[] = [];
   const sent: string[] = [];
   const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   vi.stubGlobal(
@@ -206,10 +207,10 @@ function drawRelease(checks: CheckOut[] = []) {
   );
   renderWithZm(
     <QueryClientProvider client={queries}>
-      <Release clientId={ID} />
+      <Release clientId={ID} go={(to) => went.push(to)} />
     </QueryClientProvider>,
   );
-  return { sent, queries, passes };
+  return { sent, queries, passes, went };
 }
 
 test("#363: Release confirms with what the rehearsal made, then queues the release", async () => {
@@ -272,4 +273,49 @@ test("issue 539: a check that stops the release is passed with a reason, for exa
   await vi.waitFor(() => expect(release.disabled).toBe(false));
   await user.click(release);
   expect(sent.at(-1)).toBe("POST /release");
+});
+
+const found = (rule: string, title: string, phase: number, problem: string, stops = true): CheckOut => ({
+  ...UNPROVED,
+  rule,
+  title,
+  phase,
+  phase_name: phase === 8 ? "Rehearse" : "Release",
+  stops,
+  passable: stops,
+  problems: [problem],
+});
+const NO_CASE = found("rehearsal_case", "No full case run in rehearsal", 8, "No case started on v1 was run to its end");
+const NO_LEVEL = found("real_person", "Levels and roles with no real person", 9, 'Legal L2 has no real person: approval of step "Licences"', false);
+const NO_MAIL = found("email_unchecked", "Email not checked", 9, "Whether email works can't be seen from here", false);
+const DRAFT_ADVICE = { ...found("home_hero", "Home and KPI tiles", 6, "no hero", false), phase_name: "Views" };
+
+test("issue 542: each check links to where it is fixed, and what only warns is told apart", async () => {
+  const user = userEvent.setup();
+  const { went } = drawRelease([NO_CASE, UNPROVED, NO_LEVEL, NO_MAIL, DRAFT_ADVICE]);
+  const open = async () => {
+    await user.click(screen.getByRole("button", { name: "Release…" }));
+    return within(await screen.findByRole("dialog", { name: "Release to client?" }));
+  };
+  let dialog = await open();
+  await dialog.findByText(/^Legal L2 has no real person/);
+  expect((dialog.getByRole("button", { name: "Release" }) as HTMLButtonElement).disabled).toBe(true);
+  const people = within(dialog.getByRole("group", { name: "Levels and roles with no real person (Release)" }));
+  expect(people.getByText(/can be invited only after Release/)).toBeDefined(); // no link: nothing adds them before that
+  expect(people.queryByRole("button", { name: /^Pass/ })).toBeNull(); // it only warns
+  const mail = within(dialog.getByRole("group", { name: "Email not checked (Release)" }));
+  expect(mail.queryByRole("button", { name: /^Pass/ })).toBeNull();
+  expect(dialog.queryByText("no hero")).toBeNull(); // about the draft, not going live
+  await expectNoAxeViolations();
+
+  await user.click(within(dialog.getByRole("group", { name: "No full case run in rehearsal (Rehearse)" })).getByRole("button", { name: /^Open the members/ }));
+  await vi.waitFor(() => expect(went).toEqual([{ tab: "rehearsal", id: "members" }]));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  dialog = await open();
+  await user.click(await dialog.findByRole("button", { name: "Open Configure" }));
+  await vi.waitFor(() => expect(went.at(-1)).toEqual({ tab: "configure" }));
+  await open();
+  await user.keyboard("{Escape}"); // closing it goes nowhere
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(went).toHaveLength(2);
 });

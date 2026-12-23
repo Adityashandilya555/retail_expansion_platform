@@ -6,7 +6,8 @@ database. A new check is a row there and a gap from one of these: nothing else c
 
 `decide` is the one place that says what a gap stops, so `next_steps`, Publish and Release can't
 disagree. In rehearsal Publish stops only for what would keep the client from trying its flow
-(`Rule.stop` `publish`); the rest stops Release to client, and once live, Publish.
+(`Rule.stop` `publish`); the rest stops Release to client, and once live, Publish. What only going
+live needs (`Rule.release_only`, found by `zm_api.ready`) stops Release and never a Publish.
 
 A person in the owner console may set a check to stop or warn, or pass a stopped one with a reason.
 Both are kept in the client's database, never in the draft, which agents edit; and only `/owner`
@@ -33,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from zm_api import connections, drafts, releases, sandbox
+from zm_api import connections, drafts, ready, releases, sandbox
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
@@ -127,6 +128,8 @@ def stops_at(rule: str, kept: Kept, stage: str) -> Step | None:
     """The first step the check stops on this client."""
     if mode_of(rule, kept) == "warn":
         return None
+    if RULES[rule].release_only:
+        return "release"
     at = RULES[rule].stop or "publish"  # one the owner made stop
     if stage != "rehearsal":  # live, or on its way there
         return "publish"
@@ -401,7 +404,23 @@ async def of_draft(ctx: ClientContext, doc: Any, sha: str) -> list[Check]:
         proved = await drafts.proved(conn, sha)
         kept = await load(conn)
         found += await _look(conn, ctx, doc, proved, live.workflow if live else None, kept)
+        found += await _going_live(conn, ctx, live, doc, strict=False)
         return decide(found, kept, stage)
+
+
+async def _going_live(
+    conn: AsyncConnection,
+    ctx: ClientContext,
+    live: releases.ReleaseRow | None,
+    draft: Any,
+    *,
+    strict: bool,
+) -> list[Gap]:
+    """What Release to client asks besides, of a client still in rehearsal (`zm_api.ready`)."""
+    if ctx.client.stage != "rehearsal":
+        return []
+    doc = _read(live.workflow)[0] if live else {}
+    return await ready.gaps(conn, ctx, live, doc, draft, strict=strict)
 
 
 async def _of_release(
@@ -410,15 +429,16 @@ async def _of_release(
     """The published release, as Release to client will take it. The brief is the draft's: it is
     never compiled, so a release may hold an older one."""
     live = await releases.active_release(conn)
-    if live is None:
-        return None, []
+    kept = await load(conn)
     draft = await releases.get_draft(conn)
+    going = await _going_live(conn, ctx, live, draft, strict=True)
+    if live is None:
+        return None, decide(going, kept, ctx.client.stage)
     brief = draft.get("brief") if isinstance(draft, dict) else None
     doc = {**live.workflow, "brief": brief or {}}
     proved = await drafts.proved_release(conn, live.sha256)
-    kept = await load(conn)
     gaps = await _look(conn, ctx, doc, proved, live.workflow, kept)
-    return live, decide(gaps, kept, ctx.client.stage)
+    return live, decide(gaps + going, kept, ctx.client.stage)
 
 
 # --- Publish and Release -------------------------------------------------------------------------
@@ -465,10 +485,17 @@ async def unchecked(conn: AsyncConnection, ctx: ClientContext, why: str) -> list
 
 
 async def forget_fixed(conn: AsyncConnection, found: Sequence[Check]) -> None:
-    """Drop the passes of problems this Publish no longer finds: back again, they stop again."""
+    """Drop the passes of problems this Publish no longer finds: back again, they stop again. It
+    doesn't look for what only Release asks, so those stay."""
     await conn.execute(
-        text("delete from app.check_passes where not problem = any(:found)"),
-        {"found": [c.gap.id for c in found]},
+        text(
+            "delete from app.check_passes"
+            " where not problem = any(:found) and not rule = any(:release)"
+        ),
+        {
+            "found": [c.gap.id for c in found],
+            "release": [key for key, rule in RULES.items() if rule.release_only],
+        },
     )
 
 
@@ -533,7 +560,10 @@ class Gate:
 @asynccontextmanager
 async def release_gate(ctx: ClientContext) -> AsyncIterator[Gate]:
     """Checks the published release, 422 when one stops it, and holds Publish off until the caller
-    has set the client's stage: another release can't slip in between unchecked."""
+    has set the client's stage: another release can't slip in between unchecked. It asks the engine
+    while it holds, so a slow one makes a Publish wait, as another Publish does. Its caller knows
+    the client is in rehearsal; a `ctx` a moment old must not skip what only going live asks."""
+    ctx = replace(ctx, client=replace(ctx.client, stage="rehearsal"))
     async with ctx.db.begin() as conn:
         await hold(conn, ctx.client.slug)
         live, found = await _of_release(conn, ctx)

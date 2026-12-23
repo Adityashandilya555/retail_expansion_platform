@@ -173,15 +173,22 @@ def test_a_rehearsal_publishes_unproved_and_release_stops_until_proved_or_passed
     assert s.stopping() == {}  # the template needs nothing passed
     assert any("paths not proved" in w for w in s.call("POST", "/publish")["warnings"])
     refused = s.call("POST", "/release", 422)
-    assert [e["path"] for e in refused["errors"]] == ["checks.paths_proved"]
+    # the rest is issue 542's (`test_ready_integration`)
+    assert "checks.paths_proved" in {e["path"] for e in refused["errors"]}
     assert s.call("GET", "")["stage"] == "rehearsal"
+    said = {"mode": "warn", "reason": "Not tested here"}
+    s.call("PUT", "/checks/rehearsal_case/setting", 204, json=said)
     # what the draft proves since holds for its release: they compile alike
     s.prove(but=REJECT)
     [problem] = s.stopping("release")["paths_proved"]["problems"]
     assert REJECT in problem
     s.pass_("paths_proved", "Seen in the workshop", "release")
     assert s.call("POST", "/release", 202)["stage"] == "releasing"
-    assert s.log() == [[("release", "paths_proved", "Seen in the workshop")]]
+    [log] = s.log()
+    assert set(log) == {
+        ("release", "paths_proved", "Seen in the workshop"),
+        ("release", "rehearsal_case", "Set to warn: Not tested here"),
+    }
 
 
 def test_an_empty_brief_stops_a_rehearsal_and_a_setting_makes_it_warn(
