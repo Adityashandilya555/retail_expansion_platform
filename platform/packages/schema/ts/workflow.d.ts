@@ -858,7 +858,7 @@ export interface Approval {
 }
 export interface ApprovalStep {
   approver:
-    DeptLevel | RelativeApprover | FieldApprover | RuleApprover | ManagerApprover | RegionApprover | RoleApprover;
+    LevelApprover | RelativeApprover | FieldApprover | RuleApprover | ManagerApprover | RegionApprover | RoleApprover;
   /**
    * The step runs only when this holds (#217); null: always.
    */
@@ -892,6 +892,15 @@ export interface ApprovalStep {
    * `at_least`: how many approvals are enough, at most `of`.
    */
   k?: number | null;
+}
+export interface LevelApprover {
+  department: string;
+  level: number;
+  /**
+   * Issue 502: a level above may take the step too, one with a later step of its own in the
+   * same chain left out.
+   */
+  or_above?: boolean;
 }
 export interface RelativeApprover {
   relative: "initiator";

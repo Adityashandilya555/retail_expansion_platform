@@ -735,7 +735,8 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         {
             "chain": [
                 {
-                    "approver": {"department": "management", "level": 1},
+                    # issue 502: a level's step accepts the levels above unless told not to
+                    "approver": {"department": "management", "level": 1, "or_above": True},
                     "mode": "at_least",
                     "of": 3,
                     "k": 2,
@@ -1826,7 +1827,7 @@ def test_a_role_is_an_approval_step_and_cant_be_removed_while_it_is(
     result = call(held, "set_approval_chain", args)
     assert result["ok"], result
     assert result["summary"] == (
-        "Approval of Enter CA code, KYC and amount: management L1 → the cfo role"
+        "Approval of Enter CA code, KYC and amount: management L1 or above → the cfo role"
         " when ca_amount is more than 1000000"
     )
     chain = task(held.doc, "fin_ca_entry")["approval"]["chain"]
@@ -2123,12 +2124,12 @@ def test_an_approval_step_takes_a_rule_and_an_approver_the_case_names(
     result = call(held, "set_approval_chain", {**args, "chain": steps})
     assert result["ok"], result
     assert result["summary"] == (
-        "Approval of Enter CA code, KYC and amount: 1 level above the initiator → management L1"
-        " when ca_amount is more than 5"
+        "Approval of Enter CA code, KYC and amount: 1 level above the initiator →"
+        " management L1 or above when ca_amount is more than 5"
     )
     assert task(held.doc, "fin_ca_entry")["approval"]["chain"] == [
         {"approver": up},
-        {"approver": {"department": "management", "level": 1}, "when": big},
+        {"approver": {"department": "management", "level": 1, "or_above": True}, "when": big},
     ]
     for bad in (one, {**one, "approver": {"boss": 1}}, {**steps[1], "approver": up}):
         assert not call(held, "set_approval_chain", {**args, "chain": [bad]})["ok"], bad
@@ -2624,11 +2625,12 @@ def test_inserting_a_level_below_is_refused_and_points_to_renumber_levels(
 
 
 def test_renumber_levels_rewrites_performers_chains_and_audiences(held: SimpleNamespace) -> None:
+    one = {"mode": "one", "of": 1, "k": 1}  # exactly the level: "or above" isn't renumbered
     chain = {
         "task_id": "nso_comms",
         "chain": [
-            {"department": "legal", "level": 1, "mode": "one", "of": 1, "k": 1},
-            {"department": "bd", "level": 1, "mode": "one", "of": 1, "k": 1},
+            {"department": "legal", "level": 1, "or_above": False, **one},
+            {"department": "bd", "level": 1, "or_above": False, **one},
         ],
         "send_back_to": [],
         "allow_reject": True,
@@ -2652,8 +2654,10 @@ def test_renumber_levels_rewrites_performers_chains_and_audiences(held: SimpleNa
     assert [lv["name"] for lv in dept(doc, "legal")["levels"]][0] == "Legal Trainee"
     assert task(doc, "legal_dd_checklist")["performer"]["level"] == 2
     assert task(doc, "nso_comms")["approval"]["chain"] == [
-        {"approver": {"department": "legal", "level": 2}},
-        {"approver": {"department": "bd", "level": 1}},  # another department's ladder: untouched
+        {"approver": {"department": "legal", "level": 2, "or_above": False}},
+        {
+            "approver": {"department": "bd", "level": 1, "or_above": False}
+        },  # another department's ladder: untouched
     ]
     # a plain department is every level: it stays as it is
     assert doc["forms"]["legal_licensing"]["sections"][0]["visible_to"] == ["legal", "management"]

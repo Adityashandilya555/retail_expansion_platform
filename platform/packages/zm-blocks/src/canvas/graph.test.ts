@@ -32,7 +32,7 @@ const every = {
             { key: "each", for_each: "items", steps: [{ id: "item", name: "Item", performer: by }] },
             { id: "rest", name: "Rest", wait: { after: "P3D" } },
             { id: "mail", name: "Mail", integration: { connector: "email", inputs: { to: "a" }, on_error: { to: "fill" } } },
-            { id: "ok", name: "Approve", performer: by, approval: { chain: [{ approver: { department: "ops", level: 2 } }, { approver: { relative: "initiator", up: 1 } }], send_back_to: "fill" } },
+            { id: "ok", name: "Approve", performer: by, approval: { chain: [{ approver: { department: "ops", level: 2, or_above: true } }, { approver: { relative: "initiator", up: 1 } }], send_back_to: "fill" } },
           ],
         },
         { use: "checks", key: "checked", after: ["one"] },
@@ -108,7 +108,7 @@ it("describes a step in words", () => {
   const wf = read(every);
   const said = (id: string) => Object.fromEntries(wf.flows.flatMap((f) => f.stages.flatMap((s) => steps(s.tasks).filter((t) => t.id === id).flatMap((t) => describeStep(wf, f, t)))));
   expect(said("fill")).toEqual({ "Done by": "CFO", "Fills in": "Rent", Uploads: "Deed" });
-  expect(said("ok")["Approved by"]).toBe("Head\nOne level above whoever started it");
+  expect(said("ok")["Approved by"]).toBe("Head or above\nOne level above whoever started it");
   expect(said("ok")["Can also go"]).toBe("Send back: goes to “Fill”");
   expect(said("rest")).toEqual({ "Done by": "The system", Waits: "For 3 days" });
 });

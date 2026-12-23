@@ -167,7 +167,8 @@ def approver_name(
         name = names.get(a["department"], a["department"])
         return f"{name} L{a['level']} of the {fields.get(a['region_from'], a['region_from'])}"
     if "department" in a:
-        return f"{names.get(a['department'], a['department'])} L{a['level']}"
+        above = " or above" if a.get("or_above") else ""  # issue 502
+        return f"{names.get(a['department'], a['department'])} L{a['level']}{above}"
     if "relative" in a:
         up = int(a["up"])
         return "One level above the initiator" if up == 1 else f"{up} levels above the initiator"

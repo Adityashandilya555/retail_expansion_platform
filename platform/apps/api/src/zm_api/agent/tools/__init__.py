@@ -1244,6 +1244,10 @@ class ChainStep(_Args):
     department: str | None = None
     level: int | None = None
     """Usually a department's level; both null when `approver` says who."""
+    or_above: bool = True
+    """With a level: usually true, so a senior level can approve when that level can't (never for
+    work they submitted; a level with a later step of its own in this chain waits for that one).
+    False: exactly that level. Ignored with `approver`."""
     approver: dict[str, Any] | None = None
     """Someone the case itself names: `{"relative": "initiator", "up": 1}` (that many levels above
     whoever started it), `{"manager_of": "initiator", "up": 1, "fallback": {"department", "level"}}`
@@ -3750,7 +3754,8 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
 
 def _chain_step(c: ChainStep) -> Doc:
     """A chain link as the schema has it; issue 218's `mode` only when it isn't `one`."""
-    step: Doc = {"approver": c.approver or {"department": c.department, "level": c.level}}
+    level = {"department": c.department, "level": c.level, "or_above": c.or_above}
+    step: Doc = {"approver": c.approver or level}
     if c.when is not None:
         step["when"] = _rule(c.when)
     if c.mode == "all":
@@ -3761,7 +3766,7 @@ def _chain_step(c: ChainStep) -> Doc:
 
 
 def _chain_words(c: ChainStep) -> str:
-    who = f"{c.department} L{c.level}"
+    who = f"{c.department} L{c.level}" + (" or above" if c.or_above else "")
     if c.approver:
         who = approver_words({"approver": c.approver}, {}, {})
     if c.mode == "all":

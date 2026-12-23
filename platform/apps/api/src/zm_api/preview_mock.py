@@ -491,11 +491,20 @@ def _manager(group: dict[Group, list[Person]], person: Person, up: int) -> Perso
 def _approval_steps(workflow: Mapping[str, Any], task: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The steps of `task`'s approval chain, as the compiler makes them: id, name and approver."""
     chain = (task.get("approval") or {}).get("chain") or []
-    return [
-        {"id": aid, "name": policy.step_name(workflow, task["name"], link), "approver": a}
-        for aid, link in zip(policy.step_ids(task["id"], chain), chain, strict=True)
-        for a in [dict(policy.approver(link))]
-    ]
+    levels = _levels(workflow)
+    out = []
+    for i, (aid, link) in enumerate(zip(policy.step_ids(task["id"], chain), chain, strict=True)):
+        a = dict(policy.approver(link))
+        if policy.dept_level(link) is not None:  # issue 502: maybe the levels above too
+            a["levels"] = policy.approver_levels(chain, i, levels.get(a["department"], []))
+        out.append(
+            {"id": aid, "name": policy.step_name(workflow, task["name"], link), "approver": a}
+        )
+    return out
+
+
+def _levels(workflow: Mapping[str, Any]) -> dict[str, list[int]]:
+    return {d["key"]: [lv["n"] for lv in d["levels"]] for d in workflow["org"]["departments"]}
 
 
 @dataclass(frozen=True)
@@ -576,11 +585,13 @@ class _Cast:
             # stands in. Evaluate it in Python if a preview has to route by rule
             row = default_row(RuleTable.model_validate(self.workflow["rules"][found["rule"]]))
             return frozenset({str(row.then[found["output"]])} if row else ()), None
-        levels = {
-            d["key"]: [lv["n"] for lv in d["levels"]] for d in self.workflow["org"]["departments"]
-        }
+        if "levels" in found:  # an approval step's (issue 502)
+            return frozenset(group_id(found["department"], n) for n in found["levels"]), None
         groups = level_groups(
-            levels, found["department"], found["level"], found.get("or_above", False)
+            _levels(self.workflow),
+            found["department"],
+            found["level"],
+            found.get("or_above", False),
         )
         return frozenset(groups), None
 
