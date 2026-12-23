@@ -432,7 +432,7 @@ async def login(body: LoginIn, request: Request, response: Response) -> TokenOut
             (
                 await conn.execute(
                     text(
-                        "select id, password_hash, status, is_system from app.users"
+                        "select id, password_hash, status, is_system, rehearsal from app.users"
                         " where email = :e"
                     ),
                     {"e": body.email},
@@ -445,6 +445,8 @@ async def login(body: LoginIn, request: Request, response: Response) -> TokenOut
             not _verify(user and user["password_hash"], body.password)
             or user["status"] != "active"
             or user["is_system"]  # the automatic user (issue 246) never signs in
+            # nor a test user on a live client: Release removes them, all share one password
+            or (user["rehearsal"] and row.stage == "live")
         ):
             raise Unauthorized(WRONG_CLIENT)
         raw = await _issue(conn, CLIENT, user["id"])
