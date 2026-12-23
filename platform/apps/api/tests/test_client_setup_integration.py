@@ -460,7 +460,9 @@ def test_a_rehearsal_adds_a_test_user_and_a_failure_leaves_the_proposal(
     [client] = sql("select workspace_code from platform.clients where id = :i", i=shop["id"])
     who = {**client, "email": asha["email"], "password": box[people.TEST_PASSWORD]}
     assert session.http.post("/auth/login", json=who).status_code == 200
+    assert session.http.post("/auth/refresh").status_code == 200
     go_live(session, shop)
+    assert session.http.post("/auth/refresh").status_code == 401
     assert session.http.post("/auth/login", json=who).status_code == 401
 
 
