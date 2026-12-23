@@ -99,8 +99,7 @@ async def _since(
 
 def _on_return(view: tasks.TaskView) -> str:
     flow = tasks._flow(view.release.workflow, view.case.flow)
-    step = reassign._step_def(flow, view.form_key) if flow else None
-    return (step or {}).get("on_return") or "previous_answers"
+    return reassign.step_settings(flow, view.form_key).get("on_return") or "previous_answers"
 
 
 def _openable(view: tasks.TaskView, values: Mapping[str, Any]) -> dict[str, Any]:

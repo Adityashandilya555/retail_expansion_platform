@@ -97,7 +97,8 @@ def check_reason(step: Step | None, outcome: str | None, reason: str | None) -> 
 
 def goes_back_over(workflow: Mapping[str, Any], by: str, outcome: str | None, key: str) -> bool:
     """Whether step `by` can have sent the case back to step `key`, or to one before it that leads
-    to it again (issue 474): an approval whose `outcome` was a send back, or a task with a route to
+    to it again (issue 474): an approval whose `outcome` was a send back, or a
+    reject that goes back to a task (`on_reject: {to}`), or a task with a route to
     an earlier step. A send back in another lane doesn't pass over `key`."""
     base = by.partition("__appr_")[0]
     for t, stage_tasks in _tasks(workflow):
@@ -107,6 +108,9 @@ def goes_back_over(workflow: Mapping[str, Any], by: str, outcome: str | None, ke
         step = step_of(workflow, by)
         if step is None:
             to = [r["to"] for r in t.get("route") or []]
+        elif status_of(outcome) == "rejected":
+            on_reject = step.approval.get("on_reject")
+            to = [on_reject["to"]] if isinstance(on_reject, Mapping) else []
         elif status_of(outcome) != "sent_back":
             to = []
         elif (outcome or "").startswith(SEND_BACK_TO):

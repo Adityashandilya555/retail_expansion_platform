@@ -260,8 +260,8 @@ async def add_answer(
 def visible_to(view: tasks.TaskView) -> str:
     """The step's `draft_visible_to`; an approval step follows the task it approves."""
     flow = tasks._flow(view.release.workflow, view.case.flow)
-    step = reassign._step_def(flow, view.task["taskDefinitionKey"]) if flow else None
-    return (step or {}).get("draft_visible_to") or "holder"
+    step = reassign.step_settings(flow, view.task["taskDefinitionKey"])
+    return step.get("draft_visible_to") or "holder"
 
 
 async def may_see(ctx: ClientContext, user_id: UUID, view: tasks.TaskView) -> bool:

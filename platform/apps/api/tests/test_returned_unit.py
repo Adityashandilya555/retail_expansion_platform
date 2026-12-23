@@ -224,6 +224,21 @@ def test_on_return_picks_what_the_form_opens_with(world: World) -> None:
     assert (got.answers, got.earlier) == ({}, None) and got.by is not None
 
 
+def test_a_broadcasts_step_has_its_own_settings(world: World) -> None:
+    """Sent to the case again, it opens as its `on_return` says; its draft is seen as it says."""
+    step: dict[str, Any] = {"id": "recheck", "name": "Re-check FSSAI", "form": "check"}
+    sent = {"key": "fssai", "label": "Re-check", "stages": ["dd"], "step": step}
+    world.wf["flows"][0]["broadcasts"] = [sent]
+    world.db.submit("recheck", {"note": "March"})
+    assert world.open("recheck").answers == {"note": "March"}
+    step |= {"on_return": "empty", "draft_visible_to": "step_group"}
+    assert world.open("recheck").answers == {}
+    release = SimpleNamespace(workflow=world.wf)
+    task = {"taskDefinitionKey": "recheck"}
+    view: Any = SimpleNamespace(release=release, case=SimpleNamespace(flow="f"), task=task)
+    assert step_drafts.visible_to(view) == "step_group"
+
+
 def test_items_never_mix(world: World) -> None:
     world.db.submit("visit", {"note": "pune"}, item="Pune")
     world.db.submit("visit", {"note": "goa"}, item="Goa")
@@ -284,6 +299,23 @@ def test_the_approver_reads_the_round_before_without_what_is_hidden(world: World
 )
 def test_what_can_have_sent_a_step_back(by: str, outcome: str, key: str, back: bool) -> None:
     assert approvals.goes_back_over(workflow(), by, outcome, key) is back
+
+
+def test_a_reject_that_goes_back_says_who_and_why(world: World) -> None:
+    """`on_reject: {to}` returns the case to an earlier step; any other reject ends something."""
+    world.db.submit("check", {"note": "first"})
+    world.db.submit("pay__appr_legal_L2", outcome="reject", comment="Wrong amount", name="Ravi")
+    for ends in ("close_case", "end_stage"):
+        world.step("pay")["approval"]["on_reject"] = ends
+        assert world.open().by is None
+    world.step("pay")["approval"]["on_reject"] = {"to": "check"}
+    by = world.open().by
+    assert by is not None and (by.by_name, by.comment) == ("Ravi", "Wrong amount")
+    back = ("pay__appr_legal_L2", "reject")
+    assert approvals.goes_back_over(world.wf, *back, "pay")  # on the way again
+    assert not approvals.goes_back_over(world.wf, *back, "other")
+    world.step("pay")["approval"]["on_reject"] = {"to": "pay"}
+    assert not approvals.goes_back_over(world.wf, *back, "check")
 
 
 def test_a_colleague_answers_over_the_earlier_answers() -> None:
