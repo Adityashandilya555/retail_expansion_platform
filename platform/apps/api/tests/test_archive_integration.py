@@ -52,6 +52,7 @@ DOMAIN = "closing.test"  # `clear` empties it
 USERS = {"asha": 1, "boss": 2, "head": 2}
 WHY = {"reason": "Opened twice by mistake"}
 AWAY = timedelta(days=10)
+PDF = {"accept": ["pdf"], "max_mb": 5}
 
 
 def workflow(**controls: Any) -> dict[str, Any]:
@@ -90,7 +91,7 @@ def workflow(**controls: Any) -> dict[str, Any]:
             "fields": {
                 "site_name": {"type": "text", "label": "Site name", "required": True},
                 "lease_start": {"type": "date", "label": "Lease start"},
-                "plan": {"type": "document", "label": "Plan"},
+                "plan": {"type": "document", "label": "Plan", "document": PDF},
             },
             "forms": {
                 "start": {
