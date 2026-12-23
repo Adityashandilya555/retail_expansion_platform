@@ -22,8 +22,8 @@ permissions:
 concurrency:
   # A newer push to a PR replaces its run. Each commit on main keeps its own: Railway waits for it
   # (#560) and skips the deploy of a commit whose run was cancelled, though the next one may not touch
-  # that service.
-  group: zm-platform-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  # that service. The event is in the name so that a run started by hand doesn't cancel the push's.
+  group: zm-platform-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 jobs:

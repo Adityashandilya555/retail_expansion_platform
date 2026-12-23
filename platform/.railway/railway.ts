@@ -57,9 +57,11 @@ export default defineRailway((ctx) => {
     // PLATFORM_DATABASE_URL; then every ready client's vault migrations, so this version never
     // serves a vault without the columns it reads; then the live-release gate (S2-09, #43): every
     // client's active release must still validate and compile with this build. If any fails, the
-    // running version stays. Last, so a refused build changes no new client's start: the starter
+    // running version stays. Last, so a build these refuse changes no new client's start: the starter
     // templates this build ships (packages/templates → platform.templates, #18), so the new-client
-    // picker offers what the code expects (Blank as the default, #439) without a manual sync.
+    // picker offers what the code expects (Blank as the default, #439) without a manual sync. One
+    // that passes here and then fails its health check leaves its templates behind: the version that
+    // goes on running offers them until the next deploy.
     preDeploy: [
       "alembic -c apps/api/alembic.ini -x db=platform upgrade head",
       "python -m zm_worker vault-migrate --ready",
