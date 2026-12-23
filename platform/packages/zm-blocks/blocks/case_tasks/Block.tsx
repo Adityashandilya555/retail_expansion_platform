@@ -2,7 +2,7 @@ import { Accordion, Button, Group, Modal, Select, Stack, Text, Textarea, Title }
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
 import { DataTable, notifyError, notifyInfo, StatusPill, timeText } from "@zm/ui";
-import { lazy, Suspense, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useMemo, useRef, useState, type RefObject } from "react";
 import { useSearchParams } from "react-router";
 import { fileApi, peopleLoader, picksLoader, useBlocksApi } from "../../src/api";
 import { CommentThread } from "../../src/CommentThread";
@@ -21,7 +21,7 @@ type OpenTask = CaseDetail["tasks"][number];
 /** S3-12 and S3-34: hand an open step to someone who could do it (the person its field could pick,
  * or a member of its group), or back to its group; offered to whoever the flow's policy lets
  * (`can_reassign`), with the reason the policy asks for. */
-export function Reassign({ task }: { task: Pick<OpenTask, "id" | "name" | "assignee"> }) {
+export function Reassign({ task, beforeMove }: { task: Pick<OpenTask, "id" | "name" | "assignee">; beforeMove?: () => Promise<boolean> }) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const [opened, setOpened] = useState(false);
@@ -43,6 +43,7 @@ export function Reassign({ task }: { task: Pick<OpenTask, "id" | "name" | "assig
     if ((!toGroup && !picked) || !reasoned || sending) return;
     setSending(true);
     try {
+      if (beforeMove && !(await beforeMove())) return notifyError("Save your answers, or reload, first.");
       const { data, error } = await api.POST("/app/tasks/{task_id}/assignee", {
         params: { path: { task_id: task.id } },
         body: { ...(toGroup ? { to_group: true } : { user_id: picked }), ...(reason.trim() && { reason: reason.trim() }) },
@@ -223,13 +224,15 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
   );
 }
 
+/** What was typed goes with the step (issue 478): true once the open form's answers are saved. */
+const saved = async (saver: RefObject<DraftSaver | null>) => (await saver.current?.flush()) ?? true;
+
 /** One task's form, inline: submitting closes it and refreshes the case and the inboxes. */
-function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
+function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; saver: RefObject<DraftSaver | null> }) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const [, setParams] = useSearchParams();
   const [reloads, setReloads] = useState(0);
-  const saver = useRef<DraftSaver | null>(null); // the open form's saved answers (issue 478)
   const loadPeople = useMemo(() => peopleLoader(api, { task_id: id }), [api, id]);
   const task = useQuery({
     queryKey: ["app", "task", id],
@@ -279,7 +282,7 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
   };
   return (
     <Stack gap="sm">
-      <TaskActions detail={t} beforeMove={async () => (await saver.current?.flush()) ?? true} />
+      <TaskActions detail={t} beforeMove={() => saved(saver)} />
       {t.approval && <ChainProgress chain={t.approval.chain} />}
       {t.saving ? (
         // issue 446: the message (read_only_reason, in TaskActions) instead of a form missing the earlier step's values
@@ -350,6 +353,7 @@ function ChainProgress({ chain }: { chain: Link[] }) {
 export function CaseTasks({ ui, page }: BlockProps) {
   const [params, setParams] = useSearchParams();
   const open = params.get("task");
+  const saver = useRef<DraftSaver | null>(null); // the open form's saved answers (issue 478)
   const flow = flowOf(ui, page.flow);
   const stageName = (key: string | null) => flow?.stages.find((s) => s.key === key)?.name ?? key;
   return (
@@ -411,7 +415,7 @@ export function CaseTasks({ ui, page }: BlockProps) {
                             </Suspense>
                             {/* above the form: its Submit stays the panel's last button */}
                             <CommentThread code={c.code} taskId={t.id} title="Task comments" />
-                            <TaskForm id={t.id} caseLabel={label} />
+                            <TaskForm id={t.id} caseLabel={label} saver={saver} />
                           </Stack>
                         )}
                       </Accordion.Panel>
@@ -431,7 +435,7 @@ export function CaseTasks({ ui, page }: BlockProps) {
                       <Text>{t.item ? `${t.name} · ${t.item}` : t.name}</Text>
                       {t.stage && <StatusPill tone="open">{stageName(t.stage)}</StatusPill>}
                     </Group>
-                    <Reassign task={t} />
+                    <Reassign task={t} beforeMove={open === t.id ? () => saved(saver) : undefined} />
                   </Group>
                 ))}
               </Stack>

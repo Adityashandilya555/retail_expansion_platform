@@ -10,6 +10,9 @@ import { CONFLICT, DraftSaver, SAVING, type SaveResult } from "./draftSaver";
 type TaskDetail = components["schemas"]["TaskDetail"];
 type Draft = NonNullable<TaskDetail["draft"]>;
 
+/** Characters of a save the browser may finish after the page is gone: it allows 64 KiB in all, and one can take 3 bytes. */
+const KEEPALIVE_MAX = 20_000;
+
 export type StepFormProps = Pick<ZmFormProps, "caseLabel" | "caseData" | "files" | "loadPeople" | "loadPicks"> & {
   detail: TaskDetail;
   /** Resolves with the API's 422 errors; false when the step wasn't submitted for another reason. */
@@ -31,7 +34,11 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
   const [state, setState] = useState("");
   const [saver] = useState(() => {
     const send = async (values: Record<string, unknown>, version: number): Promise<SaveResult> => {
-      const { data, error, response } = await api.PATCH("/app/tasks/{task_id}/draft", { params: { path: { task_id: id } }, body: { values, version } });
+      const { data, error, response } = await api.PATCH("/app/tasks/{task_id}/draft", {
+        params: { path: { task_id: id } },
+        body: { values, version },
+        keepalive: JSON.stringify(values).length < KEEPALIVE_MAX, // the last save, as the page closes
+      });
       if (!data) {
         if (error?.code === "draft_changed") return { conflict: true };
         // it may be someone else's step by now: draw it as it is
@@ -63,6 +70,8 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
 
   const submit: ZmFormProps["onSubmit"] = async (values, extra) => {
     await saver.pause(true);
+    // submitting would put these older answers over the ones saved elsewhere
+    if (saver.conflicted) return [{ path: "", message: "These answers changed elsewhere. Reload them, then submit." }];
     const failed = () => void saver.pause(false); // still open: what they type next is saved again
     const errors = await onSubmit(values, extra).catch((e: unknown) => {
       failed();

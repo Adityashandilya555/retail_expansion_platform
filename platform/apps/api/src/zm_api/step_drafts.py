@@ -95,10 +95,7 @@ def _merged(
     for field, value in values.items():
         if field in out and out[field] == value:
             continue
-        if field not in out and value is None:
-            # cleared before any save: remembered, so a value seeded into the form stays cleared
-            out[field] = None
-            continue
+        # one cleared before any save is kept as null, so a value seeded into the form stays cleared
         out[field] = value
         saved[field] = {"by": str(by), "at": at.isoformat()}
     return out, saved

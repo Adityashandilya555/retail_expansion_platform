@@ -77,6 +77,26 @@ test("a later save is refused with Reload, which opens the form with the other's
   expect(patches(calls)).toHaveLength(1);
 });
 
+test("a form whose answers changed elsewhere isn't submitted over them", async () => {
+  const calls = drawPage(page, {
+    path,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => held({ prefill: { dd_title_doc: true } }),
+      "PATCH /app/tasks/t-dd/draft": () => problem(409, null, "draft_changed"),
+      "POST /app/tasks/t-dd/submit": () => problem(500),
+    },
+  });
+  const user = userEvent.setup();
+  await user.click((await titleClear()).getByRole("radio", { name: "No" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText("These answers changed elsewhere")).toBeDefined();
+  for (const g of screen.getAllByRole("radiogroup")) await user.click(within(g).getAllByRole("radio")[0] as HTMLElement);
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(calls.filter((r) => r.url.endsWith("/submit"))).toHaveLength(0);
+  expect(screen.getByRole("button", { name: "Reload" })).toBeDefined();
+});
+
 test("Release saves what was typed first; the step's answers then open again on Take", async () => {
   let now: object = held();
   const order: string[] = [];
