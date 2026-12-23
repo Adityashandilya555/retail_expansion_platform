@@ -72,7 +72,9 @@ export type LayoutManifest = {
   regions: { key: string; description: string; max?: number }[];
 };
 /** Only non-empty regions are passed. */
-export type LayoutProps = { regions: Partial<Record<string, ReactNode>> };
+/** `regions`: each non-empty region drawn; `placed`: the names of the blocks in each, in order (the case layout opens
+ * the tab holding `case_comments` when a link names a comment). */
+export type LayoutProps = { regions: Partial<Record<string, ReactNode>>; placed?: Partial<Record<string, string[]>> };
 export type LayoutEntry = { manifest: LayoutManifest; Layout: ComponentType<LayoutProps> };
 
 /** Every block the shell can draw (task_inbox #30; the case blocks #92; kpi_strip, case_activity #94; batch 2, S2-12). */

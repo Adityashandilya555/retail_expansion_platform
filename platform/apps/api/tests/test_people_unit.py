@@ -149,7 +149,11 @@ class _Conn:
 
     async def execute(self, statement: Any, _params: Any = None) -> Any:
         self.sql.append(str(statement))
-        return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: self.held))
+        return _Rows([SimpleNamespace(role=r, region=None) for r in self.held])
+
+
+class _Rows(list[Any]):
+    """The held roles, as `select role, region` rows (#510)."""
 
 
 def test_set_roles_refuses_a_role_not_in_the_active_release(

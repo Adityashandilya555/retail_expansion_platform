@@ -1545,8 +1545,9 @@ def may_open(
     assignee = task.get("assignee")
     if assignee == str(me.id):
         return True
-    if task.get("owner") == str(me.id):  # asked a colleague: theirs again once it is resolved
-        return task.get("delegationState") != "PENDING"
+    if task.get("owner") == str(me.id) and task.get("delegationState") == "PENDING":
+        return False  # asked a colleague: theirs to read until the answer hands it back (#553:
+        # once resolved the owner is no one's claim to a step another person holds)
     if candidates & me.groups or str(me.id) in candidate_users:
         return assignee is None
     departments = {g.partition("__L")[0] for g in candidates}
@@ -1576,7 +1577,8 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     editable = may_open(
         me, task, candidates, stage["department"] if stage else None, candidate_users
     )
-    if not editable and task.get("owner") != str(user_id):
+    asking = task.get("owner") == str(user_id) and task.get("delegationState") == "PENDING"
+    if not editable and not asking:
         # one they may submit is theirs; one they may only read needs its case in their scope
         # (#56), here so that every route opening a task (read, files, reassign) checks it
         from zm_api import cases  # cases imports this module
@@ -2142,6 +2144,7 @@ async def submit(
     from zm_api import missing_details  # it reads this module
 
     await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow)  # #424
+    await refuse_if_unsaved(ctx, view.case.id, task_id)  # issue 446
     key = view.form_key
     merged, outcome, comment, uploads = await check(
         ctx, view, user_id, values, outcome, comment, reason
@@ -2244,7 +2247,50 @@ async def submit(
             raise Conflict("Someone else has taken this task") from e
         raise
     await _set_status(ctx, sub.id, "completed")
-    return await commit(ctx, sub.id)
+    try:
+        return await commit(ctx, sub.id)
+    except Exception:
+        # issue 446: the engine took the step, so the submitter's part is done; the reconciler
+        # writes the values, and the case's other steps wait for them (`refuse_if_unsaved`).
+        # Logged once here.
+        _log.exception(
+            "couldn't save the details of case %s after the engine took the step",
+            view.case.code,
+            extra={"client": ctx.client.slug},
+        )
+        return replace(sub, status="completed")
+
+
+UNSAVED = "The previous step's details are still being saved"
+TAKEN = "Taken; its details are being saved"
+STUCK_AFTER = 3
+"""Failed reconciler passes after which a save shows on Needs attention (issue 446): about 6
+minutes."""
+
+
+async def unsaved(ctx: ClientContext, case_id: UUID, task_id: str) -> bool:
+    """True while a step of the case was taken by the engine but its values aren't written, or
+    another step than `task_id` may have been: the engine gave no clear answer to its submit
+    (`pending` with an error), and the reconciler hasn't settled it yet. A `pending` one without
+    an error is being submitted right now, and holds up nobody."""
+    async with ctx.db.connect() as conn:
+        return (
+            await conn.execute(
+                text(
+                    "select exists (select 1 from app.submissions"
+                    " where case_id = :c and (status = 'completed' or (status = 'pending'"
+                    " and last_error is not null and operaton_task_id <> :t)))"
+                ),
+                {"c": case_id, "t": task_id},
+            )
+        ).scalar_one()
+
+
+async def refuse_if_unsaved(ctx: ClientContext, case_id: UUID, task_id: str) -> None:
+    """409 while a step of the case is unsaved (issue 446): the next one would read none of its
+    values. Every step of the case waits, not only the ones reading those fields."""
+    if await unsaved(ctx, case_id, task_id):
+        raise Conflict(UNSAVED)
 
 
 async def _clashes_to_accept(
@@ -2369,7 +2415,11 @@ async def check(
 
 
 def _claimed(e: ApiError) -> bool:
-    return isinstance(e, OperatonError) and e.upstream_type == "TaskAlreadyClaimedException"
+    """Someone else took the task first: Operaton's own refusal, or (#553) the optimistic lock
+    that the loser of two claims at the same moment hits instead."""
+    return isinstance(e, OperatonError) and (
+        e.upstream_type == "TaskAlreadyClaimedException" or e.locked
+    )
 
 
 def refused(e: ApiError) -> bool:
@@ -2430,8 +2480,7 @@ async def _reconcile_one(ctx: ClientContext, sub: Submission) -> str:
     (submissions_one_per_task), so a completed task with this one still live was completed by
     it."""
     if sub.status == "completed":  # Operaton took it: only the values are missing
-        await commit(ctx, sub.id)
-        return "committed"
+        return await _commit_counted(ctx, sub)
     try:
         task: Json | None = await ctx.operaton.get_task(sub.operaton_task_id)
     except NotFound:
@@ -2439,8 +2488,10 @@ async def _reconcile_one(ctx: ClientContext, sub: Submission) -> str:
     if task is None:
         history = await ctx.operaton.history_task(sub.operaton_task_id)
         if history and history[0].get("endTime") and history[0].get("deleteReason") == "completed":
-            await commit(ctx, sub.id)  # Operaton has it: write the values, don't complete again
-            return "committed"
+            # Operaton has it: write the values, don't complete again; `completed` until they
+            # are, so the case's other steps wait for them (issue 446)
+            await _set_status(ctx, sub.id, "completed")
+            return await _commit_counted(ctx, sub)
         return await _fail(ctx, sub, "the task ended without this submission")
     if sub.attempts >= 1:
         return await _fail(ctx, sub, "the task is still open after a retried completion")
@@ -2457,8 +2508,101 @@ async def _reconcile_one(ctx: ClientContext, sub: Submission) -> str:
             return await _fail(ctx, sub, f"retry refused: {_reason(e)}")
         return "retried"  # no clear answer again: the next pass reads the task's history
     await _set_status(ctx, sub.id, "completed")
-    await commit(ctx, sub.id)
+    return await _commit_counted(ctx, sub)
+
+
+async def _commit_counted(ctx: ClientContext, sub: Submission) -> str:
+    """`commit`, counting a failure on the submission (issue 446): `committed`, or `commit_failed`
+    logged at error level with the case code and how many passes failed so far."""
+    try:
+        await commit(ctx, sub.id)
+    except Exception as e:
+        code, passes = await _count_commit_failure(ctx, sub.id, _commit_error(e))
+        _log.error(
+            "couldn't save the details of case %s, pass %s",
+            code,
+            passes,
+            exc_info=True,
+            extra={"client": ctx.client.slug, "case": code, "passes": passes},
+        )
+        return "commit_failed"
     return "committed"
+
+
+def _commit_error(e: Exception) -> str:
+    """What failed, for the owner on Needs attention: the driver error's class and the constraint
+    it broke. Never its message, which can quote the client's values (Postgres' "Failing row
+    contains (…)", asyncpg's "invalid input for query argument $3: '…'")."""
+    orig: BaseException | None = getattr(e, "orig", None)
+    # SQLAlchemy's asyncpg adapter wraps the driver's own error, which names the constraint
+    cause = e if orig is None else orig.__cause__ or orig
+    constraint = getattr(cause, "constraint_name", None)
+    return type(cause).__name__ + (f" ({constraint})" if constraint else "")
+
+
+async def _count_commit_failure(
+    ctx: ClientContext, submission_id: UUID, error: str
+) -> tuple[str | None, int]:
+    """One more failed commit of the submission: (its case's code, the failures so far). Moves
+    its `updated_at`, so the next pass tries it once the reconciler's age has passed again."""
+    async with ctx.db.begin() as conn:
+        row = (
+            await conn.execute(
+                text(
+                    "update app.submissions s set commit_failures = s.commit_failures + 1,"
+                    " last_error = :e, updated_at = now() from app.cases c"
+                    " where s.id = :id and c.id = s.case_id returning c.code, s.commit_failures"
+                ),
+                {"id": submission_id, "e": error},
+            )
+        ).one_or_none()
+    return (row.code, row.commit_failures) if row else (None, 0)
+
+
+@dataclass(frozen=True)
+class Unsaved:
+    """A submission the engine took whose values failed to save `STUCK_AFTER` times or more."""
+
+    id: UUID
+    case_code: str
+    flow: str
+    release_version: int
+    task_def_key: str
+    since: datetime
+    last_error: str | None
+
+
+async def stuck_saves(ctx: ClientContext) -> list[Unsaved]:
+    """Needs attention's unsaved steps (issue 446), the oldest first."""
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "select s.id, c.code as case_code, c.flow_key as flow, s.release_version,"
+                " s.task_def_key, s.created_at as since, s.last_error"
+                " from app.submissions s join app.cases c on c.id = s.case_id"
+                " where s.status = 'completed' and s.commit_failures >= :n"
+                " order by s.created_at, s.id"
+            ),
+            {"n": STUCK_AFTER},
+        )
+        return [Unsaved(**r) for r in rows.mappings()]
+
+
+async def retry_commit(ctx: ClientContext, submission_id: str) -> bool:
+    """Retry from Needs attention (issue 446): one more `commit` of a stuck save, now. False: no
+    submission of this id is waiting to be saved (it is an incident's, or another Retry or the
+    reconciler saved it); 409 when it fails again, counted and logged like a reconciler pass."""
+    try:
+        sid = UUID(submission_id)
+    except ValueError:
+        return False
+    async with ctx.db.connect() as conn:
+        sub = await _submission(conn, "id = :v", sid)
+    if sub is None or sub.status != "completed":
+        return False
+    if await _commit_counted(ctx, sub) != "committed":
+        raise Conflict("Its details still couldn't be saved; it stays on this list")
+    return True
 
 
 async def reconcile(

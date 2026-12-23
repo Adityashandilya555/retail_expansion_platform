@@ -46,6 +46,8 @@ class Step:
     ids: list[str]
     rules: dict[str, str] = field(default_factory=dict)
     """Each rule table's name by key (#228), for a rule approver's name."""
+    roles: dict[str, str] = field(default_factory=dict)
+    """Each role's name by key (issue 509), for a role approver's name."""
 
     @property
     def approval(self) -> dict[str, Any]:
@@ -74,7 +76,8 @@ def step_of(workflow: Mapping[str, Any], task_def_key: str) -> Step | None:
         if t["id"] == base and t.get("approval"):
             ids = step_ids(t)
             rules = {k: r["name"] for k, r in (workflow.get("rules") or {}).items()}
-            return Step(t, stage_tasks, ids, rules) if task_def_key in ids else None
+            roles = {r["key"]: r["name"] for r in workflow["org"].get("roles") or []}
+            return Step(t, stage_tasks, ids, rules, roles) if task_def_key in ids else None
     return None
 
 
@@ -123,6 +126,7 @@ def approver_name(
     names: Mapping[str, str],
     fields: Mapping[str, str],
     rules: Mapping[str, str] | None = None,
+    roles: Mapping[str, str] | None = None,
 ) -> str:
     a = policy.approver(link)
     if "manager_of" in a:  # issue 256
@@ -142,6 +146,8 @@ def approver_name(
         return "One level above the initiator" if up == 1 else f"{up} levels above the initiator"
     if "rule" in a:  # issue 228: the group a rule table gave
         return f"Chosen by {(rules or {}).get(a['rule'], a['rule'])}"
+    if "role" in a:  # issue 509
+        return (roles or {}).get(a["role"], a["role"])
     return fields.get(a["from_field"], a["from_field"])
 
 
@@ -215,7 +221,7 @@ def chain(
             status = "skipped"
         out.append(
             Link(
-                name=approver_name(link, names or {}, fields or {}, step.rules),
+                name=approver_name(link, names or {}, fields or {}, step.rules, step.roles),
                 department=fixed["department"] if fixed else None,
                 department_name=(names or {}).get(fixed["department"]) if fixed else None,
                 level=fixed["level"] if fixed else None,

@@ -65,7 +65,11 @@ def test_one_batch_creates_five_departments_levels_roles_and_a_form_and_one_undo
     keys = ["stores", "procurement", "quality", "security", "training"]
     ops = [op("add_department", key=k, name=k.title(), levels=["Executive"]) for k in keys]
     ops += [op("set_levels", department=k, levels=ladder("Executive", "Head")) for k in keys]
-    ops += [op("add_role", key=f"{k}_lead", name=f"{k.title()} lead", department=k) for k in keys]
+    rest: Doc = {"sees": None, "may": [], "read_only": False}
+    ops += [
+        op("add_role", key=f"{k}_lead", name=f"{k.title()} lead", department=k, **rest)
+        for k in keys
+    ]
     ops += [
         op(
             "add_stage",
@@ -116,7 +120,7 @@ def test_a_batch_that_removes_a_level_someone_holds_is_refused_and_nothing_chang
     before = copy.deepcopy(held.doc)
     result = run(
         held,
-        op("add_role", key="auditor", name="Auditor"),
+        op("add_role", key="auditor", name="Auditor", sees=None, may=[], read_only=False),
         op("set_levels", department="audit", levels=ladder("Auditor", "Lead")),
     )
     assert result["ok"] is False

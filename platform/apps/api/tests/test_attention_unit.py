@@ -5,6 +5,7 @@ import asyncio
 import json
 import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -127,8 +128,16 @@ def ctx(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> Any:
     async def workflows(conn: Any, versions: Any) -> dict[int, Any]:
         return {v: WORKFLOW for v in versions}
 
+    async def no_stuck_saves(ctx: Any) -> list[tasks.Unsaved]:
+        return []
+
+    async def not_a_save(ctx: Any, submission_id: str) -> bool:
+        return False
+
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)
     monkeypatch.setattr(tasks, "_workflows", workflows)
+    monkeypatch.setattr(tasks, "stuck_saves", no_stuck_saves)  # issue 446: tested below
+    monkeypatch.setattr(tasks, "retry_commit", not_a_save)
 
     @asynccontextmanager
     async def connect() -> Any:
@@ -244,6 +253,63 @@ def test_a_held_case_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(Conflict, match="on hold"):
         asyncio.run(attention.retry(ctx(engine, monkeypatch), "i1", "the owner"))
     assert engine.puts == []
+
+
+# --- details that weren't saved (issue 446) -------------------------------------------------------
+
+
+def stuck(at: str) -> tasks.Unsaved:
+    return tasks.Unsaved(
+        id=uuid.uuid4(),
+        case_code="MX-0003",
+        flow="launch",
+        release_version=1,
+        task_def_key="bd_task__appr_bd_L2",
+        since=datetime.fromisoformat(f"2026-12-13T{at}:00+00:00"),
+        last_error="IntegrityError: duplicate key value",
+    )
+
+
+def test_a_stuck_save_is_listed_with_the_incidents_for_both_audiences(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    c = ctx(Engine([incident("i1", "main-1", "call_legal", "09:00")]), monkeypatch)
+    save = stuck("08:30")
+
+    async def stuck_saves(ctx: Any) -> list[tasks.Unsaved]:
+        return [save]
+
+    monkeypatch.setattr(tasks, "stuck_saves", stuck_saves)
+    owner = listed(c, owner=True)
+    assert [(i.id, i.kind, i.case_code, i.stage, i.step) for i in owner] == [
+        (str(save.id), "unsaved", "MX-0003", "BD", "Find a site"),  # the longest wait first
+        ("i1", "incident", "MX-0001", "Legal", None),
+    ]
+    assert owner[0].message == "IntegrityError: duplicate key value"  # the owner reads why
+    admin = listed(c, owner=False)
+    assert admin[0].kind == "unsaved" and admin[0].message == attention.UNSAVED
+    # nothing failed in the engine: the stuck save is still listed
+    quiet = ctx(Engine([]), monkeypatch)
+    monkeypatch.setattr(tasks, "stuck_saves", stuck_saves)
+    assert [i.kind for i in listed(quiet, owner=False)] == ["unsaved"]
+
+
+def test_retry_saves_a_stuck_save_without_asking_the_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = Engine([incident("i1", "main-1", "call_legal", "08:00")])
+    c = ctx(engine, monkeypatch)
+    saved: list[str] = []
+
+    async def retry_commit(ctx: Any, submission_id: str) -> bool:
+        saved.append(submission_id)
+        return submission_id == "s1"
+
+    monkeypatch.setattr(tasks, "retry_commit", retry_commit)
+    asyncio.run(attention.retry(c, "s1", "the owner"))
+    assert saved == ["s1"] and engine.puts == []
+    asyncio.run(attention.retry(c, "i1", "the owner"))  # not a save: the incident's retry
+    assert engine.puts == [("job/job-i1/retries", {"retries": 1, "dueDate": None})]
 
 
 # --- "Do it by hand" (#245) ----------------------------------------------------------------------

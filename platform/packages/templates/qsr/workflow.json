@@ -1,5 +1,5 @@
 {
-  "schema_version": 6,
+  "schema_version": 7,
   "brief": {
     "items": [
       {"id": "case", "part": "objects", "ask": "What is a case, and what names it?", "state": "default", "answer": "One store to open, named by the store's name."},

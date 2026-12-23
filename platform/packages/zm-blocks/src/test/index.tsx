@@ -4,6 +4,7 @@
 import { createApiClient, type ApiClient, type components } from "@zm/api-client";
 import { sampleDdChecklist } from "@zm/forms/samples";
 import caseActivityManifest from "../../blocks/case_activity/manifest.json";
+import caseCommentsManifest from "../../blocks/case_comments/manifest.json";
 import caseFieldsManifest from "../../blocks/case_fields/manifest.json";
 import caseHeaderManifest from "../../blocks/case_header/manifest.json";
 import caseTableManifest from "../../blocks/case_table/manifest.json";
@@ -152,6 +153,7 @@ export const testBlocks: BlockRegistry = {
   case_fields: { 1: standIn(caseFieldsManifest) },
   case_tasks: { 1: standIn(caseTasksManifest) },
   case_activity: { 1: standIn(caseActivityManifest) },
+  case_comments: { 1: standIn(caseCommentsManifest) },
   kpi_strip: { 1: standIn(kpiStripManifest) },
   kpi_tile: { 1: stub("kpi_tile", ["hero"]) },
 };
@@ -270,6 +272,7 @@ export const sampleTask: TaskDetail = {
   },
   editable: true,
   clashes: [],
+  saving: false,
   form: { schema: sampleDdChecklist, layout: sampleDdChecklist["x-zm-layout"] ?? [] },
   show: { loi_file: { name: "loi-mx-0001.pdf" } },
   show_labels: { loi_file: "Signed LOI" },
