@@ -49,6 +49,7 @@ CASE_TABLES = (
     "comments",
     "value_corrections",
     "task_delegations",
+    "step_drafts",
     "task_reassignments",
     "files",
     "case_values",

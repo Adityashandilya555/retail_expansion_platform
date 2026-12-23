@@ -37,7 +37,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import text
 
-from zm_api import cases, tasks
+from zm_api import cases, step_drafts, tasks
 from zm_api.context import ClientContext, ClientCtx, UserId, client_router
 from zm_api.errors import (
     BadRequest,
@@ -380,8 +380,8 @@ async def download(
 ) -> tuple[str, datetime]:
     """A signed URL for a confirmed file, if the user may see its case (its scope, #56) and its
     field: a field every section of which is hidden from the user is 404. A file nothing has
-    committed yet (no version) is only its uploader's. Only a pdf / png / jpg is served inline;
-    anything else always downloads."""
+    committed yet (no version) is its uploader's, and theirs who see the draft it is saved in.
+    Only a pdf / png / jpg is served inline; anything else always downloads."""
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
         row = (
@@ -402,6 +402,10 @@ async def download(
         hidden = await tasks.hidden_now(conn, row.workflow if row else None, me.levels)
     # a comment's attachment is the case's once a comment lists it; before that, its uploader's
     shared = row is not None and row.task_def_key == COMMENT and row.attached
+    loose = row is not None and row.version is None and row.task_def_key != COMMENT
+    if loose and row.case_id is not None and row.uploaded_by != user_id:
+        # issue 478: saved in an open step's draft, it is also whoever's sees that draft
+        shared = await step_drafts.may_read_file(ctx, user_id, row.key)
     if (
         row is None
         or (row.version is None and not shared and row.uploaded_by != user_id)

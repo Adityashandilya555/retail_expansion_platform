@@ -1827,6 +1827,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/tasks/{task_id}/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Save Draft
+         * @description Save the answers of the step I hold, as far as they go: they stay with the step whoever
+         *     holds it next, and count for nothing until it is submitted. Only the changed fields, with the
+         *     `version` last read: 409 `draft_changed` when someone saved in between (read the task again),
+         *     409 while nobody or someone else holds the step.
+         */
+        patch: operations["save_draft_app_tasks__task_id__draft_patch"];
+        trace?: never;
+    };
     "/app/tasks/{task_id}/escalate": {
         parameters: {
             query?: never;
@@ -5323,6 +5346,21 @@ export interface components {
             /** @description Null when unchanged. */
             theme: components["schemas"]["ValueChange"] | null;
         };
+        /** DraftFileOut */
+        DraftFileOut: {
+            /** Field */
+            field: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description For `GET /app/files/{id}/download`.
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Uploaded By Name */
+            uploaded_by_name: string;
+        };
         /** DraftOut */
         DraftOut: {
             /**
@@ -8025,6 +8063,21 @@ export interface components {
             /** Text */
             text: string;
         };
+        /** SavedFieldOut */
+        SavedFieldOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * By
+             * Format: uuid
+             */
+            by: string;
+            /** By Name */
+            by_name: string;
+        };
         /** SecretIn */
         SecretIn: {
             /**
@@ -8360,6 +8413,51 @@ export interface components {
              */
             stages: string[];
         };
+        /** StepDraftIn */
+        StepDraftIn: {
+            /**
+             * Values
+             * @description The fields that changed since the last save; null clears one. A field left out keeps what was
+             *     saved.
+             */
+            values: {
+                [key: string]: unknown;
+            };
+            /**
+             * Version
+             * @description The draft's version this save is based on; 0 when nothing was saved yet.
+             */
+            version: number;
+        };
+        /** StepDraftOut */
+        StepDraftOut: {
+            /**
+             * Fields
+             * @description Who saved each field last, and when.
+             */
+            fields: {
+                [key: string]: components["schemas"]["SavedFieldOut"];
+            };
+            /**
+             * Files
+             * @description The draft's uploads nobody has submitted yet.
+             */
+            files: components["schemas"]["DraftFileOut"][];
+            /** Saved At */
+            saved_at: string | null;
+            /** Saved By Name */
+            saved_by_name: string | null;
+            /**
+             * Version
+             * @description Send it with the next save; another save in between makes that one 409.
+             */
+            version: number;
+            /**
+             * Visible
+             * @description False: answers are saved, and taking the step shows them.
+             */
+            visible: boolean;
+        };
         /** StepOut */
         StepOut: {
             /** Attempts */
@@ -8482,6 +8580,11 @@ export interface components {
              *     (S3-34); the form is prefilled from the answers.
              */
             delegation?: components["schemas"]["DelegationOut"] | null;
+            /**
+             * @description The answers saved for this step so far (issue 478), when the user may know of them; the form
+             *     is prefilled from them.
+             */
+            draft?: components["schemas"]["StepDraftOut"] | null;
             /**
              * Editable
              * @description False when the user may only read the task (level 2+ in its department).
@@ -12393,6 +12496,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HeldOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    save_draft_app_tasks__task_id__draft_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StepDraftIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepDraftOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

@@ -521,6 +521,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         False,
     ),
     (
+        "set_draft_visibility",
+        {"flow": "store_launch", "task": "bd_upload_loi", "visible_to": "step_group"},
+        lambda d: task(d, "bd_upload_loi")["draft_visible_to"],
+        "step_group",
+    ),
+    (
         "set_statuses",
         {
             "flow": "store_launch",
@@ -3269,6 +3275,18 @@ def test_set_delegable(held: SimpleNamespace) -> None:
         held, "set_delegable", sent("set_delegable", {**args, "flow": "vendor_onboarding"})
     )
     assert wrong["ok"] is False and "No task" in wrong["summary"]
+
+
+def test_set_draft_visibility(held: SimpleNamespace) -> None:
+    """Issue 478: the default, only the holder, isn't written."""
+    args = {"flow": "store_launch", "task": "bd_upload_loi", "visible_to": "holder_and_supervisors"}
+    done = call(held, "set_draft_visibility", sent("set_draft_visibility", args))
+    assert done["ok"], done
+    assert task(held.doc, "bd_upload_loi")["draft_visible_to"] == "holder_and_supervisors"
+    holder = sent("set_draft_visibility", {**args, "visible_to": "holder"})
+    assert call(held, "set_draft_visibility", holder)["ok"]
+    assert "draft_visible_to" not in task(held.doc, "bd_upload_loi")
+    assert call(held, "set_draft_visibility", holder)["summary"] == "Nothing changed"
 
 
 def two_flows_with_kyc(held: SimpleNamespace) -> None:

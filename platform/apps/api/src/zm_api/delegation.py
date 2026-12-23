@@ -30,7 +30,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, notifications, reassign, releases, tasks
+from zm_api import approvals, notifications, reassign, releases, step_drafts, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -345,6 +345,7 @@ async def submit_as_delegate(
     )
     async with ctx.db.begin() as conn:  # first: a failed resolve leaves them to send again
         await conn.execute(save, {"v": merged, "id": waiting.id})
+        await step_drafts.add_answer(conn, view, user_id, merged)  # issue 478: outlives the ask
     await ctx.operaton.resolve(task_id)
     async with ctx.db.begin() as conn:
         await _resolved(conn, waiting.id)

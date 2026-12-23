@@ -35,6 +35,9 @@ export type ZmFormProps = {
   /** Gets values that passed the schema (unanswered fields left out), and a rejection's reason on an approval step;
    * resolves with the API's 422 errors, if any. */
   onSubmit: (values: Values, extra?: { reason?: string }) => Promise<FieldError[] | undefined> | Promise<void>;
+  /** Each time an answer changes: the form as it stands and as it was before, unchecked, numbers as numbers (issue 478's
+   * saved answers). The first call's `before` is what the form opened with. */
+  onChange?: (values: Values, before: Values) => void;
   /** On an approval step (task detail's `approval`, S2-11): its outcomes draw as the ApprovalBar, with these reasons. */
   approval?: ApprovalChoices;
   /** How `document` fields upload and list their files (#51); without it they say uploads aren't available. */
@@ -56,6 +59,10 @@ export type People = { department: string | null; people: Person[] };
 const isReject = (id: string) => id === "reject";
 
 const answered = (values: Values) => Object.fromEntries(Object.entries(values).filter(([, v]) => v !== "" && v !== null && v !== undefined));
+
+/** NumberInput keeps in-between input ("1.", "0.50", "-") as a string; a lone "-" stays one for Ajv to report. */
+const withNumbers = (props: FormSchema["properties"], values: Values) =>
+  Object.fromEntries(Object.entries(values).map(([k, v]) => [k, typeof v === "string" && v !== "" && props[k]?.type === "number" && Number.isFinite(Number(v)) ? Number(v) : v]));
 
 /** `/field/sub` → `field` */
 const fieldOf = (path: string) => (path.split("/")[1] ?? "").replaceAll("~1", "/").replaceAll("~0", "~");
@@ -351,7 +358,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
 }
 
 /** A compiled form (#19): sections → rows → a 12-column grid (one column on phones), outcomes as buttons, Ajv checks before `onSubmit`. */
-export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, files, loadPeople, loadPicks, approval, submitLabel = "Submit" }: ZmFormProps) {
+export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, onChange, files, loadPeople, loadPicks, approval, submitLabel = "Submit" }: ZmFormProps) {
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
   // a line items list with no value yet starts from its template rows (a seed comes in `values`, S2-12)
@@ -365,6 +372,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
       ),
       ...values,
     },
+    onValuesChange: (now, before) => onChange?.(withNumbers(schema.properties, now), withNumbers(schema.properties, before)),
   });
   const [pending, setPending] = useState<string | null>(null);
   // `pending` reaches the DOM a render later; this catches a second Enter/click in the same tick.
@@ -420,9 +428,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
     try {
       // everything after `busy` is set runs in here, so `finally` always clears it
       // a field its rule hides is cleared: a stale value never drives a route
-      const data = answered(visibleValues(schema, { ...form.getValues(), ...(outcomeKey && outcome && { [outcomeKey]: outcome }) }));
-      // NumberInput keeps in-between input ("1.", "0.50", "-") as a string; a lone "-" stays one for Ajv to report.
-      for (const [k, v] of Object.entries(data)) if (typeof v === "string" && props[k]?.type === "number" && Number.isFinite(Number(v))) data[k] = Number(v);
+      const data = withNumbers(props, answered(visibleValues(schema, { ...form.getValues(), ...(outcomeKey && outcome && { [outcomeKey]: outcome }) })));
       // an optional line items field left as its template rows is unanswered, not a list of blank amounts
       for (const [k, f] of Object.entries(props)) {
         if (f["x-zm-type"] === "line_items" && !required.has(k) && k in data) data[k] = untouchedRowsDropped(f, data[k]);

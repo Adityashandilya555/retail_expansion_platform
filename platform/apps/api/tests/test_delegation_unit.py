@@ -141,7 +141,9 @@ def view(
             "assignee": str(assignee) if assignee else None,
         },
         case=SimpleNamespace(id=uuid.uuid4(), code="SP-0001", flow="spend"),
-        release=SimpleNamespace(workflow=approval_workflow()),
+        release=SimpleNamespace(
+            workflow=approval_workflow(), forms={key: {"schema": {"properties": {"note": {}}}}}
+        ),
         me=SimpleNamespace(id=me, levels=levels or {"finance": 1}, roles=frozenset()),
         editable=editable,
         read_only_reason=reason,
@@ -435,6 +437,8 @@ def test_delegate_submit_resolves_and_owner_submit_completes(
     row = db.ran("insert into app.task_delegations")[0]
     assert (row["o"], row["d"], row["kind"], row["r"]) == (ASHA, BOB, "ask", "please check")
 
+    db.answer("insert into app.step_drafts", [SimpleNamespace(version=1)])
+
     # while it is with Bob, Asha is refused and Bob's submit is the delegate's
     pending = waiting()
     db.answer("resolved_at is null order by id", [pending])
@@ -456,6 +460,8 @@ def test_delegate_submit_resolves_and_owner_submit_completes(
         "id": 7,
     }
     assert db.ran("set resolved_at = now()") == [{"id": 7}]
+    (draft,) = db.ran("insert into app.step_drafts")  # issue 478: the next holder has it too
+    assert draft["v"]["note"] == "ok" and draft["s"]["note"]["by"] == str(BOB)
     assert not db.ran("insert into app.case_values")  # nothing is booked
     # the task is Asha's again: her submit meets no refusal
     tasks.refuse_if_with_another(view(assignee=ASHA, me=ASHA, name="Asha"), ASHA)
@@ -499,6 +505,7 @@ def test_a_failed_resolve_keeps_the_answers_to_send_again(
     pending = waiting()
     db = Db()
     db.answer("resolved_at is null order by id", [pending])
+    db.answer("insert into app.step_drafts", [SimpleNamespace(version=1)])
     engine = Engine(fail={"resolve": OperatonError("resolve", 500, None)})
 
     async def check(*_: Any) -> tuple:

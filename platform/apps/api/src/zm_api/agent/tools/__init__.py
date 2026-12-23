@@ -602,6 +602,14 @@ class Delegable(_Edit):
     """False: nobody may ask a colleague to help with this step."""
 
 
+class DraftVisibility(_Edit):
+    flow: str
+    task: str
+    visible_to: Literal["holder", "holder_and_supervisors", "step_group"]
+    """`holder`: only whoever holds the step (the default); `holder_and_supervisors`: also those who
+    may reassign it; `step_group`: also the people the step is offered to."""
+
+
 class Statuses(_Edit):
     flow: str
     statuses: list[StatusDef]
@@ -2547,18 +2555,30 @@ def remove_event(doc: Doc, a: EventRef) -> Patch:
     return [{"op": "remove", "path": at}]
 
 
-def set_delegable(doc: Doc, a: Delegable) -> Patch:
-    fi = _flow(doc, a.flow)
+def _task_of(doc: Doc, flow: str, task_id: str) -> tuple[str, dict[str, Any]]:
+    fi = _flow(doc, flow)
     prefixes = (_ptr("flows", fi) + "/",) + tuple(  # its own tasks and those of its sub-flows
         _ptr("subflows", e["use"]) + "/" for e in doc["flows"][fi]["stages"] if "use" in e
     )
-    found = next(((at, t) for at, t in _tasks(doc) if t["id"] == a.task), None)
+    found = next(((at, t) for at, t in _tasks(doc) if t["id"] == task_id), None)
     if found is None or not found[0].startswith(prefixes):
-        raise NotFound(f"No task '{a.task}' in flow '{a.flow}'")
-    at, task = found
+        raise NotFound(f"No task '{task_id}' in flow '{flow}'")
+    return found
+
+
+def set_delegable(doc: Doc, a: Delegable) -> Patch:
+    at, task = _task_of(doc, a.flow, a.task)
     if a.delegable:  # the default: the member goes
         return [{"op": "remove", "path": f"{at}/delegable"}] if "delegable" in task else []
     return [{"op": "add", "path": f"{at}/delegable", "value": False}]
+
+
+def set_draft_visibility(doc: Doc, a: DraftVisibility) -> Patch:
+    at, task = _task_of(doc, a.flow, a.task)
+    path = f"{at}/draft_visible_to"
+    if a.visible_to == "holder":  # the default: the member goes
+        return [{"op": "remove", "path": path}] if "draft_visible_to" in task else []
+    return [{"op": "add", "path": path, "value": a.visible_to}]
 
 
 def _subflow(doc: Doc, key: str) -> str:
@@ -5328,6 +5348,14 @@ TOOLS: dict[str, Tool] = {
         Delegable,
         edit=set_delegable,
         summary=lambda a: f"Task {a.task} {'can' if a.delegable else 'cannot'} be delegated",
+        strict=False,
+    ),
+    "set_draft_visibility": Tool(
+        "Set who sees the answers saved on one task before it is submitted (only its holder by"
+        " default).",
+        DraftVisibility,
+        edit=set_draft_visibility,
+        summary=lambda a: f"Saved answers of {a.task} visible to: {a.visible_to}",
         strict=False,
     ),
     "set_performer": Tool(

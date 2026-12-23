@@ -3763,6 +3763,36 @@
         "title": "DraftDiff",
         "type": "object"
       },
+      "DraftFileOut": {
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "id": {
+            "description": "For `GET /app/files/{id}/download`.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "uploaded_by_name": {
+            "title": "Uploaded By Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "field",
+          "name",
+          "uploaded_by_name"
+        ],
+        "title": "DraftFileOut",
+        "type": "object"
+      },
       "DraftOut": {
         "properties": {
           "base_version": {
@@ -10377,6 +10407,31 @@
         "title": "Said",
         "type": "object"
       },
+      "SavedFieldOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "format": "uuid",
+            "title": "By",
+            "type": "string"
+          },
+          "by_name": {
+            "title": "By Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "by",
+          "by_name",
+          "at"
+        ],
+        "title": "SavedFieldOut",
+        "type": "object"
+      },
       "SecretIn": {
         "additionalProperties": false,
         "properties": {
@@ -11165,6 +11220,91 @@
         "title": "StatusMap",
         "type": "object"
       },
+      "StepDraftIn": {
+        "properties": {
+          "values": {
+            "additionalProperties": true,
+            "description": "The fields that changed since the last save; null clears one. A field left out keeps what was\nsaved.",
+            "title": "Values",
+            "type": "object"
+          },
+          "version": {
+            "description": "The draft's version this save is based on; 0 when nothing was saved yet.",
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "values",
+          "version"
+        ],
+        "title": "StepDraftIn",
+        "type": "object"
+      },
+      "StepDraftOut": {
+        "properties": {
+          "fields": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SavedFieldOut"
+            },
+            "description": "Who saved each field last, and when.",
+            "title": "Fields",
+            "type": "object"
+          },
+          "files": {
+            "description": "The draft's uploads nobody has submitted yet.",
+            "items": {
+              "$ref": "#/components/schemas/DraftFileOut"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "saved_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved At"
+          },
+          "saved_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved By Name"
+          },
+          "version": {
+            "description": "Send it with the next save; another save in between makes that one 409.",
+            "title": "Version",
+            "type": "integer"
+          },
+          "visible": {
+            "description": "False: answers are saved, and taking the step shows them.",
+            "title": "Visible",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "version",
+          "visible",
+          "saved_at",
+          "saved_by_name",
+          "fields",
+          "files"
+        ],
+        "title": "StepDraftOut",
+        "type": "object"
+      },
       "StepOut": {
         "properties": {
           "attempts": {
@@ -11503,6 +11643,17 @@
               }
             ],
             "description": "The colleague asked about this step and their answers, for whoever asked or was asked\n(S3-34); the form is prefilled from the answers."
+          },
+          "draft": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepDraftOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The answers saved for this step so far (issue 478), when the user may know of them; the form\nis prefilled from them."
           },
           "editable": {
             "description": "False when the user may only read the task (level 2+ in its department).",
@@ -18123,6 +18274,59 @@
           }
         },
         "summary": "Delegate Task",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/{task_id}/draft": {
+      "patch": {
+        "description": "Save the answers of the step I hold, as far as they go: they stay with the step whoever\nholds it next, and count for nothing until it is submitted. Only the changed fields, with the\n`version` last read: 409 `draft_changed` when someone saved in between (read the task again),\n409 while nobody or someone else holds the step.",
+        "operationId": "save_draft_app_tasks__task_id__draft_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StepDraftIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepDraftOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Save Draft",
         "tags": [
           "app"
         ]

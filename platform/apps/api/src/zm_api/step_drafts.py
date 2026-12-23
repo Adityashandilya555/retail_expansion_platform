@@ -1,0 +1,394 @@
+"""Saved answers of an open step (issue 478): one draft per engine task, whoever holds it.
+
+`app.step_drafts` (client vault 0060) holds the form's values so far, who saved each field and when,
+and the storage keys of its files. Taking, releasing, reassigning, asking a colleague and a hold
+change who holds the engine's task, never the draft, so whoever holds the step next goes on from it
+and may submit its files (`app.files.uploaded_by` stays who uploaded each).
+
+- **Save** (`save`): only whoever holds the step. It sends the fields that changed (null clears
+  one) with the version it read; when someone saved in between it is 409 `draft_changed`, and
+  nothing is written. A field left out keeps what was saved, so someone the form hides a section
+  from, or who fills only part of it, never blanks the rest.
+- **A colleague's answer** (`delegation`) goes into the draft too, so it outlives the question.
+- **Who sees it** is the step's `draft_visible_to`: its holder (and whoever asked a colleague), also
+  its supervisors (those who may reassign it), or also the group the step is offered to.
+- **It ends** with the step: the submission's commit, or the storage cleanup once the engine has the
+  task no more (`end_closed`). Until then the cleanup keeps its files.
+
+Nothing in a draft is a case value: rules, KPIs, `show` and the case page read `app.case_values`,
+which only a committed submission writes. An ended draft stays as a record; the table is keyed by
+the engine's task and indexed by (case, step), so a later round of the step can find it.
+"""
+
+import json
+import logging
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import bindparam, text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from zm_api import reassign, tasks
+from zm_api.context import ClientContext
+from zm_api.errors import (
+    Conflict,
+    FieldError,
+    Forbidden,
+    FormInvalid,
+    NotFound,
+    UnprocessableContent,
+)
+
+_log = logging.getLogger("zm_api.step_drafts")
+
+CHANGED = "Someone else saved this step's answers since you opened it. Reload to see them."
+CHANGED_CODE = "draft_changed"
+"""Tells this 409 from the others ("With <name>"): the form offers Reload."""
+MAX_BYTES = 512 * 1024
+"""A draft's values as JSON: far above any form, below what would hurt the vault."""
+
+
+@dataclass(frozen=True)
+class Row:
+    version: int
+    values: dict[str, Any]
+    saved: dict[str, dict[str, str]]
+    files: list[str]
+    updated_at: datetime
+    updated_by: UUID
+
+
+_COLUMNS = "version, values, saved, files, updated_at, updated_by, ended_at"
+
+
+async def _read(conn: AsyncConnection, task_id: str, lock: str = "") -> Any:
+    return (
+        await conn.execute(
+            text(f"select {_COLUMNS} from app.step_drafts where operaton_task_id = :t{lock}"),
+            {"t": task_id},
+        )
+    ).first()
+
+
+def _row(found: Any) -> Row:
+    return Row(
+        found.version,
+        dict(found.values),
+        dict(found.saved),
+        list(found.files),
+        found.updated_at,
+        found.updated_by,
+    )
+
+
+def _merged(
+    before: Row | None, values: Mapping[str, Any], by: UUID, at: datetime
+) -> tuple[dict[str, Any], dict[str, dict[str, str]]]:
+    """The draft's values and who saved each, with `values` over them: only a field whose value
+    changed is `by`'s."""
+    out = dict(before.values) if before else {}
+    saved = dict(before.saved) if before else {}
+    for field, value in values.items():
+        if field in out and out[field] == value:
+            continue
+        if field not in out and value is None:
+            # cleared before any save: remembered, so a value seeded into the form stays cleared
+            out[field] = None
+            continue
+        out[field] = value
+        saved[field] = {"by": str(by), "at": at.isoformat()}
+    return out, saved
+
+
+async def _write(
+    conn: AsyncConnection,
+    view: tasks.TaskView,
+    user_id: UUID,
+    before: Row | None,
+    values: Mapping[str, Any],
+) -> Row:
+    """`values` over the draft read (and locked) as `before`, in the caller's transaction; the same
+    row when nothing changed."""
+    at = datetime.now(UTC)
+    merged, saved = _merged(before, values, user_id, at)
+    if before is not None and merged == before.values:
+        return before
+    if len(json.dumps(merged)) > MAX_BYTES:
+        raise UnprocessableContent("These answers are too long to save")
+    # by the whole form: a file in a section hidden from this user stays the draft's
+    files = sorted(set(tasks._document_keys(view.release.forms[view.form_key], merged)))
+    row = (
+        await conn.execute(
+            text(
+                "insert into app.step_drafts (operaton_task_id, case_id, task_def_key, values,"
+                " saved, files, updated_at, updated_by) values (:t, :c, :k, :v, :s, :f, :at, :by)"
+                " on conflict (operaton_task_id) do nothing returning version"
+                if before is None
+                else "update app.step_drafts set version = version + 1, values = :v, saved = :s,"
+                " files = :f, updated_at = :at, updated_by = :by"
+                " where operaton_task_id = :t returning version"
+            ).bindparams(bindparam("v", type_=JSONB), bindparam("s", type_=JSONB)),
+            {
+                "t": view.task["id"],
+                "v": merged,
+                "s": saved,
+                "f": files,
+                "at": at,
+                "by": user_id,
+                **(
+                    {"c": view.case.id, "k": view.task["taskDefinitionKey"]}
+                    if before is None
+                    else {}
+                ),
+            },
+        )
+    ).first()
+    if row is None:  # the first save of someone else landed between our read and our insert
+        raise Conflict(CHANGED, code=CHANGED_CODE)
+    return Row(row.version, merged, saved, files, at, user_id)
+
+
+async def save(
+    ctx: ClientContext, user_id: UUID, task_id: str, values: Mapping[str, Any], version: int
+) -> "Shown":
+    """Save the changed fields of the step I hold over version `version` of its draft (0: none
+    yet). 409 when nobody holds it, someone else does, or the draft is at another version; 422 for
+    a field the form doesn't have or a file that isn't this step's. The values aren't checked
+    otherwise: a draft may be half an answer, and the submit checks everything."""
+    view = await tasks.open_task(ctx, user_id, task_id)
+    if view.task.get("assignee") is None:
+        raise Conflict("Take this step first")
+    tasks.refuse_if_with_another(view, user_id)
+    if not view.editable:
+        raise Forbidden(view.read_only_reason or "You can't fill this step")
+    props = view.form["schema"].get("properties", {})
+    errors = [FieldError(path=f"/{k}", message="Not a field of this form") for k in values]
+    errors = [e for e in errors if e.path[1:] not in props]
+    # the decision is made by submitting, and a computed field is the API's own
+    kept = tasks.without_computed(view.release.forms[view.form_key], values)
+    kept.pop(f"{view.form_key}_outcome", None)
+    uploads = tasks._document_keys(view.form, kept)
+    documents = await tasks.step_documents(ctx, view, user_id, uploads)
+    for field in tasks.document_fields(view.form):
+        mine = documents.get(field, [])
+        if any(f not in mine for f in tasks._files(kept.get(field))):
+            errors.append(FieldError(path=f"/{field}", message="Not a file uploaded to this field"))
+    if errors:
+        raise FormInvalid(errors)
+    try:
+        async with ctx.db.begin() as conn:
+            await tasks._hold(conn, uploads)  # the storage cleanup can't take them meanwhile
+            found = await _read(conn, task_id, " for update")
+            if found is not None and found.ended_at is not None:
+                raise Conflict("This step isn't open any more")
+            if (found.version if found is not None else 0) != version:
+                raise Conflict(CHANGED, code=CHANGED_CODE)
+            row = await _write(conn, view, user_id, _row(found) if found else None, kept)
+    except tasks.FileTaken:
+        raise Conflict(tasks.FILE_GONE) from None
+    return await _shown(ctx, user_id, view, row)
+
+
+async def add_answer(
+    conn: AsyncConnection, view: tasks.TaskView, user_id: UUID, values: Mapping[str, Any]
+) -> None:
+    """A colleague's checked answer, over the draft, in the transaction that stores it with their
+    question: they hold the step, so there is no version to compare."""
+    found = await _read(conn, view.task["id"], " for update")
+    if found is not None and found.ended_at is not None:
+        return
+    before = _row(found) if found else None
+    kept = tasks.without_computed(view.release.forms[view.form_key], values)
+    if before is not None:  # what their form showed and they sent back empty is cleared
+        comment = f"{view.form_key}_comment"  # the check hands it back apart from the values
+        shown = {k for k in before.values if _theirs(view, before, user_id, k)} - {comment}
+        kept = dict.fromkeys(shown) | kept
+    await _write(conn, view, user_id, before, kept)
+
+
+# --- who sees it -------------------------------------------------------------------------------
+
+
+def visible_to(view: tasks.TaskView) -> str:
+    """The step's `draft_visible_to`; an approval step follows the task it approves."""
+    flow = tasks._flow(view.release.workflow, view.case.flow)
+    step = reassign._step_def(flow, view.task["taskDefinitionKey"]) if flow else None
+    return (step or {}).get("draft_visible_to") or "holder"
+
+
+async def may_see(ctx: ClientContext, user_id: UUID, view: tasks.TaskView) -> bool:
+    """Whether someone who can open the step (`tasks.open_task`) also sees its draft."""
+    me = str(user_id)
+    if view.task.get("assignee") == me or (
+        view.task.get("owner") == me and reassign._asked(view.task)
+    ):
+        return True  # the holder, or the owner while a colleague helps
+    audience = visible_to(view)
+    if audience == "holder_and_supervisors":
+        return await reassign.supervises(ctx, view)
+    if audience == "step_group":
+        links = await ctx.operaton.identity_links(view.task["id"])
+        return any(k.get("groupId") in view.me.groups or k.get("userId") == me for k in links)
+    return False
+
+
+@dataclass(frozen=True)
+class SavedField:
+    by: UUID
+    by_name: str
+    at: datetime
+
+
+@dataclass(frozen=True)
+class DraftFile:
+    id: UUID
+    field: str
+    name: str
+    uploaded_by_name: str
+
+
+@dataclass(frozen=True)
+class Shown:
+    """A step's draft as one user sees it."""
+
+    version: int
+    visible: bool
+    """False: answers are saved, but this user sees them only once they take the step."""
+    values: dict[str, Any]
+    saved_at: datetime | None = None
+    saved_by_name: str | None = None
+    fields: dict[str, SavedField] | None = None
+    files: tuple[DraftFile, ...] = ()
+
+
+async def for_view(ctx: ClientContext, user_id: UUID, view: tasks.TaskView) -> Shown | None:
+    """The open step's draft for this user. None: nothing saved, or nothing they may know of; one
+    they could open by taking the step only says so."""
+    async with ctx.db.connect() as conn:
+        found = await _read(conn, view.task["id"])
+    if found is None or found.ended_at is not None:
+        return None
+    if not await may_see(ctx, user_id, view):
+        if view.editable and view.task.get("assignee") is None:
+            return Shown(found.version, False, {})
+        return None
+    return await _shown(ctx, user_id, view, _row(found))
+
+
+def _theirs(view: tasks.TaskView, row: Row, user_id: UUID, field: str) -> bool:
+    """Whether the draft's `field` shows on this user's form. One a newer release hides from them is
+    still on the form of whoever does the step: they get back what they typed there, never what
+    someone else did."""
+    if field not in view.form["schema"].get("properties", {}):
+        return False
+    return field not in view.hidden or row.saved.get(field, {}).get("by") == str(user_id)
+
+
+async def _shown(ctx: ClientContext, user_id: UUID, view: tasks.TaskView, row: Row) -> Shown:
+    def theirs(field: str) -> bool:
+        return _theirs(view, row, user_id, field)
+
+    values = {k: v for k, v in row.values.items() if theirs(k)}
+    saved = {k: s for k, s in row.saved.items() if theirs(k)}
+    people = {UUID(s["by"]) for s in saved.values()} | {row.updated_by}
+    defs = view.release.workflow.get("fields", {})
+    if not view.editable:
+        people |= tasks.person_ids(defs, values)
+    async with ctx.db.connect() as conn:
+        names = await tasks.names_of(conn, people)
+        files = (
+            (
+                await conn.execute(
+                    text(
+                        "select f.id, f.field, f.name, u.name as by_name from app.files f"
+                        " left join app.users u on u.id = f.uploaded_by"
+                        " where f.key = any(:k) and f.version is null order by f.field, f.name"
+                    ),
+                    {"k": row.files},
+                )
+            ).all()
+            if row.files
+            else []
+        )
+    if not view.editable:  # read-only: each person by name, as `show` gives them
+        values = tasks.named(defs, values, names)
+    unknown = tasks.UNKNOWN_PERSON
+    return Shown(
+        version=row.version,
+        visible=True,
+        values=values,
+        saved_at=row.updated_at,
+        saved_by_name=names.get(str(row.updated_by), unknown),
+        fields={
+            k: SavedField(
+                UUID(s["by"]), names.get(s["by"], unknown), datetime.fromisoformat(s["at"])
+            )
+            for k, s in saved.items()
+        },
+        files=tuple(
+            DraftFile(f.id, f.field, f.name, f.by_name or unknown) for f in files if theirs(f.field)
+        ),
+    )
+
+
+async def may_read_file(ctx: ClientContext, user_id: UUID, key: str) -> bool:
+    """Whether the upload `key`, which nobody submitted yet, is in the draft of an open step this
+    user sees."""
+    async with ctx.db.connect() as conn:
+        found = (
+            await conn.execute(
+                text(
+                    "select operaton_task_id from app.step_drafts"
+                    " where ended_at is null and :k = any(files)"
+                ),
+                {"k": key},
+            )
+        ).first()
+    if found is None:
+        return False
+    try:
+        view = await tasks.open_task(ctx, user_id, found.operaton_task_id)
+    except NotFound:
+        return False
+    return await may_see(ctx, user_id, view)
+
+
+# --- the end (run by the worker) ---------------------------------------------------------------
+
+
+async def end_closed(ctx: ClientContext, page: int = 200) -> int:
+    """End the drafts whose step the engine has no more (its case withdrawn, a lane cancelled, a
+    timer): how many. A submitted step's ended with its commit, and one whose submission isn't
+    settled waits for it. A case on hold keeps its tasks, so its drafts too."""
+    async with ctx.db.connect() as conn:
+        ids = list(
+            (
+                await conn.execute(
+                    text(
+                        "select d.operaton_task_id from app.step_drafts d where d.ended_at is null"
+                        " and not exists (select 1 from app.submissions s where"
+                        " s.operaton_task_id = d.operaton_task_id"
+                        " and s.status in ('pending', 'completed')) order by d.operaton_task_id"
+                    )
+                )
+            ).scalars()
+        )
+    gone: list[str] = []
+    for at in range(0, len(ids), page):
+        some = ids[at : at + page]
+        still = {t["id"] for t in await ctx.operaton.all_tasks({"taskIdIn": some})}
+        gone += [i for i in some if i not in still]
+    if gone:
+        async with ctx.db.begin() as conn:
+            await conn.execute(
+                text(
+                    "update app.step_drafts set ended_at = now()"
+                    " where operaton_task_id = any(:ids) and ended_at is null"
+                ),
+                {"ids": gone},
+            )
+    return len(gone)

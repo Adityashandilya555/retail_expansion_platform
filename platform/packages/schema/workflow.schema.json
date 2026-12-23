@@ -5477,6 +5477,16 @@
           "description": "False: nobody may ask a colleague to help with this step (#232).",
           "type": "boolean"
         },
+        "draft_visible_to": {
+          "default": "holder",
+          "description": "Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the\nstep, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the\nstep is offered to.",
+          "enum": [
+            "holder",
+            "holder_and_supervisors",
+            "step_group"
+          ],
+          "type": "string"
+        },
         "sets_status": {
           "anyOf": [
             {

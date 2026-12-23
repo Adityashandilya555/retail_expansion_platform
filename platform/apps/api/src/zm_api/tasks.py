@@ -1860,6 +1860,13 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
                 ),
                 {"id": sub.id},
             )
+            await conn.execute(  # issue 478: its saved answers are the submission's now
+                text(
+                    "update app.step_drafts set ended_at = now()"
+                    " where operaton_task_id = :t and ended_at is null"
+                ),
+                {"t": sub.operaton_task_id},
+            )
             await _decided(conn, sub)
         return await _submission(conn, "id = :v", submission_id)  # type: ignore[return-value]
 
@@ -2194,6 +2201,30 @@ async def set_follow_up(
     return replace(view.item, follow_up=at)
 
 
+async def step_documents(
+    ctx: ClientContext, view: TaskView, user_id: UUID, uploads: list[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """The files among `uploads` this user may put on the open step they fill, by field."""
+    return await _documents(
+        ctx,
+        uploads,
+        # an upload no submission has committed yet (no version) is its uploader's to submit, or
+        # the owner's of a step whose colleague answered with it (`delegation`), or, saved in the
+        # step's draft (issue 478), whoever's the step is now
+        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u"
+        " or exists (select 1 from app.task_delegations d where d.operaton_task_id = :task"
+        " and d.owner = :u and strpos(cast(d.values as text), app.files.key) > 0)"
+        " or exists (select 1 from app.step_drafts s where s.operaton_task_id = :task"
+        " and s.ended_at is null and app.files.key = any(s.files)))",
+        {
+            "c": view.case.id,
+            "t": view.task["taskDefinitionKey"],
+            "u": user_id,
+            "task": view.task["id"],
+        },
+    )
+
+
 async def check(
     ctx: ClientContext,
     view: TaskView,
@@ -2218,21 +2249,7 @@ async def check(
     hidden = form_rules.hidden_fields(view.form["schema"], merged)
     merged = _shown(view.form, merged)
     uploads = _document_keys(view.form, merged)
-    documents = await _documents(
-        ctx,
-        uploads,
-        # an upload no submission has committed yet (no version) is only its uploader's to submit,
-        # or the owner's of a step whose colleague answered with it (`delegation`)
-        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u"
-        " or exists (select 1 from app.task_delegations d where d.operaton_task_id = :task"
-        " and d.owner = :u and strpos(cast(d.values as text), app.files.key) > 0))",
-        {
-            "c": view.case.id,
-            "t": view.task["taskDefinitionKey"],
-            "u": user_id,
-            "task": view.task["id"],
-        },
-    )
+    documents = await step_documents(ctx, view, user_id, uploads)
     _validate(
         view.form,
         merged,
