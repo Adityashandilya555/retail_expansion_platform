@@ -630,8 +630,8 @@ def test_an_answer_whose_upload_the_cleanup_just_removed_is_refused(
     lost = confirmed_value(world, "legal2", "lost.pdf", pdf(1024), **slot)
     real = tasks.check
 
-    async def check(*args: Any) -> Any:
-        found = await real(*args)
+    async def check(*args: Any, **more: Any) -> Any:
+        found = await real(*args, **more)
         vault_sql("pilot", "delete from app.files where key = %s", lost["key"])
         return found
 
@@ -645,6 +645,60 @@ def test_an_answer_whose_upload_the_cleanup_just_removed_is_refused(
     for user in ("legal2", "legal1"):  # the answer, then the owner's own submit
         sent = send(user, "submit", {"values": {"dd_report": again}})
         assert sent.status_code == 200, sent.text
+
+
+def test_an_upload_saved_in_a_draft_is_the_next_holders_to_submit(world: World) -> None:
+    """Issue 478: Legal 1 uploads, saves and releases; whoever takes the step next opens the file
+    and submits it, the cleanup keeps it meanwhile, and `uploaded_by` stays Legal 1."""
+    started = world.http.post(
+        "/app/cases", json={"flow": "store_launch", "values": START}, headers=world.auth("bd1")
+    )
+    assert started.status_code == 201, started.text
+    code = started.json()["code"]
+    for user, task, body in TO_LEGAL_FROM_L1:
+        world.do(user, task, code, **body)
+    tid = task_id(world, "legal1", code)
+
+    def send(user: str, method: str, path: str, body: dict[str, Any]) -> httpx.Response:
+        headers = {**world.auth(user), "Idempotency-Key": str(uuid.uuid4())}
+        return world.http.request(method, f"/app/tasks/{tid}/{path}", json=body, headers=headers)
+
+    assert send("legal1", "POST", "claim", {}).status_code == 200
+    slot = {"task_id": tid, "field": "dd_report"}
+    replaced = confirmed_value(world, "legal1", "replaced.pdf", pdf(1024), **slot)
+    kept = confirmed_value(world, "legal1", "kept.pdf", pdf(2048), **slot)
+    for version, value in enumerate((replaced, kept)):
+        body = {"values": {"dd_report": value}, "version": version}
+        saved = send("legal1", "PATCH", "draft", body)
+        assert saved.status_code == 200, saved.text
+    assert send("legal1", "POST", "unclaim", {}).status_code == 200
+    vault_sql(
+        "pilot",
+        "update app.files set created_at = now() - interval '2 days' where key = any(%s)",
+        [kept["key"], replaced["key"]],
+    )
+    asyncio.run(storage_cleanup.clean_all(world.slug))
+    of_case = "select key from app.files where case_id = %s and field = 'dd_report'"
+    assert vault_sql("pilot", of_case, started.json()["id"]) == [(kept["key"],)]
+
+    # the seeded workspace has one Legal L1, so the next holder is handed the step in the engine
+    with engine_client("pilot") as op:
+        assigned = op.post(f"task/{tid}/assignee", json={"userId": str(world.users["legal2"])})
+        assert assigned.status_code == 204, assigned.text
+    mine = world.get("legal2", f"/app/tasks/{tid}")
+    assert mine["prefill"]["dd_report"] == kept
+    (file,) = mine["draft"]["files"]
+    signed = world.get("legal2", f"/app/files/{file['id']}/download", attachment="true")
+    assert httpx.get(signed["url"]).content == pdf(2048)
+    sent = send("legal2", "POST", "submit", {"values": {"dd_report": kept}})
+    assert sent.status_code == 200, sent.text
+    listed = world.get("legal2", f"/app/cases/{code}/files", field="dd_report")
+    assert [(v["version"], v["name"], v["uploaded_by"]) for v in listed] == [
+        (1, "kept.pdf", str(world.users["legal1"]))
+    ]
+    assert vault_sql(
+        "pilot", "select ended_at is not null from app.step_drafts where operaton_task_id = %s", tid
+    ) == [(True,)]
 
 
 def test_the_storage_cleanup_keeps_committed_versions_and_removes_the_rest(

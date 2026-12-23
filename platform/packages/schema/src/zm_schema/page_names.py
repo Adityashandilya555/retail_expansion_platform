@@ -14,11 +14,12 @@ from jsonschema import Draft202012Validator
 
 from zm_schema import catalogue
 
-FIELDS = frozenset({"start_field", "start_date", "document"})
+FIELDS = frozenset({"field", "start_field", "start_date", "document"})
 """The kinds that name a field."""
 IN_FLOW = {
     "stage": "a stage of",
     "status": "a status of",
+    "field": "a field of",
     "start_field": "a field on the start form of",
     "start_date": "a date field on the start form of",
     "start_section": "a section on the start form of",

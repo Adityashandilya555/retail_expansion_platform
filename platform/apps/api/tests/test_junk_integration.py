@@ -784,6 +784,29 @@ def test_a_newer_answer_is_never_overwritten_with_an_older_one(world: World) -> 
     assert kept == {"site": {**pick, "label": code}, "cost": 7}
 
 
+def test_a_saved_draft_that_picked_the_case_forgets_its_name(world: World) -> None:
+    """Issue 478: an open step's saved answers are another place that keeps a picked case."""
+    code, other = start(world, MARKER), start(world, "Other")
+    pick = {"source": "flow:launch", "id": code, "label": MARKER}
+    vault_sql(
+        "qsr",
+        "insert into app.step_drafts (operaton_task_id, case_id, task_def_key, values, updated_by)"
+        " select 'draft-task', id, 'step', %s::jsonb, %s from app.cases where code = %s",
+        *(json.dumps({"site": pick, "cost": 5}), world.users["asha"], other),
+    )
+
+    async def forget(ctx: Any) -> None:
+        async with ctx.db.begin() as conn:
+            await junk._forget_picks(conn, code)
+
+    asyncio.run(in_vault(world, None, forget))
+    [(kept, version)] = vault_sql(
+        "qsr", "select values, version from app.step_drafts where operaton_task_id = 'draft-task'"
+    )
+    # not a new version: whoever has the step open can go on saving
+    assert (kept, version) == ({"site": {**pick, "label": code}, "cost": 5}, 1)
+
+
 def test_an_import_isnt_undone_while_one_of_its_cases_is_being_deleted(
     world: World, bucket: Bucket
 ) -> None:
