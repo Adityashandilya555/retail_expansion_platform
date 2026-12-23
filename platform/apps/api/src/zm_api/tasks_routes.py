@@ -16,6 +16,7 @@ from zm_api import (
     reassign,
     returned,
     step_drafts,
+    taken,
     tasks,
     uniques,
 )
@@ -344,6 +345,30 @@ async def list_tasks(
         view = await preview.open_view(ctx, uid)
         return [_task(t) for t in preview.list_tasks(view, scope, flow, case)]
     return [_task(t) for t in await tasks.list_tasks(ctx, uid, scope, flow, case)]
+
+
+class TakenOut(_Model):
+    task_id: str
+    name: str
+    item: str | None
+    """The item it is for inside a for-each block; null outside one."""
+    case_code: str
+    flow: str
+    stage: str | None
+    by_name: str | None
+    """Who has it; null when the user may not see who."""
+
+
+@routes.get("/tasks/taken")
+async def taken_steps(ctx: ClientCtx, uid: Viewer, case: str | None = None) -> list[TakenOut]:
+    """Open steps someone else has now, as "Taken by <name>" (issue 500): those the user held
+    before and, with `case` (a case code they see), those offered to them. A status only, as the
+    flow's `taken_visible_to` allows: it opens nothing the user couldn't open."""
+    if isinstance(uid, Preview):
+        found = preview.taken_steps(await preview.open_view(ctx, uid), case)
+    else:
+        found = await taken.find(ctx, uid, case)
+    return [TakenOut(**t.__dict__) for t in found]
 
 
 @routes.get("/tasks/{task_id}")

@@ -534,6 +534,11 @@ export interface Flow {
    */
   correct_by?: (LevelPerformer | RolePerformer)[] | null;
   /**
+   * Who sees "Taken by <name>" on a step someone else has, until it ends (issue 500). A status
+   * only: it opens nothing, whatever `reassign` says. Unset: both; `[]`: nobody.
+   */
+  taken_visible_to?: ("previous_holder" | "group")[] | null;
+  /**
    * Cases of this flow start by themselves, every period (issue 246).
    */
   schedule?: Schedule | null;
@@ -547,8 +552,9 @@ export interface Flow {
   controls?: FlowControls | null;
   /**
    * Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
-   * app, approved and rejected to the initiator by email, escalated to its targets in the app);
-   * `[]`: nobody.
+   * app, approved and rejected to the initiator by email, escalated to its targets in the app; a
+   * step taken, released or reassigned to whoever held it, help asked and answered to the other
+   * person, in the app: issue 500); `[]`: nobody. The case's history records them either way.
    */
   notify?: NotifyRule[] | null;
   /**

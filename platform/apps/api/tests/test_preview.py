@@ -842,6 +842,15 @@ def test_a_step_someone_else_holds_opens_for_its_own_group_and_is_in_no_list() -
     assert held and not _mine(l1) & {t.id for t in held}
     found, _ = preview.open_task(l1, held[0].id)
     assert found.item.id == held[0].id and not found.editable
+    # issue 500: "Taken by <name>" on its case page, unless the flow keeps it from the group
+    case = found.case.code
+    taken = {t.task_id: t.by_name for t in preview.taken_steps(l1, case)}
+    assert taken[held[0].id] == held[0].assignee.name
+    assert preview.taken_steps(l1, None) == []
+    for flow in doc["flows"]:
+        flow["taken_visible_to"] = ["previous_holder"]
+    quiet = _view("qsr", preview.build("qsr", doc), Preview.of("legal", 1, ""))
+    assert preview.taken_steps(quiet, case) == []
 
 
 def test_a_role_step_is_its_holders_only() -> None:

@@ -7,6 +7,7 @@ import { Link, useNavigate } from "react-router";
 import { tasksQuery, useBlocksApi } from "../../src/api";
 import { Failed, Loading } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
+import { TakenSteps } from "../../src/Taken";
 
 type TaskItem = components["schemas"]["TaskItem"];
 type ColumnKey = "case" | "task" | "stage" | "created" | "due" | "assignee" | "priority";
@@ -261,6 +262,7 @@ export function TaskInbox({ props, ui }: BlockProps) {
         </Stack>
       </Modal>
       {view === "panel" ? panel() : table}
+      {scope === "mine" && <TakenSteps flow={flow} />}
     </Stack>
   );
 }

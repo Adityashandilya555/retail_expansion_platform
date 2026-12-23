@@ -1945,6 +1945,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/tasks/taken": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Taken Steps
+         * @description Open steps someone else has now, as "Taken by <name>" (issue 500): those the user held
+         *     before and, with `case` (a case code they see), those offered to them. A status only, as the
+         *     flow's `taken_visible_to` allows: it opens nothing the user couldn't open.
+         */
+        get: operations["taken_steps_app_tasks_taken_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/tasks/{task_id}": {
         parameters: {
             query?: never;
@@ -5160,7 +5182,7 @@ export interface components {
             /**
              * Holders
              * @description Who holds the case's open steps, each different holder once (issue 460): a colleague who
-             *     only helps with a step isn't its holder. Filled in the list, empty on a case's own page.
+             *     only helps with a step isn't its holder.
              * @default []
              */
             holders: components["schemas"]["HolderOut"][];
@@ -5184,6 +5206,13 @@ export interface components {
              * @default false
              */
             on_hold: boolean;
+            /**
+             * Open Steps
+             * @description Every open step of the case, oldest first, with who holds it and its deadline: for anyone
+             *     who may see the case, under the same field rule as `holders`.
+             * @default []
+             */
+            open_steps: components["schemas"]["OpenStepOut"][];
             /** Open Tasks */
             open_tasks: number;
             /**
@@ -5348,7 +5377,7 @@ export interface components {
             /**
              * Holders
              * @description Who holds the case's open steps, each different holder once (issue 460): a colleague who
-             *     only helps with a step isn't its holder. Filled in the list, empty on a case's own page.
+             *     only helps with a step isn't its holder.
              * @default []
              */
             holders: components["schemas"]["HolderOut"][];
@@ -6688,9 +6717,10 @@ export interface components {
              * @description `repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
              *     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
              *     missing details `filled` in or `waived` (with its `reason`), `label` their fields.
-             *     `reassigned` (issue 499): `later_steps`, its person field changed too.
+             *     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
+             *     when the SLA gave the step to `to_name` alone.
              */
-            action?: ("move" | "skip" | "reopen" | "keep" | "filled" | "waived" | "later_steps") | null;
+            action?: ("move" | "skip" | "reopen" | "keep" | "filled" | "waived" | "later_steps" | "handover") | null;
             /**
              * At
              * Format: date-time
@@ -6723,7 +6753,7 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -6750,7 +6780,9 @@ export interface components {
             task_name?: string | null;
             /**
              * To Name
-             * @description `reassigned`: who holds it now.
+             * @description `reassigned`: who holds it now. `help_asked`: the colleague asked; `help_answered`: who had
+             *     asked (issue 500). `escalated`: whom it went to, by hand or, with nobody in `by`, by its SLA
+             *     (issue 463); null when a field the user may not see names that person.
              */
             to_name?: string | null;
         };
@@ -8199,9 +8231,49 @@ export interface components {
             /** Version */
             version: number;
         };
+        /**
+         * OpenStepOut
+         * @description An open step of the case, whoever may act on it (issue 463). Reading its line gives nobody
+         *     the step's form.
+         */
+        OpenStepOut: {
+            /**
+             * Due
+             * @description Its deadline; null without one, or when `due_hidden`.
+             */
+            due?: string | null;
+            /**
+             * Due Hidden
+             * @description The deadline is a date field the user may not see.
+             * @default false
+             */
+            due_hidden: boolean;
+            holder: components["schemas"]["HolderOut"];
+            /**
+             * Item
+             * @description Inside a for-each block, the item it is for; null when the user may not see the list.
+             */
+            item?: string | null;
+            /** Name */
+            name: string;
+            /**
+             * Own Department
+             * @description It is with a department the user belongs to (one of `holder.departments`).
+             */
+            own_department: boolean;
+            /**
+             * Task
+             * @description Its id in `tasks` when the user has it there; null for anyone else's step.
+             */
+            task?: string | null;
+        };
         /** OpenTaskOut */
         OpenTaskOut: {
-            /** Assignee */
+            /**
+             * Assignee
+             * @description Who holds it, never a colleague who only helps with it; null too when a field the user may
+             *     not see decides who gets the step.
+             */
             assignee: string | null;
             /**
              * Can Act
@@ -10069,6 +10141,29 @@ export interface components {
         TakeOutIn: {
             /** Reason */
             reason?: string | null;
+        };
+        /** TakenOut */
+        TakenOut: {
+            /**
+             * By Name
+             * @description Who has it; null when the user may not see who.
+             */
+            by_name: string | null;
+            /** Case Code */
+            case_code: string;
+            /** Flow */
+            flow: string;
+            /**
+             * Item
+             * @description The item it is for inside a for-each block; null outside one.
+             */
+            item: string | null;
+            /** Name */
+            name: string;
+            /** Stage */
+            stage: string | null;
+            /** Task Id */
+            task_id: string;
         };
         /** TargetFlowOut */
         TargetFlowOut: {
@@ -14408,6 +14503,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskItem"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    taken_steps_app_tasks_taken_get: {
+        parameters: {
+            query?: {
+                case?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TakenOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */

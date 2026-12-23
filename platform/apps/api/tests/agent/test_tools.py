@@ -3546,6 +3546,18 @@ def test_set_flow_policy_sets_and_clears_keys(held: SimpleNamespace) -> None:
     assert bad["ok"] is False
 
 
+def test_set_flow_policy_sets_who_sees_taken_by(held: SimpleNamespace) -> None:
+    """Issue 500: a list, an empty one (nobody) and null (the default) are three things."""
+    for given in (["previous_holder"], [], None):
+        done = call(
+            held,
+            "set_flow_policy",
+            sent("set_flow_policy", {"flow": "store_launch", "taken_visible_to": given}),
+        )
+        assert done["ok"], done
+        assert held.doc["flows"][0].get("taken_visible_to") == given
+
+
 def test_set_flow_policy_sets_who_may_take_over_a_step(held: SimpleNamespace) -> None:
     """Issue 501: entries on a condition and exceptions, as given and no more; a rule that isn't
     one is refused, and a department stays in use while an exception names it."""

@@ -296,6 +296,96 @@ def test_the_list_shows_both_holders_from_one_query_each(monkeypatch: pytest.Mon
     assert sent[1]["departments"] == [{"key": "finance", "name": "Finance"}]
 
 
+# --- a case's own page (issue 463) ---------------------------------------------------------------
+
+
+def page(doc: dict[str, Any], hidden: tuple[str, ...] = (), **levels: int) -> list[holders.Line]:
+    """The case's lines: Asha has the drawing (Bina helps), the architect's visit is Bina's, and
+    Finance's payment waits."""
+    due = datetime(2026, 12, 9, tzinfo=UTC)
+    found = [
+        task(1, "draw", BINA, owner=ASHA, delegationState="PENDING"),
+        task(2, "site_visit", BINA),
+        task(3, "pay"),
+    ]
+    offered = {"t1": ("MX-1", ["design__L1"]), "t2": ("MX-1", []), "t3": ("MX-1", ["finance__L1"])}
+
+    async def items(ctx: Any, raw: list[Any], flow: Any) -> list[Any]:
+        return [
+            (
+                tasks.TaskItem(
+                    id=t["id"],
+                    name=t["taskDefinitionKey"].title(),
+                    flow="launch",
+                    case_code="MX-1",
+                    stage=None,
+                    created=AT,
+                    assignee=t["assignee"],
+                    form_key=None,
+                    due=due,
+                    item="Shop 4",
+                ),
+                None,
+                None,
+            )
+            for t in raw
+        ]
+
+    ctx: Any = SimpleNamespace(operaton=Engine(found), db=Db(Conn([], offered)))
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(tasks, "_items", items)
+        return asyncio.run(holders.lines(ctx, "MX-1", doc, doc["flows"][0], hidden, levels))
+
+
+def test_every_open_step_reads_with_its_holder_and_deadline() -> None:
+    """AC 1: a Design person sees Finance's open step too; the owner shows, not who helps."""
+    draw, visit, pay = page(workflow(), design=1)
+    assert (draw.name, draw.holder.name, draw.own_department) == ("Draw", "Asha", True)
+    assert (visit.holder.name, visit.own_department) == ("Bina", True)
+    assert pay.holder == Holder("not_taken", (FINANCE,), group="Finance · L1")
+    assert pay.due is not None and not pay.due_hidden and not pay.own_department
+
+
+def test_a_line_hides_what_a_hidden_field_decides() -> None:
+    doc = workflow()
+    pay = doc["flows"][0]["stages"][1]["tasks"][0]
+    pay["sla"] = {"due": {"field": "opening"}}
+    doc["flows"][0]["stages"][1]["tasks"] = [
+        {"key": "each", "for_each": "shops", "steps": [pay], "order": "parallel"}
+    ]
+    _, visit, paid = page(doc, ("architect", "opening", "shops"), finance=1)
+    assert visit.holder == Holder("hidden", (DESIGN,))
+    assert (paid.due, paid.due_hidden, paid.item) == (None, True, None)
+    _, _, open_ = page(doc, finance=1)
+    assert open_.due is not None and open_.item == "Shop 4"
+
+
+def test_the_api_gives_a_task_id_only_to_who_has_the_task() -> None:
+    row = cases.CaseRow("MX-1", "launch", "MX-1", "open", [], {}, 3, 1, AT, 1)
+    mine = cases.OpenTask("t1", "Draw", "drawing", ASHA, True)
+    detail = cases.CaseDetail(row, open_tasks=[mine], open_steps=page(workflow(), design=1))
+    sent = [cases_routes.OpenStepOut(**s) for s in cases_routes._steps(detail)]
+    assert [(s.name, s.task) for s in sent] == [("Draw", "t1"), ("Site_Visit", None), ("Pay", None)]
+
+
+def test_an_automatic_escalation_names_whom_it_went_to() -> None:
+    doc = workflow()
+    flow = doc["flows"][0]
+    stage = flow["stages"][0]["tasks"]
+    stage[0]["sla"] = {"escalate": [{"to": {"from_field": "architect"}}, {"to": "initiator"}]}
+    stage[1]["sla"] = {"escalate": [{"to": "holders_manager"}]}
+
+    def told(key: str, group: str | None = None, *hidden: str) -> str | None:
+        return holders.escalated_to(doc, flow, key, group, None if group else "Ravi", hidden)
+
+    assert told("draw", "finance__L2") == "Finance · L2"
+    assert told("draw") == told("site_visit") == "Ravi"
+    assert told("draw", None, "architect") is None
+    # the holder is hidden, so their manager would point at them
+    assert told("site_visit", None, "architect") is None
+    assert told("pay") is None  # nothing says how that person was chosen
+
+
 def test_a_holder_of_several_steps_is_listed_once() -> None:
     doc = workflow()
     steps = [OpenStep("MX-1", "draw", ASHA, ("design__L1",))] * 3
@@ -315,3 +405,10 @@ def test_the_preview_shows_who_holds_its_mock_cases_steps() -> None:
     states = {h.state for r in rows for h in r.holders}
     assert {"taken", "not_taken"} <= states
     assert all(h.name for r in rows for h in r.holders if h.state == "taken")
+    # issue 463: a case's own page has a line for each open step, whoever may act on it
+    pages = [preview.get_case(seen, r.code) for r in rows]
+    assert all(len(p.open_steps) == p.row.open_tasks for p in pages)
+    assert [p.row.holders for p in pages] == [r.holders for r in rows]
+    assert any(len(p.open_steps) > len(p.open_tasks) for p in pages)
+    ids = {s.id for p in pages for s in p.open_steps}
+    assert {t.id for p in pages for t in p.open_tasks} <= ids

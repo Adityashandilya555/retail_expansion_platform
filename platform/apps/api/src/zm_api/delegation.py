@@ -9,7 +9,9 @@
   owner's to fill. The colleague's submit stores what they filled in
   `app.task_delegations.values` and in the step's draft (issue 478), and calls
   `resolve`: nothing goes to `case_values` or the engine. The owner's form is prefilled from
-  them, and the owner's own submit is the normal one (the history credits the owner). A colleague
+  them, and the owner's own submit is the normal one (the history credits the owner). The
+  colleague is told of the question and the owner of the answer, and both are in the case's
+  activity (issue 500). A colleague
   can't ask a third person (409), and an approval step goes only to someone who could do it.
 - **Away** (`app.away`): the worker's sweep (`sweep_away`) delegates the tasks of someone in an
   active window to their cover, and resolves them back once it ends. The cover also holds the
@@ -119,7 +121,7 @@ async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
             view.task["taskDefinitionKey"],
             task_id,
             user_id,
-            from_user=tasks._person_uuid(holder),
+            from_user=tasks._person_uuid(reassign._holder(view.task)),  # the owner while asked
             kind="unclaim",
             to_group=group,
         )
@@ -331,12 +333,13 @@ async def _insert(
             "f": fields,
         },
     )
-    if delegate_ != by:  # #231: the colleague asked (or the cover) hears of it
+    if delegate_ != by:  # #231: the colleague asked (issue 500) or the cover hears of it, once
+        event = "help_asked" if kind == "ask" else "task_assigned"
         await notifications.emit(
             conn,
-            "task_assigned",
+            event,
             view.case.id,
-            f"task_assigned:{view.task['id']}:{delegate_}:{_epoch_ms()}",
+            f"{event}:{view.task['id']}:{delegate_}:{_epoch_ms()}",
             task_id=view.task["id"],
             task_key=view.task["taskDefinitionKey"],
             actor=by,
@@ -422,6 +425,16 @@ async def submit_as_delegate(
     await ctx.operaton.resolve(task_id)
     async with ctx.db.begin() as conn:
         await _resolved(conn, waiting.id)
+        await notifications.emit(  # issue 500: whoever asked hears that the answer is in
+            conn,
+            "help_answered",
+            waiting.case_id,
+            f"help_answered:{waiting.id}",
+            task_id=task_id,
+            task_key=waiting.task_def_key,
+            actor=user_id,
+            payload={"user": str(waiting.owner)},
+        )
     return Resolved(task_id)
 
 
@@ -463,6 +476,23 @@ async def for_task(ctx: ClientContext, user_id: UUID, task_id: str) -> Delegatio
         return None
     name = row.name or tasks.UNKNOWN_PERSON
     return Delegation(name, row.values, row.resolved_at, row.fields, row.kind)
+
+
+async def questions(conn: AsyncConnection, case_id: UUID) -> list[Any]:
+    """Each colleague asked about a step of the case, oldest first, for its activity (issue 500).
+    `answered`: they sent an answer, not a question the step's moving on ended. Neither the
+    question's words nor the answer is read: those are between the two."""
+    rows = await conn.execute(
+        text(
+            "select d.task_def_key, d.owner, d.delegate, d.at, d.resolved_at,"
+            " d.values is not null and d.resolved_at is not null as answered,"
+            " o.name as owner_name, u.name as delegate_name from app.task_delegations d"
+            " left join app.users o on o.id = d.owner left join app.users u on u.id = d.delegate"
+            " where d.case_id = :c and d.kind = 'ask' order by d.at, d.id"
+        ),
+        {"c": case_id},
+    )
+    return list(rows.all())
 
 
 # --- out of office -----------------------------------------------------------------------------

@@ -1493,7 +1493,14 @@ class StatusDef(_Model):
 
 NotifyOn = str
 """One of `task_assigned`, `approved`, `rejected`, `sent_back`, `stage_completed`, `case_completed`,
-`case_withdrawn`, `due_soon`, `escalated` or `status_changed:<key>` (checked in semantics)."""
+`case_withdrawn`, `due_soon`, `escalated`, `step_taken`, `step_released`, `step_reassigned`,
+`help_asked`, `help_answered` or `status_changed:<key>` (checked in semantics). For the last five
+fixed ones `performer` is the person it happened to (issue 500): who held the step before, the
+colleague asked, or whoever asked them."""
+
+TakenVisibleTo = Literal["previous_holder", "group"]
+"""Who sees "Taken by <name>" on an open step (issue 500): whoever held it before, or the people it
+is offered to."""
 
 
 class NotifyRule(_Model):
@@ -1599,6 +1606,9 @@ class Flow(_Model):
     (#232, issue 501). Unset: `level_above`, and level 2 and above of the department see them."""
     correct_by: list[PolicyPerformer] | None = None
     """Who may correct a submitted value (#260). Unset: client admins only."""
+    taken_visible_to: list[TakenVisibleTo] | None = None
+    """Who sees "Taken by <name>" on a step someone else has, until it ends (issue 500). A status
+    only: it opens nothing, whatever `reassign` says. Unset: both; `[]`: nobody."""
     schedule: Schedule | None = None
     """Cases of this flow start by themselves, every period (issue 246)."""
     statuses: list[StatusDef] = []
@@ -1607,8 +1617,9 @@ class Flow(_Model):
     """Withdraw, hold and close a running case (issue 220, issue 526). Unset: none of them."""
     notify: list[NotifyRule] | None = None
     """Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
-    app, approved and rejected to the initiator by email, escalated to its targets in the app);
-    `[]`: nobody."""
+    app, approved and rejected to the initiator by email, escalated to its targets in the app; a
+    step taken, released or reassigned to whoever held it, help asked and answered to the other
+    person, in the app: issue 500); `[]`: nobody. The case's history records them either way."""
     watch: list[Watch] = []
     """Watch rules over the whole flow (issue 249): each runs in the stages that can change a
     field it reads. Notify only: a step needs a stage's watch."""

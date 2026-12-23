@@ -187,7 +187,11 @@ KPIs are numbers the client app shows: `add_kpi` with a type and stage milestone
 
 A flow's business status (`set_statuses`, then `set_sets_status` on a task, outcome, approval
 result or stage edge) is what the case header and table show; who is notified of what is
-`set_notifications` (null keeps the defaults).
+`set_notifications` (null keeps the defaults; a list replaces them all, so name every event that
+should still tell someone). By default whoever loses a step (`step_taken`, `step_released`,
+`step_reassigned`), a colleague asked (`help_asked`) and whoever asked (`help_answered`) hear in the
+app. Leaving one out stops the notice, never the case's history. Who sees "Taken by <name>" on a
+step someone else has is `taken_visible_to` (`set_flow_policy`).
 
 `reset_draft` replaces the whole draft with a template or another client's published release: say what would go, wait for the owner's yes, then call it with `confirmed: true` (`undo_change` restores the previous draft). `import_fragment` copies a flow or one stage, with the fields, forms, departments and sub-flows it needs, from this draft, a template or another client's release; if ids collide it says which, so ask the owner for a prefix. Both take the `draft_sha256` of your last read.
 
@@ -234,6 +238,8 @@ afterwards with `set_page` and `place_block`, using blocks and props from `list_
   Hidden there and can't search, sort or filter by it, so never show a copy of it to get round that.
 - "Who is this site with?" is `case_table`'s built-in `holders` column: it names who holds each open
   step, or the group it waits for, and brings filters by department, person and not taken.
+- On a case page `case_tasks` also lists the steps other people have, to read only. Leave `open_steps`
+  unset unless the owner wants fewer: `own_department` or `mine`.
 In a manifest, `x-zm-holds` says what a string prop names and `x-zm-or` the other values it takes.
 Use keys the draft has: a `field` is any field the block's flow fills, a `start_field` only one on
 its start form. A name that doesn't exist is refused with the nearest one: check that it is the

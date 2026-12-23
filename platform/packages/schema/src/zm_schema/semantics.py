@@ -1365,6 +1365,11 @@ def semantic_errors(
         "case_withdrawn",
         "due_soon",
         "escalated",
+        "step_taken",
+        "step_released",
+        "step_reassigned",
+        "help_asked",
+        "help_answered",
     }
 
     def check_recipient(to: object, path: str) -> None:
@@ -1776,6 +1781,9 @@ def semantic_errors(
             ):
                 for wi, perf in enumerate(control.who if control else []):
                     check_performer(perf, join(fp, "controls", kind, "who", wi))
+            for vi, seen_by in enumerate(flow.taken_visible_to or []):  # issue 500
+                if seen_by in (flow.taken_visible_to or [])[:vi]:
+                    err(join(fp, "taken_visible_to", vi), "listed twice")
             check_archive(flow, fp)
             for ei, to in enumerate(flow.escalate_to or []):  # issue 248
                 if isinstance(to, DeptLevel):

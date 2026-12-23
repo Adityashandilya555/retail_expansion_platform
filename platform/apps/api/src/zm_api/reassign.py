@@ -14,8 +14,9 @@ each list that covers one of them (`changes_the_field`): a Management L2 handing
 never changes who does the Project steps.
 
 The case's activity records each moved step: who reassigned it, from whom and to whom
-(`app.task_reassignments`, vault migration 0015), and its new holder gets a notice of each. The
-field's new value is a case value without a submission, like the start form's: a field placed on
+(`app.task_reassignments`, vault migration 0015); its new holder gets a notice of each, and so does
+whoever held it (issue 500). The field's new value is a case value without a submission, like the
+start form's: a field placed on
 the start form shows the person it names now. Operaton is called as the service account. A case's
 steps move first (one completed meanwhile fails there, before anything else changed), then the
 variables, then the rows; a failure after the first change puts the engine back as the case's rows
@@ -770,6 +771,7 @@ async def _reassign(
             if all(m.field != name for m, _ in held):
                 m = next(m for m in moves if m.field == name)
                 rows.append((m, open_now[m.view.task["id"]], latest[name]))
+        moved = {t["id"] for _, t in held}
         for m, t, was in rows:
             await record(
                 conn,
@@ -782,6 +784,7 @@ async def _reassign(
                 to_user=to,
                 reason=reason,
                 to_group=m.group,
+                moved=t["id"] in moved,
             )
 
 
@@ -799,9 +802,11 @@ async def record(
     reason: str | None = None,
     to_group: str | None = None,
     by_kind: Literal["client", "owner"] = "client",
+    moved: bool = True,
 ) -> None:
     """One row of `app.task_reassignments`, in the caller's transaction, after the engine took
-    the change. `field` is empty for a step not assigned from a field."""
+    the change. `field` is empty for a step not assigned from a field. `moved` False: only the
+    field changed, the step was already theirs, so nobody lost it."""
     await conn.execute(
         text(
             "insert into app.task_reassignments (case_id, task_def_key, operaton_task_id, field,"
@@ -823,9 +828,13 @@ async def record(
         },
     )
     if kind != "claim":  # #553: a step that changes hands takes no open question with it
-        await end_questions(conn, view, [task_id], by, to_user)
-    # #231; #423: a step the client admin gave someone is news to them too
-    if kind in ("reassign", "admin") and to_user is not None and to_user != by:
+        await end_questions(conn, view.case.id, [task_id], by, to_user)
+    if moved:  # issue 500: a leaver has no one to tell
+        await _tell_moved(
+            conn, view, task_def_key, task_id, by, None if kind == "leave" else from_user, to_user
+        )
+    # #231; #423: a step the client admin gave someone, or a leaver's, is news to them too
+    if kind in ("reassign", "admin", "leave") and to_user is not None and to_user != by:
         await notifications.emit(
             conn,
             "task_assigned",
@@ -838,15 +847,39 @@ async def record(
         )
 
 
+async def _tell_moved(
+    conn: AsyncConnection,
+    view: tasks.TaskView,
+    task_def_key: str,
+    task_id: str,
+    by: UUID,
+    lost: UUID | None,
+    to: UUID | None,
+) -> None:
+    """The one event of a step changing hands (issue 500): released when nobody has it now, taken
+    when `by` has it, else reassigned. Its new holder hears by `task_assigned`."""
+    kind = "step_released" if to is None else "step_taken" if to == by else "step_reassigned"
+    await notifications.emit(
+        conn,
+        kind,
+        view.case.id,
+        f"{kind}:{task_id}:{int(datetime.now(UTC).timestamp() * 1000)}",
+        task_id=task_id,
+        task_key=task_def_key,
+        actor=by,
+        payload={"user": str(lost) if lost else None, "to": str(to) if to else None},
+    )
+
+
 HELP_CANCELLED = "help_cancelled"
 """The event telling a colleague their question was withdrawn (#553): the step changed hands."""
 
 
 async def end_questions(
     conn: AsyncConnection,
-    view: tasks.TaskView,
+    case_id: UUID,
     task_ids: Iterable[str],
-    by: UUID,
+    by: UUID | None,
     to: UUID | None = None,
 ) -> None:
     """Close the open Ask a colleague and away delegations of `task_ids`, in the caller's
@@ -873,7 +906,7 @@ async def end_questions(
         await notifications.emit(
             conn,
             HELP_CANCELLED,
-            view.case.id,
+            case_id,
             f"{HELP_CANCELLED}:{row.operaton_task_id}:{row.delegate}"
             f":{int(datetime.now(UTC).timestamp() * 1000)}",
             task_id=row.operaton_task_id,

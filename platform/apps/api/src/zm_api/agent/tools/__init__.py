@@ -557,6 +557,9 @@ class FlowPolicy(_Edit):
     escalate_to: list[Literal["next_level"] | EscalateLevel | RolePerformer] | None = None
     """Who a person may escalate an open step to by hand, with a reason (the step stays open):
     `next_level` (the level above the step's), a department level, or a role; unset: nobody."""
+    taken_visible_to: list[Literal["previous_holder", "group"]] | None = None
+    """Who sees "Taken by <name>", read-only, on a step someone else has until it ends: whoever held
+    it before, the people it is offered to; unset: both; empty: nobody."""
 
 
 class WithdrawControl(_Args):
@@ -5847,8 +5850,9 @@ TOOLS: dict[str, Tool] = {
     "set_flow_policy": Tool(
         "Set who may repair a flow's cases (repair_by), see, take, reassign and release steps"
         " that aren't theirs (reassign: levels or roles, each maybe on a condition, with"
-        " exceptions per stage or step), correct submitted values (correct_by) and receive a"
-        " step escalated by hand (escalate_to). Give only the keys to change; a key given as null"
+        " exceptions per stage or step), correct submitted values (correct_by), receive a"
+        ' step escalated by hand (escalate_to) and see "Taken by <name>" (taken_visible_to).'
+        " Give only the keys to change; a key given as null"
         " is removed (its default applies).",
         FlowPolicy,
         edit=set_flow_policy,
@@ -6000,7 +6004,9 @@ TOOLS: dict[str, Tool] = {
     ),
     "set_notifications": Tool(
         "Set who a flow notifies: rules {on, to, channel}. on: task_assigned, approved, rejected,"
-        " sent_back, stage_completed, case_completed, case_withdrawn, due_soon, escalated or"
+        " sent_back, stage_completed, case_completed, case_withdrawn, due_soon, escalated,"
+        " step_taken, step_released, step_reassigned (performer: who held it before), help_asked"
+        " (performer: the colleague), help_answered (performer: who asked) or"
         " status_changed:<key>. to: performer, initiator, {department, level}, {role} or"
         " {from_field}. channel: email or in_app. null = the defaults; empty = nobody.",
         Notifications,

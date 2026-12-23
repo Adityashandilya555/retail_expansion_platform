@@ -368,13 +368,18 @@ def test_releasing_withdraws_an_open_question_and_tells_the_colleague(
         "update app.task_delegations set resolved_at",
         [SimpleNamespace(operaton_task_id="t1", task_def_key="k", delegate=BOB, kind="ask")],
     )
-    opens(monkeypatch, view(assignee=BOB, me=CAT, levels={"finance": 3}))
+    shown = view(assignee=BOB, me=CAT, levels={"finance": 3})
+    shown.task |= {"owner": str(ASHA), "delegationState": "PENDING"}  # Asha asked him
+    opens(monkeypatch, shown)
     run(delegation.unclaim(ctx_of(db, Engine()), CAT, "t1"))
     ended = db.ran("update app.task_delegations set resolved_at")
     assert ended == [{"ids": ["t1"]}]
     told = db.ran("insert into app.events")
-    assert [e["kind"] for e in told] == [reassign.HELP_CANCELLED]
+    assert [e["kind"] for e in told] == [reassign.HELP_CANCELLED, "step_released"]
     assert told[0]["payload"] == {"user": str(BOB)} and told[0]["actor"] == CAT
+    # issue 500: the step was Asha's, who asked, so she is the one who lost it
+    assert told[1]["payload"] == {"user": str(ASHA), "to": None} and told[1]["actor"] == CAT
+    assert db.ran("insert into app.task_reassignments")[0]["fr"] == ASHA
 
 
 def test_an_away_cover_or_the_colleague_themselves_is_not_told(
@@ -390,7 +395,13 @@ def test_an_away_cover_or_the_colleague_themselves_is_not_told(
     )
     opens(monkeypatch, view(assignee=CAT, me=CAT, levels={"finance": 3}))
     run(delegation.unclaim(ctx_of(db, Engine()), CAT, "t1"))
-    assert db.ran("insert into app.events") == []
+    # her own release: the event is recorded, and the worker never tells whoever did it
+    (event,) = db.ran("insert into app.events")
+    assert (event["kind"], event["actor"], event["payload"]["user"]) == (
+        "step_released",
+        CAT,
+        str(CAT),
+    )
 
 
 def test_a_claim_ends_no_question(monkeypatch: pytest.MonkeyPatch, people: dict) -> None:
@@ -398,6 +409,9 @@ def test_a_claim_ends_no_question(monkeypatch: pytest.MonkeyPatch, people: dict)
     opens(monkeypatch, view())
     run(delegation.claim(ctx_of(db, Engine()), ASHA, "t1"))
     assert db.ran("update app.task_delegations") == []
+    (event,) = db.ran("insert into app.events")  # issue 500: nobody held it, so nobody lost it
+    assert event["kind"] == "step_taken"
+    assert event["payload"] == {"user": None, "to": str(ASHA)}
 
 
 def test_unclaim_gives_the_step_back_to_its_group(
@@ -443,6 +457,8 @@ def test_delegate_submit_resolves_and_owner_submit_completes(
     assert (asked.assignee, asked.assignee_name) == (str(BOB), "Bob")
     row = db.ran("insert into app.task_delegations")[0]
     assert (row["o"], row["d"], row["kind"], row["r"]) == (ASHA, BOB, "ask", "please check")
+    (event,) = db.ran("insert into app.events")  # issue 500: one notice, not task_assigned too
+    assert (event["kind"], event["payload"]) == ("help_asked", {"user": str(BOB)})
 
     db.answer("insert into app.step_drafts", [SimpleNamespace(version=1)])
 
@@ -470,6 +486,13 @@ def test_delegate_submit_resolves_and_owner_submit_completes(
     (draft,) = db.ran("insert into app.step_drafts")  # issue 478: the next holder has it too
     assert draft["v"]["note"] == "ok" and draft["s"]["note"]["by"] == str(BOB)
     assert not db.ran("insert into app.case_values")  # nothing is booked
+    told = db.ran("insert into app.events")[-1]  # issue 500: Asha hears that Bob answered
+    assert (told["kind"], told["actor"], told["payload"], told["dedupe"]) == (
+        "help_answered",
+        BOB,
+        {"user": str(ASHA)},
+        "help_answered:7",
+    )
     # the task is Asha's again: her submit meets no refusal
     tasks.refuse_if_with_another(view(assignee=ASHA, me=ASHA, name="Asha"), ASHA)
 
@@ -794,6 +817,13 @@ def test_a_leavers_steps_go_back_to_their_group_or_to_a_person(
     assert run(delegation.hand_over(ctx, ASHA, BOB, CAT)) == 2
     assert engine.calls == [("assignee", "t1", str(BOB)), ("assignee", "t2", str(BOB))]
     assert db.ran("insert into app.task_reassignments")[-1]["to"] == BOB
+    # issue 500: Bob hears of each step; the leaver, gone, of none
+    told = db.ran("insert into app.events")
+    assert [e["kind"] for e in told] == ["step_released"] * 2 + [
+        "step_reassigned",
+        "task_assigned",
+    ] * 2
+    assert {e["payload"]["user"] for e in told} == {None, str(BOB)}
     assert run(delegation.hand_over(ctx_of(db, Engine()), ASHA, None, CAT)) == 0
 
 

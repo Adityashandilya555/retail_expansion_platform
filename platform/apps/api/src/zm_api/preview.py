@@ -45,6 +45,7 @@ from zm_api import (
     reassign,
     releases,
     scope,
+    taken,
     takeover,
     tasks,
     team,
@@ -498,17 +499,17 @@ def _holders(
     view: View, flow: Mapping[str, Any], case: preview_mock.MockCase, unseen: set[str]
 ) -> list[holders.Holder]:
     """Who holds the mock case's open steps, by the live rule (issue 460)."""
-    names = {str(t.assignee.id): t.assignee.name for t in case.open if t.assignee is not None}
-    steps = [
-        holders.OpenStep(
-            case.code,
-            t.step["id"],
-            None if t.assignee is None else str(t.assignee.id),
-            tuple(sorted(t.groups)),
-        )
-        for t in case.open
-    ]
-    return holders.of_case(view.workflow, flow, steps, unseen, names)
+    steps = [_open_step(case, t) for t in case.open]
+    return holders.of_case(view.workflow, flow, steps, unseen, _names(case))
+
+
+def _names(case: preview_mock.MockCase) -> dict[str, str]:
+    return {str(t.assignee.id): t.assignee.name for t in case.open if t.assignee is not None}
+
+
+def _open_step(case: preview_mock.MockCase, t: preview_mock.MockTask) -> holders.OpenStep:
+    holder = None if t.assignee is None else str(t.assignee.id)
+    return holders.OpenStep(case.code, t.step["id"], holder, tuple(sorted(t.groups)))
 
 
 def _not_yet(view: View, flow: Mapping[str, Any], case: preview_mock.MockCase) -> set[str]:
@@ -537,10 +538,22 @@ def get_case(view: View, code: str) -> cases.CaseDetail:
     visible = tasks.visible_form(start, view.levels) if start else None
     of_start = cases.start_props(start)
     filled = {k: v for k, v in found.row.fields.items() if k in of_start}
+    flow = _flows(view)[found.row.flow]
+    unseen = cases.unseen_fields(start, view.workflow, view.levels)
+    names = _names(found.case)
+    lines = [
+        holders.line_of(
+            view.workflow, flow, _open_step(found.case, t), _item(found.row, t), unseen, names,
+            view.levels,
+        )
+        for t in found.case.open
+    ]  # fmt: skip
+    held_by = {s.id: s.holder.user_id for s in lines}
     return cases.CaseDetail(
-        row=replace(found.row, holders=[]),  # as live: only the list names them
+        row=found.row,
         sections=cases.sections(visible, filled, defs, defs) if visible else [],
-        open_tasks=[task for _, task in found.tasks],
+        open_tasks=[replace(task, assignee=held_by[task.id]) for _, task in found.tasks],
+        open_steps=lines,
         events=found.case.events,
     )
 
@@ -572,6 +585,26 @@ def list_tasks(
         for mock, task in s.tasks
         if scope == "team" or task.id in s.mine
     ]
+
+
+def taken_steps(view: View, case: str | None) -> list[taken.Taken]:
+    """As `taken.find` on one made-up case (issue 500): a step of the persona's
+    groups that someone else holds. Nothing changed hands on it, so nobody is a previous holder."""
+    flows = _flows(view)
+    hidden = tasks.hidden_fields(view.workflow, view.levels)
+    out = []
+    for s in _seen(view):
+        flow = flows[s.row.flow]
+        if s.row.code != case or "group" not in taken.visible_to(flow):
+            continue
+        for t in s.case.open:
+            if t.assignee is None or t.assignee == view.me or not t.groups & view.person.groups:
+                continue
+            i = _item(s.row, t)
+            secret = holders.is_secret(view.workflow, flow, t.step["id"], hidden)
+            who = None if secret else i.assignee_name
+            out.append(taken.Taken(i.id, i.name, None, i.case_code, i.flow, i.stage, who))
+    return out
 
 
 def open_task(view: View, task_id: str) -> tuple[tasks.TaskView, dict]:
