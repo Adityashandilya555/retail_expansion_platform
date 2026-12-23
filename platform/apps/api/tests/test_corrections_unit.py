@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import cases, corrections, field_history, lookups, tasks
+from zm_api import cases, corrections, field_history, holders, lookups, tasks
 from zm_api.errors import FieldError, Forbidden, FormInvalid, NotFound, UnprocessableContent
 
 CASE = tasks.Case(
@@ -540,7 +540,7 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
     from datetime import UTC, datetime
 
     wf = workflow()
-    wf["org"] = {"departments": [{"key": "management", "levels": [{"n": 1}]}]}
+    wf["org"] = {"departments": [{"key": "management", "name": "Management", "levels": [{"n": 1}]}]}
     wf["flows"][0] |= {"name": "Flow", "case_label": "Site", "start": {"form": "s"}}
     for st in wf["flows"][0]["stages"]:
         st["name"] = st["key"]
@@ -585,6 +585,11 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         "case_stage_imports": [],
         "case_controls": [],
         "case_escalations": [],
+        "from app.events": [  # issue 463: what the SLA escalated by itself
+            SimpleNamespace(
+                task_key="gone", at=at, to_group="legal__L2", action="handover", to_name=None
+            )
+        ],
         "case_broadcasts": [],
         "from app.missing_details d": [],  # #424
         "from app.submissions": [],
@@ -623,8 +628,8 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
     async def names(conn: Any, ids: Any) -> dict:
         return {}
 
-    async def counts(ctx: Any, codes: Any) -> dict:
-        return {}
+    async def no_steps(*_: Any) -> list:
+        return []  # test_holders.py
 
     async def instances(conn: Any, case: Any) -> list[str]:
         return ["pi-1"]
@@ -636,7 +641,7 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
     monkeypatch.setattr(tasks, "names_of", names)
     monkeypatch.setattr(cases, "viewer", viewer)
     monkeypatch.setattr(cases, "_latest_values", values)
-    monkeypatch.setattr(cases, "_task_counts", counts)
+    monkeypatch.setattr(holders, "lines", no_steps)
     monkeypatch.setattr(cases, "instances", instances)
     monkeypatch.setattr(tasks, "hidden_fields", lambda w, levels: {"secret"})
 
@@ -658,6 +663,9 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         ("rent", "Rent", 2, 3, "again", "Owner"),
         ("secret", "secret", None, None, "r", "Asha"),  # hidden from the viewer: no values
     ]
+    (raised,) = [e for e in detail.events if e.kind == "escalated"]
+    assert (raised.at, raised.task, raised.action, raised.by) == (at, "gone", "handover", None)
+    assert raised.to_name == "legal · L2"
 
 
 def test_a_user_field_goes_through_the_people_check(monkeypatch: pytest.MonkeyPatch) -> None:

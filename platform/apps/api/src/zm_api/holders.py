@@ -1,4 +1,5 @@
-"""Who holds each open step of many cases (issue 460): the lists' `holders` column and filters.
+"""Who holds each open step of many cases (issue 460): the lists' `holders` column and filters;
+and the lines of every open step on a case's own page (issue 463, `lines`).
 
 `open_steps` reads every open step of the listed cases in one engine query, and what each is
 offered to in one query over the engine's tables (REST lists a task's candidates only one task at
@@ -18,6 +19,7 @@ submitted each step, under the same field rule.
 
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
@@ -25,6 +27,7 @@ from sqlalchemy import text
 
 from zm_api import approvals, escalate, reassign, tasks
 from zm_api.context import ClientContext
+from zm_api.operaton import Json
 from zm_compiler import ESCALATION_TASK
 from zm_schema import approvals as policy
 from zm_schema.groups import REGION_SEP
@@ -84,21 +87,31 @@ async def open_steps(ctx: ClientContext, codes: Collection[str]) -> list[OpenSte
     whatever the count."""
     if not codes:
         return []
+    return list((await _steps(ctx, await _tasks(ctx, codes))).values())
+
+
+async def _tasks(ctx: ClientContext, codes: Collection[str]) -> list[Json]:
     query = {
         "processInstanceBusinessKeyIn": sorted(codes),
         "sorting": [{"sortBy": "created", "sortOrder": "asc"}],
     }
-    found = await ctx.operaton.all_tasks(query, page=PAGE)
+    return await ctx.operaton.all_tasks(query, page=PAGE)
+
+
+async def _steps(ctx: ClientContext, found: list[Json]) -> dict[str, OpenStep]:
+    """The engine's tasks as steps, by task id."""
     if not found:
-        return []
+        return {}
     async with ctx.db.connect() as conn:
         rows = await conn.execute(text(_OFFERED), {"ids": [t["id"] for t in found]})
         offered = {r.task_id: r for r in rows}
-    return [
-        OpenStep(r.code, t["taskDefinitionKey"], reassign._holder(t), tuple(sorted(r.groups)))
+    return {
+        t["id"]: OpenStep(
+            r.code, t["taskDefinitionKey"], reassign._holder(t), tuple(sorted(r.groups))
+        )
         for t in found
         if (r := offered.get(t["id"])) is not None  # None: completed since the first query
-    ]
+    }
 
 
 def people(steps: Iterable[OpenStep]) -> set[UUID]:
@@ -177,3 +190,94 @@ def of_case(
 ) -> list[Holder]:
     """The holders of a case's open steps, each different one once."""
     return list(dict.fromkeys(holder_of(workflow, flow, s, hidden, names) for s in steps))
+
+
+# --- a case's own page (issue 463) ------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Line:
+    """An open step as anyone who may see the case reads it: never its form."""
+
+    id: str
+    """Its task id, which the API tells only to those who may open the task."""
+    name: str
+    holder: Holder
+    own_department: bool
+    """It is with a department the viewer belongs to (`Holder.departments`)."""
+    item: str | None = None
+    """Inside a for-each block, the item it is for; None when the viewer may not see the list."""
+    due: datetime | None = None
+    due_hidden: bool = False
+    """A date field the viewer may not see is its deadline, so `due` is None."""
+
+
+def _sla(workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    """The step's SLA, an approval step's being its approval's; {} without one."""
+    step = approvals.step_of(workflow, key)
+    found = step.approval if step is not None else reassign._step_def(flow, key)
+    return (found or {}).get("sla") or {}
+
+
+def line_of(
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    step: OpenStep,
+    item: tasks.TaskItem,
+    hidden: Collection[str],
+    names: Mapping[str, str],
+    levels: Mapping[str, int],
+) -> Line:
+    """The step's line, to a viewer with `levels` who may not see the fields `hidden`."""
+    holder = holder_of(workflow, flow, step, hidden, names)
+    due = _sla(workflow, flow, step.key).get("due")
+    secret = isinstance(due, Mapping) and due["field"] in hidden
+    return Line(
+        id=item.id,
+        name=item.name,
+        holder=holder,
+        own_department=any(d.key in levels for d in holder.departments),
+        item=None if tasks.for_each_field(workflow, step.key) in hidden else item.item,
+        due=None if secret else item.due,
+        due_hidden=secret,
+    )
+
+
+async def lines(
+    ctx: ClientContext,
+    code: str,
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    hidden: Collection[str],
+    levels: Mapping[str, int],
+) -> list[Line]:
+    """Every open step of one case, oldest first, as `line_of` tells it."""
+    found = await _tasks(ctx, [code])
+    steps = await _steps(ctx, found)
+    if not steps:
+        return []
+    items = [item for item, _, _ in await tasks._items(ctx, found, None) if item.id in steps]
+    async with ctx.db.connect() as conn:
+        names = await tasks.names_of(conn, people(steps.values()))
+    return [line_of(workflow, flow, steps[i.id], i, hidden, names, levels) for i in items]
+
+
+def escalated_to(
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    key: str,
+    group: str | None,
+    name: str | None,
+    hidden: Collection[str],
+) -> str | None:
+    """Whom an automatic escalation of the step went to, in words: the `group`, else the person
+    `name`. None when a field the viewer may not see could have named that person: the one the SLA
+    escalates to, or the step's own holder when it goes to the holder's manager."""
+    if group is not None:
+        return escalate.group_label(workflow, group)
+    targets = [e["to"] for e in _sla(workflow, flow, key).get("escalate") or []]
+    deciding = {t["from_field"] for t in targets if isinstance(t, Mapping) and "from_field" in t}
+    holder = named_by(workflow, flow, key) if "holders_manager" in targets else set()
+    if not targets or holder is None or (deciding | holder) & set(hidden):
+        return None
+    return name or tasks.UNKNOWN_PERSON

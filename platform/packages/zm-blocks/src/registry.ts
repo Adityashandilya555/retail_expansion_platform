@@ -19,6 +19,7 @@ import caseTableManifestV3 from "../blocks/case_table/manifest.v3.json";
 import caseTableManifestV4 from "../blocks/case_table/manifest.v4.json";
 import { CaseTasks } from "../blocks/case_tasks/Block";
 import caseTasksManifest from "../blocks/case_tasks/manifest.json";
+import caseTasksManifestV2 from "../blocks/case_tasks/manifest.v2.json";
 import { DocumentChecklist } from "../blocks/document_checklist/Block";
 import documentChecklistManifest from "../blocks/document_checklist/manifest.json";
 import flowMapManifest from "../blocks/flow_map/manifest.json";
@@ -91,7 +92,8 @@ export const blocks: BlockRegistry = {
   },
   case_header: { 1: { manifest: caseHeaderManifest, Block: CaseHeader } },
   case_fields: { 1: { manifest: caseFieldsManifest, Block: CaseFields } },
-  case_tasks: { 1: { manifest: caseTasksManifest, Block: CaseTasks } },
+  // v2 adds `open_steps` (issue 463)
+  case_tasks: { 1: { manifest: caseTasksManifest, Block: CaseTasks }, 2: { manifest: caseTasksManifestV2, Block: CaseTasks } },
   case_activity: { 1: { manifest: caseActivityManifest, Block: CaseActivity } },
   case_comments: { 1: { manifest: caseCommentsManifest, Block: CaseComments } },
   // v2 adds `view: cards` (S3-40)

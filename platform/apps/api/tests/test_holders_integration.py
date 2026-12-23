@@ -1,4 +1,5 @@
-"""A list shows who holds each case's open steps (issue 460), on the local stack:
+"""A list shows who holds each case's open steps (issue 460), and the case's own page every open
+step and what its SLA escalated (issue 463), on the local stack:
 `pytest -m integration` after scripts/dev-up.sh.
 
 One stage with a Design L1 step and a Budget L1 step (the template's finance team) at once. The unit
@@ -9,9 +10,12 @@ in the table: case_table/Block.test.tsx.
 import argparse
 import asyncio
 import json
+import time
 import uuid
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -23,6 +27,7 @@ from zm_api import users
 from zm_api.main import create_app
 from zm_api.publish import publish
 from zm_api.releases import cache_clear
+from zm_worker import notify
 
 from .conftest import bearer, eventually, token
 from .test_people import workflow as people_workflow
@@ -50,11 +55,16 @@ def env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def workflow() -> dict[str, Any]:
-    """people's one-stage flow with its two lanes given to Design and to Budget."""
+    """people's one-stage flow with its two lanes given to Design and to Budget, whose step is due
+    in two days and goes to its next level after one."""
     doc = people_workflow()
     stage = doc["flows"][0]["stages"][0]
     for lane, department in zip(stage["tasks"][0]["lanes"], ("design", "budget"), strict=True):
         lane[0]["performer"] = {"department": department, "level": 1}
+    lane[0]["sla"] = {
+        "due": "P2D",
+        "escalate": [{"after": "P1D", "from": "created", "to": "next_level"}],
+    }
     return doc
 
 
@@ -208,3 +218,53 @@ def test_design_not_taken_tells_the_untaken_design_step_from_an_untaken_other(
         )
     }
     assert found == {untaken}
+
+
+def test_a_design_person_reads_the_open_finance_step_on_the_case_page(world: World) -> None:
+    """Issue 463, AC 1: its name, holder and due date, and nothing that opens it."""
+    code = world.start()
+    costing = world.step("finn", code)
+    world.post("finn", costing, "claim")
+    page = world.get("asha", f"/app/cases/{code}")
+    (line,) = [s for s in page["open_steps"] if not s["own_department"]]
+    assert line["name"] and line["due"]
+    assert [d["key"] for d in line["holder"]["departments"]] == ["budget"]
+    assert (line["holder"]["state"], line["holder"]["name"]) == ("taken", "Finn")
+    # only the line: the step isn't among her tasks, its id isn't told, and it doesn't open
+    assert line["task"] is None and costing not in [t["id"] for t in page["tasks"]]
+    refused = world.http.get(f"/app/tasks/{costing}", headers=world.auth("asha"))
+    assert refused.status_code in (403, 404)
+    # a colleague who only helps isn't the holder
+    drawing = world.step("asha", code)
+    world.post("asha", drawing, "claim")
+    world.post("asha", drawing, "delegate", to=world.ids["bina"])
+    (helped,) = [t for t in world.get("bina", f"/app/cases/{code}")["tasks"] if t["can_act"]]
+    assert helped["assignee"] == world.ids["asha"]
+
+
+def test_an_automatic_escalation_shows_when_and_to_whom(world: World) -> None:
+    """Issue 463, AC 2: the engine's timer fires with nobody there; the activity tells."""
+    code = world.start()
+    costing = world.step("finn", code)
+    time.sleep(2)  # a link added within a second of the step's start is one of its creation
+    before = datetime.now(UTC).replace(microsecond=0)
+    with engine_client("pilot") as op:
+        instance = op.get(f"task/{costing}").json()["processInstanceId"]
+        jobs = op.get("job", params={"processInstanceId": instance}).json()
+        kinds = {
+            j["id"]: op.get(f"job-definition/{j['jobDefinitionId']}").json()["jobType"]
+            for j in jobs
+        }
+        (timer,) = [j for j, kind in kinds.items() if kind == "timer-task-listener"]
+        assert op.post(f"job/{timer}/execute").status_code == 204
+
+    async def worker_pass() -> None:
+        async with Stack() as stack:
+            await notify.poll(await stack.ctx(world.slug), datetime.now(UTC), Counter())
+
+    for _ in range(2):  # the next pass reads the same history again: still one line
+        asyncio.run(worker_pass())
+    events = world.get("asha", f"/app/cases/{code}")["events"]
+    (raised,) = [e for e in events if e["kind"] == "escalated"]
+    assert (raised["to_name"], raised["by"], raised["action"]) == ("Budget · L2", None, None)
+    assert before <= datetime.fromisoformat(raised["at"]) <= datetime.now(UTC)

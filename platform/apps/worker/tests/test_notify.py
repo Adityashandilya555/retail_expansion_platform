@@ -348,9 +348,34 @@ def test_escalation_to_role_cfo_notifies_the_cfo_in_app() -> None:
     cycle(db, engine)
     escalations = [e for e in db.events if e["kind"] == "escalated"]  # (and the task's own start)
     assert [e["dedupe"] for e in escalations] == ["escalated:t1:L9"]
+    # issue 463: what the case's activity reads: when, which step, to whom
+    (raised,) = escalations
+    assert raised["at"] == NOW - timedelta(minutes=5) and raised["task_key"] == "check"
+    assert (raised["payload"]["group"], raised["payload"]["action"]) == ("role__cfo", None)
     assert [(n["user"], n["channel"]) for n in db.notifications] == [(CFO, "in_app")]
     cycle(db, engine, NOW + timedelta(minutes=1))  # the overlap re-reads it: nothing new
     assert db.kinds().count("escalated") == 1 and len(db.notifications) == 1
+
+
+def test_an_escalation_that_gives_the_step_away_is_recorded_as_a_handover() -> None:
+    """Issue 463: `action: reassign`, to a group and to the person who started the case."""
+    wf = workflow()
+    sla = wf["flows"][0]["stages"][0]["tasks"][0]["sla"]
+    (late,) = sla["escalate"]
+    sla["escalate"] = [{**late, "action": "reassign"}, {**late, "to": "initiator"}]
+    db, engine = Db(wf), Engine()
+    engine.tasks = [hist_task()]
+    link = {"taskId": "t1", "assignerId": None, "time": stamp(NOW - timedelta(minutes=5))}
+    engine.links = [
+        {**link, "id": "L1", "type": "candidate", "groupId": "role__cfo"},
+        {**link, "id": "L2", "type": "candidate", "userId": ANA},
+    ]
+    cycle(db, engine)
+    raised = [e["payload"] for e in db.events if e["kind"] == "escalated"]
+    assert [(p["group"], p["user"], p["action"]) for p in raised] == [
+        ("role__cfo", None, "handover"),
+        (None, ANA, None),
+    ]
 
 
 def test_a_rehearsal_suppresses_mail_and_keeps_in_app() -> None:

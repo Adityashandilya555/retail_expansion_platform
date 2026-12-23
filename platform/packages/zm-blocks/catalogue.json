@@ -480,6 +480,27 @@
           "additionalProperties": false,
           "properties": {}
         }
+      },
+      "2": {
+        "name": "case_tasks",
+        "version": 2,
+        "description": "The open tasks on a case the user can act on, each opening its form inline (`?task=<id>` opens one directly), and the case's decision history: task, who, outcome, comment, when. The case's other open steps are listed too, to read only: name, department, who holds each (or the group it waits for) and its deadline. `open_steps` (v2) picks which: `all` (the default, for everyone who may see the case), `own_department` or `mine` (no others). A holder a hidden field decides reads Hidden.",
+        "regions": [
+          "tasks"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "open_steps": {
+              "enum": [
+                "all",
+                "own_department",
+                "mine"
+              ]
+            }
+          }
+        }
       }
     },
     "document_checklist": {

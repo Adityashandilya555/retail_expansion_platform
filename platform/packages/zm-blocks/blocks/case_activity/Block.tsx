@@ -69,6 +69,9 @@ export function CaseActivity({ ui, page }: BlockProps) {
     // issue 220: withdraw, hold and resume, with the reason when one was given
     if (e.kind === "withdrawn" || e.kind === "held" || e.kind === "resumed") return `${CONTROLS[e.kind]}${e.reason ? `: ${e.reason}` : ""}`;
     // issue 248: an escalation by hand (the step stays open) and a broadcast step
+    // issue 463: one its SLA made has nobody behind it; the person is left out for whoever may not know them
+    if (e.kind === "escalated" && !e.by)
+      return `${e.task_name ?? e.task} ${e.action === "handover" ? "handed over" : "escalated"} automatically${e.to_name ? ` to ${e.to_name}` : ""}`;
     if (e.kind === "escalated") return `${e.task_name ?? e.task} escalated to ${e.to_name ?? "the next level"}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
     // issue 367: the owner's choice on a move with changed decisions; a reopen reads as done only once the worker
     // says so (`reason`): before, or when it failed, as asked

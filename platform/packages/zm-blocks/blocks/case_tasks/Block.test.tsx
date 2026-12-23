@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { sampleAllocate, sampleApproval } from "@zm/forms/samples";
 import { expectNoAxeViolations } from "@zm/ui/test";
@@ -721,4 +721,49 @@ test("issue 248: a step whose flow allows no escalation shows no Escalate", asyn
   });
   await screen.findByRole("group", { name: "Fill DD checklist" });
   expect(screen.queryByRole("button", { name: /^Escalate/ })).toBeNull();
+});
+
+// issue 463: the case's other open steps, as lines to read
+const finance = { state: "taken" as const, departments: [{ key: "finance", name: "Finance" }], user_id: "u-f1", name: "Finn" };
+const legal = { state: "not_taken" as const, departments: [{ key: "legal", name: "Legal" }], group: "Legal · L2" };
+const openSteps = [
+  { task: "t-dd", name: "Fill DD checklist", holder: legal, own_department: true, due_hidden: false },
+  { name: "Pay the deposit", holder: finance, own_department: false, due: "2026-10-30T12:30:00Z", due_hidden: false },
+  { name: "Review title", holder: legal, own_department: true, due_hidden: false },
+  { name: "Name the broker", item: "Shop 4", holder: { state: "hidden" as const, departments: legal.departments }, own_department: true, due_hidden: true },
+];
+const stepsPage = (props: Record<string, unknown>) => casePage({ tasks: [{ block: "case_tasks", props }] });
+const drawSteps = (props: Record<string, unknown>, over = {}) =>
+  drawPage(stepsPage(props), { path: `${PATH}?tab=tasks`, routes: { "GET /app/cases/MX-0001": () => sampleCase({ open_steps: openSteps, ...over }) } });
+
+test("issue 463: a step someone else has reads its name, department, holder and deadline, with no button", async () => {
+  drawSteps({});
+  const table = await screen.findByRole("table", { name: "Other open steps" });
+  const [paid, review, broker, ...more] = rows(table);
+  expect(paid?.slice(0, 3)).toEqual(["Pay the deposit", "Finance", "Finn"]);
+  expect(paid?.[3]).toMatch(/30/);
+  expect(review).toEqual(["Review title", "Legal", "Legal · L2 (not taken)", "—"]);
+  expect(broker).toEqual(["Name the broker · Shop 4", "Legal", "Hidden", "Hidden"]);
+  expect(more).toEqual([]); // the DD checklist is mine: it's above, with its form
+  expect(within(table).queryAllByRole("button")).toEqual([]);
+  expect(within(table).queryAllByRole("link")).toEqual([]);
+  await expectNoAxeViolations();
+});
+
+test("issue 463: open_steps keeps my own department's steps, or only mine", async () => {
+  drawSteps({ open_steps: "own_department" });
+  const table = await screen.findByRole("table", { name: "Other open steps" });
+  expect(rows(table).map((r) => r[0])).toEqual(["Review title", "Name the broker · Shop 4"]);
+  cleanup();
+  drawSteps({ open_steps: "mine" });
+  await screen.findByRole("button", { name: /Fill DD checklist/ });
+  expect(screen.queryByRole("table", { name: "Other open steps" })).toBeNull();
+});
+
+test("issue 463: a step I can reassign says who has it there, and isn't listed twice", async () => {
+  const paid = { id: "t-pay", name: "Pay the deposit", stage: "legal", assignee: "u-f1", can_act: false, can_reassign: true, can_escalate: false };
+  drawSteps({}, { tasks: [paid], open_steps: [{ ...openSteps[1], task: "t-pay" }] });
+  await screen.findByRole("button", { name: "Reassign Pay the deposit" });
+  expect(screen.getByText(/^Finn · Due .*30/)).toBeDefined();
+  expect(screen.queryByRole("table", { name: "Other open steps" })).toBeNull();
 });

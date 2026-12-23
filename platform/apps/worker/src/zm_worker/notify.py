@@ -331,13 +331,12 @@ async def _escalated(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
             task_def, sla, link = _sla(
                 case["workflow"], case["flow_key"], task["taskDefinitionKey"]
             )
-            groups: set[str] = set()
-            users: set[str] = set()
+            actions: set[str] = set()
             for esc in (sla or {}).get("escalate", []):
                 g, u = await _target_users(ctx, case, esc["to"], task_def, link)
-                groups |= g
-                users |= u
-            if not (e.get("groupId") in groups or e.get("userId") in users):
+                if e.get("groupId") in g or e.get("userId") in u:
+                    actions.add(esc.get("action", "add"))
+            if not actions:
                 continue
             if await notifications.emit(
                 conn,
@@ -350,6 +349,8 @@ async def _escalated(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
                     "group": e.get("groupId"),
                     "user": e.get("userId"),
                     "name": task.get("name"),
+                    # issue 463: the case's activity says the step was handed over, not only raised
+                    "action": "handover" if actions == {"reassign"} else None,
                 },
                 at=time_of(e["time"]),
             ):

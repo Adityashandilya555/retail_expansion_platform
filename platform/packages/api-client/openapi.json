@@ -1477,7 +1477,7 @@
           },
           "holders": {
             "default": [],
-            "description": "Who holds the case's open steps, each different holder once (issue 460): a colleague who\nonly helps with a step isn't its holder. Filled in the list, empty on a case's own page.",
+            "description": "Who holds the case's open steps, each different holder once (issue 460): a colleague who\nonly helps with a step isn't its holder.",
             "items": {
               "$ref": "#/components/schemas/HolderOut"
             },
@@ -1502,6 +1502,15 @@
             "description": "The case is on hold (issue 220): its tasks can't be submitted until it resumes.",
             "title": "On Hold",
             "type": "boolean"
+          },
+          "open_steps": {
+            "default": [],
+            "description": "Every open step of the case, oldest first, with who holds it and its deadline: for anyone\nwho may see the case, under the same field rule as `holders`.",
+            "items": {
+              "$ref": "#/components/schemas/OpenStepOut"
+            },
+            "title": "Open Steps",
+            "type": "array"
           },
           "open_tasks": {
             "title": "Open Tasks",
@@ -1805,7 +1814,7 @@
           },
           "holders": {
             "default": [],
-            "description": "Who holds the case's open steps, each different holder once (issue 460): a colleague who\nonly helps with a step isn't its holder. Filled in the list, empty on a case's own page.",
+            "description": "Who holds the case's open steps, each different holder once (issue 460): a colleague who\nonly helps with a step isn't its holder.",
             "items": {
               "$ref": "#/components/schemas/HolderOut"
             },
@@ -4244,7 +4253,8 @@
                   "reopen",
                   "keep",
                   "filled",
-                  "waived"
+                  "waived",
+                  "handover"
                 ],
                 "type": "string"
               },
@@ -4252,7 +4262,7 @@
                 "type": "null"
               }
             ],
-            "description": "`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice\non a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):\nmissing details `filled` in or `waived` (with its `reason`), `label` their fields.",
+            "description": "`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice\non a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):\nmissing details `filled` in or `waived` (with its `reason`), `label` their fields.\n`escalated`: `handover` when the SLA gave the step to `to_name` alone.",
             "title": "Action"
           },
           "at": {
@@ -4454,7 +4464,7 @@
                 "type": "null"
               }
             ],
-            "description": "`reassigned`: who holds it now.",
+            "description": "`reassigned`: who holds it now. `escalated`: whom it went to, by hand or, with nobody in\n`by`, by its SLA (issue 463); null when a field the user may not see names that person.",
             "title": "To Name"
           }
         },
@@ -7706,6 +7716,73 @@
         "title": "OlderOut",
         "type": "object"
       },
+      "OpenStepOut": {
+        "description": "An open step of the case, whoever may act on it (issue 463). Reading its line gives nobody\nthe step's form.",
+        "properties": {
+          "due": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its deadline; null without one, or when `due_hidden`.",
+            "title": "Due"
+          },
+          "due_hidden": {
+            "default": false,
+            "description": "The deadline is a date field the user may not see.",
+            "title": "Due Hidden",
+            "type": "boolean"
+          },
+          "holder": {
+            "$ref": "#/components/schemas/HolderOut"
+          },
+          "item": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inside a for-each block, the item it is for; null when the user may not see the list.",
+            "title": "Item"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "own_department": {
+            "description": "It is with a department the user belongs to (one of `holder.departments`).",
+            "title": "Own Department",
+            "type": "boolean"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Its id in `tasks` when the user has it there; null for anyone else's step.",
+            "title": "Task"
+          }
+        },
+        "required": [
+          "name",
+          "holder",
+          "own_department"
+        ],
+        "title": "OpenStepOut",
+        "type": "object"
+      },
       "OpenTaskOut": {
         "properties": {
           "assignee": {
@@ -7717,6 +7794,7 @@
                 "type": "null"
               }
             ],
+            "description": "Who holds it, never a colleague who only helps with it; null too when a field the user may\nnot see decides who gets the step.",
             "title": "Assignee"
           },
           "can_act": {

@@ -4412,7 +4412,7 @@ export interface components {
             /**
              * Holders
              * @description Who holds the case's open steps, each different holder once (issue 460): a colleague who
-             *     only helps with a step isn't its holder. Filled in the list, empty on a case's own page.
+             *     only helps with a step isn't its holder.
              * @default []
              */
             holders: components["schemas"]["HolderOut"][];
@@ -4430,6 +4430,13 @@ export interface components {
              * @default false
              */
             on_hold: boolean;
+            /**
+             * Open Steps
+             * @description Every open step of the case, oldest first, with who holds it and its deadline: for anyone
+             *     who may see the case, under the same field rule as `holders`.
+             * @default []
+             */
+            open_steps: components["schemas"]["OpenStepOut"][];
             /** Open Tasks */
             open_tasks: number;
             /**
@@ -4594,7 +4601,7 @@ export interface components {
             /**
              * Holders
              * @description Who holds the case's open steps, each different holder once (issue 460): a colleague who
-             *     only helps with a step isn't its holder. Filled in the list, empty on a case's own page.
+             *     only helps with a step isn't its holder.
              * @default []
              */
             holders: components["schemas"]["HolderOut"][];
@@ -5526,8 +5533,9 @@ export interface components {
              * @description `repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
              *     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
              *     missing details `filled` in or `waived` (with its `reason`), `label` their fields.
+             *     `escalated`: `handover` when the SLA gave the step to `to_name` alone.
              */
-            action?: ("move" | "skip" | "reopen" | "keep" | "filled" | "waived") | null;
+            action?: ("move" | "skip" | "reopen" | "keep" | "filled" | "waived" | "handover") | null;
             /**
              * At
              * Format: date-time
@@ -5587,7 +5595,8 @@ export interface components {
             task_name?: string | null;
             /**
              * To Name
-             * @description `reassigned`: who holds it now.
+             * @description `reassigned`: who holds it now. `escalated`: whom it went to, by hand or, with nobody in
+             *     `by`, by its SLA (issue 463); null when a field the user may not see names that person.
              */
             to_name?: string | null;
         };
@@ -6920,9 +6929,49 @@ export interface components {
             /** Version */
             version: number;
         };
+        /**
+         * OpenStepOut
+         * @description An open step of the case, whoever may act on it (issue 463). Reading its line gives nobody
+         *     the step's form.
+         */
+        OpenStepOut: {
+            /**
+             * Due
+             * @description Its deadline; null without one, or when `due_hidden`.
+             */
+            due?: string | null;
+            /**
+             * Due Hidden
+             * @description The deadline is a date field the user may not see.
+             * @default false
+             */
+            due_hidden: boolean;
+            holder: components["schemas"]["HolderOut"];
+            /**
+             * Item
+             * @description Inside a for-each block, the item it is for; null when the user may not see the list.
+             */
+            item?: string | null;
+            /** Name */
+            name: string;
+            /**
+             * Own Department
+             * @description It is with a department the user belongs to (one of `holder.departments`).
+             */
+            own_department: boolean;
+            /**
+             * Task
+             * @description Its id in `tasks` when the user has it there; null for anyone else's step.
+             */
+            task?: string | null;
+        };
         /** OpenTaskOut */
         OpenTaskOut: {
-            /** Assignee */
+            /**
+             * Assignee
+             * @description Who holds it, never a colleague who only helps with it; null too when a field the user may
+             *     not see decides who gets the step.
+             */
             assignee: string | null;
             /**
              * Can Act

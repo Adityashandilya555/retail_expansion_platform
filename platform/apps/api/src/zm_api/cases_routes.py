@@ -109,7 +109,7 @@ class CaseRow(_Model):
     value: show them as hidden, and never search, sort or filter by them."""
     holders: list[HolderOut] = []
     """Who holds the case's open steps, each different holder once (issue 460): a colleague who
-    only helps with a step isn't its holder. Filled in the list, empty on a case's own page."""
+    only helps with a step isn't its holder."""
 
 
 class FieldOut(_Model):
@@ -140,6 +140,8 @@ class OpenTaskOut(_Model):
     name: str
     stage: str | None
     assignee: str | None
+    """Who holds it, never a colleague who only helps with it; null too when a field the user may
+    not see decides who gets the step."""
     can_act: bool
     """The user may submit it (else they see it as their department's lead)."""
     can_reassign: bool = False
@@ -149,6 +151,24 @@ class OpenTaskOut(_Model):
     """The item the task is for inside a for-each block (a store, a vendor); null outside one."""
     can_escalate: bool = False
     """The user may escalate it by hand (issue 248): `POST /app/tasks/{id}/escalate`."""
+
+
+class OpenStepOut(_Model):
+    """An open step of the case, whoever may act on it (issue 463). Reading its line gives nobody
+    the step's form."""
+
+    task: str | None = None
+    """Its id in `tasks` when the user has it there; null for anyone else's step."""
+    name: str
+    item: str | None = None
+    """Inside a for-each block, the item it is for; null when the user may not see the list."""
+    holder: HolderOut
+    own_department: bool
+    """It is with a department the user belongs to (one of `holder.departments`)."""
+    due: datetime | None = None
+    """Its deadline; null without one, or when `due_hidden`."""
+    due_hidden: bool = False
+    """The deadline is a date field the user may not see."""
 
 
 class DecisionOut(_Model):
@@ -180,11 +200,13 @@ class EventOut(_Model):
     from_name: str | None = None
     """`reassigned` (S3-12): who held the step before; null if nobody did."""
     to_name: str | None = None
-    """`reassigned`: who holds it now."""
-    action: Literal["move", "skip", "reopen", "keep", "filled", "waived"] | None = None
+    """`reassigned`: who holds it now. `escalated`: whom it went to, by hand or, with nobody in
+    `by`, by its SLA (issue 463); null when a field the user may not see names that person."""
+    action: Literal["move", "skip", "reopen", "keep", "filled", "waived", "handover"] | None = None
     """`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
-    missing details `filled` in or `waived` (with its `reason`), `label` their fields."""
+    missing details `filled` in or `waived` (with its `reason`), `label` their fields.
+    `escalated`: `handover` when the SLA gave the step to `to_name` alone."""
     reason: str | None = None
     """`repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
     `label` is the release it moved to."""
@@ -255,6 +277,9 @@ class CaseDetail(CaseRow):
     it, filled with the case's values; a removed field shows while the case has a value for it.
     A value whose field that form no longer places comes last, in the section `_other`."""
     tasks: list[OpenTaskOut]
+    open_steps: list[OpenStepOut] = []
+    """Every open step of the case, oldest first, with who holds it and its deadline: for anyone
+    who may see the case, under the same field rule as `holders`."""
     history: list[DecisionOut]
     """Committed submissions, oldest first."""
     events: list[EventOut]
@@ -271,6 +296,17 @@ def _row(row: cases.CaseRow) -> dict[str, Any]:
         "stages": [s.__dict__ for s in row.stages],
         "holders": [asdict(h) for h in row.holders],
     }
+
+
+def _steps(detail: cases.CaseDetail) -> list[dict[str, Any]]:
+    """The open steps' lines, each with its task id only where the user already has the task."""
+    listed = {t.id for t in detail.open_tasks}
+    out = []
+    for s in detail.open_steps:
+        line = asdict(s)
+        task = line.pop("id")
+        out.append({**line, "task": task if task in listed else None})
+    return out
 
 
 @routes.get(
@@ -322,6 +358,7 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         receivable=detail.receivable,
         sections=[s.__dict__ for s in detail.sections],
         tasks=[t.__dict__ for t in detail.open_tasks],
+        open_steps=_steps(detail),
         history=[d.__dict__ for d in detail.history],
         events=[e.__dict__ for e in detail.events],
         starting=[s.__dict__ for s in detail.starting],

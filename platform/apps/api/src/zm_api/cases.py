@@ -387,18 +387,6 @@ def _by_instance(found: list[Json], key: str = "value") -> dict[str, dict[str, A
     return out
 
 
-async def _task_counts(ctx: ClientContext, codes: list[str]) -> dict[str, int]:
-    """Open tasks per case code: one task query for every case, mapped to cases through their
-    process instances (TaskDto has no business key)."""
-    if not codes:
-        return {}
-    found = await ctx.operaton.list_tasks({"processInstanceBusinessKeyIn": codes}, max_results=5000)
-    counts: dict[str, int] = {}
-    for item, _, _ in await tasks._items(ctx, found, None):
-        counts[item.case_code] = counts.get(item.case_code, 0) + 1
-    return counts
-
-
 async def list_cases(
     ctx: ClientContext,
     user_id: UUID,
@@ -1035,7 +1023,8 @@ class Event:
     to_name: str | None = None
     """`reassigned`: who holds it now."""
     action: str | None = None
-    """`repaired` (#243): `move`, `skip` or `reopen`; `stage` is its target."""
+    """`repaired` (#243): `move`, `skip` or `reopen`; `stage` is its target. `escalated` (issue
+    463): `handover` when a missed deadline gave the step to `to_name` alone."""
     reason: str | None = None
     """`repaired`, `corrected`: why, as the person wrote it."""
     field: str | None = None
@@ -1049,7 +1038,8 @@ class Event:
     connector: str | None = None
     """`submitted` by a connector's step (#245): `done`, `refused` (the history's comment says
     why) or `by_hand`."""
-    # issue 248: `escalated` names its target in `to_name`, its step in `task`, and its reason;
+    # issue 248: `escalated` names its target in `to_name`, its step in `task`, and its reason; one
+    # the SLA made (issue 463) has nobody in `by`, and no `to_name` when the viewer may not know;
     # `broadcast` names the broadcast in `label` and the stage it opened in
     # #367: `settled`, the owner's choice for a case moved with changed decisions: `action` keep or
     # reopen, `label` the release it moved to, `stage` the one reopened, `reason` how that went
@@ -1240,6 +1230,8 @@ class CaseDetail:
     row: CaseRow
     sections: list[Section] = field(default_factory=list)
     open_tasks: list[OpenTask] = field(default_factory=list)
+    open_steps: list[holders.Line] = field(default_factory=list)
+    """Every open step, whoever may act on it (issue 463)."""
     history: list[Decision] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
     starting: list[Starting] = field(default_factory=list)
@@ -1528,6 +1520,18 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 {"c": case.id},
             )
         ).all()
+        automatic = (  # issue 463: what the SLA's timers and the worker escalated, from the outbox
+            await conn.execute(
+                text(
+                    "select e.task_key, e.at, e.payload ->> 'group' as to_group,"
+                    " e.payload ->> 'action' as action, u.name as to_name"
+                    " from app.events e left join app.users u on u.id::text = e.payload ->> 'user'"
+                    " where e.case_id = :c and e.kind = 'escalated' and e.task_key is not null"
+                    " order by e.at, e.id"
+                ),
+                {"c": case.id},
+            )
+        ).all()
         details = (  # #424: missing details filled in or waived
             await conn.execute(
                 text(
@@ -1662,7 +1666,14 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         )
         for t in seen.values()
     ]
-    row.open_tasks = (await _task_counts(ctx, [code])).get(code, 0)  # as in the list: all of them
+    # issue 463: every open step, as the list tells who holds it; a helper isn't the holder
+    blind = unseen_fields(start, workflow, me.levels, newly)
+    steps = await holders.lines(ctx, code, workflow, flow_def, blind, me.levels)
+    held_by = {s.id: s.holder.user_id for s in steps}
+    for t in open_tasks:
+        t.assignee = held_by.get(t.id, t.assignee)
+    row.holders = list(dict.fromkeys(s.holder for s in steps))
+    row.open_tasks = len(steps)  # as in the list: all of them
     row.my_tasks = len(mine_ids)
 
     return CaseDetail(
@@ -1693,6 +1704,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         if start
         else [],
         open_tasks=open_tasks,
+        open_steps=steps,
         history=[
             Decision(
                 task=d.task_def_key,
@@ -1768,6 +1780,20 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     to_name=e.target_label,
                 )
                 for e in escalations
+            ]
+            + [
+                Event(
+                    "escalated",
+                    e.at,
+                    stage=(tasks.stage_of(workflow, e.task_key) or {}).get("key"),
+                    task=e.task_key,
+                    task_name=task_name(workflow, e.task_key),
+                    action=e.action,
+                    to_name=holders.escalated_to(
+                        workflow, flow_def, e.task_key, e.to_group, e.to_name, blind
+                    ),
+                )
+                for e in automatic
             ]
             + [
                 Event(
