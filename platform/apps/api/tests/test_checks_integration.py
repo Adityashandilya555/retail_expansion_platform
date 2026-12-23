@@ -197,9 +197,12 @@ def test_an_empty_brief_stops_a_rehearsal_and_a_setting_makes_it_warn(
     assert [e["path"] for e in refused["errors"]] == ["checks.brief_empty"]
     s.call("PUT", "/checks/page_name/setting", 422, json={"mode": "warn"})
     s.call("PUT", "/checks/nothing/setting", 404, json={"mode": "warn"})
-    s.call("PUT", "/checks/brief_empty/setting", 204, json={"mode": "warn"})
+    s.call("PUT", "/checks/brief_empty/setting", 422, json={"mode": "warn"})  # say why
+    why = {"mode": "warn", "reason": "Told by phone"}
+    s.call("PUT", "/checks/brief_empty/setting", 204, json=why)
     assert s.stopping() == {}
     s.call("POST", "/publish")
+    assert [("publish", "brief_empty", "Set to warn: Told by phone")] in s.log()
     s.call("PUT", "/checks/brief_empty/setting", 204, json={"mode": "stop"})
     assert vault_sql("qsr", "select count(*) from app.check_settings") == [(0,)]
 

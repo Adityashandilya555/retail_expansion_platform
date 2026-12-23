@@ -1383,7 +1383,8 @@ class UniqueRule(_Model):
     """The states in which another case still holds its value. Unset: all of them; only a case
     deleted for good gives its value back."""
     match: Literal["exact", "normalised"] = "normalised"
-    """`normalised`: upper and lower case, spaces and punctuation don't count."""
+    """`normalised`: upper and lower case, spaces and punctuation don't count, except that two
+    numbers next to each other stay apart (`CA 10-1` isn't `CA 101`)."""
     on_clash: Literal["refuse", "warn"] = "refuse"
     """`warn`: the value is taken, and the case's next approver must accept it with a reason."""
     across: list[str] = []
