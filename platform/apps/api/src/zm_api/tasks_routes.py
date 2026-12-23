@@ -144,6 +144,9 @@ class TaskDetail(_Model):
     delegation: "DelegationOut | None" = None
     """The colleague asked about this step and their answers, for whoever asked or was asked
     (S3-34); the form is prefilled from the answers."""
+    saving: bool = False
+    """True while an earlier step's details are still being saved (issue 446): the step waits for
+    them (`editable` is false and `read_only_reason` says so), instead of a form missing them."""
 
 
 class SubmitIn(_Model):
@@ -171,9 +174,13 @@ class SubmitOut(_Model):
     submission_id: UUID | None
     """Null when a colleague's answer went back to the step's owner (`resolved`)."""
     status: Literal["pending", "completed", "committed", "failed", "resolved"]
-    """`committed` normally; `pending`/`completed` while a repeated request's first is running."""
+    """`committed` normally; `pending`/`completed` while a repeated request's first is running.
+    `completed` with a 202 (issue 446): the engine took the step; its details are still being
+    saved."""
     case_id: UUID | None
     release_version: int | None
+    message: str | None = None
+    """With a 202: what to tell the submitter."""
 
 
 class PersonOut(_Model):
@@ -265,6 +272,9 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         view, made_up = preview.open_task(await preview.open_view(ctx, uid), task_id)
     else:
         view = await tasks.open_task(ctx, uid, task_id)  # 404 outside the user's scope (#56)
+    # issue 446: an earlier step's values aren't written yet: the step waits for them
+    saving = made_up is None and view.editable and await tasks.unsaved(ctx, view.case.id, task_id)
+    editable = view.editable and not saving
     # the task's release's rules and the active one's (#56), read once with the task
     hidden = (
         view.hidden
@@ -334,9 +344,9 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     return TaskDetail(
         task=_task(view.item),
         case=CaseOut(**view.case.__dict__),
-        editable=view.editable,
-        read_only_reason=view.read_only_reason,
-        form=FormOut(**(uniques.marked(view.form, view.unique) if view.editable else view.form)),
+        editable=editable,
+        read_only_reason=tasks.UNSAVED if saving else view.read_only_reason,
+        form=FormOut(**(uniques.marked(view.form, view.unique) if editable else view.form)),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),
         show_types=tasks.field_types(view.release.workflow, fields),
@@ -345,6 +355,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         approval=approval,
         clashes=clashes,
         delegation=DelegationOut(**asked.__dict__) if asked is not None else None,
+        saving=saving,
     )
 
 
@@ -379,10 +390,13 @@ async def submit_task(
     body: SubmitIn,
     ctx: ClientCtx,
     uid: UserId,
+    response: Response,
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> SubmitOut:
     """Submit a task. Send a fresh `Idempotency-Key` per submission; repeating a key returns the
-    first result instead of submitting again."""
+    first result instead of submitting again. 202 "Taken; its details are being saved" when the
+    engine took the step but its values aren't written yet (issue 446); 409 "The previous step's
+    details are still being saved" while another step of the case is in that state."""
     if not idempotency_key or len(idempotency_key) > 200:
         raise BadRequest("Send an Idempotency-Key header (up to 200 characters)")
     resolved = await delegation.submit_as_delegate(
@@ -407,11 +421,15 @@ async def submit_task(
         clash_reason=body.clash_reason,
         idempotency_key=idempotency_key,
     )
+    taken = sub.status == "completed"
+    if taken:
+        response.status_code = 202
     return SubmitOut(
         submission_id=sub.id,
         status=sub.status,
         case_id=sub.case_id,
         release_version=sub.release_version,
+        message=tasks.TAKEN if taken else None,
     )
 
 

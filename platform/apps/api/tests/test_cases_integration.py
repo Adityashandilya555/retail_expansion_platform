@@ -51,6 +51,7 @@ USERS = {
     "legal1": ("legal", 1),
     "legal2": ("legal", 2),
     "mgr": ("management", 1),
+    "badmin": ("bd", 1),  # #511: repairs by holding the Business admin role, not by a level
 }
 START = {
     "site_name": "Indiranagar",
@@ -82,6 +83,9 @@ def env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def workflow() -> dict[str, Any]:
     doc = matrix_retail()
+    # #511: a role may repair too; the template names Management's top level itself
+    doc["org"]["roles"] = [{"key": "business_admin", "name": "Business admin"}]
+    doc["flows"][0]["repair_by"].append({"role": "business_admin"})
     doc["fields"]["deal_notes"] = {"type": "textarea", "label": "Deal notes"}
     doc["forms"]["start"]["sections"].append(
         {
@@ -725,6 +729,30 @@ def test_reopen_a_case_closed_in_legal(world: World) -> None:
     assert event["by_name"] == "Mgr" and event["at"]
     # a reopen can't run twice: the case is open now
     assert _repair(world, "mgr", code, action="reopen", stage="legal").status_code == 409
+
+
+def test_a_business_admin_role_in_repair_by_reopens_a_case(world: World) -> None:
+    """#511: `repair_by` names the Business admin role: its holder reopens a closed case, while
+    the same person without the role is refused; no department name is special."""
+    code = _case_at_legal(world, "Role Nagar")
+    world.do("legal1", "legal_dd_checklist", code)
+    world.do("legal2", "legal_dd_verdict", code, outcome="negative")
+    world.do("bd2", "legal_change_request", code, outcome="accept")
+    assert world.get("bd1", f"/app/cases/{code}")["status"] == "closed"
+    assert world.get("badmin", f"/app/cases/{code}")["can_repair"] is False
+    assert _repair(world, "badmin", code, action="reopen", stage="legal").status_code == 403
+    holder = world.users["badmin"]
+    vault_sql("pilot", "insert into app.role_holders values (%s, 'business_admin')", holder)
+    try:
+        assert world.get("badmin", f"/app/cases/{code}")["can_repair"] is True
+        done = _repair(world, "badmin", code, action="reopen", stage="legal")
+        assert done.status_code == 200, done.text
+        assert world.get("bd1", f"/app/cases/{code}")["status"] == "open"
+        assert "legal_dd_checklist" in _open_keys(code)
+        (event,) = _events(world, code, "repaired")
+        assert (event["action"], event["by_name"]) == ("reopen", "Badmin")
+    finally:
+        vault_sql("pilot", "delete from app.role_holders where user_id = %s", holder)
 
 
 def test_reopen_after_finance_finished_still_reaches_design(world: World) -> None:

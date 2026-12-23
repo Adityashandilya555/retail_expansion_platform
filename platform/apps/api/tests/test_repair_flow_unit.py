@@ -306,18 +306,19 @@ def case_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
         return {"MX-0001": CASE}
 
     async def person(conn: Any, uid: Any) -> Any:
-        return SimpleNamespace(levels=LEVELS["now"])
+        return SimpleNamespace(levels=LEVELS["now"], roles=ROLES["now"])
 
     async def visible(*_: Any) -> bool:
         return VISIBLE["now"]
 
-    LEVELS["now"], VISIBLE["now"] = {"management": 1}, True
+    LEVELS["now"], VISIBLE["now"], ROLES["now"] = {"management": 1}, True, frozenset()
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)
     monkeypatch.setattr(tasks, "person", person)
     monkeypatch.setattr(cases, "visible", visible)
 
 
 LEVELS: dict[str, dict[str, int]] = {}
+ROLES: dict[str, frozenset[str]] = {}
 VISIBLE: dict[str, bool] = {}
 
 
@@ -374,6 +375,19 @@ def test_a_client_is_404_out_of_scope_before_403_and_403_without_the_right() -> 
     VISIBLE["now"], LEVELS["now"] = True, {"bd": 2}
     with pytest.raises(Forbidden):
         do(Engine(), "skip", "legal")
+
+
+def test_a_role_in_repair_by_lets_its_holder_repair(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#511: a Business admin role named in repair_by repairs; the management level no longer
+    does once it isn't named."""
+    flow = DOC["flows"][0]
+    monkeypatch.setitem(flow, "repair_by", [{"role": "business_admin"}])
+    VISIBLE["now"], LEVELS["now"], ROLES["now"] = True, {"management": 1}, frozenset()
+    with pytest.raises(Forbidden):
+        do(Engine(), "move", "design")
+    LEVELS["now"], ROLES["now"] = {}, frozenset({"business_admin"})
+    out, _ = do(Engine(), "move", "design")
+    assert out.id == 7
 
 
 def test_an_unknown_case_is_404(monkeypatch: pytest.MonkeyPatch) -> None:

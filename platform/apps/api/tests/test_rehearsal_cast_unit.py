@@ -33,7 +33,11 @@ def test_the_cast_is_one_member_per_persona_with_managers_and_one_admin() -> Non
     assert len(people) == len(cast) == 13  # 6 departments × 2 levels + Management L1
     assert rehearsal.cast_of("pilot", matrix_retail()) == cast  # same persona, same email
     l1, l2 = people["legal.l1@pilot.rehearsal.test"], people["legal.l2@pilot.rehearsal.test"]
-    assert (l1["name"], l1["department"], l1["level"]) == ("Legal L1", "legal", 1)
+    assert (l1["name"], l1["memberships"], l1["roles"]) == (
+        "Legal L1",
+        [{"department": "legal", "level": 1, "region": None}],
+        [],
+    )
     assert l1["reports_to"] == l2["email"] and l2["reports_to"] is None
     assert [r["email"] for r in cast if r["admin"]] == ["management.l1@pilot.rehearsal.test"]
 
@@ -43,7 +47,7 @@ def test_regions_and_roles_are_members_too() -> None:
     doc["org"]["roles"] = [{"key": "cfo", "name": "CFO", "department": "legal"}]
     cast = {r["email"]: r for r in rehearsal.cast_of("pilot", doc)}
     cfo = cast["legal.l2.cfo@pilot.rehearsal.test"]
-    assert (cfo["role"], cfo["level"], cfo["admin"]) == ("cfo", 2, False)
+    assert (cfo["roles"], cfo["memberships"][0]["level"], cfo["admin"]) == (["cfo"], 2, False)
 
 
 def test_without_an_admin_level_the_first_top_level_is_the_admin() -> None:
@@ -257,7 +261,7 @@ def test_a_member_is_checked_against_the_draft(
     assert admin["admin"] is True  # the owner picks another test client admin
     with pytest.raises(UnprocessableContent) as refused:
         add(name="X", department="nope", level=1, role="cfo", region="west", manager=uuid.uuid4())
-    assert [e.path for e in refused.value.errors] == ["/department", "/role", "/region", "/manager"]
+    assert [e.path for e in refused.value.errors] == ["/department", "/region", "/role", "/manager"]
     with pytest.raises(UnprocessableContent) as refused:
         add(name="X", department="legal", level=9)
     assert [e.path for e in refused.value.errors] == ["/level"]

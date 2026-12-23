@@ -234,15 +234,17 @@ def visible_ui(
     levels: Mapping[str, int],
     groups: set[str] | None = None,
     slug: str | None = None,
+    roles: frozenset[str] = frozenset(),
 ) -> AppUi:
     """`levels`: department → the user's level in it (`tasks.person`); `groups`: all their
-    candidate groups, role groups included (default: their levels' groups)."""
+    candidate groups, role groups included (default: their levels' groups); `roles`: the role
+    keys they hold, for a page or menu item shown to a role (#510)."""
     apps = Apps.model_validate(release.ui)
     wf = WorkflowV1.model_validate(  # a release before schema v2 is stored as v1 (#214)
         upgrade(dict(release.workflow)), context={"structural_only": True}
     )
-    opens = {p.key for p in apps.pages if audience.admits(p.visible_to, levels)}
-    nav = [n for n in apps.nav if audience.admits(n.visible_to, levels) and n.page in opens]
+    opens = {p.key for p in apps.pages if audience.admits(p.visible_to, levels, roles)}
+    nav = [n for n in apps.nav if audience.admits(n.visible_to, levels, roles) and n.page in opens]
     hidden = tasks.hidden_fields(release.workflow, levels)
     shown, linked = {n.page for n in nav}, {n.page for n in apps.nav}
     flows_raw = {f["key"]: f for f in release.workflow["flows"]}
@@ -290,10 +292,19 @@ async def app_ui(ctx: ClientCtx, uid: Viewer) -> AppUi:
     if isinstance(uid, Preview):
         view = await preview.open_view(ctx, uid)
         groups = view.person.groups
-        return visible_ui(ctx.client.name, view.release, view.levels, groups, slug=ctx.client.slug)
+        return visible_ui(
+            ctx.client.name,
+            view.release,
+            view.levels,
+            groups,
+            slug=ctx.client.slug,
+            roles=view.person.roles,
+        )
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, uid)
         release = await releases.active_release(conn)
     if release is None:
         raise NotFound("Nothing has been published yet")
-    return visible_ui(ctx.client.name, release, me.levels, me.groups, slug=ctx.client.slug)
+    return visible_ui(
+        ctx.client.name, release, me.levels, me.groups, slug=ctx.client.slug, roles=me.roles
+    )

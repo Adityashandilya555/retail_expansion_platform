@@ -51,6 +51,15 @@ def msg_id(message: str) -> str:
     return f"Msg_event__{message.removeprefix('zm_')}"
 
 
+def _sla_timer(id_: str, when: str) -> str:
+    """An SLA's timer: a duration from the task's creation, or an expression giving its date."""
+    tag = "timeDate" if when.startswith("${") else "timeDuration"
+    return (
+        f'<bpmn:timerEventDefinition id="{id_}_timer"><bpmn:{tag}>{escape(when)}</bpmn:{tag}>'
+        "</bpmn:timerEventDefinition>"
+    )
+
+
 def set_var(name: str, value: str) -> str:
     # JUEL string literal: escape the escape character first, then the quote
     escaped = str(value).replace("\\", "\\\\").replace("'", "\\'")
@@ -255,12 +264,10 @@ class Proc:
             f'<operaton:taskListener event="{ev}" expression={quoteattr(ex)} />'
             for ev, ex in n.get("task_listeners", [])
         )
-        for id_, dur, ex in n.get("timeouts", []):  # #219: escalations, counted from creation
+        for id_, when, ex in n.get("timeouts", []):  # #219: escalations
             inner += (
                 f'<operaton:taskListener event="timeout" id="{id_}" expression={quoteattr(ex)}>'
-                f'<bpmn:timerEventDefinition id="{id_}_timer">'
-                f"<bpmn:timeDuration>{dur}</bpmn:timeDuration>"
-                "</bpmn:timerEventDefinition></operaton:taskListener>"
+                f"{_sla_timer(id_, when)}</operaton:taskListener>"
             )
         if n.get("outputs"):  # a rule step (#228): the decision's outputs as plain variables
             inner += (
@@ -453,10 +460,7 @@ class Proc:
         if k == "boundary" and n.get("timer"):  # #219: an interrupting SLA breach
             return (
                 f'<bpmn:boundaryEvent id="{id_}"{name} attachedToRef="{n["host"]}" '
-                'cancelActivity="true">'
-                f'<bpmn:timerEventDefinition id="{id_}_timer">'
-                f"<bpmn:timeDuration>{n['timer']}</bpmn:timeDuration>"
-                "</bpmn:timerEventDefinition></bpmn:boundaryEvent>"
+                f'cancelActivity="true">{_sla_timer(id_, n["timer"])}</bpmn:boundaryEvent>'
             )
         if k == "boundary" and n.get("handler"):  # issue 247: a finished stage's cleanup
             return (

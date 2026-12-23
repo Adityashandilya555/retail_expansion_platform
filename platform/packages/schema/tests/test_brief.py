@@ -29,12 +29,12 @@ def item(i: str, state: str = "open", **more: Any) -> dict[str, Any]:
 
 
 def test_a_v5_draft_upgrades_with_an_empty_brief() -> None:
-    assert CURRENT_VERSION == 6
+    assert CURRENT_VERSION == 7
     old = v5(template("blank"))
     before = copy.deepcopy(old)
     up = upgrade(old)
     assert old == before  # the stored document is never changed
-    assert up["schema_version"] == 6 and up["brief"] == {"items": []}
+    assert up["schema_version"] == 7 and up["brief"] == {"items": []}
     assert migrate(old).brief.items == []
 
 
