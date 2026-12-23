@@ -282,14 +282,21 @@ class _Needs:
         return Who(key, name, lambda p: any(w.fits(p) for w in each.values()))
 
     def managed(self, who: Who, up: int) -> Who:
-        def has(p: Person) -> bool:
-            at: Person | None = p
-            for _ in range(up):
-                at = self.by_id.get(at.manager) if at and at.manager else None
-            return at is not None and who.fits(p)
-
         boss = "manager" if up == 1 else "manager who has a manager"
-        return Who(("managed", who.key, up), f"{who.name} with a {boss}", has)
+        fits = lambda p: who.fits(p) and self.boss(p, up) is not None  # noqa: E731
+        return Who(("managed", who.key, up), f"{who.name} with a {boss}", fits)
+
+    def boss(self, p: Person, up: int) -> Person | None:
+        at: Person | None = p
+        for _ in range(up):
+            at = self.by_id.get(at.manager) if at and at.manager else None
+        return at
+
+    def managers(self, who: Who, up: int) -> Who:
+        """The managers `up` above the people of `who`."""
+        ids = {b.id for p in self.people if who.fits(p) and (b := self.boss(p, up))}
+        name = who.name + "'s manager" * up
+        return Who(("manager", who.key, up), name, lambda p: p.id in ids)
 
     def entry(self, entry: Doc) -> Who:
         """One entry of who a field may pick. In the case's region: any region will do."""
@@ -317,13 +324,31 @@ class _Needs:
         elif "role" in p:
             self.want(self.role(p["role"]), use)
 
-    def deadlines(self, sla: Any, at: tuple[str, int] | None, use: str) -> None:
-        """`at`: the step's own level, for `next_level`."""
+    def doer(self, p: Doc, flow: Doc) -> Who:
+        """Who may hold a step with this performer."""
+        if "department" in p:
+            return self.level(p["department"], p["level"], p.get("or_above", False))
+        if "role" in p:
+            return self.role(p["role"])
+        if key := p.get("from_field") or p.get("people_from_field"):
+            return self.picked(key, flow)
+        return self.any_of(self.starters(flow))
+
+    def deadlines(
+        self, sla: Any, at: tuple[str, int] | None, use: str, held: Sequence[Who]
+    ) -> None:
+        """`at`: the step's own level, for `next_level`. `held`: who may hold it, each of them in
+        some case."""
         for late in (sla or {}).get("escalate") or []:
-            self.escalation(late["to"], at, f"the deadline of {use}")
+            self.escalation(late["to"], at, f"the deadline of {use}", held=held)
 
     def escalation(
-        self, to: Any, at: tuple[str, int] | None, use: str, above: bool = False
+        self,
+        to: Any,
+        at: tuple[str, int] | None,
+        use: str,
+        above: bool = False,
+        held: Sequence[Who] = (),
     ) -> None:
         """`above`: by hand, a level's escalation goes to the levels above it too."""
         if to == "next_level":
@@ -332,35 +357,45 @@ class _Needs:
             if at and up is not None:
                 self.want(self.level(at[0], up, above), use)
         elif to == "holders_manager":
-            self.want(self.managed(SOMEBODY, 1), use)
+            for who in held:
+                self.want(self.managed(who, 1), use)
         elif isinstance(to, Mapping):
             self.performer({**to, "or_above": above}, use)
 
-    def approver(self, flow: Doc, link: Doc, use: str) -> None:
+    def approver(self, flow: Doc, link: Doc, use: str) -> list[Who]:
+        """Who may hold the approval step, each of them in some case."""
         a, count = policy.approver(link), policy.needed(link)
-        starts = self.any_of(self.starters(flow))
+        held: list[Who] = []
         if "region_from" in a:
-            for region in self.regions:
-                self.want(self.level(a["department"], a["level"], region=region), use, count)
+            held = [self.level(a["department"], a["level"], region=r) for r in self.regions]
         elif "department" in a:
-            self.want(self.level(a["department"], a["level"]), use, count)
+            held = [self.level(a["department"], a["level"])]
         elif "role" in a:  # issue 509
-            self.want(self.role(a["role"]), use, count)
+            held = [self.role(a["role"])]
         elif "relative" in a:
             department = policy.start_department(flow)
             if department is not None:
-                for n in self.above_starters(flow, department, a["up"]):
-                    self.want(self.level(department, n), use, count)
+                ups = self.above_starters(flow, department, a["up"])
+                held = [self.level(department, n) for n in ups]
         elif "rule" in a:
-            for row in self.doc["rules"][a["rule"]]["rows"]:
-                self.want(self.group(str(row["then"][a["output"]])), use, count)
+            rows = self.doc["rules"][a["rule"]]["rows"]
+            held = [self.group(str(row["then"][a["output"]])) for row in rows]
         elif "manager_of" in a:
-            if back := a.get("fallback"):
-                self.want(self.level(back["department"], back["level"]), use, count)
-            else:
-                whose = a["manager_of"]
-                who = starts if whose == "initiator" else self.picked(whose, flow)
-                self.want(self.managed(who, a.get("up", 1)), use)
+            whose, up = a["manager_of"], a.get("up", 1)
+            starts = whose == "initiator"
+            who = self.any_of(self.starters(flow)) if starts else self.picked(whose, flow)
+            managed = self.managed(who, up)
+            back = a.get("fallback")
+            if not back:
+                self.want(managed, use)
+            elif any(who.fits(p) and not managed.fits(p) for p in self.people):
+                held = [self.level(back["department"], back["level"])]  # only for those with none
+            for w in held:
+                self.want(w, use, count)
+            return [*held, self.managers(who, up)]
+        for w in held:
+            self.want(w, use, count)
+        return held
 
     def picked(self, key: str, flow: Doc) -> Who:
         """Who a person field of `flow` may name (`tasks.pickable`): those its `pick_from` lists,
@@ -388,14 +423,13 @@ class _Needs:
         ]
 
     def above_starters(self, flow: Doc, department: str, up: int) -> list[int]:
-        """The levels `up` above whoever starts the flow: the levels it names, and those its real
-        starters have."""
+        """The levels `up` above whoever starts the flow: above its real starters, or while it has
+        none above the levels it names."""
         levels = {lv["n"] for lv in self.departments[department]["levels"]}
         starts = self.any_of(self.starters(flow)).fits
-        mine = {p["level"] for p in flow["start"]["performers"] if "department" in p}
-        mine |= {
+        mine = {
             p.levels[department][0] for p in self.people if department in p.levels and starts(p)
-        }
+        } or {p["level"] for p in flow["start"]["performers"] if "department" in p}
         return sorted({n + up for n in mine} & levels)
 
     def flow(self, flow: Doc) -> None:
@@ -410,14 +444,14 @@ class _Needs:
             if key := p.get("from_field") or p.get("people_from_field"):
                 self.picking(key, flow)
             own = (p["department"], p["level"]) if "department" in p else None
-            self.deadlines(t.get("sla"), own, use)
+            self.deadlines(t.get("sla"), own, use, [self.doer(p, flow)])
             ranks = [own]
             approval = t.get("approval") or {}
             for link in approval.get("chain") or []:
-                self.approver(flow, link, f"approval of {use}")
+                held = self.approver(flow, link, f"approval of {use}")
                 fixed = policy.dept_level(link)
                 ranks.append((fixed["department"], fixed["level"]) if fixed else None)
-                self.deadlines(approval.get("sla"), ranks[-1], f"approval of {use}")
+                self.deadlines(approval.get("sla"), ranks[-1], f"approval of {use}", held)
             if "next_level" in by_hand:
                 for at in ranks:
                     self.escalation("next_level", at, f"escalating {use}", above=True)

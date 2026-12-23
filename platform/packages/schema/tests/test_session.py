@@ -108,6 +108,38 @@ def test_steps_of_one_stage_and_a_button_that_closes() -> None:
     assert "'Failed' closes the case." in found["step_c2"].default
 
 
+def test_a_deadline_that_closes_the_case_is_told() -> None:
+    late = {"due": "P2D", "on_breach": {"after": "P1D", "do": "close_case"}}
+    dear = [{"id": "dear", "label": "Too dear", "to": "@close"}, {"id": "ok", "label": "OK"}]
+    found = asked(one_stage(task("a", "A", sla=late, outcomes=dear), task("b", "B")))
+    assert "'Too dear' closes the case. Missing its deadline closes the case." in (
+        found["step_a"].default
+    )
+    assert "'Too dear' closes the case and 'B' never starts" in found["step_b"].default
+    assert "missing its deadline closes the case and 'B' never starts" in found["step_b"].default
+    assert "can't fail" not in found["step_a"].default
+    assert "nobody can reject it" not in found["step_b"].default
+
+    def slow(do: str) -> str:
+        sla = {"due": "P2D", "on_breach": {"after": "P1D", "do": do}}
+        chain = reviewed("end_stage") | {"sla": sla}
+        return asked(one_stage(task("a", "A", approval=chain), task("b", "B")))["step_a"].default
+
+    assert "An approval that comes too late closes the case." in slow("close_case")
+    assert "Not approved in time, it counts as rejected." in slow("reject")
+    assert "Not approved in time, it counts as approved." in slow("approve")
+
+
+def test_a_stage_that_waits_for_one_button_says_which() -> None:
+    buttons = [{"id": "signed", "label": "Signed"}, {"id": "later", "label": "Later"}]
+    doc = four_and_five(outcomes=buttons)
+    doc["flows"][0]["stages"][1]["after"][0]["outcome"] = "signed"
+    assert validate(doc) == []
+    b1 = asked(doc)["step_b1"].default
+    assert "It starts when 'A1' is answered 'Signed' and 'A2' is done." in b1
+    assert "answered otherwise, 'B1' waits until 'Legal' ends" in b1
+
+
 def one_stage(*steps: dict[str, Any], **more: Any) -> dict[str, Any]:
     doc = four_and_five() | more
     doc["flows"][0]["stages"] = [stage("one", [], *steps)]

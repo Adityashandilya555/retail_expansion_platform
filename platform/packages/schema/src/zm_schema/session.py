@@ -339,6 +339,8 @@ class _Before:
     stage: Stage
     alone: bool = False
     """The stage waits for this step only, not for the whole stage it is in."""
+    outcome: str | None = None
+    """The button it must be answered with."""
 
 
 @dataclass(frozen=True)
@@ -407,7 +409,8 @@ class _Around:
         for entry in stage.after:
             if isinstance(entry, StepRef):
                 source = self.graphs[entry.stage].steps[entry.step]
-                parts.append(_Before(source, self.stages[entry.stage], alone=True))
+                label = next((o.label for o in _buttons(source) if o.id == entry.outcome), None)
+                parts.append(_Before(source, self.stages[entry.stage], alone=True, outcome=label))
             elif (way := self._way(self.stages[entry], END, None, set())) is not None:
                 parts.append(way)
         return _Way(tuple(parts), every=True) if parts else None
@@ -502,10 +505,11 @@ class _Around:
         if not isinstance(b.step, Task):
             return f"skipped, {starts}; {self._by_itself(b.stage, b.step)[1]}"
         approval = b.step.approval
+        more = "".join(f"; {c} closes the case and {name} never starts" for c in _closing(b.step))
+        if b.outcome:
+            more = f"; answered otherwise, {name} waits until '{b.stage.name}' ends{more}"
         if approval is None or not approval.allow_reject:
-            if closes := _closes(b.step):
-                return f"skipped, {starts}; '{closes}' closes the case and {name} never starts"
-            return f"skipped, {starts}; nobody can reject it"
+            return f"skipped, {starts}{more or '; nobody can reject it'}"
         if approval.on_reject == "close_case":
             said = f"the case closes and {name} never starts"
         elif isinstance(approval.on_reject, RejectTo):
@@ -514,12 +518,14 @@ class _Around:
             said = f"the stage ends without {name}"
         else:
             said = starts
-        return f"skipped, {starts}; if it is rejected, {said}"
+        return f"skipped, {starts}; if it is rejected, {said}{more}"
 
 
 def _done(b: _Before) -> str:
-    approved = isinstance(b.step, Task) and b.step.approval is not None
-    return f"'{b.step.name}' is {'approved' if approved else 'done'}"
+    how = [f"answered '{b.outcome}'"] if b.outcome else []
+    if isinstance(b.step, Task) and b.step.approval is not None:
+        how.append("approved")
+    return f"'{b.step.name}' is {' and '.join(how) or 'done'}"
 
 
 def _when(way: _Way) -> str:
@@ -553,23 +559,46 @@ def _time(iso: str) -> str:
     return " and ".join(f"{n} {_UNITS[u]}{'' if n == '1' else 's'}" for n, u in found) or iso
 
 
+_LATE = {
+    "approve": "counts as approved",
+    "reject": "counts as rejected",
+    "send_back": "goes back to be redone",
+}
+
+
 def _fails(task: Task) -> str:
     approval: Approval | None = task.approval
+    said = []
     if approval is not None and approval.allow_reject:
         if approval.on_reject == "close_case":
-            return "Rejected, it closes the case."
-        if isinstance(approval.on_reject, RejectTo):
-            return "Rejected, it goes back to be redone."
-        return "Rejected, it ends its stage and the case goes on."
-    if closes := _closes(task):
-        return f"'{closes}' closes the case."
-    return "It can't fail: the case waits until it is done."
+            said.append("Rejected, it closes the case.")
+        elif isinstance(approval.on_reject, RejectTo):
+            said.append("Rejected, it goes back to be redone.")
+        else:
+            said.append("Rejected, it ends its stage and the case goes on.")
+    said += [f"{c[0].upper()}{c[1:]} closes the case." for c in _closing(task)]
+    if not said:
+        said.append("It can't fail: the case waits until it is done.")
+    late = approval.sla.on_breach if approval is not None and approval.sla else None
+    if late is not None and late.do in _LATE:
+        said.append(f"Not approved in time, it {_LATE[late.do]}.")
+    return " ".join(said)
 
 
-def _closes(step: Any) -> str | None:
-    """The button of `step` that closes the case."""
-    outcomes = step.outcomes if isinstance(step, Task) else []
-    return next((o.label for o in outcomes if o.to == "@close"), None)
+def _buttons(step: Any) -> list[Any]:
+    return step.outcomes if isinstance(step, Task) else []
+
+
+def _closing(task: Task) -> list[str]:
+    """What closes the case at `task` besides a reject: its buttons and its deadlines. A route goes
+    to a step."""
+    ways = [f"'{o.label}'" for o in task.outcomes if o.to == "@close"]
+    if task.sla and task.sla.on_breach:  # a task's can only close the case
+        ways.append("missing its deadline")
+    late = task.approval.sla.on_breach if task.approval and task.approval.sla else None
+    if late is not None and late.do == "close_case":
+        ways.append("an approval that comes too late")
+    return ways
 
 
 def _all(words: list[str]) -> str:
