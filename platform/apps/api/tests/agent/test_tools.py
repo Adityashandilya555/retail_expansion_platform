@@ -235,7 +235,14 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ),
     (
         "add_role",
-        {"key": "cfo", "name": "CFO", "department": "bd"},
+        {
+            "key": "cfo",
+            "name": "CFO",
+            "department": "bd",
+            "sees": None,
+            "may": [],
+            "read_only": False,
+        },
         lambda d: d["org"]["roles"],
         [{"key": "cfo", "name": "CFO", "department": "bd"}],
     ),
@@ -1189,7 +1196,15 @@ ARGS |= {  # #332: it needs people or a live release; test_org_move_tools runs i
 }
 ARGS |= {  # edits that need a role the template doesn't have: test_add_update_remove_role runs them
     "update_role": sent(
-        "update_role", {"role": "cfo", "name": "Chief Financial Officer", "department": None}
+        "update_role",
+        {
+            "role": "cfo",
+            "name": "Chief Financial Officer",
+            "department": None,
+            "sees": None,
+            "may": [],
+            "read_only": False,
+        },
     ),
     "remove_role": sent("remove_role", {"role": "cfo"}),
 }

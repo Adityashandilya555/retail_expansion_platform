@@ -77,6 +77,8 @@ from zm_schema.models import (
     RuleOutputRule,
     RuleStep,
     Section,
+    SeesRegion,
+    SeesWhen,
     Sla,
     Stage,
     StageRule,
@@ -565,6 +567,11 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         role_keys.add(r.key)
         if r.department is not None and r.department not in levels:
             err(join(p, "department"), f"unknown department '{r.department}'")
+        if r.read_only and r.may:
+            err(join(p, "may"), "a read-only role may do nothing")
+        if len(set(r.may)) != len(r.may):
+            err(join(p, "may"), "a capability is listed twice")
+    read_only_roles = {r.key for r in doc.org.roles if r.read_only}
 
     region_keys: list[str] = []  # issue 256: opt-in region groups
     for i, rg in enumerate(doc.org.regions):
@@ -609,8 +616,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(path, "from_field"), msg)
         elif isinstance(a, RelativeApprover) and isinstance(unit, Flow):
             check_relative(a, path, unit)
-        elif isinstance(a, RoleApprover) and a.role not in role_keys:  # issue 509
-            err(join(path, "role"), f"role '{a.role}' is not in org.roles")
+        elif isinstance(a, RoleApprover):  # issue 509
+            if a.role not in role_keys:
+                err(join(path, "role"), f"role '{a.role}' is not in org.roles")
+            elif a.role in read_only_roles:  # issue 510
+                msg = f"role '{a.role}' is read-only: its holders only look"
+                err(join(path, "role"), msg)
         elif isinstance(a, ManagerApprover):  # issue 256
             if a.manager_of != "initiator":
                 f = doc.fields.get(a.manager_of)
@@ -720,9 +731,16 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                             "inside a for-each an approval step has one approver",
                         )
 
-    def check_audience(visible_to: list[str] | None, path: str) -> None:
-        """`visible_to` entries (#56): `"*"`, `"<dept>"` or `"<dept>:<n>"` of a real level."""
+    def check_audience(visible_to: list[str] | None, path: str, *, roles: bool = True) -> None:
+        """`visible_to` entries (#56): `"*"`, `"<dept>"` or `"<dept>:<n>"` of a real level, or
+        `"role:<key>"` of a role (#510) where `roles`: a page, menu item or KPI, not a section."""
         for vi, v in enumerate(visible_to or []):
+            if (role := audience.role_of(v)) is not None:
+                if not roles:
+                    err(join(path, vi), "a section's audience names departments, not roles")
+                elif role not in role_keys:
+                    err(join(path, vi), f"role '{role}' is not in org.roles")
+                continue
             try:
                 rule = audience.parse(v)
             except ValueError as e:
@@ -827,7 +845,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             sp = join("forms", fid, "sections", si)
             if s.hidden_below_level:
                 check_dept_level(s.hidden_below_level, join(sp, "hidden_below_level"))
-            check_audience(s.visible_to, join(sp, "visible_to"))
+            check_audience(s.visible_to, join(sp, "visible_to"), roles=False)
             for ri, row in enumerate(s.rows):
                 for ci, cell in enumerate(row):
                     if cell.field not in doc.fields:
@@ -895,6 +913,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 )
         elif isinstance(perf, RolePerformer) and perf.role not in role_keys:
             err(path, f"role '{perf.role}' is not in org.roles")
+        elif isinstance(perf, RolePerformer) and perf.role in read_only_roles:
+            err(path, f"role '{perf.role}' is read-only: its holders only look")
 
     def check_wait_until(key: str, path: str, before: set[str]) -> None:
         """A wait's date (issue 220): the timer reads it when the stage reaches the wait."""
@@ -2469,6 +2489,21 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             elif in_flow is not None and value not in in_flow:
                 err(join(kp, name), f"'{value}' is not a stage of flow '{k.flow}'")
         check_audience(k.visible_to, join(kp, "visible_to"))
+
+    # ── what a role's holders see (#510) ──
+    for ri, r in enumerate(doc.org.roles):
+        sp = join("org.roles", ri, "sees")
+        if isinstance(r.sees, SeesRegion):
+            for problem in region_field_problems(r.sees.region_from):
+                err(join(sp, "region_from"), problem)
+        elif isinstance(r.sees, SeesWhen):
+            for leaf in leaves(r.sees.when):
+                if not isinstance(leaf, FieldLeaf):
+                    msg = "a role sees by fields only: no outcome, initiator or stage"
+                    err(join(sp, "when"), msg)
+                    break
+            else:  # a case's latest values: any field may have been filled
+                check_condition(r.sees.when, join(sp, "when"), set(doc.fields), set(), frozenset())
 
     # ── data lists and lookups (S3-56) ──
     lists_by_key: dict[str, Any] = {}
