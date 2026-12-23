@@ -1188,7 +1188,7 @@ def test_a_linked_start_skips_the_starter_check(monkeypatch: pytest.MonkeyPatch)
 def test_task_items_carry_due(monkeypatch: pytest.MonkeyPatch) -> None:
     """#219: the Operaton task's `due` reaches the item as an aware UTC time; no SLA, no due."""
     flow = {"key": "f", "stages": []}
-    case = SimpleNamespace(flow="f", code="C-1", release_version=1)
+    case = SimpleNamespace(flow="f", code="C-1", release_version=1, archived_at=None)
 
     class Engine:
         async def process_instances(self, ids: list[str]) -> list[dict]:
@@ -1275,7 +1275,7 @@ class InboxEngine:
 def inbox(
     monkeypatch: pytest.MonkeyPatch, engine: InboxEngine, people: dict[uuid.UUID, tasks.Person]
 ) -> Any:
-    case = SimpleNamespace(flow="f", code="C-1", release_version=1)
+    case = SimpleNamespace(flow="f", code="C-1", release_version=1, archived_at=None)
 
     async def cases_by_code(conn: Any, codes: Any) -> dict:
         return {"C-1": case}
@@ -1292,7 +1292,7 @@ def inbox(
     async def names_of(conn: Any, ids: Any) -> dict:
         return {}
 
-    async def no_requests(*_: Any) -> list:  # #424: no missing details open
+    async def no_requests(*_: Any, **__: Any) -> list:  # #424: no missing details open
         return []
 
     monkeypatch.setattr(tasks, "person", person)

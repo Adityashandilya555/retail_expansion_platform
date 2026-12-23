@@ -73,14 +73,20 @@ class Away(Conflict):
 
 
 async def _hold(conn: AsyncConnection, case: tasks.Case) -> None:
-    """`Away` once the case has moved to another flow (issue 526), else it doesn't until `conn`'s
-    transaction ends: the other service may have had the call for a while."""
+    """`Away` once the case has moved to another flow (issue 526) or is archived (issue 555), else
+    neither happens until `conn`'s transaction ends: the other service may have had the call for a
+    while."""
     found = await conn.execute(
-        text("select process_instance_id from app.cases where id = :c for no key update"),
+        text(
+            "select process_instance_id, archived_at from app.cases where id = :c for no key update"
+        ),
         {"c": case.id},
     )
-    if found.scalar_one_or_none() != case.process_instance_id:
+    now = found.one_or_none()
+    if now is None or now.process_instance_id != case.process_instance_id:
         raise Away("The case has moved to another flow meanwhile")
+    if now.archived_at is not None:
+        raise Away(tasks.ARCHIVED)
 
 
 async def save_run(

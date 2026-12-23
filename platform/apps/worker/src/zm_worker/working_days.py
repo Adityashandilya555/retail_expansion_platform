@@ -32,7 +32,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases
+from zm_api import case_controls, pauses, releases
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_compiler.compile import DORMANT, _Compiler
@@ -344,7 +344,9 @@ async def follow_dates(ctx: ClientContext) -> Counter[str]:
             for activity in (key, f"{key}_breach"):
                 query = {"processInstanceId": instance, "activityId": activity, "timers": "true"}
                 for job in await ctx.operaton.all_jobs(query):
-                    await ctx.operaton.recalculate_due(job["id"], from_creation=True)
+                    timer = await ctx.operaton.job_definition(job["jobDefinitionId"])
+                    if case_controls.reset_on_recalculate(timer):  # not one a restore moved
+                        await ctx.operaton.recalculate_due(job["id"], from_creation=True)
             async with ctx.db.begin() as conn:  # undone when the due date can't be set
                 await _forget_sent(conn, task["id"], sla)
                 await ctx.operaton.set_task_due(task["id"], due)
@@ -366,12 +368,14 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
     now = now or datetime.now(UTC)
     out: Counter[str] = Counter()
     dormant = (now + DORMANT_AFTER).astimezone(UTC).strftime(_STAMP)
+    away = await pauses.of_client(ctx)
     jobs = await ctx.operaton.all_jobs({"timers": "true", "dueDates": f"gt_{dormant}"})
     # not a held case's (issue 220): a suspended task can't be updated; it waits for the resume
     tasks = await ctx.operaton.all_tasks({"dueAfter": dormant, "active": "true"})
     if not jobs and not tasks:
         return out
     cals = Calendars(ctx)
+    still = await pauses.of_instances(ctx, away, [*jobs, *tasks])  # issue 555
     definitions: dict[str, dict[str, Any]] = {}
     for job in jobs:
         try:
@@ -386,6 +390,9 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
                 continue
             task_key, x = found.timers[key]
             sla, instance = found.slas[task_key], job.get("processInstanceId") or ""
+            stood = still.get(instance, ())
+            if any(p.end is None for p in stood):  # away: the restore moves it, then it is set here
+                continue
             if sla.count != "working":  # the engine's own, dormant while its date is empty
                 continue
             cal, opened = await cals.of(found, instance), _time(job["createTime"])
@@ -396,6 +403,8 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
             at = moment(sla, x, opened, due, cal)
             if at is None:  # no date yet
                 continue
+            if x.from_ == "created" or not isinstance(sla.due, DueField):  # a real date stays
+                at += pauses.paused(stood, opened, now)
             await ctx.operaton.set_job_due(job["id"], at)
             await _record(ctx, job["id"], key, at)
             out["timer_adjusted"] += 1
@@ -412,7 +421,11 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
             if sla.count != "working" or not isinstance(sla.due, str):
                 continue
             cal = await cals.of(found, task.get("processInstanceId") or "")
-            due = add(_time(task["created"]), sla.due, cal)
+            opened = _time(task["created"])
+            stood = still.get(task.get("processInstanceId") or "", ())
+            if any(p.end is None for p in stood):
+                continue
+            due = add(opened, sla.due, cal) + pauses.paused(stood, opened, now)
             await ctx.operaton.set_task_due(task["id"], due)
             await _record(ctx, task["id"], "due", due)
             out["due_adjusted"] += 1

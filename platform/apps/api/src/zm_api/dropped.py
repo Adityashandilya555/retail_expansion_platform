@@ -253,7 +253,13 @@ async def _one(
         raise Conflict("Its delete stopped half-way: delete it to remove the rest")
     elif body.action == "close":
         await endings.end_case(
-            ctx, c.code, body.reason or "", by=by, by_kind="owner", skip_cleanup=body.skip_cleanup
+            ctx,
+            c.code,
+            body.reason or "",
+            by=by,
+            by_kind="owner",
+            skip_cleanup=body.skip_cleanup,
+            archived=True,
         )
     else:
         await change_flow(

@@ -44,6 +44,20 @@ def no_unique_rules(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(uniques, "release", nothing)
 
 
+@pytest.fixture(autouse=True)
+def no_pauses(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake databases hold no case that was ever archived while it ran (#555)."""
+    if request.node.get_closest_marker("integration"):
+        return
+    from zm_api import pauses
+
+    async def none(*_: object) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(pauses, "of_cases", none)
+    monkeypatch.setattr(pauses, "by_code", none)
+
+
 @pytest.fixture
 def real_uniques() -> None:
     """Asks `no_unique_rules` to leave `zm_api.uniques` as it is."""

@@ -346,6 +346,34 @@ class CloseControl(_Model):
     who: list[ControlPerformer] = Field(min_length=1)
 
 
+class ArchiveControl(_Model):
+    """Who may archive a case, and which cases (issue 555). An archived case leaves every list,
+    queue, search and open count; nothing of it is deleted."""
+
+    who: list[ControlPerformer] = []
+    """A department level (that level or above), a role's holders, or the case's initiator."""
+    admins: bool = True
+    """Client admins may too."""
+    when: "Condition | None" = None
+    """A rule on the case's fields that must hold; null: always."""
+    open: bool = False
+    """Cases that still run may be archived too: they are paused, and their deadlines with them.
+    Off: only cases that have ended."""
+    after_days: Annotated[int, Field(ge=1, le=3650)] | None = None
+    """Archive a case by itself this many days after it ended; null: never."""
+    in_kpis: bool = True
+    """Past KPI figures keep archived cases (open counts never do). Off: no figure counts them."""
+
+
+class RestoreControl(_Model):
+    """Who may bring an archived case back (issue 555)."""
+
+    who: list[ControlPerformer] = []
+    admins: bool = True
+    """Client admins may too."""
+    when: "Condition | None" = None
+
+
 class FlowControls(_Model):
     """What may be done to a running case besides its steps (issue 220); unset: nothing."""
 
@@ -357,6 +385,10 @@ class FlowControls(_Model):
     """Who of the client may close a case, always with a reason (issue 526): it ends as `closed`.
     Read from the live release for every running case. Unset: only platform owners, who always
     may."""
+    archive: ArchiveControl | None = None
+    """Read from the live release for every case. Unset: client admins, ended cases only."""
+    restore: RestoreControl | None = None
+    """Read from the live release for every case. Unset: client admins."""
 
 
 def _escalate_target_tag(v: Any) -> str | None:

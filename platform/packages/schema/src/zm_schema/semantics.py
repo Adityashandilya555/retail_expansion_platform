@@ -1634,6 +1634,21 @@ def semantic_errors(
                 if task not in tasks:
                     err(join(rp, "while_pending", pi), f"'{task}' is not a task of the flow")
 
+    def check_archive(flow: Flow, fp: str) -> None:
+        """Issue 555: `when` reads fields only, and an archived case can always be brought back."""
+        controls = flow.controls
+        for kind in ("archive", "restore"):
+            control = getattr(controls, kind, None)
+            if control is None or control.when is None:
+                continue
+            at = join(fp, "controls", kind, "when")
+            if any(not isinstance(x, FieldLeaf) for x in leaves(control.when)):
+                err(at, "this rule reads only fields: no outcome or stage")
+            else:
+                check_rule(control.when, at, set(doc.fields), set())
+        if controls and controls.restore and not (controls.restore.who or controls.restore.admins):
+            err(join(fp, "controls.restore.who"), "name who may bring an archived case back")
+
     def check_broadcasts(flow: Flow, fp: str, own: set[str], start_fields: set[str]) -> None:
         """Issue 248: a broadcast's step opens at any moment its stage runs, in a sequence of its
         own: it reads only the start form's fields, and it can't jump, route, skip or need an
@@ -1710,9 +1725,12 @@ def semantic_errors(
                 ("withdraw", flow.controls.withdraw if flow.controls else None),
                 ("hold", flow.controls.hold if flow.controls else None),
                 ("close", flow.controls.close if flow.controls else None),
+                ("archive", flow.controls.archive if flow.controls else None),
+                ("restore", flow.controls.restore if flow.controls else None),
             ):
                 for wi, perf in enumerate(control.who if control else []):
                     check_performer(perf, join(fp, "controls", kind, "who", wi))
+            check_archive(flow, fp)
             for ei, to in enumerate(flow.escalate_to or []):  # issue 248
                 if isinstance(to, DeptLevel):
                     check_dept_level(to, join(fp, "escalate_to", ei))

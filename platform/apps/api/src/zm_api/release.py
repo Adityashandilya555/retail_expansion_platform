@@ -43,6 +43,7 @@ CASE_TABLES = (
     "case_instances",
     "case_links",
     "case_controls",
+    "case_pauses",
     "case_escalations",
     "case_broadcasts",
     "case_stage_imports",

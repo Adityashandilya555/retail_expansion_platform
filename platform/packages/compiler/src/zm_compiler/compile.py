@@ -1663,4 +1663,9 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
             for f in wf.flows
             if f.controls and f.controls.close
         },
+        archive={
+            f.key: f.controls.model_dump(mode="json", include={"archive", "restore"}, by_alias=True)
+            for f in wf.flows
+            if f.controls and (f.controls.archive or f.controls.restore)
+        },
     )

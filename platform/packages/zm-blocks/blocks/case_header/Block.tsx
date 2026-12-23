@@ -9,11 +9,12 @@ import { FieldHistory } from "../../src/FieldHistory";
 import { PlainInput } from "../../src/PlainInput";
 import type { BlockProps } from "../../src/registry";
 
-// issue 394: only a case whose flow has start rules loads the Start menu (the initial JS budget)
-const StartMenu = lazy(() => import("./StartMenu").then((m) => ({ default: m.StartMenu })));
-
-// issue 526: loaded when someone opens it (the initial JS budget)
-const CloseCase = lazy(() => import("./CloseCase").then((m) => ({ default: m.CloseCase })));
+// what few cases need, in one chunk loaded when a case does (the initial JS budget): the Start menu of a flow with
+// start rules (issue 394), closing (issue 526), archiving and an archived case's notice (issue 555)
+const StartMenu = lazy(() => import("./actions").then((m) => ({ default: m.StartMenu })));
+const CloseCase = lazy(() => import("./actions").then((m) => ({ default: m.CloseCase })));
+const ArchiveCase = lazy(() => import("./actions").then((m) => ({ default: m.ArchiveCase })));
+const Archived = lazy(() => import("./actions").then((m) => ({ default: m.Archived })));
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = { title_field?: string; fields?: string[] };
@@ -103,12 +104,14 @@ function Repair({ c }: { c: CaseDetail }) {
 }
 
 /** withdraw (behind a reason), hold or resume an open case (issue 220) and close it, or its clean-up, for good
- * (issue 526), as the flow's `controls` allow: offered when the API says `can_withdraw`, `can_hold` or `can_close`. */
+ * (issue 526), or archive it (issue 555), as the flow's `controls` allow: offered when the API says `can_withdraw`,
+ * `can_hold`, `can_close` or `can_archive`. */
 function Controls({ c }: { c: CaseDetail }) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const [withdrawing, setWithdrawing] = useState(false);
   const [closing, setClosing] = useState(false);
+  const [archiving, setArchiving] = useState(false);
   const [reason, setReason] = useState("");
   const [sending, setSending] = useState(false);
   const [refused, setRefused] = useState<string | undefined>();
@@ -116,7 +119,7 @@ function Controls({ c }: { c: CaseDetail }) {
   const canHold = open && c.can_hold;
   const canWithdraw = open && c.can_withdraw;
   const canClose = (open || c.status === "closing") && c.can_close;
-  if (!canHold && !canWithdraw && !canClose) return null;
+  if (!canHold && !canWithdraw && !canClose && !c.can_archive) return null;
   const refresh = () => Promise.all(["case", "tasks", "cases"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
   const post = async (path: "withdraw" | "hold" | "resume", body: { reason?: string }) => {
     if (sending) return;
@@ -163,11 +166,17 @@ function Controls({ c }: { c: CaseDetail }) {
           )}
           {canWithdraw && <Menu.Item onClick={() => setWithdrawing(true)}>Withdraw</Menu.Item>}
           {canClose && <Menu.Item onClick={() => setClosing(true)}>Close case</Menu.Item>}
+          {c.can_archive && <Menu.Item onClick={() => setArchiving(true)}>Archive</Menu.Item>}
         </Menu.Dropdown>
       </Menu>
       {closing && (
         <Suspense fallback={null}>
           <CloseCase c={c} onClose={() => setClosing(false)} />
+        </Suspense>
+      )}
+      {archiving && (
+        <Suspense fallback={null}>
+          <ArchiveCase c={c} onClose={() => setArchiving(false)} />
         </Suspense>
       )}
       <Modal opened={withdrawing} onClose={close} title={`Withdraw: ${c.code}`}>
@@ -291,6 +300,7 @@ function Linked({ c }: { c: CaseDetail }) {
           <Anchor component={Link} to={to(c.started_from.code)}>
             {c.started_from.code}
           </Anchor>
+          {c.started_from.archived && " (archived)"}
         </Text>
       )}
       {c.linked.map((l) => (
@@ -301,6 +311,7 @@ function Linked({ c }: { c: CaseDetail }) {
           </Anchor>{" "}
           <Text component="span" size="sm" c="dimmed">
             {l.result ? RESULT[l.result] : "in progress"}
+            {l.archived && ", archived"}
           </Text>
         </Text>
       ))}
@@ -343,6 +354,11 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
               <Controls c={c} />
             </Group>
             <Title order={1} size="h2">{typeof named === "string" && named && title_field ? startFieldText(flow, title_field, named) : c.title}</Title>
+            {c.archived && (
+              <Suspense fallback={null}>
+                <Archived c={c} />
+              </Suspense>
+            )}
             {fields.length > 0 && (
               <Group component="dl" gap="lg" m={0}>
                 {fields.map((key) => {

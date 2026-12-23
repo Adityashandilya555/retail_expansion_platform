@@ -1428,6 +1428,14 @@ export interface FlowControls {
    * may.
    */
   close?: CloseControl | null;
+  /**
+   * Read from the live release for every case. Unset: client admins, ended cases only.
+   */
+  archive?: ArchiveControl | null;
+  /**
+   * Read from the live release for every case. Unset: client admins.
+   */
+  restore?: RestoreControl | null;
 }
 export interface WithdrawControl {
   /**
@@ -1456,6 +1464,78 @@ export interface CloseControl {
     LevelPerformer | RolePerformer | InitiatorPerformer,
     ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
   ];
+}
+/**
+ * Who may archive a case, and which cases (issue 555). An archived case leaves every list,
+ * queue, search and open count; nothing of it is deleted.
+ */
+export interface ArchiveControl {
+  /**
+   * A department level (that level or above), a role's holders, or the case's initiator.
+   */
+  who?: (LevelPerformer | RolePerformer | InitiatorPerformer)[];
+  /**
+   * Client admins may too.
+   */
+  admins?: boolean;
+  /**
+   * A rule on the case's fields that must hold; null: always.
+   */
+  when?:
+    | (
+        | FieldCondition
+        | SumCondition
+        | CountCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | RuleOutputRule
+        | LegacyRule
+      )
+    | null;
+  /**
+   * Cases that still run may be archived too: they are paused, and their deadlines with them.
+   * Off: only cases that have ended.
+   */
+  open?: boolean;
+  /**
+   * Archive a case by itself this many days after it ended; null: never.
+   */
+  after_days?: number | null;
+  /**
+   * Past KPI figures keep archived cases (open counts never do). Off: no figure counts them.
+   */
+  in_kpis?: boolean;
+}
+/**
+ * Who may bring an archived case back (issue 555).
+ */
+export interface RestoreControl {
+  who?: (LevelPerformer | RolePerformer | InitiatorPerformer)[];
+  /**
+   * Client admins may too.
+   */
+  admins?: boolean;
+  when?:
+    | (
+        | FieldCondition
+        | SumCondition
+        | CountCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | RuleOutputRule
+        | LegacyRule
+      )
+    | null;
 }
 export interface NotifyRule {
   on: string;

@@ -22,7 +22,7 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from typing import Annotated, Any, Literal, NamedTuple, get_args
@@ -552,6 +552,32 @@ class FlowControlsIn(_Edit):
     close: CloseControl | None
     """Who of the client may close a case at any point, always with a reason (it ends as closed);
     null = only platform owners, who always may."""
+
+
+class ArchiveRuleIn(_Args):
+    who: list[LevelPerformer | RolePerformer | InitiatorPerformer]
+    """Who may, besides client admins; [] = nobody else."""
+    admins: bool
+    """Client admins may too (the default)."""
+    when: dict[str, Any] | None
+    """A rule on the case's fields that must hold; null: always."""
+
+
+class ArchivingIn(ArchiveRuleIn):
+    open: bool
+    """Cases that still run may be archived too: they are paused, and so are their deadlines."""
+    after_days: int | None
+    """Archive a case by itself this many days after it ended; null: never."""
+    in_kpis: bool
+    """Past KPI figures keep archived cases; false: no figure counts them."""
+
+
+class FlowArchivingIn(_Edit):
+    flow: str
+    archive: ArchivingIn | None
+    """null: client admins, for ended cases only."""
+    restore: ArchiveRuleIn | None
+    """null: client admins."""
 
 
 class StartRuleIn(_Args):
@@ -2636,9 +2662,9 @@ def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
 
 
 def set_flow_controls(doc: Doc, a: FlowControlsIn) -> Patch:
-    """The flow's `controls`, replaced; none given removes them."""
+    """The flow's withdraw, hold and close controls, replaced; who may archive a case stays
+    (`set_archiving`)."""
     fi = _flow(doc, a.flow)
-    at = f"{_ptr('flows', fi)}/controls"
     value = {
         k: v.model_dump()
         for k, v in (("withdraw", a.withdraw), ("hold", a.hold), ("close", a.close))
@@ -2646,9 +2672,28 @@ def set_flow_controls(doc: Doc, a: FlowControlsIn) -> Patch:
     }
     if any(not c["who"] for c in value.values()):
         raise UnprocessableContent("Name who may: `who` needs an entry")
+    return _controls(doc, fi, value, ("archive", "restore"))
+
+
+def _controls(doc: Doc, fi: int, value: Doc, keep: Sequence[str]) -> Patch:
+    """The flow's `controls` set to `value` and what it has of `keep`; gone when that is nothing."""
+    at = f"{_ptr('flows', fi)}/controls"
+    was = doc["flows"][fi].get("controls") or {}
+    value = {k: was[k] for k in keep if was.get(k) is not None} | value
     if value:
         return [{"op": "add", "path": at, "value": value}]
     return [{"op": "remove", "path": at}] if "controls" in doc["flows"][fi] else []
+
+
+def set_archiving(doc: Doc, a: FlowArchivingIn) -> Patch:
+    """The flow's `controls.archive` and `controls.restore` (issue 555), replaced; null = the
+    default."""
+    value: Doc = {}
+    for kind, rule in (("archive", a.archive), ("restore", a.restore)):
+        if rule is not None:
+            dumped = rule.model_dump(by_alias=True)
+            value[kind] = {k: v for k, v in dumped.items() if v is not None}
+    return _controls(doc, _flow(doc, a.flow), value, ("withdraw", "hold", "close"))
 
 
 def set_unique(doc: Doc, a: UniqueIn) -> Patch:
@@ -5701,6 +5746,17 @@ TOOLS: dict[str, Tool] = {
                 or "none"
             )
         ),
+        strict=False,
+    ),
+    "set_archiving": Tool(
+        "Set who may archive a flow's cases and who may restore them, each with an optional"
+        " condition. An archived case leaves every list, queue, search and open count, but nothing"
+        " of it is deleted; it is on the Archive page and can be brought back as it was. The"
+        " default, null for both, suits most: client admins, ended cases only, nothing by itself."
+        " Both replace what the flow has.",
+        FlowArchivingIn,
+        edit=set_archiving,
+        summary=lambda a: f"Archiving of {a.flow}'s cases",
         strict=False,
     ),
     "set_broadcasts": Tool(

@@ -568,6 +568,7 @@ async def preview(
 ) -> RepairPreviewOut:
     """The confirmation screen: what would be cancelled and started. Changes nothing."""
     case = await _case_for(ctx, actor, kind, code)
+    tasks.refuse_archived(case)
     found = await plan(ctx, case, action, stage, branches)
     return RepairPreviewOut(cancels=found.cancels, starts=found.starts, notes=found.notes)
 
@@ -594,6 +595,7 @@ async def repair(
         case = (await tasks._cases_by_code(conn, [code])).get(code)
         if case is None:
             raise NotFound("No such case")
+        tasks.refuse_archived(case)
         found = await plan(
             ctx, case, body.action, body.stage, body.branches, restart_running=restart_running
         )

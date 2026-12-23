@@ -18,6 +18,7 @@ import re
 import secrets
 import string
 import time
+from collections import Counter
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -385,6 +386,10 @@ _USERS = text(
     " count(*) filter (where status = 'deactivated') as deactivated from app.users"
     " where not is_system"
 )
+_PAUSED = text(
+    "select code, flow_key from app.cases"
+    " where archived_at is not null and archive_state is not null"
+)
 _DOWN = Probe(up=False, ms=None)
 
 
@@ -399,6 +404,8 @@ class _Vault:
     active: releases.ReleaseRow | None = None
     flows: dict[str, str] | None = None
     """Flow key → its main process key in the active release; None when they couldn't be read."""
+    archived: dict[str, str] = field(default_factory=dict)
+    """Case code → its flow, for the cases archived while they ran (issue 555): in no count."""
 
 
 async def _vault(ctx: ClientContext) -> _Vault:
@@ -414,6 +421,8 @@ async def _vault(ctx: ClientContext) -> _Vault:
             async with asyncio.timeout(QUERY_TIMEOUT):
                 users = UserCounts(**(await conn.execute(_USERS)).mappings().one())
                 active = await releases.active_release(conn)
+                rows = await conn.execute(_PAUSED)
+                out.archived = {r.code: r.flow_key for r in rows}
             out.users, out.active = users, active
             out.flows = active.process_keys if active else {}
     except Exception:  # down, too slow, or anything else: only this client is affected
@@ -438,8 +447,11 @@ async def _engine(ctx: ClientContext) -> Probe:
         return _DOWN
 
 
-async def _cases(ctx: ClientContext, flows: dict[str, str]) -> list[FlowCases] | None:
-    """The running instances of each flow's main process, all at once, within QUERY_TIMEOUT."""
+async def _cases(
+    ctx: ClientContext, flows: dict[str, str], archived: dict[str, str]
+) -> list[FlowCases] | None:
+    """The running instances of each flow's main process, all at once, within QUERY_TIMEOUT,
+    without the archived cases."""
     try:
         async with asyncio.timeout(QUERY_TIMEOUT):
             counts = await asyncio.gather(
@@ -450,14 +462,26 @@ async def _cases(ctx: ClientContext, flows: dict[str, str]) -> list[FlowCases] |
             "dashboard: engine counts failed", extra={"client": ctx.client.slug}, exc_info=True
         )
         return None
-    return [FlowCases(flow=f, count=n) for f, n in zip(flows, counts, strict=True)]
+    away = Counter(archived.values())
+    return [
+        FlowCases(flow=f, count=max(n - away[f], 0)) for f, n in zip(flows, counts, strict=True)
+    ]
 
 
-async def _attention(ctx: ClientContext) -> int | None:
-    """How many failed steps hold cases up (#245), within QUERY_TIMEOUT."""
+async def _attention(ctx: ClientContext, archived: dict[str, str]) -> int | None:
+    """How many failed steps hold cases up (#245), within QUERY_TIMEOUT; none of an archived one."""
     try:
         async with asyncio.timeout(QUERY_TIMEOUT):
-            return len(await ctx.operaton.root_incidents())
+            found = await ctx.operaton.root_incidents()
+            if not found or not archived:
+                return len(found)
+            ids = sorted({str(i["processInstanceId"]) for i in found if i.get("processInstanceId")})
+            away = {
+                i["id"]
+                for i in await ctx.operaton.process_instances(ids)
+                if i.get("businessKey") in archived
+            }
+            return sum(i.get("processInstanceId") not in away for i in found)
     except Exception:
         _log.warning(
             "dashboard: incidents failed", extra={"client": ctx.client.slug}, exc_info=True
@@ -486,7 +510,9 @@ async def _overview(row: Client) -> ClientOverview:
         vault, operaton = await asyncio.gather(_vault(ctx), _engine(ctx))
         if operaton.up and vault.flows is not None:
             out.cases_in_progress, out.needs_attention = (
-                await asyncio.gather(_cases(ctx, vault.flows), _attention(ctx))
+                await asyncio.gather(
+                    _cases(ctx, vault.flows, vault.archived), _attention(ctx, vault.archived)
+                )
                 if vault.flows
                 else ([], 0)
             )

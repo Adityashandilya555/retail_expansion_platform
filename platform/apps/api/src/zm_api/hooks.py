@@ -287,7 +287,9 @@ async def settle(
         held = case is not None and await _held(conn, case.id)
         workflow = await _case_workflow(conn, case) if case is not None else {}
     took, reason = None, "No case has that code"
-    if case is not None and held:
+    if case is not None and case.archived_at is not None:
+        reason = tasks.ARCHIVED  # kept in the inbox, for after the restore
+    elif case is not None and held:
         reason = HELD  # its instances are suspended: nothing of it waits until it resumes
     elif case is not None:
         ev = event_def(workflow, event_key)  # the case's own release, which may be older
@@ -424,6 +426,7 @@ async def mark_received(
         raise NotFound("The case doesn't wait for that event")
     if not admin and not departments & set(me.levels):
         raise Forbidden("You can't mark this event received")
+    tasks.refuse_archived(case)
     values = check_values(workflow, ev, body.values)
     source = f"event:{event_key}:{uuid4()}"
     if not await deliver(ctx, case, event_key, values, user_id, source, user_id):

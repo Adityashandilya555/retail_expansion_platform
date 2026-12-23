@@ -898,11 +898,34 @@ class Case:
     status_key: str | None = None
     status_label: str | None = None
     """The business status (#231, 0026): what `sets_status` last set, as the release labelled it."""
+    archived_at: datetime | None = None
+    """Archived then (issue 555): in no list or queue until it is restored."""
+
+
+ARCHIVED = "The case is archived: restore it first"
+
+
+def refuse_archived(case: Case) -> None:
+    """Nothing of an archived case (issue 555) changes: 409."""
+    if case.archived_at is not None:
+        raise Conflict(ARCHIVED)
+
+
+async def hold_unarchived(conn: AsyncConnection, case_id: UUID) -> None:
+    """409 on an archived case, else nobody archives it until `conn`'s transaction ends. The lock
+    `uniques` takes later in one, or two writes on a case could wait for each other."""
+    found = await conn.execute(
+        text("select archived_at from app.cases where id = :c for no key update"), {"c": case_id}
+    )
+    if (case := found.one_or_none()) is None:
+        raise NotFound("No such case")
+    if case.archived_at is not None:
+        raise Conflict(ARCHIVED)
 
 
 _CASE_COLUMNS = (
     "id, code, flow_key as flow, release_version, process_instance_id, created_at, started_version,"
-    " status_key, status_label"
+    " status_key, status_label, archived_at"
 )
 
 
@@ -1331,11 +1354,12 @@ def _form_key(task: Mapping[str, Any]) -> str:
 
 
 async def _items(
-    ctx: ClientContext, tasks: list[Json], flow: str | None
+    ctx: ClientContext, tasks: list[Json], flow: str | None, *, archived: bool = False
 ) -> list[tuple[TaskItem, Case, dict[str, Any] | None]]:
     """Tasks → (item, case, stage), in one Operaton call and two queries whatever the count.
     `TaskDto` has no business key, so it comes from the tasks' process instances (stage processes
-    get it from their call activity). Tasks of no case of ours are left out. A task inside a
+    get it from their call activity). Tasks of no case of ours are left out, and those of an
+    archived case (issue 555) unless `archived`. A task inside a
     for-each block costs one engine call each and one query (`_for_each_items`)."""
     instances = await ctx.operaton.process_instances(
         sorted({t["processInstanceId"] for t in tasks if t.get("processInstanceId")})
@@ -1353,6 +1377,8 @@ async def _items(
     for t in tasks:
         case = cases.get(business.get(t.get("processInstanceId")) or "")
         if case is None or (flow is not None and case.flow != flow):
+            continue
+        if case.archived_at is not None and not archived:
             continue
         workflow = workflows.get(case.release_version)
         stage = stage_of(workflow, t["taskDefinitionKey"]) if workflow else None
@@ -1467,9 +1493,12 @@ async def list_tasks(
     scope: Literal["mine", "team"] = "mine",
     flow: str | None = None,
     case: str | None = None,
+    *,
+    archived: bool = False,
 ) -> list[TaskItem]:
     """`mine`: assigned to the user, or unassigned and offered to one of their groups. `team`
-    (level 2 and above): every task of their departments' groups, assigned or not."""
+    (level 2 and above): every task of their departments' groups, assigned or not. `archived`:
+    those of archived cases (issue 555) too, to tell which cases are theirs; no list shows them."""
     members: list[UUID] = []
     async with ctx.db.connect() as conn:
         me = await person(conn, user_id)
@@ -1499,14 +1528,15 @@ async def list_tasks(
         for t in result:
             found.setdefault(t["id"], t)
     ordered = sorted(found.values(), key=lambda t: (t["created"], t["id"]))
-    items = [item for item, _, _ in await _items(ctx, ordered, flow)]
+    items = [item for item, _, _ in await _items(ctx, ordered, flow, archived=archived)]
     from zm_api import missing_details  # it reads this module
 
     # #424: the missing details asked of them, beside their steps
     if scope == "team":
-        items += await missing_details.items(ctx, groups, map(str, members), flow, case)
+        asked: tuple[Iterable[str], Iterable[str]] = (groups, map(str, members))
     else:
-        items += await missing_details.items(ctx, me.groups, [str(user_id)], flow, case)
+        asked = (me.groups, [str(user_id)])
+    items += await missing_details.items(ctx, *asked, flow, case, archived=archived)
     # most urgent first, then the earlier due date (none last), then the oldest (#250)
     never = datetime.max.replace(tzinfo=UTC)
     return sorted(items, key=lambda i: (-i.priority, i.due or never, i.created, i.id))

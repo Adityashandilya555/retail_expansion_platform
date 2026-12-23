@@ -327,6 +327,23 @@ SOLUTIONS: dict[str, Calls] = {
             },
         )
     ],
+    "67-flow-archive": [
+        (
+            "set_archiving",
+            {
+                "flow": STORE,
+                "archive": {
+                    "who": [who("bd", 2)],
+                    "admins": True,
+                    "when": None,
+                    "open": False,
+                    "after_days": 90,
+                    "in_kpis": True,
+                },
+                "restore": None,
+            },
+        )
+    ],
     "47-forms-conditional-document": [
         batch(
             "Excise licence",

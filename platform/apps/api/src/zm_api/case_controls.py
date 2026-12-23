@@ -20,18 +20,21 @@ case's activity; a hold that fails part-way activates what it suspended.
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, StringConstraints
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import cases, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError, Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import OperatonClient
 from zm_compiler import process_key, withdraw_message
+from zm_compiler.compile import DORMANT
 
 Engine = OperatonClient
 """The client project's engine, or the sandbox's."""
@@ -143,16 +146,15 @@ async def _load(
 
 
 async def _record(
-    ctx: ClientContext, case: tasks.Case, action: str, reason: str | None, user_id: UUID | None
+    conn: AsyncConnection, case: tasks.Case, action: str, reason: str | None, user_id: UUID | None
 ) -> None:
-    async with ctx.db.begin() as conn:
-        await conn.execute(
-            text(
-                "insert into app.case_controls (case_id, action, reason, by_user)"
-                " values (:c, :a, :r, :u)"
-            ),
-            {"c": case.id, "a": action, "r": reason, "u": user_id},
-        )
+    await conn.execute(
+        text(
+            "insert into app.case_controls (case_id, action, reason, by_user)"
+            " values (:c, :a, :r, :u)"
+        ),
+        {"c": case.id, "a": action, "r": reason, "u": user_id},
+    )
 
 
 async def _running(ctx: ClientContext, case: tasks.Case) -> list[dict[str, Any]]:
@@ -230,6 +232,14 @@ async def activate_case(engine: Engine, main_id: str, instances: list[dict[str, 
         raise
 
 
+def reset_on_recalculate(definition: Mapping[str, Any]) -> bool:
+    """Whether a timer's job definition works its date out anew: from a date field (`DATE: ...`),
+    or dormant until the worker sets it. Any other counts a duration from when it was made
+    (`DURATION: P2D`), which would put a moved one back."""
+    says = str(definition.get("jobConfiguration") or "")
+    return says.startswith(("DATE: ", f"DURATION: {DORMANT}"))
+
+
 def withdraw_values(reason: str | None, by: str) -> dict[str, Any]:
     """What the withdraw message carries: the case is no longer on hold."""
     return {"withdraw_reason": reason, "withdrawn_by": by, ON_HOLD: False}
@@ -239,6 +249,17 @@ def withdraw_values(reason: str | None, by: str) -> dict[str, Any]:
 
 RELIST = 5
 """Hold lists the case's instances again after suspending, for a stage that started meanwhile."""
+
+
+@asynccontextmanager
+async def _alone(ctx: ClientContext, code: str) -> AsyncIterator[AsyncConnection]:
+    """The case's lock (`endings.locked`) around a control, so that none overlaps an archive; 409
+    on an archived case (issue 555)."""
+    from zm_api import endings  # it reads this module
+
+    async with ctx.db.begin() as conn:
+        tasks.refuse_archived(await endings.locked(conn, code))
+        yield conn
 
 
 async def withdraw(ctx: ClientContext, user_id: UUID, code: str, body: WithdrawIn) -> ControlOut:
@@ -252,6 +273,13 @@ async def withdraw(ctx: ClientContext, user_id: UUID, code: str, body: WithdrawI
             "Say why the case is withdrawn",
             errors=[FieldError(path="/reason", message="A reason is required")],
         )
+    async with _alone(ctx, code) as conn:
+        return await _withdraw(ctx, conn, user_id, case, body)
+
+
+async def _withdraw(
+    ctx: ClientContext, conn: AsyncConnection, user_id: UUID, case: tasks.Case, body: WithdrawIn
+) -> ControlOut:
     instances = await _running(ctx, case)
     await _not_closing(ctx, case)
     held = bool(instances[0].get("suspended"))
@@ -266,8 +294,8 @@ async def withdraw(ctx: ClientContext, user_id: UUID, code: str, body: WithdrawI
             await _set_suspended(ctx, [{**i, "suspended": False} for i in instances], True)
     if not ok:
         raise Conflict("The case has already ended")
-    await _record(ctx, case, "withdraw", body.reason, user_id)
-    return ControlOut(code=code, status="withdrawn")
+    await _record(conn, case, "withdraw", body.reason, user_id)
+    return ControlOut(code=case.code, status="withdrawn")
 
 
 async def hold_case(
@@ -275,12 +303,13 @@ async def hold_case(
 ) -> ControlOut:
     """Pause the case, without a permission check (`by` None: the system). 409 when it is already
     on hold or has ended."""
-    instances = await _running(ctx, case)
-    await _not_closing(ctx, case)
-    if instances[0].get("suspended"):
-        raise Conflict("The case is already on hold")
-    await suspend_case(ctx.operaton, case.code, case.process_instance_id, instances)
-    await _record(ctx, case, "hold", reason, by)
+    async with _alone(ctx, case.code) as conn:
+        instances = await _running(ctx, case)
+        await _not_closing(ctx, case)
+        if instances[0].get("suspended"):
+            raise Conflict("The case is already on hold")
+        await suspend_case(ctx.operaton, case.code, case.process_instance_id, instances)
+        await _record(conn, case, "hold", reason, by)
     return ControlOut(code=case.code, status="on_hold")
 
 
@@ -301,9 +330,10 @@ async def resume_case(
 ) -> ControlOut:
     """Go on with a held case, without a permission check. 409 when it isn't on hold or has
     ended. The flag goes first (as hold sets it first), and comes back if activating fails."""
-    instances = await _running(ctx, case)
-    if not instances[0].get("suspended"):
-        raise Conflict("The case isn't on hold")
-    await activate_case(ctx.operaton, case.process_instance_id, instances)
-    await _record(ctx, case, "resume", reason, by)
+    async with _alone(ctx, case.code) as conn:
+        instances = await _running(ctx, case)
+        if not instances[0].get("suspended"):
+            raise Conflict("The case isn't on hold")
+        await activate_case(ctx.operaton, case.process_instance_id, instances)
+        await _record(conn, case, "resume", reason, by)
     return ControlOut(code=case.code, status="open")

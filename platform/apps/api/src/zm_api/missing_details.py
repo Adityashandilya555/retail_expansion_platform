@@ -293,9 +293,13 @@ async def open_requests(conn: AsyncConnection, release: ReleaseRow, found: Seque
 
 _OPEN = (
     "select d.id, d.case_id, d.flow, d.step, d.fields, d.release_version, d.status, d.assignee,"
-    " d.reason, d.created_at, d.done_by, c.code, c.created_by from app.missing_details d"
+    " d.reason, d.created_at, d.done_by, c.code, c.created_by, c.archived_at"
+    " from app.missing_details d"
     " join app.cases c on c.id = d.case_id"
 )
+
+
+LISTED = "d.status = 'open' and c.archived_at is null"
 
 
 async def _rows(conn: AsyncConnection, where: str, params: Mapping[str, Any]) -> list[Row[Any]]:
@@ -329,10 +333,13 @@ async def items(
     users: Iterable[str],
     flow: str | None = None,
     case: str | None = None,
+    *,
+    archived: bool = False,
 ) -> list[tasks.TaskItem]:
-    """The open requests asked of `users` or of anyone of `groups`, for an inbox."""
+    """The open requests asked of `users` or of anyone of `groups`, for an inbox; `archived`: those
+    of archived cases too (`tasks.list_tasks`)."""
     async with ctx.db.connect() as conn:
-        rows = await _rows(conn, "d.status = 'open'", {})
+        rows = await _rows(conn, "d.status = 'open'" if archived else LISTED, {})
         if not rows:
             return []
         live = await releases.active_release(conn)
@@ -503,6 +510,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
         raise _not_open(r.status)
     async with ctx.db.connect() as conn:
         case = (await tasks._cases_by_code(conn, [r.code]))[r.code]
+        tasks.refuse_archived(case)
         mine = (
             await conn.execute(
                 text("select workflow, routing_vars from app.releases where version = :v"),
@@ -533,6 +541,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
     done = corrections._Done()
     try:
         async with uniques.said(ctx, user_id, merged), ctx.db.begin() as conn:
+            await tasks.hold_unarchived(conn, case.id)
             status = (
                 await conn.execute(
                     text("select status from app.missing_details where id = :id for update"),
@@ -587,6 +596,7 @@ async def waive(ctx: ClientContext, user_id: UUID, md_id: UUID, reason: str) -> 
     """The client admin waives it for this site, with a reason: it no longer blocks anything."""
     found = await _load(ctx, user_id, md_id, admin_only=True)
     async with ctx.db.begin() as conn:
+        await tasks.hold_unarchived(conn, found.row.case_id)
         status = (
             await conn.execute(
                 text(
@@ -605,6 +615,7 @@ async def give(ctx: ClientContext, user_id: UUID, md_id: UUID, to: UUID) -> None
     """The client admin asks one active person instead of the step's performer."""
     found = await _load(ctx, user_id, md_id, admin_only=True)
     async with ctx.db.begin() as conn:
+        await tasks.hold_unarchived(conn, found.row.case_id)
         active = (
             await conn.execute(
                 text("select status = 'active' and not is_system from app.users where id = :u"),
@@ -707,7 +718,7 @@ async def attention(
     """Open requests nobody active can fill in, then those open more than `LATE_AFTER` working
     days (the client's calendar and company-wide holidays), the oldest first."""
     async with ctx.db.connect() as conn:
-        rows = await _rows(conn, "d.status = 'open'", {})
+        rows = await _rows(conn, LISTED, {})
         live = await releases.active_release(conn)
         if not rows or live is None:
             return []

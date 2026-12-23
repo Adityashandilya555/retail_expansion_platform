@@ -42,6 +42,9 @@ class StageOut(_Model):
     """The sub-flow use holding the stage, or None (S3-54)."""
     via_name: str | None = None
     """That sub-flow's name: shown as a group label over its stages."""
+    paused_seconds: int = 0
+    """How long the case stood still since the stage started (issue 555): leave it out of the days
+    in the stage."""
 
 
 class FieldOption(_Model):
@@ -190,6 +193,15 @@ class LinkedCase(_Model):
     """The parent's step that opened the child."""
     result: Literal["completed", "rejected", "withdrawn"] | None = None
     """How the child ended; null while it runs."""
+    archived: bool = False
+    """It is archived (issue 555): in no list, its page still opens."""
+
+
+class ArchivedState(_Model):
+    at: datetime
+    by_name: str | None
+    """Null: archived by itself, some days after the case ended."""
+    reason: str | None
 
 
 class AutoStart(_Model):
@@ -217,6 +229,13 @@ class CaseDetail(CaseRow):
     withdraw_reason_required: bool = False
     can_close: bool = False
     """The user may close the case: `POST /app/cases/{code}/close` (issue 526)."""
+    archived: ArchivedState | None = None
+    """Set while the case is archived (issue 555): it is in no list, and nothing of it can be done
+    until it is restored."""
+    can_archive: bool = False
+    """The user may archive the case as it is now: `POST /app/cases/{code}/archive`."""
+    can_restore: bool = False
+    """The user may bring the archived case back: `POST /app/cases/{code}/restore`."""
     can_hold: bool = False
     start_rules: bool = False
     """The flow has start rules (issue 394): `GET /app/cases/{code}/start-rules` lists the ones the
@@ -290,6 +309,9 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         can_withdraw=detail.can_withdraw,
         withdraw_reason_required=detail.withdraw_reason_required,
         can_close=detail.can_close,
+        archived=None if detail.archived is None else detail.archived.__dict__,
+        can_archive=detail.can_archive,
+        can_restore=detail.can_restore,
         can_hold=detail.can_hold,
         start_rules=detail.start_rules,
         receivable=detail.receivable,
