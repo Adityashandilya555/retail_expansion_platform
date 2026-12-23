@@ -209,6 +209,8 @@ class Db:
             return SimpleNamespace(all=lambda: self.holidays)
         if "app.sla_notices" in sql or "update app.events" in sql:  # test_moved_dates.py
             return SimpleNamespace()
+        if "app.case_pauses" in sql:  # issue 555: no case was ever archived
+            return []
         assert "insert into app.sla_adjusted" in sql
         self.adjusted.setdefault((p["i"], p["k"]), p["d"])
         return SimpleNamespace()
