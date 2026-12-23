@@ -587,6 +587,7 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         "case_escalations": [],
         "case_broadcasts": [],
         "from app.missing_details d": [],  # #424
+        "from app.task_delegations d": [],  # issue 500
         "from app.submissions": [],
         "task_reassignments": [
             SimpleNamespace(
