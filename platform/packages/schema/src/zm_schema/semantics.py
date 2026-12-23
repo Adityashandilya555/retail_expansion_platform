@@ -6,7 +6,7 @@
 
 import calendar
 import re
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -39,6 +39,7 @@ from zm_schema.models import (
     AnyOf,
     Approval,
     ApprovalStep,
+    BriefPerson,
     Condition,
     Decision,
     DeptLevel,
@@ -462,6 +463,32 @@ def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
 UNREADABLE_WHY = "is an EL word or a name the engine sets"
 
 
+def brief_person_errors(
+    doc: WorkflowV1, who: BriefPerson, at: str, err: Callable[[str, str], None]
+) -> None:
+    """A person the brief describes (#528) holds something, and only what the org has."""
+    levels = {d.key: {lv.n for lv in d.levels} for d in doc.org.departments}
+    regions = {r.key for r in doc.org.regions}
+    roles = {r.key for r in doc.org.roles}
+    if not who.memberships and not who.roles:
+        err(at, f"'{who.name}' holds no department level or role")
+    seen: set[str] = set()
+    for k, m in enumerate(who.memberships):
+        path = join(f"{at}.memberships", k)
+        if m.department not in levels:
+            err(join(path, "department"), f"no department '{m.department}'")
+        elif m.level not in levels[m.department]:
+            err(join(path, "level"), f"'{m.department}' has no level {m.level}")
+        elif m.department in seen:
+            err(join(path, "department"), f"'{m.department}' is listed twice")
+        if m.region is not None and m.region not in regions:
+            err(join(path, "region"), f"no region '{m.region}'")
+        seen.add(m.department)
+    for k, r in enumerate(who.roles):
+        if r not in roles:
+            err(join(f"{at}.roles", k), f"no role '{r}'")
+
+
 def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
     errs: list[Error] = []
     err = lambda path, msg: errs.append(Error(path, msg))  # noqa: E731
@@ -474,6 +501,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         if item.id in brief_ids:
             err(join("brief.items", i, "id"), f"duplicate brief item id '{item.id}'")
         brief_ids.add(item.id)
+        for j, who in enumerate(item.people):  # #528: whom the cast and preview add
+            at = join("brief.items", i, "people", j)
+            brief_person_errors(doc, who, at, err)
 
     def check_validate(ftype: str, v: FieldValidate, path: str) -> None:
         """A field's checks suit its type (#221); bounds in order; a pattern RE2-safe."""

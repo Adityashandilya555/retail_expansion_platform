@@ -117,7 +117,10 @@ def from_blank(
 
 def brief(id: str, part: str, ask: str, answer: str | None = None, state: str = "") -> Doc:
     state = state or ("answered" if answer else "open")
-    return {"id": id, "part": part, "ask": ask, "state": state, "answer": answer, "refs": []}
+    return {
+        "id": id, "part": part, "ask": ask, "state": state, "answer": answer, "refs": [],
+        "people": None,
+    }  # fmt: skip
 
 
 SMALL = rule("carpet_area", "lt", 800)
