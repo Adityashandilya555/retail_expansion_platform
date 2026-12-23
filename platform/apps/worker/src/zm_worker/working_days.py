@@ -30,6 +30,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import releases
 from zm_api.context import ClientContext
@@ -286,11 +287,45 @@ async def _record(ctx: ClientContext, operaton_id: str, kind: str, due: datetime
         )
 
 
+def remind_key(r: Reminder) -> str:
+    """How a reminder is named in its claim (`remind:<key>`) and its `due_soon` event."""
+    if r.before is not None:
+        return str(duration_seconds(r.before))
+    return f"{r.from_}+{duration_seconds(r.after or '')}"
+
+
+async def _forget_sent(conn: AsyncConnection, task_id: str, sla: Sla) -> None:
+    """The step's reminders and `holders_manager` escalations that count from its due date may
+    happen again: their claims go, and their events (kept: the bell lists them) give up the
+    `dedupe` key. The keys hold no date, so nothing sent before this existed is sent twice."""
+    reminds = [remind_key(r) for r in sla.reminders if r.from_ == "due"]
+    managers = [
+        f"escalate_manager:{i}"
+        for i, e in enumerate(sla.escalate)
+        if e.to == "holders_manager" and e.from_ == "due"
+    ]
+    await conn.execute(
+        text("delete from app.sla_notices where operaton_task_id = :t and kind = any(:kinds)"),
+        {"t": task_id, "kinds": [*(f"remind:{k}" for k in reminds), *managers]},
+    )
+    await conn.execute(
+        text("update app.events set dedupe = dedupe || :moved where dedupe = any(:keys)"),
+        {
+            "moved": f"@{datetime.now(UTC).isoformat()}",
+            "keys": [
+                *(f"due_soon:{task_id}:{k}" for k in reminds),
+                *(f"escalated:{task_id}:{k}" for k in managers),
+            ],
+        },
+    )
+
+
 async def follow_dates(ctx: ClientContext) -> Counter[str]:
     """Issue 514: a task due on a date field follows it when the date is corrected, or filled in
     or cleared later. Its open timers are recalculated (a working-day one is dormant again until
-    `adjust`, right after); one counted from the step's opening keeps its time. The due date is
-    set last, so whatever fails is tried again next pass. What already fired isn't undone.
+    `adjust`, right after); one counted from the step's opening keeps its time. Reminders and
+    manager escalations already sent go out again for the new date. The due date is set last, so
+    whatever fails is tried again next pass. A timer that already fired isn't undone.
     Counts `date_followed` and `date_failed`."""
     out: Counter[str] = Counter()
     cals = Calendars(ctx)
@@ -310,10 +345,17 @@ async def follow_dates(ctx: ClientContext) -> Counter[str]:
                 query = {"processInstanceId": instance, "activityId": activity, "timers": "true"}
                 for job in await ctx.operaton.all_jobs(query):
                     await ctx.operaton.recalculate_due(job["id"], from_creation=True)
-            await ctx.operaton.set_task_due(task["id"], due)
+            async with ctx.db.begin() as conn:  # undone when the due date can't be set
+                await _forget_sent(conn, task["id"], sla)
+                await ctx.operaton.set_task_due(task["id"], due)
             out["date_followed"] += 1
         except Exception:
-            log.warning("due date not followed", extra={"client": ctx.client.slug})
+            log.warning(
+                "due date not followed (task %s)",
+                task["id"],
+                exc_info=True,
+                extra={"client": ctx.client.slug},
+            )
             out["date_failed"] += 1
     return out
 

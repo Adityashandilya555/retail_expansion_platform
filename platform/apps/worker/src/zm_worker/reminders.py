@@ -3,7 +3,8 @@
 A reminder of a task's SLA (`remind`) fires once its time has come: `w` before due until the due
 date, or (issue 514) some time after it or after the step opened. The pass claims (Operaton task
 id, `remind:<w>`, or `remind:<from>+<w>` for one after) in `app.sla_notices` before sending, so
-the next pass skips it; a failed send deletes the claim, so the next pass retries. Escalation
+the next pass skips it; a failed send deletes the claim, so the next pass retries, and so does a
+due date that moves (`working_days.follow_dates`). Escalation
 notices ("escalated to you") aren't sent here: `zm_worker.notify` reads the same identity-link
 history (#231), which also gives a claimed reminder an in-app `due_soon` event.
 """
@@ -21,12 +22,11 @@ from sqlalchemy import text
 
 from zm_api import notifications
 from zm_api.context import ClientContext
-from zm_schema.models import DEFAULT_TIMEZONE, Calendar
+from zm_schema.models import DEFAULT_TIMEZONE, Calendar, DueField
 from zm_schema.semantics import (
     LEVEL_GROUP,
     REGION_GROUP,
     ROLE_GROUP,
-    duration_seconds,
 )
 from zm_worker import invites, working_days
 
@@ -139,10 +139,7 @@ async def send(
                 continue
             if due is not None and opens < due <= now:
                 continue  # meant for before the due date: too late to send
-            if r.before is not None:
-                which = str(duration_seconds(r.before))
-            else:  # issue 514
-                which = f"{r.from_}+{duration_seconds(r.after or '')}"
+            which = working_days.remind_key(r)
             kind = f"remind:{which}"
             if due is None:
                 head, says = "Reminder", "is still open"
@@ -185,6 +182,9 @@ async def send(
             if not invites.mails_people(ctx.client):  # issue 361: claimed, so counted once
                 out["remind_suppressed"] += 1
                 continue
+            # the mail service drops a key it saw within a day: a moved date is another mail
+            moves = isinstance(sla.due, DueField)
+            mail_key = f"{task['id']}:{kind}:" + (f"{task.get('due')}:" if moves else "")
             try:
                 for _, to in who:
                     await invites.email(
@@ -192,7 +192,7 @@ async def send(
                         to,
                         f"{head}: {task['name']}",
                         f"{task['name']} {says}. Open it: {base}\n",
-                        f"{task['id']}:{kind}:{to}",
+                        mail_key + to,
                     )
             except httpx.HTTPError as e:
                 status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
@@ -271,7 +271,9 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
                 out["no_manager"] += 1
                 continue
             try:
-                await ctx.operaton.add_candidate_user(task["id"], manager)
+                links = await ctx.operaton.identity_links(task["id"])
+                if manager not in {k.get("userId") for k in links}:  # each call inserts a link
+                    await ctx.operaton.add_candidate_user(task["id"], manager)
             except Exception:  # engine down: the next pass tries again
                 log.warning("manager escalation not added", extra={"client": ctx.client.slug})
                 async with ctx.db.begin() as conn:
