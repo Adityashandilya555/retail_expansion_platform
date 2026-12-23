@@ -50,6 +50,7 @@ def no_archives(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     async def counted(*_: object) -> Counter[str]:
         return Counter()
 
+    monkeypatch.setattr(pauses, "of_client", none)
     monkeypatch.setattr(pauses, "of_instances", none)
     monkeypatch.setattr(archives, "sweep", nothing)
     monkeypatch.setattr(junk, "carry_on", counted)

@@ -103,6 +103,7 @@ def test_any_of_a_flows_starters_will_do() -> None:
         ),
         ({"manager_of": "initiator", "fallback": level("legal", 3)}, ["Legal L3"], person(legal=3)),
         ({"rule": "who", "output": "to"}, ["Legal L3", 'Role "CFO"'], person("cfo", legal=3)),
+        ({"role": "cfo"}, ['Role "CFO"'], person("cfo")),  # issue 509
     ],
 )
 def test_every_kind_of_approver_is_followed_to_its_people(

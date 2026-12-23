@@ -469,6 +469,44 @@ test("a step barred by separation of duties reads its reason, with no actions", 
   expect(screen.queryByRole("button", { name: "Take" })).toBeNull();
 });
 
+test("a step waiting for an earlier step's details shows why instead of its form (issue 446)", async () => {
+  const reason = "The previous step's details are still being saved";
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => dd({ editable: false, saving: true, read_only_reason: reason }),
+    },
+  });
+  expect(await screen.findByText(reason)).toBeDefined();
+  expect(screen.getByRole("button", { name: "Check again" })).toBeDefined();
+  expect(screen.queryByRole("group", { name: "Fill DD checklist" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Submit" })).toBeNull();
+});
+
+test("a 202 says the step was taken and its details are being saved; a 409 says why (issue 446)", async () => {
+  let answer: Response = Response.json({ ...committed, status: "completed", message: "Taken; its details are being saved" }, { status: 202 });
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => sampleTask,
+      "POST /app/tasks/t-dd/submit": () => answer,
+    },
+  });
+  const user = userEvent.setup();
+  await screen.findByRole("group", { name: "Fill DD checklist" });
+  await user.click(within(within(screen.getByRole("group", { name: "Fill DD checklist" })).getByRole("radiogroup", { name: "Title document clear" })).getByRole("radio", { name: "Yes" }));
+  answer = Response.json({ type: "about:blank", title: "Conflict", status: 409, detail: "The previous step's details are still being saved", request_id: "r", errors: null, code: null }, { status: 409 });
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(await screen.findByText("The previous step's details are still being saved")).toBeDefined();
+  expect(screen.getByRole("group", { name: "Fill DD checklist" })).toBeDefined(); // still open
+  answer = Response.json({ ...committed, status: "completed", message: "Taken; its details are being saved" }, { status: 202 });
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(await screen.findByText("Taken; its details are being saved")).toBeDefined();
+  await waitFor(() => expect(location()).toBe(`${PATH}?tab=tasks`));
+});
+
 test("Release gives a held step back, and an error from the API shows", async () => {
   let refuse = true;
   drawPage(tasksPage, {
@@ -557,6 +595,18 @@ test("the owner is told a colleague answered", async () => {
     },
   });
   expect(await screen.findByText("Bob Rao answered: their answers are filled in below.")).toBeDefined();
+});
+
+test("a question that ended without an answer doesn't read as answered", async () => {
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => dd({ delegation: { by_name: "Bob Rao", values: null, resolved_at: "2026-12-05T10:00:00Z" } }, { assignee: "u-me" }),
+    },
+  });
+  expect(await screen.findByRole("button", { name: "Ask a colleague" })).toBeDefined();
+  expect(screen.queryByText(/answered/)).toBeNull();
 });
 
 test("reassigning needs the reason the flow asks for, and a group step can go back to its group", async () => {

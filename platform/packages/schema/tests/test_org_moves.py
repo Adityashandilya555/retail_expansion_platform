@@ -42,12 +42,12 @@ def test_moves_are_optional_and_kept_by_alias(minimal: dict[str, Any]) -> None:
 
 
 def test_an_older_document_upgrades_with_no_moves(minimal: dict[str, Any]) -> None:
-    assert CURRENT_VERSION == 6
+    assert CURRENT_VERSION == 7
     v4 = {**copy.deepcopy(minimal), "schema_version": 4}
     before = copy.deepcopy(v4)
     up = upgrade(dict(v4))
     assert v4 == before  # the stored document is never changed
-    assert up["schema_version"] == 6 and up["org"]["moves"] == []
+    assert up["schema_version"] == 7 and up["org"]["moves"] == []
     assert migrate(v4).org.moves == []
     # a v4 draft the agent already gave moves keeps them
     v4["org"]["moves"] = [move({"department": "audit"}, {"department": "bd"})]

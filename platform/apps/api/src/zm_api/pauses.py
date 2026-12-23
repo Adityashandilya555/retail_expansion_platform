@@ -17,13 +17,15 @@ from zm_api.context import ClientContext
 @dataclass(frozen=True)
 class Pause:
     start: datetime
-    end: datetime
+    end: datetime | None
+    """None: the case still stands still, or a restore is moving its dates."""
 
 
 def paused(pauses: Iterable[Pause], start: datetime, end: datetime) -> timedelta:
     """How much of `start`..`end` the case stood still. Pauses of one case never overlap."""
     return sum(
-        (max(min(p.end, end) - max(p.start, start), timedelta(0)) for p in pauses), timedelta(0)
+        (max(min(p.end or end, end) - max(p.start, start), timedelta(0)) for p in pauses),
+        timedelta(0),
     )
 
 
@@ -44,11 +46,14 @@ async def of_cases(conn: AsyncConnection, ids: Collection[UUID]) -> dict[UUID, l
 
 
 async def by_code(conn: AsyncConnection) -> dict[str, list[Pause]]:
-    """Every case that was ever paused, by its code: its finished pauses."""
+    """Every case that was ever paused, by its code: its pauses, one with no end for a case that
+    is away now."""
     rows = await conn.execute(
         text(
             "select c.code, p.started_at, p.ended_at from app.case_pauses p"
             " join app.cases c on c.id = p.case_id"
+            " union all select code, archived_at, null from app.cases"
+            " where archived_at is not null and archive_state is not null"
         )
     )
     out: dict[str, list[Pause]] = {}
@@ -57,13 +62,18 @@ async def by_code(conn: AsyncConnection) -> dict[str, list[Pause]]:
     return out
 
 
-async def of_instances(
-    ctx: ClientContext, found: Iterable[dict[str, Any]]
-) -> dict[str, list[Pause]]:
-    """Process instance → its case's finished pauses, for tasks or jobs of the engine. No engine
-    call while no case was ever paused."""
+async def of_client(ctx: ClientContext) -> dict[str, list[Pause]]:
+    """`by_code`, read before a pass lists its tasks or timers: a restore moves every date before
+    it is saved, so one listed with its old date is of a case that still stands still here."""
     async with ctx.db.connect() as conn:
-        cases = await by_code(conn)
+        return await by_code(conn)
+
+
+async def of_instances(
+    ctx: ClientContext, cases: dict[str, list[Pause]], found: Iterable[dict[str, Any]]
+) -> dict[str, list[Pause]]:
+    """Process instance → its case's pauses (`of_client`), for tasks or jobs of the engine, looked
+    up in one call; none while no case was ever paused."""
     if not cases:
         return {}
     ids = sorted({i for x in found if (i := x.get("processInstanceId"))})

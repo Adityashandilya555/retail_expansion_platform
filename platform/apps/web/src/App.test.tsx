@@ -857,6 +857,41 @@ test("with regions, People shows a Region column and per-membership region, and 
   expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own", region: "east" }] }]);
 });
 
+test("People gives a role that sees by region the region its holder has it for, in the same PATCH", async () => {
+  const seen = adminApi({
+    "GET /app/admin/users": () => json([{ ...PRIYA, roles: ["biz"], role_regions: {} }]),
+    "GET /app/admin/people-settings": () => json({ regions: [{ key: "west", name: "West" }, { key: "east", name: "East" }], uses_managers: false, without_manager: 0 }),
+    "GET /app/admin/roles": () => json([{ key: "biz", name: "Business admin", department: null, sees: { region_from: "zone" }, may: [], read_only: false }]),
+    [`PATCH /app/admin/users/${PRIYA.id}`]: () => json(PRIYA),
+  });
+  renderAt("/app/admin/people");
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Priya"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Priya" }));
+  await user.selectOptions(await drawer.findByLabelText("Business admin: region", {}, { timeout: 4000 }), "west");
+  await user.click(drawer.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
+  expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own" }], roles: ["biz"], role_regions: { biz: "west" } }]);
+});
+
+test("People leaves out the region of a role that no longer sees by region, so the person can be saved", async () => {
+  const biz = { key: "biz", name: "Business admin", department: null, sees: { region_from: "zone" }, may: [], read_only: false };
+  const seen = adminApi({
+    "GET /app/admin/users": () => json([{ ...PRIYA, roles: ["biz", "cfo"], role_regions: { biz: "west", cfo: "west" } }]),
+    "GET /app/admin/people-settings": () => json({ regions: [{ key: "west", name: "West" }], uses_managers: false, without_manager: 0 }),
+    "GET /app/admin/roles": () => json([biz, { ...biz, key: "cfo", name: "CFO", sees: null }]),
+    [`PATCH /app/admin/users/${PRIYA.id}`]: () => json(PRIYA),
+  });
+  renderAt("/app/admin/people");
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Priya"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Priya" }));
+  await drawer.findByLabelText("Business admin: region", {}, { timeout: 4000 });
+  await user.click(drawer.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
+  expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own" }], roles: ["biz", "cfo"], role_regions: { biz: "west" } }]);
+});
+
 test("without roles in the release, the person editor has no Roles field", async () => {
   adminApi({ "GET /app/admin/roles": () => json([]) });
   renderAt("/app/admin/people");
@@ -1324,6 +1359,10 @@ test("S3-42: /preview reads the compare grid's persona, seed, release and look; 
   });
   expect(previewAskFrom("?as=initiator")).toEqual({ as: "initiator" });
   expect(previewAskFrom("?as=legal:2%40west%2Blegal_head")).toEqual({ as: "legal:2@west+legal_head" });
+  // a persona holding several department levels and roles, or only a role
+  expect(previewAskFrom(`?as=${encodeURIComponent("legal:2,design:2@west+cfo+audit")}`)).toEqual({ as: "legal:2,design:2@west+cfo+audit" });
+  expect(previewAskFrom(`?as=${encodeURIComponent("+cfo")}`)).toEqual({ as: "+cfo" });
+  expect(previewAskFrom(`?as=${encodeURIComponent("legal:2,")}`)).toEqual({});
   expect(previewAskFrom("?as=Legal%20L1&seed=-1&release=v2&scheme=sepia")).toEqual({});
 });
 

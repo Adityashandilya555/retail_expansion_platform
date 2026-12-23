@@ -1,5 +1,5 @@
-// Preview (#42, S2-08): the draft in the client app, as one persona (a department level, a region
-// or a role holder, as the API lists them), in a new tab, beside what the draft changes against
+// Preview (#42, S2-08): the draft in the client app, as one persona (a department level, a region,
+// a role holder or a person holding several of them, as the API lists them), in a new tab, beside what the draft changes against
 // the live release, and the compare grid (S3-42, PreviewGrid). The API hands out a 15-minute
 // read-only token; it goes to the client app in the URL fragment, which no server sees.
 import { Button, Group, NativeSelect, Stack, Text } from "@mantine/core";
@@ -14,6 +14,18 @@ const WEB = import.meta.env.VITE_WEB_URL ?? "http://localhost:5173";
 /** `path` on the client app (zm-web), where Preview opens and invite links (#169) point. A
  * trailing `/` on VITE_WEB_URL doesn't double the slash. */
 export const onWeb = (path: string) => new URL(path, WEB).href;
+
+/** A persona's key (`legal:3,design:3@west+cfo`, `+cfo`: `X-Preview-As`) as the preview token's `as`: every
+ * department level and role it holds. */
+export function personaAs(key: string) {
+  const [held = "", ...roles] = key.split("+");
+  const memberships = (held ? held.split(",") : []).map((seat) => {
+    const [at = "", region] = seat.split("@");
+    const [department = "", level] = at.split(":");
+    return { department, level: Number(level), region: region ?? null };
+  });
+  return { memberships, roles };
+}
 
 export function PreviewPanel({ clientId, disabled }: { clientId: string; disabled?: boolean }) {
   const path = { params: { path: { client_id: clientId } } };
@@ -33,14 +45,13 @@ export function PreviewPanel({ clientId, disabled }: { clientId: string; disable
     if (!persona) return;
     // the token's role is only the default: `as` in the URL picks the persona shown (S3-42)
     const member = persona === "initiator" ? (personas[0]?.value ?? "") : persona;
-    const [department = "", level] = member.split(/[:@+]/);
     // opened before the request, while the click still counts as the owner's: a tab opened after
     // an await is a blocked pop-up
     const tab = window.open("", "_blank");
     setBusy(true);
     setFailed(null);
     try {
-      const body = { as: { department, level: Number(level) } };
+      const body = { as: personaAs(member) };
       const { access_token } = await must(api.POST("/owner/clients/{client_id}/preview-token", { ...path, body }));
       const url = onWeb(`/preview?as=${encodeURIComponent(persona)}#${access_token}`);
       if (tab) {

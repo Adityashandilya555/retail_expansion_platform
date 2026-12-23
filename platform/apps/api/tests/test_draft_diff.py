@@ -383,3 +383,19 @@ def test_a_manager_and_an_empty_field_read_as_what_they_mean() -> None:
     assert rule(op="is_empty") == f"{city} is empty"
     assert rule(op="is_set") == f"{city} is filled"
     assert rule(op="not_in", value=["a_b", "c"]) == f"{city} is none of a_b, c"
+
+
+def test_a_roles_reach_and_a_deadlines_start_read_as_words(controlled: dict[str, Any]) -> None:
+    draft = copy.deepcopy(controlled)
+    draft["org"]["roles"][0] |= {"sees": "all", "read_only": True, "may": ["withdraw"]}
+    task = draft["flows"][0]["stages"][0]["tasks"][0]
+    task["sla"] = {"due": "P2D", "escalate": [{"after": "P1D", "to": "next_level"}]}
+    live = copy.deepcopy(draft)
+    live["org"]["roles"] = controlled["org"]["roles"]
+    task["sla"]["escalate"][0]["from"] = "created"
+    lines = said(live, draft)
+    assert any("cases they see" in x for x in lines["people"])
+    assert any("only looks" in x for x in lines["people"])
+    assert any("may do to a case they see" in x for x in lines["people"])
+    [line] = lines["deadlines"]
+    assert "counted from when it was created" in line

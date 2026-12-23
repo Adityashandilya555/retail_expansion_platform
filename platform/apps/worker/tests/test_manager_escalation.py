@@ -16,7 +16,7 @@ from zm_worker import reminders
 NOW = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
 PRIYA, MANAGER = "priya", "kiran"
 WORKFLOW: dict[str, Any] = {
-    "schema_version": 6,
+    "schema_version": 7,
     "org": {"departments": [{"key": "bd", "name": "BD", "levels": [{"n": 1, "name": "Exec"}]}]},
     "flows": [
         {
@@ -35,7 +35,11 @@ WORKFLOW: dict[str, Any] = {
                             "id": "check",
                             "name": "Check",
                             "performer": {"department": "bd", "level": 1},
-                            "sla": {"escalate": [{"after": "P2D", "to": "holders_manager"}]},
+                            "sla": {
+                                "escalate": [
+                                    {"after": "P2D", "from": "created", "to": "holders_manager"}
+                                ]
+                            },
                         }
                     ],
                 }
@@ -93,6 +97,8 @@ class Db:
             new = p["dedupe"] not in self.events
             self.events.setdefault(p["dedupe"], p)
             return SimpleNamespace(scalar_one_or_none=lambda: 1 if new else None)
+        if "from app.holidays" in sql:
+            return SimpleNamespace(all=lambda: [])
         raise AssertionError(sql)
 
 
@@ -103,6 +109,9 @@ class Engine:
     async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
         assert query == {"assigned": "true", "active": "true"}
         return self.tasks
+
+    async def identity_links(self, task_id: str) -> list[dict[str, Any]]:
+        return [{"userId": u, "type": "candidate"} for t, u in self.added if t == task_id]
 
     async def add_candidate_user(self, task_id: str, user_id: str) -> None:
         if self.fail:
@@ -188,3 +197,23 @@ def test_the_time_its_case_was_archived_is_not_counted(monkeypatch: pytest.Monke
     monkeypatch.setattr(pauses, "of_instances", still)
     assert run(Db({PRIYA: MANAGER}), Engine([held(2.1)])) == Counter()
     assert run(Db({PRIYA: MANAGER}), Engine([held(3.1)])) == Counter(escalated_to_manager=1)
+
+
+def test_one_working_day_after_due(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 514: counted from the task's due (here a date), on working days like the rest."""
+    wf = copy.deepcopy(WORKFLOW)
+    wf["flows"][0]["stages"][0]["tasks"][0]["sla"] = {
+        "due": "P2D",
+        "count": "working",
+        "escalate": [{"after": "P1D", "to": "holders_manager"}],
+    }
+
+    async def lookup(ctx: Any, definition: str) -> SimpleNamespace:
+        return SimpleNamespace(version=1, workflow=wf)
+
+    monkeypatch.setattr(releases, "release_for_task", lookup)
+    db = Db({PRIYA: MANAGER})
+    # NOW is Saturday 5 Dec, 15:30 in India, Sunday off
+    thursday, friday = "2026-12-03T10:00:00.000+0000", "2026-12-04T11:00:00.000+0000"
+    assert run(db, Engine([held(5) | {"due": friday}])) == Counter()
+    assert run(db, Engine([held(5) | {"due": thursday}])) == Counter(escalated_to_manager=1)

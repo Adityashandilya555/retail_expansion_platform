@@ -176,9 +176,10 @@ async def get_kpis(
         wf, levels = view.workflow, view.levels
         zone = asked_zone or _zone(timezone_of(wf))
         asked = _asked(wf, scope_)
-        shown = kpis.visible(wf.get("kpis", []), levels, wanted)
+        shown = kpis.visible(wf.get("kpis", []), levels, wanted, view.person.roles)
         made_up = preview.kpi_facts(view)
-        restricted = uid.initiator or scope.scope_of(wf, levels, admin=False) != "all"
+        held = preview.holdings(view)
+        restricted = uid.initiator or scope.scope_of(wf, levels, False, held) != "all"
 
         async def preview_mine() -> frozenset[str] | None:
             return preview.seen_codes(view) if restricted else None
@@ -194,7 +195,7 @@ async def get_kpis(
     wf = release.workflow
     zone = asked_zone or _zone(timezone_of(wf))
     asked = _asked(wf, scope_)
-    shown = kpis.visible(wf.get("kpis", []), me.levels, wanted)
+    shown = kpis.visible(wf.get("kpis", []), me.levels, wanted, me.roles)
     if not shown:
         return []
 
