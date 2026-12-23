@@ -150,6 +150,49 @@ test("Release saves what was typed first; the step's answers then open again on 
   expect(screen.getByRole("button", { name: "Submit" })).toBeDefined();
 });
 
+test.each([
+  ["is saved before the move", true, ["save", "move"]],
+  ["that can't be saved stops the move", false, ["save"]],
+])("issue 499: what is typed in the open step, ticked in another step's Reassign, %s", async (_, saves, expected) => {
+  const order: string[] = [];
+  const recce = { id: "t-r", name: "Site recce", stage: "legal", assignee: "u-l1", can_act: false, can_reassign: true, can_escalate: false };
+  const mine = { flow: "store_launch", stage: "legal", created: AT, assignee: "u-l1", assignee_name: "Asha Rao", form_key: null, age_hours: 5, case_code: "MX-0001" };
+  drawPage(page, {
+    path,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: [...sampleCase().tasks, recce] }),
+      "GET /app/tasks/t-dd": () => held(),
+      "GET /app/team/tasks": () => [{ ...mine, id: "t-r", name: "Site recce" }, { ...mine, id: "t-dd", name: "Fill DD checklist" }],
+      "GET /app/tasks/t-r/assignee/candidates": () => ({
+        department: "Legal",
+        people: [{ id: "u-ravi", name: "Ravi Kumar", email: "ravi@x.demo" }],
+        holder_name: "Asha Rao",
+        moves_field: false,
+        reason_required: false,
+        has_group: false,
+      }),
+      "PATCH /app/tasks/t-dd/draft": () => {
+        order.push("save");
+        return saves ? draft() : problem(500);
+      },
+      "POST /app/tasks/t-r/assignee": () => {
+        order.push("move");
+        return { task_id: "t-r", assignee: "u-ravi", assignee_name: "Ravi Kumar", moved: ["t-r", "t-dd"], not_moved: [] };
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await user.click((await titleClear()).getByRole("radio", { name: "Yes" }));
+  await user.click(screen.getByRole("button", { name: "Reassign Site recce" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Reassign Site recce" }));
+  await user.click(await dialog.findByRole("checkbox", { name: /Fill DD checklist/ }));
+  await user.click(dialog.getByRole("combobox", { name: /Who takes it/ }));
+  await user.click(await screen.findByRole("option", { name: /Ravi Kumar/ }));
+  await user.click(dialog.getByRole("button", { name: "Reassign" }));
+  expect(await screen.findByText(saves ? "2 steps are now Ravi Kumar's." : "Save your answers, or reload, first.")).toBeDefined();
+  expect(order).toEqual(expected);
+});
+
 test("a step nobody holds saves nothing and says how to", async () => {
   const calls = drawPage(page, {
     path,

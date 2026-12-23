@@ -74,7 +74,11 @@ def test_reassign_takes_a_person_or_the_group_and_a_reason(
 
     async def reassign_(ctx: Any, by: Any, task_id: str, to: Any, **kw: Any) -> reassign.Reassigned:
         seen.append((to, kw))
-        return reassign.Reassigned(task_id, str(to) if to else None, "Bob" if to else None)
+        left = [reassign.NotMoved("t3", "Pay", "SP-2", "gone")] if kw["others"] else []
+        moved = [task_id, *kw["others"]]
+        return reassign.Reassigned(
+            task_id, str(to) if to else None, "Bob" if to else None, moved, left
+        )
 
     async def candidates(ctx: Any, uid: Any, task_id: str) -> reassign.Candidates:
         pickable = tasks.Pickable("Finance", [tasks.Candidate(str(BOB), "Bob", "b@x")])
@@ -87,11 +91,19 @@ def test_reassign_takes_a_person_or_the_group_and_a_reason(
         "/app/tasks/t1/assignee", json={"user_id": str(BOB), "reason": "x"}, headers=user
     )
     assert first.json()["assignee"] == str(BOB)
+    body = {"user_id": str(BOB), "reason": "x", "task_ids": ["t2"], "later_steps": True}
+    more = api.post("/app/tasks/t1/assignee", json=body, headers=user).json()
+    assert more["moved"] == ["t1", "t2"]
+    assert more["not_moved"] == [
+        {"task_id": "t3", "name": "Pay", "case_code": "SP-2", "reason": "gone"}
+    ]
     back = api.post("/app/tasks/t1/assignee", json={"to_group": True, "reason": "x"}, headers=user)
     assert back.json()["assignee"] is None
+    alone = {"reason": "x", "others": [], "later_steps": False}  # issue 499: the safe default
     assert seen == [
-        (BOB, {"to_group": False, "reason": "x"}),
-        (None, {"to_group": True, "reason": "x"}),
+        (BOB, {"to_group": False, **alone}),
+        (BOB, {"to_group": False, "reason": "x", "others": ["t2"], "later_steps": True}),
+        (None, {"to_group": True, **alone}),
     ]
     found = api.get("/app/tasks/t1/assignee/candidates", headers=user).json()
     assert found["reason_required"] is False and found["has_group"] is True

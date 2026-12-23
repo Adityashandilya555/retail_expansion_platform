@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { sampleAllocate, sampleApproval } from "@zm/forms/samples";
 import { expectNoAxeViolations } from "@zm/ui/test";
@@ -281,7 +281,7 @@ test("S3-12: Design L2 reassigns Asha's recce to Ravi from the case; others can'
       "POST /app/tasks/t-r/assignee": async (r) => {
         sent = await r.json();
         state = sampleCase({ tasks: [{ ...recce, assignee: "u-ravi" }] });
-        return { task_id: "t-r", assignee: "u-ravi", assignee_name: "Ravi Kumar" };
+        return { task_id: "t-r", assignee: "u-ravi", assignee_name: "Ravi Kumar", moved: ["t-r"], not_moved: [] };
       },
     },
   });
@@ -297,7 +297,7 @@ test("S3-12: Design L2 reassigns Asha's recce to Ravi from the case; others can'
   expect(await screen.findByText("Site recce is now Ravi Kumar's.")).toBeDefined();
 });
 
-test("the dialog names a deactivated holder, and says when only this step moves", async () => {
+test("the dialog names a deactivated holder, and says when the later steps stay", async () => {
   const actuals = { id: "t-fc", name: "FC actuals", stage: "closure", assignee: "u-left", can_act: false, can_reassign: true, can_escalate: false };
   drawPage(tasksPage, {
     path: `${PATH}?tab=tasks`,
@@ -316,7 +316,140 @@ test("the dialog names a deactivated holder, and says when only this step moves"
   await user.click(await screen.findByRole("button", { name: "Reassign FC actuals" }));
   const dialog = await screen.findByRole("dialog", { name: "Reassign FC actuals" });
   expect(await within(dialog).findByText("Now with Former Exec.")).toBeDefined();
-  expect(within(dialog).getByText(/Only this step moves/)).toBeDefined();
+  expect(within(dialog).getByText(/Later steps stay with whoever/)).toBeDefined();
+});
+
+const asha = { flow: "store_launch", stage: "legal", created: "2026-10-20T09:00:00Z", assignee: "u-asha", assignee_name: "Asha Rao", form_key: null, age_hours: 5 };
+const TEAM = [
+  { ...asha, id: "t-o", name: "Sign off", case_code: "MX-0001", assignee: "u-bob", assignee_name: "Bob Rao" },
+  { ...asha, id: "t-r", name: "Site recce", case_code: "MX-0001" },
+  { ...asha, id: "t-2d", name: "2D layout", case_code: "MX-0001" },
+  { ...asha, id: "t-x", name: "Site recce", case_code: "MX-0002" },
+];
+
+function drawPicking(post: (body: unknown) => unknown, team: () => unknown = () => TEAM) {
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks`,
+    routes: {
+      "GET /app/cases/MX-0001": () =>
+        sampleCase({ tasks: [{ id: "t-r", name: "Site recce", stage: "legal", assignee: "u-asha", can_act: false, can_reassign: true, can_escalate: false }] }),
+      "GET /app/team/tasks": team,
+      "GET /app/tasks/t-r/assignee/candidates": () => ({
+        department: "Design",
+        people: [{ id: "u-ravi", name: "Ravi Kumar", email: "ravi@x.demo" }],
+        holder_name: "Asha Rao",
+        moves_field: true,
+        reason_required: false,
+        has_group: false,
+      }),
+      "POST /app/tasks/t-r/assignee": async (r) => post(await r.json()),
+    },
+  });
+}
+
+test("Reassign says when the other steps can't be listed, and lists them on Retry", async () => {
+  let up = false;
+  drawPicking(() => ({}), () => (up ? TEAM : problem(500)));
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Reassign Site recce" }));
+  expect(await screen.findByText("Couldn't load your other steps.")).toBeDefined();
+  up = true;
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("checkbox", { name: /2D layout/ })).toBeDefined();
+});
+
+test("Reassign stops at 50 steps, the most one request moves", async () => {
+  const many = Array.from({ length: 50 }, (_, i) => ({ ...asha, id: `t-${i}`, name: `Step ${i}`, case_code: "MX-0003" }));
+  drawPicking(() => ({}), () => many);
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Reassign Site recce" }));
+  const boxes = (await screen.findAllByRole("checkbox", { name: /^Step / })) as HTMLInputElement[];
+  for (const b of boxes.slice(0, 49)) fireEvent.click(b);
+  expect(screen.getByText("50 at most at once")).toBeDefined();
+  expect(boxes.map((b) => b.disabled)).toEqual([...Array(49).fill(false), true]);
+});
+
+async function pickRavi(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: "Reassign Site recce" }));
+  const dialog = await screen.findByRole("dialog", { name: "Reassign Site recce" });
+  await within(dialog).findByText("Now with Asha Rao.");
+  await within(dialog).findByRole("checkbox", { name: /2D layout/ });
+  await user.click(within(dialog).getByRole("combobox", { name: /Who takes it/ }));
+  await user.click(await screen.findByRole("option", { name: /Ravi Kumar/ }));
+  return dialog;
+}
+
+test("issue 499: the dialog lists the steps I may move, with only the opened one ticked", async () => {
+  let sent: unknown;
+  drawPicking((body) => {
+    sent = body;
+    return { task_id: "t-r", assignee: "u-ravi", assignee_name: "Ravi Kumar", moved: ["t-r"], not_moved: [] };
+  });
+  const user = userEvent.setup();
+  const dialog = await pickRavi(user);
+  const boxes = within(dialog).getAllByRole<HTMLInputElement>("checkbox");
+  expect(boxes.map((b) => [b.labels?.[0]?.textContent, b.checked])).toEqual([
+    ["Site recce", true],
+    ["2D layout · MX-0001 · Asha Rao", false], // the same holder's first
+    ["Site recce · MX-0002 · Asha Rao", false],
+    ["Sign off · MX-0001 · Bob Rao", false],
+    ["Also give them the later steps from this person field", false],
+  ]);
+  await expectNoAxeViolations();
+  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await waitFor(() => expect(sent).toEqual({ user_id: "u-ravi" }));
+});
+
+test("issue 499: ticked steps of two cases and the later ones go in one request, and what stayed is named", async () => {
+  let sent: unknown;
+  drawPicking((body) => {
+    sent = body;
+    const left = { task_id: "t-x", name: "Site recce", case_code: "MX-0002", reason: "It isn't open any more" };
+    return { task_id: "t-r", assignee: "u-ravi", assignee_name: "Ravi Kumar", moved: ["t-r", "t-2d"], not_moved: [left] };
+  });
+  const user = userEvent.setup();
+  const dialog = await pickRavi(user);
+  await user.click(within(dialog).getByRole("checkbox", { name: /2D layout/ }));
+  await user.click(within(dialog).getByRole("checkbox", { name: /MX-0002/ }));
+  await user.click(within(dialog).getByRole("checkbox", { name: /later steps/ }));
+  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await waitFor(() => expect(sent).toEqual({ user_id: "u-ravi", later_steps: true, task_ids: ["t-2d", "t-x"] }));
+  expect(await screen.findByText("2 steps are now Ravi Kumar's.")).toBeDefined();
+  expect(await screen.findByText("Not moved: Site recce on MX-0002 (It isn't open any more)")).toBeDefined();
+});
+
+test("issue 499: a refusal names the step that can't move, and the dialog stays", async () => {
+  const detail = "Nothing was moved. 2D layout on MX-0001: This person can't take this step.";
+  drawPicking(() => Response.json({ type: "about:blank", title: "x", status: 422, detail, request_id: "r", errors: [{ path: "/task_ids/0", message: "x" }], code: null }, { status: 422 }));
+  const user = userEvent.setup();
+  const dialog = await pickRavi(user);
+  await user.click(within(dialog).getByRole("checkbox", { name: /2D layout/ }));
+  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  expect(await screen.findByText(detail)).toBeDefined();
+  expect(within(dialog).getByRole<HTMLInputElement>("checkbox", { name: /2D layout/ }).checked).toBe(true);
+});
+
+test("issue 499: a ticked step finished meanwhile is left out of the next try", async () => {
+  const sent: unknown[] = [];
+  const gone = () => sent.length > 0;
+  drawPicking(
+    (body) => {
+      sent.push(body);
+      return sent.length === 1 ? problem(404) : { task_id: "t-r", assignee: "u-ravi", assignee_name: "Ravi Kumar", moved: ["t-r", "t-x"], not_moved: [] };
+    },
+    () => (gone() ? TEAM.filter((t) => t.id !== "t-2d") : TEAM),
+  );
+  const user = userEvent.setup();
+  const dialog = await pickRavi(user);
+  await user.click(within(dialog).getByRole("checkbox", { name: /2D layout/ }));
+  await user.click(within(dialog).getByRole("checkbox", { name: /MX-0002/ }));
+  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await waitFor(() => expect(within(dialog).queryByRole("checkbox", { name: /2D layout/ })).toBeNull());
+  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent).toEqual([
+    { user_id: "u-ravi", task_ids: ["t-2d", "t-x"] },
+    { user_id: "u-ravi", task_ids: ["t-x"] },
+  ]);
 });
 
 test("a step the user can't reassign shows no Reassign", async () => {
@@ -680,7 +813,7 @@ test("reassigning needs the reason the flow asks for, and a group step can go ba
       }),
       "POST /app/tasks/t-g/assignee": async (r) => {
         sent.push(await r.json());
-        return { task_id: "t-g", assignee: null, assignee_name: null };
+        return { task_id: "t-g", assignee: null, assignee_name: null, moved: ["t-g"], not_moved: [] };
       },
     },
   });
@@ -721,7 +854,7 @@ test("an L3 who takes over another L3's open approval can decide it at once, wit
       }),
       "POST /app/tasks/t-ap/assignee": () => {
         holder = { id: "u-me", name: "Ravi Kumar" };
-        return { task_id: "t-ap", assignee: "u-me", assignee_name: "Ravi Kumar" };
+        return { task_id: "t-ap", assignee: "u-me", assignee_name: "Ravi Kumar", moved: ["t-ap"], not_moved: [] };
       },
     },
   });
@@ -760,7 +893,7 @@ test("issue 248: escalating the open DD checklist to Legal L3 sends the target a
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "Escalate Fill DD checklist" }));
   const dialog = await screen.findByRole("dialog", { name: "Escalate Fill DD checklist" });
-  await user.click(within(dialog).getByRole("combobox", { name: "Escalate to" }));
+  await user.click(await within(dialog).findByRole("combobox", { name: "Escalate to" }));
   await user.click(await screen.findByRole("option", { name: "Legal L3" }));
   await user.type(within(dialog).getByRole("textbox", { name: /Why/ }), "Landlord silent");
   await user.click(within(dialog).getByRole("button", { name: "Escalate" }));

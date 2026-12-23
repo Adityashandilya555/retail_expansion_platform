@@ -9,12 +9,12 @@ import { FieldHistory } from "../../src/FieldHistory";
 import { PlainInput } from "../../src/PlainInput";
 import type { BlockProps } from "../../src/registry";
 
-// what few cases need, in one chunk loaded when a case does (the initial JS budget): the Start menu of a flow with
+// what few cases need, in the page's on-demand chunk (the initial JS budget): the Start menu of a flow with
 // start rules (issue 394), closing (issue 526), archiving and an archived case's notice (issue 555)
-const StartMenu = lazy(() => import("./actions").then((m) => ({ default: m.StartMenu })));
-const CloseCase = lazy(() => import("./actions").then((m) => ({ default: m.CloseCase })));
-const ArchiveCase = lazy(() => import("./actions").then((m) => ({ default: m.ArchiveCase })));
-const Archived = lazy(() => import("./actions").then((m) => ({ default: m.Archived })));
+const StartMenu = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.StartMenu })));
+const CloseCase = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.CloseCase })));
+const ArchiveCase = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.ArchiveCase })));
+const Archived = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.Archived })));
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = { title_field?: string; fields?: string[] };

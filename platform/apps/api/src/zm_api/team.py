@@ -63,8 +63,10 @@ async def find(
         active = await releases.active_release(conn)
         lead = {d for d, n in me.levels.items() if n >= 2}
         members = await tasks.team_members(conn, lead) if lead else []
-        policies = await _policies(conn, case)
+        policies = await _policies(conn, case, every=bool(lead))
     keys = {k for wf, forms in policies for k in _reach(wf, forms, me, flow)}
+    # a step assigned from a person field has no candidates to be found by (issue 499)
+    keys |= {k for wf, _ in policies for k in _from_fields(wf, lead, flow)}
     if not lead and not keys and not leads(active.workflow if active else None, me):
         return None
     groups = tasks.team_groups(active.workflow if active else None, me)
@@ -107,19 +109,20 @@ def leads(workflow: Mapping[str, Any] | None, me: tasks.Person) -> bool:
 
 
 async def _policies(
-    conn: AsyncConnection, case: str | None
+    conn: AsyncConnection, case: str | None, every: bool = False
 ) -> list[tuple[dict[str, Any], list[str]]]:
     """(workflow, form keys) of each release a case runs on (`case`'s only, when given) in which a
-    flow sets a policy."""
+    flow sets a policy; `every`: of each release a case runs on."""
     rows = await conn.execute(
         text(
             "select r.workflow, array(select jsonb_object_keys(r.forms)) as forms"
             " from app.releases r"
-            " where jsonb_path_exists(r.workflow, '$.flows[*].reassign') and exists (select 1"
+            " where (:every or jsonb_path_exists(r.workflow, '$.flows[*].reassign'))"
+            " and exists (select 1"
             " from app.cases c where c.release_version = r.version"
             " and (cast(:case as text) is null or c.code = :case))"
         ),
-        {"case": case},
+        {"case": case, "every": every},
     )
     return [(r.workflow, r.forms) for r in rows]
 
@@ -139,6 +142,19 @@ def _reach(
         ids |= {b["step"]["id"] for b in flow.get("broadcasts") or []}
         out |= {k for k in forms if k.partition("__appr_")[0] in ids}
     return out
+
+
+def _from_fields(workflow: Mapping[str, Any], lead: set[str], only: str | None) -> set[str]:
+    """The steps assigned from a person field in the stages of the departments the person leads."""
+    return {
+        t["id"]
+        for flow in tasks.flat_flows(workflow)
+        if only in (None, flow["key"])
+        for s in flow["stages"]
+        if s["department"] in lead
+        for t in tasks_in(stage_steps(s))
+        if t["performer"].get("from_field")
+    }
 
 
 async def _judged(
@@ -185,9 +201,12 @@ async def _judged(
             takeover.Facts(values[case.id], holdings) if case.id in values else takeover.NOTHING,
         )
         standing = reassign.standing(*rule)
-        if standing == "refused" or (standing is None and item.id not in by_department):
-            continue
         source = reassign.assigned_from(flow, rule[2]) if flow else None
+        led = item.id in by_department or (
+            source is not None and stage and me.levels.get(stage["department"], 0) >= 2
+        )
+        if standing == "refused" or (standing is None and not led):
+            continue
         secret = source in newly | tasks.hidden_fields(workflow, me.levels)
         takes = not secret and standing == "takes" and item.assignee is None
         if takes and "__appr_" in rule[2]:  # never offered where the claim would be refused

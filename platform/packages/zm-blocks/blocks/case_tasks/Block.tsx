@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
 import type { FormSchema, ZmFormProps } from "@zm/forms";
 import { DataTable, Notice, notifyError, notifyInfo, StatusPill, timeText } from "@zm/ui";
-import { lazy, Suspense, useMemo, useRef, useState, type RefObject } from "react";
+import { lazy, Suspense, useMemo, useRef, useState, type ComponentType, type RefObject } from "react";
 import { useSearchParams } from "react-router";
 import { fileApi, peopleLoader, picksLoader, uniqueChecker, useBlocksApi } from "../../src/api";
 import { CommentThread } from "../../src/CommentThread";
@@ -12,117 +12,64 @@ import type { BlockProps } from "../../src/registry";
 import type { DraftSaver } from "./draftSaver";
 import { StepForm, type StepFormProps } from "./StepForm";
 
-// issue 248: loaded with the first open step that offers it, outside the initial bundle
-const Escalate = lazy(() => import("./Escalate").then((m) => ({ default: m.Escalate })));
-const EscalationNote = lazy(() => import("./Escalate").then((m) => ({ default: m.EscalationNote })));
+// issue 248: each step dialog's form loads when it first opens, outside the initial bundle
+const forms = () => import("../../src/onDemand");
+const EscalateForm = lazy(() => forms().then((m) => ({ default: m.EscalateForm })));
+const ReassignForm = lazy(() => forms().then((m) => ({ default: m.ReassignForm })));
+const EscalationNote = lazy(() => forms().then((m) => ({ default: m.EscalationNote })));
 
 type Decision = CaseDetail["history"][number];
-type OpenTask = CaseDetail["tasks"][number];
 
-/** S3-12 and S3-34: hand an open step to someone who could do it (the person its field could pick,
- * or a member of its group), or back to its group; offered to whoever the flow's policy lets
- * (`can_reassign`), with the reason the policy asks for. */
-export function Reassign({ task, beforeMove }: { task: Pick<OpenTask, "id" | "name" | "assignee">; beforeMove?: () => Promise<boolean> }) {
-  const api = useBlocksApi();
+type Step = { id: string; name: string; assignee?: string | null };
+
+/** What a step dialog's form gets: `busy` while its request runs (the dialog can't close under it),
+ * and `done` to close it and reload what shows the step. */
+export interface StepDialogForm {
+  task: Step;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+  done: () => Promise<unknown>;
+  /** Saves what is typed in the open form when it is one of the steps `ids`; false: it couldn't (issue 478). */
+  beforeMove?: BeforeMove;
+}
+type BeforeMove = (ids: string[]) => Promise<boolean>;
+
+function StepDialog({ verb, task, form: Form, beforeMove }: { verb: string; task: Step; form: ComponentType<StepDialogForm>; beforeMove?: BeforeMove }) {
   const queries = useQueryClient();
   const [opened, setOpened] = useState(false);
-  const [picked, setPicked] = useState<string | null>(null);
-  const [reason, setReason] = useState("");
-  const [sending, setSending] = useState(false);
-  const people = useQuery({
-    queryKey: ["app", "task", task.id, "assignee-candidates"],
-    enabled: opened,
-    queryFn: async () => {
-      const { data, error } = await api.GET("/app/tasks/{task_id}/assignee/candidates", { params: { path: { task_id: task.id } } });
-      if (!data) throw new Error(error?.detail ?? "Couldn't load who can take this step.");
-      return data;
-    },
-  });
-  const now = people.data?.holder_name;
-  const reasoned = !people.data?.reason_required || reason.trim() !== "";
-  const send = async (toGroup: boolean) => {
-    if ((!toGroup && !picked) || !reasoned || sending) return;
-    setSending(true);
-    try {
-      if (beforeMove && !(await beforeMove())) return notifyError("Save your answers, or reload, first.");
-      const { data, error } = await api.POST("/app/tasks/{task_id}/assignee", {
-        params: { path: { task_id: task.id } },
-        body: { ...(toGroup ? { to_group: true } : { user_id: picked }), ...(reason.trim() && { reason: reason.trim() }) },
-      });
-      if (!data) {
-        notifyError(error?.errors?.[0]?.message ?? error?.detail ?? "Couldn't reassign this step.");
-        return;
-      }
-      notifyInfo("Reassigned", data.assignee_name ? `${task.name} is now ${data.assignee_name}'s.` : `${task.name} is back with its group.`);
-      setOpened(false);
-      setPicked(null);
-      setReason("");
-      // "task" too: whoever took the step may have it open, still drawn as the old holder's
-      await Promise.all(["task", "case", "tasks", "team"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
-    } finally {
-      setSending(false);
-    }
+  const [busy, setBusy] = useState(false);
+  const done = () => {
+    setOpened(false);
+    // "task" too: whoever took the step may have it open, still drawn as the old holder's
+    return Promise.all(["task", "case", "tasks", "team"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
   };
   return (
     <>
-      <Button variant="default" size="compact-sm" onClick={() => setOpened(true)} aria-label={`Reassign ${task.name}`}>
-        Reassign
+      <Button variant="default" size="compact-sm" onClick={() => setOpened(true)} aria-label={`${verb} ${task.name}`}>
+        {verb}
       </Button>
       <Modal
         opened={opened}
-        onClose={() => !sending && setOpened(false)} // never mid-request: its answer would land unseen
-        closeOnEscape={!sending}
-        closeOnClickOutside={!sending}
-        title={`Reassign ${task.name}`}
-        closeButtonProps={{ "aria-label": "Close", disabled: sending }}
+        onClose={() => !busy && setOpened(false)} // never mid-request: its answer would land unseen
+        closeOnEscape={!busy}
+        closeOnClickOutside={!busy}
+        title={`${verb} ${task.name}`}
+        closeButtonProps={{ "aria-label": "Close", disabled: busy }}
       >
         <Stack gap="sm">
-          {people.isError ? (
-            <Failed message={people.error.message} onRetry={() => void people.refetch()} />
-          ) : (
-            <>
-              {now && <Text size="sm">Now with {now}.</Text>}
-              <Select
-                label={people.data?.department ? `Who takes it (${people.data.department})` : "Who takes it"}
-                placeholder={people.isPending ? "Loading…" : "Pick a person"}
-                searchable
-                data={(people.data?.people ?? []).filter((p) => p.id !== task.assignee).map((p) => ({ value: p.id, label: `${p.name} · ${p.email}` }))}
-                value={picked}
-                onChange={setPicked}
-                disabled={people.isPending}
-              />
-              {people.data?.waits_for && <Text size="xs">The case has no {people.data.waits_for} yet, so people limited to it aren't listed.</Text>}
-              {people.data && (
-                <Text size="xs" c="dimmed">
-                  {people.data.moves_field
-                    ? "Their other open steps from the same person field, and the later ones, go to them too."
-                    : "Only this step moves: the later steps stay with whoever the case names for them."}
-                </Text>
-              )}
-              <Textarea
-                label={people.data?.reason_required ? "Why" : "Why (optional)"}
-                value={reason}
-                onChange={(e) => setReason(e.currentTarget.value)}
-                autosize
-                minRows={2}
-              />
-              <Group justify="flex-end">
-                {people.data?.has_group && (
-                  <Button variant="default" onClick={() => void send(true)} disabled={!reasoned} loading={sending}>
-                    Back to its group
-                  </Button>
-                )}
-                <Button onClick={() => void send(false)} disabled={!picked || !reasoned} loading={sending}>
-                  Reassign
-                </Button>
-              </Group>
-            </>
-          )}
+          <Suspense fallback={<Loading />}>
+            <Form task={task} busy={busy} setBusy={setBusy} done={done} beforeMove={beforeMove} />
+          </Suspense>
         </Stack>
       </Modal>
     </>
   );
 }
+
+/** Offered to whoever the flow's policy lets move the step (`can_reassign`). */
+export const Reassign = ({ task, beforeMove }: { task: Step; beforeMove?: BeforeMove }) => (
+  <StepDialog verb="Reassign" task={task} form={ReassignForm} beforeMove={beforeMove} />
+);
 
 type TaskDetail = components["schemas"]["TaskDetail"];
 
@@ -474,7 +421,7 @@ export function CaseTasks({ ui, page }: BlockProps) {
                               {t.name.startsWith("Escalation:") && <EscalationNote taskId={t.id} />}
                               {t.can_escalate && (
                                 <Group justify="flex-end">
-                                  <Escalate task={t} />
+                                  <StepDialog verb="Escalate" task={t} form={EscalateForm} />
                                 </Group>
                               )}
                             </Suspense>
@@ -500,7 +447,7 @@ export function CaseTasks({ ui, page }: BlockProps) {
                       <Text>{t.item ? `${t.name} · ${t.item}` : t.name}</Text>
                       {t.stage && <StatusPill tone="open">{stageName(t.stage)}</StatusPill>}
                     </Group>
-                    <Reassign task={t} beforeMove={open === t.id ? () => saved(saver) : undefined} />
+                    <Reassign task={t} beforeMove={async (ids) => !open || !ids.includes(open) || saved(saver)} />
                   </Group>
                 ))}
               </Stack>

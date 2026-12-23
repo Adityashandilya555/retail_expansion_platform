@@ -1460,7 +1460,7 @@ def test_a_lead_sees_named_candidate_tasks_under_team(monkeypatch: pytest.Monkey
         assert set(departments) == {"bd"}
         return [ana, raj]
 
-    async def none(*_: Any) -> list:  # no release sets a policy (issue 501)
+    async def none(*_: Any, **__: Any) -> list:  # no release sets a policy (issue 501)
         return []
 
     async def everything(*_: Any) -> scope.Viewer:

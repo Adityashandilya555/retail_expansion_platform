@@ -270,7 +270,9 @@ class World:
         policies = [SimpleNamespace(workflow=wf, forms=list(release.forms))]
         self.db = Db(
             {
-                "jsonb_path_exists": policies if "reassign" in wf["flows"][0] else [],
+                "jsonb_path_exists": policies
+                if "reassign" in wf["flows"][0] or any(n >= 2 for n in me.levels.values())
+                else [],
                 "distinct on (case_id, field)": [
                     SimpleNamespace(case_id=self.case.id, field=k, value=v)
                     for k, v in self.values.items()
@@ -342,6 +344,28 @@ def test_a_9_lakh_approval_is_not_there_for_them(monkeypatch: pytest.MonkeyPatch
     assert w.engine.calls == []
 
 
+def test_a_lead_has_the_steps_a_person_field_assigns_in_their_department(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 499: such a step has no candidates, only its holder; the others' leads don't see it."""
+    wf = doc()
+    task = wf["flows"][0]["stages"][0]["tasks"][0]
+    task["performer"] = {"from_field": "payer"}
+
+    def team_of(levels: dict[str, int]) -> list[tuple[str, bool]]:
+        w = World(monkeypatch, wf, tasks.Person(ME, levels), holder=HOLDER)
+        w.task["taskDefinitionKey"] = task["id"]
+
+        async def all_tasks(query: dict[str, Any]) -> list[dict]:
+            return [w.task] if task["id"] in query.get("taskDefinitionKeyIn", []) else []
+
+        w.engine.all_tasks = all_tasks  # type: ignore[method-assign]
+        return w.team()
+
+    assert team_of({"finance": 2}) == [("t1", False)]
+    assert team_of({"ops": 2}) == []
+
+
 def test_a_role_head_sees_only_their_regions_steps(monkeypatch: pytest.MonkeyPatch) -> None:
     """AC 2."""
     wf = doc(by=[{"role": "region_head"}])
@@ -358,11 +382,15 @@ def test_with_no_policy_the_departments_heads_act_as_before(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """AC 3: Finance L3 reads and reassigns the L2 approval and can't take it; L1 of another
-    department and a role's holder have nothing, and no step is looked up by its key."""
+    department and a role's holder have nothing, and only the steps a person field assigns are
+    looked up by their key."""
     lead = World(monkeypatch, doc(), tasks.Person(ME, {"finance": 3}), holder=HOLDER)
     assert lead.open().editable is False
     assert lead.team() == [("t1", False)]
-    assert all("taskDefinitionKeyIn" not in q for q in lead.queries)
+    fields = {
+        t["id"] for t in doc()["flows"][0]["stages"][0]["tasks"] if "from_field" in t["performer"]
+    }
+    assert {k for q in lead.queries for k in q.get("taskDefinitionKeyIn", [])} == fields
     free = World(monkeypatch, doc(), tasks.Person(ME, {"finance": 3}))
     with pytest.raises(Forbidden):
         asyncio.run(delegation.claim(free.ctx, ME, "t1"))

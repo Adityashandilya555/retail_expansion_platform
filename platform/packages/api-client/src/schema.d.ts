@@ -1977,9 +1977,12 @@ export interface paths {
         /**
          * Reassign Task
          * @description Hand an open step to someone else, or back to its group (`to_group`): it leaves the
-         *     current person's inbox and the case's activity records who did it and why. A step assigned
-         *     from a person field also changes the field (so the later steps it assigns follow). Someone
-         *     who couldn't do it is 422; access as for the candidates.
+         *     current person's inbox and the case's activity records who did it and why. Only this step
+         *     moves, and the steps in `task_ids`; `later_steps` also changes the person field it comes from.
+         *     Someone who couldn't do it is 422; access as for the candidates. Each step is checked on its
+         *     own before any moves: if one of several can't, nothing moves and the 422 names it (one I can't
+         *     see is a 404 that names none). Cases then move one by one; `not_moved` lists what a later one
+         *     left behind.
          */
         post: operations["reassign_task_app_tasks__task_id__assignee_post"];
         delete?: never;
@@ -5049,8 +5052,7 @@ export interface components {
             holder_name: string | null;
             /**
              * Moves Field
-             * @description True: the field changes for the whole case, so its later steps (and the holder's other
-             *     open ones) follow. False: only this step moves.
+             * @description True: I may also change who gets the later steps from its person field (`later_steps`).
              */
             moves_field: boolean;
             /**
@@ -6686,8 +6688,9 @@ export interface components {
              * @description `repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
              *     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
              *     missing details `filled` in or `waived` (with its `reason`), `label` their fields.
+             *     `reassigned` (issue 499): `later_steps`, its person field changed too.
              */
-            action?: ("move" | "skip" | "reopen" | "keep" | "filled" | "waived") | null;
+            action?: ("move" | "skip" | "reopen" | "keep" | "filled" | "waived" | "later_steps") | null;
             /**
              * At
              * Format: date-time
@@ -8114,6 +8117,17 @@ export interface components {
             /** Token */
             token: string;
         };
+        /** NotMovedOut */
+        NotMovedOut: {
+            /** Case Code */
+            case_code: string;
+            /** Name */
+            name: string;
+            /** Reason */
+            reason: string;
+            /** Task Id */
+            task_id: string;
+        };
         /** NotOf */
         NotOf: {
             /** Not */
@@ -8804,10 +8818,22 @@ export interface components {
         /** ReassignIn */
         ReassignIn: {
             /**
+             * Later Steps
+             * @description Also change the person field the steps are assigned from, so the later steps it assigns go
+             *     to them too. Off, the field stays as it is.
+             */
+            later_steps?: boolean | null;
+            /**
              * Reason
              * @description Required unless the flow's policy says otherwise.
              */
             reason?: string | null;
+            /**
+             * Task Ids
+             * @description Other open steps to move with this one, of this case or another (issue 499). Without it
+             *     only this step moves.
+             */
+            task_ids?: string[] | null;
             /**
              * To Group
              * @description Send the step back to its group (not for a step assigned from a person field).
@@ -8828,6 +8854,16 @@ export interface components {
             assignee: string | null;
             /** Assignee Name */
             assignee_name: string | null;
+            /**
+             * Moved
+             * @description Every step that moved, this one first.
+             */
+            moved: string[];
+            /**
+             * Not Moved
+             * @description Steps of other cases that failed after this one had moved, and why.
+             */
+            not_moved: components["schemas"]["NotMovedOut"][];
             /** Task Id */
             task_id: string;
         };

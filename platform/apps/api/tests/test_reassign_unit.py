@@ -10,8 +10,8 @@ import httpx
 import pytest
 import respx
 
-from zm_api import reassign, takeover, tasks
-from zm_api.errors import Conflict, Forbidden, UnprocessableContent
+from zm_api import reassign, tasks
+from zm_api.errors import Conflict, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import OperatonClient
 
 from .test_tasks_unit import matrix_retail
@@ -73,11 +73,10 @@ def test_the_undo_gives_steps_back_and_each_instance_its_own_value() -> None:
     stop the rest."""
     engine = FakeEngine(fail={"t1"})
     done = reassign._Done(
-        latest="asha",
         moved=[{"id": "t1", "assignee": "asha"}, {"id": "t2", "assignee": "asha"}],
-        changed=[("root", None), ("design", "asha")],
+        changed=[("root", "design_exec", None), ("design", "design_exec", "asha")],
     )
-    asyncio.run(reassign._undo(SimpleNamespace(operaton=engine), "design_exec", done))  # type: ignore[arg-type]
+    asyncio.run(reassign._undo(SimpleNamespace(operaton=engine), done))  # type: ignore[arg-type]
     assert engine.calls == [
         ("assignee", "t1", "asha"),
         ("assignee", "t2", "asha"),
@@ -225,7 +224,7 @@ def world(db: FakeDb, engine: RecordingEngine, key: str = "design_recce") -> tup
         task={"id": f"t-{key}", "taskDefinitionKey": key},
         case=case,
         release=SimpleNamespace(workflow=workflow),
-        me=SimpleNamespace(levels={"design": 2}, roles=frozenset()),
+        me=SimpleNamespace(id=uuid.uuid4(), levels={"design": 2}, roles=frozenset()),
         hidden=frozenset(),
     )
     picked = tasks.Candidate(id=BOB, name="Bob", email="bob@x.test")
@@ -233,7 +232,13 @@ def world(db: FakeDb, engine: RecordingEngine, key: str = "design_recce") -> tup
     return SimpleNamespace(db=db, operaton=engine, client=SimpleNamespace(slug="x")), found
 
 
-def run(monkeypatch: pytest.MonkeyPatch, db: FakeDb, engine: RecordingEngine, key: str) -> Any:
+def run(
+    monkeypatch: pytest.MonkeyPatch,
+    db: FakeDb,
+    engine: RecordingEngine,
+    key: str,
+    later: bool = True,
+) -> Any:
     ctx, found = world(db, engine, key)
 
     async def reassignable(*_: Any) -> Any:
@@ -241,7 +246,14 @@ def run(monkeypatch: pytest.MonkeyPatch, db: FakeDb, engine: RecordingEngine, ke
 
     monkeypatch.setattr(reassign, "reassignable", reassignable)
     return asyncio.run(
-        reassign.reassign(ctx, uuid.uuid4(), f"t-{key}", uuid.UUID(BOB), reason="wrong person")
+        reassign.reassign(
+            ctx,
+            uuid.uuid4(),
+            f"t-{key}",
+            uuid.UUID(BOB),
+            reason="wrong person",
+            later_steps=later,
+        )
     )
 
 
@@ -274,46 +286,22 @@ def test_an_engine_failure_writes_nothing_and_puts_the_engine_back(
     assert db.log[-1][1].startswith("select pg_advisory_unlock")  # and the lock was released
 
 
-def test_two_open_steps_from_one_field_move_together(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Design L2 reassigns one of two open steps Asha holds, both assigned from design_exec: the
-    field is the person for the whole case, so both go to Bob. A third step held by someone else
-    stays."""
-    db = FakeDb()
-    engine = RecordingEngine(
-        db, {"design_recce": ASHA, "design_2d": ASHA, "design_3d": "someone-else"}
-    )
-    run(monkeypatch, db, engine, "design_recce")
-    moved = {c[1]: c[2] for c in engine.calls if c[0] == "assignee"}
-    assert moved == {"t-design_recce": BOB, "t-design_2d": BOB}
-
-
-def test_a_step_the_policy_keeps_from_them_does_not_move_along(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("later", [False, True])
+def test_only_the_picked_step_moves_and_the_field_only_on_request(
+    monkeypatch: pytest.MonkeyPatch, later: bool
 ) -> None:
-    """Issue 501: an exception gives design_2d's reassigning to a role this Design L2 doesn't
-    hold. Only the step they opened moves, and the field keeps naming Asha for the others."""
+    """Issue 499, AC 1 and 2: Asha holds three steps design_exec assigned. The one picked goes to
+    Bob and she keeps two; the field changes, with its value row, only with `later_steps`."""
     db = FakeDb()
-    engine = RecordingEngine(db, {"design_recce": ASHA, "design_2d": ASHA})
-    ctx, found = world(db, engine)
-    flow = next(f for f in found.view.release.workflow["flows"] if f["key"] == "store_launch")
-    flow["reassign"] = {
-        "by": "same_or_above",
-        "exceptions": [{"step": "design_2d", "by": [{"role": "design_head"}]}],
-    }
-
-    async def reassignable(*_: Any) -> Any:
-        return found
-
-    async def read(*_: Any) -> tuple:
-        return {"design": 1}, takeover.NOTHING
-
-    monkeypatch.setattr(reassign, "reassignable", reassignable)
-    monkeypatch.setattr(reassign, "_read", read)
-    asyncio.run(
-        reassign.reassign(ctx, uuid.uuid4(), "t-design_recce", uuid.UUID(BOB), reason="his")
-    )
-    assert [c for c in engine.calls if c[0] == "assignee"] == [("assignee", "t-design_recce", BOB)]
-    assert not [c for c in engine.calls if c[0] == "variables"]
+    engine = RecordingEngine(db, dict.fromkeys(DESIGN_STEPS[:3], ASHA))
+    done = run(monkeypatch, db, engine, "design_recce", later)
+    assert done.moved == ["t-design_recce"] and done.not_moved == []
+    moved = {c[1]: c[2] for c in engine.calls if c[0] == "assignee"}
+    assert moved == {"t-design_recce": BOB}
+    assert len([c for c in engine.calls if c[0] == "variables"]) == (2 if later else 0)
+    values = [e for e in db.log if e[0] == "sql" and e[1].startswith("insert into app.case_values")]
+    assert len(values) == (1 if later else 0)
+    assert inserted(db)["f"] == "design_exec"
 
 
 def test_a_parallel_stage_ending_later_keeps_the_new_person(
@@ -633,13 +621,15 @@ def test_reassigning_to_the_colleague_asked_makes_the_step_theirs(
 def test_a_field_steps_colleague_counts_as_helping_its_holder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#553: Asha holds both steps of the field, Bob helping with one. Both move with her."""
+    """#553: Asha holds both steps of the field, Bob helping with one: picked, it is his. The
+    other stays hers (issue 499)."""
     db = FakeDb()
     engine = RecordingEngine(db, {"design_recce": BOB, "design_2d": ASHA})
     engine.asked["design_recce"] = ASHA
     run(monkeypatch, db, engine, "design_recce")
     moved = [c for c in engine.calls if c[0] == "assignee"]
-    assert moved == [("assignee", "t-design_recce", BOB), ("assignee", "t-design_2d", BOB)]
+    assert moved == [("assignee", "t-design_recce", BOB)]
+    assert inserted(db)["fr"] == uuid.UUID(ASHA)
 
 
 def test_a_failed_row_puts_the_question_back_too(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -863,3 +853,223 @@ def test_a_named_candidates_step_is_leveled_like_a_field_step() -> None:
     assert reassign.step_level(doc, flow, "design_recce", {"design": 3}) == 3
     assert reassign.may_reassign(doc, flow, "design_recce", {"design": 2})
     assert not reassign.may_reassign(doc, flow, "design_recce", {"design": 1})
+
+
+# --- issue 499: several picked steps, of one case or more -----------------------------------------
+
+
+class Site:
+    """Finance's steps on several cases, `<case>:<step>` -> its holder, behind the real checks:
+    `open_task`, the policy, who may be picked and the hand-over; only the reads are faked."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, steps: dict[str, str | None]) -> None:
+        self.db, self.steps = FakeDb(), dict(steps)
+        self.doc, self.flow = spend()
+        self.doc["org"]["departments"].append({"key": "ops", "name": "Ops", "levels": []})
+        self.flow["stages"].append(
+            {
+                "key": "run",
+                "department": "ops",
+                "tasks": [{"id": "ops_do", "performer": {"department": "ops", "level": 1}}],
+            }
+        )
+        self.levels = {"finance": 3}
+        self.barred: dict[str, set[uuid.UUID]] = {}
+        self.fail: dict[str, Exception] = {}  # a task whose hand-over raises
+        self.handed: list[tuple[str, str | None]] = []
+        self.variables: list[tuple[str, dict]] = []
+        self.people = [tasks.Candidate(BOB, "Bob", "bob@x.test")]
+        self.cases = {c: uuid.uuid4() for c in dict.fromkeys(k.split(":")[0] for k in steps)}
+        self.ctx: Any = SimpleNamespace(db=self.db, operaton=self, client=None)
+
+        async def nobody(*_: Any) -> dict:
+            return {}
+
+        async def pickable(*_: Any) -> list:
+            return self.people
+
+        async def barred(ctx: Any, view: Any) -> set:
+            return self.barred.get(view.task["id"], set())
+
+        async def for_field(*_: Any) -> dict:
+            return {"payer": {p.id: p for p in self.people}}
+
+        monkeypatch.setattr(tasks, "open_task", self.open_task)
+        monkeypatch.setattr(tasks, "barred_approvers", barred)
+        monkeypatch.setattr(tasks, "people_for", for_field)
+        monkeypatch.setattr(reassign, "eligible", pickable)
+        monkeypatch.setattr(reassign, "_memberships", nobody)
+
+    def task(self, task_id: str) -> dict[str, Any]:
+        key = task_id.split(":")[1].split("#")[0]
+        return {"id": task_id, "taskDefinitionKey": key, "assignee": self.steps[task_id]}
+
+    async def open_task(self, ctx: Any, user_id: Any, task_id: str) -> Any:
+        if task_id not in self.steps:
+            raise NotFound("No such task")
+        code, key = task_id.split(":")
+        case = SimpleNamespace(id=self.cases[code], code=code, flow="spend", release_version=1)
+        return SimpleNamespace(
+            task=self.task(task_id),
+            item=SimpleNamespace(name=key, item=None),
+            case=case,
+            release=SimpleNamespace(workflow=self.doc),
+            me=SimpleNamespace(id=user_id, levels=self.levels, roles=frozenset()),
+            hidden=frozenset(),
+        )
+
+    async def all_tasks(self, query: dict) -> list[dict]:
+        code = query["processInstanceBusinessKey"]
+        return [self.task(t) for t in self.steps if t.startswith(f"{code}:")]
+
+    async def hand(self, task_id: str, user_id: str | None) -> None:
+        if task_id in self.fail:
+            raise self.fail[task_id]
+        self.steps[task_id] = user_id
+        self.handed.append((task_id, user_id))
+
+    async def restore_holder(self, task: dict) -> None:
+        self.steps[task["id"]] = task["assignee"]
+
+    async def find_instances(self, query: dict) -> list[dict]:
+        return [{"id": query["businessKey"]}]
+
+    async def variable(self, *_: Any) -> Any:
+        return ASHA
+
+    async def set_variables(self, instance_id: str, values: dict) -> None:
+        self.variables.append((instance_id, values))
+
+    def move(self, first: str, *others: str, **call: Any) -> Any:
+        call = {"reason": "cover"} | call
+        return asyncio.run(
+            reassign.reassign(
+                self.ctx, uuid.uuid4(), first, uuid.UUID(BOB), others=list(others), **call
+            )
+        )
+
+    def rows(self, table: str) -> list[dict]:
+        start = f"insert into app.{table}"
+        return [e[2] for e in self.db.log if e[0] == "sql" and e[1].startswith(start)]
+
+
+def test_every_picked_step_gets_its_own_line_and_notice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two of Asha's three steps, from a person field and from a group: a history row and a notice
+    each, their open questions end, and the third stays hers."""
+    site = Site(monkeypatch, {"A:fin_pick": ASHA, "A:fin_check": ASHA, "A:fin_cfo": ASHA})
+    done = site.move("A:fin_pick", "A:fin_check", "A:fin_pick")  # sent twice: once is enough
+    assert done.moved == ["A:fin_pick", "A:fin_check"]
+    assert site.steps == {"A:fin_pick": BOB, "A:fin_check": BOB, "A:fin_cfo": ASHA}
+    rows = site.rows("task_reassignments")
+    assert [(r["o"], r["f"], r["fr"], r["r"]) for r in rows] == [
+        ("A:fin_pick", "payer", uuid.UUID(ASHA), "cover"),
+        ("A:fin_check", "", uuid.UUID(ASHA), "cover"),
+    ]
+    assert len(site.rows("events")) == 2
+    ended = [e[2] for e in site.db.log if e[0] == "sql" and "app.task_delegations" in e[1]]
+    assert ended == [{"ids": ["A:fin_pick"]}, {"ids": ["A:fin_check"]}]
+    assert site.variables == [] and site.rows("case_values") == []
+
+
+def test_one_step_that_cannot_move_holds_back_all_and_is_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Separation of duties on one, another department's on the next: both named, none moved."""
+    site = Site(monkeypatch, {"A:fin_pick": ASHA, "B:fin_check": ASHA, "B:ops_do": ASHA})
+    site.barred["B:fin_check"] = {uuid.UUID(BOB)}
+    with pytest.raises(UnprocessableContent) as refused:
+        site.move("A:fin_pick", "B:fin_check", "B:ops_do")
+    e = refused.value
+    assert e.detail is not None and e.detail.startswith("Nothing was moved. fin_check on B: You ")
+    assert "ops_do on B: You can't reassign this step" in e.detail and "fin_pick" not in e.detail
+    assert [x.path for x in e.errors or []] == ["/task_ids/0", "/task_ids/1"]
+    assert site.handed == [] and site.db.log == []
+
+
+def test_a_step_the_person_may_not_see_is_a_404_that_names_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    site = Site(monkeypatch, {"A:fin_pick": ASHA, "A:ops_do": ASHA})
+    with pytest.raises(NotFound) as refused:
+        site.move("A:fin_pick", "A:ops_do", "B:secret")
+    assert refused.value.detail == reassign.GONE  # nor the one that is refused and visible
+    assert site.handed == []
+
+
+def test_a_failure_inside_a_case_puts_its_steps_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    site = Site(monkeypatch, {"A:fin_pick": ASHA, "A:fin_check": None, "B:fin_check": ASHA})
+    site.fail["A:fin_check"] = RuntimeError("engine down")
+    with pytest.raises(RuntimeError):  # the opened step's own case: nothing at all moves
+        site.move("A:fin_pick", "A:fin_check", "B:fin_check")
+    assert site.steps == {"A:fin_pick": ASHA, "A:fin_check": None, "B:fin_check": ASHA}
+    assert site.rows("task_reassignments") == []
+
+
+def test_a_later_case_that_fails_is_reported_and_the_rest_still_moves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    site = Site(monkeypatch, {f"{c}:fin_check": ASHA for c in "ABC"} | {"B:fin_pick": ASHA})
+    site.fail["B:fin_pick"] = NotFound("Not found")  # completed between the check and the move
+    done = site.move("A:fin_check", "B:fin_check", "B:fin_pick", "C:fin_check")
+    assert done.moved == ["A:fin_check", "C:fin_check"]
+    assert [(n.task_id, n.case_code, n.reason) for n in done.not_moved] == [
+        ("B:fin_check", "B", "It isn't open any more"),
+        ("B:fin_pick", "B", "It isn't open any more"),
+    ]
+    assert site.steps["B:fin_check"] == ASHA  # B went back whole
+
+
+def test_an_engine_that_stops_answering_ends_the_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    site = Site(monkeypatch, {f"{c}:fin_check": ASHA for c in "ABC"})
+    site.fail["B:fin_check"] = RuntimeError("engine down")
+    done = site.move("A:fin_check", "B:fin_check", "C:fin_check")
+    assert done.moved == ["A:fin_check"]
+    assert [(n.case_code, n.reason) for n in done.not_moved] == [
+        ("B", "Something went wrong"),
+        ("C", "Not tried, because an earlier case failed"),
+    ]
+    assert site.handed == [("A:fin_check", BOB)]
+
+
+def test_later_steps_change_the_field_of_each_case_picked(monkeypatch: pytest.MonkeyPatch) -> None:
+    site = Site(monkeypatch, {"A:fin_pick": ASHA, "A:fin_check": ASHA, "B:fin_pick": ASHA})
+    site.move("A:fin_pick", "A:fin_check", "B:fin_pick", later_steps=True)
+    assert site.variables == [("A", {"payer": BOB}), ("B", {"payer": BOB})]
+    assert [r["f"] for r in site.rows("case_values")] == ["payer", "payer"]
+    assert len(site.rows("task_reassignments")) == 3
+
+
+def test_later_steps_need_the_right_to_change_the_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The field also assigns a step of Ops, where the caller has no level; and a list that covers
+    one of its steps without naming them refuses it too."""
+    site = Site(monkeypatch, {"A:fin_pick": ASHA, "A:fin_check": ASHA})
+    ops_step = site.flow["stages"][1]["tasks"][0]
+    ops_step["performer"] = {"from_field": "payer"}
+    with pytest.raises(Forbidden, match="later steps"):
+        site.move("A:fin_pick", later_steps=True)
+    site.levels["ops"] = 2
+    entry = {"step": "ops_do", "by": [{"role": "cfo"}]}
+    site.flow["reassign"] = {"by": "level_above", "exceptions": [entry]}
+    with pytest.raises(Forbidden, match="later steps"):
+        site.move("A:fin_pick", later_steps=True)
+    with pytest.raises(UnprocessableContent, match="person field"):
+        site.move("A:fin_check", later_steps=True)
+    with pytest.raises(UnprocessableContent, match="not to a group"):
+        site.move("A:fin_pick", later_steps=True, to_group=True)
+    assert site.handed == [] and site.variables == []
+    site.move("A:fin_pick")  # the step alone still moves
+    assert site.steps["A:fin_pick"] == BOB
+
+
+def test_one_person_never_gets_two_votes_on_one_approval(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 218: an approval two people decide has one task each; both to Bob couldn't finish."""
+    votes = {"A:fin_check#1": ASHA, "A:fin_check#2": None}
+    site = Site(monkeypatch, votes)
+    monkeypatch.setattr(reassign, "_counted", lambda *_: True)
+    with pytest.raises(UnprocessableContent, match="only one of this step's approvals"):
+        site.move("A:fin_check#1", "A:fin_check#2")
+    assert site.steps == votes
+    site.steps["A:fin_check#2"] = BOB  # his already, not decided yet
+    with pytest.raises(UnprocessableContent, match="only one of this step's approvals"):
+        site.move("A:fin_check#1")
+    assert site.steps["A:fin_check#1"] == ASHA

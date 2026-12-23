@@ -1530,7 +1530,7 @@
             "title": "Holder Name"
           },
           "moves_field": {
-            "description": "True: the field changes for the whole case, so its later steps (and the holder's other\nopen ones) follow. False: only this step moves.",
+            "description": "True: I may also change who gets the later steps from its person field (`later_steps`).",
             "title": "Moves Field",
             "type": "boolean"
           },
@@ -5249,7 +5249,8 @@
                   "reopen",
                   "keep",
                   "filled",
-                  "waived"
+                  "waived",
+                  "later_steps"
                 ],
                 "type": "string"
               },
@@ -5257,7 +5258,7 @@
                 "type": "null"
               }
             ],
-            "description": "`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice\non a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):\nmissing details `filled` in or `waived` (with its `reason`), `label` their fields.",
+            "description": "`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice\non a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):\nmissing details `filled` in or `waived` (with its `reason`), `label` their fields.\n`reassigned` (issue 499): `later_steps`, its person field changed too.",
             "title": "Action"
           },
           "at": {
@@ -8743,6 +8744,34 @@
         "title": "NewOwnerToken",
         "type": "object"
       },
+      "NotMovedOut": {
+        "properties": {
+          "case_code": {
+            "title": "Case Code",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "name",
+          "case_code",
+          "reason"
+        ],
+        "title": "NotMovedOut",
+        "type": "object"
+      },
       "NotOf": {
         "additionalProperties": false,
         "properties": {
@@ -10430,6 +10459,18 @@
       },
       "ReassignIn": {
         "properties": {
+          "later_steps": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Also change the person field the steps are assigned from, so the later steps it assigns go\nto them too. Off, the field stays as it is.",
+            "title": "Later Steps"
+          },
           "reason": {
             "anyOf": [
               {
@@ -10441,6 +10482,22 @@
             ],
             "description": "Required unless the flow's policy says otherwise.",
             "title": "Reason"
+          },
+          "task_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 49,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Other open steps to move with this one, of this case or another (issue 499). Without it\nonly this step moves.",
+            "title": "Task Ids"
           },
           "to_group": {
             "anyOf": [
@@ -10497,6 +10554,22 @@
             ],
             "title": "Assignee Name"
           },
+          "moved": {
+            "description": "Every step that moved, this one first.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Moved",
+            "type": "array"
+          },
+          "not_moved": {
+            "description": "Steps of other cases that failed after this one had moved, and why.",
+            "items": {
+              "$ref": "#/components/schemas/NotMovedOut"
+            },
+            "title": "Not Moved",
+            "type": "array"
+          },
           "task_id": {
             "title": "Task Id",
             "type": "string"
@@ -10505,7 +10578,9 @@
         "required": [
           "task_id",
           "assignee",
-          "assignee_name"
+          "assignee_name",
+          "moved",
+          "not_moved"
         ],
         "title": "ReassignOut",
         "type": "object"
@@ -20833,7 +20908,7 @@
     },
     "/app/tasks/{task_id}/assignee": {
       "post": {
-        "description": "Hand an open step to someone else, or back to its group (`to_group`): it leaves the\ncurrent person's inbox and the case's activity records who did it and why. A step assigned\nfrom a person field also changes the field (so the later steps it assigns follow). Someone\nwho couldn't do it is 422; access as for the candidates.",
+        "description": "Hand an open step to someone else, or back to its group (`to_group`): it leaves the\ncurrent person's inbox and the case's activity records who did it and why. Only this step\nmoves, and the steps in `task_ids`; `later_steps` also changes the person field it comes from.\nSomeone who couldn't do it is 422; access as for the candidates. Each step is checked on its\nown before any moves: if one of several can't, nothing moves and the 422 names it (one I can't\nsee is a 404 that names none). Cases then move one by one; `not_moved` lists what a later one\nleft behind.",
         "operationId": "reassign_task_app_tasks__task_id__assignee_post",
         "parameters": [
           {
