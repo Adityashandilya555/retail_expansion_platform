@@ -385,6 +385,19 @@ class ReassignIn(_Model):
     """Send the step back to its group (not for a step assigned from a person field)."""
     reason: str | None = None
     """Required unless the flow's policy says otherwise."""
+    task_ids: list[str] | None = Field(default=None, max_length=49)
+    """Other open steps to move with this one, of this case or another (issue 499). Without it
+    only this step moves."""
+    later_steps: bool | None = None
+    """Also change the person field the steps are assigned from, so the later steps it assigns go
+    to them too. Off, the field stays as it is."""
+
+
+class NotMovedOut(_Model):
+    task_id: str
+    name: str
+    case_code: str
+    reason: str
 
 
 class ReassignOut(_Model):
@@ -392,14 +405,17 @@ class ReassignOut(_Model):
     assignee: UUID | None
     """Null: it went back to its group."""
     assignee_name: str | None
+    moved: list[str]
+    """Every step that moved, this one first."""
+    not_moved: list[NotMovedOut]
+    """Steps of other cases that failed after this one had moved, and why."""
 
 
 class CandidatesOut(PeopleOut):
     holder_name: str | None
     """Who holds the step now, whatever their status; null if nobody does."""
     moves_field: bool
-    """True: the field changes for the whole case, so its later steps (and the holder's other
-    open ones) follow. False: only this step moves."""
+    """True: I may also change who gets the later steps from its person field (`later_steps`)."""
     reason_required: bool = True
     """The flow's policy asks for a reason."""
     has_group: bool = False
@@ -427,16 +443,28 @@ async def reassign_candidates(task_id: str, ctx: ClientCtx, uid: UserId) -> Cand
 @routes.post("/tasks/{task_id}/assignee")
 async def reassign_task(task_id: str, body: ReassignIn, ctx: ClientCtx, uid: UserId) -> ReassignOut:
     """Hand an open step to someone else, or back to its group (`to_group`): it leaves the
-    current person's inbox and the case's activity records who did it and why. A step assigned
-    from a person field also changes the field (so the later steps it assigns follow). Someone
-    who couldn't do it is 422; access as for the candidates."""
+    current person's inbox and the case's activity records who did it and why. Only this step
+    moves, and the steps in `task_ids`; `later_steps` also changes the person field it comes from.
+    Someone who couldn't do it is 422; access as for the candidates. Each step is checked on its
+    own before any moves: if one of several can't, nothing moves and the 422 names it (one I can't
+    see is a 404 that names none). Cases then move one by one; `not_moved` lists what a later one
+    left behind."""
     done = await reassign.reassign(
-        ctx, uid, task_id, body.user_id, to_group=bool(body.to_group), reason=body.reason
+        ctx,
+        uid,
+        task_id,
+        body.user_id,
+        to_group=bool(body.to_group),
+        reason=body.reason,
+        others=body.task_ids or [],
+        later_steps=bool(body.later_steps),
     )
     return ReassignOut(
         task_id=done.task_id,
         assignee=UUID(done.assignee) if done.assignee else None,
         assignee_name=done.assignee_name,
+        moved=done.moved,
+        not_moved=[NotMovedOut(**n.__dict__) for n in done.not_moved],
     )
 
 

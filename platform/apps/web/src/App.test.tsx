@@ -1399,7 +1399,7 @@ test("S3-34: Team lists open steps with reassign", async () => {
     "POST /app/tasks/t1/assignee": async (r) => {
       sent.push(await r.json());
       rows = [teamRow({ assignee: "u-ravi", assignee_name: "Ravi Kumar" }), teamRow({ id: "t2", name: "Sign off", assignee: null, assignee_name: null, age_hours: 5 })];
-      return json({ task_id: "t1", assignee: "u-ravi", assignee_name: "Ravi Kumar" });
+      return json({ task_id: "t1", assignee: "u-ravi", assignee_name: "Ravi Kumar", moved: ["t1"], not_moved: [] });
     },
     "POST /app/tasks/t1/unclaim": () => json({ task_id: "t1", assignee: null, assignee_name: null }),
   });

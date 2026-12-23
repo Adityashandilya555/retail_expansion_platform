@@ -154,10 +154,13 @@ class EventOut(_Model):
     """`reassigned` (S3-12): who held the step before; null if nobody did."""
     to_name: str | None = None
     """`reassigned`: who holds it now."""
-    action: Literal["move", "skip", "reopen", "keep", "filled", "waived"] | None = None
+    action: Literal["move", "skip", "reopen", "keep", "filled", "waived", "later_steps"] | None = (
+        None
+    )
     """`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
-    missing details `filled` in or `waived` (with its `reason`), `label` their fields."""
+    missing details `filled` in or `waived` (with its `reason`), `label` their fields.
+    `reassigned` (issue 499): `later_steps`, its person field changed too."""
     reason: str | None = None
     """`repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
     `label` is the release it moved to."""

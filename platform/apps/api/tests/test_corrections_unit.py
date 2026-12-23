@@ -588,7 +588,22 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         "case_broadcasts": [],
         "from app.missing_details d": [],  # #424
         "from app.submissions": [],
-        "task_reassignments": [],
+        "task_reassignments": [
+            SimpleNamespace(
+                task_def_key="fill",
+                field=field,
+                at=at,
+                by_user=ASHA,
+                reason="cover",
+                by_name="Asha",
+                from_name="Asha",
+                to_name="Bob",
+                to_group=None,
+                by_kind="client",
+                later=later,
+            )
+            for field, later in (("owner", True), ("owner", False), ("secret", True))
+        ],
         "from app.cases c": [SimpleNamespace(created_by=ASHA, name="Asha")],
         "active and version": [],
     }
@@ -663,6 +678,9 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         ("rent", "Rent", 2, 3, "again", "Owner"),
         ("secret", "secret", None, None, "r", "Asha"),  # hidden from the viewer: no values
     ]
+    # issue 499: a line says when the later steps follow too, unless the field is hidden
+    moved = [(e.to_name, e.action) for e in detail.events if e.kind == "reassigned"]
+    assert moved == [("Bob", "later_steps"), ("Bob", None), (None, None)]
 
 
 def test_a_user_field_goes_through_the_people_check(monkeypatch: pytest.MonkeyPatch) -> None:

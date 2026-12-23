@@ -957,7 +957,8 @@ class Event:
     to_name: str | None = None
     """`reassigned`: who holds it now."""
     action: str | None = None
-    """`repaired` (#243): `move`, `skip` or `reopen`; `stage` is its target."""
+    """`repaired` (#243): `move`, `skip` or `reopen`; `stage` is its target. `reassigned`:
+    `later_steps` when its person field changed too (issue 499)."""
     reason: str | None = None
     """`repaired`, `corrected`: why, as the person wrote it."""
     field: str | None = None
@@ -1392,7 +1393,10 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             await conn.execute(
                 text(
                     "select r.task_def_key, r.field, r.at, r.by_user, r.reason, b.name as by_name,"
-                    " f.name as from_name, t.name as to_name, r.to_group, r.by_kind"
+                    " f.name as from_name, t.name as to_name, r.to_group, r.by_kind,"
+                    # issue 499: the person field changed with it, in the same transaction
+                    " exists (select 1 from app.case_values v where v.case_id = r.case_id"
+                    " and v.field = r.field and v.at = r.at) as later"
                     " from app.task_reassignments r"
                     " left join app.users b on b.id = r.by_user"
                     " left join app.users f on f.id = r.from_user"
@@ -1672,6 +1676,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     by=m.by_user,
                     by_name="Owner" if m.by_kind == "owner" else m.by_name,
                     reason=m.reason,
+                    action="later_steps" if m.later and m.field not in hidden else None,
                     from_name=None if m.field in hidden else m.from_name,
                     # #423: offered to a team: the team, in words
                     to_name=None

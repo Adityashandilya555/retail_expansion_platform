@@ -10,7 +10,7 @@ import { PlainInput } from "../../src/PlainInput";
 import type { BlockProps } from "../../src/registry";
 
 // issue 394: only a case whose flow has start rules loads the Start menu (the initial JS budget)
-const StartMenu = lazy(() => import("./StartMenu").then((m) => ({ default: m.StartMenu })));
+const StartMenu = lazy(() => import("../../src/onDemand").then((m) => ({ default: m.StartMenu })));
 
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = { title_field?: string; fields?: string[] };

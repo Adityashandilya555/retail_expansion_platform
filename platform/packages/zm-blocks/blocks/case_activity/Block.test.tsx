@@ -68,12 +68,13 @@ test("S3-12: a reassignment reads from and to whom, or only that it moved when t
           events: [
             { ...moved, from_name: "Asha Rao", to_name: "Ravi Kumar" },
             { ...moved, at: "2026-10-22T09:00:00Z", from_name: null, to_name: null },
+            { ...moved, at: "2026-10-23T09:00:00Z", from_name: "Ravi Kumar", to_name: "Asha Rao", action: "later_steps" as const, reason: "back" }, // issue 499
           ],
         }),
     },
   });
   const found = await items();
-  expect(titles(found)).toEqual(["Site recce reassigned from Asha Rao to Ravi Kumar", "Site recce reassigned"]);
+  expect(titles(found)).toEqual(["Site recce reassigned from Asha Rao to Ravi Kumar", "Site recce reassigned", "Site recce reassigned from Ravi Kumar to Asha Rao, later steps too: back"]);
   expect(found[0]?.textContent).toContain("Design Lead");
 });
 

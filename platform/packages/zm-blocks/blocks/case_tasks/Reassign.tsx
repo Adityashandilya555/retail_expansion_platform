@@ -1,0 +1,111 @@
+import { Button, Checkbox, Group, Select, Stack, Text, Textarea } from "@mantine/core";
+import { useQuery } from "@tanstack/react-query";
+import { notifyError, notifyInfo } from "@zm/ui";
+import { useState } from "react";
+import { useBlocksApi } from "../../src/api";
+import { Failed } from "../../src/cases";
+import type { StepForm } from "./Block";
+
+/** S3-12, S3-34 and issue 499: hand open steps to someone who could do them (the person their field
+ * could pick, or a member of their group), or back to their group, with the reason the policy asks
+ * for. The opened step moves, and any other step ticked here, of this case or another; the later
+ * steps from its person field only when asked. */
+export function ReassignForm({ task, busy, setBusy, done }: StepForm) {
+  const api = useBlocksApi();
+  const [picked, setPicked] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
+  const [steps, setSteps] = useState([task.id]);
+  const [later, setLater] = useState(false);
+  const people = useQuery({
+    queryKey: ["app", "task", task.id, "assignee-candidates"],
+    queryFn: async () => {
+      const { data, error } = await api.GET("/app/tasks/{task_id}/assignee/candidates", { params: { path: { task_id: task.id } } });
+      if (!data) throw new Error(error?.detail ?? "Couldn't load who can take this step.");
+      return data;
+    },
+  });
+  // the Team page's own list: every open step this person may move
+  const team = useQuery({
+    queryKey: ["app", "team"],
+    queryFn: async () => {
+      const { data } = await api.GET("/app/team/tasks");
+      if (!data) throw new Error("Couldn't load your other steps.");
+      return data;
+    },
+  });
+  // the same holder's first, otherwise in the server's order (most urgent first)
+  const theirs = (t: { assignee?: string | null }) => Number(t.assignee === task.assignee);
+  const others = (team.data ?? []).filter((t) => t.id !== task.id).sort((a, b) => theirs(b) - theirs(a));
+  if (people.isError) return <Failed message={people.error.message} onRetry={() => void people.refetch()} />;
+  const found = people.data;
+  const reasoned = !found?.reason_required || reason.trim() !== "";
+  const send = async (toGroup: boolean) => {
+    const more = steps.filter((id) => id !== task.id);
+    setBusy(true);
+    try {
+      const { data, error } = await api.POST("/app/tasks/{task_id}/assignee", {
+        params: { path: { task_id: task.id } },
+        body: {
+          ...(toGroup ? { to_group: true } : { user_id: picked, ...(later && { later_steps: true }) }),
+          ...(reason.trim() && { reason: reason.trim() }),
+          ...(more.length > 0 && { task_ids: more }),
+        },
+      });
+      if (!data) {
+        // of several, the detail names each step that can't move
+        notifyError((more.length === 0 && error?.errors?.[0]?.message) || (error?.detail ?? "Couldn't reassign this step."));
+        return;
+      }
+      const what = data.moved.length > 1 ? `${data.moved.length} steps are` : `${task.name} is`;
+      notifyInfo("Reassigned", data.assignee_name ? `${what} now ${data.assignee_name}'s.` : `${what} back with ${data.moved.length > 1 ? "their" : "its"} group.`);
+      if (data.not_moved.length > 0) notifyError(`Not moved: ${data.not_moved.map((n) => `${n.name} on ${n.case_code} (${n.reason})`).join(", ")}`);
+      await done();
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      {found?.holder_name && <Text size="sm">Now with {found.holder_name}.</Text>}
+      {others.length > 0 && (
+        <Checkbox.Group label="Steps to move" value={steps} onChange={setSteps}>
+          <Stack gap="xs" mah={200} style={{ overflowY: "auto" }}>
+            <Checkbox value={task.id} label={task.name} disabled />
+            {others.map((t) => (
+              <Checkbox key={t.id} value={t.id} label={[t.name, t.item, t.case_code, t.assignee_name ?? "Unassigned"].filter(Boolean).join(" · ")} />
+            ))}
+          </Stack>
+        </Checkbox.Group>
+      )}
+      <Select
+        label={found?.department ? `Who takes it (${found.department})` : "Who takes it"}
+        placeholder={people.isPending ? "Loading…" : "Pick a person"}
+        searchable
+        data={(found?.people ?? []).filter((p) => p.id !== task.assignee).map((p) => ({ value: p.id, label: `${p.name} · ${p.email}` }))}
+        value={picked}
+        onChange={setPicked}
+        disabled={people.isPending}
+      />
+      {found?.moves_field ? (
+        <Checkbox label="Also give them the later steps from this person field" checked={later} onChange={(e) => setLater(e.currentTarget.checked)} />
+      ) : (
+        found && (
+          <Text size="xs" c="dimmed">
+            Later steps stay with whoever the case names for them.
+          </Text>
+        )
+      )}
+      <Textarea label={found?.reason_required ? "Why" : "Why (optional)"} value={reason} onChange={(e) => setReason(e.currentTarget.value)} autosize minRows={2} />
+      <Group justify="flex-end">
+        {found?.has_group && (
+          <Button variant="default" onClick={() => void send(true)} disabled={!reasoned} loading={busy}>
+            Back to its group
+          </Button>
+        )}
+        <Button onClick={() => void send(false)} disabled={!picked || !reasoned} loading={busy}>
+          Reassign
+        </Button>
+      </Group>
+    </>
+  );
+}

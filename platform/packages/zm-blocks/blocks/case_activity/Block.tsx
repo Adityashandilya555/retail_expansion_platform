@@ -52,7 +52,7 @@ export function CaseActivity({ ui, page }: BlockProps) {
     // S3-12: names only when the user may see the person field; else just that it moved
     // issue 423: a step the client admin gave someone or offered to a team carries the admin's reason
     if (e.kind === "reassigned")
-      return `${e.task_name ?? e.task} reassigned${e.to_name ? ` ${e.from_name ? `from ${e.from_name} ` : ""}to ${e.to_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
+      return `${e.task_name ?? e.task} reassigned${e.to_name ? ` ${e.from_name ? `from ${e.from_name} ` : ""}to ${e.to_name}` : ""}${e.action === "later_steps" ? ", later steps too" : ""}${e.reason ? `: ${e.reason}` : ""}`;
     if (e.kind === "repaired") return `${REPAIRS[e.action === "skip" || e.action === "reopen" || e.action === "keep" ? e.action : "move"]} ${stageName(e.stage)}${e.reason ? `: ${e.reason}` : ""}`;
     // S3-61: "Rent corrected from 120000 to 12000 by Asha: typo in LOI"; no values when the field is hidden from the user
     if (e.kind === "corrected") {
