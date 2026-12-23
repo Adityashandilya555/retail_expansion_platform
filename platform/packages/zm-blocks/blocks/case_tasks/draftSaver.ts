@@ -27,7 +27,7 @@ export class DraftSaver {
   private conflict = false;
 
   constructor(
-    private version: number,
+    public version: number, // of the saved answers this form shows
     private readonly send: (changes: Values, version: number) => Promise<SaveResult>,
     private readonly onState: (state: SaveState) => void,
   ) {}
@@ -35,6 +35,12 @@ export class DraftSaver {
   /** Someone else saved in between: what this form shows is out of date until it is reloaded. */
   get conflicted() {
     return this.conflict;
+  }
+
+  /** Saving or submitting found newer answers: nothing goes over them until this form is reloaded. */
+  lost() {
+    this.conflict = true;
+    this.onState(CONFLICT);
   }
 
   /** Only whoever holds the step may save; what was typed before taking it is saved once they do. */
@@ -107,10 +113,8 @@ export class DraftSaver {
       this.schedule(); // typed while it was on its way
       return true;
     }
-    if ("conflict" in result) {
-      this.conflict = true;
-      this.onState(CONFLICT);
-    } else this.onState(`Not saved: ${result.message}`); // the next change, or Save, tries again
+    if ("conflict" in result) this.lost();
+    else this.onState(`Not saved: ${result.message}`); // the next change, or Save, tries again
     return false;
   }
 }

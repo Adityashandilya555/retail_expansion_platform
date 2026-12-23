@@ -8571,6 +8571,12 @@ export interface components {
             /** Comment */
             comment?: string | null;
             /**
+             * Draft Version
+             * @description The version of the step's draft the form shows, 0 without one (issue 478): 409
+             *     `draft_changed` when newer answers were saved since. Left out: not compared.
+             */
+            draft_version?: number | null;
+            /**
              * Outcome
              * @description One of the task's outcome ids, when it has outcomes.
              */

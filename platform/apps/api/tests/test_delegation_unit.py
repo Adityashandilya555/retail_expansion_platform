@@ -40,6 +40,9 @@ class Result:
     def scalar_one_or_none(self) -> Any:
         return self.rows[0] if self.rows else None
 
+    def scalar_one(self) -> Any:
+        return self.rows[0]
+
     def __iter__(self) -> Any:
         return iter(self.rows)
 

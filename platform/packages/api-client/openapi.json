@@ -11528,6 +11528,18 @@
             ],
             "title": "Comment"
           },
+          "draft_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The version of the step's draft the form shows, 0 without one (issue 478): 409\n`draft_changed` when newer answers were saved since. Left out: not compared.",
+            "title": "Draft Version"
+          },
           "outcome": {
             "anyOf": [
               {

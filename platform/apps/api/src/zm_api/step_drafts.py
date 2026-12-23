@@ -223,6 +223,14 @@ async def saved_values(
     return {k: v for k, v in now.items() if v is not None and k in props}, mine
 
 
+async def refuse_if_changed(conn: AsyncConnection, task_id: str, version: int) -> None:
+    """In the transaction that records a submission of a form opened on version `version` of the
+    draft: 409 when newer answers were saved since, which it would replace unseen."""
+    found = await _read(conn, task_id, " for update")
+    if found is not None and found.ended_at is None and found.version != version:
+        raise Conflict(CHANGED, code=CHANGED_CODE)
+
+
 async def add_answer(
     conn: AsyncConnection, view: tasks.TaskView, user_id: UUID, values: Mapping[str, Any]
 ) -> dict[str, Any]:

@@ -2053,9 +2053,11 @@ async def submit(
     comment: str | None = None,
     reason: str | None = None,
     idempotency_key: str,
+    draft_version: int | None = None,
 ) -> Submission:
     """Validate, record `pending`, claim if unassigned, complete with the routing variables
-    (`completed`), write the values (`committed`). The same key again returns the first result."""
+    (`completed`), write the values (`committed`). The same key again returns the first result.
+    `draft_version`: the saved answers the form showed (issue 478); 409 when newer ones exist."""
     async with ctx.db.connect() as conn:
         prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
     if prior is not None:
@@ -2069,7 +2071,7 @@ async def submit(
         raise Forbidden(view.read_only_reason)
     if not view.editable:
         raise NotFound("No such task")
-    from zm_api import missing_details  # it reads this module
+    from zm_api import missing_details, step_drafts  # they read this module
 
     await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow)  # #424
     await refuse_if_unsaved(ctx, view.case.id, task_id)  # issue 446
@@ -2084,6 +2086,8 @@ async def submit(
     try:
         async with ctx.db.begin() as conn:
             await _hold(conn, uploads)
+            if draft_version is not None:
+                await step_drafts.refuse_if_changed(conn, task_id, draft_version)
             row = (
                 (
                     await conn.execute(

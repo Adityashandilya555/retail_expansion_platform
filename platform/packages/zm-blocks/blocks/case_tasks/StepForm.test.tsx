@@ -97,6 +97,25 @@ test("a form whose answers changed elsewhere isn't submitted over them", async (
   expect(screen.getByRole("button", { name: "Reload" })).toBeDefined();
 });
 
+test("a form that is older than the saved answers isn't submitted, though it saved nothing itself", async () => {
+  const calls = drawPage(page, {
+    path,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => held({ prefill: { dd_title_doc: true }, draft: draft({ version: 4 }) }),
+      "PATCH /app/tasks/t-dd/draft": () => problem(500),
+      "POST /app/tasks/t-dd/submit": () => problem(409, null, "draft_changed"),
+    },
+  });
+  const user = userEvent.setup();
+  await titleClear();
+  for (const g of screen.getAllByRole("radiogroup")) await user.click(within(g).getAllByRole("radio")[0] as HTMLElement);
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(await screen.findByText("These answers changed elsewhere")).toBeDefined();
+  const [sent] = calls.filter((r) => r.url.endsWith("/submit"));
+  expect(await sent?.clone().json()).toMatchObject({ draft_version: 4 });
+});
+
 test("Release saves what was typed first; the step's answers then open again on Take", async () => {
   let now: object = held();
   const order: string[] = [];
