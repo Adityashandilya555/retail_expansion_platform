@@ -260,6 +260,19 @@ def test_the_later_of_two_saves_is_refused_and_writes_nothing(world: World) -> N
     assert raced.value.code == step_drafts.CHANGED_CODE
 
 
+def test_a_submit_of_an_older_form_is_refused(world: World) -> None:
+    async def submitted(version: int) -> None:
+        async with world.db.begin() as conn:
+            await step_drafts.refuse_if_changed(conn, "t1", version)
+
+    asyncio.run(submitted(0))  # nothing saved: nothing to replace
+    world.save(ASHA, 0, note="first")
+    asyncio.run(submitted(1))
+    with pytest.raises(Conflict) as late:
+        asyncio.run(submitted(0))
+    assert late.value.code == step_drafts.CHANGED_CODE
+
+
 def test_a_field_left_out_keeps_and_a_null_clears(world: World) -> None:
     world.save(ASHA, 0, note="n", amount=3)
     done = world.save(ASHA, 1, note=None)

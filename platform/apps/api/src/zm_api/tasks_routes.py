@@ -146,6 +146,9 @@ class SubmitIn(_Model):
     reason: str | None = None
     """A rejection's reason id, when the approval lists reasons (#52): required then, and only
     with `reject`."""
+    draft_version: int | None = None
+    """The version of the step's draft the form shows, 0 without one (issue 478): 409
+    `draft_changed` when newer answers were saved since. Left out: not compared."""
 
 
 class DelegationOut(_Model):
@@ -470,6 +473,7 @@ async def submit_task(
         comment=body.comment,
         reason=body.reason,
         idempotency_key=idempotency_key,
+        draft_version=body.draft_version,
     )
     taken = sub.status == "completed"
     if taken:
