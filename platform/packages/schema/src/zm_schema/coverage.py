@@ -101,7 +101,8 @@ RULES: dict[str, Rule] = {
     "rehearsal_case": Rule(8, "No full case run in rehearsal", "release", release_only=True),
     "draft_unpublished": Rule(9, "Changes not published", "release", release_only=True),
     "draft_settings": Rule(9, "Changes that make no new version", release_only=True),
-    "real_person": Rule(9, "Levels and roles with no real person", "release", release_only=True),
+    # real people are invited only after Release, so it names who is missing
+    "real_person": Rule(9, "Levels and roles with no real person", release_only=True),
     "event_secret_unset": Rule(9, "Events with no secret", "release", release_only=True),
     "email_unchecked": Rule(9, "Email not checked", release_only=True),
 }
