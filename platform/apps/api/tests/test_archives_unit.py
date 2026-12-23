@@ -40,7 +40,8 @@ def test_a_flow_that_says_nothing_lets_client_admins_only(
 ) -> None:
     assert allowed(workflow, kind, person(BOSS, admin=True))
     assert not allowed(workflow, kind, person(bd=3))
-    assert ever(workflow, person(BOSS, admin=True)) and not ever(workflow, person(bd=3))
+    flows = [("f", workflow)]
+    assert ever(flows, person(BOSS, admin=True)) and not ever(flows, person(bd=3))
 
 
 def test_who_archives_and_who_restores_are_two_settings() -> None:
@@ -62,7 +63,7 @@ def test_a_condition_also_binds_client_admins() -> None:
 def test_the_starter_may_be_named() -> None:
     wf = doc(archive={"who": [{"initiator": True}]})
     assert allowed(wf, "archive", person()) and not allowed(wf, "archive", person(BOSS))
-    assert ever(wf, person(BOSS))  # of the cases they started
+    assert ever([("f", wf)], person(BOSS))  # of the cases they started
 
 
 def stamp(at: datetime) -> str:

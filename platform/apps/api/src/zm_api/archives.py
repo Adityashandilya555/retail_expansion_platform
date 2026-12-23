@@ -20,7 +20,7 @@ the queries that leave them out read `archived_at is null`.
 """
 
 import logging
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -108,14 +108,33 @@ def may(
     return named(rule, who, initiator) and start_rules.holds(rule, workflow, values)
 
 
-def ever(workflow: Mapping[str, Any], who: Actor) -> bool:
-    """Whether the Archive page has anything for the person: some flow lets them archive or
-    restore, if only the cases they started."""
+def ever(rules: Iterable[tuple[str, Mapping[str, Any]]], who: Actor) -> bool:
+    """Whether the Archive page has anything for the person: some flow (`every_rule`) lets them
+    archive or restore, if only the cases they started."""
     return any(
-        named(control(workflow, f["key"], kind), who, who.id)
-        for f in workflow["flows"]
+        named(control(workflow, flow, kind), who, who.id)
+        for flow, workflow in rules
         for kind in SAID
     )
+
+
+async def every_rule(
+    conn: AsyncConnection, live: Mapping[str, Any]
+) -> list[tuple[str, Mapping[str, Any]]]:
+    """Every flow with the workflow whose `controls` count for its cases, as `rules_from`: the live
+    release's, and for a flow it dropped each release its cases are still on."""
+    here = [f["key"] for f in live["flows"]]
+    dropped = (
+        await conn.execute(
+            text(
+                "select distinct flow_key, release_version from app.cases"
+                " where not flow_key = any(:here)"
+            ),
+            {"here": here},
+        )
+    ).all()
+    own = await tasks._workflows(conn, {r.release_version for r in dropped})
+    return [(k, live) for k in here] + [(r.flow_key, own[r.release_version]) for r in dropped]
 
 
 async def actor(conn: AsyncConnection, user_id: UUID, me: tasks.Person | None = None) -> Actor:
@@ -591,7 +610,7 @@ async def listed(
     async with ctx.db.connect() as conn:
         who = await actor(conn, user_id)
         live = await releases.active_release(conn)
-        if live is None or not ever(live.workflow, who):
+        if live is None or not ever(await every_rule(conn, live.workflow), who):
             return [], False
         # who may comes before the cap, or cases they may not touch could fill it
         away = await conn.execute(

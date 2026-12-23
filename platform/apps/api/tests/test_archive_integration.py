@@ -19,9 +19,20 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import archives, cases, comments, endings, files, kpis, tasks, uniques
+from zm_api import (
+    archives,
+    cases,
+    comments,
+    endings,
+    files,
+    kpis,
+    missing_details,
+    tasks,
+    uniques,
+)
 from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, OperatonError
@@ -598,6 +609,54 @@ def test_the_archive_page_reaches_every_case_they_may_restore(
     assert [first["code"], second["code"]] == codes[::-1]
     before = urllib.parse.quote(second["archived_at"])
     assert world.call("head", "GET", f"/app/archive?before={before}") == []
+
+
+def test_a_flow_no_longer_live_keeps_its_archive(world: World) -> None:
+    """Only the release its cases ran on names who may restore them."""
+    live(world, restore={"who": [{"department": "bd", "level": 2}]})
+    code = ended(world)
+    archive(world, code)
+    renamed = json.dumps(workflow()).replace('"launch"', '"relaunch"')
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", renamed)
+    world.call("owner", "POST", "/publish", json={})
+    assert world.call("head", "GET", "/app/ui")["archive"]
+    assert not world.call("asha", "GET", "/app/ui")["archive"]
+    [found] = world.call("head", "GET", "/app/archive")
+    assert (found["code"], found["can_restore"]) == (code, True)
+    restore(world, code, user="head")
+    assert world.call("head", "GET", "/app/archive") == []
+
+
+@pytest.mark.parametrize("write", ["submit", "waive", "give"])
+def test_missing_details_wait_for_an_archive_and_are_refused(world: World, write: str) -> None:
+    """The archive lands between their own check and what they write."""
+    code = started(world)
+    [(asked,)] = vault_sql(
+        "qsr",
+        "insert into app.missing_details (case_id, flow, step, fields, release_version)"
+        " select id, flow_key, %s, array['lease_start'], release_version from app.cases"
+        " where code = %s returning id",
+        missing_details.START,
+        code,
+    )
+    more = {"submit": {"lease_start": "2027-01-04"}, "waive": "Not needed", "give": None}[write]
+
+    async def late(ctx: Any) -> None:
+        change = getattr(missing_details, write)
+        async with ctx.db.begin() as conn:
+            await conn.execute(text("update app.cases set archived_at = now()"))
+            writing = asyncio.create_task(
+                change(ctx, world.users["boss"], asked, more or world.users["head"])
+            )
+            await asyncio.sleep(0.5)  # it has read the case, and waits
+        with pytest.raises(Conflict, match="archived"):
+            await writing
+
+    asyncio.run(in_vault(world, late))
+    kept = vault_sql("qsr", "select status, assignee from app.missing_details")
+    assert kept == [("open", None)]
+    held = "select 1 from app.case_values where field = 'lease_start'"
+    assert vault_sql("qsr", held) == []
 
 
 def test_a_comment_waits_for_an_archive_and_is_refused(world: World) -> None:

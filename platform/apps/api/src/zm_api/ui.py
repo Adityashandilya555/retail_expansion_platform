@@ -306,10 +306,11 @@ async def app_ui(ctx: ClientCtx, uid: Viewer) -> AppUi:
         me = await tasks.person(conn, uid)
         who = await archives.actor(conn, uid, me)
         release = await releases.active_release(conn)
-    if release is None:
-        raise NotFound("Nothing has been published yet")
+        if release is None:
+            raise NotFound("Nothing has been published yet")
+        archive = archives.ever(await archives.every_rule(conn, release.workflow), who)
     out = visible_ui(
         ctx.client.name, release, me.levels, me.groups, slug=ctx.client.slug, roles=me.roles
     )
-    out.archive = archives.ever(release.workflow, who)
+    out.archive = archive
     return out

@@ -911,9 +911,10 @@ def refuse_archived(case: Case) -> None:
 
 
 async def hold_unarchived(conn: AsyncConnection, case_id: UUID) -> None:
-    """409 on an archived case, else nobody archives it until `conn`'s transaction ends."""
+    """409 on an archived case, else nobody archives it until `conn`'s transaction ends. The lock
+    `uniques` takes later in one, or two writes on a case could wait for each other."""
     found = await conn.execute(
-        text("select archived_at from app.cases where id = :c for share"), {"c": case_id}
+        text("select archived_at from app.cases where id = :c for no key update"), {"c": case_id}
     )
     if (case := found.one_or_none()) is None:
         raise NotFound("No such case")
