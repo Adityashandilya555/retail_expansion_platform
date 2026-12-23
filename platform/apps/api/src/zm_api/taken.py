@@ -22,7 +22,7 @@ from uuid import UUID
 
 from sqlalchemy import text
 
-from zm_api import cases, reassign, releases, tasks
+from zm_api import cases, holders, reassign, releases, tasks
 from zm_api.context import ClientContext
 
 EVERYONE = ("previous_holder", "group")
@@ -89,18 +89,18 @@ async def find(ctx: ClientContext, user_id: UUID, case: str | None = None) -> li
                 raw[t["id"]] = t
                 offered.add(t["id"])
     # whose step it is: its owner while a colleague helps. Not one that is mine, or that I help with
-    holders = {
+    held_by = {
         k: h
         for k, t in raw.items()
         if (h := reassign._holder(t)) and str(user_id) not in (h, t.get("assignee"))
     }
-    if not holders:
+    if not held_by:
         return []
-    found = await tasks._items(ctx, [raw[k] for k in holders], None)
+    found = await tasks._items(ctx, [raw[k] for k in held_by], None)
     async with ctx.db.connect() as conn:
         workflows = await tasks._workflows(conn, {c.release_version for _, c, _ in found})
         active = await releases.active_release(conn)
-        people = {u for h in holders.values() if (u := tasks._person_uuid(h)) is not None}
+        people = {u for h in held_by.values() if (u := tasks._person_uuid(h)) is not None}
         names = await tasks.names_of(conn, people)
     newly = tasks.hidden_fields(active.workflow, me.levels) if active else set()
     out = []
@@ -115,7 +115,7 @@ async def find(ctx: ClientContext, user_id: UUID, case: str | None = None) -> li
             continue
         hidden = newly | tasks.hidden_fields(workflow, me.levels)
         key = raw[item.id]["taskDefinitionKey"]
-        secret = flow is not None and reassign.assigned_from(flow, key) in hidden
+        secret = flow is None or holders.is_secret(workflow, flow, key, hidden)
         out.append(
             Taken(
                 item.id,
@@ -124,7 +124,7 @@ async def find(ctx: ClientContext, user_id: UUID, case: str | None = None) -> li
                 item.case_code,
                 item.flow,
                 item.stage,
-                None if secret else names.get(holders[item.id], tasks.UNKNOWN_PERSON),
+                None if secret else names.get(held_by[item.id], tasks.UNKNOWN_PERSON),
             )
         )
     return out

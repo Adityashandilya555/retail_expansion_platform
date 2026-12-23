@@ -7,7 +7,7 @@ import { lazy, Suspense, useMemo, useState, type ComponentType } from "react";
 import { useSearchParams } from "react-router";
 import { fileApi, peopleLoader, picksLoader, useBlocksApi } from "../../src/api";
 import { CommentThread } from "../../src/CommentThread";
-import { Failed, flowOf, Loading, WithCase, type CaseDetail } from "../../src/cases";
+import { Failed, flowOf, HiddenValue, holderText, Loading, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import { TakenSteps } from "../../src/Taken";
 
@@ -18,6 +18,12 @@ const ReassignForm = lazy(() => forms().then((m) => ({ default: m.ReassignForm }
 const EscalationNote = lazy(() => forms().then((m) => ({ default: m.EscalationNote })));
 
 type Decision = CaseDetail["history"][number];
+type OpenTask = CaseDetail["tasks"][number];
+type OpenStep = CaseDetail["open_steps"][number];
+
+const named = (t: Pick<OpenStep, "name" | "item">) => (t.item ? `${t.name} · ${t.item}` : t.name);
+const With = ({ step }: { step: OpenStep }) => (step.holder.state === "hidden" ? <HiddenValue /> : holderText(step.holder));
+const Due = ({ step }: { step: OpenStep }) => (step.due_hidden ? <HiddenValue /> : step.due ? timeText(step.due) : "—");
 
 type Step = { id: string; name: string; assignee?: string | null };
 
@@ -283,8 +289,9 @@ function ChainProgress({ chain }: { chain: Link[] }) {
 }
 
 /** case_tasks v1 (S1-25, #92): the case's open tasks the user can act on, each opening its form
- * inline (`?task=<id>` opens one directly), and the case's decision history. */
-export function CaseTasks({ ui, page }: BlockProps) {
+ * inline (`?task=<id>` opens one directly), and the case's decision history. v2 (issue 463): `open_steps` says whose
+ * other open steps are listed too, as lines to read: `all` (the default), `own_department` or `mine` (none). */
+export function CaseTasks({ props, ui, page }: BlockProps) {
   const [params, setParams] = useSearchParams();
   const open = params.get("task");
   const flow = flowOf(ui, page.flow);
@@ -295,6 +302,10 @@ export function CaseTasks({ ui, page }: BlockProps) {
         // a lead opening a teammate's task from the team inbox (`?task=`) reads it
         const shown = c.tasks.filter((t) => t.can_act || t.id === open);
         const movable = c.tasks.filter((t) => t.can_reassign);
+        const above = new Set([...shown, ...movable].map((t) => t.id));
+        const others = c.open_steps.filter(
+          (s) => props.open_steps !== "mine" && (props.open_steps !== "own_department" || s.own_department) && !(s.task && above.has(s.task)),
+        );
         return (
           <Stack gap="xl">
             <Stack gap="sm">
@@ -330,7 +341,7 @@ export function CaseTasks({ ui, page }: BlockProps) {
                     <Accordion.Item key={t.id} value={t.id}>
                       <Accordion.Control>
                         <Group gap="sm">
-                          <Text>{t.item ? `${t.name} · ${t.item}` : t.name}</Text>
+                          <Text>{named(t)}</Text>
                           {t.stage && <StatusPill tone="open">{stageName(t.stage)}</StatusPill>}
                           {!t.can_act && <StatusPill tone="queued">View only</StatusPill>}
                         </Group>
@@ -363,16 +374,37 @@ export function CaseTasks({ ui, page }: BlockProps) {
                 <Title order={2} size="h4">
                   Assigned steps you can reassign
                 </Title>
-                {movable.map((t) => (
-                  <Group key={t.id} gap="sm" justify="space-between">
-                    <Group gap="sm">
-                      <Text>{t.item ? `${t.name} · ${t.item}` : t.name}</Text>
-                      {t.stage && <StatusPill tone="open">{stageName(t.stage)}</StatusPill>}
+                {movable.map((t) => {
+                  const step = c.open_steps.find((s) => s.task === t.id);
+                  return (
+                    <Group key={t.id} gap="sm" justify="space-between">
+                      <Group gap="sm">
+                        <Text>{named(t)}</Text>
+                        {t.stage && <StatusPill tone="open">{stageName(t.stage)}</StatusPill>}
+                        {step && (
+                          <Text size="sm" c="dimmed">
+                            <With step={step} /> · Due <Due step={step} />
+                          </Text>
+                        )}
+                      </Group>
+                      <Reassign task={t} />
                     </Group>
-                    <Reassign task={t} />
-                  </Group>
-                ))}
+                  );
+                })}
               </Stack>
+            )}
+            {others.length > 0 && (
+              <DataTable<OpenStep>
+                caption="Other open steps"
+                rows={others}
+                rowKey={(s) => String(others.indexOf(s))} // a step the user can't open has no id
+                columns={[
+                  { key: "step", header: "Step", render: named },
+                  { key: "department", header: "Department", render: (s) => s.holder.departments.map((d) => d.name).join(", ") || "—" },
+                  { key: "with", header: "With", render: (s) => <With step={s} /> },
+                  { key: "due", header: "Due", render: (s) => <Due step={s} /> },
+                ]}
+              />
             )}
             <DataTable<Decision>
               caption="Decision history"

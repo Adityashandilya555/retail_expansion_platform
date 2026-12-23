@@ -4415,7 +4415,8 @@ export interface components {
             events: components["schemas"]["EventOut"][];
             /**
              * Fields
-             * @description Start-form values, without fields hidden from the user's level.
+             * @description The case's latest saved values of its start fields and of the fields the live release's
+             *     lists, cards and case headers name (issue 462), without fields hidden from the user's level.
              */
             fields: {
                 [key: string]: unknown;
@@ -4423,10 +4424,24 @@ export interface components {
             /** Flow */
             flow: string;
             /**
+             * Hidden
+             * @description The fields those pages name that the user may not see on this case, whether or not it has a
+             *     value: show them as hidden, and never search, sort or filter by them.
+             * @default []
+             */
+            hidden: string[];
+            /**
              * History
              * @description Committed submissions, oldest first.
              */
             history: components["schemas"]["DecisionOut"][];
+            /**
+             * Holders
+             * @description Who holds the case's open steps, each different holder once (issue 460): a colleague who
+             *     only helps with a step isn't its holder.
+             * @default []
+             */
+            holders: components["schemas"]["HolderOut"][];
             /**
              * Linked
              * @description The cases this case's steps opened, oldest first.
@@ -4441,6 +4456,13 @@ export interface components {
              * @default false
              */
             on_hold: boolean;
+            /**
+             * Open Steps
+             * @description Every open step of the case, oldest first, with who holds it and its deadline: for anyone
+             *     who may see the case, under the same field rule as `holders`.
+             * @default []
+             */
+            open_steps: components["schemas"]["OpenStepOut"][];
             /** Open Tasks */
             open_tasks: number;
             /**
@@ -4587,13 +4609,28 @@ export interface components {
             created_at: string;
             /**
              * Fields
-             * @description Start-form values, without fields hidden from the user's level.
+             * @description The case's latest saved values of its start fields and of the fields the live release's
+             *     lists, cards and case headers name (issue 462), without fields hidden from the user's level.
              */
             fields: {
                 [key: string]: unknown;
             };
             /** Flow */
             flow: string;
+            /**
+             * Hidden
+             * @description The fields those pages name that the user may not see on this case, whether or not it has a
+             *     value: show them as hidden, and never search, sort or filter by them.
+             * @default []
+             */
+            hidden: string[];
+            /**
+             * Holders
+             * @description Who holds the case's open steps, each different holder once (issue 460): a colleague who
+             *     only helps with a step isn't its holder.
+             * @default []
+             */
+            holders: components["schemas"]["HolderOut"][];
             /** My Tasks */
             my_tasks: number;
             /**
@@ -5305,6 +5342,13 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** DepartmentRef */
+        DepartmentRef: {
+            /** Key */
+            key: string;
+            /** Name */
+            name: string;
+        };
         /** DeptLevel */
         DeptLevel: {
             /** Department */
@@ -5515,9 +5559,10 @@ export interface components {
              * @description `repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
              *     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
              *     missing details `filled` in or `waived` (with its `reason`), `label` their fields.
-             *     `reassigned` (issue 499): `later_steps`, its person field changed too.
+             *     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
+             *     when the SLA gave the step to `to_name` alone.
              */
-            action?: ("move" | "skip" | "reopen" | "keep" | "filled" | "waived" | "later_steps") | null;
+            action?: ("move" | "skip" | "reopen" | "keep" | "filled" | "waived" | "later_steps" | "handover") | null;
             /**
              * At
              * Format: date-time
@@ -5578,7 +5623,8 @@ export interface components {
             /**
              * To Name
              * @description `reassigned`: who holds it now. `help_asked`: the colleague asked; `help_answered`: who had
-             *     asked (issue 500).
+             *     asked (issue 500). `escalated`: whom it went to, by hand or, with nobody in `by`, by its SLA
+             *     (issue 463); null when a field the user may not see names that person.
              */
             to_name?: string | null;
         };
@@ -5922,6 +5968,31 @@ export interface components {
         HoldIn: {
             /** Reason */
             reason?: string | null;
+        };
+        /** HolderOut */
+        HolderOut: {
+            /**
+             * Departments
+             * @description The departments of the levels the step is offered to, else its stage's.
+             */
+            departments: components["schemas"]["DepartmentRef"][];
+            /**
+             * Group
+             * @description In words, e.g. "Design · L1" or "Role: Store manager"; null when it is offered to people
+             *     by name.
+             */
+            group?: string | null;
+            /** Name */
+            name?: string | null;
+            /**
+             * State
+             * @description `taken`: by the person in `name`. `not_taken`: offered to `group`. `hidden`: a field the
+             *     user may not see decides who gets the step, so nothing more is told.
+             * @enum {string}
+             */
+            state: "taken" | "not_taken" | "hidden";
+            /** User Id */
+            user_id?: string | null;
         };
         /** HolidayIn */
         HolidayIn: {
@@ -6902,9 +6973,49 @@ export interface components {
             /** Version */
             version: number;
         };
+        /**
+         * OpenStepOut
+         * @description An open step of the case, whoever may act on it (issue 463). Reading its line gives nobody
+         *     the step's form.
+         */
+        OpenStepOut: {
+            /**
+             * Due
+             * @description Its deadline; null without one, or when `due_hidden`.
+             */
+            due?: string | null;
+            /**
+             * Due Hidden
+             * @description The deadline is a date field the user may not see.
+             * @default false
+             */
+            due_hidden: boolean;
+            holder: components["schemas"]["HolderOut"];
+            /**
+             * Item
+             * @description Inside a for-each block, the item it is for; null when the user may not see the list.
+             */
+            item?: string | null;
+            /** Name */
+            name: string;
+            /**
+             * Own Department
+             * @description It is with a department the user belongs to (one of `holder.departments`).
+             */
+            own_department: boolean;
+            /**
+             * Task
+             * @description Its id in `tasks` when the user has it there; null for anyone else's step.
+             */
+            task?: string | null;
+        };
         /** OpenTaskOut */
         OpenTaskOut: {
-            /** Assignee */
+            /**
+             * Assignee
+             * @description Who holds it, never a colleague who only helps with it; null too when a field the user may
+             *     not see decides who gets the step.
+             */
             assignee: string | null;
             /**
              * Can Act
@@ -8899,6 +9010,11 @@ export interface components {
              * @default []
              */
             statuses: components["schemas"]["UiStatus"][];
+            /**
+             * Step Fields
+             * @default []
+             */
+            step_fields: components["schemas"]["UiField"][];
         };
         /**
          * UiLocale

@@ -4,7 +4,7 @@ import { notifyError, notifyInfo, RepairDialog, StageTracker, StatusPill, TONE_C
 import { lazy, Suspense, useState } from "react";
 import { Link } from "react-router";
 import { useBlocksApi } from "../../src/api";
-import { FieldValue, flowOf, runsOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
+import { fieldOf, FieldValue, flowOf, HiddenValue, isHidden, runsOf, startFieldText, STATUS, trackerStages, WithCase, type CaseDetail } from "../../src/cases";
 import { FieldHistory } from "../../src/FieldHistory";
 import { PlainInput } from "../../src/PlainInput";
 import type { BlockProps } from "../../src/registry";
@@ -294,7 +294,8 @@ function Linked({ c }: { c: CaseDetail }) {
   );
 }
 
-/** case_header v1 (S1-25, #92): code, title, status, header fields and the full stage tracker,
+/** case_header v1 (S1-25, #92): code, title, status, header fields (any field of the flow, issue 462) and the full
+ * stage tracker,
  * and the stages the case is moving to (issue 261). */
 export function CaseHeader({ props, ui, page }: BlockProps) {
   const { title_field, fields = [] } = props as Props;
@@ -328,11 +329,12 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
               )}
               <Controls c={c} />
             </Group>
-            <Title order={1} size="h2">{typeof named === "string" && named && title_field ? startFieldText(flow, title_field, named) : c.title}</Title>
+            <Title order={1} size="h2">{title_field && named !== undefined && named !== null && named !== "" ? startFieldText(flow, title_field, named) : c.title}</Title>
             {fields.length > 0 && (
               <Group component="dl" gap="lg" m={0}>
                 {fields.map((key) => {
-                  const label = flow?.start_fields.find((f) => f.key === key)?.label ?? key;
+                  const label = fieldOf(flow, key)?.label ?? key;
+                  const hidden = isHidden(c, key);
                   return (
                   <Group key={key} gap={6} wrap="nowrap">
                     <Text component="dt" size="sm" c="dimmed">
@@ -340,9 +342,9 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
                     </Text>
                     <Group component="dd" gap={4} m={0} wrap="nowrap">
                       <Text size="sm" component="div">
-                        <FieldValue flow={flow} field={key} value={c.fields[key]} caseCode={c.code} />
+                        {hidden ? <HiddenValue /> : <FieldValue flow={flow} field={key} value={c.fields[key]} caseCode={c.code} />}
                       </Text>
-                      <FieldHistory code={c.code} field={key} label={label} flow={flow} />
+                      {!hidden && <FieldHistory code={c.code} field={key} label={label} flow={flow} />}
                     </Group>
                   </Group>
                   );

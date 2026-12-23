@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import cases, sandbox, taken, tasks
+from zm_api import approvals, cases, sandbox, taken, tasks
 from zm_api.errors import NotFound
 
 from .test_takeover_unit import APPROVAL, ME, World, doc
@@ -57,6 +57,24 @@ def world(mp: pytest.MonkeyPatch, me: tasks.Person, wf: dict[str, Any], **kw: An
     mp.setattr(tasks, "_cases_by_code", by_code)
     mp.setattr(tasks, "names_of", names_of)
     return w
+
+
+SAID_BY_PAYER: list[dict[str, Any]] = [
+    {"from_field": "payer"},
+    {"manager_of": "payer", "up": 1},
+    {"department": "finance", "level": 2, "region_from": "payer"},
+    {"rule": "who", "output": "group"},
+]
+
+
+def decided_by(approver: dict[str, Any], **approval: Any) -> tuple[dict[str, Any], str]:
+    """The world's flow with its approval step given to `approver`, and that step's id."""
+    wf = doc()
+    wf["rules"] = {"who": {"name": "Who", "inputs": ["payer"]}}
+    (task,) = [t for t in tasks._flow_tasks(wf["flows"][0]) if t["id"] == "capex"]
+    task["approval"] = {"chain": [{"approver": approver}], **approval}
+    (key,) = approvals.step_ids(task)
+    return wf, key
 
 
 def test_whoever_held_it_sees_who_has_it_and_still_opens_nothing(
@@ -124,10 +142,17 @@ def test_a_step_that_is_mine_or_nobodys_is_not_taken(monkeypatch: pytest.MonkeyP
 def test_a_holder_who_is_a_hidden_fields_value_is_not_named(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    w = world(monkeypatch, L1, doc(), lost=True)
-    monkeypatch.setattr(taken.reassign, "assigned_from", lambda flow, key: "payer")
-    monkeypatch.setattr(tasks, "hidden_fields", lambda wf, levels: {"payer"})
-    assert w.seen() == [("Approve", None)]
+    """The step is an approval: its approver's person, manager or region field, an input of its rule
+    table, or the person its SLA hands it to."""
+    late = {"escalate": [{"after": "P1D", "to": {"from_field": "payer"}, "action": "reassign"}]}
+    level = {"department": "finance", "level": 2}
+    flows = [decided_by(a) for a in SAID_BY_PAYER] + [decided_by(level, sla=late)]
+    for unseen, name in ((set(), "Boss"), ({"payer"}, None)):
+        monkeypatch.setattr(tasks, "hidden_fields", lambda wf, levels, unseen=unseen: unseen)
+        for wf, key in flows:
+            w = world(monkeypatch, L1, wf, lost=True)
+            w.task |= {"taskDefinitionKey": key, "formKey": f"zm:{key}"}
+            assert w.seen() == [("Approve", name)], (key, unseen)
 
 
 # --- the case's history --------------------------------------------------------------------------
@@ -162,6 +187,16 @@ def test_history_hides_who_asked_when_the_field_that_says_it_is_hidden() -> None
     asked, answered = cases.question_events([question(task_def_key=key)], wf, flow, {"payer"})
     assert (asked.by, asked.by_name, asked.to_name) == (None, None, "Bina")
     assert (answered.by_name, answered.to_name) == ("Bina", None)
+
+
+def test_history_hides_the_asker_of_an_approval_a_hidden_field_decides() -> None:
+    for approver in SAID_BY_PAYER:
+        wf, key = decided_by(approver)
+        flow = tasks._flow(wf, "spend") or {}
+        rows = [question(task_def_key=key)]
+        asked, answered = cases.question_events(rows, wf, flow, {"payer"})
+        assert (asked.by, asked.by_name, answered.to_name) == (None, None, None), approver
+        assert cases.question_events(rows, wf, flow, set())[0].by_name == "Asha", approver
 
 
 def test_the_setting_is_read_out_in_words() -> None:

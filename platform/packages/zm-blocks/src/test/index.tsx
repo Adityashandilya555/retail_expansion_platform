@@ -112,6 +112,7 @@ export const sampleUi: AppUi = {
         { key: "site_name", label: "Site name", type: "text" },
         { key: "city", label: "City", type: "text" },
       ],
+      step_fields: [],
       start_form: null,
       statuses: [],
       document_fields: [
@@ -182,6 +183,8 @@ function row(code: string, site: string, city: string, states: StageOut["state"]
     open_tasks: 1,
     my_tasks: 0,
     on_hold: false,
+    hidden: [],
+    holders: [],
     created_at: AT,
     release_version: 1,
     ...over,
@@ -218,6 +221,7 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
       },
     ],
     tasks: [{ id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: null, can_act: true, can_reassign: false, can_escalate: false }],
+    open_steps: [],
     history: [
       { task: "bd_send_legal", task_name: "Send to Legal", by: "u-bd2", by_name: "BD Manager", outcome: null, comment: null, at: AT },
     ],

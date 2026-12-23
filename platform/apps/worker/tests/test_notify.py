@@ -137,6 +137,13 @@ class Db:
             return R(mappings=lambda: iter(r for r in rows if r["root"] in p["roots"]))
         if "from app.releases where version" in sql:
             return iter([R(version=1, workflow=self.workflow)])
+        if "select count(*) from app.events" in sql:
+            who = [
+                (e["task_id"], e["payload"].get("group"), e["payload"].get("user"))
+                for e in self.events
+                if e["kind"] == "escalated"
+            ]
+            return R(scalar_one=lambda: who.count((p["t"], p["g"], p["u"])))
         if "insert into app.events" in sql:
             if any(e["dedupe"] == p["dedupe"] for e in self.events):
                 return R(scalar_one_or_none=lambda: None)
@@ -367,9 +374,53 @@ def test_escalation_to_role_cfo_notifies_the_cfo_in_app() -> None:
     cycle(db, engine)
     escalations = [e for e in db.events if e["kind"] == "escalated"]  # (and the task's own start)
     assert [e["dedupe"] for e in escalations] == ["escalated:t1:L9"]
+    # issue 463: what the case's activity reads: when, which step, to whom
+    (raised,) = escalations
+    assert raised["at"] == NOW - timedelta(minutes=5) and raised["task_key"] == "check"
+    assert (raised["payload"]["group"], raised["payload"]["action"]) == ("role__cfo", None)
     assert [(n["user"], n["channel"]) for n in db.notifications] == [(CFO, "in_app")]
     cycle(db, engine, NOW + timedelta(minutes=1))  # the overlap re-reads it: nothing new
     assert db.kinds().count("escalated") == 1 and len(db.notifications) == 1
+
+
+def test_an_escalation_that_gives_the_step_away_is_recorded_as_a_handover() -> None:
+    """Issue 463: `action: reassign`, to a group and to the person who started the case."""
+    wf = workflow()
+    sla = wf["flows"][0]["stages"][0]["tasks"][0]["sla"]
+    (late,) = sla["escalate"]
+    sla["escalate"] = [{**late, "action": "reassign"}, {**late, "to": "initiator"}]
+    db, engine = Db(wf), Engine()
+    engine.tasks = [hist_task()]
+    link = {"taskId": "t1", "assignerId": None, "time": stamp(NOW - timedelta(minutes=5))}
+    engine.links = [
+        {**link, "id": "L1", "type": "candidate", "groupId": "role__cfo"},
+        {**link, "id": "L2", "type": "candidate", "userId": ANA},
+    ]
+    cycle(db, engine)
+    raised = [e["payload"] for e in db.events if e["kind"] == "escalated"]
+    assert [(p["group"], p["user"], p["action"]) for p in raised] == [
+        ("role__cfo", None, "handover"),
+        (None, ANA, None),
+    ]
+
+
+def test_the_same_target_added_first_and_handed_the_step_later() -> None:
+    """Issue 463: listed in either order, the timer that fires second hands it over."""
+    wf = workflow()
+    sla = wf["flows"][0]["stages"][0]["tasks"][0]["sla"]
+    sla["escalate"] = [
+        {"after": "P3D", "to": {"role": "cfo"}, "action": "reassign"},
+        {"after": "PT24H", "to": {"role": "cfo"}},
+    ]
+    db, engine = Db(wf), Engine()
+    engine.tasks = [hist_task()]
+    link = {"type": "candidate", "groupId": "role__cfo", "taskId": "t1", "assignerId": None}
+    engine.links = [{**link, "id": "L1", "time": stamp(NOW - timedelta(minutes=5))}]
+    cycle(db, engine)
+    engine.links.append({**link, "id": "L2", "time": stamp(NOW - timedelta(seconds=30))})
+    cycle(db, engine)
+    raised = [e["payload"]["action"] for e in db.events if e["kind"] == "escalated"]
+    assert raised == [None, "handover"]
 
 
 def test_a_rehearsal_suppresses_mail_and_keeps_in_app() -> None:
@@ -710,6 +761,29 @@ def test_a_notice_never_names_a_holder_who_is_a_restricted_fields_value() -> Non
     asked = {**event, "kind": "help_asked"}  # the colleague asked knows who asked them
     assert notify.title(wf, case, asked, EXEC) == "Help asked by Ben: Check (T-001)"
     assert notify.title(wf, case, asked, CFO) == "Help asked: Check (T-001)"
+
+
+def test_nor_an_approver_a_restricted_field_decides() -> None:
+    wf = workflow()
+    wf["fields"]["who"] = {"type": "user", "label": "Who"}
+    wf["forms"]["start"]["sections"][0] |= {"visible_to": ["bd"], "rows": [[{"field": "who"}]]}
+    (step,) = wf["flows"][0]["stages"][0]["tasks"]
+    event = {
+        "kind": "step_taken",
+        "task_key": "check__appr_1",
+        "payload": {"user": EXEC, "name": "Check"},
+        "stage": None,
+        "by_name": "Ben",
+    }
+    case = {"code": "T-001", "flow_key": "f"}
+    for approver, said in (
+        ({"department": "bd", "level": 2}, "Taken by Ben: Check (T-001)"),
+        ({"from_field": "who"}, "Taken: Check (T-001)"),
+        ({"manager_of": "who", "up": 1}, "Taken: Check (T-001)"),
+    ):
+        step["approval"] = {"chain": [{"approver": approver}], "on_reject": "close_case"}
+        (event["task_key"],) = notify.approvals.step_ids(step)
+        assert notify.title(wf, case, event, EXEC) == said
 
 
 def reassigning(engine: Engine, holder: str) -> Db:

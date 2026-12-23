@@ -203,6 +203,15 @@ mention's notice opens the case there). Adjust any page
 afterwards with `set_page` and `place_block`, using blocks and props from `list_blocks` and
 `get_block_manifest`.
 
+- `case_table`'s `columns`, `subtitle_fields` and `filters`, and `case_header`'s `title_field` and
+  `fields`, take any field of the flow, not only the start form's: a number people look a case up
+  by that a later step fills (the CA code from Finance) goes on the list and in the header with
+  `update_block`. The value is the latest saved one. Whoever may not see the field's section reads
+  Hidden there and can't search, sort or filter by it, so never show a copy of it to get round that.
+- "Who is this site with?" is `case_table`'s built-in `holders` column: it names who holds each open
+  step, or the group it waits for, and brings filters by department, person and not taken.
+- On a case page `case_tasks` also lists the steps other people have, to read only. Leave `open_steps`
+  unset unless the owner wants fewer: `own_department` or `mine`.
 - Every page that isn't a case page gets a hero or metric block. A page that is one table and
   nothing else is not finished.
 - Home: `welcome_hero` in `hero`, with 3 or 4 metric `tiles` (the client's KPIs, read with

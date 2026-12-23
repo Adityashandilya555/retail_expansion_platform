@@ -221,6 +221,19 @@ test("issue 500: a question to a colleague says who was asked and whose was answ
   expect(lines[1]?.textContent).toContain("Bina · ");
 });
 
+test("issue 463: an automatic escalation says to whom, unless the viewer may not know", async () => {
+  const late = { kind: "escalated" as const, at: "2026-10-19T21:30:00Z", stage: "legal", task: "legal_dd_checklist", task_name: "Fill DD checklist" };
+  const events = [{ ...late, to_name: "Legal · L2" }, { ...late, to_name: "Legal · L3", action: "handover" as const }, late];
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ events }) } });
+  const found = await items();
+  expect(titles(found)).toEqual([
+    "Fill DD checklist escalated automatically to Legal · L2",
+    "Fill DD checklist handed over automatically to Legal · L3",
+    "Fill DD checklist escalated automatically",
+  ]);
+  expect(found[0]?.querySelector("time")?.dateTime).toBe(late.at);
+});
+
 test("issue 367 review: a move's settled decisions read as kept, or as the stage reopened and how it went", async () => {
   const settled = { kind: "settled" as const, by: "o-1", by_name: "Owner", label: "v3", stage: "legal" };
   drawPage(activityPage, {
