@@ -33,16 +33,20 @@ def missing() -> list[str]:
 
 
 async def report(ctx: ClientContext) -> None:
-    """Tells the client's API which mail settings this worker lacks; writes only a change."""
-    async with ctx.db.begin() as conn:
-        await conn.execute(
-            text(
-                "insert into app.mail_state (missing) values (:missing) on conflict (id)"
-                " do update set missing = excluded.missing"
-                " where app.mail_state.missing <> excluded.missing"
-            ),
-            {"missing": missing()},
-        )
+    """Tells the client's API which mail settings this worker lacks; writes only a change. Only a
+    notice: one that can't be written is logged, and the client's pass goes on."""
+    try:
+        async with ctx.db.begin() as conn:
+            await conn.execute(
+                text(
+                    "insert into app.mail_state (missing) values (:missing) on conflict (id)"
+                    " do update set missing = excluded.missing"
+                    " where app.mail_state.missing <> excluded.missing"
+                ),
+                {"missing": missing()},
+            )
+    except Exception:
+        log.exception("couldn't say whether email is set up", extra={"client": ctx.client.slug})
 
 
 def why(e: httpx.HTTPError) -> str:

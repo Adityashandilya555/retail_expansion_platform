@@ -21,7 +21,8 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import event
 
-from zm_api import endings, junk, kpis
+from zm_api import endings, imports, junk, kpis
+from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.operaton import OperatonError
 from zm_api.publish import publish
@@ -478,6 +479,78 @@ def test_who_may(world: World, bucket: Bucket) -> None:
     assert kinds.count("junked") == kinds.count("unjunked") == 1
 
 
+def test_a_client_admin_cant_make_themselves_one_who_deletes(world: World) -> None:
+    """Review of #587: by a role or by a level; what they hold otherwise stays theirs to change."""
+    level = {"department": "bd", "level": 1}
+    who = [{"role": "shredder"}, level]
+    live(world, delete={"who": who})
+    code = junked(world)
+    me, vic = (f"/app/admin/users/{world.users[u]}" for u in ("boss", "vic"))
+    world.call("boss", "PATCH", me, 403, json={"roles": ["shredder"]})
+    world.call("boss", "PATCH", me, 403, json={"memberships": [level]})
+    ask(world, code, "boss", 403)
+    world.call("boss", "PATCH", me, json={"roles": ["other"]})
+    world.call("boss", "PATCH", me, json={"roles": []})
+    world.call("boss", "PATCH", vic, json={"roles": []})
+    ask(world, code, "vic", 403)
+    world.call("boss", "PATCH", vic, json={"roles": ["shredder"]})  # someone else's: logged
+    ask(world, code, "vic")
+
+
+def test_an_import_isnt_undone_while_one_of_its_cases_is_being_deleted(
+    world: World, bucket: Bucket
+) -> None:
+    live(world, **GOOD)
+    code = junked(world)
+    [[batch]] = vault_sql(
+        "qsr",
+        "insert into app.imports (kind, target, file_name, headers, sheet_rows, mapping, status,"
+        " total, position, errors, created_by) values ('cases', 'launch', 'x.xlsx', '[\"ID\"]',"
+        " '[]', '{\"id_column\": \"ID\"}', 'done', 1, 1, '[]', %s) returning id",
+        world.users["asha"],
+    )
+    vault_sql("qsr", "update app.cases set import_id = %s where code = %s", batch, code)
+    ask(world, code)
+
+    async def undo(ctx: Any) -> int:
+        async with ctx.db.connect() as conn:
+            found = await imports._batch(conn, batch)
+        return await imports.undo(ctx, found, world.users["boss"])
+
+    with pytest.raises(Conflict, match="is being deleted"):
+        asyncio.run(in_vault(world, bucket, undo))
+    assert case_id(code)
+    assert vault_sql("qsr", "select state from app.case_deletions") == [("deleting",)]
+    assert carry_on(world, bucket) == {"deleted": 1}
+
+
+def test_linked_cases_out_of_reach_are_only_counted(world: World, bucket: Bucket) -> None:
+    """Review of #587: the preview named every linked case."""
+    live(world, **GOOD)
+    run = lambda: asyncio.run(in_vault(world, bucket, external_tasks.run_client))  # noqa: E731
+
+    def opened() -> str | None:
+        run()
+        rows = vault_sql("qsr", "select code from app.cases where flow_key = 'launch'")
+        return rows[0][0] if rows else None
+
+    start(world, MARKER, "parent")
+    child = eventually(opened)
+    assert child
+    world.submit(child, "Visit")
+    vault_sql(  # hers to see: gail did a step of the child, none of its parent
+        "qsr",
+        "update app.submissions set submitted_by = %s where case_id ="
+        " (select id from app.cases where code = %s)",
+        *(world.users["gail"], child),
+    )
+    into_junk(world, child)
+    live(world, scope="own", **GOOD)
+    found = world.call("gail", "GET", f"/app/cases/{child}/junk/delete")
+    assert found["parent"] == {"code": None, "waiting": True}
+    assert (found["children"], found["hidden_children"]) == ([], 0)
+
+
 def test_whoever_covers_for_someone_doesnt_delete_for_them(world: World) -> None:
     live(world, **GOOD)
     code = junked(world)
@@ -670,7 +743,8 @@ def test_a_waiting_parent_goes_on_and_children_stay(world: World, bucket: Bucket
     assert child
     into_junk(world, child)
     found = world.call("gail", "GET", f"/app/cases/{child}/junk/delete")
-    assert found["parent"] == {"code": parent, "waiting": True} and found["children"] == []
+    assert found["parent"] == {"code": parent, "waiting": True}
+    assert found["children"] == [] and found["hidden_children"] == 0
     ask(world, child)
     assert carry_on(world, bucket) == {"deleted": 1}
 

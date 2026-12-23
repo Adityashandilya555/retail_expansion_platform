@@ -321,7 +321,10 @@ def test_a_close_can_skip_the_cleanup(world: World, started: bool) -> None:
         assert eventually(lambda: world.names(code)) == ["Refund"]
     assert world.close(code, skip_cleanup=True)["status"] == "closed"
     assert engine_rows(code)[0] == 0 and world.names(code) == []
-    assert world.detail(code)["status"] == "closed"
+    detail = world.detail(code)
+    assert detail["status"] == "closed"
+    said = [e["reason"] for e in detail["events"] if e["kind"] == "closed"]
+    assert said[-1].startswith(endings.SKIPPED)  # its activity says no refund was made
 
 
 async def hold_case(world: World, code: str) -> None:

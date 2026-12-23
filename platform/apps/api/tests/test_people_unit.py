@@ -106,7 +106,9 @@ def test_invite_responses_carry_the_link_and_no_store(
     pilot = rows["pilot-local"]
     calls: list[tuple[str, bool]] = []
 
-    async def invite(ctx: Any, body: people.UserIn, *, admin: bool = False) -> InviteOut:
+    async def invite(
+        ctx: Any, body: people.UserIn, *, admin: bool = False, by: Any = None
+    ) -> InviteOut:
         calls.append((body.email, admin))
         return InviteOut(
             id=uuid.uuid4(),
@@ -274,6 +276,8 @@ def test_deactivate_sends_open_steps_back_to_the_group(monkeypatch: pytest.Monke
         return None
 
     monkeypatch.setattr(junk, "lapse", lapse)
+    monkeypatch.setattr(junk, "rights", lapse)
+    monkeypatch.setattr(junk, "granted", lapse)
     monkeypatch.setattr(delegation, "hand_over", hand_over)
     monkeypatch.setattr(people, "sync_user", sync)
     monkeypatch.setattr(people, "_user", user)
@@ -544,7 +548,8 @@ def test_deactivating_locks_the_admins_and_the_person_in_one_id_order(
     for name in ("sync_user", "_user"):
         monkeypatch.setattr(people, name, nothing)
     monkeypatch.setattr(people.delegation, "hand_over", nothing)
-    monkeypatch.setattr(junk, "lapse", nothing)
+    for name in ("lapse", "rights", "granted"):
+        monkeypatch.setattr(junk, name, nothing)
     body = people.UserPatch(status="deactivated")
     ctx: Any = SimpleNamespace(db=db([admin]))
     assert asyncio.run(people.update_user(leaver, body, ctx, admin)) == "done"

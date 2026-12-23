@@ -1,8 +1,10 @@
 """Junk and deleting for good (#556): who may, the counts reports keep, and what other cases keep of
 one. `test_junk_integration.py` runs it against a real engine."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -10,6 +12,7 @@ import pytest
 
 from zm_api import archives, junk, kpis
 from zm_api.archives import Actor
+from zm_api.errors import Forbidden
 from zm_api.kpis import CaseSpan, Counted, Facts, Run
 
 ASHA = uuid.uuid4()
@@ -34,10 +37,40 @@ def test_nobody_deletes_until_the_flow_says_who(workflow: dict[str, Any]) -> Non
 def test_only_those_named_delete_a_client_admin_included() -> None:
     wf = doc(delete={"who": [{"role": "cfo"}, {"department": "bd", "level": 2}]})
     assert junk.may_delete(wf, "f", person(held={"cfo"}))
-    assert junk.may_delete(wf, "f", person(bd=3))
+    assert junk.may_delete(wf, "f", person(bd=2))
     assert not junk.may_delete(wf, "f", person(bd=1))
+    # Publish says "BD L2", so a higher level may only where it says "or above" (review of #587)
+    assert not junk.may_delete(wf, "f", person(bd=3))
+    above = doc(delete={"who": [{"department": "bd", "level": 2, "or_above": True}]})
+    assert junk.may_delete(above, "f", person(bd=3))
+    assert not junk.may_delete(above, "f", person(bd=1))
     assert not junk.may_delete(wf, "f", person(admin=True))  # `cfo` only as someone's cover
     assert archives.ever(wf, person(held={"cfo"})) and not archives.ever(wf, person(bd=1))
+
+
+def test_nobody_gives_themselves_the_right_to_delete(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Review of #587: a client admin sets everyone's roles and levels, their own too."""
+    now: set[str] = {"f"}
+
+    async def rights(*_: Any) -> frozenset[str]:
+        return frozenset(now)
+
+    monkeypatch.setattr(junk, "rights", rights)
+    ctx: Any = SimpleNamespace(client=SimpleNamespace(slug="pilot"))
+
+    def granted(to: uuid.UUID, before: set[str]) -> None:
+        asyncio.run(junk.granted(ctx, None, to, ASHA, frozenset(before)))  # type: ignore[arg-type]
+
+    with pytest.raises(Forbidden, match="ask another client admin"):
+        granted(ASHA, set())
+    granted(ASHA, {"f"})  # had it already: any other change of theirs is fine
+    assert caplog.records == []
+    other = uuid.uuid4()
+    granted(other, set())
+    [line] = caplog.records
+    assert (line.by, line.to, line.flows) == (str(ASHA), str(other), ["f"])  # type: ignore[attr-defined]
 
 
 def test_who_moves_to_junk_is_its_own_setting() -> None:

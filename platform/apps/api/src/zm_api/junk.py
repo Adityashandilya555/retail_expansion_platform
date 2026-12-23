@@ -40,6 +40,7 @@ _log = logging.getLogger(__name__)
 
 NOT_IN_JUNK = "The case isn't in Junk"
 CANT_DELETE = "You can't delete this case"
+SELF_GRANT = "You can't give yourself the right to delete cases for good: ask another client admin"
 UPLOADS = timedelta(hours=2, minutes=5)
 """A signed upload URL works that long (hosted Storage): a file may still land until then."""
 GRACE = timedelta(days=1)
@@ -52,13 +53,73 @@ SWEEP = 50
 
 
 def may_delete(workflow: Mapping[str, Any], flow: str, who: archives.Actor) -> bool:
-    """Whether the flow's `controls.delete` names the person. No setting: nobody."""
+    """Whether the flow's `controls.delete` names the person. No setting: nobody. A level is that
+    level alone unless `or_above`, which other controls don't ask: whoever publishes reads exactly
+    who is named."""
+    named = archives.control(workflow, flow, "delete").get("who") or []
     return start_rules.admits(
-        archives.control(workflow, flow, "delete").get("who") or [],
+        [
+            e
+            for e in named
+            if "role" in e or e.get("or_above") or who.levels.get(e["department"]) == e["level"]
+        ],
         user_id=who.id,
         initiator=None,
         memberships=who.levels,
         roles=who.held,
+    )
+
+
+async def rights(conn: AsyncConnection, user_id: UUID) -> frozenset[str]:
+    """The flows whose cases the person may delete for good, active or not yet: those of the live
+    release, and dropped ones that still have cases (their own release's rule counts)."""
+    levels = await conn.execute(
+        text("select department, level from app.memberships where user_id = :u"), {"u": user_id}
+    )
+    held = await conn.execute(
+        text("select role from app.role_holders where user_id = :u"), {"u": user_id}
+    )
+    roles = frozenset(held.scalars())
+    who = archives.Actor(user_id, False, {r.department: r.level for r in levels}, roles, roles)
+    live = await releases.active_release(conn)
+    if live is None:
+        return frozenset()
+    flows = {f["key"]: live.workflow for f in live.workflow["flows"]}
+    dropped = (
+        await conn.execute(
+            text(
+                "select distinct flow_key, release_version from app.cases"
+                " where not flow_key = any(:live)"
+            ),
+            {"live": sorted(flows)},
+        )
+    ).all()
+    own = await tasks._workflows(conn, {r.release_version for r in dropped})
+    named = [*flows.items(), *((r.flow_key, own[r.release_version]) for r in dropped)]
+    return frozenset(flow for flow, rules in named if may_delete(rules, flow, who))
+
+
+async def granted(
+    ctx: ClientContext,
+    conn: AsyncConnection,
+    user_id: UUID,
+    by: UUID,
+    before: frozenset[str] = frozenset(),
+) -> None:
+    """A client admin changed what someone is: nobody gives themselves the right to delete for
+    good, and who gave it to whom is logged."""
+    if not (gained := await rights(conn, user_id) - before):
+        return
+    if user_id == by:
+        raise Forbidden(SELF_GRANT)
+    _log.warning(
+        "junk: a client admin gave someone the right to delete cases for good",
+        extra={
+            "client": ctx.client.slug,
+            "by": str(by),
+            "to": str(user_id),
+            "flows": sorted(gained),
+        },
     )
 
 
@@ -126,7 +187,8 @@ async def take_out(ctx: ClientContext, user_id: UUID, code: str, body: TakeOutIn
 class LinkedOut(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
-    code: str
+    code: str | None
+    """Null: a case the user can't see."""
     waiting: bool
     """The parent waits for this case: it goes on, as when this one was withdrawn."""
 
@@ -143,6 +205,8 @@ class DeletePreview(BaseModel):
     """The case whose step opened this one."""
     children: list[str]
     """The cases its own steps opened: they are not deleted."""
+    hidden_children: int
+    """More of them, that the user can't see."""
     second_person: bool
 
 
@@ -205,12 +269,19 @@ async def preview(ctx: ClientContext, user_id: UUID, code: str) -> DeletePreview
                 {"c": case.id},
             )
         ).all()
+        me = await tasks.person(conn, user_id)
+        found = await tasks._cases_by_code(conn, [r.code for r in links])
+    # ponytail: a restricted scope is asked once a linked case; one `cases.viewer` if they get many
+    seen = {k for k, c in found.items() if await cases.visible(ctx, user_id, c, me.levels)}
+    above = next((r for r in links if not r.own), None)
     return DeletePreview(
         steps=n.steps,
         files=n.files,
         comments=n.comments,
-        parent=next((LinkedOut(code=r.code, waiting=r.waiting) for r in links if not r.own), None),
-        children=[r.code for r in links if r.own],
+        parent=above
+        and LinkedOut(code=above.code if above.code in seen else None, waiting=above.waiting),
+        children=[r.code for r in links if r.own and r.code in seen],
+        hidden_children=sum(r.own and r.code not in seen for r in links),
         second_person=bool(rule.get("second_person")),
     )
 
@@ -222,8 +293,9 @@ def _typed(typed: str, code: str) -> None:
 
 async def delete(ctx: ClientContext, user_id: UUID, code: str, body: DeleteIn) -> DeleteOut:
     """Delete a case in Junk for good, or ask for it where a second person must agree."""
-    await _may(ctx, user_id, code)
+    case, _ = await _may(ctx, user_id, code)
     _typed(body.code, code)
+    result = await _result(ctx, case)
     async with ctx.db.begin() as conn:
         case = await _junked(conn, code)
         rule = await _rule(conn, case, user_id)
@@ -243,14 +315,15 @@ async def delete(ctx: ClientContext, user_id: UUID, code: str, body: DeleteIn) -
             {"c": case.id, "code": code, "f": case.flow, "r": body.reason, "u": user_id},
         )
         if not second:
-            await _begin(ctx, conn, case, None)
+            await _begin(conn, case, None, result)
     return DeleteOut(code=code, state="asked" if second else "deleting")
 
 
 async def agree(ctx: ClientContext, user_id: UUID, code: str, body: AgreeIn) -> DeleteOut:
     """The second person: someone else the flow names, while the one who asked still may."""
-    await _may(ctx, user_id, code)
+    case, _ = await _may(ctx, user_id, code)
     _typed(body.code, code)
+    result = await _result(ctx, case)
     async with ctx.db.begin() as conn:
         case = await _junked(conn, code)
         if not await _rule(conn, case, user_id):
@@ -262,7 +335,7 @@ async def agree(ctx: ClientContext, user_id: UUID, code: str, body: AgreeIn) -> 
             raise Forbidden("Someone else has to agree: you asked for it")
         if not await _rule(conn, case, asked):
             raise Conflict("Whoever asked may not delete it any more: ask for it yourself")
-        await _begin(ctx, conn, case, user_id)
+        await _begin(conn, case, user_id, result)
     return DeleteOut(code=code, state="deleting")
 
 
@@ -322,26 +395,34 @@ async def lapse(conn: AsyncConnection, user_id: UUID | None = None) -> None:
             )
 
 
-async def _begin(
-    ctx: ClientContext, conn: AsyncConnection, case: tasks.Case, agreed_by: UUID | None
-) -> None:
-    """The point of no return, in the caller's transaction: the counts reports keep, how the case
-    ended for a stage that waits for it, and last the mark that shuts the case."""
-    open_link = await conn.execute(
-        text("select 1 from app.case_links where child_case_id = :c and result is null limit 1"),
-        {"c": case.id},
-    )
-    if open_link.first() is not None:
-        status = await endings._status(ctx, case)
-        result = {"completed": "completed", "c": "rejected"}.get(
-            "c" if status.startswith("closed:") else status, "withdrawn"
-        )
-        await conn.execute(
+async def _result(ctx: ClientContext, case: tasks.Case) -> str:
+    """How the case ended, for a stage of another case that hasn't been told. Read before any lock
+    is taken: every change of a person waits for `_hold_requests`, so it is never held while the
+    engine answers. An archived case doesn't end meanwhile, except by an owner's close."""
+    async with ctx.db.connect() as conn:
+        link = await conn.execute(
             text(
-                "update app.case_links set result = :r where child_case_id = :c and result is null"
+                "select 1 from app.case_links where child_case_id = :c and result is null limit 1"
             ),
-            {"r": result, "c": case.id},
+            {"c": case.id},
         )
+        if link.first() is None:
+            return "withdrawn"
+    status = await endings._status(ctx, case)
+    if status.startswith("closed:"):
+        return "rejected"
+    return "completed" if status == "completed" else "withdrawn"
+
+
+async def _begin(
+    conn: AsyncConnection, case: tasks.Case, agreed_by: UUID | None, result: str
+) -> None:
+    """The point of no return, in the caller's transaction: how the case ended (`_result`) for a
+    stage that waits for it, the counts reports keep, and last the mark that shuts the case."""
+    await conn.execute(
+        text("update app.case_links set result = :r where child_case_id = :c and result is null"),
+        {"r": result, "c": case.id},
+    )
     await conn.execute(
         text(
             # midnight is on a quarter of an hour (UTC) in every time zone
@@ -685,6 +766,11 @@ async def sweep(ctx: ClientContext, now: datetime | None = None) -> int:
             )
         for code in codes:
             try:
+                async with ctx.db.connect() as conn:
+                    found = (await tasks._cases_by_code(conn, [code])).get(code)
+                if found is None:
+                    continue
+                result = await _result(ctx, found)
                 async with ctx.db.begin() as conn:
                     limit_now = (await _limits(conn, now)).get(flow)
                     case = await _junked(conn, code)
@@ -703,7 +789,7 @@ async def sweep(ctx: ClientContext, now: datetime | None = None) -> int:
                             "r": f"In Junk for more than {limit_now.days} days",
                         },
                     )
-                    await _begin(ctx, conn, case, None)
+                    await _begin(conn, case, None, result)
                 done += 1
             except (Conflict, NotFound):
                 continue

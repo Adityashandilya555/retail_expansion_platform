@@ -25,12 +25,20 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
-from typing import Any, Literal, NamedTuple, get_args
+from typing import Annotated, Any, Literal, NamedTuple, get_args
 from uuid import UUID
 
 import jsonpatch
 from jsonpointer import JsonPointer
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    model_validator,
+)
 from pydantic_core import PydanticUndefined
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -567,7 +575,8 @@ class JunkRuleIn(_Args):
 class DeleteRuleIn(_Args):
     who: list[LevelPerformer | RolePerformer]
     """Who may delete a case for good: a role's holders (for one person, a role only they hold), or
-    a department level. Client admins may not unless they are among them."""
+    a department level (that level alone, unless `or_above`). Client admins may not unless they are
+    among them."""
     second_person: bool
     """Someone else of `who` must agree to each deletion."""
     after_days: int | None
@@ -630,7 +639,8 @@ class UniqueRuleIn(_Args):
     """Which other cases still hold their value (`closed`: rejected or closed in a stage); null =
     all: only a case deleted for good gives it back."""
     match: Literal["exact", "normalised"] | None = None
-    """null = `normalised`: capitals, spaces and punctuation don't count ("CA-101" = "ca 101")."""
+    """null = `normalised`: capitals, spaces and punctuation don't count ("CA-101" = "ca 101"), but
+    two numbers next to each other stay apart ("CA 10-1" is not "CA 101")."""
     on_clash: Literal["refuse", "warn"] | None = None
     """null = `refuse`. `warn`: the case goes on, and its next approver must accept the clash with
     a reason (needs an approval after the field is filled)."""
@@ -1363,7 +1373,11 @@ class FieldChanges(_Edit):
     options_from: dict[str, Any] | None
     """select, multi_select (S3-56): `{"list": <list>, "label": <its column>}` instead of
     `options`, so the options change with the list, with no publish; null = none."""
-    pick_from: list[dict[str, Any]] | None
+    pick_from: Annotated[
+        list[dict[str, Any]] | None,
+        # an older draft holds one entry on its own, and get_form gives it as it is
+        BeforeValidator(lambda v: [v] if isinstance(v, dict) else v),
+    ]
     """user (issue 508): who may be picked, anyone who fits one of the entries:
     `{"department", "level", "or_above"}` (that level and the ones above it; `"or_above": false`:
     exactly that level), `{"role"}` (whoever holds the role), or `{"region_from": <region field>}`
@@ -3180,16 +3194,22 @@ def apply_batch(doc: Doc, a: Batch) -> Patch:
     return [x for _, _, patch, _ in steps for x in patch]
 
 
+TAKES_AWAY = ("remove_", "set_levels", "renumber_levels", "move_department")
+"""Tools whose change chip a batch keeps: its label is the agent's own words."""
+
+
 def explain_batch(doc: Doc, a: Batch) -> str:
-    """Each op's own explanation, taken on the working copy just before its edit. A failing op
-    stops the walk; apply_batch reports the error."""
+    """What the batch takes away, in the words each op has on its own, and each op's own
+    explanation, both read on the working copy just before its edit. A failing op stops the walk;
+    apply_batch reports the error."""
     notes = []
     try:
-        for op, work, _, _ in _batch_steps(doc, a):
-            if op.tool.explain is not None:
-                with _named_by(op.who):
-                    if said := op.tool.explain(work, op.args):
-                        notes.append(f"{op.who}: {said}")
+        for given, (op, work, _, _) in zip(a.ops, _batch_steps(doc, a), strict=False):
+            with _named_by(op.who):
+                if given.tool.startswith(TAKES_AWAY):
+                    notes.append(op.tool.summary(_named(work, op.args)))
+                if op.tool.explain is not None and (said := op.tool.explain(work, op.args)):
+                    notes.append(f"{op.who}: {said}")
     except ApiError:
         pass
     return "; ".join(notes)
@@ -3799,12 +3819,17 @@ def update_field(doc: Doc, a: FieldChanges) -> Patch:
 
 
 def explain_field(doc: Doc, a: FieldChanges) -> str:
-    """The pages a field's new label shows on (issue 469)."""
+    """The pages a field's new label shows on (issue 469), and a limit on who may be picked that
+    goes (issue 508): null clears it without a word."""
     field = doc.get("fields", {}).get(a.key)
-    if field is None or field["label"] == a.label:
+    if field is None:
         return ""
-    shown = _blocks_naming(doc, page_names.FIELDS, a.key) + _blocks_drawing(doc, a.key)
-    return f"its new label shows in: {', '.join(shown)}" if shown else ""
+    notes = ["anyone may be picked now"] if field.get("pick_from") and not a.pick_from else []
+    if field["label"] != a.label:
+        shown = _blocks_naming(doc, page_names.FIELDS, a.key) + _blocks_drawing(doc, a.key)
+        if shown:
+            notes.append(f"its new label shows in: {', '.join(shown)}")
+    return "; ".join(notes)
 
 
 def remove_field(doc: Doc, a: FieldRef) -> Patch:
@@ -4570,8 +4595,10 @@ def _session(doc: Doc) -> Doc:
         for i in (items if isinstance(items, list) else [])
         if isinstance(i, dict) and i.get("state") == "later"
     ]
+    off = "Nobody was asked what a case is about: this draft isn't from the blank template"
+    note = {} if found.guided else {"note": f"The guided questions are off. {off}"}
     return {
-        "session": {**found.as_dict(), "guided": found.guided, "later": later},
+        "session": {**found.as_dict(), "guided": found.guided, "later": later, **note},
         "procedure": procedure.named(),
     }
 
@@ -6307,17 +6334,18 @@ def _ops_of(name: str, tool: Tool, a: Any) -> list[BatchOp]:
 
 
 async def _object_first(conn: AsyncConnection, before: Doc, after: Doc) -> None:
-    """Issue 229: a new client's flows come after what a case is about. Judged on the end result,
-    so one batch may hold both. A draft whose brief doesn't hold the session's questions (one from
-    before it, a template's) and a client with a release aren't new."""
-    had, has = ([f.get("key") for f in d.get("flows") or []] for d in (before, after))
-    if all(key in had for key in has):
+    """Issue 229: a new client's process comes after what a case is about, whether in a flow of its
+    own or in the blank template's. Judged on the end result, so one batch may hold both. A draft
+    whose brief doesn't hold the session's questions (one from before it, a template's) and a
+    client with a release aren't new."""
+    if all(before.get(k) == after.get(k) for k in ("flows", "subflows")):
         return
     left = object_unsettled(after)
     if left and await releases.active_release(conn) is None:
         raise Conflict(
-            "No flow can be added before the owner has said what a case is about. Ask them, and"
-            f" record the answers with set_brief first or in the same batch: {', '.join(left)}"
+            "No flow can be added or changed before the owner has said what a case is about. Ask"
+            " them, and record the answers with set_brief first or in the same batch:"
+            f" {', '.join(left)}"
         )
 
 

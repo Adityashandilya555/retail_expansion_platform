@@ -87,6 +87,17 @@ def test_the_worker_records_which_mail_settings_are_missing(
     ]
 
 
+def test_a_vault_that_cant_be_told_doesnt_stop_the_pass(caplog: pytest.LogCaptureFixture) -> None:
+    """Review of #588: it is a notice, and a client's whole pass ran after it."""
+
+    def begin() -> None:
+        raise OSError("no such table")
+
+    ctx = SimpleNamespace(db=SimpleNamespace(begin=begin), client=SimpleNamespace(slug="pilot"))
+    asyncio.run(invites.report(ctx))
+    assert [r.getMessage() for r in caplog.records] == ["couldn't say whether email is set up"]
+
+
 @pytest.mark.parametrize(
     ("answer", "why"),
     [

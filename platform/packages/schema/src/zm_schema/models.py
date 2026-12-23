@@ -354,8 +354,8 @@ class DeleteControl(_Model):
     Unset: nobody, client admins included."""
 
     who: list[PolicyPerformer] = Field(min_length=1)
-    """A role's holders (never whoever covers for them), or a department level (that level or
-    above). Client admins only if named here."""
+    """A role's holders (never whoever covers for them), or a department level: that level alone,
+    unless `or_above`. Client admins only if named here."""
     second_person: bool = False
     """Someone else of `who` must agree to each deletion."""
     after_days: Annotated[int, Field(ge=1, le=3650)] | None = None
@@ -1440,7 +1440,8 @@ class UniqueRule(_Model):
     """The states in which another case still holds its value. Unset: all of them; only a case
     deleted for good gives its value back."""
     match: Literal["exact", "normalised"] = "normalised"
-    """`normalised`: upper and lower case, spaces and punctuation don't count."""
+    """`normalised`: upper and lower case, spaces and punctuation don't count, except that two
+    numbers next to each other stay apart (`CA 10-1` isn't `CA 101`)."""
     on_clash: Literal["refuse", "warn"] = "refuse"
     """`warn`: the value is taken, and the case's next approver must accept it with a reason."""
     across: list[str] = []

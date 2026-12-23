@@ -451,7 +451,7 @@ test("publishing an unchanged draft says so, not as an error", async () => {
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "Publish draft as v2" }));
   await user.click(within(await screen.findByRole("dialog", { name: "Publish v2?" })).getByRole("button", { name: "Publish" }));
-  expect(await screen.findByText("Nothing changed since v1.")).toBeDefined();
+  expect(await screen.findByText("v1 stays live.")).toBeDefined();
   expect(screen.getByText("No new release")).toBeDefined();
   expect(screen.queryByText("Couldn't continue")).toBeNull();
 });
@@ -954,7 +954,7 @@ test("the owner invites Ana as client admin and copies her one-time link; a take
 
   taken = false;
   await user.click(dialog.getByRole("button", { name: "Send invite" }));
-  const link = await dialog.findByRole<HTMLInputElement>("textbox", { name: "Invite link", description: /^Works once, until .+\. We're emailing it too\.$/ });
+  const link = await dialog.findByRole<HTMLInputElement>("textbox", { name: "Invite link", description: /^Works once, until .+\. We'll email it too; if it doesn't arrive, send them this link\.$/ });
   expect(link.value).toBe("http://localhost:5173/invite/matrix-retail.abc123"); // VITE_WEB_URL + invite_path
   await user.click(dialog.getByRole("button", { name: "Copy link" }));
   expect(await navigator.clipboard.readText()).toBe(link.value);

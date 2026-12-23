@@ -74,6 +74,8 @@ RULES: dict[str, Rule] = {
     # what the draft lacks
     "brief_empty": Rule(1, "The brief is empty", "publish"),
     "brief_open": Rule(1, "Open questions in the brief", "publish"),
+    # a rehearsal may try a template as it is; nobody goes live on answers they never gave
+    "brief_example": Rule(1, "The brief is still a template's", "release"),
     "central_object": Rule(2, "What a case is about", "publish"),
     "flow_statuses": Rule(2, "Business statuses"),
     "empty_stage": Rule(3, "Stages with no steps", "publish", passable=False),
@@ -522,7 +524,7 @@ def _names(keys: list[Any]) -> str:
 
 def _brief(doc: Doc) -> Iterator[Gap]:
     """`brief_empty` (issue 539): nobody said what the client needs. `brief_open` (#352): an item
-    still `open`."""
+    still `open`. `brief_example`: items that are still the template's own words."""
     items = _list(_dict(doc.get("brief")).get("items"))
     if not items:
         yield Gap(
@@ -542,6 +544,15 @@ def _brief(doc: Doc) -> Iterator[Gap]:
                 f"brief item '{_str(item.get('id')) or i}' is still open: {item.get('ask')}",
                 "set_brief",
             )
+    mine = [_str(i.get("id")) for i in map(_dict, items) if i.get("state") == "example"]
+    if mine:
+        yield Gap(
+            "brief_example",
+            "warning",
+            "brief.items",
+            f"nobody has answered these for the client, they are the template's: {', '.join(mine)}",
+            "set_brief",
+        )
 
 
 NOT_PROCESS = ("apps", "brief", "checks", "kpis", "kpi_scope", "schema_version")

@@ -15,7 +15,7 @@ test("InviteLink shows the link read-only with until when it works, and copies i
   const until = timeText(EXPIRES);
   const field = screen.getByRole<HTMLInputElement>("textbox", {
     name: "Invite link",
-    description: `Works once, until ${until}. We're emailing it too.`,
+    description: `Works once, until ${until}. We'll email it too; if it doesn't arrive, send them this link.`,
   });
   expect(field.value).toBe(LINK);
   expect(field.readOnly).toBe(true);
@@ -35,7 +35,7 @@ test("issue 472: with email not set up, InviteLink says the email wasn't sent an
 test("issue 472: while nobody knows whether email is set up, InviteLink claims neither", () => {
   renderWithZm(<InviteLink url={LINK} expiresAt={EXPIRES} emailed={null} />);
   expect(screen.queryByText("The email wasn't sent")).toBeNull();
-  expect(screen.queryByText(/We're emailing it too/)).toBeNull();
+  expect(screen.queryByText(/We'll email it too/)).toBeNull();
   expect(screen.getByText(/If no email reaches them, send it to them yourself/)).toBeDefined();
 });
 

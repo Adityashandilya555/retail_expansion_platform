@@ -44,6 +44,8 @@ CLOSED = "closed"
 ENDED = "The case has already ended"
 CLEANING = "Its clean-up steps are running: skip them to end the case now"
 ONLY_REHEARSAL = "Only a client in rehearsal can have cases deleted: close or move them instead"
+SKIPPED = "Without its clean-up steps"
+"""Before the reason in the case's activity, when there were steps to skip."""
 CLEANUP = "cleanup-"
 """A stage's clean-up in the main process: `cleanup-<stage>` (`zm_compiler`)."""
 
@@ -213,12 +215,16 @@ async def end_case(
     by: UUID | None,
     by_kind: Kind,
     skip_cleanup: bool = False,
+    archived: bool = False,
 ) -> CloseOut:
-    """Close the case, without a permission check. The record is written in the same transaction
+    """Close the case, without a permission check; an archived one only with `archived` (a flow the
+    draft drops takes its archived cases too). The record is written in the same transaction
     before the engine is told, so it stays only if the engine did it; a commit lost after that is
     put right by closing again."""
     async with ctx.db.begin() as conn:
         case = await locked(conn, code)
+        if not archived:  # again: it may have been archived while this waited for the lock
+            tasks.refuse_archived(case)
         status = await _status(ctx, case)
         try:
             tree: Json | None = await ctx.operaton.activity_instances(case.process_instance_id)
@@ -231,13 +237,16 @@ async def end_case(
             raise Conflict(ENDED)
         if cleaning and not skip_cleanup and not lost:
             raise Conflict(CLEANING)
-        await _record(conn, case, reason, by, by_kind)
-        if tree is None or (cleaning and not skip_cleanup):
-            return CloseOut(code=code, status="closing" if cleaning else "closed")
         clean: list[dict[str, Any]] = []
-        if not skip_cleanup:
+        if tree is not None and not cleaning:
             workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
             clean = await _to_clean(ctx, case, workflow)
+        if skip_cleanup and (clean or cleaning):  # steps that may undo a payment didn't run
+            reason, clean = f"{SKIPPED}: {reason}", []
+        await _record(conn, case, reason, by, by_kind)
+        await _pause_over(conn, case)
+        if tree is None or (cleaning and not skip_cleanup):
+            return CloseOut(code=code, status="closing" if cleaning else "closed")
         if clean:
             if case.archived_at is not None:  # there is work on it again: back on people's lists
                 await _unarchive(conn, case, by, by_kind)
@@ -247,15 +256,25 @@ async def end_case(
     return CloseOut(code=code, status="closing" if clean else "closed")
 
 
+async def _pause_over(conn: AsyncConnection, case: tasks.Case) -> None:
+    """A case archived while it ran was paused until now, or its pause would never end."""
+    await conn.execute(
+        text(
+            "with over as (update app.cases set archive_state = null where id = :c"
+            " and archived_at is not null and archive_state is not null returning id, archived_at)"
+            " insert into app.case_pauses (case_id, started_at, ended_at)"
+            " select id, archived_at, greatest(now(), archived_at) from over"
+        ),
+        {"c": case.id},
+    )
+
+
 async def _unarchive(
     conn: AsyncConnection, case: tasks.Case, by: UUID | None, by_kind: Kind
 ) -> None:
     """An archived case (issue 555) an owner closes, whose clean-up steps have to be done."""
     await conn.execute(
-        text(
-            "update app.cases set archived_at = null, archive_state = null, junked_at = null"
-            " where id = :c"
-        ),
+        text("update app.cases set archived_at = null, junked_at = null where id = :c"),
         {"c": case.id},
     )
     await conn.execute(  # and a deletion somebody asked for (issue 556) lapses
@@ -398,6 +417,7 @@ async def delete_case(ctx: ClientContext, code: str) -> None:
         await erase_instances(ctx, code)
         await erase_files(ctx, code, keys)
         await conn.execute(text("delete from app.cases where id = :c"), {"c": case.id})
+    _log.info("case deleted", extra={"client": ctx.client.slug, "case": code})
 
 
 async def _tell_parents(ctx: ClientContext, conn: AsyncConnection, case: tasks.Case) -> None:

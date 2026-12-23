@@ -869,6 +869,7 @@ export interface paths {
          * Update User
          * @description New memberships and/or status, then the Operaton mirror. If Operaton fails (502) the change
          *     is kept, and the reconciler finishes the mirror (`users.resync`), as does sending it again.
+         *     403 for a change that lets the client admin themselves delete cases for good (issue 556).
          */
         patch: operations["update_user_app_admin_users__user_id__patch"];
         trace?: never;
@@ -2232,7 +2233,8 @@ export interface paths {
         /**
          * Check Unique
          * @description Whether another case already holds a unique value on a form being filled (issue 481).
-         *     Reserves nothing: starting or submitting checks again.
+         *     Reserves nothing: starting or submitting checks again. 429 past 60 checks a minute: it tells
+         *     whether a value exists, in cases the person may not see too.
          */
         post: operations["check_unique_app_unique_check_post"];
         delete?: never;
@@ -3121,7 +3123,7 @@ export interface paths {
         get?: never;
         /**
          * Set Check
-         * @description Whether the check stops this client or only warns.
+         * @description Whether the check stops this client or only warns; turning one down needs a reason.
          */
         put: operations["set_check_owner_clients__client_id__checks__rule__setting_put"];
         post?: never;
@@ -6088,6 +6090,11 @@ export interface components {
              * @description Every version.
              */
             files: number;
+            /**
+             * Hidden Children
+             * @description More of them, that the user can't see.
+             */
+            hidden_children: number;
             /** @description The case whose step opened this one. */
             parent: components["schemas"]["LinkedOut"] | null;
             /** Second Person */
@@ -7376,8 +7383,11 @@ export interface components {
         };
         /** LinkedOut */
         LinkedOut: {
-            /** Code */
-            code: string;
+            /**
+             * Code
+             * @description Null: a case the user can't see.
+             */
+            code: string | null;
             /**
              * Waiting
              * @description The parent waits for this case: it goes on, as when this one was withdrawn.
@@ -9167,6 +9177,12 @@ export interface components {
              * @enum {string}
              */
             mode: "stop" | "warn";
+            /**
+             * Reason
+             * @description Needed to make a check that stops by default only warn; kept with each release that goes out
+             *     with a problem it would have stopped.
+             */
+            reason?: string | null;
         };
         /** SettingOut */
         SettingOut: {
@@ -9184,6 +9200,11 @@ export interface components {
             phase: number;
             /** Phase Name */
             phase_name: string;
+            /**
+             * Reason
+             * @description Why it only warns although it stops by default, and who said so.
+             */
+            reason?: string | null;
             /** Rule */
             rule: string;
             /** Title */

@@ -598,7 +598,7 @@ const invited = (person: typeof PRIYA, token = "abc123") => ({
   emailed: true,
 });
 const inviteLink = (scope: Pick<typeof screen, "findByRole">) =>
-  scope.findByRole<HTMLInputElement>("textbox", { name: "Invite link", description: /^Works once, until .+\. We're emailing it too\.$/ });
+  scope.findByRole<HTMLInputElement>("textbox", { name: "Invite link", description: /^Works once, until .+\. We'll email it too; if it doesn't arrive, send them this link\.$/ });
 
 test("inviting Priya, Legal L1, sends her department and level; a taken email shows under the field", async () => {
   let taken = true;
@@ -2291,7 +2291,7 @@ test("issue 556: a case in Junk is deleted once its code is typed, and shows as 
     "GET /app/archive": () => json([]),
     "GET /app/junk": () => json(gone ? [] : [inJunk, { ...inJunk, code: "MX-0010", can_delete: false }]),
     "GET /app/cases/MX-0009/junk/delete": () =>
-      json({ steps: 4, files: 1, comments: 0, parent: { code: "PA-0001", waiting: true }, children: ["VN-0002"], second_person: false }),
+      json({ steps: 4, files: 1, comments: 0, parent: { code: "PA-0001", waiting: true }, children: ["VN-0002"], hidden_children: 1, second_person: false }),
     "POST /app/cases/MX-0009/junk/delete": () => {
       gone = true;
       return json({ code: "MX-0009", state: "deleting" });
@@ -2312,7 +2312,7 @@ test("issue 556: a case in Junk is deleted once its code is typed, and shows as 
   const dialog = await screen.findByRole("dialog", { name: "Delete MX-0009 for good" });
   expect(await within(dialog).findByText(/4 steps, 1 file and 0 comments go.*backups keep the data until they expire/)).toBeDefined();
   expect(within(dialog).getByText(/PA-0001 opened this case and waits for it/)).toBeDefined();
-  expect(within(dialog).getByText(/aren't deleted: VN-0002/)).toBeDefined();
+  expect(within(dialog).getByText(/aren't deleted: VN-0002, 1 case you can't see/)).toBeDefined();
   expect(within(dialog).getByText(/don't write names/)).toBeDefined();
   const send = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Delete for good" });
   await user.type(within(dialog).getByRole("textbox", { name: "Reason" }), "A test");
@@ -2332,7 +2332,7 @@ test("issue 556: an archived case goes to Junk with a reason; a second person ag
     "GET /app/archive": () => json([away]),
     "POST /app/cases/MX-0007/junk": () => json({ code: "MX-0007", junked: true }),
     "GET /app/junk": () => json([{ ...inJunk, can_delete: false, can_agree: true, asked: { by_name: "Ravi", at: "2026-12-02T09:00:00Z", reason: "Never opened" } }]),
-    "GET /app/cases/MX-0009/junk/delete": () => json({ steps: 1, files: 0, comments: 0, parent: null, children: [], second_person: true }),
+    "GET /app/cases/MX-0009/junk/delete": () => json({ steps: 1, files: 0, comments: 0, parent: null, children: [], hidden_children: 0, second_person: true }),
     "POST /app/cases/MX-0009/junk/agree": () => json({ detail: "Whoever asked may not delete it any more" }, 409),
   });
   renderAt("/app/admin/archive");

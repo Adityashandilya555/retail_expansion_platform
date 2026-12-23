@@ -376,6 +376,7 @@ async def invite(
     admin: bool = False,
     roles: list[str] | None = None,
     renew: bool = True,
+    by: UUID | None = None,
 ) -> InviteOut:
     """An `invited` person with their memberships and a one-time invite, whose link goes back to
     the inviter and, sealed, to the worker to email. Someone invited who never accepted gets this
@@ -386,7 +387,7 @@ async def invite(
     client admin could renew another admin's pending invite and accept it as them (403). The
     answer is built before the commit, so a new link is never committed without being returned.
     `roles` (a proposal the owner confirmed, issue 559) are set with the memberships. Without
-    `renew`, a pending invite is a 409 like anyone else here.
+    `renew`, a pending invite is a 409 like anyone else here. `by`: the client admin who invites.
 
     While the client is a rehearsal (issue 358) the person is created `active` and `rehearsal`, with
     the client's test password, mirrored into Operaton at once, and gets no invite or link.
@@ -427,6 +428,10 @@ async def invite(
             await _set_memberships(conn, user_id, body.memberships)
         if roles is not None:
             await _set_roles(conn, user_id, roles)
+        if by is not None:
+            from zm_api import junk  # which imports this module
+
+            await junk.granted(ctx, conn, user_id, by)
         await conn.execute(text("delete from app.invites where user_id = :id"), {"id": user_id})
         expires_at = (
             await conn.execute(
@@ -608,11 +613,13 @@ async def list_users(ctx: ClientCtx, status: Status | None = None) -> list[UserO
 
 
 @routes.post("/users", status_code=201, responses=NO_STORE)
-async def invite_user(body: UserIn, ctx: ClientCtx, response: Response) -> InviteOut:
+async def invite_user(
+    body: UserIn, ctx: ClientCtx, response: Response, me: Annotated[UUID, Depends(client_admin)]
+) -> InviteOut:
     """A new invite, or a new link for someone who never accepted (Resend invite). A client admin,
     pending or not, is the owner's to invite: 403."""
     response.headers["Cache-Control"] = "no-store"
-    return await invite(ctx, body)
+    return await invite(ctx, body, by=me)
 
 
 @routes.patch("/users/{user_id}")
@@ -620,7 +627,10 @@ async def update_user(
     user_id: UUID, body: UserPatch, ctx: ClientCtx, me: Annotated[UUID, Depends(client_admin)]
 ) -> UserOut:
     """New memberships and/or status, then the Operaton mirror. If Operaton fails (502) the change
-    is kept, and the reconciler finishes the mirror (`users.resync`), as does sending it again."""
+    is kept, and the reconciler finishes the mirror (`users.resync`), as does sending it again.
+    403 for a change that lets the client admin themselves delete cases for good (issue 556)."""
+    from zm_api import junk  # which imports this module
+
     if body.status == "deactivated" and user_id == me:
         raise Conflict("You can't deactivate yourself")
     async with ctx.db.begin() as conn:
@@ -646,10 +656,12 @@ async def update_user(
         )
         if found.first() is None:
             raise NotFound("No such person")
+        before = await junk.rights(conn, user_id)
         if body.memberships is not None:
             await _set_memberships(conn, user_id, body.memberships)
         if body.roles is not None:
             await _set_roles(conn, user_id, body.roles)
+        await junk.granted(ctx, conn, user_id, me, before)
         if "reports_to" in body.model_fields_set:
             await _set_manager(conn, user_id, body.reports_to)
         if body.status == "deactivated":
@@ -671,8 +683,6 @@ async def update_user(
                 ),
                 {"id": user_id},
             )
-        from zm_api import junk  # which imports this module
-
         await junk.lapse(conn, user_id)
     if body.status == "deactivated":
         # after the change (the last-admin rule may refuse it): sent again, this finishes the hand

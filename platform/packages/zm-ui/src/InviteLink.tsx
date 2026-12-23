@@ -23,7 +23,7 @@ export function InviteLink({ url, expiresAt, emailed }: { url: string; expiresAt
           flex={1}
           readOnly
           label="Invite link"
-          description={`Works once, until ${until}.${emailed ? " We're emailing it too." : emailed === null ? " If no email reaches them, send it to them yourself." : ""}`}
+          description={`Works once, until ${until}.${emailed ? " We'll email it too; if it doesn't arrive, send them this link." : emailed === null ? " If no email reaches them, send it to them yourself." : ""}`}
           value={url}
           onFocus={(e) => e.currentTarget.select()}
         />

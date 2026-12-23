@@ -24,7 +24,17 @@ from collections import Counter
 
 import sentry_sdk
 
-from zm_api import archives, junk, migration, org_moves, release_change, tasks, unreachable, users
+from zm_api import (
+    archives,
+    client_setup,
+    junk,
+    migration,
+    org_moves,
+    release_change,
+    tasks,
+    unreachable,
+    users,
+)
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.registry import ready_clients
 from zm_worker import invites, notify, reminders, working_days
@@ -40,6 +50,11 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
     mail = invites.client()
     out: dict[str, Counter[str]] = {}
     try:
+        try:
+            async with registry.engine().begin() as conn:
+                await client_setup.expire(conn)  # issue 559: proposals nobody decided on
+        except Exception:  # tidying: it must not stop the clients' own passes
+            log.exception("expiring setup proposals failed")
         async with registry.engine().connect() as conn:
             rows = await ready_clients(conn)
         for row in rows:
@@ -48,9 +63,9 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                 scope.set_tag("client", row.slug)
                 try:
                     ctx = await resolver.context(row)
-                    await invites.report(ctx)  # #472: first, so an engine that's down hides nothing
                     # issue 556: first, so that nothing below that fails can hold a deletion up
                     gone = await junk.carry_on(ctx)
+                    await invites.report(ctx)  # #472: before the engine is asked for anything
                     out[row.slug] = gone + await tasks.reconcile(ctx, older_than=older_than)
                     out[row.slug] += await users.resync(ctx, older_than=older_than)
                     # #422: steps an older release's cases created since follow its org moves;

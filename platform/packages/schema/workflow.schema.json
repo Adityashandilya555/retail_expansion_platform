@@ -1193,7 +1193,7 @@
       "description": "Who may delete a case in Junk for good, with all its data (issue 556). It can't be undone.\nUnset: nobody, client admins included.",
       "properties": {
         "who": {
-          "description": "A role's holders (never whoever covers for them), or a department level (that level or\nabove). Client admins only if named here.",
+          "description": "A role's holders (never whoever covers for them), or a department level: that level alone,\nunless `or_above`. Client admins only if named here.",
           "items": {
             "oneOf": [
               {
@@ -5795,7 +5795,7 @@
         },
         "match": {
           "default": "normalised",
-          "description": "`normalised`: upper and lower case, spaces and punctuation don't count.",
+          "description": "`normalised`: upper and lower case, spaces and punctuation don't count, except that two\nnumbers next to each other stay apart (`CA 10-1` isn't `CA 101`).",
           "enum": [
             "exact",
             "normalised"
