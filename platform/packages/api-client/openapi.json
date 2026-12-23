@@ -6750,6 +6750,18 @@
             "title": "Email",
             "type": "string"
           },
+          "emailed": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The worker emails them the link too (issue 472). False while email isn't set up: the\ninviter hands the link over. Null until the worker's first pass over this client has said\nwhether it is.",
+            "title": "Emailed"
+          },
           "id": {
             "format": "uuid",
             "title": "Id",
@@ -6867,7 +6879,8 @@
           "roles",
           "created_at",
           "invite_path",
-          "invite_expires_at"
+          "invite_expires_at",
+          "emailed"
         ],
         "title": "InviteOut",
         "type": "object"
@@ -7508,6 +7521,38 @@
           "password"
         ],
         "title": "LoginIn",
+        "type": "object"
+      },
+      "MailOut": {
+        "properties": {
+          "missing": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The worker's mail settings that aren't set; none when email is set up. Null until the\nworker's first pass over this client.",
+            "title": "Missing"
+          },
+          "unsent": {
+            "items": {
+              "$ref": "#/components/schemas/UnsentMail"
+            },
+            "title": "Unsent",
+            "type": "array"
+          }
+        },
+        "required": [
+          "missing",
+          "unsent"
+        ],
+        "title": "MailOut",
         "type": "object"
       },
       "MayCreateIn": {
@@ -14256,6 +14301,40 @@
           "unread"
         ],
         "title": "UnreadOut",
+        "type": "object"
+      },
+      "UnsentMail": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          },
+          "to": {
+            "title": "To",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "to",
+          "subject",
+          "created_at",
+          "reason"
+        ],
+        "title": "UnsentMail",
         "type": "object"
       },
       "UploadIn": {
@@ -24887,6 +24966,50 @@
           }
         },
         "summary": "Put Secret",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/mail": {
+      "get": {
+        "description": "Whether email is set up, and the mail that can't go out, newest first (at most 200).",
+        "operationId": "client_mail_owner_clients__client_id__mail_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MailOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Client Mail",
         "tags": [
           "owner"
         ]

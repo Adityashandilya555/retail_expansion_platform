@@ -64,6 +64,7 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     ctx = await resolver.context(row)
                     # issue 556: first, so that nothing below that fails can hold a deletion up
                     gone = await junk.carry_on(ctx)
+                    await invites.report(ctx)  # #472: before the engine is asked for anything
                     out[row.slug] = gone + await tasks.reconcile(ctx, older_than=older_than)
                     out[row.slug] += await users.resync(ctx, older_than=older_than)
                     # #422: steps an older release's cases created since follow its org moves;

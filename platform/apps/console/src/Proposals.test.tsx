@@ -5,6 +5,7 @@ import { expectNoAxeViolations, renderWithZm } from "@zm/ui/test";
 import { MemoryRouter } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { ConsoleApp } from "./App";
+import { Mail } from "./Mail";
 import { ProposedPeople } from "./Proposals";
 import { forget } from "./session";
 
@@ -61,6 +62,7 @@ const people = (stage: "live" | "rehearsal") =>
   renderWithZm(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <ProposedPeople clientId={CLIENT} stage={stage} />
+      <Mail clientId={CLIENT} />
     </QueryClientProvider>,
   );
 
@@ -119,11 +121,14 @@ test("#559: Dismiss creates nothing and the proposal leaves the list; an old lin
 
 test("#559: adding a proposed person on a live client shows their invite link once", async () => {
   let waiting = [ASHA];
+  const unsent: unknown[] = [];
   const calls = api({
     [`GET ${PEOPLE}`]: () => json(waiting),
+    [`GET /owner/clients/${CLIENT}/mail`]: () => json({ missing: [], unsent }),
     [`POST ${PEOPLE}/${ASHA.id}/confirm`]: () => {
       waiting = [];
-      return json({ ...ASHA, status: "invited", invite_path: "/invite/acme.x", invite_expires_at: AT }, 201);
+      unsent.push({ id: "invite-1", to: "asha@acme.test", subject: "Invite", created_at: AT, reason: "Refused" });
+      return json({ ...ASHA, status: "invited", invite_path: "/invite/acme.x", invite_expires_at: AT, emailed: true }, 201);
     },
   });
   people("live");
@@ -137,6 +142,7 @@ test("#559: adding a proposed person on a live client shows their invite link on
   expect((within(dialog).getByRole("textbox", { name: /Invite link/ }) as HTMLInputElement).value).toMatch(/\/invite\/acme\.x$/);
   await waitFor(() => expect(screen.queryByRole("table", { name: "Proposed people" })).toBeNull());
   expect(screen.getByRole("dialog", { name: "Asha is invited" })).toBeDefined(); // stays, though the list is empty
+  expect(await screen.findByText("Refused")).toBeDefined(); // issue 472: the unsent mail is read again
 });
 
 test("#559: a rehearsal says it adds a test user, and a refusal keeps the person waiting", async () => {

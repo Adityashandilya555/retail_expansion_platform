@@ -107,6 +107,7 @@ RULES: dict[str, Rule] = {
     # real people are invited only after Release, so it names who is missing
     "real_person": Rule(9, "Levels and roles with no real person", release_only=True),
     "event_secret_unset": Rule(9, "Events with no secret", "release", release_only=True),
+    "email_unset": Rule(9, "Email not set up", release_only=True),
     "email_unchecked": Rule(9, "Email not checked", release_only=True),
 }
 """Every check. A new one is a row here and a `Gap` from `coverage` or an API source."""

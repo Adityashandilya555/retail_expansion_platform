@@ -115,6 +115,9 @@ def test_email_works_when_it_left_and_not_while_it_is_stuck(
     sent: datetime | None, stuck: int, works: bool | None
 ) -> None:
     assert client_setup.mail_state(sent, stuck)["works"] is works
+    assert client_setup.mail_state(sent, stuck, [])["works"] is works
+    said = client_setup.mail_state(sent, stuck, ["EMAIL_FROM"])  # issue 472
+    assert said["works"] is False and "EMAIL_FROM" in said["why"]
 
 
 def test_a_part_that_fails_leaves_the_others(monkeypatch: pytest.MonkeyPatch) -> None:

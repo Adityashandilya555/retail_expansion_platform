@@ -102,6 +102,7 @@ export function ProposedPeople({ clientId, stage }: { clientId: string; stage: c
         else if (data.rehearsal) notifyInfo("Test user added", `${p.name} signs in with the test password.`);
         else notifyInfo("Person added", `${p.name} has an account already.`); // an earlier try made it
         void queries.invalidateQueries({ queryKey: ["rehearsal-members", clientId] });
+        void queries.invalidateQueries({ queryKey: ["mail", clientId] }); // the invite may be listed as unsent now
       } else {
         const { error } = await api.DELETE("/owner/clients/{client_id}/people-proposals/{proposal_id}", path);
         if (error) notifyError(said(error, "Couldn't dismiss the proposal."));
@@ -119,7 +120,7 @@ export function ProposedPeople({ clientId, stage }: { clientId: string; stage: c
     <Modal opened={added !== null} onClose={() => setAdded(null)} title={`${added?.name ?? "Person"} is invited`}>
       {added?.invite_path && added.invite_expires_at && (
         <Stack>
-          <InviteLink url={onWeb(added.invite_path)} expiresAt={added.invite_expires_at} />
+          <InviteLink url={onWeb(added.invite_path)} expiresAt={added.invite_expires_at} emailed={added.emailed} />
           <Group justify="flex-end">
             <Button onClick={() => setAdded(null)}>Done</Button>
           </Group>

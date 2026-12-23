@@ -32,6 +32,7 @@ const FIX: Record<string, { label: string; to: Place }> = {
   connection_unset: { label: "Open Connections", to: { tab: "overview", id: "connections" } },
   connection_test: { label: "Open Connections", to: { tab: "overview", id: "connections" } },
   event_secret_unset: { label: "Open Events", to: { tab: "overview", id: "events" } },
+  email_unset: { label: "See what's missing", to: { tab: "overview", id: "email" } },
   email_unchecked: { label: "See the mail held back", to: { tab: "rehearsal", id: "outbox" } },
 };
 const IN_DRAFT: { label: string; to: Place } = { label: "Open Configure", to: { tab: "configure" } };

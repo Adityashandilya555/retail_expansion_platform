@@ -13,8 +13,8 @@ never waits for them, and a live client has none.
   from an older release, those another case or a schedule opened, and closed or withdrawn ones.
 - **Real people**: anyone not marked `rehearsal` and not deactivated; Release removes the rest.
   They are invited only after Release, so who is missing is advice and never stops it.
-- **Email** can't be told from here: the mail service is set on the worker, and a rehearsal sends
-  nothing. So that is said, never that it works.
+- **Email**: the worker reports which of its mail settings are missing (issue 472). With them set,
+  a rehearsal still sends nothing, so that is said, never that email works.
 
 A failed read raises, so Release is refused; only `strict=False` (what an agent or the console's
 draft page reads) answers without the engine.
@@ -30,7 +30,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import drafts, hooks, releases, tasks
+from zm_api import drafts, hooks, outbox, releases, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError
 from zm_api.operaton import OperatonError
@@ -92,15 +92,26 @@ async def gaps(
                     event["label"],
                 )
             )
-    found.append(
-        _gap(
-            "email_unchecked",
-            "",
-            "Whether email works can't be seen from here: a rehearsal sends none. After Release,"
-            " check that the first invite arrives; its link is also shown once, to pass on by hand",
-        )
-    )
+    found.append(_email(await outbox.missing_settings(conn)))
     return found
+
+
+def _email(missing: list[str] | None) -> Gap:
+    """`missing`: what the worker lacks to send mail; None until its first pass (issue 472)."""
+    if missing:
+        return _gap(
+            "email_unset",
+            "",
+            f"Email isn't set up: the worker lacks {', '.join(missing)}. Invites and notices wait"
+            " unsent; each invite's link is shown once, to pass on by hand",
+            ", ".join(missing),
+        )
+    return _gap(
+        "email_unchecked",
+        "",
+        "Whether email works can't be seen from here: a rehearsal sends none. After Release,"
+        " check that the first invite arrives; its link is also shown once, to pass on by hand",
+    )
 
 
 # --- the draft ------------------------------------------------------------------------------------

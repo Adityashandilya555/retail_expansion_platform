@@ -34,7 +34,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import clients, connections, drafts, people, secrets, settings, templates
+from zm_api import clients, connections, drafts, outbox, people, secrets, settings, templates
 from zm_api.agent import tools
 from zm_api.auth import Membership
 from zm_api.clients import ClientDetail, ClientIn, StepOut
@@ -270,8 +270,8 @@ async def _people(conn: AsyncConnection, _page: str | None) -> dict[str, Any]:
 
 
 async def _mail(conn: AsyncConnection, _page: str | None) -> dict[str, Any]:
-    """Whether the worker's email leaves, from what it left in the client's database: the API
-    doesn't hold the email key (showing it in the console is issue 472)."""
+    """Whether the worker's email leaves, from what it left in the client's database: which of its
+    mail settings are missing (issue 472), and what it sent."""
     row = (
         await conn.execute(
             text(
@@ -289,12 +289,20 @@ async def _mail(conn: AsyncConnection, _page: str | None) -> dict[str, Any]:
             {"m": EMAIL_WAIT_MIN},
         )
     ).one()
-    return mail_state(row.sent, row.stuck)
+    return mail_state(row.sent, row.stuck, await outbox.missing_settings(conn))
 
 
-def mail_state(sent: datetime | None, stuck: int) -> dict[str, Any]:
+UNSET = "Email isn't set up: the worker lacks "
+
+
+def mail_state(
+    sent: datetime | None, stuck: int, missing: list[str] | None = None
+) -> dict[str, Any]:
+    if missing:
+        said = UNSET + ", ".join(missing)
+        return {"works": False, "why": said, "last_sent": sent}
     if stuck:
-        said = f"Emails waiting unsent: {stuck}. Sending email isn't set up, or it fails"
+        said = f"Emails waiting unsent: {stuck}. Sending email fails, or isn't set up"
         return {"works": False, "why": said, "last_sent": sent}
     if sent:
         return {"works": True, "why": "Emails go out", "last_sent": sent}
@@ -352,7 +360,8 @@ async def get_client_setup(
         waiting = await _count(conn, "person", row.id)
     found = provisioning(detail.steps, _opened(row))
     parts, unread = await _vault(request, row, page)
-    if "email" in parts and detail.stage != "live":  # the worker holds a rehearsal's mail back
+    # the worker holds a rehearsal's mail back; that it couldn't send any is still worth saying
+    if "email" in parts and detail.stage != "live" and not parts["email"]["why"].startswith(UNSET):
         why = "Nobody is emailed before the client is released"
         parts["email"] = {"works": None, "why": why, "last_sent": None}
     said = [_said(detail.name, found)]
@@ -923,7 +932,9 @@ async def _made_before(ctx: ClientContext, person: people.UserOut) -> InviteOut:
     """The answer for someone an earlier confirmation added, as they are now: whoever hasn't
     accepted gets a new link, the first one's was never shown."""
     if person.status != "invited":
-        return InviteOut(**person.model_dump(), invite_path=None, invite_expires_at=None)
+        return InviteOut(
+            **person.model_dump(), invite_path=None, invite_expires_at=None, emailed=False
+        )
     same = UserIn(name=person.name, email=person.email)  # what they hold stays
     return await people.invite(ctx, same, admin=person.is_client_admin)
 

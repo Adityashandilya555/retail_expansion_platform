@@ -39,6 +39,7 @@ def people() -> Any:
 
 @pytest.fixture
 def site(make: Callable[[str], Site]) -> Site:  # noqa: F811
+    vault_sql("qsr", "delete from app.mail_state")  # another file's worker pass wrote it
     s = make("rehearsal")
     # a department of its own: another test's people left in this vault hold none of its levels
     doc = json.loads(json.dumps(workflow([])).replace('"bd"', f'"{DEPARTMENT}"'))
@@ -146,6 +147,11 @@ def test_release_waits_for_each_check_then_goes_on(site: Site) -> None:
     # AC2: every check passes, so Release goes on; email is never said to work
     mail = found["email_unchecked"]
     assert not mail["stops"] and "can't be seen" in mail["problems"][0]
+    vault_sql("qsr", "insert into app.mail_state (missing) values ('{EMAIL_FROM}')")  # issue 472
+    unset = [c for c in s.call("GET", "/checks?step=release")["checks"] if "email" in c["rule"]]
+    vault_sql("qsr", "delete from app.mail_state")
+    assert [(c["rule"], c["stops"]) for c in unset] == [("email_unset", False)]
+    assert "EMAIL_FROM" in unset[0]["problems"][0]
     assert s.call("POST", "/release", 202)["stage"] == "releasing"
 
 

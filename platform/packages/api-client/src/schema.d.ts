@@ -3695,6 +3695,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/mail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Client Mail
+         * @description Whether email is set up, and the mail that can't go out, newest first (at most 200).
+         */
+        get: operations["client_mail_owner_clients__client_id__mail_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/migration": {
         parameters: {
             query?: never;
@@ -7165,6 +7185,13 @@ export interface components {
             /** Email */
             email: string;
             /**
+             * Emailed
+             * @description The worker emails them the link too (issue 472). False while email isn't set up: the
+             *     inviter hands the link over. Null until the worker's first pass over this client has said
+             *     whether it is.
+             */
+            emailed: boolean | null;
+            /**
              * Id
              * Format: uuid
              */
@@ -7520,6 +7547,17 @@ export interface components {
             password: string;
             /** Workspace Code */
             workspace_code: string;
+        };
+        /** MailOut */
+        MailOut: {
+            /**
+             * Missing
+             * @description The worker's mail settings that aren't set; none when email is set up. Null until the
+             *     worker's first pass over this client.
+             */
+            missing: string[] | null;
+            /** Unsent */
+            unsent: components["schemas"]["UnsentMail"][];
         };
         /** MayCreateIn */
         MayCreateIn: {
@@ -10341,6 +10379,22 @@ export interface components {
         UnreadOut: {
             /** Unread */
             unread: number;
+        };
+        /** UnsentMail */
+        UnsentMail: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Reason */
+            reason: string;
+            /** Subject */
+            subject: string;
+            /** To */
+            to: string;
         };
         /** UploadIn */
         UploadIn: {
@@ -16997,6 +17051,37 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    client_mail_owner_clients__client_id__mail_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MailOut"];
+                };
             };
             /** @description Problem details (RFC 9457) */
             default: {

@@ -326,6 +326,7 @@ def test_a_failed_read_refuses_release_and_only_warns_a_reader(
 
     monkeypatch.setattr(ready.releases, "published_fields", none)
     monkeypatch.setattr(ready, "real_people", none)
+    monkeypatch.setattr(ready.outbox, "missing_settings", none)
     ctx: Any = SimpleNamespace(client=SimpleNamespace(slug="qsr"), operaton=Engine(None))
     draft = template()
     live = released(draft)
@@ -338,3 +339,11 @@ def test_a_failed_read_refuses_release_and_only_warns_a_reader(
     with pytest.raises(OperatonError):
         go(strict=True)
     assert go(strict=False) == ["rehearsal_case", "email_unchecked"]
+
+
+def test_email_names_what_the_worker_lacks_and_is_never_said_to_work() -> None:
+    """Issue 472: the worker reports its missing mail settings; None until its first pass."""
+    unset = ready._email(["RESEND_API_KEY", "EMAIL_FROM"])
+    assert unset.rule == "email_unset" and "RESEND_API_KEY, EMAIL_FROM" in unset.message
+    for said in ([], None):
+        assert ready._email(said).rule == "email_unchecked"

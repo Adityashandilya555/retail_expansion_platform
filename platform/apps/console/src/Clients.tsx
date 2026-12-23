@@ -30,6 +30,7 @@ import { Broadcasts } from "./Broadcasts";
 import { Connections } from "./Connections";
 import { Events } from "./Events";
 import { Lifecycle } from "./Lifecycle";
+import { Mail, useMail } from "./Mail";
 import { onWeb } from "./Preview";
 import { PublishDialog, SaveAsTemplate } from "./Publish";
 import { RehearsalTab } from "./Rehearsal";
@@ -398,6 +399,7 @@ function InviteAdminForm({ clientId, onDone }: { clientId: string; onDone: () =>
   const [errors, setErrors] = useState<Partial<Record<"email" | "name", string>>>({});
   const [pending, setPending] = useState(false);
   const [sent, setSent] = useState<InviteOut | null>(null);
+  const queries = useQueryClient();
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -411,7 +413,10 @@ function InviteAdminForm({ clientId, onDone }: { clientId: string; onDone: () =>
     try {
       const body = { email: email.trim(), name: name.trim() };
       const { data, error } = await api.POST("/owner/clients/{client_id}/client-admin", { params: { path: { client_id: clientId } }, body });
-      if (data) return setSent(data);
+      if (data) {
+        void queries.invalidateQueries({ queryKey: ["mail", clientId] }); // it may be listed as unsent now
+        return setSent(data);
+      }
       if (error.errors?.length) {
         return setErrors(Object.fromEntries(error.errors.map((f) => [f.path.slice(1), f.message])));
       }
@@ -427,7 +432,7 @@ function InviteAdminForm({ clientId, onDone }: { clientId: string; onDone: () =>
   if (sent?.invite_path && sent.invite_expires_at) {
     return (
       <Stack>
-        <InviteLink url={onWeb(sent.invite_path)} expiresAt={sent.invite_expires_at} />
+        <InviteLink url={onWeb(sent.invite_path)} expiresAt={sent.invite_expires_at} emailed={sent.emailed} />
         <Group justify="flex-end">
           <Button onClick={onDone}>Done</Button>
         </Group>
@@ -451,6 +456,7 @@ function InviteAdminForm({ clientId, onDone }: { clientId: string; onDone: () =>
 
 function ClientAdmin({ clientId }: { clientId: string }) {
   const [inviting, setInviting] = useState(false);
+  const unmailed = Boolean(useMail(clientId).data?.missing?.length);
   return (
     <Stack gap="sm">
       <Group justify="space-between">
@@ -462,6 +468,7 @@ function ClientAdmin({ clientId }: { clientId: string }) {
         </Button>
       </Group>
       <Text size="sm">The person who manages the client's people. Inviting someone again replaces their earlier link.</Text>
+      {unmailed && <Text size="sm">Email isn't set up, so the invite won't be emailed: copy its link and send it yourself.</Text>}
       <Modal opened={inviting} onClose={() => setInviting(false)} title="Invite client admin">
         <InviteAdminForm clientId={clientId} onDone={() => setInviting(false)} />
       </Modal>
@@ -581,6 +588,8 @@ export function ClientPage() {
         )}
         <Tabs.Panel value="overview">
           <Stack gap="xl">
+            {c.status === "ready" && <Mail clientId={id} />}
+
             <Stack gap="sm">
               <Group justify="space-between">
                 <Title order={2} size="h3">

@@ -44,6 +44,13 @@ Railway `sandbox-operaton` (#531) is the engine drafts are proved on (`check_pub
 - **A client slug belongs to one environment.** Railway services belong to the project, and only their instances are per environment. So a slug already used in the other environment stops provisioning with a "needs human" message instead of sharing the service. Rehearse demos on test under their own slugs, and don't give production clients slugs starting with `test-`: production's `zm-` + `test-x` is the same Supabase name as test's `zm-test-` + `x`.
 - **Demo rehearsals run on test first** (S1-16, S2-20).
 
+## Email
+The worker sends invites, notices and e-mail steps through Resend. Until this is done, the console says "Email isn't set up" on every client page (#472). HUMAN, once per environment:
+1. resend.com → Domains → Add Domain: the domain that sends, e.g. `mail.retailexpansion.in`. Add the DNS records it lists at the DNS host, then Verify.
+2. resend.com → API Keys → Create API Key: permission "Sending access", limited to that domain.
+3. Railway → `zm-platform` → the environment → `worker` → Variables: set `RESEND_API_KEY` to the key and `EMAIL_FROM` to e.g. `Z-Matrix <noreply@mail.retailexpansion.in>`, then deploy. `CLIENT_APP_BASE_URL` must be set there too.
+4. The notice goes away within a pass or two of the worker (a minute each). What was waiting on live clients is sent then, so read "Unsent mail" first. Check with a real address: invite someone to a live client. A client in rehearsal never emails anyone.
+
 ## Promotion: test → production
 1. Merge to `main` as usual. Test redeploys: Railway `api`/`worker` for their watch paths, and the Vercel Preview of `main`.
 2. Check the change on test (the test URLs above).

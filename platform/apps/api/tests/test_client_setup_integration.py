@@ -338,6 +338,7 @@ def shop(session: Session) -> Iterator[dict[str, Any]]:
     """A client in rehearsal with a published release; `stage` moves it on."""
     clear()
     vault_sql("qsr", "delete from app.memberships")  # people another file left hold levels
+    vault_sql("qsr", "delete from app.mail_state")
     cache_clear()
 
     async def make() -> tuple[uuid.UUID, str]:
@@ -389,6 +390,10 @@ def test_a_connection_that_isnt_set_is_named_with_the_console_link(
     assert {"role": "cfo", "name": "CFO"} in said["nobody_holds"]["roles"]
     assert {"department": "bd", "level": 2, "name": "BD Head"} in said["nobody_holds"]["levels"]
     assert said["email"]["works"] is None and "released" in said["email"]["why"]
+    vault_sql("qsr", "insert into app.mail_state (missing) values ('{EMAIL_FROM}')")  # issue 472
+    unset = session.call("get_client_setup", client_id=shop["id"])["email"]
+    vault_sql("qsr", "delete from app.mail_state")
+    assert unset["works"] is False and "EMAIL_FROM" in unset["why"]
 
     secret = "a-long-shared-secret"
     body = {"url": "https://erp.example.com/hook", "kind": "hmac", "secret": secret}

@@ -206,7 +206,8 @@ class Db:
                     rows.append({**n, "email": user["email"], "pref": user["prefs"]})
             return R(mappings=lambda: iter(rows))
         if "set sent_at = null" in sql:
-            next(n for n in self.notifications if n["id"] == p["id"])["sent_at"] = None
+            row = next(n for n in self.notifications if n["id"] == p["id"])
+            row.update(sent_at=None, send_error=p["why"])
             return R()
         raise AssertionError(sql)
 
@@ -271,13 +272,18 @@ def hist_task(task_id: str = "t1", **kw: Any) -> dict[str, Any]:
 
 
 def cycle(
-    db: Db, engine: Engine, now: datetime = NOW, mail: bool = True, stage: str = "live"
+    db: Db,
+    engine: Engine,
+    now: datetime = NOW,
+    mail: bool = True,
+    stage: str = "live",
+    answer: tuple[int, dict[str, Any]] = (200, {"id": "e"}),
 ) -> tuple[Counter[str], list[httpx.Request]]:
     sent: list[httpx.Request] = []
 
     def sink(request: httpx.Request) -> httpx.Response:
         sent.append(request)
-        return httpx.Response(200, json={"id": "e"})
+        return httpx.Response(answer[0], json=answer[1])
 
     async def go() -> Counter[str]:
         ctx = SimpleNamespace(db=db, operaton=engine, client=SimpleNamespace(slug="p", stage=stage))
@@ -378,6 +384,35 @@ def test_a_rehearsal_lists_no_mail_for_someone_who_switched_it_off() -> None:
     out, sent = cycle(db, Engine(), stage="rehearsal")
     assert sent == [] and out["email_suppressed"] == 0 and out["email_skipped"] == 1
     assert (db.notifications[0]["sent_at"], db.notifications[0]["suppressed_at"]) == (NOW, None)
+
+
+def test_a_rehearsals_outbox_fills_without_a_sender() -> None:
+    """#472: what would have gone doesn't depend on email being set up."""
+    db = Db()
+    seed(db, "approved", actor=BEN)
+    out, _ = cycle(db, Engine(), mail=False, stage="rehearsal")
+    assert out["email_suppressed"] == 1 and db.notifications[0]["suppressed_at"] == NOW
+
+
+def test_a_live_clients_mail_waits_without_a_sender() -> None:
+    db = Db()
+    seed(db, "approved", actor=BEN)
+    cycle(db, Engine(), mail=False)
+    assert db.notifications[0]["sent_at"] is None
+
+
+def test_a_refused_mail_keeps_the_reason_and_goes_out_later() -> None:
+    db = Db()
+    seed(db, "approved", actor=BEN)
+    refusal = (403, {"message": "The x.test domain is not verified"})
+    out, _ = cycle(db, Engine(), answer=refusal)
+    assert out["email_failed"] == 1
+    assert (db.notifications[0]["sent_at"], db.notifications[0]["send_error"]) == (
+        None,
+        "The mail service answered 403: The x.test domain is not verified",
+    )
+    out, _ = cycle(db, Engine(), NOW + timedelta(minutes=1))
+    assert out["emailed"] == 1 and db.notifications[0]["sent_at"] == NOW
 
 
 def test_a_live_client_mails_as_before() -> None:
