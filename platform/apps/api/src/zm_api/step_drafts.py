@@ -207,15 +207,20 @@ async def _asked_for(conn: AsyncConnection, task_id: str, user_id: UUID) -> list
 
 
 async def saved_values(
-    conn: AsyncConnection, view: tasks.TaskView, user_id: UUID
+    conn: AsyncConnection,
+    view: tasks.TaskView,
+    user_id: UUID,
+    earlier: Mapping[str, Any],
 ) -> tuple[dict[str, Any], set[str]]:
-    """The answers saved so far on the step, those of its form; and which the user saved."""
+    """The answers of the step's form so far: those saved, over the `earlier` ones it opened with
+    (issue 474); and which the user saved."""
     found = await _read(conn, view.task["id"])
     if found is None or found.ended_at is not None:
-        return {}, set()
+        return dict(earlier), set()
     props = view.form["schema"].get("properties", {})
     mine = {k for k, s in found.saved.items() if s["by"] == str(user_id)}
-    return {k: v for k, v in found.values.items() if v is not None and k in props}, mine
+    now = {**earlier, **found.values}
+    return {k: v for k, v in now.items() if v is not None and k in props}, mine
 
 
 async def add_answer(

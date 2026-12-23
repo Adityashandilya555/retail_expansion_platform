@@ -611,6 +611,14 @@ class DraftVisibility(_Edit):
     may reassign it; `step_group`: also the people the step is offered to."""
 
 
+class OnReturn(_Edit):
+    flow: str
+    task: str
+    opens_with: Literal["previous_answers", "latest_values", "empty"]
+    """`previous_answers`: what was last submitted on the step (the default); `latest_values`: what
+    the case holds now for its fields; `empty`: nothing."""
+
+
 class Statuses(_Edit):
     flow: str
     statuses: list[StatusDef]
@@ -2586,6 +2594,14 @@ def set_draft_visibility(doc: Doc, a: DraftVisibility) -> Patch:
     if a.visible_to == "holder":  # the default: the member goes
         return [{"op": "remove", "path": path}] if "draft_visible_to" in task else []
     return [{"op": "add", "path": path, "value": a.visible_to}]
+
+
+def set_on_return(doc: Doc, a: OnReturn) -> Patch:
+    at, task = _task_of(doc, a.flow, a.task)
+    path = f"{at}/on_return"
+    if a.opens_with == "previous_answers":  # the default: the member goes
+        return [{"op": "remove", "path": path}] if "on_return" in task else []
+    return [{"op": "add", "path": path, "value": a.opens_with}]
 
 
 def _subflow(doc: Doc, key: str) -> str:
@@ -5457,6 +5473,14 @@ TOOLS: dict[str, Tool] = {
         DraftVisibility,
         edit=set_draft_visibility,
         summary=lambda a: f"Saved answers of {a.task} visible to: {a.visible_to}",
+        strict=False,
+    ),
+    "set_on_return": Tool(
+        "Set what one task's form opens with when the task comes back to be done again (its"
+        " previous answers by default).",
+        OnReturn,
+        edit=set_on_return,
+        summary=lambda a: f"{a.task} opens with, when it comes back: {a.opens_with}",
         strict=False,
     ),
     "set_performer": Tool(

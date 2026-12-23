@@ -1292,6 +1292,8 @@ class TaskItem:
     """#424: a request for missing details (`zm_api.missing_details`) has the request's id."""
     release_version: int | None = None
     """A missing-details request's: the release that asked for them."""
+    item_key: str | None = None
+    """Tells its item from the block's others, on a later round too (issue 474, `item_key`)."""
 
 
 def priority_label(priority: int) -> str:
@@ -1361,6 +1363,23 @@ LABEL_CALLS = 8
 """How many `loopCounter` reads one task list sends to the engine at once (issue 218)."""
 
 
+def item_key(labels: list[str], value: Any, n: int) -> str:
+    """What a submission inside a for-each records as its item (issue 474): its label, or the row
+    itself where the label is only its place ("Row 2"). Two alike are told apart by their place in
+    this very list: once the list changes, neither is taken for the other."""
+
+    def one(i: int) -> str:
+        row = value[i] if isinstance(value, list) else None
+        if isinstance(row, dict) and not row.get("label"):
+            return json.dumps(row, sort_keys=True)
+        return labels[i]
+
+    keys = [one(i) for i in range(len(labels))]
+    if keys.count(keys[n]) == 1:
+        return keys[n]
+    return json.dumps([n, value], sort_keys=True)
+
+
 async def _for_each_items(
     ctx: ClientContext,
     found: list[tuple[TaskItem, Case, dict[str, Any] | None]],
@@ -1402,12 +1421,14 @@ async def _for_each_items(
         n, field = at.get(item.id), keys.get(item.id)
         if isinstance(n, int) and field is not None:
             defs = workflows[case.release_version].get("fields", {})
-            labels = for_each_items(defs.get(field) or {}, values.get((case.id, field)))
+            picked = values.get((case.id, field))
+            labels = for_each_items(defs.get(field) or {}, picked)
             if 0 <= n < len(labels):
+                key = item_key(labels, picked, n)
                 label = labels[n]
                 if item.id in in_order:
                     label = f"Item {n + 1} of {len(labels)}: {label}"
-                item = replace(item, item=label)
+                item = replace(item, item=label, item_key=key)
         out.append((item, case, stage))
     return out
 
@@ -2065,8 +2086,9 @@ async def submit(
                         text(
                             "insert into app.submissions (case_id, task_def_key, operaton_task_id,"
                             " form_key, release_version, values, outcome, comment, reason,"
-                            " submitted_by, idempotency_key) values (:case, :tdk, :tid, :fk, :rv,"
-                            f" :vals, :o, :c, :reason, :by, :key) returning {_SUB_COLUMNS}"
+                            " submitted_by, idempotency_key, item) values (:case, :tdk, :tid, :fk,"
+                            " :rv, :vals, :o, :c, :reason, :by, :key, :item)"
+                            f" returning {_SUB_COLUMNS}"
                         ).bindparams(bindparam("vals", type_=JSONB)),
                         {
                             "case": view.case.id,
@@ -2080,6 +2102,7 @@ async def submit(
                             "reason": reason,
                             "by": user_id,
                             "key": idempotency_key,
+                            "item": view.item.item_key,  # issue 474: whose answers these are
                         },
                     )
                 )
@@ -2241,8 +2264,13 @@ async def step_documents(
         uploads,
         # an upload no submission has committed yet (no version) is its uploader's to submit, or
         # the owner's of a step whose colleague answered with it (`delegation`), or, saved in the
-        # step's draft (issue 478), whoever's the step is now
-        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u"
+        # step's draft (issue 478), whoever's the step is now. One with a version was submitted on
+        # this step before; inside a for-each it must have been for the same item (issue 474)
+        "case_id = :c and task_def_key = :t and ((version is not null and (not cast(:each as"
+        " boolean) or exists (select 1 from app.submissions b where b.case_id = :c"
+        " and b.task_def_key = :t and b.item = :item and b.status = 'committed'"
+        " and strpos(cast(b.values -> app.files.field as text), app.files.key) > 0)))"
+        " or (version is null and uploaded_by = :u)"
         " or exists (select 1 from app.task_delegations d where d.operaton_task_id = :task"
         " and d.owner = :u and strpos(cast(d.values as text), app.files.key) > 0)"
         " or exists (select 1 from app.step_drafts s where s.operaton_task_id = :task"
@@ -2252,6 +2280,9 @@ async def step_documents(
             "t": view.task["taskDefinitionKey"],
             "u": user_id,
             "task": view.task["id"],
+            "each": for_each_field(view.release.workflow, view.task["taskDefinitionKey"])
+            is not None,
+            "item": view.item.item_key,
         },
     )
 

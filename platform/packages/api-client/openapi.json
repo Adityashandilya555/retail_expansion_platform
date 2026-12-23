@@ -3953,6 +3953,50 @@
         "title": "DryRunOut",
         "type": "object"
       },
+      "EarlierOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "description": "Who submitted it.",
+            "title": "By Name",
+            "type": "string"
+          },
+          "form": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FormOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only on an approval step: the approved step's form as this user sees it, to draw `values`\nread-only."
+          },
+          "latest": {
+            "default": false,
+            "description": "The form opens with the case's latest values instead (`on_return`).",
+            "title": "Latest",
+            "type": "boolean"
+          },
+          "values": {
+            "additionalProperties": true,
+            "default": {},
+            "description": "Only with `form`: people by name, without what is hidden from this user.",
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "by_name",
+          "at"
+        ],
+        "title": "EarlierOut",
+        "type": "object"
+      },
       "EngineHistory": {
         "description": "The newest engine history reading (S3-60, `zm-worker history-size`): sizes and counts.",
         "properties": {
@@ -9745,6 +9789,38 @@
         "title": "RequestedFlow",
         "type": "object"
       },
+      "ReturnedOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "title": "By Name",
+            "type": "string"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What they wrote, as the case's history shows it.",
+            "title": "Comment"
+          }
+        },
+        "required": [
+          "by_name",
+          "at",
+          "comment"
+        ],
+        "title": "ReturnedOut",
+        "type": "object"
+      },
       "ReviewDetail": {
         "properties": {
           "after": {
@@ -11710,6 +11786,17 @@
             ],
             "description": "The answers saved for this step so far (issue 478), when the user may know of them; the form\nis prefilled from them."
           },
+          "earlier": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EarlierOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a step that came back (issue 474): the submission its form opens with. On an approval\nstep: what was submitted the round before, to compare."
+          },
           "editable": {
             "description": "False when the user may only read the task (level 2+ in its department).",
             "title": "Editable",
@@ -11721,7 +11808,7 @@
           "prefill": {
             "additionalProperties": true,
             "default": {},
-            "description": "Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the\nrows the case recorded for that field, when the user may see it.",
+            "description": "Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the\nrows the case recorded for that field, when the user may see it. Over them, on a step that came\nback, its earlier answers (issue 474), and over those the ones saved since.",
             "title": "Prefill",
             "type": "object"
           },
@@ -11736,6 +11823,17 @@
             ],
             "description": "Why a step the user is a candidate for is read-only to them: separation of duties.",
             "title": "Read Only Reason"
+          },
+          "returned": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReturnedOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who sent the step back (issue 474), when it was a person."
           },
           "saving": {
             "default": false,

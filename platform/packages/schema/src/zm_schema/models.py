@@ -870,6 +870,10 @@ class Task(_Model):
     """Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
     step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
     step is offered to."""
+    on_return: Literal["previous_answers", "latest_values", "empty"] = "previous_answers"
+    """What the form opens with when the step comes back to be done again (issue 474):
+    `previous_answers` what was last submitted on it, `latest_values` what the case holds now for
+    its fields, `empty` nothing."""
     sets_status: Id | None = None
     """A key of the flow's `statuses`: the case shows it once the task completes (#231)."""
 

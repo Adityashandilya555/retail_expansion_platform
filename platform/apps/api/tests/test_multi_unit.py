@@ -225,11 +225,27 @@ def test_a_task_inside_a_for_each_is_named_with_its_item() -> None:
         tasks._for_each_items(ctx, [(item, case, None)], {7: wf}, {"t1": "stores"})  # type: ignore[arg-type]
     )
     assert out[0][0].item == "Pune"  # the second picked: s1
+    assert out[0][0].item_key == "Pune"  # issue 474
     # issue 262: one item at a time, so the task names its place too
     out = asyncio.run(
         tasks._for_each_items(ctx, [(item, case, None)], {7: wf}, {"t1": "stores"}, {"t1"})  # type: ignore[arg-type]
     )
     assert out[0][0].item == "Item 2 of 2: Pune"
+    assert out[0][0].item_key == "Pune"  # its place may change on a later round
+
+
+def test_an_items_key_is_never_another_items() -> None:
+    """Issue 474: a row without a label is known by what it holds, not its place; two alike only
+    while the list is the same."""
+    assert tasks.item_key(["Pune", "Goa"], ["s1", "s2"], 1) == "Goa"
+    blank = [{"amount": 1}, {"amount": 2}]
+    first, second = (tasks.item_key(["Row 1", "Row 2"], blank, n) for n in (0, 1))
+    assert first != second
+    assert tasks.item_key(["Row 1"], blank[1:], 0) == second  # the first row was taken out
+    twins = [{"label": "A", "amount": 1}, {"label": "A", "amount": 2}]
+    keys = [tasks.item_key(["A", "A"], twins, n) for n in (0, 1)]
+    assert len({*keys, tasks.item_key(["A"], twins[1:], 0)}) == 3
+    assert keys == [tasks.item_key(["A", "A"], twins, n) for n in (0, 1)]
 
 
 def test_only_a_sequential_blocks_tasks_are_labelled_with_their_place(
@@ -478,12 +494,16 @@ def test_a_for_each_approval_never_shows_another_items_answer(
     async def open_task(*_: Any) -> tasks.TaskView:
         return view
 
-    from zm_api import delegation, step_drafts
+    from zm_api import delegation, returned, step_drafts
+
+    async def first_round(*_: Any) -> returned.Returned:
+        return returned.Returned()
 
     monkeypatch.setattr(tasks, "shown_values", shown)
     monkeypatch.setattr(tasks, "open_task", open_task)
     monkeypatch.setattr(delegation, "for_task", no_delegation)
     monkeypatch.setattr(step_drafts, "for_view", no_delegation)  # issue 478: nothing saved
+    monkeypatch.setattr(returned, "for_view", first_round)  # issue 474: nothing earlier
     monkeypatch.setattr(tasks, "unsaved", _nothing_unsaved)  # issue 446
     with TestClient(create_app(Resolver(FakeRegistry(rows)))) as http:
         detail = http.get("/app/tasks/t1", headers=bearer(token())).json()

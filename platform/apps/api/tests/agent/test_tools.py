@@ -527,6 +527,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "step_group",
     ),
     (
+        "set_on_return",
+        {"flow": "store_launch", "task": "bd_upload_loi", "opens_with": "empty"},
+        lambda d: task(d, "bd_upload_loi")["on_return"],
+        "empty",
+    ),
+    (
         "set_statuses",
         {
             "flow": "store_launch",
@@ -3345,6 +3351,17 @@ def test_set_draft_visibility(held: SimpleNamespace) -> None:
     assert call(held, "set_draft_visibility", holder)["ok"]
     assert "draft_visible_to" not in task(held.doc, "bd_upload_loi")
     assert call(held, "set_draft_visibility", holder)["summary"] == "Nothing changed"
+
+
+def test_set_on_return(held: SimpleNamespace) -> None:
+    """Issue 474: the default, the previous answers, isn't written."""
+    args = {"flow": "store_launch", "task": "bd_upload_loi", "opens_with": "latest_values"}
+    assert call(held, "set_on_return", sent("set_on_return", args))["ok"]
+    assert task(held.doc, "bd_upload_loi")["on_return"] == "latest_values"
+    default = sent("set_on_return", {**args, "opens_with": "previous_answers"})
+    assert call(held, "set_on_return", default)["ok"]
+    assert "on_return" not in task(held.doc, "bd_upload_loi")
+    assert call(held, "set_on_return", default)["summary"] == "Nothing changed"
 
 
 def two_flows_with_kyc(held: SimpleNamespace) -> None:

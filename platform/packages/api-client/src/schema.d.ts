@@ -5431,6 +5431,38 @@ export interface components {
             /** Warnings */
             warnings: string[];
         };
+        /** EarlierOut */
+        EarlierOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * By Name
+             * @description Who submitted it.
+             */
+            by_name: string;
+            /**
+             * @description Only on an approval step: the approved step's form as this user sees it, to draw `values`
+             *     read-only.
+             */
+            form?: components["schemas"]["FormOut"] | null;
+            /**
+             * Latest
+             * @description The form opens with the case's latest values instead (`on_return`).
+             * @default false
+             */
+            latest: boolean;
+            /**
+             * Values
+             * @description Only with `form`: people by name, without what is hidden from this user.
+             * @default {}
+             */
+            values: {
+                [key: string]: unknown;
+            };
+        };
         /**
          * EngineHistory
          * @description The newest engine history reading (S3-60, `zm-worker history-size`): sizes and counts.
@@ -7771,6 +7803,21 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** ReturnedOut */
+        ReturnedOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** By Name */
+            by_name: string;
+            /**
+             * Comment
+             * @description What they wrote, as the case's history shows it.
+             */
+            comment: string | null;
+        };
         /** ReviewDetail */
         ReviewDetail: {
             /**
@@ -8617,6 +8664,11 @@ export interface components {
              */
             draft?: components["schemas"]["StepDraftOut"] | null;
             /**
+             * @description On a step that came back (issue 474): the submission its form opens with. On an approval
+             *     step: what was submitted the round before, to compare.
+             */
+            earlier?: components["schemas"]["EarlierOut"] | null;
+            /**
              * Editable
              * @description False when the user may only read the task (level 2+ in its department).
              */
@@ -8625,7 +8677,8 @@ export interface components {
             /**
              * Prefill
              * @description Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
-             *     rows the case recorded for that field, when the user may see it.
+             *     rows the case recorded for that field, when the user may see it. Over them, on a step that came
+             *     back, its earlier answers (issue 474), and over those the ones saved since.
              * @default {}
              */
             prefill: {
@@ -8636,6 +8689,8 @@ export interface components {
              * @description Why a step the user is a candidate for is read-only to them: separation of duties.
              */
             read_only_reason?: string | null;
+            /** @description Who sent the step back (issue 474), when it was a person. */
+            returned?: components["schemas"]["ReturnedOut"] | null;
             /**
              * Saving
              * @description True while an earlier step's details are still being saved (issue 446): the step waits for
