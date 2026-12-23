@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import cases, preview, preview_mock, releases, scope, tasks, ui
+from zm_api import cases, holders, preview, preview_mock, releases, scope, tasks, ui
 from zm_api.context import Preview
 from zm_schema import validate
 
@@ -158,7 +158,7 @@ def listed(
     monkeypatch.setattr(cases, "viewer", answer(scope.Viewer("all")))
     monkeypatch.setattr(cases, "_start_forms", answer({(1, FLOW): live.forms[f"start:{FLOW}"]}))
     monkeypatch.setattr(cases, "history_variables", history)
-    monkeypatch.setattr(cases, "_task_counts", answer({}))
+    monkeypatch.setattr(holders, "open_steps", answer([]))  # test_holders.py
     ctx: Any = SimpleNamespace(db=Db(), operaton=None, client=SimpleNamespace(slug="pilot-local"))
     return asyncio.run(cases.list_cases(ctx, ME))[0], conn
 
