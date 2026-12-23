@@ -459,10 +459,18 @@ def test_a_rehearsal_adds_a_test_user_and_a_failure_leaves_the_proposal(
     # one that Release somehow left can't use the shared password on the live client
     [client] = sql("select workspace_code from platform.clients where id = :i", i=shop["id"])
     who = {**client, "email": asha["email"], "password": box[people.TEST_PASSWORD]}
-    assert session.http.post("/auth/login", json=who).status_code == 200
-    assert session.http.post("/auth/refresh").status_code == 200
+
+    def again(signed_in: Any) -> Any:  # the cookie is for https only, which the test client isn't
+        return session.http.post(
+            "/auth/refresh", headers={"Cookie": signed_in.headers["set-cookie"]}
+        )
+
+    signed_in = session.http.post("/auth/login", json=who)
+    assert signed_in.status_code == 200
+    renewed = again(signed_in)
+    assert renewed.status_code == 200
     go_live(session, shop)
-    assert session.http.post("/auth/refresh").status_code == 401
+    assert again(renewed).status_code == 401
     assert session.http.post("/auth/login", json=who).status_code == 401
 
 
