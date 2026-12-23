@@ -448,10 +448,10 @@ export function layout(wf: Workflow, level: Level, open: Set<string>, changes: D
         own.push({ id: `over${s.from}>${s.to}`, from: s.from, to: s.to, label: s.label, kind: "over", lift: 34 + r * 32 });
       }
       const head = 44 + (rows.length ? 34 + rows.length * 32 : 24);
-      const [w, h] = [seq.right + 40, head + (seq.bottom - seq.top) + 20];
+      const [w, h] = [Math.max(seq.right, 40 + TILE) + 40, head + (seq.bottom - seq.top) + 20];
       const shift = head - seq.top;
       for (const b of inner) b.y += shift;
-      return { stage, sid, w, h, axis: shift, boxes: [{ id: sid, kind: "frame", x: 0, y: 0, w, h, data: { ...data, title: stage.name } } as Box, ...inner], links: own, heads: seq.heads, tails: seq.tails.length ? seq.tails : [{ id: sid }] };
+      return { stage, sid, w, h, axis: shift, boxes: [{ id: sid, kind: "frame", x: 0, y: 0, w, h, data: { ...data, title: stage.name } } as Box, ...inner], links: own, heads: seq.heads.length ? seq.heads : [{ id: sid }], tails: seq.tails.length ? seq.tails : [{ id: sid }] };
     });
 
     const columns = Math.max(0, ...columnOf.values());

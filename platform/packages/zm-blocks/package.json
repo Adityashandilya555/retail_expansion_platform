@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./archive": "./blocks/case_header/actions.ts",
     "./canvas": "./src/canvas/index.ts",
     "./test": "./src/test/index.tsx"
   },

@@ -11,7 +11,7 @@ import httpx
 import pytest
 import respx
 
-from zm_api import connections, hooks
+from zm_api import connections, hooks, outbound
 from zm_schema.models import Locale
 from zm_worker import connectors, external_tasks, invites
 
@@ -146,7 +146,7 @@ class World:
         monkeypatch.setattr(connectors, "load", load)
         monkeypatch.setattr(connections, "save_run", save_run)
         monkeypatch.setattr(connections, "load", found)
-        monkeypatch.setattr(connectors, "address_of", address_of)
+        monkeypatch.setattr(outbound, "address_of", address_of)
 
     def run(self, **task: Any) -> str:
         return asyncio.run(external_tasks.handle_connector(self.ctx, {**TASK, **task}))
@@ -236,7 +236,7 @@ def test_refused_data_goes_to_on_error_with_the_reason_else_it_is_an_incident(
         (200, {"json": {"vendor": {}}}, "answered without 'vendor.code'"),
         (200, {"text": "<html>"}, "answered without 'vendor.code'"),
         (200, {"json": {"vendor": {"code": ["V1"]}}}, "/vendor_code"),
-        (200, {"content": b"x" * (connectors.MAX_ANSWER + 1)}, "more than 1 MB"),
+        (200, {"content": b"x" * (outbound.MAX_ANSWER + 1)}, "more than 1 MB"),
         (302, {"headers": {"location": "https://10.0.0.1/"}}, "redirects aren't followed"),
         (401, {}, "check the connection's URL and secret"),
     ],
@@ -292,8 +292,8 @@ def test_a_slow_name_lookup_is_inside_the_time_limit(monkeypatch: pytest.MonkeyP
         await asyncio.sleep(60)
         return IP
 
-    monkeypatch.setattr(connectors, "address_of", never)
-    monkeypatch.setattr(connectors, "TIMEOUT_S", 0.01)
+    monkeypatch.setattr(outbound, "address_of", never)
+    monkeypatch.setattr(outbound, "TIMEOUT_S", 0.01)
     with pytest.raises(connectors.Busy, match="didn't answer"):
         asyncio.run(connectors.post({"url": "https://erp.example.com/"}, {}, "t1"))
 
@@ -685,3 +685,50 @@ def test_money_and_numbers_read_in_the_client_s_locale() -> None:
     money = {"type": "currency", "label": "Rent"}
     assert connectors.shown(money, 150000, {}, uae) == "AED 150,000"
     assert connectors.shown(money, 150000, {}) == "₹1,50,000"
+
+
+@respx.mock
+def test_an_answer_for_a_case_that_is_away_is_left_for_another_try(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing is reported, so no try is used up: the engine has the task paused, or it is gone."""
+    world = World(monkeypatch, {**POST, "on_error": {"to": "fix_it"}})
+
+    async def away(*_: Any) -> Any:
+        raise connections.Away("The case moved")
+
+    monkeypatch.setattr(connections, "save_run", away)
+    erp(json={"vendor": {"code": 90210}})
+    assert world.run() == "away"
+    assert world.calls == []
+
+
+@respx.mock
+def test_a_code_another_case_holds_goes_to_on_error_else_it_is_an_incident(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#481: the ERP answered with a vendor code another case has."""
+    from zm_api.uniques import UniqueRefused
+
+    said = "Vendor code is already used by MX-0001"
+
+    def world(integration: dict[str, Any]) -> World:
+        w = World(monkeypatch, integration)
+        save = connections.save_run
+
+        async def refusing(*args: Any) -> Any:
+            if args[-1].outcome == connections.DONE:
+                raise UniqueRefused(said)
+            return await save(*args)
+
+        monkeypatch.setattr(connections, "save_run", refusing)
+        return w
+
+    erp(json={"vendor": {"code": 90210}})
+    back = world({**POST, "on_error": {"to": "fix_it"}})
+    assert back.run() == "sent_back"
+    assert back.calls == [("error", "ZM_http_post_FAILED", said)]
+    assert [(r.values, r.comment) for r in back.saved] == [({}, said)]
+    stuck = world(POST)
+    assert stuck.run() == "refused"
+    assert stuck.saved == [] and stuck.calls[0][:3] == ("failure", said, 0)

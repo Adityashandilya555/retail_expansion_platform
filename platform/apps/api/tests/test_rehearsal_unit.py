@@ -149,7 +149,7 @@ def test_a_rehearsal_user_is_active_with_the_test_password_and_gets_no_link(
     monkeypatch.setattr(people, "_set_memberships", memberships)
     if via == "import":
         row = SimpleNamespace(values={"email": "a@pilot.test", "name": "A"})
-        assert asyncio.run(imports._invite(ctx, row)) == db.id  # type: ignore[arg-type]
+        assert asyncio.run(imports._invite(ctx, row, uuid.uuid4())) == db.id  # type: ignore[arg-type]
     else:
         out = asyncio.run(
             people.invite(ctx, people.UserIn(email="a@pilot.test", name="A"), admin=via == "admin")

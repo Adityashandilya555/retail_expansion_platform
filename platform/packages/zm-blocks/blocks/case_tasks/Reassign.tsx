@@ -92,6 +92,7 @@ export function ReassignForm({ task, busy, setBusy, done }: StepForm) {
         onChange={setPicked}
         disabled={people.isPending}
       />
+      {found?.waits_for && <Text size="xs">The case has no {found.waits_for} yet, so people limited to it aren't listed.</Text>}
       {found?.moves_field ? (
         <Checkbox label="Also give them the later steps from this person field" checked={later} onChange={(e) => setLater(e.currentTarget.checked)} />
       ) : (

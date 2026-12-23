@@ -252,7 +252,7 @@ class World:
 
             return answer
 
-        async def items(ctx: Any, raw: Any, flow: Any) -> list:
+        async def items(ctx: Any, raw: Any, flow: Any, **__: Any) -> list:
             return [(self.item(t), self.case, tasks._flow(wf, "spend")["stages"][0]) for t in raw]  # type: ignore[index]
 
         monkeypatch.setattr(tasks, "person", gives(me))

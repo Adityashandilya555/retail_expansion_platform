@@ -90,32 +90,42 @@ The compiler ignores it.
 | **repeats** | work per item of a list | `add_for_each` |
 | **time** | deadlines and escalation, waits, recurring and date-driven starts | `set_sla`, `add_wait`, `set_schedule`, `add_date_rule` |
 | **automation** | other systems: connector steps, events, one case opening another | `add_step` integration, `add_event`, `start_case` |
-| **exits** | reject, withdraw, hold, cleanup after a close | `on_reject`, `set_flow_controls`, `set_cleanup` |
+| **exits** | reject, withdraw, close, hold, cleanup after a close | `on_reject`, `set_flow_controls`, `set_cleanup` |
 | **telling** | business statuses, who is told of what | `set_statuses`, `set_sets_status`, `set_notifications` |
 | **views** | home, department pages, KPIs | pages, nav, `add_kpi` |
 | **data** | sheet of old records expected; how many sample sites to rehearse with | import (Part B), rehearsal (Part C) |
 
+Since #229 the guided session asks by its own parts, in order: `central_object` (compulsory),
+`associated_objects`, `organisation`, `tasks`, `approvals`, `roles`, `deadlines`, `pages`. The names
+above still load, each counted under one of these (`zm_schema/session.py`).
+
 Each item carries a state: `open`, `answered` (with the owner's words), `default` (our default,
-offered and accepted) or `not_needed`. The agent's "ask every gap in one message"
+offered and accepted), `not_needed`, or since #229 `later` (a later release, or not possible yet) and
+`example` (a template's own words, not answered yet). The agent's "ask every gap in one message"
 (`configure.md:47`) becomes "ask the brief's open items".
 
 ### A2. Coverage is a function: `zm_schema.coverage(doc) -> list[Gap]`
 
 It sits next to `page_warnings`. `validate_draft` returns its gaps, and a new read tool,
 **`next_steps`**, returns them grouped by phase (A3). Each gap names the tool that closes it.
-First rules:
+First rules (since #539 every rule, its phase and what it stops by default are in `RULES`,
+`zm_schema/coverage.py`; `zm_api/checks.py` decides what a gap stops for one client):
 
 | Rule | Severity |
 |---|---|
 | every flow has a **list page** (`case_table` whose `flow` is it) **and a nav item** to it | **error** (the Sites miss) |
 | every flow has a **case page** (`layout: case`, `flow` set) | **error** |
+| every flow has a stage and every stage a step (#536: a draft may hold an empty one, nothing that runs may) | **error**, phase 3 |
 | every brief item is `answered`, `default` or `not_needed` | error before Publish |
 | every department that owns a stage has its department page and nav item (recipe `configure.md:160`) | warning |
 | a home page with a hero; every KPI shown by some tile | warning |
 | every flow has business statuses, and something sets them | warning |
-| every lookup's source and every `options_from` list exists and has rows planned (Lists page or import) | warning |
-| every connector step's connection and every event's secret is set in the console (`connections.py`, `hooks.py`) | warning at Release to client (a rehearsal never calls out, C2) |
-| every path was proved (A4) | error before Publish |
+| every lookup's source and every `options_from` list exists | error (#539) |
+| every connector step's connection is set in the console, and its last test worked (`connections.py`, #533) | stops Release to client (a rehearsal never calls out, C2), and a live client's Publish (#539) |
+| every event's secret is set in the console (`hooks.py`) | stops Release to client, never a Publish (#542) |
+| a release is published and the draft has nothing left to publish; one full case was run to its end on it (`ready.py`) | stops Release to client, never a Publish (#542) |
+| every level and role a step needs has a real person (`ready.py`) | warns at Release to client: real people are invited only after it (#542) |
+| every path was proved (A4) | stops Release to client, and a live client's Publish (#539) |
 
 The two page rules can be errors at once, because all three templates already pass them.
 
@@ -150,13 +160,23 @@ recorded run took on the current draft:
 
 - the normal path;
 - each decision branch;
-- each reject outcome;
+- each route of a step and "otherwise", and each button that jumps (`to` a step or `@close`);
+- each skip rule and each stage's `run_if`, both ways (the step skipped and done, the stage run and
+  skipped);
+- each reject outcome, and each send-back by the step it goes to;
+- each step trigger (a stage waiting for one step of another): started while that step's stage was
+  still open, and "not met", started because that stage ended without the step;
 - each lane;
 - each wait or timer (`advance`);
 - each connector step done, and `refused` too when the step has `on_error` (`simulate_case` accepts
   `refused` only then, `sandbox.py:327-330`). A step without `on_error` fails into Attention, which
   the rehearsal shows (C2);
 - each approval threshold, just below and just above.
+
+Only ways a case can take are listed (`zm_schema.reach`), or a draft could never be finished: a
+branch whose condition can't hold where it stands, a route behind one that always wins, a trigger on
+its stage's last step ("still open" can't happen), a step after a button that always closes the case.
+What can't be decided stays listed.
 
 `next_steps` writes the missing scripts' skeletons.
 
@@ -274,7 +294,8 @@ A rehearsal log lists each release, move and sample batch.
 
 ### C4. Release
 
-One button, **Release to client**. It opens a confirmation that counts what goes:
+One button, **Release to client**. It opens a confirmation that lists the checks that stop it (#539)
+and counts what goes:
 
 - the rehearsal members (`app.users.rehearsal`) and their Operaton users;
 - every case of every release (the process instances, cascade, and their `app` rows);
@@ -357,7 +378,7 @@ From `flowable-engine` (open source, read for ideas only):
 | Now | Later, without reshaping the schema |
 |---|---|
 | three kinds fixed in code (`zm_schema/connectors.py`) | a catalogue as data: kind, operations, typed inputs and outputs, a status-code → outcome map (Flowable's handle/fail codes); each kind one worker handler |
-| a connection is a URL and a secret | auth kinds (API key header, OAuth client credentials) and a "test this connection" call |
+| a connection is a URL and a secret | auth kinds (API key header, OAuth client credentials); the "test this connection" call is built (#533) |
 | inbound: webhook events | inbound channels (RabbitMQ, Kafka, SQS) feeding the same event definitions: key detection, case-code correlation, de-duplication |
 | outbound: steps only | outbound channels: publish a case's stage or status change to a topic (SNS, Kafka) |
 | rehearsal stand-in answers (C2) | the same switch serves a per-connection test endpoint or recorded answers |

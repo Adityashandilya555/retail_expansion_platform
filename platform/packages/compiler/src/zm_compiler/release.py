@@ -38,6 +38,15 @@ class Release:
     """Flow key → main process key."""
     subflow_keys: dict[str, str] = field(default_factory=dict)
     """Sub-flow key → process key, for the sub-flows some flow uses (S3-54)."""
+    unique: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    """Flow key → its unique rules (#481), for the flows that have any. The engine never sees
+    them; they are here so that a change to them alone makes a new release."""
+    close: dict[str, Any] = field(default_factory=dict)
+    """Flow key → who may close a case (#526), for the flows that say: here as `unique` is."""
+    archive: dict[str, Any] = field(default_factory=dict)
+    """Flow key → its archive and restore settings (#555), for the flows that have any: the same."""
+    junk: dict[str, Any] = field(default_factory=dict)
+    """Flow key → who may move a case to Junk and delete it for good (#556): the same."""
 
     def canonical(self) -> dict[str, Any]:
         return {
@@ -48,6 +57,10 @@ class Release:
             "routing_vars": self.routing_vars,
             "process_keys": self.process_keys,
             **({"subflow_keys": self.subflow_keys} if self.subflow_keys else {}),
+            **({"unique": self.unique} if self.unique else {}),
+            **({"close": self.close} if self.close else {}),
+            **({"archive": self.archive} if self.archive else {}),
+            **({"junk": self.junk} if self.junk else {}),
         }
 
     def digest(self) -> str:

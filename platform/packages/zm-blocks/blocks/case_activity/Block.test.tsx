@@ -242,3 +242,36 @@ test("issue 424: missing details read as filled in, or as waived by whom and why
   });
   expect(titles(await items())).toEqual(["Missing details filled in: Fire NOC number", "Trade licence number waived by Asha: Not needed in this state"]);
 });
+
+test("issue 526: a close says why, and a move to another flow where from and to", async () => {
+  const ended = sampleCase({
+    events: [
+      { kind: "flow_changed", at: "2026-10-18T09:00:00Z", by: "o", by_name: "Owner", reason: "Old to Launch, Legal: one process now" },
+      { kind: "closed", at: "2026-10-19T09:00:00Z", by: "o", by_name: "Owner", reason: "Landlord backed out" },
+    ],
+  });
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => ended } });
+  expect(titles(await items())).toEqual(["Moved from Old to Launch, Legal: one process now", "Closed: Landlord backed out"]);
+});
+
+test("issue 555: archived and restored, with the reason", async () => {
+  const back = sampleCase({
+    events: [
+      { kind: "archived", at: "2026-10-18T09:00:00Z", by: "o", by_name: "Boss", reason: "Opened twice" },
+      { kind: "restored", at: "2026-10-19T09:00:00Z", by: "o", by_name: "Boss", reason: null },
+    ],
+  });
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => back } });
+  expect(titles(await items())).toEqual(["Archived: Opened twice", "Restored"]);
+});
+
+test("issue 556: moved to Junk and taken out, with the reason", async () => {
+  const back = sampleCase({
+    events: [
+      { kind: "junked", at: "2026-10-18T09:00:00Z", by: "o", by_name: "Boss", reason: "Opened twice" },
+      { kind: "unjunked", at: "2026-10-19T09:00:00Z", by: "o", by_name: "Boss", reason: null },
+    ],
+  });
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => back } });
+  expect(titles(await items())).toEqual(["Moved to Junk: Opened twice", "Taken out of Junk"]);
+});
