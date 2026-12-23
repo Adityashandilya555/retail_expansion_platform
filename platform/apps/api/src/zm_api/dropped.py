@@ -14,6 +14,7 @@ deleted again.
 
 import logging
 from collections.abc import Mapping
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, Self
 from uuid import UUID
@@ -300,6 +301,7 @@ async def change_flow(
     and comments: a new main instance starts there, as an imported case's does, with the stages
     before it done, and the old one goes. The case points at the new one in the same transaction
     that starts it. If only the old one's removal fails it is a leftover, removed on the next try.
+    The old one is paused meanwhile, so no step is done there whose values the new one never gets.
     """
     flow = tasks._flow(release.workflow, flow_key)
     if flow is None or flow_key not in release.process_keys:
@@ -311,13 +313,28 @@ async def change_flow(
     before, finished = imports.stage_tokens(own, [stage])
     engine, started = ctx.operaton, ""
     try:
-        async with uniques.said(ctx, None, (), "/to_stage"), ctx.db.begin() as conn:
+        async with (
+            AsyncExitStack() as until_saved,
+            uniques.said(ctx, None, (), "/to_stage"),
+            ctx.db.begin() as conn,
+        ):
             case = await endings.locked(conn, code)
             old = case.process_instance_id
             if case.flow == flow_key:
                 raise Conflict("The case is in that flow already")
             if await cases.status_of(ctx, case) != "open":
                 raise Conflict("Only an open case can move to another flow")
+            held = bool(await engine.variable(old, case_controls.ON_HOLD))
+            await until_saved.enter_async_context(endings.paused(ctx, case))
+            saving = await conn.execute(
+                text(
+                    "select 1 from app.submissions where case_id = :c"
+                    " and status in ('pending', 'completed') limit 1"
+                ),
+                {"c": case.id},
+            )
+            if saving.first() is not None:
+                raise Conflict("A step of it is still being saved: try again")
             was = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
             await uniques.live(conn, case.id)  # its lock before the case's row, as every write does
             await conn.execute(
@@ -341,7 +358,6 @@ async def change_flow(
             label = next((f["name"] for f in was["flows"] if f["key"] == case.flow), case.flow)
             said = f"{label} to {flow['name']}, {names[stage]}: {reason}"
             await endings.record_control(conn, case.id, "change_flow", said, by, "owner")
-            held = bool(await engine.variable(old, case_controls.ON_HOLD))
             definition = await engine.definition_in(
                 release.deployment_id, release.process_keys[flow_key]
             )
