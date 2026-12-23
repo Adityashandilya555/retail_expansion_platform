@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import json
+import os
 import uuid
 from collections import Counter
 from datetime import UTC, datetime, timedelta
@@ -10,9 +11,11 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
+from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import releases
+from zm_api import outbox, releases
 from zm_schema.versioning import upgrade
 from zm_worker import reminders
 
@@ -55,6 +58,7 @@ class Db:
 
     def __init__(self) -> None:
         self.claims: set[tuple[str, str]] = set()
+        self.unsent: dict[tuple[str, str], dict[str, Any]] = {}
         self.members = {"bd__L1": ["ana@x.test", "ben@x.test"]}
         self.active_user = {"u1": "ana@x.test"}
         self.events: dict[str, dict[str, Any]] = {}
@@ -75,8 +79,17 @@ class Db:
         if "insert into app.sla_notices" in sql:
             key = (p["t"], p["k"])
             new = key not in self.claims
+            if "who" in p:  # an unsent mail, no claim
+                if new or p["mine"]:
+                    self.claims.discard(key)
+                    self.unsent[key] = p
+                return None
             self.claims.add(key)
+            self.unsent.pop(key, None)
             return SimpleNamespace(first=lambda: (1,) if new else None)
+        if "tried_at is distinct from" in sql:
+            self.unsent = {k: m for k, m in self.unsent.items() if m["now"] == p["now"]}
+            return None
         if "delete from app.sla_notices" in sql:
             self.claims.discard((p["t"], p["k"]))
             return SimpleNamespace()
@@ -222,10 +235,23 @@ def test_a_held_cases_task_is_not_reminded() -> None:
 def test_a_failed_send_is_retried_next_pass() -> None:
     db = Db()
     soon = [task(due=due_in(hours=1))]
-    first, _ = run(db, soon, fail=[True])
+    first, _ = run(db, soon, fail=[False, True])
     assert first == Counter(remind_failed=1) and db.claims == set()
+    [mail] = db.unsent.values()  # the owner's list says so, for the one who hasn't got it (#472)
+    assert (mail["who"], mail["subject"]) == (["ben"], "Due soon: Check")
+    assert mail["why"] == "The mail service answered 500"
     second, _ = run(db, soon)
-    assert second == Counter(reminded=1) and len(db.claims) == 1
+    assert second == Counter(reminded=1) and len(db.claims) == 1 and db.unsent == {}
+
+
+def test_a_reminder_no_longer_tried_leaves_the_unsent_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = Db()
+    run(db, [task(due=due_in(hours=1))], fail=[True])
+    assert len(db.unsent) == 1
+    monkeypatch.setitem(globals(), "NOW", NOW + timedelta(minutes=5))
+    assert run(db, []) == (Counter(), []) and db.unsent == {}  # the step is done
 
 
 def test_recipients_are_the_assignee_else_the_candidate_groups_members() -> None:
@@ -240,8 +266,14 @@ def test_without_mail_the_event_is_emitted_and_the_email_waits() -> None:
     soon = [task(due=due_in(hours=3))]
     assert run(db, soon, mailed=False)[0] == Counter()
     assert list(db.events) == ["due_soon:t1:14400"] and db.claims == set()  # nothing claimed
+    [mail] = db.unsent.values()
+    assert (mail["who"], mail["why"]) == (["ana", "ben"], None)
     done, sent = run(db, soon)  # once mail is configured the reminder goes out, once
     assert done == Counter(reminded=1) and len(sent) == 2 and len(db.events) == 1
+    assert run(db, soon, mailed=False)[0] == Counter() and db.unsent == {}  # it went: it stays so
+    held = Db()  # a rehearsal's mail is never owed to anyone
+    run(held, soon, mailed=False, stage="rehearsal")
+    assert held.unsent == {}
 
 
 def test_each_task_is_reminded_by_the_windows_of_its_own_release(
@@ -318,3 +350,55 @@ def test_a_reminder_from_the_opening_needs_no_due(monkeypatch: pytest.MonkeyPatc
     got, sent = run(Db(), [opened])
     assert got == Counter(reminded=1) and sent[0]["subject"] == "Reminder: Check"
     assert run(Db(), [{**opened, "created": due_in(hours=-23)}])[0] == Counter()
+
+
+@pytest.mark.integration
+def test_an_unsent_reminder_is_in_the_owners_list_until_it_goes() -> None:
+    """The statements themselves (#472), as the worker's own role on the isolation client's vault,
+    and the list the console reads."""
+    where = f"localhost:{os.environ.get('PG_ISO_PORT', 5434)}/postgres"
+    password = os.environ.get("ZM_ISO_API_DB_PASSWORD", "zm-api-iso-local")
+    task_id = f"t-{uuid.uuid4().hex}"
+    to = f"{task_id}@x.test"
+
+    def a_pass(status: int | None, at: datetime = NOW, *, due: str = due_in(hours=1)) -> list[Any]:
+        """The unsent mails to `to` after a pass on a service that answers `status` (None: email
+        isn't set up)."""
+
+        async def go() -> list[Any]:
+            db = create_async_engine(f"postgresql+asyncpg://zm_api:{password}@{where}")
+            engine = Engine([task(id=task_id, due=due, assignee=str(user))])
+            client = SimpleNamespace(slug="p", stage="live")
+            ctx = SimpleNamespace(db=db, operaton=engine, client=client)
+            answer = httpx.Response(status or 200, json={"message": "No such domain"})
+            try:
+                async with httpx.AsyncClient(
+                    transport=httpx.MockTransport(lambda _: answer)
+                ) as mail:
+                    await reminders.send(ctx, mail if status else None, now=at)
+                async with db.connect() as conn:
+                    found = await conn.execute(outbox._UNSENT, {"off": status is None, "n": 200})
+                    return [(m.subject, m.send_error) for m in found if m.to == to]
+            finally:
+                await db.dispose()
+
+        return asyncio.run(go())
+
+    with psycopg.connect(f"postgresql://postgres:postgres@{where}", autocommit=True) as vault:
+        (user,) = vault.execute(
+            "insert into app.users (email, name, status) values (%s, 'Ana', 'active') returning id",
+            [to],
+        ).fetchone()  # type: ignore[misc]
+        try:
+            assert a_pass(None) == [("Due soon: Check", None)]
+            refused = [("Due soon: Check", "The mail service answered 403: No such domain")]
+            assert a_pass(403) == refused
+            assert a_pass(403, NOW + timedelta(minutes=5)) == refused
+            assert a_pass(200) == []
+            assert a_pass(None) == []  # it went: it is never owed again
+            vault.execute("delete from app.sla_notices where operaton_task_id = %s", [task_id])
+            assert a_pass(403) == refused
+            assert a_pass(403, NOW + timedelta(hours=2)) == []  # due by now: no longer tried
+        finally:
+            vault.execute("delete from app.sla_notices where operaton_task_id = %s", [task_id])
+            vault.execute("delete from app.users where id = %s", [user])

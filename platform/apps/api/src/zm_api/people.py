@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, delegation, org_moves, releases, secrets
+from zm_api import approvals, delegation, org_moves, outbox, releases, secrets
 from zm_api.auth import Membership, _sha, hash_password
 from zm_api.context import (
     ClientContext,
@@ -133,6 +133,10 @@ class InviteOut(UserOut):
     """`/invite/<token>` on the client app. It works once; inviting again kills it. Null for a
     rehearsal user (issue 358), who signs in with the client's test password at once."""
     invite_expires_at: datetime | None
+    emailed: bool | None
+    """The worker emails them the link too (issue 472). False while email isn't set up: the
+    inviter hands the link over. Null until the worker's first pass over this client has said
+    whether it is."""
 
 
 NO_STORE: dict[int | str, dict[str, Any]] = {
@@ -400,7 +404,16 @@ async def _set_roles(
         )
 
 
-async def invite(ctx: ClientContext, body: UserIn, *, admin: bool = False) -> InviteOut:
+async def invite(
+    ctx: ClientContext,
+    body: UserIn,
+    *,
+    admin: bool = False,
+    roles: list[str] | None = None,
+    renew: bool = True,
+    new_id: UUID | None = None,
+    by: UUID | None = None,
+) -> InviteOut:
     """An `invited` person with their memberships and a one-time invite, whose link goes back to
     the inviter and, sealed, to the worker to email. Someone invited who never accepted gets this
     name, these memberships if given (a client admin stays one) and a new invite in place of the
@@ -409,6 +422,10 @@ async def invite(ctx: ClientContext, body: UserIn, *, admin: bool = False) -> In
     `admin` is the owner's route: only it may invite or re-invite a client admin. Otherwise a
     client admin could renew another admin's pending invite and accept it as them (403). The
     answer is built before the commit, so a new link is never committed without being returned.
+    `roles` (a proposal the owner confirmed, issue 559) are set with the memberships. Without
+    `renew`, a pending invite is a 409 like anyone else here. `new_id`: the id of someone new, so
+    that whoever asked can tell later that this account is the one they made. `by`: the client admin
+    who invites.
 
     While the client is a rehearsal (issue 358) the person is created `active` and `rehearsal`, with
     the client's test password, mirrored into Operaton at once, and gets no invite or link.
@@ -416,20 +433,21 @@ async def invite(ctx: ClientContext, body: UserIn, *, admin: bool = False) -> In
     if ctx.client.stage == "releasing":  # the purge may have passed app.users already
         raise Conflict("The client is being released: add people once it is live")
     if ctx.client.stage == "rehearsal":
-        return await _rehearsal_user(ctx, body)
+        return await _rehearsal_user(ctx, body, roles, new_id)
     raw = token_bytes.token_urlsafe(32)
     token = f"{ctx.client.slug}.{raw}"
     async with ctx.db.begin() as conn:
         user_id = (
             await conn.execute(
                 text(
-                    "insert into app.users (email, name, is_client_admin) values (:e, :n, :a)"
+                    "insert into app.users (id, email, name, is_client_admin)"
+                    " values (coalesce(cast(:id as uuid), gen_random_uuid()), :e, :n, :a)"
                     " on conflict (email) do update set name = excluded.name,"
                     " is_client_admin = app.users.is_client_admin or excluded.is_client_admin"
-                    " where app.users.status = 'invited' and (:a or not app.users.is_client_admin)"
-                    " returning id"
+                    " where :renew and app.users.status = 'invited'"
+                    " and (:a or not app.users.is_client_admin) returning id"
                 ),
-                {"e": body.email, "n": body.name, "a": admin},
+                {"id": new_id, "e": body.email, "n": body.name, "a": admin, "renew": renew},
             )
         ).scalar_one_or_none()
         if user_id is None:
@@ -439,7 +457,7 @@ async def invite(ctx: ClientContext, body: UserIn, *, admin: bool = False) -> In
                     {"e": body.email},
                 )
             ).scalar()
-            if held_by_admin and not admin:
+            if held_by_admin and not admin and renew:
                 raise Forbidden("Only the platform owner can invite or re-invite a client admin")
             raise Conflict(
                 "Email taken",
@@ -447,6 +465,12 @@ async def invite(ctx: ClientContext, body: UserIn, *, admin: bool = False) -> In
             )
         if body.memberships is not None:
             await _set_memberships(conn, user_id, body.memberships)
+        if roles is not None:
+            await _set_roles(conn, user_id, roles)
+        if by is not None:
+            from zm_api import junk  # which imports this module
+
+            await junk.granted(ctx, conn, user_id, by)
         await conn.execute(text("delete from app.invites where user_id = :id"), {"id": user_id})
         expires_at = (
             await conn.execute(
@@ -458,23 +482,32 @@ async def invite(ctx: ClientContext, body: UserIn, *, admin: bool = False) -> In
             )
         ).scalar_one()
         person = (await _users(conn, "u.id = :id", id=user_id))[0]
+        missing = await outbox.missing_settings(conn)
         answer = InviteOut(
-            **person.model_dump(), invite_path=f"/invite/{token}", invite_expires_at=expires_at
+            **person.model_dump(),
+            invite_path=f"/invite/{token}",
+            invite_expires_at=expires_at,
+            emailed=None if missing is None else not missing,
         )
     return answer
 
 
-async def _rehearsal_user(ctx: ClientContext, body: UserIn) -> InviteOut:
+async def _rehearsal_user(
+    ctx: ClientContext,
+    body: UserIn,
+    roles: list[str] | None = None,
+    new_id: UUID | None = None,
+) -> InviteOut:
     password_hash = hash_password(rehearsal_password(ctx.client))
     async with ctx.db.begin() as conn:
         user_id = (
             await conn.execute(
                 text(
-                    "insert into app.users (email, name, status, rehearsal, password_hash)"
-                    " values (:e, :n, 'active', true, :p) on conflict (email) do nothing"
-                    " returning id"
+                    "insert into app.users (id, email, name, status, rehearsal, password_hash)"
+                    " values (coalesce(cast(:id as uuid), gen_random_uuid()), :e, :n, 'active',"
+                    " true, :p) on conflict (email) do nothing returning id"
                 ),
-                {"e": body.email, "n": body.name, "p": password_hash},
+                {"id": new_id, "e": body.email, "n": body.name, "p": password_hash},
             )
         ).scalar_one_or_none()
         if user_id is None:
@@ -484,9 +517,11 @@ async def _rehearsal_user(ctx: ClientContext, body: UserIn) -> InviteOut:
             )
         if body.memberships is not None:
             await _set_memberships(conn, user_id, body.memberships)
+        if roles is not None:
+            await _set_roles(conn, user_id, roles)
         await sync_user(ctx, user_id, conn)
         person = (await _users(conn, "u.id = :id", id=user_id))[0]
-    return InviteOut(**person.model_dump(), invite_path=None, invite_expires_at=None)
+    return InviteOut(**person.model_dump(), invite_path=None, invite_expires_at=None, emailed=False)
 
 
 def rehearsal_password(client: Client) -> str:
@@ -620,11 +655,13 @@ async def list_users(ctx: ClientCtx, status: Status | None = None) -> list[UserO
 
 
 @routes.post("/users", status_code=201, responses=NO_STORE)
-async def invite_user(body: UserIn, ctx: ClientCtx, response: Response) -> InviteOut:
+async def invite_user(
+    body: UserIn, ctx: ClientCtx, response: Response, me: Annotated[UUID, Depends(client_admin)]
+) -> InviteOut:
     """A new invite, or a new link for someone who never accepted (Resend invite). A client admin,
     pending or not, is the owner's to invite: 403."""
     response.headers["Cache-Control"] = "no-store"
-    return await invite(ctx, body)
+    return await invite(ctx, body, by=me)
 
 
 @routes.patch("/users/{user_id}")
@@ -632,7 +669,10 @@ async def update_user(
     user_id: UUID, body: UserPatch, ctx: ClientCtx, me: Annotated[UUID, Depends(client_admin)]
 ) -> UserOut:
     """New memberships and/or status, then the Operaton mirror. If Operaton fails (502) the change
-    is kept, and the reconciler finishes the mirror (`users.resync`), as does sending it again."""
+    is kept, and the reconciler finishes the mirror (`users.resync`), as does sending it again.
+    403 for a change that lets the client admin themselves delete cases for good (issue 556)."""
+    from zm_api import junk  # which imports this module
+
     if body.status == "deactivated" and user_id == me:
         raise Conflict("You can't deactivate yourself")
     async with ctx.db.begin() as conn:
@@ -658,10 +698,12 @@ async def update_user(
         )
         if found.first() is None:
             raise NotFound("No such person")
+        before = await junk.rights(conn, user_id)
         if body.memberships is not None:
             await _set_memberships(conn, user_id, body.memberships)
         if body.roles is not None or body.role_regions is not None:
             await _set_roles(conn, user_id, body.roles, body.role_regions)
+        await junk.granted(ctx, conn, user_id, me, before)
         if "reports_to" in body.model_fields_set:
             await _set_manager(conn, user_id, body.reports_to)
         if body.status == "deactivated":
@@ -683,6 +725,7 @@ async def update_user(
                 ),
                 {"id": user_id},
             )
+        await junk.lapse(conn, user_id)
     if body.status == "deactivated":
         # after the change (the last-admin rule may refuse it): sent again, this finishes the hand
         # over an engine failure interrupted

@@ -66,10 +66,11 @@ export function fileApi(
   };
 }
 
-/** The people a `user` field may pick, for one task or one flow's start form. */
-export function peopleLoader(api: ApiClient, slot: { task_id: string } | { flow: string }): NonNullable<ZmFormProps["loadPeople"]> {
-  return async (field) => {
-    const { data, response } = await api.GET("/app/fields/{field}/people", { params: { path: { field }, query: slot } });
+/** The people a `user` field may pick, for one task, one flow's start form, a request for missing details or a correction
+ * on a case; `typed` is what the form holds of the case's region (issue 508). */
+export function peopleLoader(api: ApiClient, slot: { task_id: string } | { flow: string } | { missing_details: string } | { case_code: string }): NonNullable<ZmFormProps["loadPeople"]> {
+  return async (field, typed) => {
+    const { data, response } = await api.GET("/app/fields/{field}/people", { params: { path: { field }, query: { ...slot, ...(typed?.length ? { typed } : {}) } } });
     if (!data) throw new Error(`GET /app/fields/${field}/people answered ${response.status}`);
     return data;
   };
@@ -83,6 +84,16 @@ export function picksLoader(api: ApiClient, formKey: string, taskId?: string): N
       params: { path: { form_key: formKey, field }, query: { q, ...(cursor ? { cursor } : {}), ...(taskId ? { task_id: taskId } : {}) } },
     });
     if (!data) throw new Error(`GET /app/lookups/${formKey}/${field} answered ${response.status}`);
+    return data;
+  };
+}
+
+/** Whether another case holds a unique value on a form being filled (issue 481): a flow's start form, a task, or a request
+ * for missing details. */
+export function uniqueChecker(api: ApiClient, slot: { task_id: string } | { flow: string } | { missing_details: string }): NonNullable<ZmFormProps["checkUnique"]> {
+  return async (values) => {
+    const { data, response } = await api.POST("/app/unique-check", { body: { ...slot, values } });
+    if (!data) throw new Error(`POST /app/unique-check answered ${response.status}`);
     return data;
   };
 }

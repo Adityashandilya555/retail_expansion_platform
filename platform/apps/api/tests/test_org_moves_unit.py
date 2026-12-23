@@ -551,7 +551,7 @@ def publishing(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     state["ctx"] = SimpleNamespace(
         db=PublishDb(),
         operaton=Deployer(),
-        client=SimpleNamespace(slug="pilot-local", id=uuid.uuid4()),
+        client=SimpleNamespace(slug="pilot-local", id=uuid.uuid4(), stage="live"),
     )
     return state
 
@@ -575,6 +575,19 @@ def test_a_draft_whose_only_change_is_its_moves_is_refused(publishing: dict[str,
     with pytest.raises(Conflict, match="org moves"):
         asyncio.run(publish.publish(publishing["ctx"], Platform(), None))  # type: ignore[arg-type]
     assert publishing["calls"] == []
+
+
+def test_a_change_that_makes_no_new_version_is_said_not_to_be_live(
+    publishing: dict[str, Any],
+) -> None:
+    """Review of #579: the diff promised it, so Publish may not just say that nothing changed."""
+    publishing["draft"]["org"]["moves"] = []
+    publishing["existing"] = release_row(1, matrix_retail())
+    same = asyncio.run(publish.publish(publishing["ctx"], Platform(), None))  # type: ignore[arg-type]
+    assert not same.created and not any(w.startswith("Not live") for w in same.warnings)
+    publishing["draft"]["flows"][0]["reassign"] = {"by": "same_or_above"}
+    told = asyncio.run(publish.publish(publishing["ctx"], Platform(), None))  # type: ignore[arg-type]
+    assert not told.created and told.warnings[0].startswith("Not live: v1 stays as it was")
 
 
 def test_a_move_with_nowhere_to_go_stops_publish_before_anything_deploys(
