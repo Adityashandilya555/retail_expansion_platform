@@ -45,7 +45,8 @@ def test_only_those_named_delete_a_client_admin_included() -> None:
     assert junk.may_delete(above, "f", person(bd=3))
     assert not junk.may_delete(above, "f", person(bd=1))
     assert not junk.may_delete(wf, "f", person(admin=True))  # `cfo` only as someone's cover
-    assert archives.ever(wf, person(held={"cfo"})) and not archives.ever(wf, person(bd=1))
+    flows = [("f", wf)]
+    assert archives.ever(flows, person(held={"cfo"})) and not archives.ever(flows, person(bd=1))
 
 
 def test_nobody_gives_themselves_the_right_to_delete(

@@ -755,7 +755,10 @@ async def listed(ctx: ClientContext, user_id: UUID) -> tuple[list[JunkedOut], bo
     async with ctx.db.connect() as conn:
         who = await archives.actor(conn, user_id)
         live = await releases.active_release(conn)
-    if live is None or not archives.ever(live.workflow, who):
+        ever = live is not None and archives.ever(
+            await archives.every_rule(conn, live.workflow), who
+        )
+    if live is None or not ever:
         return [], False
     rows, more = await cases.list_cases(ctx, user_id, archived=True, junked=True)
     codes = [r.code for r in rows]

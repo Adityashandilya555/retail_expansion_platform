@@ -366,7 +366,12 @@ def vault(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 
     monkeypatch.setattr(releases, "active_release", active)
     monkeypatch.setattr(tasks, "person", person)
+
+    async def rules(_conn: Any, _live: Any) -> list[Any]:
+        return []
+
     monkeypatch.setattr(archives, "actor", nobody)
+    monkeypatch.setattr(archives, "every_rule", rules)
     return state
 
 
