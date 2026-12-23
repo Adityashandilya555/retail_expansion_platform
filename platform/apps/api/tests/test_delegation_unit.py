@@ -592,11 +592,12 @@ def test_the_task_shows_its_delegation_to_the_two_people_in_it() -> None:
         resolved_at=when,
         name="Bob",
         fields=["note"],
+        kind="away",
     )
     db = Db({"from app.task_delegations d": [row]})
     ctx = ctx_of(db, Engine())
     found = run(delegation.for_task(ctx, ASHA, "t1"))
-    assert found == delegation.Delegation("Bob", {"note": "ok"}, when, ["note"])
+    assert found == delegation.Delegation("Bob", {"note": "ok"}, when, ["note"], "away")
     assert run(delegation.for_task(ctx, BOB, "t1")) == found
     assert run(delegation.for_task(ctx, CAT, "t1")) is None  # anyone else
     assert run(delegation.for_task(ctx_of(Db(), Engine()), ASHA, "t1")) is None

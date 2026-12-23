@@ -31,7 +31,9 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
   const draft = t.draft ?? null;
   const holds = t.editable && t.task.assignee !== null;
   const waiting = draft !== null && !draft.visible; // saved answers taking the step opens: nothing to fill over them
-  const asked = holds && t.delegation?.resolved_at === null ? t.delegation : null; // I am the colleague
+  // I am the colleague asked to help; a cover for someone away does the whole step
+  const asked = holds && t.delegation?.resolved_at === null && t.delegation.kind !== "away" ? t.delegation : null;
+  const mine = Object.entries(draft?.fields ?? {}).flatMap(([k, f]) => (f.by === t.task.assignee ? [k] : []));
   const [state, setState] = useState("");
   const [saver] = useState(() => {
     const send = async (values: Record<string, unknown>, version: number): Promise<SaveResult> => {
@@ -115,7 +117,7 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
         onChange={(values, before) => saver.change(values, before)}
         onSubmit={submit}
         approval={t.approval ? { reasons: t.approval.reasons } : undefined}
-        partial={asked ? { only: asked.fields } : undefined}
+        partial={asked ? { only: asked.fields, mine } : undefined}
         submitLabel={asked ? "Send your answer" : undefined}
       />
     </Stack>

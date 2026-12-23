@@ -156,6 +156,8 @@ class DelegationOut(_Model):
     resolved_at: datetime | None
     fields: list[str] | None = None
     """The fields they were asked for (issue 554); null: any."""
+    kind: str = "ask"
+    """`away`: a cover, who does the whole step, its decision too; else asked to help."""
     filled: list[str] = []
     """The labels of what they filled in."""
     missing: list[str] = []

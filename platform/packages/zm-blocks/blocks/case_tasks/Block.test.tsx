@@ -597,6 +597,16 @@ test("a colleague sends part of the form back, with nothing required of them", a
   expect(await screen.findByText("Your answers went back to the person who asked.")).toBeDefined();
 });
 
+test("a cover for someone away has the step's own buttons", async () => {
+  const cover = { by_name: "Me", values: null, resolved_at: null, fields: null, kind: "away", filled: [], missing: [] };
+  drawPage(tasksPage, {
+    path: open,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/tasks/t-dd": () => dd({ delegation: cover }, { assignee: "u-me" }) },
+  });
+  expect(await screen.findByRole("button", { name: "Submit" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Send your answer" })).toBeNull();
+});
+
 test("Ask a colleague says when it can't list them", async () => {
   drawPage(tasksPage, {
     path: open,

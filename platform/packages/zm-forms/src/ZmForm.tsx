@@ -50,8 +50,8 @@ export type ZmFormProps = {
   /** The submit button's label (default "Submit"); an approval step's buttons are its outcomes. */
   submitLabel?: string;
   /** A colleague's answer (issue 554), which may be part of the form: no field is required and the decision isn't theirs;
-   * with `only`, the other fields are read-only. */
-  partial?: { only?: string[] | null };
+   * with `only`, the other fields are read-only. Only what they changed, or saved before (`mine`), is checked and sent. */
+  partial?: { only?: string[] | null; mine?: string[] };
 };
 
 export type Person = { id: string; name: string; email: string };
@@ -438,7 +438,13 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
       }
       for (const [k, v] of Object.entries(data)) if (v === undefined) Reflect.deleteProperty(data, k);
       setFormLevel([]);
-      const errors = formErrors(schema, data, undefined, !!partial);
+      let errors = formErrors(schema, data, undefined, !!partial);
+      if (partial) {
+        // the rest is the owner's, perhaps half typed
+        const own = (k: string) => !!partial.mine?.includes(k) || JSON.stringify(data[k]) !== JSON.stringify(values[k]);
+        errors = errors.filter((e) => own(e.path.split("/")[1] ?? ""));
+        for (const k of Object.keys(data)) if (!own(k)) Reflect.deleteProperty(data, k);
+      }
       if (errors.length) return showErrors(errors);
       setPending(outcome ?? "submit");
       const server = await (reason === undefined ? onSubmit(data) : onSubmit(data, { reason }));

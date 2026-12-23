@@ -806,6 +806,21 @@ describe("a colleague's part of the form (issue 554)", () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ rent: 9 }));
   });
 
+  test("what the owner left half done is neither checked nor sent", async () => {
+    const values = { name: "Site 4", rent: 11 }; // over the limit
+    const { onSubmit, user } = renderForm({ schema, values, partial: {}, submitLabel: "Send your answer" });
+    await user.type(screen.getByLabelText("Name"), "B");
+    await user.click(screen.getByRole("button", { name: "Send your answer" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ name: "Site 4B" }));
+  });
+
+  test("what they saved before is still theirs", async () => {
+    const values = { name: "Site 4", rent: 9 };
+    const { onSubmit, user } = renderForm({ schema, values, partial: { mine: ["rent"] }, submitLabel: "Send your answer" });
+    await user.click(screen.getByRole("button", { name: "Send your answer" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ rent: 9 }));
+  });
+
   test("asked for one field, the others are read-only", () => {
     renderForm({ schema, partial: { only: ["rent"] } });
     expect(screen.getByLabelText("Name").hasAttribute("readonly")).toBe(true);

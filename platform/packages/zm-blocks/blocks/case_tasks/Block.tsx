@@ -140,7 +140,7 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
   const names = (keys: string[]) => keys.map((k) => props[k]?.title ?? k).join(", ");
   const held = detail.editable && detail.task.assignee !== null;
   const delegation = detail.delegation ?? null;
-  const asked = held && delegation !== null && delegation.resolved_at === null; // I am the colleague
+  const asked = held && delegation !== null && delegation.resolved_at === null && delegation.kind !== "away"; // I am the colleague
   const colleagues = useQuery({
     queryKey: ["app", "task", id, "colleagues"],
     enabled: asking,

@@ -63,11 +63,12 @@ def ask(monkeypatch: pytest.MonkeyPatch, people: dict) -> Any:  # noqa: F811
         saved: dict[str, Any] | None = None,
         fields: list[str] | None = None,
         comment: str | None = None,
+        mine: set[str] | None = None,
     ) -> tuple[Any, Any]:
         draft: dict[str, Any] = {}
 
-        async def saved_values(conn: Any, v: Any) -> dict[str, Any]:
-            return dict(saved or {})
+        async def saved_values(conn: Any, v: Any, uid: Any) -> tuple[dict[str, Any], set[str]]:
+            return dict(saved or {}), mine or set()
 
         async def add_answer(conn: Any, v: Any, uid: Any, sent: dict[str, Any]) -> dict[str, Any]:
             draft.update(sent)
@@ -113,6 +114,14 @@ def test_the_owners_saved_answers_are_neither_checked_nor_sent_back(ask: Any) ->
         {"rent": 5},
         {"rent": 5},
     )
+
+
+def test_the_owners_mistake_sent_back_as_it_was_blocks_nothing(ask: Any) -> None:
+    half = {"deposit": "half typed"}
+    assert ask({"rent": 5, **half}, saved=half)[0] == {"rent": 5}
+    with pytest.raises(FormInvalid):  # the colleague's own is checked
+        ask({"rent": 5, **half}, saved=half, mine={"deposit"})
+    assert ask({"rent": 5}, saved={"rent": 5}, mine={"rent"})[0] == {"rent": 5}
 
 
 def test_only_the_fields_asked_for_count(ask: Any) -> None:

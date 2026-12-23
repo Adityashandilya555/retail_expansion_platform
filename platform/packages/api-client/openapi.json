@@ -3545,6 +3545,12 @@
             "title": "Filled",
             "type": "array"
           },
+          "kind": {
+            "default": "ask",
+            "description": "`away`: a cover, who does the whole step, its decision too; else asked to help.",
+            "title": "Kind",
+            "type": "string"
+          },
           "missing": {
             "default": [],
             "description": "Once they answered: the labels of the fields the step still needs before its submit.",

@@ -371,12 +371,14 @@ async def submit_as_delegate(
             await _resolved(conn, waiting.id)
         return None
     async with ctx.db.connect() as conn:
-        known = await step_drafts.saved_values(conn, view)
+        known, mine = await step_drafts.saved_values(conn, view, user_id)
     said = f"{view.form_key}_comment"  # a word to the owner, who decides
     sent = {
         k: v
         for k, v in values.items()
-        if not tasks.blank(v) and (waiting.fields is None or k in (*waiting.fields, said))
+        if not tasks.blank(v)
+        and (waiting.fields is None or k in (*waiting.fields, said))
+        and (k in mine or known.get(k) != v)  # else the owner's, sent back as it was
     }
     sent.pop(f"{view.form_key}_outcome", None)
     if comment:
@@ -416,6 +418,8 @@ class Delegation:
     resolved_at: datetime | None
     fields: list[str] | None = None
     """The fields they were asked for (issue 554); None: any."""
+    kind: str = "ask"
+    """`away`: a cover, who does the whole step (#177); else a colleague asked to help."""
 
 
 async def for_task(ctx: ClientContext, user_id: UUID, task_id: str) -> Delegation | None:
@@ -425,8 +429,8 @@ async def for_task(ctx: ClientContext, user_id: UUID, task_id: str) -> Delegatio
         row = (
             await conn.execute(
                 text(
-                    "select d.owner, d.delegate, d.values, d.resolved_at, d.fields, u.name from"
-                    " app.task_delegations d left join app.users u on u.id = d.delegate"
+                    "select d.owner, d.delegate, d.values, d.resolved_at, d.fields, d.kind,"
+                    " u.name from app.task_delegations d left join app.users u on u.id = d.delegate"
                     " where d.operaton_task_id = :t order by d.id desc limit 1"
                 ),
                 {"t": task_id},
@@ -435,7 +439,7 @@ async def for_task(ctx: ClientContext, user_id: UUID, task_id: str) -> Delegatio
     if row is None or user_id not in (row.owner, row.delegate):
         return None
     name = row.name or tasks.UNKNOWN_PERSON
-    return Delegation(name, row.values, row.resolved_at, row.fields)
+    return Delegation(name, row.values, row.resolved_at, row.fields, row.kind)
 
 
 # --- out of office -----------------------------------------------------------------------------

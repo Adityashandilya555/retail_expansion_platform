@@ -5268,6 +5268,12 @@ export interface components {
              */
             filled: string[];
             /**
+             * Kind
+             * @description `away`: a cover, who does the whole step, its decision too; else asked to help.
+             * @default ask
+             */
+            kind: string;
+            /**
              * Missing
              * @description Once they answered: the labels of the fields the step still needs before its submit.
              * @default []
