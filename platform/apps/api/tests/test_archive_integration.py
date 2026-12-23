@@ -33,7 +33,7 @@ from zm_api import (
     tasks,
     uniques,
 )
-from zm_api.errors import Conflict
+from zm_api.errors import Conflict, NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, OperatonError
 from zm_api.publish import publish
@@ -56,7 +56,7 @@ AWAY = timedelta(days=10)
 
 def workflow(**controls: Any) -> dict[str, Any]:
     unique, scope = controls.pop("unique", None), controls.pop("scope", "all")
-    sla = controls.pop("sla", None)
+    sla, beside = controls.pop("sla", None), controls.pop("beside", [])
     visit = {
         "id": "visit",
         "name": "Visit",
@@ -73,6 +73,7 @@ def workflow(**controls: Any) -> dict[str, Any]:
         [
             {"key": "checks", "tasks": [visit], "sla_days": 5},
             {"key": "legal", "after": ["checks"], "tasks": [sign]},
+            *beside,
         ],
         "AR-{seq:4}",
     )
@@ -89,6 +90,7 @@ def workflow(**controls: Any) -> dict[str, Any]:
             "fields": {
                 "site_name": {"type": "text", "label": "Site name", "required": True},
                 "lease_start": {"type": "date", "label": "Lease start"},
+                "plan": {"type": "document", "label": "Plan"},
             },
             "forms": {
                 "start": {
@@ -96,7 +98,11 @@ def workflow(**controls: Any) -> dict[str, Any]:
                         {
                             "key": "s",
                             "title": "Site",
-                            "rows": [[{"field": "site_name"}], [{"field": "lease_start"}]],
+                            "rows": [
+                                [{"field": "site_name"}],
+                                [{"field": "lease_start"}],
+                                [{"field": "plan"}],
+                            ],
                         }
                     ]
                 }
@@ -497,6 +503,67 @@ def test_a_held_case_comes_back_on_hold_with_its_dates(world: World) -> None:
     with engine_client("qsr") as op:
         found = op.get("process-instance", params={"businessKey": code}).json()
     assert found and all(i["suspended"] for i in found)
+
+
+@pytest.mark.parametrize("again", [False, True])
+def test_a_held_case_waits_on_through_a_date_that_passed(
+    world: World, monkeypatch: pytest.MonkeyPatch, again: bool
+) -> None:
+    """The date came while the case was away: it is still on hold, so its wait isn't over, not even
+    in the moment the restore wakes it. The same for a restore tried `again`."""
+    wait = {"id": "until", "name": "Until the lease", "wait": {"until": "lease_start"}}
+    opened = {"id": "opened", "name": "Open up", "performer": EXEC}
+    beside = [{"key": "lease", "department": "bd", "name": "Lease", "tasks": [wait, opened]}]
+    live(world, **OPEN, hold={"who": [{"department": "bd", "level": 2}]}, beside=beside)
+    day = f"{datetime.now(UTC) + timedelta(days=5):%Y-%m-%d}"
+    values = {"site_name": uuid.uuid4().hex, "lease_start": day}
+    body = {"flow": "launch", "values": values}
+    code = world.call("asha", "POST", "/app/cases", 201, json=body)["code"]
+    assert eventually(lambda: world.names(code) == ["Visit"] and len(timers(code)) == 2)
+    world.call("head", "POST", f"/app/cases/{code}/hold", json=WHY)
+    archive(world, code)
+    ten_days_pass(code)
+    passed = max(timers(code))  # the step's own deadline passed before it
+    assert passed < datetime.now(UTC)
+    awake: list[datetime] = []
+    real = OperatonClient.set_task_due
+
+    async def noted(self: Any, *args: Any) -> Any:
+        awake.append(min(timers(code)))
+        if again and len(awake) == 1:
+            raise OperatonError("due", None, None)
+        return await real(self, *args)
+
+    monkeypatch.setattr(OperatonClient, "set_task_due", noted)
+    if again:
+        restore(world, code, 502)
+    restore(world, code)
+    assert awake and all(at > datetime.now(UTC) for at in awake)
+    assert passed in timers(code) and len(timers(code)) == 2
+    assert world.detail(code)["on_hold"] is True and world.names(code) == ["Visit"]
+
+
+def test_a_requested_document_can_be_uploaded_unless_the_case_is_archived(world: World) -> None:
+    code = started(world)
+    [(asked,)] = vault_sql(
+        "qsr",
+        "insert into app.missing_details (case_id, flow, step, fields, release_version)"
+        " select id, flow_key, %s, array['plan'], release_version from app.cases"
+        " where code = %s returning id",
+        missing_details.START,
+        code,
+    )
+
+    def slot() -> files.Slot:
+        boss = world.users["boss"]
+        return asyncio.run(
+            in_vault(world, lambda ctx: files.missing_slot(ctx, boss, asked, "plan"))
+        )
+
+    assert slot().prefix == f"cases/{code}/{missing_details.START}/plan"
+    vault_sql("qsr", "update app.cases set archived_at = now() where code = %s", code)
+    with pytest.raises(NotFound):
+        slot()
 
 
 def test_a_failed_archive_or_restore_leaves_the_case_as_it_was(
