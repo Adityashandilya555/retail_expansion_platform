@@ -549,7 +549,8 @@ class Gate:
 @asynccontextmanager
 async def release_gate(ctx: ClientContext) -> AsyncIterator[Gate]:
     """Checks the published release, 422 when one stops it, and holds Publish off until the caller
-    has set the client's stage: another release can't slip in between unchecked. Its caller knows
+    has set the client's stage: another release can't slip in between unchecked. It asks the engine
+    while it holds, so a slow one makes a Publish wait, as another Publish does. Its caller knows
     the client is in rehearsal; a `ctx` a moment old must not skip what only going live asks."""
     ctx = replace(ctx, client=replace(ctx.client, stage="rehearsal"))
     async with ctx.db.begin() as conn:
