@@ -11,6 +11,7 @@ import urllib.parse
 import uuid
 from collections import Counter
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -18,6 +19,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from zm_api import archives, cases, comments, endings, files, kpis, tasks, uniques
 from zm_api.errors import Conflict
@@ -408,6 +410,23 @@ def test_a_deadline_on_a_real_date_stays_where_it_is(world: World) -> None:
     assert datetime.fromisoformat(task["due"]) == soon_at - timedelta(days=1)
     now_aged, now_soon = sorted(timers(code))
     assert now_soon == soon_at and near(now_aged, timedelta(days=2))
+
+
+def test_a_restore_needs_one_connection(world: World) -> None:
+    """Else five at once take the client's whole pool, and each waits for a sixth."""
+    live(world, **OPEN)
+    code = started(world)
+    archive(world, code)
+
+    async def run(ctx: Any) -> None:
+        one = create_async_engine(ctx.db.url, pool_size=1, max_overflow=0, pool_timeout=3)
+        try:
+            await archives.restore_case(replace(ctx, db=one), code, None, by=None)
+        finally:
+            await one.dispose()
+
+    asyncio.run(in_vault(world, run))
+    assert world.names(code) == ["Visit"]
 
 
 def test_files_stay_with_the_case_and_none_is_added_while_it_is_away(world: World) -> None:

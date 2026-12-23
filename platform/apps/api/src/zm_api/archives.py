@@ -281,6 +281,7 @@ async def restore_case(
     """Bring the case back as it was, without a permission check. A failure after it was woken
     pauses it again."""
     woken: tasks.Case | None = None
+    await _write_down(ctx, code)
     try:
         async with uniques.said(ctx, by, (), "/code"), ctx.db.begin() as conn:
             case = await endings.locked(conn, code)
@@ -288,11 +289,7 @@ async def restore_case(
                 raise Conflict("The case isn't archived")
             status = await uniques.ending(conn, case.id)
             await uniques.recheck(conn, case.id, status)
-            state = (
-                await conn.execute(
-                    text("select archive_state from app.cases where id = :c"), {"c": case.id}
-                )
-            ).scalar_one()
+            state = await _state(conn, code)
             if state is not None:
                 woken = case
                 await _wake(ctx, conn, case, state, datetime.now(UTC))
@@ -366,20 +363,16 @@ def dated(workflow: Mapping[str, Any]) -> set[str]:
     return found
 
 
-async def _wake(
+async def _moves(
     ctx: ClientContext,
     conn: AsyncConnection,
     case: tasks.Case,
     state: Mapping[str, Any],
     now: datetime,
-) -> None:
-    """The paused case runs on, each due date later by the time it was away. Its timers move while
-    it is still paused, so none fires for that time; a task takes a new date only once awake."""
-    engine, main, archived = ctx.operaton, case.process_instance_id, case.archived_at
-    assert archived is not None
-    instances = await engine.find_instances({"businessKey": case.code})
-    if not any(i["id"] == main for i in instances):
-        return  # an owner ended it meanwhile
+) -> tuple[dict[str, datetime], dict[str, datetime], list[str]]:
+    """Where the restore puts each timer and each task's due date, and the timers the worker
+    works out again."""
+    assert (archived := case.archived_at) is not None
     workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
     real = dated(workflow)
     jobs: dict[str, datetime] = {}
@@ -404,7 +397,24 @@ async def _wake(
         if t["taskDefinitionKey"] not in real
         and (due := moved(state["tasks"].get(t["id"]), t.get("due"), t["created"], archived, now))
     }
-    await _write_down(ctx, case, state, jobs, dues, now)
+    return jobs, dues, anew
+
+
+async def _wake(
+    ctx: ClientContext,
+    conn: AsyncConnection,
+    case: tasks.Case,
+    state: Mapping[str, Any],
+    now: datetime,
+) -> None:
+    """The paused case runs on, each due date later by the time it was away. Its timers move while
+    it is still paused, so none fires for that time; a task takes a new date only once awake."""
+    engine, main, archived = ctx.operaton, case.process_instance_id, case.archived_at
+    assert archived is not None
+    instances = await engine.find_instances({"businessKey": case.code})
+    if not any(i["id"] == main for i in instances):
+        return  # an owner ended it meanwhile
+    jobs, dues, anew = await _moves(ctx, conn, case, state, now)
     held = bool(state["held"])
     # on hold before: awake only while its tasks take their dates, with no timer due in between
     parked = {k: max(d, now + PARKED) for k, d in jobs.items()} if held and dues else jobs
@@ -423,30 +433,36 @@ async def _wake(
             await _set_job(ctx, job, due)
 
 
-async def _write_down(
-    ctx: ClientContext,
-    case: tasks.Case,
-    state: Mapping[str, Any],
-    jobs: Mapping[str, datetime],
-    dues: Mapping[str, datetime],
-    now: datetime,
-) -> None:
-    """Where each date that is about to move starts from, saved on its own: a date the archive
-    couldn't write down (a timer made or first set since) is read from the engine only once, or a
-    restore tried again would move it twice."""
-    assert case.archived_at is not None
-    away = max(now - case.archived_at, timedelta(0))
-    starts = {
-        kind: {**state[kind], **{k: (at - away).isoformat() for k, at in found.items()}}
-        for kind, found in (("jobs", jobs), ("tasks", dues))
-    }
+async def _write_down(ctx: ClientContext, code: str) -> None:
+    """Where each date the restore moves starts from, saved before the first one moves: a date the
+    archive couldn't write down (a timer made or first set since) is read from the engine only
+    once, or a restore tried again would move it twice. A transaction of its own, over before the
+    restore's begins: one connection at a time."""
     async with ctx.db.begin() as conn:
+        case, state = await endings.locked(conn, code), await _state(conn, code)
+        if case.archived_at is None or state is None:
+            return
+        now = datetime.now(UTC)
+        jobs, dues, _ = await _moves(ctx, conn, case, state, now)
+        away = max(now - case.archived_at, timedelta(0))
+        starts = {
+            kind: {**state[kind], **{k: (at - away).isoformat() for k, at in found.items()}}
+            for kind, found in (("jobs", jobs), ("tasks", dues))
+        }
         await conn.execute(
             text("update app.cases set archive_state = :s where id = :c").bindparams(
                 bindparam("s", type_=JSONB)
             ),
             {"s": {**state, **starts}, "c": case.id},
         )
+
+
+async def _state(conn: AsyncConnection, code: str) -> Mapping[str, Any] | None:
+    """What an archive wrote down of a case that ran; None for one that had ended."""
+    found = await conn.execute(
+        text("select archive_state from app.cases where code = :c"), {"c": code}
+    )
+    return found.scalar_one()
 
 
 async def _running(ctx: ClientContext, code: str) -> list[Json]:
