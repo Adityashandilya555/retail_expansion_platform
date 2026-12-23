@@ -555,7 +555,8 @@ class UniqueRuleIn(_Args):
     """Which other cases still hold their value (`closed`: rejected or closed in a stage); null =
     all: only a case deleted for good gives it back."""
     match: Literal["exact", "normalised"] | None = None
-    """null = `normalised`: capitals, spaces and punctuation don't count ("CA-101" = "ca 101")."""
+    """null = `normalised`: capitals, spaces and punctuation don't count ("CA-101" = "ca 101"), but
+    two numbers next to each other stay apart ("CA 10-1" is not "CA 101")."""
     on_clash: Literal["refuse", "warn"] | None = None
     """null = `refuse`. `warn`: the case goes on, and its next approver must accept the clash with
     a reason (needs an approval after the field is filled)."""
@@ -3022,16 +3023,22 @@ def apply_batch(doc: Doc, a: Batch) -> Patch:
     return [x for _, _, patch, _ in steps for x in patch]
 
 
+TAKES_AWAY = ("remove_", "set_levels", "renumber_levels", "move_department")
+"""Tools whose change chip a batch keeps: its label is the agent's own words."""
+
+
 def explain_batch(doc: Doc, a: Batch) -> str:
-    """Each op's own explanation, taken on the working copy just before its edit. A failing op
-    stops the walk; apply_batch reports the error."""
+    """What the batch takes away, in the words each op has on its own, and each op's own
+    explanation, both read on the working copy just before its edit. A failing op stops the walk;
+    apply_batch reports the error."""
     notes = []
     try:
-        for op, work, _, _ in _batch_steps(doc, a):
-            if op.tool.explain is not None:
-                with _named_by(op.who):
-                    if said := op.tool.explain(work, op.args):
-                        notes.append(f"{op.who}: {said}")
+        for given, (op, work, _, _) in zip(a.ops, _batch_steps(doc, a), strict=False):
+            with _named_by(op.who):
+                if given.tool.startswith(TAKES_AWAY):
+                    notes.append(op.tool.summary(_named(work, op.args)))
+                if op.tool.explain is not None and (said := op.tool.explain(work, op.args)):
+                    notes.append(f"{op.who}: {said}")
     except ApiError:
         pass
     return "; ".join(notes)

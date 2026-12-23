@@ -3146,6 +3146,17 @@ def test_a_batch_keeps_each_ops_explanation(held: SimpleNamespace) -> None:
     assert "nso_comms" in result["summary"]
 
 
+def test_a_batch_logs_what_it_removes_not_only_the_agents_label(held: SimpleNamespace) -> None:
+    """The owner reads the history: "Set up org" alone would hide a removed field or level."""
+    undoable(held)
+    assert call(held, "apply_batch", batch(add_fields(1, 9)))["ok"]
+    gone = {"tool": "remove_field", "args": {"key": "extra_9"}}
+    result = call(held, "apply_batch", batch([*add_fields(1), gone], "Set up org"))
+    assert result["ok"], result
+    # what only adds stays under the label
+    assert result["summary"] == held.log[1]["summary"] == "Set up org (Hid field: extra_9)"
+
+
 def test_a_batch_of_36_add_fields_is_one_change_and_one_undo_restores_the_draft(
     held: SimpleNamespace,
 ) -> None:
