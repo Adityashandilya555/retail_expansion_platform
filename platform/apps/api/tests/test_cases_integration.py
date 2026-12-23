@@ -562,7 +562,9 @@ def test_the_feed_is_the_newest_events_of_the_cases_the_user_may_see(world: Worl
     """S3-40: across cases, newest first, by each case's own release; never a value, and never a
     case outside the user's scope."""
     feed = world.get("mgr", "/app/activity", limit=50)
-    assert [e["at"] for e in feed] == sorted((e["at"] for e in feed), reverse=True)
+    # as times: a whole second has no fraction, which sorts otherwise as text
+    times = [datetime.fromisoformat(e["at"]) for e in feed]
+    assert times == sorted(times, reverse=True)
     assert {e["case_code"] for e in feed} == set(world.codes.values())
     a = [e for e in feed if e["case_code"] == world.codes["A"]]
     assert (a[-1]["kind"], a[-1]["by_name"]) == ("created", "Bd2")

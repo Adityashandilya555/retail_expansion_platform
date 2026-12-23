@@ -7,8 +7,8 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "flow": { "type": "string" },
-      "image": { "type": "string" },
+      "flow": { "type": "string", "x-zm-holds": "flow" },
+      "image": { "type": "string", "x-zm-holds": "image" },
       "summary": { "enum": ["tasks", "none"] },
       "tiles": {
         "type": "array",
@@ -19,9 +19,9 @@
           "required": ["kind"],
           "properties": {
             "kind": { "enum": ["open_cases", "in_stage", "awaiting_me", "overdue", "done", "kpi"] },
-            "stage": { "type": "string" },
-            "label": { "type": "string" },
-            "kpi": { "type": "string" }
+            "stage": { "type": "string", "x-zm-holds": "stage" },
+            "label": { "type": "string", "x-zm-holds": "text" },
+            "kpi": { "type": "string", "x-zm-holds": "kpi" }
           },
           "allOf": [
             { "if": { "properties": { "kind": { "const": "in_stage" } } }, "then": { "required": ["stage"] } },

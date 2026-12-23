@@ -7,7 +7,8 @@ turns:
 - 'Keep the blank template. Set up purchase requests: someone in a store asks for an item, it gets
   approved, then Procurement orders it.'
 expect:
-- reply: (?i)approv
-- reply: (?i)(level|department)
-- reply: (?s)\?.*\?
+# issue 229: part by part, so what a request is comes before who approves it
+- reply: (?i)(item|request|case)
+- reply: (?i)(same|share|unique|duplicate|two )
+- reply: (?s)\?
 unchanged: true

@@ -204,7 +204,7 @@ async def listed(ctx: ClientContext, user_id: UUID, unread: bool = False) -> lis
                 "select n.id, n.title, n.link, c.code as case_code, n.created_at as at,"
                 " n.read_at is not null as read from app.notifications n"
                 " join app.cases c on c.id = n.case_id"
-                " where n.user_id = :u and n.channel = 'in_app'"
+                " where n.user_id = :u and n.channel = 'in_app' and c.archived_at is null"
                 " and (not :unread or n.read_at is null)"
                 " order by n.created_at desc, n.id desc limit :n"
             ),
@@ -218,8 +218,9 @@ async def unread_count(ctx: ClientContext, user_id: UUID) -> int:
         return (
             await conn.execute(
                 text(
-                    "select count(*) from app.notifications where user_id = :u"
-                    " and channel = 'in_app' and read_at is null"
+                    "select count(*) from app.notifications n join app.cases c on c.id = n.case_id"
+                    " where n.user_id = :u and n.channel = 'in_app' and n.read_at is null"
+                    " and c.archived_at is null"
                 ),
                 {"u": user_id},
             )

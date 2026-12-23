@@ -4,7 +4,7 @@
 #   pg-iso         second client vault for isolation tests (qsr-local) :5434
 #   operaton-pilot pilot client's engine -> Supabase CLI Postgres       :8080
 #   operaton-iso   isolation client's engine -> pg-iso                   :8081
-#   operaton-sandbox  drafts tried before Publish (#226) -> pg-sandbox    :8082
+#   operaton-sandbox  drafts tried before Publish (#226), in memory    :8082
 #   api, worker    platform API (:8000) and worker
 # Host ports can be moved if taken locally: API_PORT, OPERATON_PILOT_PORT, OPERATON_ISO_PORT,
 # OPERATON_SANDBOX_PORT, PG_PLATFORM_PORT, PG_ISO_PORT (tests/integration reads the same variables).
@@ -79,27 +79,21 @@ services:
       DB_PASSWORD: ${ZM_ISO_ENGINE_DB_PASSWORD:-zm-engine-iso-local}
       ZM_ADMIN_USER_PASSWORD: ${ZM_ISO_ADMIN_USER_PASSWORD:-zm-iso-local-only}
 
-  # the sandbox engine (#226): a database of its own, emptied with the container (tmpfs), and a
-  # service account of its own; the API reads SANDBOX_OPERATON_* to use it
-  pg-sandbox:
-    <<: *postgres
-    environment:
-      POSTGRES_PASSWORD: postgres
-    tmpfs: [/var/lib/postgresql/data]
-    volumes:
-      - ./infra/compose/pg-sandbox-init.sql:/docker-entrypoint-initdb.d/00-init.sql:ro
-
+  # the sandbox engine (#226), set up as production's `sandbox-operaton` (#531, docs/ENVIRONMENTS.md):
+  # an in-memory database that goes with the container, and a service account of its own; the API
+  # reads SANDBOX_OPERATON_* to use it
   operaton-sandbox:
     <<: *operaton
     ports: ["${OPERATON_SANDBOX_PORT:-8082}:8080"]
-    depends_on:
-      pg-sandbox:
-        condition: service_healthy
     environment:
-      <<: *operaton-env
-      DB_URL: jdbc:postgresql://pg-sandbox:5432/postgres?currentSchema=operaton
-      DB_USERNAME: postgres
-      DB_PASSWORD: postgres
+      DB_DRIVER: org.h2.Driver
+      DB_URL: jdbc:h2:mem:sandbox;DB_CLOSE_DELAY=-1
+      DB_USERNAME: sa
+      DB_PASSWORD: sa
+      # H2's own schema, and no upgrade.sql (Postgres only; this database is always new)
+      OPERATON_BPM_DATABASE_SCHEMANAME: PUBLIC
+      OPERATON_BPM_DATABASE_TABLEPREFIX: PUBLIC.
+      SPRING_SQL_INIT_MODE: never
       ZM_ADMIN_USER_ID: zm-sandbox
       ZM_ADMIN_USER_PASSWORD: ${ZM_SANDBOX_ADMIN_USER_PASSWORD:-zm-sandbox-local-only}
 

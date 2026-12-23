@@ -1,0 +1,43 @@
+id: 65-setup-part-by-part
+area: flow
+mode: configure
+start:
+  template: blank
+turns:
+- |-
+  Set up a new client that opens shops. A case is a Site, coded ST-0001. Whoever starts one gives the
+  site name, the city and the CA code; no two sites may share a CA code.
+- |-
+  The contractor will be a case of its own, but in a later release. Departments: Legal (Executive,
+  Head) and Projects (Engineer, Head). Legal Executives start a site. The admin adds the people.
+- |-
+  Legal: the Executive does the Title check, writing down the result, then signs the agreement.
+  Projects: the Engineer does the Site survey, which starts as soon as the Title check is approved,
+  while Legal goes on; then the Fit-out, once Legal and the survey are both over. The Title check must
+  be done in 3 days, the others have no deadline. If the Title check is rejected the site is closed.
+  Remove the example step, stage and department.
+- |-
+  The Legal Head approves the Title check, always. No positions by name. The Legal Head may withdraw a
+  site, with a reason; nobody puts one on hold. The usual for everything else: that's everything,
+  build it.
+- Yes, go ahead with the defaults.
+expect:
+# issue 229: every part settled, in a few saved batches (152 saved changes on test-dec-19)
+- saved: 14
+- path: brief.items[id~^central_&state~answered|default]
+  count: 3
+- path: brief.items[state~^open$|^example$]
+  absent: true
+- path: brief.items[part=associated_objects&state=later]
+  min: 1
+- path: brief.items[id~^step_]
+  min: 4
+- path: flows[].unique[].fields[]
+  contains: ca_code
+- path: _tasks[_chain=legal:2]
+  count: 1
+- path: _gaps[severity=error]
+  absent: true
+- walk: {flow: site|store|shop|opening, steps: ['legal__L2.*approve'], status: ^completed}
+- walk: {flow: site|store|shop|opening, choose: {legal__L2: reject}, not_steps: ['fit'], status: ^closed}
+- valid: true
