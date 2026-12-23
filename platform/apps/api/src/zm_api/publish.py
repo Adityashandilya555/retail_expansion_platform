@@ -434,6 +434,8 @@ async def publish(
             shipping = await cr_review.carried(conn)
             await checks.forget_fixed(conn, checked)
             warnings = checks.warnings(checked) + rule_warnings(wf) + clashing
+            if skipped is not None:
+                checked = [*checked, *await checks.unchecked(conn, ctx, skipped)]
             if not created:
                 warnings = not_live(row, draft) + warnings
             unplaced = await org_moves.unplaced(conn, row.workflow)

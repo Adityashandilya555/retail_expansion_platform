@@ -475,20 +475,23 @@ def test_a_release_the_log_cant_keep_isnt_live_and_the_retry_is_checked_itself(
     assert logged == [{"version": 1, "engine_check_skipped": "Still down"}]
 
 
+class ThenFails:
+    """The control plane, keeping what Publish writes to it before the client's database fails."""
+
+    def __init__(self, engine: Any) -> None:
+        self.engine, self.connect = engine, engine.connect
+
+    @asynccontextmanager
+    async def begin(self) -> AsyncIterator[Any]:
+        async with self.engine.begin() as conn:
+            yield conn
+        raise OSError("the client's database is down")
+
+
 def test_a_retry_after_the_vault_failed_keeps_its_own_check_in_the_log(
     clients: Clients, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Issue 531: the first attempt's row (checked) is written, then its release isn't."""
-
-    class ThenFails:
-        def __init__(self, engine: Any) -> None:
-            self.engine = engine
-
-        @asynccontextmanager
-        async def begin(self) -> AsyncIterator[Any]:
-            async with self.engine.begin() as conn:
-                yield conn
-            raise OSError("the client's database is down")
 
     async def skipped() -> str | None:
         [row] = await platform_sql(
