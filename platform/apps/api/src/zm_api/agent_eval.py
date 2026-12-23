@@ -73,10 +73,11 @@ A case:
 A `path` picks values: `a.b` walks keys, `*` takes every value, `[]` every element of a list and
 `[k=v]`, `[k~regex]` (case-insensitive, any element when `k` is a list; no brackets in the regex)
 the elements that match; `&` joins conditions, `k` may be dotted. Besides the draft's own keys
-there are `_tasks` (every task, with `_flow`, `_stage`, `_chain` as `dept:level`, `initiator+N`
-or `field:<id>` strings and `_form_fields`), `_fields` (each field with its `key` and `_new`,
-true when the start draft didn't have it), `_blocks` (`page`, `region`, `block`, `props`) and
-`_gaps` (what the draft is missing, #350: `rule`, `severity`, `path`, `message`, `tool`). A
+there are `_tasks` (every task, with `_flow`, `_stage`, `_chain` as `dept:level`, `initiator+N`,
+`field:<id>` or `role:<key>` strings and `_form_fields`), `_fields` (each field with its `key`
+and `_new`, true when the start draft didn't have it), `_blocks` (`page`, `region`, `block`,
+`props`) and `_gaps` (what the draft is missing, #350: `rule`, `severity`, `path`, `message`,
+`tool`). A
 check takes `count`, `min`, `max`, `equals` (the matches, or the one match), `contains` (a match
 equals it) or `absent: true`; with none, at least one match. `valid` and `absent` take only `true`.
 """
@@ -300,8 +301,8 @@ def select(root: Any, path: str) -> list[Any]:
 
 
 def _approver(link: Doc) -> str:
-    """A chain link's approver as a string: `dept:level`, `initiator+N` (#217's relative one) or
-    `field:<id>` (the person a user field names)."""
+    """A chain link's approver as a string: `dept:level`, `initiator+N` (#217's relative one),
+    `field:<id>` (the person a user field names) or `role:<key>` (issue 509)."""
     a = policy.approver(link)
     if "relative" in a:
         return f"{a['relative']}+{a.get('up')}"
@@ -313,6 +314,8 @@ def _approver(link: Doc) -> str:
         return f"manager:{a['manager_of']}+{a.get('up', 1)}"
     if "region_from" in a:  # issue 256
         return f"{a.get('department')}:{a.get('level')}@{a['region_from']}"
+    if "role" in a:  # issue 509
+        return f"role:{a['role']}"
     return f"{a.get('department')}:{a.get('level')}"
 
 

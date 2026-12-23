@@ -166,6 +166,13 @@ class Seeded:
     password: str | None  # only for users created by this run; existing users keep theirs
 
 
+def _memberships(u: dict[str, Any]) -> list[dict[str, Any]]:
+    """A `seed_users` row's memberships: `memberships`, else its one `department` and `level`."""
+    if "memberships" in u:
+        return [{"region": None, **m} for m in u["memberships"]]
+    return [{"department": u["department"], "level": u["level"], "region": u.get("region")}]
+
+
 async def seed_users(
     ctx: ClientContext,
     users: list[dict[str, Any]],
@@ -176,7 +183,10 @@ async def seed_users(
 ) -> list[Seeded]:
     """Demo users until invites exist (S2-23): `[{email, name, department, level}]`, each
     optionally with `region`, `role` (a role key it holds), `reports_to` (a manager's email: one in
-    the list or already there) and `admin` (a client admin). Creates missing users as active
+    the list or already there) and `admin` (a client admin). Instead of `department`, `level` and
+    `region`, `memberships` lists several (`[{department, level, region}]`, maybe none), and
+    `roles` the roles held besides `role` (#528), each for its region in `role_regions` (#510; one
+    they hold it for already stays). Creates missing users as active
     with `password`, else a generated one, sets each one's membership, then mirrors them into
     Operaton. `rehearsal` marks new users as a rehearsal's (#359) and refuses (409) an email a real
     user has; `only_new` refuses any email someone has, checked by the insert itself. Either
@@ -213,22 +223,26 @@ async def seed_users(
                 existing, was_rehearsal = found
                 if only_new or (rehearsal and not was_rehearsal):
                     raise Conflict(f"{u['email']} is taken")  # rolls the whole run back
-            await conn.execute(
-                text(
-                    "insert into app.memberships (user_id, department, level, region)"
-                    " values (:id, :d, :l, :r) on conflict (user_id, department)"
-                    " do update set level = excluded.level,"
-                    " region = coalesce(excluded.region, app.memberships.region)"
-                ),
-                {"id": existing, "d": u["department"], "l": int(u["level"]), "r": u.get("region")},
-            )
-            if u.get("role"):
+            for m in _memberships(u):
                 await conn.execute(
                     text(
-                        "insert into app.role_holders (user_id, role) values (:id, :r)"
-                        " on conflict do nothing"
+                        "insert into app.memberships (user_id, department, level, region)"
+                        " values (:id, :d, :l, :r) on conflict (user_id, department)"
+                        " do update set level = excluded.level,"
+                        " region = coalesce(excluded.region, app.memberships.region)"
                     ),
-                    {"id": existing, "r": u["role"]},
+                    {"id": existing, "d": m["department"], "l": int(m["level"]), "r": m["region"]},
+                )
+            for role in dict.fromkeys(
+                [*([u["role"]] if u.get("role") else []), *u.get("roles", [])]
+            ):
+                await conn.execute(
+                    text(
+                        "insert into app.role_holders (user_id, role, region)"
+                        " values (:id, :r, :g) on conflict (user_id, role) do update"
+                        " set region = coalesce(app.role_holders.region, excluded.region)"
+                    ),
+                    {"id": existing, "r": role, "g": (u.get("role_regions") or {}).get(role)},
                 )
             out.append(Seeded(u["email"], existing, new))
         for u, s in zip(users, out, strict=True):  # after the loop: every manager exists by now

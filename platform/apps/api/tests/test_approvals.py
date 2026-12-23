@@ -145,3 +145,21 @@ def test_a_rule_approver_is_named_by_its_tables_name() -> None:
     assert step is not None and step.rules == {"approver_matrix": "Capex approver matrix"}
     [link] = approvals.chain(step, [])
     assert link.name == "Chosen by Capex approver matrix"
+
+
+def test_a_role_step_is_named_by_the_role_and_has_no_level() -> None:
+    """Issue 509: chain status names a role step by the role, with no department or level."""
+    wf = qsr()
+    wf["org"]["roles"] = [{"key": "business_admin", "name": "Business admin"}]
+    stage = next(s for f in wf["flows"] for s in f["stages"] if s["key"] == "statutory")
+    stage["tasks"][1]["approval"]["chain"].append({"approver": {"role": "business_admin"}})
+    key = "qsr_licences__appr_role_business_admin"
+    step = approvals.step_of(wf, key)
+    assert step is not None and step.ids == [L2, L3, key]
+    last = approvals.chain(step, [d(L2, "approve", 1), d(L3, "approve", 2)])[-1]
+    assert (last.name, last.department, last.level, last.status) == (
+        "Business admin",
+        None,
+        None,
+        "pending",
+    )

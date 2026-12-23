@@ -332,7 +332,7 @@ def test_all_fields_drops_hidden_ones_and_merges_the_stage_instances_updates(
 def test_the_history_route_answers_empty_for_a_preview_and_wraps_entries(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    preview = Preview("legal", 1, "Legal L1")
+    preview = Preview.of("legal", 1, "Legal L1")
     assert asyncio.run(get_history("MX-1", None, preview, None)).entries == []  # type: ignore[arg-type]
     ctx = world(monkeypatch)
     out = asyncio.run(get_history("MX-1", ctx, BD, "rent"))
