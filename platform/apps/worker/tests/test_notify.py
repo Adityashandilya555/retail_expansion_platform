@@ -136,6 +136,13 @@ class Db:
             return R(mappings=lambda: iter(r for r in rows if r["root"] in p["roots"]))
         if "from app.releases where version" in sql:
             return iter([R(version=1, workflow=self.workflow)])
+        if "select count(*) from app.events" in sql:
+            who = [
+                (e["task_id"], e["payload"].get("group"), e["payload"].get("user"))
+                for e in self.events
+                if e["kind"] == "escalated"
+            ]
+            return R(scalar_one=lambda: who.count((p["t"], p["g"], p["u"])))
         if "insert into app.events" in sql:
             if any(e["dedupe"] == p["dedupe"] for e in self.events):
                 return R(scalar_one_or_none=lambda: None)
@@ -376,6 +383,25 @@ def test_an_escalation_that_gives_the_step_away_is_recorded_as_a_handover() -> N
         ("role__cfo", None, "handover"),
         (None, ANA, None),
     ]
+
+
+def test_the_same_target_added_first_and_handed_the_step_later() -> None:
+    """Issue 463: listed in either order, the timer that fires second hands it over."""
+    wf = workflow()
+    sla = wf["flows"][0]["stages"][0]["tasks"][0]["sla"]
+    sla["escalate"] = [
+        {"after": "P3D", "to": {"role": "cfo"}, "action": "reassign"},
+        {"after": "PT24H", "to": {"role": "cfo"}},
+    ]
+    db, engine = Db(wf), Engine()
+    engine.tasks = [hist_task()]
+    link = {"type": "candidate", "groupId": "role__cfo", "taskId": "t1", "assignerId": None}
+    engine.links = [{**link, "id": "L1", "time": stamp(NOW - timedelta(minutes=5))}]
+    cycle(db, engine)
+    engine.links.append({**link, "id": "L2", "time": stamp(NOW - timedelta(seconds=30))})
+    cycle(db, engine)
+    raised = [e["payload"]["action"] for e in db.events if e["kind"] == "escalated"]
+    assert raised == [None, "handover"]
 
 
 def test_a_rehearsal_suppresses_mail_and_keeps_in_app() -> None:

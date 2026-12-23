@@ -164,6 +164,9 @@ def holder_of(
     stage = tasks.stage_of(workflow, step.key)
     at = departments([stage["department"]] if stage else [])
     deciding = named_by(workflow, flow, step.key)
+    if deciding is not None and step.holder is not None:
+        # its SLA may have given it to the person a field names, and nothing here says it did not
+        deciding = deciding | _escalation_fields(workflow, flow, step.key)
     if deciding is None or deciding & set(hidden):
         return Holder("hidden", at)
     levels = _levels(step.groups)
@@ -262,6 +265,12 @@ async def lines(
     return [line_of(workflow, flow, steps[i.id], i, hidden, names, levels) for i in items]
 
 
+def _escalation_fields(workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str) -> set[str]:
+    """The person fields the step's SLA escalates it to."""
+    targets = [e["to"] for e in _sla(workflow, flow, key).get("escalate") or []]
+    return {t["from_field"] for t in targets if isinstance(t, Mapping) and "from_field" in t}
+
+
 def escalated_to(
     workflow: Mapping[str, Any],
     flow: Mapping[str, Any],
@@ -276,7 +285,7 @@ def escalated_to(
     if group is not None:
         return escalate.group_label(workflow, group)
     targets = [e["to"] for e in _sla(workflow, flow, key).get("escalate") or []]
-    deciding = {t["from_field"] for t in targets if isinstance(t, Mapping) and "from_field" in t}
+    deciding = _escalation_fields(workflow, flow, key)
     holder = named_by(workflow, flow, key) if "holders_manager" in targets else set()
     if not targets or holder is None or (deciding | holder) & set(hidden):
         return None

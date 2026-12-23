@@ -143,6 +143,21 @@ def test_a_step_a_hidden_field_decides_reads_the_same_taken_or_not(key: str, fie
     assert held("draw", ASHA, "design__L1", hidden=(field,)).name == "Asha"
 
 
+def test_a_step_its_sla_may_give_to_a_hidden_person_names_no_holder() -> None:
+    doc = workflow()
+    pay = doc["flows"][0]["stages"][1]["tasks"][0]
+    late = {"after": "P1D", "to": {"from_field": "architect"}, "action": "reassign"}
+    pay["sla"] = {"escalate": [late]}
+
+    def told(who: str | None, *hidden: str) -> Holder:
+        opened = OpenStep("MX-1", "pay", who, ("finance__L1",))
+        return holders.holder_of(doc, doc["flows"][0], opened, hidden, NAMES)
+
+    assert told(ASHA, "architect") == Holder("hidden", (FINANCE,))
+    assert told(ASHA).name == "Asha"
+    assert told(None, "architect").group == "Finance · L1"  # nobody to give away
+
+
 def test_a_step_the_release_does_not_have_says_nothing() -> None:
     assert held("gone", ASHA, "design__L1") == Holder("hidden", ())
     assert held("draw__appr_design_L9", ASHA).state == "hidden"

@@ -31,6 +31,7 @@ from uuid import UUID
 
 import httpx
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import approvals, missing_details, notifications, reassign, sandbox, tasks, unreachable
 from zm_api.context import ClientContext
@@ -38,7 +39,8 @@ from zm_api.errors import NotFound
 from zm_api.operaton import OperatonError, time_of
 from zm_schema import approvals as policy
 from zm_schema import flat_stages, group_id, role_group
-from zm_schema.semantics import watch_of_start
+from zm_schema.models import Escalation, Sla
+from zm_schema.semantics import sla_offset, watch_of_start
 from zm_worker import invites, reminders
 
 log = logging.getLogger("zm_worker.notify")
@@ -309,6 +311,32 @@ def _sla(workflow: Mapping[str, Any], flow_key: str, task_key: str) -> tuple[dic
     return found, found.get("sla"), -1
 
 
+async def _fired(
+    conn: AsyncConnection, sla: Any, fits: list[dict[str, Any]], entry: Mapping[str, Any]
+) -> str:
+    """The action of the escalation behind a link of the engine's log, of those (`fits`) with its
+    target. The log doesn't name the timer: they fire in turn, so as many came before it as the
+    outbox has for that target."""
+    actions = {e.get("action", "add") for e in fits}
+    if len(actions) == 1:
+        return actions.pop()
+    whole = Sla.model_validate(sla)
+    timed = [(sla_offset(whole, Escalation.model_validate(e)), e) for e in fits]
+    if len({dated for (dated, _), _ in timed}) == 1:  # else no order is certain: as listed
+        timed.sort(key=lambda t: t[0])
+    before = (
+        await conn.execute(
+            text(
+                "select count(*) from app.events where kind = 'escalated' and task_id = :t"
+                " and payload ->> 'group' is not distinct from cast(:g as text)"
+                " and payload ->> 'user' is not distinct from cast(:u as text)"
+            ),
+            {"t": entry["taskId"], "g": entry.get("groupId"), "u": entry.get("userId")},
+        )
+    ).scalar_one()
+    return timed[min(before, len(timed) - 1)][1].get("action", "add")
+
+
 async def _escalated(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
     entries = await ctx.operaton.identity_link_log_after(await _since(ctx, "escalated", now))
     entries = [e for e in entries if e.get("assignerId") is None and e.get("taskId")]
@@ -331,13 +359,14 @@ async def _escalated(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
             task_def, sla, link = _sla(
                 case["workflow"], case["flow_key"], task["taskDefinitionKey"]
             )
-            actions: set[str] = set()
+            fits: list[dict[str, Any]] = []  # the escalations to this target
             for esc in (sla or {}).get("escalate", []):
                 g, u = await _target_users(ctx, case, esc["to"], task_def, link)
                 if e.get("groupId") in g or e.get("userId") in u:
-                    actions.add(esc.get("action", "add"))
-            if not actions:
+                    fits.append(esc)
+            if not fits:
                 continue
+            action = await _fired(conn, sla, fits, e)
             if await notifications.emit(
                 conn,
                 "escalated",
@@ -350,7 +379,7 @@ async def _escalated(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
                     "user": e.get("userId"),
                     "name": task.get("name"),
                     # issue 463: the case's activity says the step was handed over, not only raised
-                    "action": "handover" if actions == {"reassign"} else None,
+                    "action": "handover" if action == "reassign" else None,
                 },
                 at=time_of(e["time"]),
             ):
