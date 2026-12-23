@@ -251,7 +251,7 @@
         "approver": {
           "oneOf": [
             {
-              "$ref": "#/$defs/DeptLevel"
+              "$ref": "#/$defs/LevelApprover"
             },
             {
               "$ref": "#/$defs/RelativeApprover"
@@ -2966,6 +2966,29 @@
         "name"
       ],
       "title": "Level",
+      "type": "object"
+    },
+    "LevelApprover": {
+      "additionalProperties": false,
+      "properties": {
+        "department": {
+          "type": "string"
+        },
+        "level": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "or_above": {
+          "default": false,
+          "description": "Issue 502: a level above may take the step too, one with a later step of its own in the\nsame chain left out.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "department",
+        "level"
+      ],
+      "title": "LevelApprover",
       "type": "object"
     },
     "LevelPerformer": {

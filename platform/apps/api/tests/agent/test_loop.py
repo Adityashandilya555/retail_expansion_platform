@@ -348,14 +348,18 @@ def test_a_request_streams_tool_calls_and_changes_and_edits_the_draft(
         ("tool_call", {"name": "set_approval_chain"}),
         (
             "change",
-            {"change_id": 2, "summary": "Approval of Update licensing (5 licences): legal L2"},
+            {
+                "change_id": 2,
+                "summary": "Approval of Update licensing (5 licences): legal L2 or above",
+            },
         ),
         ("text_delta", {"text": "Done: Fire NOC upload with Legal L2 approval."}),
         ("done", {"usage": events[-1][1]["usage"]}),
     ]
     assert held.doc["fields"]["fire_noc"]["type"] == "document"
     assert task(held.doc, "legal_licensing")["approval"]["chain"] == [
-        {"approver": {"department": c["department"], "level": c["level"]}} for c in L2["chain"]
+        {"approver": {"department": c["department"], "level": c["level"], "or_above": True}}
+        for c in L2["chain"]
     ]
     assert [(c["tool"], c["conversation_id"]) for c in held.log] == [
         ("add_document_slot", cid),
@@ -1043,7 +1047,7 @@ def test_the_dock_reads_a_conversation_back_as_it_streamed(
         {
             "kind": "change",
             "change_id": 2,
-            "summary": "Approval of Update licensing (5 licences): legal L2",
+            "summary": "Approval of Update licensing (5 licences): legal L2 or above",
         },
         {"kind": "agent", "text": "Done: Fire NOC upload with Legal L2 approval."},
         asked("Add a GST number"),
@@ -1151,7 +1155,8 @@ def test_a_turn_edits_the_vaults_draft_and_stores_the_conversation(
     [(draft,)] = vault_sql("pilot", "select workflow from app.drafts")
     assert draft["fields"]["fire_noc"]["type"] == "document"
     assert task(draft, "legal_licensing")["approval"]["chain"] == [
-        {"approver": {"department": c["department"], "level": c["level"]}} for c in L2["chain"]
+        {"approver": {"department": c["department"], "level": c["level"], "or_above": True}}
+        for c in L2["chain"]
     ]
     changes = vault_sql(
         "pilot", "select id, conversation_id::text from app.draft_changes order by id"
@@ -1163,7 +1168,7 @@ def test_a_turn_edits_the_vaults_draft_and_stores_the_conversation(
         },
         {
             "change_id": changes[1][0],
-            "summary": "Approval of Update licensing (5 licences): legal L2",
+            "summary": "Approval of Update licensing (5 licences): legal L2 or above",
         },
     ]
     assert {c for _, c in changes} == {cid}
@@ -1267,7 +1272,7 @@ def test_the_dock_lists_an_owners_conversations_and_reads_one_back(agent_vault: 
     assert entries[0] == asked(FIRE_NOC)
     assert [(e["change_id"], e["summary"]) for e in entries if e["kind"] == "change"] == [
         (changes[0][0], "Added: Fire NOC upload (in section Documents, visible to everyone)"),
-        (changes[1][0], "Approval of Update licensing (5 licences): legal L2"),
+        (changes[1][0], "Approval of Update licensing (5 licences): legal L2 or above"),
     ]
     assert read.json()["usage"]["output_tokens"] == 1200
     assert hidden.status_code == 404 and hidden.json()["detail"] == loop.NO_CONVERSATION

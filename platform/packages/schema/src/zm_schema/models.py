@@ -809,6 +809,12 @@ class RuleApprover(_Model):
     """Its `group` output: the candidate group, e.g. `finance__L3`, the step goes to."""
 
 
+class LevelApprover(DeptLevel):
+    or_above: bool = False
+    """Issue 502: a level above may take the step too, one with a later step of its own in the
+    same chain left out."""
+
+
 def _approver_tag(v: Any) -> str | None:
     keys = (
         set(v)
@@ -835,7 +841,7 @@ def _approver_tag(v: Any) -> str | None:
 
 
 Approver = Annotated[
-    Annotated[DeptLevel, Tag("DeptLevel")]
+    Annotated[LevelApprover, Tag("DeptLevel")]
     | Annotated[RelativeApprover, Tag("RelativeApprover")]
     | Annotated[FieldApprover, Tag("FieldApprover")]
     | Annotated[RuleApprover, Tag("RuleApprover")]
@@ -846,9 +852,9 @@ Approver = Annotated[
         _approver_tag,
         custom_error_type="approver",
         custom_error_message=(
-            "approver must be {department, level}, {relative: initiator, up}, {from_field}, "
-            "{rule, output}, {manager_of, up, fallback}, {department, level, region_from} "
-            "or {role}"
+            "approver must be {department, level[, or_above]}, {relative: initiator, up}, "
+            "{from_field}, {rule, output}, {manager_of, up, fallback}, "
+            "{department, level, region_from} or {role}"
         ),
     ),
 ]
