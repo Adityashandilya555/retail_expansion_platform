@@ -357,7 +357,8 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
         const shown = c.tasks.filter((t) => t.can_act || t.id === open);
         const movable = c.tasks.filter((t) => t.can_reassign);
         const above = new Set([...shown, ...movable].map((t) => t.id));
-        const others = c.open_steps.filter(
+        const openSteps = c.open_steps ?? []; // an API deployed before this app sends none
+        const others = openSteps.filter(
           (s) => props.open_steps !== "mine" && (props.open_steps !== "own_department" || s.own_department) && !(s.task && above.has(s.task)),
         );
         return (
@@ -428,7 +429,7 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
                   Assigned steps you can reassign
                 </Title>
                 {movable.map((t) => {
-                  const step = c.open_steps.find((s) => s.task === t.id);
+                  const step = openSteps.find((s) => s.task === t.id);
                   return (
                     <Group key={t.id} gap="sm" justify="space-between">
                       <Group gap="sm">

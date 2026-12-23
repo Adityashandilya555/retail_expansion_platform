@@ -750,6 +750,13 @@ test("issue 463: a step someone else has reads its name, department, holder and 
   await expectNoAxeViolations();
 });
 
+test("issue 463: an API from before open_steps still gets the page its tasks", async () => {
+  const mine = { id: "t-r", name: "Site recce", stage: "legal", assignee: "u-asha", can_act: true, can_reassign: true, can_escalate: false };
+  drawSteps({}, { open_steps: undefined, tasks: [mine] });
+  expect(await screen.findByRole("button", { name: "Reassign Site recce" })).toBeDefined();
+  expect(screen.queryByRole("table", { name: "Other open steps" })).toBeNull();
+});
+
 test("issue 463: open_steps keeps my own department's steps, or only mine", async () => {
   drawSteps({ open_steps: "own_department" });
   const table = await screen.findByRole("table", { name: "Other open steps" });
