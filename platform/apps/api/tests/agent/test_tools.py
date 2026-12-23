@@ -3175,6 +3175,17 @@ def test_a_batch_keeps_each_ops_explanation(held: SimpleNamespace) -> None:
     assert "nso_comms" in result["summary"]
 
 
+def test_a_batch_logs_what_it_removes_not_only_the_agents_label(held: SimpleNamespace) -> None:
+    """The owner reads the history: "Set up org" alone would hide a removed field or level."""
+    undoable(held)
+    assert call(held, "apply_batch", batch(add_fields(1, 9)))["ok"]
+    gone = {"tool": "remove_field", "args": {"key": "extra_9"}}
+    result = call(held, "apply_batch", batch([*add_fields(1), gone], "Set up org"))
+    assert result["ok"], result
+    # what only adds stays under the label
+    assert result["summary"] == held.log[1]["summary"] == "Set up org (Hid field: extra_9)"
+
+
 def test_a_batch_of_36_add_fields_is_one_change_and_one_undo_restores_the_draft(
     held: SimpleNamespace,
 ) -> None:
@@ -3606,6 +3617,21 @@ def picking(pick_from: Any) -> Doc:
     rules = dict.fromkeys(("validate", "visible_if", "required_if", "lookup", "options_from"))
     named = {"key": "lead", "type": "user", "label": "Lead", "required": False, "options": []}
     return {**named, **empty, **rules, "pick_from": pick_from}
+
+
+def test_an_older_limit_is_kept_as_get_form_gives_it_and_a_cleared_one_is_said(
+    held: SimpleNamespace,
+) -> None:
+    """A draft from before issue 508 holds one entry, not a list."""
+    entry = {"department": "design", "level": 1}
+    held.doc["fields"]["lead"] = {"type": "user", "label": "Lead", "pick_from": entry}
+    change = {k: v for k, v in picking(entry).items() if k != "type"} | {"label": "Design lead"}
+    result = call(held, "update_field", sent("update_field", change))
+    assert result["ok"] and "anyone" not in result["summary"], result
+    assert held.doc["fields"]["lead"]["pick_from"] == [entry]
+    result = call(held, "update_field", sent("update_field", {**change, "pick_from": None}))
+    assert result["summary"] == "Updated field: lead (anyone may be picked now)"
+    assert "pick_from" not in held.doc["fields"]["lead"]
 
 
 def test_a_person_field_is_limited_and_its_level_role_and_region_stay(
