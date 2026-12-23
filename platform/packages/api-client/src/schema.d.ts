@@ -3861,6 +3861,11 @@ export interface components {
             /** Label */
             label: string;
         };
+        /** AllOf */
+        AllOf: {
+            /** All */
+            all: (components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"])[];
+        };
         /** AnswerIn */
         AnswerIn: {
             /**
@@ -3868,6 +3873,11 @@ export interface components {
              * @enum {string}
              */
             answer: "done" | "refused" | "stop";
+        };
+        /** AnyOf */
+        AnyOf: {
+            /** Any */
+            any: (components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"])[];
         };
         /** AppUi */
         AppUi: {
@@ -5122,6 +5132,21 @@ export interface components {
             /** Count */
             count: number;
         };
+        /**
+         * CountCondition
+         * @description How many rows a line_items field has (0 until it is filled): `{count, op, value}`.
+         */
+        CountCondition: {
+            /** Count */
+            count: string;
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between";
+            /** Value */
+            value: number | (number)[] | components["schemas"]["FieldRef"];
+        };
         /** Current */
         Current: {
             /** Columns */
@@ -5243,6 +5268,13 @@ export interface components {
             levels: components["schemas"]["Level"][];
             /** Name */
             name: string;
+        };
+        /** DeptLevel */
+        DeptLevel: {
+            /** Department */
+            department: string;
+            /** Level */
+            level: number;
         };
         /** DocumentValue */
         DocumentValue: {
@@ -5548,6 +5580,22 @@ export interface components {
             /** Step Name */
             step_name: string | null;
         };
+        /** FieldCondition */
+        FieldCondition: {
+            /** Field */
+            field: string;
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between" | "is_set" | "is_empty" | "contains" | "in" | "not_in" | "contains_any" | "contains_all" | "is_true" | "is_false" | "before" | "after" | "on_or_before" | "on_or_after" | "is_uploaded";
+            /**
+             * Value
+             * @description A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
+             *     `contains_all`: option ids) or `{field}`; absent for the `is_*` ops.
+             */
+            value?: number | string | (number)[] | string[] | components["schemas"]["FieldRef"] | null;
+        };
         /** FieldDecisionIn */
         FieldDecisionIn: {
             /**
@@ -5646,6 +5694,14 @@ export interface components {
             unit?: string | null;
             /** Value */
             value: unknown;
+        };
+        /** FieldRef */
+        FieldRef: {
+            /**
+             * Field
+             * @description Compare with another field's value instead of a literal.
+             */
+            field: string;
         };
         /** FileOut */
         FileOut: {
@@ -6023,6 +6079,18 @@ export interface components {
              */
             parallel: string[];
         };
+        /** InitiatorAtLeastRule */
+        InitiatorAtLeastRule: {
+            initiator_at_least: components["schemas"]["DeptLevel"];
+        };
+        /** InitiatorInRule */
+        InitiatorInRule: {
+            /**
+             * Initiator In
+             * @description A department key: the person who started the case is in it, at any level.
+             */
+            initiator_in: string;
+        };
         /** InviteAcceptIn */
         InviteAcceptIn: {
             /** Password */
@@ -6084,6 +6152,14 @@ export interface components {
              * @description Issue 256: their reporting manager, or null.
              */
             reports_to?: string | null;
+            /**
+             * Role Regions
+             * @description Role key → the region they hold it for (issue 510); a role held for no region isn't in it.
+             * @default {}
+             */
+            role_regions: {
+                [key: string]: string;
+            };
             /** Roles */
             roles: string[];
             /**
@@ -6217,6 +6293,15 @@ export interface components {
             published_at: string;
             /** Version */
             version: number;
+        };
+        /** LegacyRule */
+        LegacyRule: {
+            /**
+             * Legacy
+             * @description A schema v1 rule the migration couldn't type: JUEL the compiler passes through, so live
+             *     releases keep working. A draft or Publish refuses it: the next release rewrites it.
+             */
+            legacy: string;
         };
         /** Level */
         Level: {
@@ -6692,6 +6777,11 @@ export interface components {
             /** Token */
             token: string;
         };
+        /** NotOf */
+        NotOf: {
+            /** Not */
+            not: components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"];
+        };
         /**
          * NotRunOut
          * @description New steps of a stage that sites moving now pass by; redoing the stage runs them.
@@ -6836,6 +6926,21 @@ export interface components {
             suppressed_at: string;
             /** To */
             to: string;
+        };
+        /** OutcomeRef */
+        OutcomeRef: {
+            /**
+             * Is
+             * @description One of the task's outcome ids, or a waiting start-case step's result: completed, rejected or
+             *     withdrawn.
+             */
+            is: string;
+            /** Task */
+            task: string;
+        };
+        /** OutcomeRule */
+        OutcomeRule: {
+            outcome: components["schemas"]["OutcomeRef"];
         };
         /** OverviewOut */
         OverviewOut: {
@@ -7721,8 +7826,28 @@ export interface components {
              * @description Operaton group `role__<key>`.
              */
             key: string;
+            /**
+             * May
+             * @description What its holders may do to a case they see, on every flow with the control (issue 510).
+             * @default []
+             */
+            may: ("withdraw" | "hold")[];
             /** Name */
             name: string;
+            /**
+             * Read Only
+             * @description Its holders only look (issue 510): no step, flow start, control or capability names it.
+             * @default false
+             */
+            read_only: boolean;
+            /**
+             * Sees
+             * @description Which cases its holders see (issue 510): `own`, `all`, `{region_from}` (their region's) or
+             *     `{when}` (those meeting a condition). The widest of a person's levels and roles wins. Unset:
+             *     the role adds no reach. A role that sets anything but `all` limits who sees what, as a level's
+             *     `scope` does: people with no membership and no such role then see their own cases only.
+             */
+            sees?: ("own" | "all") | components["schemas"]["SeesRegion"] | components["schemas"]["SeesWhen"] | null;
         };
         /** RoleTarget */
         RoleTarget: {
@@ -7798,6 +7923,21 @@ export interface components {
             rows: components["schemas"]["RowOut"][];
             /** Total */
             total: number;
+        };
+        /**
+         * RuleOutputRule
+         * @description An output of a rule table (issue 228), as its `rule` step set it: `{rule, output, is}`.
+         */
+        RuleOutputRule: {
+            /** Is */
+            is: boolean | number | string;
+            /** Output */
+            output: string;
+            /**
+             * Rule
+             * @description The key of a `rules` table; a `rule` step for it runs before this point.
+             */
+            rule: string;
         };
         /** RunningOut */
         RunningOut: {
@@ -7893,6 +8033,30 @@ export interface components {
             key: string;
             /** Title */
             title: string;
+        };
+        /**
+         * SeesRegion
+         * @description The cases of the holder's region (issue 510): those whose `region_from` field holds the
+         *     region the client admin gave the person with the role. A holder without one sees only
+         *     their own.
+         */
+        SeesRegion: {
+            /**
+             * Region From
+             * @description A `select` field whose option ids are the `org.regions` keys.
+             */
+            region_from: string;
+        };
+        /**
+         * SeesWhen
+         * @description The cases whose fields meet a typed condition (issue 510), e.g. every flagship store.
+         */
+        SeesWhen: {
+            /**
+             * When
+             * @description Over the case's latest field values: fields only, no outcome, stage or initiator.
+             */
+            when: components["schemas"]["FieldCondition"] | components["schemas"]["SumCondition"] | components["schemas"]["CountCondition"] | components["schemas"]["AllOf"] | components["schemas"]["AnyOf"] | components["schemas"]["NotOf"] | components["schemas"]["InitiatorAtLeastRule"] | components["schemas"]["InitiatorInRule"] | components["schemas"]["OutcomeRule"] | components["schemas"]["StageRule"] | components["schemas"]["RuleOutputRule"] | components["schemas"]["LegacyRule"];
         };
         /** SelectedOut */
         SelectedOut: {
@@ -8120,6 +8284,21 @@ export interface components {
              */
             via_name?: string | null;
         };
+        /**
+         * StageRule
+         * @description A stage's result (issue 216): `completed`, `rejected` (an approval with `on_reject:
+         *     end_stage`, or a watch with `end_stage`, issue 392) or `skipped` (its `run_if` didn't hold).
+         *     Only a later stage's `run_if` reads it.
+         */
+        StageRule: {
+            /**
+             * Is
+             * @enum {string}
+             */
+            is: "completed" | "rejected" | "skipped";
+            /** Stage */
+            stage: string;
+        };
         /** StandInRun */
         StandInRun: {
             /**
@@ -8241,6 +8420,21 @@ export interface components {
              * @description Null when a colleague's answer went back to the step's owner (`resolved`).
              */
             submission_id: string | null;
+        };
+        /**
+         * SumCondition
+         * @description The total of a line_items field's amounts, compared as a number: `{sum, op, value}`.
+         */
+        SumCondition: {
+            /**
+             * Op
+             * @enum {string}
+             */
+            op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between";
+            /** Sum */
+            sum: string;
+            /** Value */
+            value: number | (number)[] | components["schemas"]["FieldRef"];
         };
         /** TargetForm */
         TargetForm: {
@@ -8842,6 +9036,14 @@ export interface components {
              * @description Issue 256: their reporting manager, or null.
              */
             reports_to?: string | null;
+            /**
+             * Role Regions
+             * @description Role key → the region they hold it for (issue 510); a role held for no region isn't in it.
+             * @default {}
+             */
+            role_regions: {
+                [key: string]: string;
+            };
             /** Roles */
             roles: string[];
             /**
@@ -8865,6 +9067,10 @@ export interface components {
             open_steps?: "group" | string | null;
             /** Reports To */
             reports_to?: string | null;
+            /** Role Regions */
+            role_regions?: {
+                [key: string]: string;
+            } | null;
             /** Roles */
             roles?: string[] | null;
             /** Status */

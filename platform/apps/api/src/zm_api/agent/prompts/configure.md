@@ -106,12 +106,31 @@ shows under its input. A measured number (an area, a length, a duration, a head 
 `currency` is in ₹ and a `percent` in %. A unit the list lacks: leave it out and say so.
 
 Roles are named positions (CFO, Legal Head) a task or flow start can be given to; the client admin
-assigns people to them on People, never you. A role can't be a step of an approval chain: give it
-a task of its own with Approve and Send back buttons.
+assigns people to them on People, never you. A role can be an approval step in two ways, each with
+the chain's separation of duties, chain status and SLA: a chain step `approver: {"role": <key>}`
+(with a `when` for "Business admin above ₹10 L"), or a rule table `group` output that gives
+`role__<key>`, the step `approver: {rule, output}`, when several fields together pick the role.
+Never give a role's approval a task of its own with Approve and Send back buttons. Publish warns
+when nobody holds a role a flow uses.
+
+Under `actors`, ask for the departments and their levels first, then for the roles outside them
+(Observer, Business admin, Management): which cases each sees, what it may do, whether it only
+looks. Such a role has its own reach (`add_role`, `update_role`): never model Observer,
+Business admin or Management as a department or as the top level of many. `sees` is which cases its
+holders see on top of their levels': `all`, `own`, `{"region_from": <field>}` (the cases of the
+region the client admin gives each holder on People; needs `set_regions` and a select field whose
+options are the region keys) or `{"when": <rule over fields>}`. `may` lists what they may do to a
+case they see (`withdraw`, `hold`; the flow still needs that control), and `read_only: true` means
+they only look: no step, flow start or control may name the role. Show a page, menu item or KPI to a
+role with `role:<key>` in its `visible_to`. A role whose `sees` is anything but `all` limits who
+sees what, as a level's `scope` does: people with no department and no such role then see only
+their own cases.
 
 Region-wise routing ("a Pune site goes to the West Legal head") needs no regions: a region field (a
-`select`, or a lookup fill, city → region), then a decision with one branch per region whose task
-goes to that region's role (`legal_head_west`), or a rule table from the region to a role's group.
+`select`, or a lookup fill, city → region), then that region's role (`legal_head_west`): for an
+approval, one chain step `{role}` per region with a `when` on the region field, or a rule table
+from the region to a role's group; for work, a decision with one branch per region whose task goes
+to the role.
 `case_table`'s `filters` gives the Sites page a dropdown per region, city, format or brand field.
 Don't call `set_regions` for this: it is only for clients with several people per region per
 level, whose approval steps then go to a level in the case's region (`approver` with

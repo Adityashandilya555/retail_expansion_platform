@@ -185,7 +185,8 @@ async def seed_users(
     optionally with `region`, `role` (a role key it holds), `reports_to` (a manager's email: one in
     the list or already there) and `admin` (a client admin). Instead of `department`, `level` and
     `region`, `memberships` lists several (`[{department, level, region}]`, maybe none), and
-    `roles` the roles held besides `role` (#528). Creates missing users as active
+    `roles` the roles held besides `role` (#528), each for its region in `role_regions` (#510; one
+    they hold it for already stays). Creates missing users as active
     with `password`, else a generated one, sets each one's membership, then mirrors them into
     Operaton. `rehearsal` marks new users as a rehearsal's (#359) and refuses (409) an email a real
     user has; `only_new` refuses any email someone has, checked by the insert itself. Either
@@ -237,10 +238,11 @@ async def seed_users(
             ):
                 await conn.execute(
                     text(
-                        "insert into app.role_holders (user_id, role) values (:id, :r)"
-                        " on conflict do nothing"
+                        "insert into app.role_holders (user_id, role, region)"
+                        " values (:id, :r, :g) on conflict (user_id, role) do update"
+                        " set region = coalesce(app.role_holders.region, excluded.region)"
                     ),
-                    {"id": existing, "r": role},
+                    {"id": existing, "r": role, "g": (u.get("role_regions") or {}).get(role)},
                 )
             out.append(Seeded(u["email"], existing, new))
         for u, s in zip(users, out, strict=True):  # after the loop: every manager exists by now

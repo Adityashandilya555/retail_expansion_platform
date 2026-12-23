@@ -245,6 +245,22 @@ def _unknown(what: str, message: str) -> UnprocessableContent:
     return UnprocessableContent("The release has no such persona", errors=[error])
 
 
+def role_regions(workflow: Mapping[str, Any], who: Preview) -> dict[str, str]:
+    """The region a test person holds each role that sees by region (#510) for: that of a
+    department level they hold, else the org's first, so the role shows them some cases. A
+    persona has no region of its own per role; a rehearsal member's is changed in People."""
+    org = workflow["org"]
+    regions = [r["key"] for r in org.get("regions") or []]
+    if not regions:
+        return {}
+    region = next((s.region for s in who.seats if s.region), regions[0])
+    return {
+        r["key"]: region
+        for r in org.get("roles") or []
+        if r["key"] in who.roles and "region_from" in (r.get("sees") or {})
+    }
+
+
 def persona(workflow: Mapping[str, Any], who: Preview) -> Preview:
     """`who` checked against the release, named as the banner shows it ("Legal L2 · West",
     "Legal L3 + Design L3", "CFO (Finance L2)", "CFO"; a person the brief describes by their
@@ -372,11 +388,20 @@ def _admits(view: View, seen: _Seen) -> bool:
     case = seen.case
     if view.who.initiator:
         return case.initiator.id == view.me.id
-    sc = scope.scope_of(view.workflow, view.levels, admin=False)
+    held = holdings(view)
+    sc = scope.scope_of(view.workflow, view.levels, False, held)
     if sc == "all" or view.me.id in case.involved or any(t.can_act for _, t in seen.tasks):
+        return True
+    if scope.role_admits(view.workflow, held, case.values):  # #510
         return True
     wide = {d for d, s in scope.level_scopes(view.workflow, view.levels).items() if s != "own"}
     return sc == "department" and bool(wide & scope.reached(case.stages))
+
+
+def holdings(view: View) -> scope.Holdings:
+    """The persona's roles (#510), a regional one held for its region."""
+    regions = role_regions(view.workflow, view.who)
+    return scope.holdings_of((r, regions.get(r)) for r in view.who.roles)
 
 
 def _seen(view: View) -> list[_Seen]:

@@ -11,7 +11,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import auth, preview, rehearsal
+from zm_api import auth, preview, rehearsal, scope
 from zm_api.context import Preview, Seat, parse_persona, token_persona
 from zm_api.errors import UnprocessableContent
 from zm_api.registry import Client
@@ -73,6 +73,47 @@ def test_a_person_the_brief_describes_is_one_member_holding_both_departments() -
     assert head["name"] == "Head of Legal and Design (Legal L2 + Design L2)"
     assert len(cast) == 13 + 2  # the levels, the role holder, the described person
     assert rehearsal.cast_of("pilot", with_people()) == list(cast.values())  # same emails again
+
+
+def test_two_people_never_share_an_email() -> None:
+    """One email is one login: a brief person named like a role's holder, or like another brief
+    person, gets their positions in it too. The same again on the next cast."""
+    doc = with_people()
+    doc["org"]["roles"].append({"key": "business_admin", "name": "Business admin"})
+    [one] = doc["brief"]["items"][0]["people"]
+    pair = [{"department": "legal", "level": 1}, {"department": "design", "level": 1}]
+    twin = [{"department": "legal", "level": 1}, {"department": "design", "level": 2}]
+    doc["brief"]["items"][0]["people"] = [
+        {**one, "name": "Business admin"},
+        {**one, "name": "Asha", "memberships": pair},
+        {**one, "name": "Asha", "memberships": twin},
+    ]
+    cast = rehearsal.cast_of("pilot", doc)
+    emails = [r["email"] for r in cast]
+    assert len(set(emails)) == len(emails) == 13 + 2 + 3
+    by_email = {r["email"].partition("@")[0]: r for r in cast}
+    assert by_email["business.admin"]["roles"] == ["business_admin"]
+    assert len(by_email["business.admin.legal.l2.design.l2"]["memberships"]) == 2
+    assert {"asha", "asha.legal.l1.design.l2"} <= set(by_email)
+    assert rehearsal.cast_of("pilot", doc) == cast
+
+
+def test_a_regional_role_is_held_for_a_region_so_it_shows_cases() -> None:
+    """#510: held for no region it would show none. A department level's region is taken when
+    the person has one, else the org's first."""
+    doc = with_people()
+    doc["org"]["regions"] = [{"key": "west", "name": "West"}, {"key": "east", "name": "East"}]
+    doc["org"]["roles"].append(
+        {"key": "biz", "name": "Business admin", "sees": {"region_from": "zone"}}
+    )
+    cast = {r["email"].partition("@")[0]: r for r in rehearsal.cast_of("pilot", doc)}
+    assert cast["biz"]["role_regions"] == {"biz": "west"}
+    assert cast["auditor"]["role_regions"] == {}  # it doesn't see by region
+    east = Preview((Seat("legal", 1, "east"),), "", ("biz",))
+    assert preview.role_regions(doc, east) == {"biz": "east"}
+    held = preview.holdings(SimpleNamespace(workflow=doc, who=east))  # type: ignore[arg-type]
+    assert scope.role_admits(doc, held, {"zone": "east"})
+    assert not scope.role_admits(doc, held, {"zone": "west"})
 
 
 def test_only_answered_brief_people_are_cast() -> None:

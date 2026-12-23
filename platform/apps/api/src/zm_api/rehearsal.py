@@ -64,14 +64,19 @@ def cast_of(slug: str, workflow: Mapping[str, Any]) -> list[dict[str, Any]]:
     """`seed_users` rows, one per persona: its department levels and roles (#528)."""
     departments = {d["key"]: d for d in workflow["org"]["departments"]}
     described = {(w.seats, w.roles): name for name, w in preview.described(workflow)}
-
-    def email(p: Preview) -> str:
-        """From the persona's positions, as before #528; a person the brief describes, from
-        their name."""
-        if (name := described.get((p.seats, p.roles))) is not None:
-            return email_of(slug, name)
-        parts = [x for s in p.seats for x in (s.department, f"l{s.level}", s.region)]
-        return email_of(slug, *parts, *p.roles)
+    found = preview.people_of(workflow)
+    emails: dict[tuple[Any, Any], str] = {}
+    for p in found:
+        # from the persona's positions, as before #528; a person the brief describes, from their
+        # name, then their positions too when someone has that email already: one email is one login
+        parts = [x for s in p.seats for x in (s.department, f"l{s.level}", s.region)] + [*p.roles]
+        name = described.get((p.seats, p.roles))
+        email = email_of(slug, *(parts if name is None else [name]))
+        n = 1
+        while email in emails.values():
+            email = email_of(slug, name, *parts, *([n] if n > 1 else []))
+            n += 1
+        emails[p.seats, p.roles] = email
 
     def above(department: str, level: int) -> int | None:
         return min(
@@ -92,20 +97,20 @@ def cast_of(slug: str, workflow: Mapping[str, Any]) -> list[dict[str, Any]]:
             return None
         home = p.seats[0]
         up = above(home.department, home.level)
-        return None if up is None else email(Preview.of(home.department, up))
+        return None if up is None else emails[Preview.of(home.department, up).seats, ()]
 
-    found = preview.people_of(workflow)
     tops = [p for p in found if top(p)]
     named = [p for p in tops if "admin" in _level_name(departments, p.seats[0]).lower()]
     admin = (named or tops)[0]
     return [
         {
-            "email": email(p),
+            "email": emails[p.seats, p.roles],
             "name": p.label,
             "memberships": [
                 {"department": s.department, "level": s.level, "region": s.region} for s in p.seats
             ],
             "roles": list(p.roles),
+            "role_regions": preview.role_regions(workflow, p),
             "reports_to": manager(p),
             "admin": p is admin,
         }
@@ -225,7 +230,8 @@ async def add_member(client_id: UUID, body: MemberIn, ctx: RehearsalClient) -> U
     """One more rehearsal member, holding any department levels and roles of the draft (422 when
     one doesn't fit it); the email comes from the name (409 when someone has it)."""
     password = people.rehearsal_password(ctx.client)
-    org = (await preview.draft_release(ctx)).workflow["org"]
+    workflow = (await preview.draft_release(ctx)).workflow
+    org = workflow["org"]
     held, holds = body.held()
     errors = member_errors(org, held, holds)
     seats = [m for m, _ in held]
@@ -247,6 +253,10 @@ async def add_member(client_id: UUID, body: MemberIn, ctx: RehearsalClient) -> U
         "email": email,
         "memberships": [m.model_dump() for m in seats],
         "roles": roles,
+        "role_regions": preview.role_regions(
+            workflow,
+            Preview(tuple(Seat(m.department, m.level, m.region) for m in seats), "", tuple(roles)),
+        ),
         "reports_to": manager,
         "admin": body.admin,
     }
