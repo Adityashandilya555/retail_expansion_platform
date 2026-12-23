@@ -13,6 +13,7 @@ task a second time.
 """
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -22,7 +23,7 @@ from collections.abc import Collection, Container, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 from uuid import UUID
 
 from sqlalchemy import bindparam, text
@@ -47,7 +48,15 @@ from zm_api.operaton import Json, OperatonError, time_of, time_or_none
 from zm_api.releases import ReleaseRow
 from zm_compiler import level_groups
 from zm_schema import approvals as policy
-from zm_schema import audience, flat_stages, formula, group_id, role_group, submission_errors
+from zm_schema import (
+    audience,
+    flat_stages,
+    formula,
+    group_id,
+    picks,
+    role_group,
+    submission_errors,
+)
 from zm_schema import forms as form_rules
 from zm_schema.blocks import (
     blocks_in,
@@ -395,62 +404,96 @@ class Candidate:
     """Tells two people of the same name apart."""
 
 
+class Active(NamedTuple):
+    """An active person, as `pickable` reads them."""
+
+    id: UUID
+    name: str
+    email: str
+    memberships: Iterable[str]
+    """Each `<department>:<level>`, `<department>:<level>:<region>` or a bare department."""
+    roles: Iterable[str] = ()
+    """The `org.roles` keys they hold."""
+
+
 def pickable(
     flow: Mapping[str, Any],
     fields: Iterable[str],
-    people: Iterable[tuple[UUID, str, str, Iterable[str]]],
-    pick_from: Mapping[str, Mapping[str, Any]] | None = None,
+    people: Iterable[tuple[Any, ...]],
+    pick_from: Mapping[str, Any] | None = None,
+    values: Mapping[str, Any] | None = None,
 ) -> dict[str, dict[str, Candidate]]:
-    """Each of `fields` → who may be picked for it, by id: those its `pick_from` names (a
-    department's level, or above: issue 221), else the members of its `pickable_department`,
-    else everyone. `people` are the active ones as `(id, name, email, memberships)`, each
-    membership `<department>:<level>` (or a bare department), by name; each list keeps their
-    order."""
-    found = [(Candidate(str(i), n, e), [m.split(":") for m in ms]) for i, n, e, ms in people]
-
-    def fits(memberships: list[list[str]], rule: Mapping[str, Any]) -> bool:
-        level, above = rule.get("level", 1), rule.get("or_above", True)
-        return any(
-            m[0] == rule["department"]
-            and len(m) > 1
-            and (int(m[1]) == level or (above and int(m[1]) >= level))
-            for m in memberships
-        )
-
+    """Each of `fields` → who may be picked for it, by id: those who fit any entry of its
+    `pick_from` (a department's level, a role, the case's region in `values`: issues 221, 508),
+    else the members of its `pickable_department`, else everyone. `people` are the `Active`
+    ones, by name; each list keeps their order."""
+    found = [
+        (Candidate(str(p.id), p.name, p.email), [m.split(":") for m in p.memberships], p.roles)
+        for p in (Active(*x) for x in people)
+    ]
     out: dict[str, dict[str, Candidate]] = {}
     for field in fields:
-        if rule := (pick_from or {}).get(field):
-            out[field] = {c.id: c for c, ms in found if fits(ms, rule)}
+        if entries := picks.entries((pick_from or {}).get(field)):
+            out[field] = {
+                c.id: c
+                for c, ms, roles in found
+                if any(picks.matches(e, ms, frozenset(roles), values or {}) for e in entries)
+            }
             continue
         department = pickable_department(flow, field)
         out[field] = {
-            c.id: c for c, ms in found if department is None or department in {m[0] for m in ms}
+            c.id: c for c, ms, _ in found if department is None or department in {m[0] for m in ms}
         }
     return out
 
 
+async def case_regions(
+    ctx: ClientContext,
+    form: Mapping[str, Any],
+    values: Mapping[str, Any],
+    case_id: UUID | None,
+) -> dict[str, Any]:
+    """The value of each region field the form's person fields are limited by (issue 508), as the
+    case will hold it once `values` are written: theirs (None clears one), else the case's."""
+    props = form["schema"].get("properties", {})
+    read = {f for p in props.values() for f in picks.region_fields(p.get("x-zm-pick-from"))}
+    out = {f: values[f] for f in read if f in values}
+    if case_id is not None and (rest := sorted(read - out.keys())):
+        async with ctx.db.connect() as conn:
+            out |= await latest_values(conn, case_id, rest)
+    return out
+
+
 async def people_for(
-    ctx: ClientContext, flow: Mapping[str, Any], form: Mapping[str, Any]
+    ctx: ClientContext,
+    flow: Mapping[str, Any],
+    form: Mapping[str, Any],
+    values: Mapping[str, Any],
+    case_id: UUID | None = None,
 ) -> dict[str, dict[str, Candidate]]:
     """`pickable` for the `user` fields of `form`, from one query; a form without one asks
-    nothing."""
+    nothing. `values` are those being written, over what the case `case_id` holds: they say its
+    region."""
     fields = user_fields(form)
     if not fields:
         return {}
+    regions = await case_regions(ctx, form, values, case_id)
     async with ctx.db.connect() as conn:
         rows = await conn.execute(
             text(
                 "select u.id, u.name, u.email,"
-                " array_remove(array_agg(m.department || ':' || m.level), null) as departments"
+                " array_remove(array_agg(m.department || ':' || m.level"
+                " || coalesce(':' || m.region, '')), null) as departments,"
+                " array(select h.role from app.role_holders h where h.user_id = u.id) as roles"
                 " from app.users u left join app.memberships m on m.user_id = u.id"
                 " where u.status = 'active' and not u.is_system"
                 " group by u.id order by u.name, u.email"
             )
         )
-        people = [(r.id, r.name, str(r.email), r.departments) for r in rows]
+        people = [Active(r.id, r.name, str(r.email), r.departments, r.roles) for r in rows]
     props = form["schema"].get("properties", {})
     rules = {k: props[k]["x-zm-pick-from"] for k in fields if "x-zm-pick-from" in props[k]}
-    return pickable(flow, fields, people, rules)
+    return pickable(flow, fields, people, rules, regions)
 
 
 def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
@@ -1129,7 +1172,7 @@ async def _start_case(
         values,
         assignee_fields(flow),
         documents=documents,
-        people=await people_for(ctx, flow, form),
+        people=await people_for(ctx, flow, form, values),
     )
     # computed after validation, over the release's whole form: a computed field in a section
     # hidden from this user is still the case's when its inputs are what they sent (#53)
@@ -1594,8 +1637,12 @@ def binding(
 @dataclass(frozen=True)
 class Pickable:
     department: str | None
-    """The name of the department whose active members may be picked; None: anyone active."""
+    """Whose members may be picked, by name: a department, or each department and role a
+    `pick_from` lists ("Design or CFO"); None: anyone active, or by region alone."""
     people: list[Candidate]
+    waits_for: str | None = None
+    """The label of the region field the list still needs (issue 508): until it is filled, people
+    who depend on it are left out."""
 
 
 def _listed(
@@ -1604,31 +1651,91 @@ def _listed(
     field: str,
     found: Mapping[str, dict[str, Candidate]],
     form: Mapping[str, Any] | None = None,
+    regions: Mapping[str, Any] | None = None,
 ) -> Pickable:
-    """`field`'s list from `people_for`, with its department's name; 404 if the form hasn't it."""
+    """`field`'s list from `people_for`, with whose members they are; 404 if the form hasn't it.
+    `regions`: `case_regions`, for what the list still waits for."""
     if field not in found:
         raise NotFound("No such field")
-    key = pickable_department(flow, field)
+    org = workflow["org"]
+    departments = {d["key"]: d["name"] for d in org["departments"]}
+    roles = {r["key"]: r["name"] for r in org.get("roles", [])}
     props = form["schema"].get("properties", {}) if form else {}
-    if rule := props.get(field, {}).get("x-zm-pick-from"):
-        key = rule["department"]
-    names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
-    return Pickable(names.get(key, key) if key else None, list(found[field].values()))
+    rule = props.get(field, {}).get("x-zm-pick-from")
+    if rule:
+        named = [
+            roles.get(e["role"], e["role"])
+            if "role" in e
+            else departments.get(e["department"], e["department"])
+            for e in picks.entries(rule)
+            if "role" in e or "department" in e
+        ]
+    else:
+        key = pickable_department(flow, field)
+        named = [departments.get(key, key)] if key else []
+    empty = next((f for f in picks.region_fields(rule) if not (regions or {}).get(f)), None)
+    return Pickable(
+        " or ".join(dict.fromkeys(named)) or None,
+        list(found[field].values()),
+        field_labels(workflow, [empty])[empty] if empty else None,
+    )
 
 
-async def people_for_task(ctx: ClientContext, user_id: UUID, task_id: str, field: str) -> Pickable:
+async def _people_on(
+    ctx: ClientContext,
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    form: Mapping[str, Any],
+    field: str,
+    typed: Mapping[str, str],
+    case_id: UUID | None = None,
+) -> Pickable:
+    """`field`'s list on a form being filled. `typed` is what the form holds now of the fields
+    that say the case's region, over what the case holds: a region field's option (empty: none,
+    also when a rule hides it, whatever a lookup would fill in), or the id a lookup that fills one
+    picks. A field the form doesn't have is ignored."""
+    props = form["schema"].get("properties", {})
+    if field not in props:
+        raise NotFound("No such field")
+    alone = {"schema": {"properties": {field: props[field]}}}
+    values: dict[str, Any] = {}
+    for k in typed.keys() & props.keys():
+        lookup = props[k].get("x-zm-type") == "lookup"
+        values[k] = ({"id": typed[k]} if lookup else typed[k]) if typed[k] else None
+    if picks.region_fields(props[field].get("x-zm-pick-from")):
+        # a pick no longer offered fills nothing: the submit is what refuses it
+        with contextlib.suppress(FormInvalid):
+            filled_in = await lookups.apply(ctx, workflow, props, values, case_id)
+            values = filled_in | {k: None for k, v in values.items() if v is None}
+    regions = await case_regions(ctx, alone, values, case_id)
+    found = await people_for(ctx, flow, alone, regions)
+    return _listed(workflow, flow, field, found, alone, regions)
+
+
+async def people_for_task(
+    ctx: ClientContext,
+    user_id: UUID,
+    task_id: str,
+    field: str,
+    typed: Mapping[str, str] | None = None,
+) -> Pickable:
     """Who may be picked for `field` on an open task the user may submit, by the task's own
     release (a running v1 case keeps v1's rules); 404 for any other task or field."""
     view = await open_task(ctx, user_id, task_id)
     flow = _flow(view.release.workflow, view.case.flow)
     if not view.editable or flow is None:
         raise NotFound("No such field")
-    found = await people_for(ctx, flow, view.form)
-    return _listed(view.release.workflow, flow, field, found, view.form)
+    return await _people_on(
+        ctx, view.release.workflow, flow, view.form, field, typed or {}, view.case.id
+    )
 
 
 async def people_for_start(
-    ctx: ClientContext, user_id: UUID, flow_key: str, field: str
+    ctx: ClientContext,
+    user_id: UUID,
+    flow_key: str,
+    field: str,
+    typed: Mapping[str, str] | None = None,
 ) -> Pickable:
     """Who may be picked for `field` on the start form of `flow_key` as the user sees it, on the
     active release; 404 unless they may start the flow and the form has the field."""
@@ -1641,7 +1748,7 @@ async def people_for_start(
     if flow is None or not starter_groups(release.workflow, flow) & me.groups:
         raise NotFound("No such field")
     form = visible_form(release.forms[f"start:{flow_key}"], me.levels)
-    return _listed(release.workflow, flow, field, await people_for(ctx, flow, form), form)
+    return await _people_on(ctx, release.workflow, flow, form, field, typed or {})
 
 
 UNKNOWN_PERSON = "Unknown person"
@@ -2286,7 +2393,10 @@ async def check(
         merged,
         assignee_fields(flow) if flow else (),
         documents=documents,
-        people=await people_for(ctx, flow, view.form) if flow else None,
+        # a field a rule hides is written as null below: the case's region too, if it is one
+        people=await people_for(ctx, flow, view.form, merged | dict.fromkeys(hidden), view.case.id)
+        if flow
+        else None,
     )
     outcome = merged.pop(f"{key}_outcome", None)
     comment = merged.pop(f"{key}_comment", None)

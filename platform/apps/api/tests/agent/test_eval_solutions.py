@@ -36,6 +36,7 @@ def field(key: str, type: str, label: str, options: tuple[str, ...] = ()) -> tup
     made = [{"id": o.lower(), "label": o} for o in options]
     empty = {"template_rows": [], "seed_from": "", "formula": "", "help": "", "unit": ""}
     rules = dict.fromkeys(("validate", "visible_if", "required_if", "lookup", "options_from"))
+    rules["pick_from"] = None
     args = {"key": key, "type": type, "label": label, "required": True, "options": made}
     return "add_field", {**args, **empty, **rules}
 
@@ -552,6 +553,27 @@ SOLUTIONS: dict[str, Calls] = {
                 by("stores", 2),
                 by("finance", 2, rule("cost", "gt", 500000)),
             ),
+        ),
+    ],
+    "62-forms-limit-who-is-picked": [
+        (
+            "add_role",
+            {"key": "design_lead", "name": "Design Lead", "department": "design", **PLAIN_ROLE},
+        ),
+        (
+            "update_field",
+            {
+                **{
+                    k: v
+                    for k, v in field("design_exec", "user", "Design executive")[1].items()
+                    if k != "type"
+                },
+                "required": True,
+                "pick_from": [
+                    {"department": "design", "level": 1, "or_above": False},
+                    {"role": "design_lead"},
+                ],
+            },
         ),
     ],
     # issue 390: the approver matrix is one rule table, read by the approval step

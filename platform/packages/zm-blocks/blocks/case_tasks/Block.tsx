@@ -88,6 +88,7 @@ export function Reassign({ task }: { task: Pick<OpenTask, "id" | "name" | "assig
                 onChange={setPicked}
                 disabled={people.isPending}
               />
+              {people.data?.waits_for && <Text size="xs">The case has no {people.data.waits_for} yet, so people limited to it aren't listed.</Text>}
               {people.data && (
                 <Text size="xs" c="dimmed">
                   {people.data.moves_field

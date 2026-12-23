@@ -13,7 +13,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from zm_schema import audience, catalogue, formula, page_names
+from zm_schema import audience, catalogue, formula, page_names, picks
 from zm_schema import rules as rule_tables
 from zm_schema.blocks import FOR_EACH_TYPES, count_var
 from zm_schema.conditions import (
@@ -71,6 +71,8 @@ from zm_schema.models import (
     Page,
     Parallel,
     PeopleFromFieldPerformer,
+    PickFrom,
+    PickRole,
     PriorityRule,
     RegionApprover,
     RejectTo,
@@ -464,8 +466,8 @@ def _case_table_twin_tabs(block: str, props: dict[str, Any]) -> Iterator[tuple[s
 
 
 def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
-    """Role key -> where flows use it: `start of <flow>`, `task <id>` or `approval of <task id>`
-    (issue 509: a chain step `{role}`)."""
+    """Role key -> what uses it: `start of <flow>`, `task <id>`, `approval of <task id>` (issue
+    509: a chain step `{role}`) or `field <key>` (who it may pick)."""
     out: dict[str, list[str]] = {}
     stages: list[Stage] = [st for sub in wf.subflows.values() for st in sub.stages]
     for flow in wf.flows:
@@ -482,6 +484,10 @@ def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
                     uses = out.setdefault(step.approver.role, [])
                     if f"approval of {t.id}" not in uses:
                         uses.append(f"approval of {t.id}")
+    for key, f in wf.fields.items():
+        for one in picks.entries(f.pick_from):
+            if isinstance(one, PickRole) and not f.hidden:
+                out.setdefault(one.role, []).append(f"field {key} (who it may pick)")
     return out
 
 
@@ -640,7 +646,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True, draft: bool = False)
             err(join(p, "key"), f"duplicate region key '{rg.key}'")
         region_keys.append(rg.key)
 
-    def check_dept_level(dl: DeptLevel | LevelPerformer, path: str) -> None:
+    def check_dept_level(dl: DeptLevel | LevelPerformer | PickFrom, path: str) -> None:
         if dl.department not in levels:
             err(join(path, "department"), f"unknown department '{dl.department}'")
         elif dl.level not in levels[dl.department]:
@@ -706,14 +712,15 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True, draft: bool = False)
                 msg = f"'{a.rule}' picks an approver: give it a default row, every cell 'any'"
                 err(join(path, "rule"), msg)
 
-    def region_field_problems(key: str) -> list[str]:
-        """Issue 256: a `region_from` field is a `select` whose option ids are the region keys."""
+    def region_field_problems(key: str, *, routes: bool = True) -> list[str]:
+        """Issue 256: a `region_from` field is a `select` whose option ids are the region keys;
+        one that `routes` is read by the engine, so its name must be readable there."""
         if not region_keys:
             return ["Set regions first: org.regions is empty (set_regions)"]
         f = doc.fields.get(key)
         if f is None or f.type != "select" or f.multiple or f.options_from is not None:
             return [f"'{key}' is not a select field with its own options"]
-        if rules and key in unreadable:
+        if routes and rules and key in unreadable:
             return [f"'{key}' {UNREADABLE_WHY}: rename the field to route by it"]
         ids = [o.id for o in f.options or []]
         missing = [k for k in region_keys if k not in ids]
@@ -724,6 +731,18 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True, draft: bool = False)
         if extra:
             out.append(f"'{key}' has option(s) {', '.join(extra)} that are not regions")
         return out
+
+    def check_pick(rule: object, path: str) -> None:
+        """Issue 508: each entry names a level, a role or a region field that exists."""
+        for i, one in enumerate(picks.entries(rule)):
+            at = join(path, i) if isinstance(rule, list) else path
+            if isinstance(one, PickFrom):
+                check_dept_level(one, at)
+            elif isinstance(one, PickRole) and one.role not in role_keys:
+                err(join(at, "role"), f"role '{one.role}' is not in org.roles")
+            if key := getattr(one, "region_from", None):
+                for problem in region_field_problems(key, routes=False):
+                    err(join(at, "region_from"), problem)
 
     def check_mode(step: ApprovalStep, path: str) -> None:
         """Issue 218: `of` and `k` fit the step's mode, and several people can be asked."""
@@ -847,7 +866,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True, draft: bool = False)
         if f.pick_from is not None:
             if f.type != "user":
                 err(join(p, "pick_from"), "only a user field has pick_from")
-            check_dept_level(f.pick_from, join(p, "pick_from"))  # type: ignore[arg-type]
+            check_pick(f.pick_from, join(p, "pick_from"))
         # #53: line items' starting rows, computed formulas
         if (f.template_rows or f.seed_from) and f.type != "line_items":
             err(p, "template_rows and seed_from are for line_items fields")
@@ -1408,6 +1427,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True, draft: bool = False)
 
     # (error path, source field, fields filled before the step inside the sub-flow), per sub-flow
     sub_steps: dict[str, list[tuple[str, str, set[str]]]] = {}
+    picks_said: set[tuple[str, str]] = set()
 
     def check_integration(
         it: Integration, path: str, here: Flow | Subflow, before: set[str], here_key: str = ""
@@ -1966,6 +1986,42 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True, draft: bool = False)
 
         # `show` and rules: only fields filled earlier (start form, ancestor stages, earlier tasks
         # here; a route runs after its task, so its own form too) and outcomes decided earlier
+        def check_pick_regions(
+            form: str | None,
+            known: set[str],
+            mine: set[str],
+            here: Flow | Subflow = flow,
+            here_key: str = str(ref),
+        ) -> None:
+            """Issue 508: a person field limited to the case's region is filled once the region
+            is known: before that its entry matches nobody."""
+            for key in sorted(form_fields.get(form or "", set()) & doc.fields.keys()):
+                rule = doc.fields[key].pick_from
+                for i, one in enumerate(picks.entries(rule) if not doc.fields[key].hidden else []):
+                    read = getattr(one, "region_from", None)
+                    if read not in doc.fields or read == key:
+                        continue  # unset, or `check_pick` has said so
+                    at = join("fields", key, "pick_from", *([i] if isinstance(rule, list) else []))
+                    at = join(at, "region_from")
+                    if read in each_filled and read not in mine:
+                        msg = f"'{read}' {EACH_WHY}: it can't limit who is picked"
+                    elif read in known:
+                        continue
+                    elif not isinstance(here, Flow):  # its callers may have filled it
+                        sub_steps.setdefault(here_key, []).append((at, read, known))
+                        continue
+                    else:
+                        msg = (
+                            f"'{read}' is not filled on form '{form}' or before it, so nobody"
+                            " could be picked there: ask for it first"
+                        )
+                    if (at, msg) not in picks_said:  # several steps may use one form
+                        picks_said.add((at, msg))
+                        err(at, msg)
+
+        if isinstance(flow, Flow):
+            check_pick_regions(flow.start.form, start_fields, start_fields)
+
         def check_task(t: Task, tp: str, before: set[str], decided: set[str]) -> set[str]:
             """Checks one task's `show` and rules; returns the fields its form fills."""
             for shi, key in enumerate(t.show):
@@ -1988,6 +2044,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True, draft: bool = False)
             if rules and due in each_filled:
                 err(join(tp, "sla.due.field"), f"'{due}' {EACH_WHY}: it can't set a due date")
             mine = form_fields.get(t.form, set()) if t.form else set()
+            check_pick_regions(t.form, before | mine, mine)
             if t.sla is not None:
                 check_sla(t.sla, join(tp, "sla"), t, None, before)
             if t.approval and t.approval.sla is not None:
@@ -2161,6 +2218,9 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True, draft: bool = False)
                 )
         if isinstance(flow, Flow):
             check_broadcasts(flow, fp, real_keys, start_fields)
+            for b in flow.broadcasts:
+                asked = form_fields.get(b.step.form or "", set())
+                check_pick_regions(b.step.form, start_fields | asked, asked)
             pending = {t.id for _, st in own for t, _, _ in stage_tasks(st, fp)}
             check_start_rules(flow, fp, pending | {b.step.id for b in flow.broadcasts})
         if not isinstance(flow, Flow):

@@ -1747,14 +1747,41 @@
         "pick_from": {
           "anyOf": [
             {
-              "$ref": "#/$defs/PickFrom"
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/PickFrom"
+                },
+                {
+                  "$ref": "#/$defs/PickRole"
+                },
+                {
+                  "$ref": "#/$defs/PickRegion"
+                },
+                {
+                  "items": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/$defs/PickFrom"
+                      },
+                      {
+                        "$ref": "#/$defs/PickRole"
+                      },
+                      {
+                        "$ref": "#/$defs/PickRegion"
+                      }
+                    ]
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              ]
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "user: who may be picked; unset, the department of the step it assigns, else anyone."
+          "description": "user: who may be picked, one entry or a list (anyone who fits any of them): a department's\nlevel, a role's holders, or the people in the case's region; unset, the department of the step\nit assigns, else anyone."
         },
         "multiple": {
           "default": false,
@@ -3722,7 +3749,7 @@
     },
     "PickFrom": {
       "additionalProperties": false,
-      "description": "Who a `user` field may pick (#221): members of `department` at `level` (or above).",
+      "description": "Members of `department` at `level` (or above), #221.",
       "properties": {
         "department": {
           "type": "string"
@@ -3734,13 +3761,56 @@
         },
         "or_above": {
           "default": true,
+          "description": "Also the levels above `level`; false: that level only.",
           "type": "boolean"
+        },
+        "region_from": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Issue 508: only those of them in the case's region, as `PickRegion` reads it."
         }
       },
       "required": [
         "department"
       ],
       "title": "PickFrom",
+      "type": "object"
+    },
+    "PickRegion": {
+      "additionalProperties": false,
+      "description": "Members of any department in the same region as the case (issue 508).",
+      "properties": {
+        "region_from": {
+          "description": "The `select` field that says the case's region: its option ids are the `org.regions` keys.\nWhile it is empty, nobody fits.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "region_from"
+      ],
+      "title": "PickRegion",
+      "type": "object"
+    },
+    "PickRole": {
+      "additionalProperties": false,
+      "description": "Whoever holds the role (issue 508).",
+      "properties": {
+        "role": {
+          "description": "An `org.roles` key.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "PickRole",
       "type": "object"
     },
     "PriorityRule": {

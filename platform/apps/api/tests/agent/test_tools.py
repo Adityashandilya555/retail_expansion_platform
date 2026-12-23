@@ -789,6 +789,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "required_if": None,
             "lookup": None,
             "options_from": None,
+            "pick_from": None,
             "formula": "",
             "help": "",
             "unit": "",
@@ -810,6 +811,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "required_if": None,
             "lookup": None,
             "options_from": None,
+            "pick_from": None,
             "formula": "",
             "help": "",
             "unit": "",
@@ -1787,6 +1789,7 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
         "required_if": None,
         "lookup": None,
         "options_from": None,
+        "pick_from": None,
         "formula": "",
         "help": "",
         "unit": "",
@@ -3666,6 +3669,7 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
         "required_if": None,
         "lookup": None,
         "options_from": None,
+        "pick_from": None,
     }
     assert call(held, "add_field", sent("add_field", note))["ok"]
     assert held.doc["fields"]["noc_note"] == {
@@ -3677,6 +3681,76 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
     cleared = {k: v for k, v in note.items() if k != "type"} | {"help": ""}
     assert call(held, "update_field", sent("update_field", cleared))["ok"]
     assert "help" not in held.doc["fields"]["noc_note"]
+
+
+def picking(pick_from: Any) -> Doc:
+    """`add_field` arguments of a person field."""
+    empty = {"template_rows": [], "seed_from": "", "formula": "", "help": "", "unit": ""}
+    rules = dict.fromkeys(("validate", "visible_if", "required_if", "lookup", "options_from"))
+    named = {"key": "lead", "type": "user", "label": "Lead", "required": False, "options": []}
+    return {**named, **empty, **rules, "pick_from": pick_from}
+
+
+def test_an_older_limit_is_kept_as_get_form_gives_it_and_a_cleared_one_is_said(
+    held: SimpleNamespace,
+) -> None:
+    """A draft from before issue 508 holds one entry, not a list."""
+    entry = {"department": "design", "level": 1}
+    held.doc["fields"]["lead"] = {"type": "user", "label": "Lead", "pick_from": entry}
+    change = {k: v for k, v in picking(entry).items() if k != "type"} | {"label": "Design lead"}
+    result = call(held, "update_field", sent("update_field", change))
+    assert result["ok"] and "anyone" not in result["summary"], result
+    assert held.doc["fields"]["lead"]["pick_from"] == [entry]
+    result = call(held, "update_field", sent("update_field", {**change, "pick_from": None}))
+    assert result["summary"] == "Updated field: lead (anyone may be picked now)"
+    assert "pick_from" not in held.doc["fields"]["lead"]
+
+
+def test_a_person_field_is_limited_and_its_level_role_and_region_stay(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 508: add_field and update_field take pick_from; what it names can't be removed, and
+    follows a renumbering."""
+    assert call(held, "add_role", ARGS["add_role"])["ok"]
+    regions = [{"key": "west", "name": "West"}, {"key": "east", "name": "East"}]
+    call(held, "set_regions", sent("set_regions", {"regions": regions}))
+    options = [{"id": r["key"], "label": r["name"]} for r in regions]
+    zone = {**picking(None), "key": "zone", "type": "select", "label": "Zone", "options": options}
+    assert call(held, "add_field", sent("add_field", zone))["ok"]
+    level = {"department": "design", "level": 1, "or_above": False}
+    entries = [{**level, "region_from": "zone"}, {"role": "cfo"}]
+    result = call(held, "add_field", sent("add_field", picking(entries)))
+    assert result["ok"], result
+    assert held.doc["fields"]["lead"]["pick_from"] == entries
+    assert "pick_from" not in held.doc["fields"]["zone"]
+
+    use = "field lead (who it may pick)"
+    assert use in refused(held, "remove_role", {"role": "cfo"})
+    assert use in refused(held, "remove_field", {"key": "zone"})
+    assert use in tools._department_uses(held.doc, "design")
+    assert use in tools._department_uses(held.doc, "design", 1)
+    assert use not in tools._department_uses(held.doc, "design", 2)
+    one = tools.Regions(**sent("set_regions", {"regions": regions[:1]}))
+    assert "zone" in tools.explain_regions(held.doc, one)
+    # exactly one level: a swap keeps its meaning, so the entry follows it
+    assert tools._threshold_uses(held.doc, "design") == []
+    held.doc["fields"]["lead"]["pick_from"][0].pop("level")
+    tools._renumber(held.doc, "design", {1: 2, 2: 1})
+    assert held.doc["fields"]["lead"]["pick_from"][0]["level"] == 2
+
+    changes = {k: v for k, v in picking([level]).items() if k != "type"}
+    assert call(held, "update_field", sent("update_field", changes))["ok"]
+    assert held.doc["fields"]["lead"]["pick_from"] == [level]
+    assert call(held, "update_field", sent("update_field", {**changes, "pick_from": None}))["ok"]
+    assert "pick_from" not in held.doc["fields"]["lead"]
+
+
+@pytest.mark.parametrize(
+    "entry", [{}, {"departmnt": "design"}, {"role": "cfo", "level": 1}, {"region_from": None}]
+)
+def test_a_malformed_pick_from_entry_is_refused(held: SimpleNamespace, entry: Doc) -> None:
+    said = refused(held, "add_field", picking([entry]))
+    assert "Field lead: pick_from is malformed" in said
 
 
 def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> None:
@@ -3698,6 +3772,7 @@ def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> N
         "required_if": None,
         "lookup": None,
         "options_from": None,
+        "pick_from": None,
     }
     result = call(held, "add_field", sent("add_field", gstin))
     assert result["ok"], result
@@ -4782,6 +4857,7 @@ CARPET_AREA = {
     "required_if": None,
     "lookup": None,
     "options_from": None,
+    "pick_from": None,
 }
 
 
