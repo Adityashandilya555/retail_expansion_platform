@@ -336,14 +336,16 @@ async def _engine_check(ctx: ClientContext, release: Release, reason: str | None
 
 
 def _index_conflict_sql() -> str:
-    # a reset vault restarts at v1: the index follows the vault rather than keeping a stale row
+    # a reset vault restarts at v1: the index follows the vault rather than keeping a stale row.
+    # `created`: the vault had no such release yet, so a row here is of a publish that failed after
+    # writing it, with that attempt's check (#531)
     return (
         "insert into platform.releases (client_id, version, deployment_id, published_by,"
         " workflow_sha256, engine_check_skipped) values (:c, :v, :d, :by, :sha, :skipped)"
         " on conflict (client_id, version) do update set deployment_id = excluded.deployment_id,"
         " published_by = excluded.published_by, workflow_sha256 = excluded.workflow_sha256,"
         " engine_check_skipped = excluded.engine_check_skipped, published_at = now()"
-        " where platform.releases.deployment_id <> excluded.deployment_id"
+        " where platform.releases.deployment_id <> excluded.deployment_id or :created"
     )
 
 
@@ -454,6 +456,7 @@ async def publish(
                         "by": row.published_by,
                         "sha": row.sha256,
                         "skipped": skipped,
+                        "created": created,
                     },
                 )
 
