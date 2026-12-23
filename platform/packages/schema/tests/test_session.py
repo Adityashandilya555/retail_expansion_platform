@@ -130,6 +130,42 @@ def test_a_deadline_that_closes_the_case_is_told() -> None:
     assert "Not approved in time, it counts as approved." in slow("approve")
 
 
+def test_a_button_that_ends_the_stage_or_goes_elsewhere_is_told() -> None:
+    buttons = [{"id": "ok", "label": "OK"}, {"id": "stop", "label": "Stop", "to": "@end"},
+               {"id": "skip", "label": "Straight on", "to": "c"}]  # fmt: skip
+    steps = task("a", "A", outcomes=buttons), task("b", "B"), task("c", "C")
+    found = asked(one_stage(*steps))
+    assert "'Stop' ends the stage. 'Straight on' goes to 'C'." in found["step_a"].default
+    assert "can't fail" not in found["step_a"].default
+    b = found["step_b"].default
+    assert "'Stop' ends the stage without 'B'; 'Straight on' goes to 'C'" in b
+    assert "nobody can reject it" not in b
+    assert "'Straight on'" not in found["step_c"].default.split("If 'A'")[-1]  # that starts it
+
+
+def test_a_button_that_goes_the_normal_way_isnt_told_unless_it_passes_the_approval_by() -> None:
+    on = [{"id": "ok", "label": "OK", "to": "b"}]
+    end = [{"id": "ok", "label": "OK", "to": "@end"}]
+    found = asked(one_stage(task("a", "A", outcomes=on), task("b", "B", outcomes=end)))
+    for q in found.values():
+        assert "It can't fail" in q.default and "'OK'" not in q.default
+    found = asked(
+        one_stage(task("a", "A", outcomes=on, approval=reviewed("end_stage")), task("b", "B"))
+    )
+    assert "'OK' goes to 'B' without the approval." in found["step_a"].default
+
+
+def test_a_stage_that_waits_for_a_step_waits_longer_when_a_button_leaves_the_way() -> None:
+    buttons = [{"id": "ok", "label": "OK"}, {"id": "stop", "label": "Stop", "to": "@end"}]
+    doc = four_and_five()
+    doc["flows"][0]["stages"] = [
+        stage("legal", [], task("a", "A", outcomes=buttons), task("z", "Z")),
+        stage("b1", [{"stage": "legal", "step": "a"}], task("b1", "B1")),
+    ]
+    assert validate(doc) == []
+    assert "answered 'Stop', 'B1' waits until 'Legal' ends" in asked(doc)["step_b1"].default
+
+
 def test_a_stage_that_waits_for_one_button_says_which() -> None:
     buttons = [{"id": "signed", "label": "Signed"}, {"id": "later", "label": "Later"}]
     doc = four_and_five(outcomes=buttons)

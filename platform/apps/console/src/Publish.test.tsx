@@ -260,8 +260,9 @@ test("issue 481: cases that already share a unique value wait for the owner, who
 
 const openCases = (n: number) => Array.from({ length: n }, (_, i) => ({ instance_id: `p${i}`, code: `OLD-${i + 1}`, release_version: 1, leftover: false, closing: false, half_deleted: false }));
 
-/** The dialog over a client whose draft drops the flow `old`, which has `n` open cases until they are settled. */
-function dropping(n: number, canDelete: boolean, answer: (body: { instances: string[] }) => unknown, first = {}) {
+/** The dialog over a client whose draft drops the flow `old`, which has `n` open cases until they are settled.
+ * `cleanUp`: they close with clean-up steps, so they stay open, and a problem of the draft, until it is `over`. */
+function dropping(n: number, canDelete: boolean, answer: (body: { instances: string[] }) => unknown, first = {}, cleanUp?: { over: boolean }) {
   let left = openCases(n).map((c, i) => (i === 0 ? { ...c, ...first } : c));
   const posted: { action: string; instances: string[] }[] = [];
   vi.stubGlobal(
@@ -275,9 +276,10 @@ function dropping(n: number, canDelete: boolean, answer: (body: { instances: str
         left = left.filter((c) => !body.instances.includes(c.instance_id) || done.failed.some((f) => f.code === c.code));
         return json(done);
       }
+      if (cleanUp?.over) left = [];
       const targets = [{ flow: "launch", name: "Launch", stages: [{ key: "legal", name: "Legal" }] }];
       const answers: Record<string, unknown> = {
-        validate: [],
+        validate: cleanUp && left.length ? [{ path: "flows", message: "Old launch still has open cases" }] : [],
         diff: { groups: [], fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
         decisions: [],
         "unique-clashes": [],
@@ -356,6 +358,17 @@ test("issue 539 with 531: an engine that can't check asks for its reason before 
   await user.click(within(dialog).getByRole("button", { name: "Publish" }));
   await waitFor(() => expect(posted).toEqual([{ move_running: true, without_sandbox: "Launch is today" }]));
 });
+
+test("issue 526: Publish opens by itself once the clean-up steps of the closed cases are over", async () => {
+  const cleanUp = { over: false };
+  dropping(1, false, doneAll, { closing: true }, cleanUp);
+  const panel = await screen.findByRole("group", { name: "Flows this draft drops" });
+  expect(await within(panel).findByText(/clean-up steps running/)).toBeDefined();
+  expect(publishButton().disabled).toBe(true);
+  cleanUp.over = true;
+  await waitFor(() => expect(screen.queryByRole("group", { name: "Flows this draft drops" })).toBeNull(), { timeout: 8000 });
+  await waitFor(() => expect(publishButton().disabled).toBe(false));
+}, 15000);
 
 test("issue 526: a case whose delete stopped half-way stays listed, and only Delete takes it", async () => {
   const posted = dropping(2, true, doneAll, { half_deleted: true });
