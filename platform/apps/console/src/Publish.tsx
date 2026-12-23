@@ -10,7 +10,7 @@ import { Button, Checkbox, Group, List, Modal, Radio, Stack, Text, TextInput } f
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { Notice, notifyError, notifyInfo } from "@zm/ui";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ENGINE, Reason, StepChecks, useChecks } from "./Checks";
 import { DroppedFlows } from "./DroppedFlows";
 import { api, must } from "./session";
@@ -234,7 +234,17 @@ export function PublishDialog({
     queryKey: ["dropped-flows", clientId],
     queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/dropped-flows", path)),
     enabled: opened,
+    // closed cases stay open until their clean-up steps end, which nothing here is told of
+    refetchInterval: (q) => (q.state.data?.flows.some((f) => f.cases.some((c) => c.closing)) ? 5000 : false),
   });
+  // fewer than before: the draft's problems named the ones that are gone
+  const openCases = dropped.data?.flows.reduce((n, f) => n + f.cases.length, 0);
+  const openBefore = useRef(openCases);
+  useEffect(() => {
+    if ((openCases ?? 0) < (openBefore.current ?? 0))
+      for (const key of ["validate", "checks", "migration"]) void queries.invalidateQueries({ queryKey: [key, clientId] });
+    openBefore.current = openCases;
+  }, [openCases, clientId, queries]);
   const checks = useChecks(clientId, "publish", opened);
   const moves = useQuery({
     queryKey: ["org-moves", clientId],
