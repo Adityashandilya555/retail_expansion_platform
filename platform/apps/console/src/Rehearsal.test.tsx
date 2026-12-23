@@ -239,7 +239,7 @@ const found = (rule: string, title: string, phase: number, problem: string, stop
   problems: [problem],
 });
 const NO_CASE = found("rehearsal_case", "No full case run in rehearsal", 8, "No case started on v1 was run to its end");
-const NO_LEVEL = found("real_person", "Levels and roles with no real person", 9, 'Legal L2 has no real person: approval of step "Licences"');
+const NO_LEVEL = found("real_person", "Levels and roles with no real person", 9, 'Legal L2 has no real person: approval of step "Licences"', false);
 const NO_MAIL = found("email_unchecked", "Email not checked", 9, "Whether email works can't be seen from here", false);
 const DRAFT_ADVICE = { ...found("home_hero", "Home and KPI tiles", 6, "no hero", false), phase_name: "Views" };
 
@@ -254,8 +254,8 @@ test("issue 542: each check links to where it is fixed, and what only warns is t
   await dialog.findByText(/^Legal L2 has no real person/);
   expect((dialog.getByRole("button", { name: "Release" }) as HTMLButtonElement).disabled).toBe(true);
   const people = within(dialog.getByRole("group", { name: "Levels and roles with no real person (Release)" }));
-  expect(people.getByText(/can be invited only after Release/)).toBeDefined(); // no link: nothing here adds them yet
-  expect(people.getByRole("button", { name: /^Pass/ })).toBeDefined();
+  expect(people.getByText(/can be invited only after Release/)).toBeDefined(); // no link: nothing adds them before that
+  expect(people.queryByRole("button", { name: /^Pass/ })).toBeNull(); // it only warns
   const mail = within(dialog.getByRole("group", { name: "Email not checked (Release)" }));
   expect(mail.queryByRole("button", { name: /^Pass/ })).toBeNull();
   expect(dialog.queryByText("no hero")).toBeNull(); // about the draft, not going live
