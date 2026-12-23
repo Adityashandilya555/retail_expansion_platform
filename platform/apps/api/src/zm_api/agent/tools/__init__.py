@@ -6236,8 +6236,9 @@ TOOLS: dict[str, Tool] = {
     ),
     "get_block_manifest": Tool(
         "One block's manifest: what it shows, where it goes (`goes_in`, as list_blocks) and the"
-        " JSON Schema of its props, where `x-zm-holds` says what a string names (a `start_field` is"
-        " a key on the flow's start form) and `x-zm-or` the other values it takes.",
+        " JSON Schema of its props, where `x-zm-holds` says what a string names (a `field` is one"
+        " the flow fills, a `start_field` one on its start form) and `x-zm-or` the other"
+        " values it takes.",
         BlockName,
         read=get_block_manifest,
     ),

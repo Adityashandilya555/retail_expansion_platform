@@ -546,7 +546,8 @@ async def list_cases(
     truncated = len(picked) > MAX_CASES
     picked = picked[:MAX_CASES]
     steps: dict[str, list[holders.OpenStep]] = {}
-    for s in await holders.open_steps(ctx, [c.code for c in picked]):
+    # an archived case's steps wait, listed nowhere (issue 555)
+    for s in await holders.open_steps(ctx, [] if archived else [c.code for c in picked]):
         steps.setdefault(s.case_code, []).append(s)
     async with ctx.db.connect() as conn:
         asked = set().union(*(carried[c.release_version, c.flow][0] for c in picked))

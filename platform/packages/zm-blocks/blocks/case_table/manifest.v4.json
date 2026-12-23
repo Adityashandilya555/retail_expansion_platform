@@ -17,8 +17,8 @@
         "type": "array",
         "items": {
           "type": "string",
-          "x-zm-holds": "start_field",
-          "x-zm-or": ["code", "title", "stage", "status", "age", "open_tasks", "my_tasks", "status_label"]
+          "x-zm-holds": "field",
+          "x-zm-or": ["code", "title", "stage", "status", "age", "open_tasks", "my_tasks", "status_label", "holders"]
         }
       },
       "stages": {
@@ -82,7 +82,7 @@
         "type": "array",
         "items": {
           "type": "string",
-          "x-zm-holds": "start_field"
+          "x-zm-holds": "field"
         }
       },
       "filters": {
@@ -90,7 +90,7 @@
         "maxItems": 4,
         "items": {
           "type": "string",
-          "x-zm-holds": "start_field"
+          "x-zm-holds": "field"
         }
       }
     }

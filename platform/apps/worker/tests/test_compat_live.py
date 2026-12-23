@@ -91,7 +91,7 @@ def test_a_wrong_name_on_a_live_page_warns_but_doesnt_block_the_deploy(
     page = next(p for p in doc["apps"]["pages"] if p["key"] == "sites")
     page["regions"]["main"][0]["props"]["columns"] = ["ca_cod"]
     assert compat_live.check([client("pilot")], load=lambda dsn: (3, doc)) == []
-    assert "'ca_cod' is not a field on the start form" in caplog.text
+    assert "'ca_cod' is not a field of flow" in caplog.text
 
 
 def test_a_live_v1_rule_reading_a_field_filled_later_still_deploys(

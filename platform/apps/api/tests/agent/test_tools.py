@@ -3237,7 +3237,7 @@ def test_a_block_with_a_wrong_name_is_refused_with_the_nearest(held: SimpleNames
     result = call(held, "place_block", {**block, "props": {"columns": ["code", "citty"]}})
     assert result["ok"] is False
     assert [e["message"] for e in result["errors"]] == [
-        "page 'home', region 'main': block 'case_table': 'citty' is not a field on the start form"
+        "page 'home', region 'main': block 'case_table': 'citty' is not a field"
         " of flow 'store_launch'; did you mean 'city'?"
     ]
 
@@ -3256,7 +3256,7 @@ def test_taking_a_field_off_the_start_form_names_the_blocks_showing_it(
         )
     on_pages = [x.message for x in e.value.errors if x.path.startswith("apps.")]
     assert len(on_pages) == 3  # a column, the cards' subtitle and the case header
-    assert all("'city' is not a field on the start form" in m for m in on_pages)
+    assert all("'city' is not a field of flow" in m for m in on_pages)
     assert "page 'site', region 'header': block 'case_header'" in on_pages[-1]
 
 

@@ -186,13 +186,13 @@
           "properties": {
             "title_field": {
               "type": "string",
-              "x-zm-holds": "start_field"
+              "x-zm-holds": "field"
             },
             "fields": {
               "type": "array",
               "items": {
                 "type": "string",
-                "x-zm-holds": "start_field"
+                "x-zm-holds": "field"
               }
             }
           }
@@ -219,7 +219,7 @@
               "type": "array",
               "items": {
                 "type": "string",
-                "x-zm-holds": "start_field",
+                "x-zm-holds": "field",
                 "x-zm-or": [
                   "code",
                   "title",
@@ -261,7 +261,7 @@
               "type": "array",
               "items": {
                 "type": "string",
-                "x-zm-holds": "start_field",
+                "x-zm-holds": "field",
                 "x-zm-or": [
                   "code",
                   "title",
@@ -347,7 +347,7 @@
               "type": "array",
               "items": {
                 "type": "string",
-                "x-zm-holds": "start_field",
+                "x-zm-holds": "field",
                 "x-zm-or": [
                   "code",
                   "title",
@@ -421,7 +421,7 @@
               "type": "array",
               "items": {
                 "type": "string",
-                "x-zm-holds": "start_field"
+                "x-zm-holds": "field"
               }
             }
           }
@@ -446,7 +446,7 @@
               "type": "array",
               "items": {
                 "type": "string",
-                "x-zm-holds": "start_field",
+                "x-zm-holds": "field",
                 "x-zm-or": [
                   "code",
                   "title",
@@ -455,7 +455,8 @@
                   "age",
                   "open_tasks",
                   "my_tasks",
-                  "status_label"
+                  "status_label",
+                  "holders"
                 ]
               }
             },
@@ -520,7 +521,7 @@
               "type": "array",
               "items": {
                 "type": "string",
-                "x-zm-holds": "start_field"
+                "x-zm-holds": "field"
               }
             },
             "filters": {
@@ -528,7 +529,7 @@
               "maxItems": 4,
               "items": {
                 "type": "string",
-                "x-zm-holds": "start_field"
+                "x-zm-holds": "field"
               }
             }
           }

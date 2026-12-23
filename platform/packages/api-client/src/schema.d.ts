@@ -1930,11 +1930,35 @@ export interface paths {
         };
         /**
          * List Tasks
-         * @description `mine`: the user's tasks and their groups' unclaimed ones. `team` (level 2+): every task
-         *     of their departments. `flow` and `case` (a case code) narrow the list. Under a preview token
-         *     (#42): the draft's tasks for the role, on made-up cases.
+         * @description `mine`: the user's tasks and their groups' unclaimed ones. `team`: the others' steps each
+         *     flow's policy lets them see on the cases they see, by default every task of the departments
+         *     they are level 2 or above in; 403 for someone no policy names. `flow` and `case` (a
+         *     case code) narrow the list. Under a preview token (#42): the draft's tasks for the role, on
+         *     made-up cases.
          */
         get: operations["list_tasks_app_tasks_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/tasks/taken": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Taken Steps
+         * @description Open steps someone else has now, as "Taken by <name>" (issue 500): those the user held
+         *     before and, with `case` (a case code they see), those offered to them. A status only, as the
+         *     flow's `taken_visible_to` allows: it opens nothing the user couldn't open.
+         */
+        get: operations["taken_steps_app_tasks_taken_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1975,9 +1999,12 @@ export interface paths {
         /**
          * Reassign Task
          * @description Hand an open step to someone else, or back to its group (`to_group`): it leaves the
-         *     current person's inbox and the case's activity records who did it and why. A step assigned
-         *     from a person field also changes the field (so the later steps it assigns follow). Someone
-         *     who couldn't do it is 422; access as for the candidates.
+         *     current person's inbox and the case's activity records who did it and why. Only this step
+         *     moves, and the steps in `task_ids`; `later_steps` also changes the person field it comes from.
+         *     Someone who couldn't do it is 422; access as for the candidates. Each step is checked on its
+         *     own before any moves: if one of several can't, nothing moves and the 422 names it (one I can't
+         *     see is a 404 that names none). Cases then move one by one; `not_moved` lists what a later one
+         *     left behind.
          */
         post: operations["reassign_task_app_tasks__task_id__assignee_post"];
         delete?: never;
@@ -2190,8 +2217,8 @@ export interface paths {
         };
         /**
          * Team Tasks
-         * @description The open steps of the departments where I am above level 1 and may reassign, with their
-         *     holder, age and stage.
+         * @description Exactly the open steps the flows' policies let me reassign, on the cases I see, with their
+         *     holder, age and stage; 403 for someone below level 2 whom no policy names (issue 501).
          */
         get: operations["team_tasks_app_team_tasks_get"];
         put?: never;
@@ -5024,8 +5051,7 @@ export interface components {
             holder_name: string | null;
             /**
              * Moves Field
-             * @description True: the field changes for the whole case, so its later steps (and the holder's other
-             *     open ones) follow. False: only this step moves.
+             * @description True: I may also change who gets the later steps from its person field (`later_steps`).
              */
             moves_field: boolean;
             /**
@@ -6590,9 +6616,10 @@ export interface components {
              * @description `repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
              *     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
              *     missing details `filled` in or `waived` (with its `reason`), `label` their fields.
-             *     `escalated`: `handover` when the SLA gave the step to `to_name` alone.
+             *     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
+             *     when the SLA gave the step to `to_name` alone.
              */
-            action?: ("move" | "skip" | "reopen" | "keep" | "filled" | "waived" | "handover") | null;
+            action?: ("move" | "skip" | "reopen" | "keep" | "filled" | "waived" | "later_steps" | "handover") | null;
             /**
              * At
              * Format: date-time
@@ -6625,7 +6652,7 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -6652,8 +6679,9 @@ export interface components {
             task_name?: string | null;
             /**
              * To Name
-             * @description `reassigned`: who holds it now. `escalated`: whom it went to, by hand or, with nobody in
-             *     `by`, by its SLA (issue 463); null when a field the user may not see names that person.
+             * @description `reassigned`: who holds it now. `help_asked`: the colleague asked; `help_answered`: who had
+             *     asked (issue 500). `escalated`: whom it went to, by hand or, with nobody in `by`, by its SLA
+             *     (issue 463); null when a field the user may not see names that person.
              */
             to_name?: string | null;
         };
@@ -7652,6 +7680,11 @@ export interface components {
             id: string;
             /** Is Client Admin */
             is_client_admin: boolean;
+            /**
+             * Leads
+             * @default false
+             */
+            leads: boolean;
             /** Memberships */
             memberships: components["schemas"]["Membership"][];
             /** Name */
@@ -8014,6 +8047,17 @@ export interface components {
             name: string;
             /** Token */
             token: string;
+        };
+        /** NotMovedOut */
+        NotMovedOut: {
+            /** Case Code */
+            case_code: string;
+            /** Name */
+            name: string;
+            /** Reason */
+            reason: string;
+            /** Task Id */
+            task_id: string;
         };
         /** NotOf */
         NotOf: {
@@ -8745,10 +8789,22 @@ export interface components {
         /** ReassignIn */
         ReassignIn: {
             /**
+             * Later Steps
+             * @description Also change the person field the steps are assigned from, so the later steps it assigns go
+             *     to them too. Off, the field stays as it is.
+             */
+            later_steps?: boolean | null;
+            /**
              * Reason
              * @description Required unless the flow's policy says otherwise.
              */
             reason?: string | null;
+            /**
+             * Task Ids
+             * @description Other open steps to move with this one, of this case or another (issue 499). Without it
+             *     only this step moves.
+             */
+            task_ids?: string[] | null;
             /**
              * To Group
              * @description Send the step back to its group (not for a step assigned from a person field).
@@ -8769,6 +8825,16 @@ export interface components {
             assignee: string | null;
             /** Assignee Name */
             assignee_name: string | null;
+            /**
+             * Moved
+             * @description Every step that moved, this one first.
+             */
+            moved: string[];
+            /**
+             * Not Moved
+             * @description Steps of other cases that failed after this one had moved, and why.
+             */
+            not_moved: components["schemas"]["NotMovedOut"][];
             /** Task Id */
             task_id: string;
         };
@@ -9894,6 +9960,29 @@ export interface components {
             /** Reason */
             reason?: string | null;
         };
+        /** TakenOut */
+        TakenOut: {
+            /**
+             * By Name
+             * @description Who has it; null when the user may not see who.
+             */
+            by_name: string | null;
+            /** Case Code */
+            case_code: string;
+            /** Flow */
+            flow: string;
+            /**
+             * Item
+             * @description The item it is for inside a for-each block; null outside one.
+             */
+            item: string | null;
+            /** Name */
+            name: string;
+            /** Stage */
+            stage: string | null;
+            /** Task Id */
+            task_id: string;
+        };
         /** TargetFlowOut */
         TargetFlowOut: {
             /** Flow */
@@ -9947,7 +10036,7 @@ export interface components {
             delegation?: components["schemas"]["DelegationOut"] | null;
             /**
              * Editable
-             * @description False when the user may only read the task (level 2+ in its department).
+             * @description False when the user may only read the task: someone else's the flow's policy shows them.
              */
             editable: boolean;
             form: components["schemas"]["FormOut"];
@@ -10085,6 +10174,12 @@ export interface components {
              * @description Who holds it, by name (S3-34).
              */
             assignee_name?: string | null;
+            /**
+             * Can Take
+             * @description Nobody holds it and the flow's policy lets me take it (issue 501).
+             * @default false
+             */
+            can_take: boolean;
             /** Case Code */
             case_code: string;
             /**
@@ -14213,6 +14308,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskItem"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    taken_steps_app_tasks_taken_get: {
+        parameters: {
+            query?: {
+                case?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TakenOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
