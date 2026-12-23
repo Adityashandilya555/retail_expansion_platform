@@ -487,7 +487,7 @@ def test_a_client_admin_cant_make_themselves_one_who_deletes(world: World) -> No
     code = junked(world)
     me, vic = (f"/app/admin/users/{world.users[u]}" for u in ("boss", "vic"))
     world.call("boss", "PATCH", me, 403, json={"roles": ["shredder"]})
-    world.call("boss", "PATCH", me, 403, json={"memberships": [level]})
+    world.call("boss", "PATCH", me, 403, json={"memberships": [{**level, "scope": "own"}]})
     ask(world, code, "boss", 403)
     world.call("boss", "PATCH", me, json={"roles": ["other"]})
     world.call("boss", "PATCH", me, json={"roles": []})
@@ -545,7 +545,7 @@ def test_linked_cases_out_of_reach_are_only_counted(world: World, bucket: Bucket
         *(world.users["gail"], child),
     )
     into_junk(world, child)
-    live(world, scope="own", **GOOD)
+    live(world, scope="own", **TWO)  # a scope that changes alone isn't live yet (#573)
     found = world.call("gail", "GET", f"/app/cases/{child}/junk/delete")
     assert found["parent"] == {"code": None, "waiting": True}
     assert (found["children"], found["hidden_children"]) == ([], 0)
