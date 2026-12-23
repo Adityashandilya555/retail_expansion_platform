@@ -7,6 +7,7 @@ stops for one client is `zm_api.checks`' to say; here an error gap is one that s
 default. Coverage reads the document as JSON, so it works on a draft that isn't valid yet, and a
 model is read as its document."""
 
+import copy
 import hashlib
 import json
 from collections.abc import Collection, Iterator, Mapping, Sequence
@@ -770,6 +771,43 @@ def _holders(doc: Doc) -> Iterator[Gap]:
                     message = f"the deadline of step '{name}' may escalate to nobody: {why}"
                     path = join(at, part, "escalate", i, "to")
                     yield Gap("deadline_nobody", "warning", path, message, "update_field")
+
+
+def reaches_nobody(
+    doc: Doc, flow_key: str, done: Collection[str], values: Collection[str]
+) -> list[tuple[str, str]]:
+    """What would go to nobody in a case put into a valid document's flow with the stages `done`
+    behind it (#526): each step with the field that says who does or approves it, when the case
+    doesn't hold the field (`values`: those it does) and nothing still ahead of the step asks for
+    it."""
+    left = copy.deepcopy(dict(doc))
+    flow = next(f for _, f in _flows(left) if f.get("key") == flow_key)
+    left["flows"] = [flow]
+    # it has started, and what is behind it isn't asked again: a form that asks nothing, no steps
+    # but those that clean up after a stage
+    flow["start"]["form"] = "zm_started"
+    flow["stages"] = [
+        {**{k: s["key"] for k in ("key", "name", "department")}, "after": s.get("after", [])}
+        | {"tasks": [], "cleanup": s.get("cleanup", [])}
+        if s["key"] in done
+        else s
+        for s in flow["stages"]
+    ]
+    filled = filled_before(WorkflowV1.model_validate(left, context={"structural_only": True}))
+    out: list[tuple[str, str]] = []
+    for where, stage in _stage_paths(left, 0, flow):
+        for at, step in _steps(where, stage):
+            before = filled.get(at, set()) | set(values)  # a cleanup step isn't in it
+            after = before | set(_placed(left, step.get("form")))
+            chain = _list(_dict(step.get("approval")).get("chain"))
+            who = [(step.get("performer"), before)]
+            who += [(_dict(link).get("approver"), after) for link in chain]
+            out += [
+                (str(step.get("name")), key)
+                for named, by_then in who
+                if (key := _named(named)) in _dict(left.get("fields")) and key not in by_then
+            ]
+    return list(dict.fromkeys(out))
 
 
 def _feature_places(doc: Doc) -> Iterator[Gap]:
