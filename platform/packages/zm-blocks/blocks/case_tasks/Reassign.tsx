@@ -6,6 +6,9 @@ import { useBlocksApi } from "../../src/api";
 import { Failed } from "../../src/cases";
 import type { StepForm } from "./Block";
 
+/** The most steps one request moves (the API's limit). */
+const MAX = 50;
+
 /** S3-12, S3-34 and issue 499: hand open steps to someone who could do them (the person their field
  * could pick, or a member of their group), or back to their group, with the reason the policy asks
  * for. The opened step moves, and any other step ticked here, of this case or another; the later
@@ -67,12 +70,13 @@ export function ReassignForm({ task, busy, setBusy, done }: StepForm) {
   return (
     <>
       {found?.holder_name && <Text size="sm">Now with {found.holder_name}.</Text>}
+      {team.isError && <Failed message={team.error.message} onRetry={() => void team.refetch()} />}
       {others.length > 0 && (
-        <Checkbox.Group label="Steps to move" value={steps} onChange={setSteps}>
+        <Checkbox.Group label="Steps to move" description={steps.length >= MAX ? `${MAX} at most at once` : undefined} value={steps} onChange={setSteps}>
           <Stack gap="xs" mah={200} style={{ overflowY: "auto" }}>
             <Checkbox value={task.id} label={task.name} disabled />
             {others.map((t) => (
-              <Checkbox key={t.id} value={t.id} label={[t.name, t.item, t.case_code, t.assignee_name ?? "Unassigned"].filter(Boolean).join(" · ")} />
+              <Checkbox key={t.id} value={t.id} disabled={steps.length >= MAX && !steps.includes(t.id)} label={[t.name, t.item, t.case_code, t.assignee_name ?? "Unassigned"].filter(Boolean).join(" · ")} />
             ))}
           </Stack>
         </Checkbox.Group>

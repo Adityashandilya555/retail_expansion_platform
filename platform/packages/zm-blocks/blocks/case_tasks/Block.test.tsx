@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { sampleAllocate, sampleApproval } from "@zm/forms/samples";
 import { expectNoAxeViolations } from "@zm/ui/test";
@@ -327,13 +327,13 @@ const TEAM = [
   { ...asha, id: "t-x", name: "Site recce", case_code: "MX-0002" },
 ];
 
-function drawPicking(post: (body: unknown) => unknown) {
+function drawPicking(post: (body: unknown) => unknown, team: () => unknown = () => TEAM) {
   drawPage(tasksPage, {
     path: `${PATH}?tab=tasks`,
     routes: {
       "GET /app/cases/MX-0001": () =>
         sampleCase({ tasks: [{ id: "t-r", name: "Site recce", stage: "legal", assignee: "u-asha", can_act: false, can_reassign: true, can_escalate: false }] }),
-      "GET /app/team/tasks": () => TEAM,
+      "GET /app/team/tasks": team,
       "GET /app/tasks/t-r/assignee/candidates": () => ({
         department: "Design",
         people: [{ id: "u-ravi", name: "Ravi Kumar", email: "ravi@x.demo" }],
@@ -346,6 +346,27 @@ function drawPicking(post: (body: unknown) => unknown) {
     },
   });
 }
+
+test("Reassign says when the other steps can't be listed, and lists them on Retry", async () => {
+  let up = false;
+  drawPicking(() => ({}), () => (up ? TEAM : problem(500)));
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Reassign Site recce" }));
+  expect(await screen.findByText("Couldn't load your other steps.")).toBeDefined();
+  up = true;
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("checkbox", { name: /2D layout/ })).toBeDefined();
+});
+
+test("Reassign stops at 50 steps, the most one request moves", async () => {
+  const many = Array.from({ length: 50 }, (_, i) => ({ ...asha, id: `t-${i}`, name: `Step ${i}`, case_code: "MX-0003" }));
+  drawPicking(() => ({}), () => many);
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Reassign Site recce" }));
+  const boxes = (await screen.findAllByRole("checkbox", { name: /^Step / })) as HTMLInputElement[];
+  for (const b of boxes.slice(0, 49)) fireEvent.click(b);
+  expect(screen.getByText("50 at most at once")).toBeDefined();
+  expect(boxes.map((b) => b.disabled)).toEqual([...Array(49).fill(false), true]);
+});
 
 async function pickRavi(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole("button", { name: "Reassign Site recce" }));

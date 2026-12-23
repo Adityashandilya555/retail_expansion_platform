@@ -715,6 +715,17 @@ async def _reassign(
         for t in [open_now[m.view.task["id"]]]
         if t.get("assignee") != new or _asked(t)
     ]
+    if new is not None and any(
+        _counted(m.view.release.workflow, t["taskDefinitionKey"])
+        and any(
+            o["taskDefinitionKey"] == t["taskDefinitionKey"]
+            and o["id"] != t["id"]
+            and new in (_holder(o), o.get("assignee"))
+            for o in open_now.values()
+        )
+        for m, t in held
+    ):
+        raise _invalid("/user_id", ONE_EACH)  # they hold another of its approvals, undecided
     fields = [name for name, value in latest.items() if value != new]
     if not held and not fields:
         return  # done already
