@@ -217,6 +217,9 @@ def test_a_case_starts_with_every_routing_variable_of_its_flow() -> None:
     approvals = {k for k in release.routing_vars if "__appr_" in k}
     assert all(f"{k}_outcome" in names for k in approvals)
     assert "initiator" not in names  # set from the user at start, never null
+    # a rule reads it from the start form, which a moved or imported case never filled
+    start = {"start:store_launch": ["initiator", "initiator_groups", "city"], "start:other": ["x"]}
+    assert tasks.flow_routing_names(start, doc["flows"][0]) == {"city"}
     assert tasks.assignee_fields(doc["flows"][0]) >= {"design_exec", "pe_exec", "project_exec"}
 
 

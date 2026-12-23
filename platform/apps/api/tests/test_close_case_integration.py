@@ -18,7 +18,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import case_controls, endings, tasks
+from zm_api import case_controls, dropped, endings, tasks
 from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, OperatonError
@@ -431,6 +431,39 @@ def test_a_close_the_engine_fails_changes_nothing_and_can_be_done_again(
     world.close(code, 409)
 
 
+def done_in_the_engine(code: str, name: str) -> int:
+    """The step completed while an answer of ours is under way: the engine's status for it."""
+    with engine_client("qsr") as op:
+        query = {"processInstanceBusinessKey": code, "name": name}
+        [found] = op.get("task", params=query).json()
+        return op.post(f"task/{found['id']}/complete", json={}).status_code
+
+
+@pytest.mark.parametrize("last", ["Visit", "Sign"])
+def test_a_stage_that_finishes_while_its_case_closes_is_never_missed(
+    world: World, monkeypatch: pytest.MonkeyPatch, last: str
+) -> None:
+    """With no clean-up due yet the close would just stop the case, without BD's refund."""
+    code = in_legal(world) if last == "Sign" else world.start()
+    assert eventually(lambda: last in world.names(code))
+    real = endings._record
+
+    async def record(*args: Any) -> None:
+        await real(*args)
+        assert done_in_the_engine(code, last) == 204
+
+    with monkeypatch.context() as mp:
+        mp.setattr(endings, "_record", record)
+        assert world.close(code, 409)["detail"] == endings.MOVED
+    detail = world.detail(code)
+    assert (detail["status"], detail["on_hold"]) == ("open", False)
+    assert not [e for e in detail["events"] if e["kind"] == "closed"]
+    left = ["Draw"] if last == "Sign" else ["Draw", "Sign"]
+    assert eventually(lambda: world.names(code) == left), world.names(code)
+    assert world.close(code)["status"] == "closing"
+    assert eventually(lambda: world.names(code)) == ["Refund"]
+
+
 def test_only_the_people_the_live_release_names_close_a_case(world: World) -> None:
     code = world.start()
     assert eventually(lambda: world.names(code))
@@ -576,6 +609,67 @@ def test_a_case_never_moves_to_a_step_that_would_reach_nobody(world: World) -> N
     assert world.detail(code)["flow"] == "old" and engine_rows(code) == before
     assert act(world, **where, to_stage="pick") == {"done": [code], "failed": []}
     assert eventually(lambda: "Pick Lead" in world.names(code))
+
+
+def test_a_moved_case_brings_what_the_new_flows_start_form_asks_for(world: World) -> None:
+    """The case holds the person; only the start form of its new flow, never filled, asks for it."""
+
+    def draft(*, old: bool) -> None:
+        doc = workflow(old=old)
+        look = step("look_again") | {"performer": {"from_field": "lead"}}
+        asked = flow("asked", [{"key": "again", "tasks": [look]}], "AS-{seq:4}")
+        asked["start"]["form"] = "pick"
+        doc["flows"].append(asked)
+        new = json.dumps(with_flow_pages(doc))
+        vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", new)
+
+    draft(old=True)
+    world.call("owner", "POST", "/publish", json={})
+    code = world.start("old")
+    vault_sql(
+        "qsr",
+        "insert into app.case_values (case_id, field, value, release_version)"
+        " select id, 'lead', to_jsonb(%s::text), release_version from app.cases where code = %s",
+        str(world.users["asha"]),
+        code,
+    )
+    draft(old=False)
+    done = act(world, action="move", to_flow="asked", to_stage="again", **WHY)
+    assert done == {"done": [code], "failed": []}
+    assert eventually(lambda: world.names(code)) == ["Look Again"]
+
+
+def test_no_step_is_done_in_the_old_flow_while_its_case_moves(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code = world.start("old")
+    assert eventually(lambda: world.names(code)) == ["Old Check"]
+    world.draft(old=False)
+    where = {"action": "move", "to_flow": "launch", "to_stage": "bd", **WHY}
+    vault_sql(
+        "qsr",
+        "insert into app.submissions (case_id, task_def_key, operaton_task_id, form_key,"
+        " release_version, values, submitted_by, idempotency_key, status) select id, 'old_check',"
+        " 'x', 'zm:old_check', release_version, '{}', %s, 'x', 'completed' from app.cases"
+        " where code = %s",
+        world.users["asha"],
+        code,
+    )
+    [failed] = act(world, **where)["failed"]  # its values aren't there yet
+    assert "still being saved" in failed["reason"]
+    assert world.detail(code)["on_hold"] is False and world.names(code) == ["Old Check"]
+    vault_sql("qsr", "delete from app.submissions where idempotency_key = 'x'")
+    told: list[int] = []
+    real = dropped._refuse_nobody
+
+    def meanwhile(*args: Any) -> None:
+        told.append(done_in_the_engine(code, "Old Check"))
+        real(*args)
+
+    monkeypatch.setattr(dropped, "_refuse_nobody", meanwhile)
+    assert act(world, **where) == {"done": [code], "failed": []}
+    assert told[0] >= 400  # the engine refused it
+    assert eventually(lambda: world.names(code)) == ["Visit"]
 
 
 def test_a_held_case_stays_on_hold_in_its_new_flow(world: World) -> None:
