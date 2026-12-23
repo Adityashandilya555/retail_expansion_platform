@@ -44,6 +44,8 @@ CLOSED = "closed"
 ENDED = "The case has already ended"
 CLEANING = "Its clean-up steps are running: skip them to end the case now"
 ONLY_REHEARSAL = "Only a client in rehearsal can have cases deleted: close or move them instead"
+SKIPPED = "Without its clean-up steps"
+"""Before the reason in the case's activity, when there were steps to skip."""
 CLEANUP = "cleanup-"
 """A stage's clean-up in the main process: `cleanup-<stage>` (`zm_compiler`)."""
 
@@ -230,13 +232,15 @@ async def end_case(
             raise Conflict(ENDED)
         if cleaning and not skip_cleanup and not lost:
             raise Conflict(CLEANING)
+        clean: list[dict[str, Any]] = []
+        if tree is not None and not cleaning:
+            workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
+            clean = await _to_clean(ctx, case, workflow)
+        if skip_cleanup and (clean or cleaning):  # steps that may undo a payment didn't run
+            reason, clean = f"{SKIPPED}: {reason}", []
         await _record(conn, case, reason, by, by_kind)
         if tree is None or (cleaning and not skip_cleanup):
             return CloseOut(code=code, status="closing" if cleaning else "closed")
-        clean: list[dict[str, Any]] = []
-        if not skip_cleanup:
-            workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
-            clean = await _to_clean(ctx, case, workflow)
         if clean:
             await _clean_up(ctx, case, [s["key"] for s in clean])
         else:
@@ -378,6 +382,7 @@ async def delete_case(ctx: ClientContext, code: str) -> None:
         await erase_instances(ctx, code)
         await erase_files(ctx, code, keys)
         await conn.execute(text("delete from app.cases where id = :c"), {"c": case.id})
+    _log.info("case deleted", extra={"client": ctx.client.slug, "case": code})
 
 
 async def _tell_parents(ctx: ClientContext, conn: AsyncConnection, case: tasks.Case) -> None:
