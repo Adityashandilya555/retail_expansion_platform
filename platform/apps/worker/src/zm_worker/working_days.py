@@ -265,22 +265,25 @@ class Calendars:
         async with self.ctx.db.connect() as conn:
             self.paused = await pauses.load(conn)
 
-    async def _pauses(self, instance: str) -> list[pauses.Pause]:
-        if not self.paused:
-            return []
-        if instance not in self.codes:  # a stage's instance has its case's business key
-            found = await self.ctx.operaton.process_instances([instance])
-            self.codes[instance] = (found[0].get("businessKey") or "") if found else ""
-        return self.paused.get(self.codes[instance], [])
+    async def read_cases(self, listed: list[dict[str, Any]]) -> None:
+        """Whose case each listed task or job is, in one call; none while no case was ever paused.
+        A stage's instance has its case's business key."""
+        ids = sorted({i for x in listed if (i := x.get("processInstanceId"))})
+        if self.paused and ids:
+            found = await self.ctx.operaton.process_instances(ids)
+            self.codes = {i["id"]: i.get("businessKey") or "" for i in found}
 
-    async def is_paused(self, instance: str) -> bool:
-        return any(until is None for _, until in await self._pauses(instance))
+    def _pauses(self, instance: str) -> list[pauses.Pause]:
+        return self.paused.get(self.codes.get(instance, ""), [])
 
-    async def later(
+    def is_paused(self, instance: str) -> bool:
+        return any(until is None for _, until in self._pauses(instance))
+
+    def later(
         self, at: datetime, opened: datetime, instance: str, sla: Sla, cal: WorkCalendar
     ) -> datetime:
         """`at`, counted from the step's opening, moved on by the case's pauses since then."""
-        for since, until in await self._pauses(instance):
+        for since, until in self._pauses(instance):
             if until is None or until <= opened:
                 continue
             start = max(since, opened)
@@ -430,6 +433,7 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
     tasks = await ctx.operaton.all_tasks({"dueAfter": dormant, "active": "true"})
     if not jobs and not tasks:
         return out
+    await cals.read_cases(jobs + tasks)
     definitions: dict[str, dict[str, Any]] = {}
     for job in jobs:
         try:
@@ -446,7 +450,7 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
             sla, instance = found.slas[task_key], job.get("processInstanceId") or ""
             if sla.count != "working":  # the engine's own, dormant while its date is empty
                 continue
-            if await cals.is_paused(instance):  # the resume moves it, then it is set here
+            if cals.is_paused(instance):  # the resume moves it, then it is set here
                 continue
             cal, opened = await cals.of(found, instance), _time(job["createTime"])
             if isinstance(sla.due, DueField):
@@ -457,7 +461,7 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
             if at is None:  # no date yet
                 continue
             if x.from_ == "created" or not isinstance(sla.due, DueField):
-                at = await cals.later(at, opened, instance, sla, cal)
+                at = cals.later(at, opened, instance, sla, cal)
             await ctx.operaton.set_job_due(job["id"], at)
             await _record(ctx, job["id"], key, at)
             out["timer_adjusted"] += 1
@@ -474,10 +478,10 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
             if sla.count != "working" or not isinstance(sla.due, str):
                 continue
             instance, opened = task.get("processInstanceId") or "", _time(task["created"])
-            if await cals.is_paused(instance):
+            if cals.is_paused(instance):
                 continue
             cal = await cals.of(found, instance)
-            due = await cals.later(add(opened, sla.due, cal), opened, instance, sla, cal)
+            due = cals.later(add(opened, sla.due, cal), opened, instance, sla, cal)
             await ctx.operaton.set_task_due(task["id"], due)
             await _record(ctx, task["id"], "due", due)
             out["due_adjusted"] += 1

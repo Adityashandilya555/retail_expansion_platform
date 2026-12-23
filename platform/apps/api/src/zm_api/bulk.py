@@ -48,8 +48,9 @@ _log = logging.getLogger("zm_api.bulk")
 
 MAX_CASES = 500
 """Cases one bulk action selects at most (shortcut, as the case list's 500)."""
-AT_ONCE = 8
-"""Cases a bulk hold or resume works on at the same time."""
+AT_ONCE = 4
+"""Cases a bulk hold or resume works on at the same time: below `VAULT_POOL`, since each keeps a
+connection, so other requests of the client get one."""
 
 Value = StrictStr | StrictInt | StrictFloat | StrictBool
 

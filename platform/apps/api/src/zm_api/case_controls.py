@@ -331,7 +331,8 @@ async def _paused(conn: AsyncConnection, case: tasks.Case) -> _Hold | None:
         await conn.execute(
             text(
                 "select id, action, clock, dues, now() - at as held from app.case_controls"
-                " where case_id = :c order by at desc, id desc limit 1"
+                " where case_id = :c and action in ('hold', 'resume', 'withdraw')"
+                " order by at desc, id desc limit 1"
             ),
             {"c": case.id},
         )
@@ -530,7 +531,8 @@ async def finish_resumes(ctx: ClientContext) -> Counter[str]:
                 text(
                     "select c.code from app.case_controls h join app.cases c on c.id = h.case_id"
                     " where h.dues is not null and not exists (select from app.case_controls r"
-                    " where r.case_id = h.case_id and (r.at, r.id) > (h.at, h.id))"
+                    " where r.case_id = h.case_id and (r.at, r.id) > (h.at, h.id)"
+                    " and r.action in ('hold', 'resume', 'withdraw'))"
                 )
             )
         ).all()

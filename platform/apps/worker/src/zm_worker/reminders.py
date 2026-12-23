@@ -124,6 +124,7 @@ async def send(
     await cals.read_pauses()
     # not a held case's (issue 220): its tasks are suspended and can't be submitted
     found = await ctx.operaton.all_tasks({"active": "true"})
+    await cals.read_cases(found)
     base = os.environ.get("CLIENT_APP_BASE_URL", "").rstrip("/")
     cases: dict[str, Any] | None = None  # task id -> case: read once, when a reminder is claimed
     for task in found:
@@ -134,13 +135,13 @@ async def send(
         due = _time(task["due"]) if task.get("due") else None
         opened = _time(task["created"]) if task.get("created") else None
         instance = task.get("processInstanceId") or ""
-        if await cals.is_paused(instance):  # resuming: its due date is about to move
+        if cals.is_paused(instance):  # resuming: its due date is about to move
             continue
         cal = await cals.of(plan, instance)
         for r in sla.reminders:
             opens = working_days.moment(sla, r, opened, due, cal)
             if opens is not None and opened is not None and r.from_ == "created":
-                opens = await cals.later(opens, opened, instance, sla, cal)
+                opens = cals.later(opens, opened, instance, sla, cal)
             if opens is None or now < opens:
                 continue
             if due is not None and opens < due <= now:
@@ -237,6 +238,7 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
     cals = working_days.Calendars(ctx)
     await cals.read_pauses()
     found = await ctx.operaton.all_tasks({"assigned": "true", "active": "true"})
+    await cals.read_cases(found)
     cases: dict[str, Any] | None = None
     for task in found:
         if not task.get("created") or not task.get("assignee"):
@@ -248,12 +250,12 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
                 continue
             opened, due = _time(task["created"]), _time(task["due"]) if task.get("due") else None
             instance = task.get("processInstanceId") or ""
-            if await cals.is_paused(instance):
+            if cals.is_paused(instance):
                 break
             cal = await cals.of(plan, instance)
             at = working_days.moment(sla, e, opened, due, cal)
             if at is not None and e.from_ == "created":
-                at = await cals.later(at, opened, instance, sla, cal)
+                at = cals.later(at, opened, instance, sla, cal)
             if at is None or at > now:
                 continue
             kind = f"escalate_manager:{i}"

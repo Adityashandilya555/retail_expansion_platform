@@ -348,3 +348,20 @@ def test_a_case_still_resuming_is_not_reminded_and_a_sent_reminder_not_repeated(
     assert run(db, soon)[0] == Counter(reminded=1)
     db.paused = [("T-001", NOW - timedelta(days=2), NOW)]  # held and resumed since: already sent
     assert run(db, soon) == (Counter(), [])
+
+
+def test_the_cases_of_all_open_steps_are_read_in_one_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    async def process_instances(self: Any, ids: list[str]) -> list[dict[str, Any]]:
+        calls.append(ids)
+        return [{"id": i, "businessKey": f"T-{i}"} for i in ids]
+
+    monkeypatch.setattr(Engine, "process_instances", process_instances)
+    db = Db()
+    steps = [task(id=f"t{i}", processInstanceId=f"p{i}", due=due_in(hours=9)) for i in range(9)]
+    run(db, steps)
+    assert calls == []  # no case was ever on hold
+    db.paused = [("T-old", NOW - timedelta(days=9), NOW - timedelta(days=8))]
+    run(db, steps)
+    assert calls == [[f"p{i}" for i in range(9)]]

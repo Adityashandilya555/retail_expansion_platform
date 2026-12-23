@@ -16,11 +16,13 @@ Pause = tuple[datetime, datetime | None]
 async def load(
     conn: AsyncConnection, case_ids: Iterable[UUID] | None = None
 ) -> dict[str, list[Pause]]:
-    """Case code -> its pauses, oldest first: of `case_ids`, or of every case."""
+    """Case code -> its pauses, oldest first: of `case_ids`, or of every case. Only a hold, resume
+    or withdraw starts or ends one, whatever else `app.case_controls` records."""
     rows = await conn.execute(
         text(
             "with r as (select id, case_id, action, clock, at, lag(action) over"
-            " (partition by case_id order by at, id) as before from app.case_controls)"
+            " (partition by case_id order by at, id) as before from app.case_controls"
+            " where action in ('hold', 'resume', 'withdraw'))"
             " select c.code, h.at, (select min(e.at) from r e where e.case_id = h.case_id"
             " and e.action <> 'hold' and (e.at, e.id) > (h.at, h.id))"
             " from r h join app.cases c on c.id = h.case_id"
@@ -49,7 +51,9 @@ async def originals(conn: AsyncConnection, case_ids: Iterable[UUID]) -> dict[str
     rows = await conn.execute(
         text(
             "select distinct on (case_id) dues from app.case_controls"
-            " where case_id = any(cast(:ids as uuid[])) order by case_id, at desc, id desc"
+            " where case_id = any(cast(:ids as uuid[]))"
+            " and action in ('hold', 'resume', 'withdraw')"
+            " order by case_id, at desc, id desc"
         ),
         {"ids": list(case_ids)},
     )
