@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
-from zm_api import missing_details, unreachable
+from zm_api import missing_details, reassign, unreachable
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
 from zm_worker import notify
@@ -22,7 +22,7 @@ from zm_worker import notify
 NOW = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
 ANA, BEN, CFO, EXEC = (str(uuid.uuid4()) for _ in range(4))
 RAW = {
-    "schema_version": 6,
+    "schema_version": 7,
     "org": {
         "departments": [
             {
@@ -54,7 +54,9 @@ RAW = {
                             "performer": {"department": "bd", "level": 1},
                             "sla": {
                                 "due": "P2D",
-                                "escalate": [{"after": "PT1H", "to": {"role": "cfo"}}],
+                                "escalate": [
+                                    {"after": "PT1H", "from": "created", "to": {"role": "cfo"}}
+                                ],
                             },
                         }
                     ],
@@ -513,6 +515,27 @@ def test_a_fired_watch_notifies_whom_it_names_once() -> None:
     assert db.notifications[0]["title"] == "T-001: Budget is more than 5"
 
 
+def test_a_mention_opens_the_case_at_its_comment() -> None:
+    """Issue 470: the notice names the comment, so the case page opens its thread there."""
+    db = Db()
+    seed(db, "mentioned", actor=BEN, payload={"user": CFO, "comment": 42})
+    _, sent = cycle(db, Engine())
+    code = db.cases[0]["code"]
+    assert sorted((n["user"], n["channel"]) for n in db.notifications) == [
+        (CFO, "email"),
+        (CFO, "in_app"),
+    ]
+    assert {n["link"] for n in db.notifications} == {f"/app/cases/{code}?comment=42"}
+    assert f"https://app.x.test/app/cases/{code}?comment=42" in json.loads(sent[0].content)["text"]
+
+
+def test_other_events_open_the_case() -> None:
+    db = Db()
+    seed(db, "approved", actor=BEN, payload={"comment": 42})
+    cycle(db, Engine())
+    assert {n["link"] for n in db.notifications} == {f"/app/cases/{db.cases[0]['code']}"}
+
+
 def test_steps_no_one_can_take_reach_the_client_admins_in_the_bell_and_by_mail() -> None:
     """#423: the client admins, whatever the flow's rules, opening Needs attention."""
     db = Db()
@@ -539,3 +562,13 @@ def test_missing_details_reach_the_people_asked_and_open_the_request() -> None:
     code = db.cases[0]["code"]
     assert {n["title"] for n in db.notifications} == {f"Missing details: Fire NOC number ({code})"}
     assert {n["link"] for n in db.notifications} == {"/app/missing-details/r1"}
+
+
+def test_a_withdrawn_question_reaches_only_the_colleague_in_the_bell() -> None:
+    """#553: the step changed hands while a colleague was asked about it: they hear it in app,
+    whatever the flow's rules, and nobody else does."""
+    db = Db()
+    seed(db, reassign.HELP_CANCELLED, payload={"user": CFO})
+    cycle(db, Engine())
+    assert [(n["user"], n["channel"]) for n in db.notifications] == [(CFO, "in_app")]
+    assert all("No longer needed" in n["title"] for n in db.notifications)

@@ -1062,7 +1062,7 @@ test("the owner repairs a running site: pick a stage, see what is cancelled, giv
   });
   renderAt(`/clients/${ID}`);
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "1 needs a fix" }, { timeout: 12000 })); // after the page, overview and preview load
+  await user.click(await screen.findByRole("button", { name: "1 needs a fix" }, { timeout: 10_000 })); // after the page, overview and preview load (slow on a busy CI runner)
   await user.click(await screen.findByRole("button", { name: "Repair MX-0001" }));
   await user.click(await screen.findByRole("menuitem", { name: "Move to stage", hidden: true }, { timeout: 5000 }));
   const dialog = await screen.findByRole("dialog", { name: "Move to stage: MX-0001" });
@@ -1090,7 +1090,7 @@ test("a refused owner repair shows the reason and keeps the dialog open", async 
   });
   renderAt(`/clients/${ID}`);
   const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "1 needs a fix" }, { timeout: 12000 })); // after the page, overview and preview load
+  await user.click(await screen.findByRole("button", { name: "1 needs a fix" }, { timeout: 10_000 })); // after the page, overview and preview load (slow on a busy CI runner)
   await user.click(await screen.findByRole("button", { name: "Repair MX-0001" }));
   await user.click(await screen.findByRole("menuitem", { name: "Reopen", hidden: true }, { timeout: 5000 }));
   const dialog = await screen.findByRole("dialog", { name: "Reopen: MX-0001" });
