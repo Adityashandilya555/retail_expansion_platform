@@ -3711,7 +3711,7 @@ def test_a_person_field_is_limited_and_its_level_role_and_region_stay(
 ) -> None:
     """Issue 508: add_field and update_field take pick_from; what it names can't be removed, and
     follows a renumbering."""
-    call(held, "add_role", sent("add_role", {"key": "cfo", "name": "CFO", "department": None}))
+    assert call(held, "add_role", ARGS["add_role"])["ok"]
     regions = [{"key": "west", "name": "West"}, {"key": "east", "name": "East"}]
     call(held, "set_regions", sent("set_regions", {"regions": regions}))
     options = [{"id": r["key"], "label": r["name"]} for r in regions]
