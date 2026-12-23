@@ -22,7 +22,7 @@ from zm_worker import notify
 NOW = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
 ANA, BEN, CFO, EXEC = (str(uuid.uuid4()) for _ in range(4))
 RAW = {
-    "schema_version": 6,
+    "schema_version": 7,
     "org": {
         "departments": [
             {
@@ -54,7 +54,9 @@ RAW = {
                             "performer": {"department": "bd", "level": 1},
                             "sla": {
                                 "due": "P2D",
-                                "escalate": [{"after": "PT1H", "to": {"role": "cfo"}}],
+                                "escalate": [
+                                    {"after": "PT1H", "from": "created", "to": {"role": "cfo"}}
+                                ],
                             },
                         }
                     ],

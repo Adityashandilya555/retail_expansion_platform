@@ -440,7 +440,7 @@ def title(workflow: Mapping[str, Any], case: Mapping[str, Any], event: Mapping[s
         "stage_completed": f"{code}: {stage} completed",
         "case_completed": f"{code} is complete",
         "case_withdrawn": f"{code} was withdrawn",
-        "due_soon": f"Due soon: {name} ({code})",
+        "due_soon": f"{(event['payload'] or {}).get('head', 'Due soon')}: {name} ({code})",
         "escalated": f"Escalated to you: {name} ({code})",
         "mentioned": f"You were mentioned on {code}",
         reassign.HELP_CANCELLED: f"No longer needed: {name} ({code}) changed hands",
