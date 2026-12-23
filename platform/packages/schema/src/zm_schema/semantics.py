@@ -912,7 +912,12 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                     join(path, where),
                     "counts from the due date, and there is none: set due, or use from: created",
                 )
-            elif isinstance(sla.due, str) and sla_offset(sla, x)[1] < 0:
+            # a reminder may: published releases have them, and it goes out as the step opens
+            elif (
+                not isinstance(x, Reminder)
+                and isinstance(sla.due, str)
+                and sla_offset(sla, x)[1] < 0
+            ):
                 err(join(path, where), "falls before the step opens: due is sooner than that")
         if sla.count == "working":  # issue 257: a week of working days isn't a fixed length
             durations = [

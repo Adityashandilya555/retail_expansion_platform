@@ -119,3 +119,20 @@ def test_v6_sla_times_keep_counting_from_the_steps_opening(minimal: dict[str, An
     assert out["cleanup"][0]["sla"]["escalate"][0]["from"] == "created"
     assert "from" not in sla["escalate"][0]  # the stored document is never changed
     assert validate(minimal) == []
+
+
+@pytest.mark.parametrize(
+    "sla",
+    [
+        {"due": "P2D", "remind": ["P3D"]},
+        {"due": "P1D", "remind": ["PT30H"], "count": "working"},
+    ],
+)
+def test_a_v6_reminder_longer_than_its_due_is_still_valid(
+    minimal: dict[str, Any], sla: dict[str, Any]
+) -> None:
+    """Issue 514: published releases have them (the worker reminds as the step opens), and one
+    refused by `compat-live` would stop every client's deploy."""
+    minimal["schema_version"] = 6
+    minimal["flows"][0]["stages"][0]["tasks"][0]["sla"] = sla
+    assert validate(minimal) == [] and validate(minimal, rules=False) == []
