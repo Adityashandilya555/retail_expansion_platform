@@ -190,6 +190,14 @@ async def save(
     return await _shown(ctx, user_id, view, row)
 
 
+async def refuse_if_changed(conn: AsyncConnection, task_id: str, version: int) -> None:
+    """In the transaction that records a submission of a form opened on version `version` of the
+    draft: 409 when newer answers were saved since, which it would replace unseen."""
+    found = await _read(conn, task_id, " for update")
+    if found is not None and found.ended_at is None and found.version != version:
+        raise Conflict(CHANGED, code=CHANGED_CODE)
+
+
 async def add_answer(
     conn: AsyncConnection, view: tasks.TaskView, user_id: UUID, values: Mapping[str, Any]
 ) -> None:

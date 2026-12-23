@@ -256,10 +256,14 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
   const submit: StepFormProps["onSubmit"] = async (values, extra) => {
     const { data, error, response } = await api.POST("/app/tasks/{task_id}/submit", {
       params: { path: { task_id: id }, header: { "Idempotency-Key": crypto.randomUUID() } },
-      body: { values, ...(extra?.reason !== undefined && { reason: extra.reason }) },
+      body: { values, draft_version: saver.current?.version, ...(extra?.reason !== undefined && { reason: extra.reason }) },
     });
     if (!data) {
       if (response.status === 422 && error?.errors) return error.errors;
+      if (error?.code === "draft_changed") {
+        saver.current?.lost(); // the form says so, with Reload
+        return false;
+      }
       notifyError(error?.detail ?? "Couldn't submit this task.");
       // issue 446: a 409 may say an earlier step's details are still being saved; the step then waits
       if (response.status === 409) await queries.invalidateQueries({ queryKey: ["app", "task", id] });
