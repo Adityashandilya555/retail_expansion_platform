@@ -10,6 +10,7 @@ import copy
 import json
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
@@ -18,7 +19,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import case_controls, dropped, endings, tasks
+from zm_api import case_controls, connections, dropped, endings, tasks
 from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, OperatonError
@@ -670,6 +671,45 @@ def test_no_step_is_done_in_the_old_flow_while_its_case_moves(
     assert act(world, **where) == {"done": [code], "failed": []}
     assert told[0] >= 400  # the engine refused it
     assert eventually(lambda: world.names(code)) == ["Visit"]
+
+
+def test_a_connectors_answer_is_not_saved_on_a_case_that_moved_meanwhile(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other service had the call before the move: its answer comes once the new flow has the
+    case's values, and would show without its tasks and rules knowing."""
+    code = world.start("old", name="Before")
+    world.draft(old=False)
+    answers: list[Future[Any]] = []
+    real = dropped._refuse_nobody
+
+    async def ctx_of(stack: Stack) -> tuple[Any, tasks.Case]:
+        ctx = await stack.ctx(world.slug)
+        async with ctx.db.connect() as conn:
+            return ctx, (await tasks._cases_by_code(conn, [code]))[code]
+
+    async def answer() -> Any:
+        async with Stack() as stack:
+            ctx, case = await ctx_of(stack)
+            run = connections.Run({"site_name": "Late"}, connections.DONE, None)
+            it = {"connector": "http_post"}
+            who = world.users["asha"]
+            return await connections.save_run(ctx, case, "erp", it, "task-1", who, run)
+
+    def meanwhile(*args: Any) -> None:
+        answers.append(pool.submit(asyncio.run, answer()))
+        waits = "select 1 from pg_locks where not granted limit 1"
+        assert eventually(lambda: answers[0].done() or vault_sql("qsr", waits))
+        real(*args)
+
+    monkeypatch.setattr(dropped, "_refuse_nobody", meanwhile)
+    with ThreadPoolExecutor(1) as pool:
+        where = {"action": "move", "to_flow": "launch", "to_stage": "bd", **WHY}
+        assert act(world, **where) == {"done": [code], "failed": []}
+        with pytest.raises(connections.Away):
+            answers[0].result(20)
+    values = "select value from app.case_values where field = 'site_name'"
+    assert vault_sql("qsr", values) == [("Before",)]
 
 
 def test_a_held_case_stays_on_hold_in_its_new_flow(world: World) -> None:

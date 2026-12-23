@@ -688,6 +688,22 @@ def test_money_and_numbers_read_in_the_client_s_locale() -> None:
 
 
 @respx.mock
+def test_an_answer_for_a_case_that_is_away_is_left_for_another_try(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing is reported, so no try is used up: the engine has the task paused, or it is gone."""
+    world = World(monkeypatch, {**POST, "on_error": {"to": "fix_it"}})
+
+    async def away(*_: Any) -> Any:
+        raise connections.Away("The case moved")
+
+    monkeypatch.setattr(connections, "save_run", away)
+    erp(json={"vendor": {"code": 90210}})
+    assert world.run() == "away"
+    assert world.calls == []
+
+
+@respx.mock
 def test_a_code_another_case_holds_goes_to_on_error_else_it_is_an_incident(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
