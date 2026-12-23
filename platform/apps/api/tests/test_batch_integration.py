@@ -103,7 +103,8 @@ def test_one_batch_creates_the_organisation_and_one_undo_takes_it_back(slug: str
     ops = [department(k, "Executive") for k in FIVE]
     ladder = [{"name": "Executive"}, {"name": "Head"}]
     ops += [("set_levels", {"department": k, "levels": ladder}) for k in FIVE]
-    ops += [("add_role", {"key": f"{k}_lead", "name": f"{k} lead"}) for k in FIVE]
+    plain = {"sees": None, "may": [], "read_only": False}
+    ops += [("add_role", {"key": f"{k}_lead", "name": f"{k} lead", **plain}) for k in FIVE]
     result = batch(slug, *ops)
     assert result["ok"], result
     assert changes() == 1
