@@ -580,6 +580,16 @@
             "title": "Id",
             "type": "string"
           },
+          "kind": {
+            "default": "incident",
+            "description": "`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the\nsubmission's. Retry saves them again.",
+            "enum": [
+              "incident",
+              "unsaved"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
           "message": {
             "anyOf": [
               {
@@ -10584,6 +10594,18 @@
             ],
             "title": "Case Id"
           },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "With a 202: what to tell the submitter.",
+            "title": "Message"
+          },
           "release_version": {
             "anyOf": [
               {
@@ -10596,7 +10618,7 @@
             "title": "Release Version"
           },
           "status": {
-            "description": "`committed` normally; `pending`/`completed` while a repeated request's first is running.",
+            "description": "`committed` normally; `pending`/`completed` while a repeated request's first is running.\n`completed` with a 202 (issue 446): the engine took the step; its details are still being\nsaved.",
             "enum": [
               "pending",
               "completed",
@@ -10740,6 +10762,12 @@
             ],
             "description": "Why a step the user is a candidate for is read-only to them: separation of duties.",
             "title": "Read Only Reason"
+          },
+          "saving": {
+            "default": false,
+            "description": "True while an earlier step's details are still being saved (issue 446): the step waits for\nthem (`editable` is false and `read_only_reason` says so), instead of a form missing them.",
+            "title": "Saving",
+            "type": "boolean"
           },
           "show": {
             "additionalProperties": true,
@@ -17505,7 +17533,7 @@
     },
     "/app/tasks/{task_id}/submit": {
       "post": {
-        "description": "Submit a task. Send a fresh `Idempotency-Key` per submission; repeating a key returns the\nfirst result instead of submitting again.",
+        "description": "Submit a task. Send a fresh `Idempotency-Key` per submission; repeating a key returns the\nfirst result instead of submitting again. 202 \"Taken; its details are being saved\" when the\nengine took the step but its values aren't written yet (issue 446); 409 \"The previous step's\ndetails are still being saved\" while another step of the case is in that state.",
         "operationId": "submit_task_app_tasks__task_id__submit_post",
         "parameters": [
           {
