@@ -122,6 +122,15 @@ def _step_def(flow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | No
     return next((t for t in tasks._flow_tasks(flow) if t["id"] == base), None)
 
 
+def step_settings(flow: Mapping[str, Any] | None, task_def_key: str) -> dict[str, Any]:
+    """The step's definition, a broadcast's step (issue 248) included, an approval step's being
+    the task it approves; {} without one."""
+    if flow is None:
+        return {}
+    sent = (b["step"] for b in flow.get("broadcasts") or [])
+    return _step_def(flow, task_def_key) or next((s for s in sent if s["id"] == task_def_key), {})
+
+
 def _performer(
     workflow: Mapping[str, Any], flow: Mapping[str, Any], task_def_key: str
 ) -> dict[str, Any] | None:

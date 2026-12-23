@@ -1643,7 +1643,7 @@
           },
           "fields": {
             "additionalProperties": true,
-            "description": "Start-form values, without fields hidden from the user's level.",
+            "description": "The case's latest saved values of its start fields and of the fields the live release's\nlists, cards and case headers name (issue 462), without fields hidden from the user's level.",
             "title": "Fields",
             "type": "object"
           },
@@ -1651,12 +1651,30 @@
             "title": "Flow",
             "type": "string"
           },
+          "hidden": {
+            "default": [],
+            "description": "The fields those pages name that the user may not see on this case, whether or not it has a\nvalue: show them as hidden, and never search, sort or filter by them.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Hidden",
+            "type": "array"
+          },
           "history": {
             "description": "Committed submissions, oldest first.",
             "items": {
               "$ref": "#/components/schemas/DecisionOut"
             },
             "title": "History",
+            "type": "array"
+          },
+          "holders": {
+            "default": [],
+            "description": "Who holds the case's open steps, each different holder once (issue 460): a colleague who\nonly helps with a step isn't its holder. Filled in the list, empty on a case's own page.",
+            "items": {
+              "$ref": "#/components/schemas/HolderOut"
+            },
+            "title": "Holders",
             "type": "array"
           },
           "junked": {
@@ -1967,13 +1985,31 @@
           },
           "fields": {
             "additionalProperties": true,
-            "description": "Start-form values, without fields hidden from the user's level.",
+            "description": "The case's latest saved values of its start fields and of the fields the live release's\nlists, cards and case headers name (issue 462), without fields hidden from the user's level.",
             "title": "Fields",
             "type": "object"
           },
           "flow": {
             "title": "Flow",
             "type": "string"
+          },
+          "hidden": {
+            "default": [],
+            "description": "The fields those pages name that the user may not see on this case, whether or not it has a\nvalue: show them as hidden, and never search, sort or filter by them.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Hidden",
+            "type": "array"
+          },
+          "holders": {
+            "default": [],
+            "description": "Who holds the case's open steps, each different holder once (issue 460): a colleague who\nonly helps with a step isn't its holder. Filled in the list, empty on a case's own page.",
+            "items": {
+              "$ref": "#/components/schemas/HolderOut"
+            },
+            "title": "Holders",
+            "type": "array"
           },
           "my_tasks": {
             "title": "My Tasks",
@@ -3964,6 +4000,21 @@
       },
       "DelegateIn": {
         "properties": {
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The form's fields I need from them (issue 554); none: any.",
+            "title": "Fields"
+          },
           "reason": {
             "anyOf": [
               {
@@ -3994,6 +4045,45 @@
             "title": "By Name",
             "type": "string"
           },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The fields they were asked for (issue 554); null: any.",
+            "title": "Fields"
+          },
+          "filled": {
+            "default": [],
+            "description": "The labels of what they filled in.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Filled",
+            "type": "array"
+          },
+          "kind": {
+            "default": "ask",
+            "description": "`away`: a cover, who does the whole step, its decision too; else asked to help.",
+            "title": "Kind",
+            "type": "string"
+          },
+          "missing": {
+            "default": [],
+            "description": "Once they answered: the labels of the fields the step still needs before its submit.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
           "resolved_at": {
             "anyOf": [
               {
@@ -4016,6 +4106,7 @@
                 "type": "null"
               }
             ],
+            "description": "What they filled in; null until they answer.",
             "title": "Values"
           }
         },
@@ -4266,6 +4357,24 @@
         "title": "Department",
         "type": "object"
       },
+      "DepartmentRef": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name"
+        ],
+        "title": "DepartmentRef",
+        "type": "object"
+      },
       "DeptLevel": {
         "additionalProperties": false,
         "properties": {
@@ -4417,6 +4526,36 @@
           "accent"
         ],
         "title": "DraftDiff",
+        "type": "object"
+      },
+      "DraftFileOut": {
+        "properties": {
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "id": {
+            "description": "For `GET /app/files/{id}/download`.",
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "uploaded_by_name": {
+            "title": "Uploaded By Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "field",
+          "name",
+          "uploaded_by_name"
+        ],
+        "title": "DraftFileOut",
         "type": "object"
       },
       "DraftOut": {
@@ -4742,6 +4881,50 @@
           "warnings"
         ],
         "title": "DryRunOut",
+        "type": "object"
+      },
+      "EarlierOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "description": "Who submitted it.",
+            "title": "By Name",
+            "type": "string"
+          },
+          "form": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FormOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only on an approval step: the approved step's form as this user sees it, to draw `values`\nread-only."
+          },
+          "latest": {
+            "default": false,
+            "description": "The form opens with the case's latest values instead (`on_return`).",
+            "title": "Latest",
+            "type": "boolean"
+          },
+          "values": {
+            "additionalProperties": true,
+            "default": {},
+            "description": "Only with `form`: people by name, without what is hidden from this user.",
+            "title": "Values",
+            "type": "object"
+          }
+        },
+        "required": [
+          "by_name",
+          "at"
+        ],
+        "title": "EarlierOut",
         "type": "object"
       },
       "EngineHistory": {
@@ -6202,6 +6385,69 @@
           }
         },
         "title": "HoldIn",
+        "type": "object"
+      },
+      "HolderOut": {
+        "properties": {
+          "departments": {
+            "description": "The departments of the levels the step is offered to, else its stage's.",
+            "items": {
+              "$ref": "#/components/schemas/DepartmentRef"
+            },
+            "title": "Departments",
+            "type": "array"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "In words, e.g. \"Design \u00b7 L1\" or \"Role: Store manager\"; null when it is offered to people\nby name.",
+            "title": "Group"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "state": {
+            "description": "`taken`: by the person in `name`. `not_taken`: offered to `group`. `hidden`: a field the\nuser may not see decides who gets the step, so nothing more is told.",
+            "enum": [
+              "taken",
+              "not_taken",
+              "hidden"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          }
+        },
+        "required": [
+          "state",
+          "departments"
+        ],
+        "title": "HolderOut",
         "type": "object"
       },
       "HolidayIn": {
@@ -11093,6 +11339,38 @@
         "title": "RestoreIn",
         "type": "object"
       },
+      "ReturnedOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "title": "By Name",
+            "type": "string"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What they wrote, as the case's history shows it.",
+            "title": "Comment"
+          }
+        },
+        "required": [
+          "by_name",
+          "at",
+          "comment"
+        ],
+        "title": "ReturnedOut",
+        "type": "object"
+      },
       "ReviewDetail": {
         "properties": {
           "after": {
@@ -11808,6 +12086,31 @@
           "text"
         ],
         "title": "Said",
+        "type": "object"
+      },
+      "SavedFieldOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by": {
+            "format": "uuid",
+            "title": "By",
+            "type": "string"
+          },
+          "by_name": {
+            "title": "By Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "by",
+          "by_name",
+          "at"
+        ],
+        "title": "SavedFieldOut",
         "type": "object"
       },
       "SecretIn": {
@@ -12693,6 +12996,91 @@
         "title": "StatusMap",
         "type": "object"
       },
+      "StepDraftIn": {
+        "properties": {
+          "values": {
+            "additionalProperties": true,
+            "description": "The fields that changed since the last save; null clears one. A field left out keeps what was\nsaved.",
+            "title": "Values",
+            "type": "object"
+          },
+          "version": {
+            "description": "The draft's version this save is based on; 0 when nothing was saved yet.",
+            "minimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "values",
+          "version"
+        ],
+        "title": "StepDraftIn",
+        "type": "object"
+      },
+      "StepDraftOut": {
+        "properties": {
+          "fields": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SavedFieldOut"
+            },
+            "description": "Who saved each field last, and when.",
+            "title": "Fields",
+            "type": "object"
+          },
+          "files": {
+            "description": "The draft's uploads nobody has submitted yet.",
+            "items": {
+              "$ref": "#/components/schemas/DraftFileOut"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "saved_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved At"
+          },
+          "saved_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved By Name"
+          },
+          "version": {
+            "description": "Send it with the next save; another save in between makes that one 409.",
+            "title": "Version",
+            "type": "integer"
+          },
+          "visible": {
+            "description": "False: answers are saved, and taking the step shows them.",
+            "title": "Visible",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "version",
+          "visible",
+          "saved_at",
+          "saved_by_name",
+          "fields",
+          "files"
+        ],
+        "title": "StepDraftOut",
+        "type": "object"
+      },
       "StepOut": {
         "properties": {
           "attempts": {
@@ -12798,6 +13186,18 @@
               }
             ],
             "title": "Comment"
+          },
+          "draft_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The version of the step's draft the form shows, 0 without one (issue 478): 409\n`draft_changed` when newer answers were saved since. Left out: not compared.",
+            "title": "Draft Version"
           },
           "outcome": {
             "anyOf": [
@@ -13118,6 +13518,28 @@
             ],
             "description": "The colleague asked about this step and their answers, for whoever asked or was asked\n(S3-34); the form is prefilled from the answers."
           },
+          "draft": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StepDraftOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The answers saved for this step so far (issue 478), when the user may know of them; the form\nis prefilled from them."
+          },
+          "earlier": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EarlierOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On a step that came back (issue 474): the submission its form opens with. On an approval\nstep: what was submitted the round before, to compare."
+          },
           "editable": {
             "description": "False when the user may only read the task: someone else's the flow's policy shows them.",
             "title": "Editable",
@@ -13129,7 +13551,7 @@
           "prefill": {
             "additionalProperties": true,
             "default": {},
-            "description": "Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the\nrows the case recorded for that field, when the user may see it.",
+            "description": "Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the\nrows the case recorded for that field, when the user may see it. Over them, on a step that came\nback, its earlier answers (issue 474), and over those the ones saved since.",
             "title": "Prefill",
             "type": "object"
           },
@@ -13144,6 +13566,17 @@
             ],
             "description": "Why a step the user is a candidate for is read-only to them: separation of duties.",
             "title": "Read Only Reason"
+          },
+          "returned": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReturnedOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who sent the step back (issue 474), when it was a person."
           },
           "saving": {
             "default": false,
@@ -13871,6 +14304,14 @@
               "$ref": "#/components/schemas/UiStatus"
             },
             "title": "Statuses",
+            "type": "array"
+          },
+          "step_fields": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/UiField"
+            },
+            "title": "Step Fields",
             "type": "array"
           }
         },
@@ -20699,6 +21140,59 @@
           }
         },
         "summary": "Delegate Task",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/tasks/{task_id}/draft": {
+      "patch": {
+        "description": "Save the answers of the step I hold, as far as they go: they stay with the step whoever\nholds it next, and count for nothing until it is submitted. Only the changed fields, with the\n`version` last read: 409 `draft_changed` when someone saved in between (read the task again),\n409 while nobody or someone else holds the step.",
+        "operationId": "save_draft_app_tasks__task_id__draft_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StepDraftIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepDraftOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Save Draft",
         "tags": [
           "app"
         ]

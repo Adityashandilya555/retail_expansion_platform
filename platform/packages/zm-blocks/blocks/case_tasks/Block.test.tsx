@@ -62,7 +62,7 @@ test("?tab=tasks&task=<id> opens the DD checklist inline; submitting removes it 
   expect(screen.getByRole("table", { name: "Decision history" })).toBe(history); // same table: no reload
   await waitFor(() => expect(location()).toBe(`${PATH}?tab=tasks`)); // the router may apply it a moment later
   expect(await screen.findByText("Fill DD checklist is done.")).toBeDefined(); // the toast
-  expect(sent).toEqual({ values: { dd_title_doc: true } });
+  expect(sent).toEqual({ draft_version: 0, values: { dd_title_doc: true } });
   const post = calls.find((c) => c.method === "POST");
   expect(post?.headers.get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
 });
@@ -203,7 +203,7 @@ test("a document slot uploads for the task, lists the case's versions and submit
   expect(listed.map((c) => new URL(c.url).searchParams.get("field"))).toEqual(["dd_report", "dd_report"]);
 
   await user.click(screen.getByRole("button", { name: "Submit" }));
-  await waitFor(() => expect(sent).toEqual({ values: { dd_report: DD_VALUE } }));
+  await waitFor(() => expect(sent).toEqual({ draft_version: 0, values: { dd_report: DD_VALUE } }));
 });
 
 test("a workspace without Storage: the slot says uploads aren't available", async () => {
@@ -245,7 +245,7 @@ test("a user field picks from the people the API lists for this task, and sends 
   await user.click(picker);
   await user.click(await screen.findByRole("option", { name: /Asha Rao/ }));
   await user.click(screen.getByRole("button", { name: "Submit" }));
-  await waitFor(() => expect(sent).toEqual({ values: { design_exec: "u-asha" } }));
+  await waitFor(() => expect(sent).toEqual({ draft_version: 0, values: { design_exec: "u-asha" } }));
   const people = calls.find((c) => new URL(c.url).pathname === "/app/fields/design_exec/people");
   expect(new URL(people?.url ?? "").searchParams.get("task_id")).toBe("t-alloc");
 });
@@ -541,6 +541,7 @@ test("S2-11: an approval step shows the chain's progress and sends a rejection's
     expect(sent).toEqual({
       values: { qsr_licences__appr_legal_L3_outcome: "reject", qsr_licences__appr_legal_L3_comment: "Title is disputed" },
       reason: "title",
+      draft_version: 0,
     }),
   );
   const table = await screen.findByRole("table", { name: "Decision history" });
@@ -687,6 +688,59 @@ test("Ask a colleague sends them the step, with a reason", async () => {
   expect(await screen.findByText("Asked")).toBeDefined();
 });
 
+test("Ask a colleague can name the fields it is about", async () => {
+  let sent: unknown;
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => dd({}, { assignee: "u-me" }),
+      "GET /app/tasks/t-dd/colleagues": () => [{ id: "u-bob", name: "Bob Rao", email: "bob@x.demo" }],
+      "POST /app/tasks/t-dd/delegate": async (r) => {
+        sent = await r.json();
+        return { task_id: "t-dd", assignee: "u-bob", assignee_name: "Bob Rao" };
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Ask a colleague" }));
+  const dialog = await screen.findByRole("dialog", { name: "Ask a colleague about Fill DD checklist" });
+  await user.click(within(dialog).getByRole("combobox", { name: "Colleague" }));
+  await user.click(await screen.findByRole("option", { name: /Bob Rao/ }));
+  await user.click(within(dialog).getByRole("combobox", { name: /Which fields/ }));
+  await user.click(await screen.findByRole("option", { name: "Title document clear" }));
+  await user.click(within(dialog).getByRole("button", { name: "Ask" }));
+  await waitFor(() => expect(sent).toEqual({ to: "u-bob", fields: ["dd_title_doc"] }));
+});
+
+test("a colleague sends part of the form back, with nothing required of them", async () => {
+  let sent: { values: Record<string, unknown> } | undefined;
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => dd({ prefill: {}, delegation: { by_name: "Me", values: null, resolved_at: null, fields: null, filled: [], missing: [] } }, { assignee: "u-me" }),
+      "POST /app/tasks/t-dd/submit": async (r) => {
+        sent = (await r.json()) as { values: Record<string, unknown> };
+        return { submission_id: null, status: "resolved", case_id: null, release_version: null };
+      },
+    },
+  });
+  await userEvent.setup().click(await screen.findByRole("button", { name: "Send your answer" }));
+  await waitFor(() => expect(sent).toBeDefined());
+  expect(await screen.findByText("Your answers went back to the person who asked.")).toBeDefined();
+});
+
+test("a cover for someone away has the step's own buttons", async () => {
+  const cover = { by_name: "Me", values: null, resolved_at: null, fields: null, kind: "away", filled: [], missing: [] };
+  drawPage(tasksPage, {
+    path: open,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/tasks/t-dd": () => dd({ delegation: cover }, { assignee: "u-me" }) },
+  });
+  expect(await screen.findByRole("button", { name: "Submit" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Send your answer" })).toBeNull();
+});
+
 test("Ask a colleague says when it can't list them", async () => {
   drawPage(tasksPage, {
     path: open,
@@ -705,7 +759,7 @@ test("Ask a colleague says when it can't list them", async () => {
 });
 
 test("a colleague who was asked sees where their answers go; the owner sees them prefilled", async () => {
-  const delegation = (resolved: string | null) => ({ by_name: "Bob Rao", values: { dd_title_doc: true }, resolved_at: resolved });
+  const delegation = (resolved: string | null) => ({ by_name: "Bob Rao", values: { dd_title_doc: true }, resolved_at: resolved, fields: null, filled: [], missing: [] });
   const asked = drawPage(tasksPage, {
     path: open,
     routes: {
@@ -724,10 +778,10 @@ test("the owner is told a colleague answered", async () => {
     routes: {
       "GET /app/cases/MX-0001": () => sampleCase(),
       "GET /app/tasks/t-dd": () =>
-        dd({ delegation: { by_name: "Bob Rao", values: { dd_title_doc: true }, resolved_at: "2026-12-05T10:00:00Z" } }, { assignee: "u-me" }),
+        dd({ delegation: { by_name: "Bob Rao", values: { dd_title_doc: true }, resolved_at: "2026-12-05T10:00:00Z", fields: null, filled: ["Title document"], missing: ["Fire NOC", "Rent"] } }, { assignee: "u-me" }),
     },
   });
-  expect(await screen.findByText("Bob Rao answered: their answers are filled in below.")).toBeDefined();
+  expect(await screen.findByText("Bob Rao filled in Title document. Still to fill in: Fire NOC, Rent.")).toBeDefined();
 });
 
 test("a question that ended without an answer doesn't read as answered", async () => {
@@ -735,11 +789,11 @@ test("a question that ended without an answer doesn't read as answered", async (
     path: open,
     routes: {
       "GET /app/cases/MX-0001": () => sampleCase(),
-      "GET /app/tasks/t-dd": () => dd({ delegation: { by_name: "Bob Rao", values: null, resolved_at: "2026-12-05T10:00:00Z" } }, { assignee: "u-me" }),
+      "GET /app/tasks/t-dd": () => dd({ delegation: { by_name: "Bob Rao", values: null, resolved_at: "2026-12-05T10:00:00Z", fields: null, filled: [], missing: [] } }, { assignee: "u-me" }),
     },
   });
   expect(await screen.findByRole("button", { name: "Ask a colleague" })).toBeDefined();
-  expect(screen.queryByText(/answered/)).toBeNull();
+  expect(screen.queryByText(/Bob Rao/)).toBeNull();
 });
 
 test("reassigning needs the reason the flow asks for, and a group step can go back to its group", async () => {
@@ -890,5 +944,5 @@ test("issue 481: an approver sees the clash and must say why both may have the v
   await expectNoAxeViolations();
   await user.type(why, "Same landlord");
   await user.click(approve);
-  await waitFor(() => expect(sent).toEqual([{ values: { qsr_licences__appr_legal_L3_outcome: "approve" }, clash_reason: "Same landlord" }]));
+  await waitFor(() => expect(sent).toEqual([{ draft_version: 0, values: { qsr_licences__appr_legal_L3_outcome: "approve" }, clash_reason: "Same landlord" }]));
 });

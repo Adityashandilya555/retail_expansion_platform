@@ -83,21 +83,21 @@ def test_a_new_nearest_name_for_an_old_wrong_one_is_no_new_problem() -> None:
     name a refusal suggests."""
     broken = matrix_retail()
     header = next(p for p in broken["apps"]["pages"] if p["key"] == "site")["regions"]["header"][0]
-    header["props"]["fields"] = ["ca_cod"]
+    header["props"]["fields"] = ["zz_rf"]
     [old] = drafts.validate(broken)
     assert "did you mean" not in old.message
-    ca_code = {"type": "text", "label": "CA code", "required": False}
+    ref = {"type": "text", "label": "Reference", "required": False}
     form = broken["flows"][0]["start"]["form"]
-    row = [{"field": "ca_code", "span": 12}]
+    row = [{"field": "zz_ref", "span": 12}]
     after, _ = drafts.patched(
         broken,
         [
-            {"op": "add", "path": "/fields/ca_code", "value": ca_code},
+            {"op": "add", "path": "/fields/zz_ref", "value": ref},
             {"op": "add", "path": f"/forms/{form}/sections/0/rows/-", "value": row},
         ],
     )
     [now] = drafts.validate(after)
-    assert now.message == f"{old.message}; did you mean 'ca_code'?"
+    assert now.message == f"{old.message}; did you mean 'zz_ref'?"
 
 
 def test_a_change_that_moves_stages_or_tasks_on_an_invalid_draft_adds_no_problem() -> None:

@@ -1,14 +1,16 @@
-import { Accordion, Button, Group, Modal, Select, Stack, Text, Textarea, Title } from "@mantine/core";
+import { Accordion, Button, Group, Modal, MultiSelect, Select, Stack, Text, Textarea, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
-import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
+import type { FormSchema, ZmFormProps } from "@zm/forms";
 import { DataTable, Notice, notifyError, notifyInfo, StatusPill, timeText } from "@zm/ui";
-import { lazy, Suspense, useMemo, useRef, useState, type ComponentType } from "react";
+import { lazy, Suspense, useMemo, useRef, useState, type ComponentType, type RefObject } from "react";
 import { useSearchParams } from "react-router";
 import { fileApi, peopleLoader, picksLoader, uniqueChecker, useBlocksApi } from "../../src/api";
 import { CommentThread } from "../../src/CommentThread";
 import { Failed, flowOf, Loading, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
+import type { DraftSaver } from "./draftSaver";
+import { StepForm, type StepFormProps } from "./StepForm";
 
 // issue 248: each step dialog's form loads when it first opens, outside the initial bundle
 const forms = () => import("../../src/onDemand");
@@ -22,14 +24,17 @@ type Step = { id: string; name: string; assignee?: string | null };
 
 /** What a step dialog's form gets: `busy` while its request runs (the dialog can't close under it),
  * and `done` to close it and reload what shows the step. */
-export interface StepForm {
+export interface StepDialogForm {
   task: Step;
   busy: boolean;
   setBusy: (busy: boolean) => void;
   done: () => Promise<unknown>;
+  /** Saves what is typed in the open form when it is one of the steps `ids`; false: it couldn't (issue 478). */
+  beforeMove?: BeforeMove;
 }
+type BeforeMove = (ids: string[]) => Promise<boolean>;
 
-function StepDialog({ verb, task, form: Form }: { verb: string; task: Step; form: ComponentType<StepForm> }) {
+function StepDialog({ verb, task, form: Form, beforeMove }: { verb: string; task: Step; form: ComponentType<StepDialogForm>; beforeMove?: BeforeMove }) {
   const queries = useQueryClient();
   const [opened, setOpened] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -53,7 +58,7 @@ function StepDialog({ verb, task, form: Form }: { verb: string; task: Step; form
       >
         <Stack gap="sm">
           <Suspense fallback={<Loading />}>
-            <Form task={task} busy={busy} setBusy={setBusy} done={done} />
+            <Form task={task} busy={busy} setBusy={setBusy} done={done} beforeMove={beforeMove} />
           </Suspense>
         </Stack>
       </Modal>
@@ -62,23 +67,28 @@ function StepDialog({ verb, task, form: Form }: { verb: string; task: Step; form
 }
 
 /** Offered to whoever the flow's policy lets move the step (`can_reassign`). */
-export const Reassign = ({ task }: { task: Step }) => <StepDialog verb="Reassign" task={task} form={ReassignForm} />;
+export const Reassign = ({ task, beforeMove }: { task: Step; beforeMove?: BeforeMove }) => (
+  <StepDialog verb="Reassign" task={task} form={ReassignForm} beforeMove={beforeMove} />
+);
 
 type TaskDetail = components["schemas"]["TaskDetail"];
 
 /** S3-34: take an unassigned step, give back one I hold, ask a colleague about it, and who has it
  * when it isn't me. The answers of a colleague asked arrive prefilled in the form. */
-function TaskActions({ detail }: { detail: TaskDetail }) {
+function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: () => Promise<boolean> }) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const [asking, setAsking] = useState(false);
   const [colleague, setColleague] = useState<string | null>(null);
   const [why, setWhy] = useState("");
+  const [fields, setFields] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const id = detail.task.id;
+  const props = detail.form.schema.properties as FormSchema["properties"];
+  const names = (keys: string[]) => keys.map((k) => props[k]?.title ?? k).join(", ");
   const held = detail.editable && detail.task.assignee !== null;
   const delegation = detail.delegation ?? null;
-  const asked = held && delegation !== null && delegation.resolved_at === null; // I am the colleague
+  const asked = held && delegation !== null && delegation.resolved_at === null && delegation.kind !== "away"; // I am the colleague
   const colleagues = useQuery({
     queryKey: ["app", "task", id, "colleagues"],
     enabled: asking,
@@ -90,15 +100,18 @@ function TaskActions({ detail }: { detail: TaskDetail }) {
   });
   const refresh = () =>
     Promise.all(["task", "case", "tasks"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
-  async function run(call: Promise<{ error?: Problem; data?: unknown }>, done: string) {
+  async function run(call: () => Promise<{ error?: Problem; data?: unknown }>, done: string) {
     setBusy(true);
     try {
-      const { data, error } = await call;
+      // issue 478: what was typed goes with the step, so it is saved before the step changes hands
+      if (!(await beforeMove())) return notifyError("Save your answers, or reload, first.");
+      const { data, error } = await call();
       if (data === undefined) return notifyError(error?.errors?.[0]?.message ?? error?.detail ?? "Couldn't do that.");
       notifyInfo(done, detail.task.name);
       setAsking(false);
       setColleague(null);
       setWhy("");
+      setFields([]);
       await refresh();
     } finally {
       setBusy(false);
@@ -109,20 +122,27 @@ function TaskActions({ detail }: { detail: TaskDetail }) {
     <Stack gap="xs">
       {!detail.editable && detail.task.assignee_name && <Text size="sm">With {detail.task.assignee_name}</Text>}
       {detail.read_only_reason && <Text size="sm">{detail.read_only_reason}</Text>}
-      {asked && <Text size="sm">You were asked to help: your answers go back to the person who asked.</Text>}
+      {asked && (
+        <Text size="sm">
+          You were asked to help{delegation.fields ? ` with ${names(delegation.fields)}` : ""}. Fill in what you can: your answers go back to the person who asked.
+        </Text>
+      )}
       {/* a question the step's release or reassign ended has no answers */}
       {delegation?.resolved_at && delegation.values && (
-        <Text size="sm">{delegation.by_name} answered: their answers are filled in below.</Text>
+        <Text size="sm">
+          {delegation.by_name} {delegation.filled.length ? `filled in ${delegation.filled.join(", ")}.` : "sent it back without an answer."}
+          {delegation.missing.length > 0 && ` Still to fill in: ${delegation.missing.join(", ")}.`}
+        </Text>
       )}
       <Group gap="xs">
         {detail.editable && detail.task.assignee === null && (
-          <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(api.POST("/app/tasks/{task_id}/claim", path), "Taken")}>
+          <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(() => api.POST("/app/tasks/{task_id}/claim", path), "Taken")}>
             Take
           </Button>
         )}
         {held && !asked && (
           <>
-            <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(api.POST("/app/tasks/{task_id}/unclaim", path), "Released")}>
+            <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(() => api.POST("/app/tasks/{task_id}/unclaim", path), "Released")}>
               Release
             </Button>
             <Button size="compact-sm" variant="default" onClick={() => setAsking(true)}>
@@ -146,12 +166,19 @@ function TaskActions({ detail }: { detail: TaskDetail }) {
                 onChange={setColleague}
                 disabled={colleagues.isPending}
               />
+              <MultiSelect
+                label="Which fields? (optional)"
+                description="They can fill in any if you pick none."
+                data={(detail.form.layout as ZmFormProps["layout"]).flatMap((s) => s.rows.flat().map((c) => c.field)).filter((k) => props[k] && props[k]["x-zm-type"] !== "computed").map((k) => ({ value: k, label: names([k]) }))}
+                value={fields}
+                onChange={setFields}
+              />
               <Textarea label="What do you need? (optional)" value={why} onChange={(e) => setWhy(e.currentTarget.value)} autosize minRows={2} />
               <Group justify="flex-end">
                 <Button
                   disabled={!colleague}
                   loading={busy}
-                  onClick={() => colleague && void run(api.POST("/app/tasks/{task_id}/delegate", { ...path, body: { to: colleague, ...(why.trim() && { reason: why.trim() }) } }), "Asked")}
+                  onClick={() => colleague && void run(() => api.POST("/app/tasks/{task_id}/delegate", { ...path, body: { to: colleague, ...(why.trim() && { reason: why.trim() }), ...(fields.length > 0 && { fields }) } }), "Asked")}
                 >
                   Ask
                 </Button>
@@ -164,11 +191,15 @@ function TaskActions({ detail }: { detail: TaskDetail }) {
   );
 }
 
+/** What was typed goes with the step (issue 478): true once the open form's answers are saved. */
+const saved = async (saver: RefObject<DraftSaver | null>) => (await saver.current?.flush()) ?? true;
+
 /** One task's form, inline: submitting closes it and refreshes the case and the inboxes. */
-function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
+function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; saver: RefObject<DraftSaver | null> }) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const [, setParams] = useSearchParams();
+  const [reloads, setReloads] = useState(0);
   const loadPeople = useMemo(() => peopleLoader(api, { task_id: id }), [api, id]);
   const task = useQuery({
     queryKey: ["app", "task", id],
@@ -194,17 +225,17 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
   const caseData = Object.fromEntries(Object.entries(t.show).map(([key, value]) => [key, { label: t.show_labels[key] ?? key, value, type: t.show_types[key], unit: t.show_units[key] }]));
   const waiting = (t.clashes ?? []).some((c) => !c.accepted_at);
   const props = (t.form.schema as FormSchema).properties;
-  const submit: ZmFormProps["onSubmit"] = async (values, extra) => {
+  const submit: StepFormProps["onSubmit"] = async (values, extra) => {
     const approving = Object.entries(values).some(([k, v]) => props[k]?.["x-zm-type"] === "outcome" && v === "approve");
     const reason = why.current?.value.trim() ?? "";
     setUnsaid(waiting && approving && !reason);
     if (waiting && approving && !reason) {
       why.current?.focus();
-      return;
+      return false;
     }
     const { data, error, response } = await api.POST("/app/tasks/{task_id}/submit", {
       params: { path: { task_id: id }, header: { "Idempotency-Key": crypto.randomUUID() } },
-      body: { values, ...(extra?.reason !== undefined && { reason: extra.reason }), ...(waiting && approving && { clash_reason: reason }) },
+      body: { values, draft_version: saver.current?.version, ...(extra?.reason !== undefined && { reason: extra.reason }), ...(waiting && approving && { clash_reason: reason }) },
     });
     if (!data) {
       if (response.status === 422 && error?.errors) {
@@ -212,13 +243,18 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
         if (error.errors.some((e) => e.path === "/clash_reason")) void task.refetch();
         return error.errors;
       }
+      if (error?.code === "draft_changed") {
+        saver.current?.lost(); // the form says so, with Reload
+        return false;
+      }
       notifyError(error?.detail ?? "Couldn't submit this task.");
       // issue 446: a 409 may say an earlier step's details are still being saved; the step then waits
       if (response.status === 409) await queries.invalidateQueries({ queryKey: ["app", "task", id] });
-      return;
+      return false;
     }
     // 202 (issue 446): the engine took the step, its details are still being saved
     if (response.status === 202) notifyInfo("Taken", data.message ?? "Its details are being saved.");
+    else if (data.status === "resolved") notifyInfo("Sent", "Your answers went back to the person who asked.");
     else notifyInfo("Submitted", `${t.task.name} is done.`);
     setParams(
       (p) => {
@@ -234,7 +270,7 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
   };
   return (
     <Stack gap="sm">
-      <TaskActions detail={t} />
+      <TaskActions detail={t} beforeMove={() => saved(saver)} />
       {t.approval && <ChainProgress chain={t.approval.chain} />}
       {(t.clashes ?? []).length > 0 && (
         <Notice tone="warning" title="Another case has the same details">
@@ -267,12 +303,16 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
           </Button>
         </Group>
       ) : (
-        <ZmForm
-          key={`${id}:${t.editable}`} // the form reads its values once: start over when the step becomes theirs
-          schema={t.form.schema as FormSchema}
-          layout={t.form.layout as ZmFormProps["layout"]}
-          readOnly={!t.editable}
-          values={t.editable ? t.prefill : undefined} // a line items list seeded from the case's earlier one, to fill (S2-12)
+        <StepForm
+          // the form reads its values once: start over when the step becomes theirs, when taking it opens the answers
+          // saved for it, and on Reload
+          key={`${id}:${t.editable}:${t.draft?.visible === false}:${reloads}`}
+          detail={t}
+          saverRef={saver}
+          onReload={async () => {
+            await task.refetch();
+            setReloads((n) => n + 1);
+          }}
           caseLabel={caseLabel}
           caseData={caseData}
           onSubmit={submit}
@@ -280,7 +320,6 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
           loadPeople={loadPeople}
           loadPicks={loadPicks}
           checkUnique={checkUnique}
-          approval={t.approval ? { reasons: t.approval.reasons } : undefined}
         />
       )}
     </Stack>
@@ -326,6 +365,7 @@ function ChainProgress({ chain }: { chain: Link[] }) {
 export function CaseTasks({ ui, page }: BlockProps) {
   const [params, setParams] = useSearchParams();
   const open = params.get("task");
+  const saver = useRef<DraftSaver | null>(null); // the open form's saved answers (issue 478)
   const flow = flowOf(ui, page.flow);
   const stageName = (key: string | null) => flow?.stages.find((s) => s.key === key)?.name ?? key;
   return (
@@ -387,7 +427,7 @@ export function CaseTasks({ ui, page }: BlockProps) {
                             </Suspense>
                             {/* above the form: its Submit stays the panel's last button */}
                             <CommentThread code={c.code} taskId={t.id} title="Task comments" />
-                            <TaskForm id={t.id} caseLabel={label} />
+                            <TaskForm id={t.id} caseLabel={label} saver={saver} />
                           </Stack>
                         )}
                       </Accordion.Panel>
@@ -407,7 +447,7 @@ export function CaseTasks({ ui, page }: BlockProps) {
                       <Text>{t.item ? `${t.name} · ${t.item}` : t.name}</Text>
                       {t.stage && <StatusPill tone="open">{stageName(t.stage)}</StatusPill>}
                     </Group>
-                    <Reassign task={t} />
+                    <Reassign task={t} beforeMove={async (ids) => !open || !ids.includes(open) || saved(saver)} />
                   </Group>
                 ))}
               </Stack>

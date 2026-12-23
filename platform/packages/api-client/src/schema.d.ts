@@ -2075,6 +2075,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/tasks/{task_id}/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Save Draft
+         * @description Save the answers of the step I hold, as far as they go: they stay with the step whoever
+         *     holds it next, and count for nothing until it is submitted. Only the changed fields, with the
+         *     `version` last read: 409 `draft_changed` when someone saved in between (read the task again),
+         *     409 while nobody or someone else holds the step.
+         */
+        patch: operations["save_draft_app_tasks__task_id__draft_patch"];
+        trace?: never;
+    };
     "/app/tasks/{task_id}/escalate": {
         parameters: {
             query?: never;
@@ -5114,7 +5137,8 @@ export interface components {
             events: components["schemas"]["EventOut"][];
             /**
              * Fields
-             * @description Start-form values, without fields hidden from the user's level.
+             * @description The case's latest saved values of its start fields and of the fields the live release's
+             *     lists, cards and case headers name (issue 462), without fields hidden from the user's level.
              */
             fields: {
                 [key: string]: unknown;
@@ -5122,10 +5146,24 @@ export interface components {
             /** Flow */
             flow: string;
             /**
+             * Hidden
+             * @description The fields those pages name that the user may not see on this case, whether or not it has a
+             *     value: show them as hidden, and never search, sort or filter by them.
+             * @default []
+             */
+            hidden: string[];
+            /**
              * History
              * @description Committed submissions, oldest first.
              */
             history: components["schemas"]["DecisionOut"][];
+            /**
+             * Holders
+             * @description Who holds the case's open steps, each different holder once (issue 460): a colleague who
+             *     only helps with a step isn't its holder. Filled in the list, empty on a case's own page.
+             * @default []
+             */
+            holders: components["schemas"]["HolderOut"][];
             /**
              * Junked
              * @description It is in Junk (issue 556): it has to be taken out before it can be restored.
@@ -5292,13 +5330,28 @@ export interface components {
             created_at: string;
             /**
              * Fields
-             * @description Start-form values, without fields hidden from the user's level.
+             * @description The case's latest saved values of its start fields and of the fields the live release's
+             *     lists, cards and case headers name (issue 462), without fields hidden from the user's level.
              */
             fields: {
                 [key: string]: unknown;
             };
             /** Flow */
             flow: string;
+            /**
+             * Hidden
+             * @description The fields those pages name that the user may not see on this case, whether or not it has a
+             *     value: show them as hidden, and never search, sort or filter by them.
+             * @default []
+             */
+            hidden: string[];
+            /**
+             * Holders
+             * @description Who holds the case's open steps, each different holder once (issue 460): a colleague who
+             *     only helps with a step isn't its holder. Filled in the list, empty on a case's own page.
+             * @default []
+             */
+            holders: components["schemas"]["HolderOut"][];
             /** My Tasks */
             my_tasks: number;
             /**
@@ -6095,6 +6148,11 @@ export interface components {
         };
         /** DelegateIn */
         DelegateIn: {
+            /**
+             * Fields
+             * @description The form's fields I need from them (issue 554); none: any.
+             */
+            fields?: string[] | null;
             /** Reason */
             reason?: string | null;
             /**
@@ -6110,9 +6168,35 @@ export interface components {
              * @description The colleague asked.
              */
             by_name: string;
+            /**
+             * Fields
+             * @description The fields they were asked for (issue 554); null: any.
+             */
+            fields?: string[] | null;
+            /**
+             * Filled
+             * @description The labels of what they filled in.
+             * @default []
+             */
+            filled: string[];
+            /**
+             * Kind
+             * @description `away`: a cover, who does the whole step, its decision too; else asked to help.
+             * @default ask
+             */
+            kind: string;
+            /**
+             * Missing
+             * @description Once they answered: the labels of the fields the step still needs before its submit.
+             * @default []
+             */
+            missing: string[];
             /** Resolved At */
             resolved_at: string | null;
-            /** Values */
+            /**
+             * Values
+             * @description What they filled in; null until they answer.
+             */
             values: {
                 [key: string]: unknown;
             } | null;
@@ -6220,6 +6304,13 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** DepartmentRef */
+        DepartmentRef: {
+            /** Key */
+            key: string;
+            /** Name */
+            name: string;
+        };
         /** DeptLevel */
         DeptLevel: {
             /** Department */
@@ -6286,6 +6377,21 @@ export interface components {
             tasks: components["schemas"]["KeyChanges"];
             /** @description Null when unchanged. */
             theme: components["schemas"]["ValueChange"] | null;
+        };
+        /** DraftFileOut */
+        DraftFileOut: {
+            /** Field */
+            field: string;
+            /**
+             * Id
+             * Format: uuid
+             * @description For `GET /app/files/{id}/download`.
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Uploaded By Name */
+            uploaded_by_name: string;
         };
         /** DraftOut */
         DraftOut: {
@@ -6422,6 +6528,38 @@ export interface components {
             skipped: number;
             /** Warnings */
             warnings: string[];
+        };
+        /** EarlierOut */
+        EarlierOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * By Name
+             * @description Who submitted it.
+             */
+            by_name: string;
+            /**
+             * @description Only on an approval step: the approved step's form as this user sees it, to draw `values`
+             *     read-only.
+             */
+            form?: components["schemas"]["FormOut"] | null;
+            /**
+             * Latest
+             * @description The form opens with the case's latest values instead (`on_return`).
+             * @default false
+             */
+            latest: boolean;
+            /**
+             * Values
+             * @description Only with `form`: people by name, without what is hidden from this user.
+             * @default {}
+             */
+            values: {
+                [key: string]: unknown;
+            };
         };
         /**
          * EngineHistory
@@ -6956,6 +7094,31 @@ export interface components {
         HoldIn: {
             /** Reason */
             reason?: string | null;
+        };
+        /** HolderOut */
+        HolderOut: {
+            /**
+             * Departments
+             * @description The departments of the levels the step is offered to, else its stage's.
+             */
+            departments: components["schemas"]["DepartmentRef"][];
+            /**
+             * Group
+             * @description In words, e.g. "Design · L1" or "Role: Store manager"; null when it is offered to people
+             *     by name.
+             */
+            group?: string | null;
+            /** Name */
+            name?: string | null;
+            /**
+             * State
+             * @description `taken`: by the person in `name`. `not_taken`: offered to `group`. `hidden`: a field the
+             *     user may not see decides who gets the step, so nothing more is told.
+             * @enum {string}
+             */
+            state: "taken" | "not_taken" | "hidden";
+            /** User Id */
+            user_id?: string | null;
         };
         /** HolidayIn */
         HolidayIn: {
@@ -9018,6 +9181,21 @@ export interface components {
             /** Reason */
             reason?: string | null;
         };
+        /** ReturnedOut */
+        ReturnedOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** By Name */
+            by_name: string;
+            /**
+             * Comment
+             * @description What they wrote, as the case's history shows it.
+             */
+            comment: string | null;
+        };
         /** ReviewDetail */
         ReviewDetail: {
             /**
@@ -9340,6 +9518,21 @@ export interface components {
             kind: "agent";
             /** Text */
             text: string;
+        };
+        /** SavedFieldOut */
+        SavedFieldOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * By
+             * Format: uuid
+             */
+            by: string;
+            /** By Name */
+            by_name: string;
         };
         /** SecretIn */
         SecretIn: {
@@ -9723,6 +9916,51 @@ export interface components {
              */
             stages: string[];
         };
+        /** StepDraftIn */
+        StepDraftIn: {
+            /**
+             * Values
+             * @description The fields that changed since the last save; null clears one. A field left out keeps what was
+             *     saved.
+             */
+            values: {
+                [key: string]: unknown;
+            };
+            /**
+             * Version
+             * @description The draft's version this save is based on; 0 when nothing was saved yet.
+             */
+            version: number;
+        };
+        /** StepDraftOut */
+        StepDraftOut: {
+            /**
+             * Fields
+             * @description Who saved each field last, and when.
+             */
+            fields: {
+                [key: string]: components["schemas"]["SavedFieldOut"];
+            };
+            /**
+             * Files
+             * @description The draft's uploads nobody has submitted yet.
+             */
+            files: components["schemas"]["DraftFileOut"][];
+            /** Saved At */
+            saved_at: string | null;
+            /** Saved By Name */
+            saved_by_name: string | null;
+            /**
+             * Version
+             * @description Send it with the next save; another save in between makes that one 409.
+             */
+            version: number;
+            /**
+             * Visible
+             * @description False: answers are saved, and taking the step shows them.
+             */
+            visible: boolean;
+        };
         /** StepOut */
         StepOut: {
             /** Attempts */
@@ -9762,6 +10000,12 @@ export interface components {
             clash_reason?: string | null;
             /** Comment */
             comment?: string | null;
+            /**
+             * Draft Version
+             * @description The version of the step's draft the form shows, 0 without one (issue 478): 409
+             *     `draft_changed` when newer answers were saved since. Left out: not compared.
+             */
+            draft_version?: number | null;
             /**
              * Outcome
              * @description One of the task's outcome ids, when it has outcomes.
@@ -9878,6 +10122,16 @@ export interface components {
              */
             delegation?: components["schemas"]["DelegationOut"] | null;
             /**
+             * @description The answers saved for this step so far (issue 478), when the user may know of them; the form
+             *     is prefilled from them.
+             */
+            draft?: components["schemas"]["StepDraftOut"] | null;
+            /**
+             * @description On a step that came back (issue 474): the submission its form opens with. On an approval
+             *     step: what was submitted the round before, to compare.
+             */
+            earlier?: components["schemas"]["EarlierOut"] | null;
+            /**
              * Editable
              * @description False when the user may only read the task: someone else's the flow's policy shows them.
              */
@@ -9886,7 +10140,8 @@ export interface components {
             /**
              * Prefill
              * @description Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
-             *     rows the case recorded for that field, when the user may see it.
+             *     rows the case recorded for that field, when the user may see it. Over them, on a step that came
+             *     back, its earlier answers (issue 474), and over those the ones saved since.
              * @default {}
              */
             prefill: {
@@ -9897,6 +10152,8 @@ export interface components {
              * @description Why a step the user is a candidate for is read-only to them: separation of duties.
              */
             read_only_reason?: string | null;
+            /** @description Who sent the step back (issue 474), when it was a person. */
+            returned?: components["schemas"]["ReturnedOut"] | null;
             /**
              * Saving
              * @description True while an earlier step's details are still being saved (issue 446): the step waits for
@@ -10220,6 +10477,11 @@ export interface components {
              * @default []
              */
             statuses: components["schemas"]["UiStatus"][];
+            /**
+             * Step Fields
+             * @default []
+             */
+            step_fields: components["schemas"]["UiField"][];
         };
         /**
          * UiLocale
@@ -14340,6 +14602,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HeldOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    save_draft_app_tasks__task_id__draft_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StepDraftIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StepDraftOut"];
                 };
             };
             /** @description Problem details (RFC 9457) */

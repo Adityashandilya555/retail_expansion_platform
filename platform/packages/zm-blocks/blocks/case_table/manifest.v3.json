@@ -17,7 +17,7 @@
         "type": "array",
         "items": {
           "type": "string",
-          "x-zm-holds": "start_field",
+          "x-zm-holds": "field",
           "x-zm-or": ["code", "title", "stage", "status", "age", "open_tasks", "my_tasks", "status_label"]
         }
       },
@@ -82,7 +82,7 @@
         "type": "array",
         "items": {
           "type": "string",
-          "x-zm-holds": "start_field"
+          "x-zm-holds": "field"
         }
       }
     }

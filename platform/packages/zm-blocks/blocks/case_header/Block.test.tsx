@@ -1,8 +1,8 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
-import { problem, sampleCase, startableUi } from "../../src/test";
+import { problem, sampleCase, sampleUi, startableUi } from "../../src/test";
 import { casePage, drawPage } from "../../src/test/render";
 
 const PATH = "/app/cases/MX-0001";
@@ -425,6 +425,21 @@ test("issue 394: an open case whose start-rule list is empty shows no Start menu
   await vi.waitFor(() => expect(asked).toBe(1)); // the list was read, and it is empty
   await new Promise((r) => setTimeout(r, 0));
   expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
+});
+
+test("issue 462: the header and its title take a later step's field, and say Hidden when the user may not see it", async () => {
+  const ui = { ...sampleUi, flows: sampleUi.flows.map((f) => ({ ...f, step_fields: [{ key: "ca_code", label: "CA code", type: "text" }] })) };
+  const props = { title_field: "ca_code", fields: ["ca_code"] };
+  const seen = sampleCase({ fields: { site_name: "Indiranagar", ca_code: "CA-20" } });
+  drawPage(header(props), { path: PATH, ui, routes: { "GET /app/cases/MX-0001": () => seen } });
+  expect(await screen.findByRole("heading", { level: 1, name: "CA-20" })).toBeDefined();
+  expect(screen.getByText("CA code").nextElementSibling?.textContent).toBe("CA-20");
+  expect(screen.getByRole("button", { name: "History of CA code" })).toBeDefined();
+  cleanup();
+  drawPage(header(props), { path: PATH, ui, routes: { "GET /app/cases/MX-0001": () => sampleCase({ hidden: ["ca_code"] }) } });
+  expect(await screen.findByRole("heading", { level: 1, name: "Indiranagar" })).toBeDefined(); // the case's own title
+  expect(screen.getByText("CA code").nextElementSibling?.textContent).toBe("Hidden");
+  expect(screen.queryByRole("button", { name: "History of CA code" })).toBeNull(); // the API refuses it
 });
 
 test("issue 526: someone who may close a case does so with a reason; a refusal keeps the dialog open", async () => {

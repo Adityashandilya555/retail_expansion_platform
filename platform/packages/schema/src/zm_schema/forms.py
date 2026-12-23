@@ -73,6 +73,13 @@ def submission_errors(
     return [{"path": p, "message": out[p]} for p in sorted(out)]
 
 
+def misfits(schema: Mapping[str, Any], values: Mapping[str, Any]) -> set[str]:
+    """The fields whose value isn't one their property takes, each read alone (issue 474: a value
+    kept from an older release). What is required, and the form's rules, are for the submit."""
+    props = schema.get("properties", {})
+    return {k for k, v in values.items() if not Draft202012Validator(props[k]).is_valid(v)}
+
+
 def _unpointer(part: str) -> str:
     return part.replace("~1", "/").replace("~0", "~")
 

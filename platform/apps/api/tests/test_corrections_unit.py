@@ -613,7 +613,7 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         async def execute(self, stmt: Any, params: Any = None) -> _Rows:
             sql = str(stmt)
             if "from app.releases where version" in sql:
-                return _Rows([SimpleNamespace(workflow=wf, forms={}, active=True)])
+                return _Rows([SimpleNamespace(workflow=wf, forms={}, ui={}, active=True)])
             return _Rows(next(v for k, v in answers.items() if k in sql))
 
     class Db:
@@ -633,7 +633,7 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
     async def viewer(*_: Any) -> Any:
         return SimpleNamespace(admits=lambda code: True)
 
-    async def values(conn: Any, ids: Any) -> dict:
+    async def values(conn: Any, ids: Any, fields: Any) -> dict:
         return {}
 
     async def names(conn: Any, ids: Any) -> dict:
@@ -651,7 +651,7 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)
     monkeypatch.setattr(tasks, "names_of", names)
     monkeypatch.setattr(cases, "viewer", viewer)
-    monkeypatch.setattr(cases, "_start_values", values)
+    monkeypatch.setattr(cases, "_latest_values", values)
     monkeypatch.setattr(cases, "_task_counts", counts)
     monkeypatch.setattr(cases, "instances", instances)
     monkeypatch.setattr(tasks, "hidden_fields", lambda w, levels: {"secret"})

@@ -686,6 +686,11 @@ def downloading(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(tasks.releases, "active_release", no_active)
 
+    async def in_a_draft(_ctx: Any, _user: Any, key: str) -> bool:
+        return "saved" in key  # issue 478: the draft of a step this user sees
+
+    monkeypatch.setattr(files.step_drafts, "may_read_file", in_a_draft)
+
     def run(row: SimpleNamespace, user: uuid.UUID, attachment: bool = False) -> dict[str, list]:
         ctx = SimpleNamespace(db=FakeDb(FakeResult(row)), storage=FakeStorage().client())
         url, _ = asyncio.run(files.download(ctx, user, uuid.uuid4(), attachment))  # type: ignore[arg-type]
@@ -719,6 +724,15 @@ def test_an_upload_nothing_has_committed_is_only_its_uploaders(downloading: Any)
     unclaimed = stored("plan.pdf", version=None, case_id=None, workflow=None)
     assert "token" in downloading(unclaimed, unclaimed.uploaded_by)
     with pytest.raises(NotFound):
+        downloading(unclaimed, uuid.uuid4())
+
+
+def test_an_upload_saved_in_a_draft_is_also_whoevers_sees_the_draft(downloading: Any) -> None:
+    """Issue 478: not the case's document yet, but whoever's the step is now can open it."""
+    saved = stored("saved.pdf", version=None)
+    assert "token" in downloading(saved, uuid.uuid4())
+    unclaimed = stored("saved.pdf", version=None, case_id=None, workflow=None)
+    with pytest.raises(NotFound):  # a start form's upload is no step's
         downloading(unclaimed, uuid.uuid4())
 
 
@@ -945,6 +959,7 @@ def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
             form=dd_form(),
             case=SimpleNamespace(id=uuid.uuid4(), flow="store_launch"),
             task={"id": "t1", "taskDefinitionKey": "legal_dd_checklist"},
+            item=SimpleNamespace(item_key=None),
             release=SimpleNamespace(
                 workflow=matrix_retail(), forms={"legal_dd_checklist": dd_form()}
             ),
@@ -967,12 +982,19 @@ def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
         )
     assert seen["keys"] == [VALUE["key"]]
     assert seen["slot"] == (
-        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u"
+        "case_id = :c and task_def_key = :t and ((version is not null and (not cast(:each as"
+        " boolean) or exists (select 1 from app.submissions b where b.case_id = :c"
+        " and b.task_def_key = :t and b.item = :item and b.status = 'committed'"
+        " and strpos(cast(b.values -> app.files.field as text), app.files.key) > 0)))"
+        " or (version is null and uploaded_by = :u)"
         " or exists (select 1 from app.task_delegations d where d.operaton_task_id = :task"
         " and d.owner = :u and jsonb_path_exists(d.values -> app.files.field,"
-        " '$.key ? (@ == $k)', jsonb_build_object('k', app.files.key))))"
+        " '$.key ? (@ == $k)', jsonb_build_object('k', app.files.key)))"
+        " or exists (select 1 from app.step_drafts s where s.operaton_task_id = :task"
+        " and s.ended_at is null and app.files.key = any(s.files)))"
     )
     assert (seen["params"]["u"], seen["params"]["task"]) == (me, "t1")
+    assert (seen["params"]["each"], seen["params"]["item"]) == (False, None)
 
 
 def test_a_submission_holds_its_uploads_under_the_cleanups_lock() -> None:
@@ -1009,6 +1031,7 @@ def test_a_submit_whose_upload_the_cleanup_removed_after_validation_is_409(
             form=dd_form(),
             case=SimpleNamespace(id=uuid.uuid4(), flow="store_launch"),
             task={"id": "t1", "taskDefinitionKey": "legal_dd_checklist"},
+            item=SimpleNamespace(item_key=None),
             release=SimpleNamespace(
                 workflow=matrix_retail(), forms={"legal_dd_checklist": dd_form()}
             ),
