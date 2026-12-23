@@ -256,7 +256,11 @@ def test_an_automatic_escalation_shows_when_and_to_whom(world: World) -> None:
             for j in jobs
         }
         (timer,) = [j for j, kind in kinds.items() if kind == "timer-task-listener"]
-        assert op.post(f"job/{timer}/execute").status_code == 204
+        # due now, for the engine to fire: run by hand, the log would name the service account
+        due = {"duedate": before.strftime("%Y-%m-%dT%H:%M:%S.000+0000")}
+        assert op.put(f"job/{timer}/duedate", json=due).status_code == 204
+        # (an idle engine looks for due timers once a minute)
+        assert eventually(lambda: op.get(f"job/{timer}").status_code == 404, wait=90)
 
     async def worker_pass() -> None:
         async with Stack() as stack:
