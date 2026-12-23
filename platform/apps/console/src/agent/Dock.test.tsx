@@ -420,7 +420,7 @@ test("a valid draft publishes after a confirm, and says when nothing changed", a
   created = false;
   await user.click(publish);
   await user.click(within(await screen.findByRole("dialog", { name: "Publish v3?" })).getByRole("button", { name: "Publish" }));
-  expect(await screen.findByText("Nothing changed since v2.")).toBeDefined();
+  expect(await screen.findByText("v2 stays live.")).toBeDefined();
 });
 
 test("a dropped stream keeps the turn locked, reading the conversation back with backoff (offline too) until it ends", async () => {
