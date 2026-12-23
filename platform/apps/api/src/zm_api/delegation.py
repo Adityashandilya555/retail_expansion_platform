@@ -383,19 +383,30 @@ async def submit_as_delegate(
     sent.pop(f"{view.form_key}_outcome", None)
     if comment:
         sent[said] = comment
+    # with what they saved before, half typed or not: it is theirs too, and the owner gets it
+    filled = {*sent} | {
+        k for k in mine & known.keys() if waiting.fields is None or k in (*waiting.fields, said)
+    }
+    filled.discard(f"{view.form_key}_outcome")
     merged, _, comment, _ = await tasks.check(
-        ctx, view, user_id, known | sent, None, None, None, only=sent.keys()
+        ctx, view, user_id, known | sent, None, None, None, only=filled
     )
     if comment is not None:
         merged[said] = comment
-    answer = {k: merged[k] for k in sent if k in merged}  # not one a rule hides now
+    answer = {k: merged[k] for k in filled if k in merged}  # not one a rule hides now
     save = text("update app.task_delegations set values = :v where id = :id").bindparams(
         bindparam("v", type_=JSONB)
     )
-    async with ctx.db.begin() as conn:  # first: a failed resolve leaves them to send again
-        # issue 478: in the draft it outlives the question, and that says what is theirs
-        theirs = await step_drafts.add_answer(conn, view, user_id, answer)
-        await conn.execute(save, {"v": theirs, "id": waiting.id})
+    try:
+        async with ctx.db.begin() as conn:  # first: a failed resolve leaves them to send again
+            # the storage cleanup can't take their files meanwhile
+            await tasks._hold(conn, tasks._document_keys(view.form, answer))
+            # issue 478: in the draft it outlives the question, and that says what is theirs
+            theirs = await step_drafts.add_answer(conn, view, user_id, answer)
+            theirs = {k: v for k, v in theirs.items() if k in answer}  # not one nobody asked for
+            await conn.execute(save, {"v": theirs, "id": waiting.id})
+    except tasks.FileTaken:
+        raise Conflict(tasks.FILE_GONE) from None
     await ctx.operaton.resolve(task_id)
     async with ctx.db.begin() as conn:
         await _resolved(conn, waiting.id)

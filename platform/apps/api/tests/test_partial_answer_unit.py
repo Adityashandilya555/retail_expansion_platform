@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from zm_api import delegation, step_drafts, tasks
-from zm_api.errors import FormInvalid, UnprocessableContent
+from zm_api.errors import Conflict, FormInvalid, UnprocessableContent
 
 from .test_delegation_unit import ASHA, BOB, Db, Engine, ctx_of, opens, people, run, waiting
 
@@ -64,6 +64,7 @@ def ask(monkeypatch: pytest.MonkeyPatch, people: dict) -> Any:  # noqa: F811
         fields: list[str] | None = None,
         comment: str | None = None,
         mine: set[str] | None = None,
+        files: int = 1,
     ) -> tuple[Any, Any]:
         draft: dict[str, Any] = {}
 
@@ -78,6 +79,7 @@ def ask(monkeypatch: pytest.MonkeyPatch, people: dict) -> Any:  # noqa: F811
         monkeypatch.setattr(step_drafts, "add_answer", add_answer)
         opens(monkeypatch, view(BOB))
         db, engine = Db(), Engine()
+        db.answer("count(*) from app.files", [files])
         db.answer("resolved_at is null order by id", [waiting(fields=fields)])
         done = run(
             delegation.submit_as_delegate(ctx_of(db, engine), BOB, "t1", values, comment=comment)
@@ -122,6 +124,23 @@ def test_the_owners_mistake_sent_back_as_it_was_blocks_nothing(ask: Any) -> None
     with pytest.raises(FormInvalid):  # the colleague's own is checked
         ask({"rent": 5, **half}, saved=half, mine={"deposit"})
     assert ask({"rent": 5}, saved={"rent": 5}, mine={"rent"})[0] == {"rent": 5}
+
+
+def test_what_they_saved_before_is_checked_and_answered_too(ask: Any) -> None:
+    half = {"rent": "a lot"}
+    for sent in ({}, {"rent": None}, {"name": "A"}):
+        with pytest.raises(FormInvalid) as refused:
+            ask(sent, saved=half, mine={"rent"})
+        assert [e.path for e in refused.value.errors] == ["/rent"]
+    saved = {"rent": 5, "name": "A"}
+    assert ask({"city": "goa"}, saved=saved, mine={"rent"})[0] == {"rent": 5, "city": "goa"}
+    # one they typed when the step was theirs, and weren't asked for now: the owner's to finish
+    assert ask({"name": "A"}, saved=half, mine={"rent"}, fields=["name"])[0] == {"name": "A"}
+
+
+def test_a_file_the_cleanup_took_meanwhile_is_not_answered_with(ask: Any) -> None:
+    with pytest.raises(Conflict, match=tasks.FILE_GONE):
+        ask({"noc": FILE}, files=0)
 
 
 def test_only_the_fields_asked_for_count(ask: Any) -> None:
