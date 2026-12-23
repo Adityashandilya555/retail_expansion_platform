@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ import pytest
 import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 
 from zm_api import errors, missing_details, tasks
 from zm_api.context import Resolver
@@ -439,7 +441,8 @@ def test_reconcile_commits_a_completed_one_without_asking_operaton(ledger: list)
 def test_reconcile_commits_a_pending_one_operaton_already_completed(ledger: list) -> None:
     engine = FakeEngine(None, DONE)
     assert settle(engine, submission()) == "committed"
-    assert "complete" not in engine.calls and ledger == [("commit",)]
+    # `completed` first (issue 446): until the values are written, the case's other steps wait
+    assert "complete" not in engine.calls and ledger == [("status", "completed"), ("commit",)]
 
 
 def test_reconcile_fails_one_whose_task_ended_otherwise(ledger: list) -> None:
@@ -480,6 +483,210 @@ def test_reconcile_retry_refused_fails_but_no_answer_waits(ledger: list) -> None
     assert ledger == [("attempt",), ("status", "failed"), ("attempt",)]
 
 
+# --- details that weren't saved (issue 446) -------------------------------------------------------
+
+
+@pytest.fixture
+def failing_commit(ledger: list, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
+    """`commit` raises; each counted failure lands in the ledger with its pass number."""
+    passes: list[int] = []
+
+    async def commit(ctx: Any, sid: uuid.UUID) -> None:
+        raise RuntimeError("duplicate key value violates unique constraint")
+
+    async def count(ctx: Any, sid: uuid.UUID, error: str) -> tuple[str, int]:
+        passes.append(len(passes) + 1)
+        ledger.append(("commit_failed", error))
+        return "MX-0054", passes[-1]
+
+    monkeypatch.setattr(tasks, "commit", commit)
+    monkeypatch.setattr(tasks, "_count_commit_failure", count)
+    return ledger
+
+
+def test_a_failing_commit_is_counted_and_logged_with_the_case_and_pass(
+    failing_commit: list, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level("ERROR", logger="zm_api.tasks"):
+        for _ in range(3):
+            assert settle(FakeEngine(None, []), submission(status="completed")) == "commit_failed"
+    assert [r.getMessage() for r in caplog.records] == [
+        f"couldn't save the details of case MX-0054, pass {n}" for n in (1, 2, 3)
+    ]
+    assert all(r.levelname == "ERROR" and r.exc_info for r in caplog.records)
+    assert failing_commit[0] == ("commit_failed", "RuntimeError")
+
+
+def test_a_commit_error_names_the_constraint_and_never_a_value() -> None:
+    """The owner reads it on Needs attention: the client's values stay out, whichever driver
+    message holds them."""
+
+    def wrapped(cause: Exception) -> IntegrityError:
+        orig = RuntimeError(f"<class 'x'>: {cause}")
+        orig.__cause__ = cause
+        return IntegrityError("insert …", {"v": 4460}, orig)
+
+    class CheckViolationError(Exception):
+        constraint_name = "case_values_check"
+
+    class DataError(Exception):
+        pass
+
+    row = CheckViolationError("violates check\nDETAIL:  Failing row contains (monthly_rent, 4460).")
+    assert tasks._commit_error(wrapped(row)) == "CheckViolationError (case_values_check)"
+    argument = DataError("invalid input for query argument $3: '4460'")
+    assert tasks._commit_error(wrapped(argument)) == "DataError"
+    assert tasks._commit_error(KeyError("4460")) == "KeyError"
+
+
+def test_a_pending_one_the_engine_took_waits_as_completed_when_its_commit_fails(
+    failing_commit: list,
+) -> None:
+    """From history: the engine has the step, so the case's other steps wait for its values."""
+    assert settle(FakeEngine(None, DONE), submission()) == "commit_failed"
+    assert [e[0] for e in failing_commit] == ["status", "commit_failed"]
+    assert failing_commit[0] == ("status", "completed")
+
+
+class FakeDb:
+    """`ctx.db` for `submit`: its insert returns the submission's row; `unsaved` reads `stuck`."""
+
+    def __init__(self, row: dict[str, Any], stuck: bool = False) -> None:
+        self.row, self.stuck = row, stuck
+
+    def _conn(self) -> Any:
+        db = self
+
+        class Conn:
+            async def execute(self, stmt: Any, params: Any = None) -> Any:
+                sql = str(stmt)
+                if "exists" in sql:
+                    return SimpleNamespace(scalar_one=lambda: db.stuck)
+                if "idempotency_key = :v" in sql:
+                    rows = SimpleNamespace(one_or_none=lambda: None)
+                    return SimpleNamespace(mappings=lambda: rows)
+                rows = SimpleNamespace(one=lambda: db.row)
+                return SimpleNamespace(mappings=lambda: rows)
+
+        @asynccontextmanager
+        async def cm() -> Any:
+            yield Conn()
+
+        return cm()
+
+    def connect(self) -> Any:
+        return self._conn()
+
+    def begin(self) -> Any:
+        return self._conn()
+
+
+class SubmitEngine:
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def complete(self, task_id: str, values: dict) -> None:
+        self.calls.append("complete")
+
+
+def _submit_world(monkeypatch: pytest.MonkeyPatch, *, stuck: bool) -> tuple[Any, SubmitEngine]:
+    uid = uuid.UUID(int=1)
+    sub = submission(submitted_by=uid, case_id=uuid.UUID(int=2))
+    view = SimpleNamespace(
+        task={"taskDefinitionKey": "fin_supervisor", "assignee": str(uid)},
+        case=SimpleNamespace(id=sub.case_id, flow="launch", code="MX-0054"),
+        release=SimpleNamespace(workflow={"flows": []}, version=1, routing_vars={}),
+        read_only_reason=None,
+        editable=True,
+        form_key="fin_supervisor",
+        assignee_name=None,
+    )
+
+    async def open_task(ctx: Any, user_id: Any, task_id: str) -> Any:
+        return view
+
+    async def nothing(*_: Any, **__: Any) -> None:
+        return None
+
+    async def checked(*_: Any) -> tuple:
+        return {"ca_amount": 5}, None, None, []
+
+    async def none_decided(*_: Any) -> Any:
+        from collections import Counter
+
+        return Counter()
+
+    async def set_status(ctx: Any, sid: uuid.UUID, status: str, error: str | None = None) -> None:
+        return None
+
+    monkeypatch.setattr(tasks, "open_task", open_task)
+    monkeypatch.setattr(missing_details, "refuse_if_missing", nothing)
+    monkeypatch.setattr(tasks, "check", checked)
+    monkeypatch.setattr(tasks, "refuse_self_approval", nothing)
+    monkeypatch.setattr(tasks, "_hold", nothing)
+    monkeypatch.setattr(tasks, "_deciders", none_decided)
+    monkeypatch.setattr(tasks, "_set_status", set_status)
+    row = {k: getattr(sub, k) for k in sub.__dataclass_fields__}
+    engine = SubmitEngine()
+    ctx = SimpleNamespace(
+        db=FakeDb(row, stuck), operaton=engine, client=SimpleNamespace(slug="pilot-local")
+    )
+    return ctx, engine
+
+
+def test_a_commit_failing_after_the_engine_took_the_step_is_taken_not_an_error(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    ctx, engine = _submit_world(monkeypatch, stuck=False)
+
+    async def commit(ctx: Any, sid: uuid.UUID) -> None:
+        raise RuntimeError("duplicate key")
+
+    monkeypatch.setattr(tasks, "commit", commit)
+    with caplog.at_level("ERROR", logger="zm_api.tasks"):
+        sub = asyncio.run(
+            tasks.submit(ctx, uuid.UUID(int=1), "t1", {}, idempotency_key="k-446")  # type: ignore[arg-type]
+        )
+    assert sub.status == "completed" and engine.calls == ["complete"]
+    assert [r.getMessage() for r in caplog.records] == [
+        "couldn't save the details of case MX-0054 after the engine took the step"
+    ]
+
+
+def test_a_case_with_an_unsaved_step_refuses_every_other_submit_before_the_engine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ctx, engine = _submit_world(monkeypatch, stuck=True)
+    with pytest.raises(errors.Conflict, match="The previous step's details are still being saved"):
+        asyncio.run(tasks.submit(ctx, uuid.UUID(int=1), "t1", {}, idempotency_key="k-446"))  # type: ignore[arg-type]
+    assert engine.calls == []
+
+
+def test_a_step_the_engine_gave_no_clear_answer_for_holds_up_the_others() -> None:
+    """Its values may be missing from the next step just the same. Not its own task, which says
+    the submission is being processed; nor one being submitted right now (no error yet)."""
+    seen: list[tuple[str, dict]] = []
+
+    class Conn:
+        async def execute(self, stmt: Any, params: Any = None) -> Any:
+            seen.append((" ".join(str(stmt).split()), params))
+            return SimpleNamespace(scalar_one=lambda: True)
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        yield Conn()
+
+    ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
+    assert asyncio.run(tasks.unsaved(ctx, uuid.UUID(int=2), "t2")) is True
+    [(sql, params)] = seen
+    assert "status = 'pending' and last_error is not null and operaton_task_id <> :t" in sql
+    assert params == {"c": uuid.UUID(int=2), "t": "t2"}
+
+
+def test_retry_commit_ignores_ids_that_arent_a_waiting_save() -> None:
+    assert asyncio.run(tasks.retry_commit(SimpleNamespace(), "not-a-uuid")) is False  # type: ignore[arg-type]
+
+
 def test_who_may_open_a_task() -> None:
     me = tasks.Person(uuid.uuid4(), {"legal": 1})
     lead = tasks.Person(uuid.uuid4(), {"legal": 2})
@@ -499,12 +706,17 @@ def test_who_may_open_a_task() -> None:
 
 def test_the_owner_of_a_delegated_step_may_read_it_and_submit_once_resolved() -> None:
     """S3-34: asked a colleague, the owner is not the assignee: read-only while it is pending,
-    theirs again (Operaton's `resolve` gives them the assignee back, but `owner` alone suffices)."""
+    theirs again once Operaton's `resolve` gives them the assignee back. #553: a resolved owner
+    is no claim to a step someone else holds now."""
     owner = tasks.Person(uuid.uuid4(), {"legal": 1})
     asked = {"assignee": "colleague", "owner": str(owner.id), "delegationState": "PENDING"}
     assert tasks.may_open(owner, asked, set(), "bd") is False
-    back = {**asked, "delegationState": "RESOLVED"}
+    back = {**asked, "assignee": str(owner.id), "delegationState": "RESOLVED"}
     assert tasks.may_open(owner, back, set(), "bd") is True
+    taken = {**back, "assignee": "chitra"}  # released, then taken by someone else
+    assert tasks.may_open(owner, taken, {"legal__L1"}, "legal") is False
+    with pytest.raises(NotFound):
+        tasks.may_open(owner, taken, set(), "bd")
 
 
 def test_form_invalid_is_a_422_problem_with_field_errors() -> None:

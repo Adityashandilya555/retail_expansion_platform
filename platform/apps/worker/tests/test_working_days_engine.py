@@ -1,0 +1,128 @@
+"""Issue 514 on the engine (`-m integration`): the worker's pass over a real case, with a stand-in
+for the client's database. The mock engine of test_working_days.py can't show which timer is which
+in the engine's own job definitions."""
+
+import asyncio
+import os
+import uuid
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+
+from zm_api import releases
+from zm_api.operaton import OperatonClient
+from zm_compiler import compile
+from zm_schema import WorkflowV1
+from zm_worker import working_days as wd
+
+from .test_working_days import Db, from_due
+
+pytestmark = pytest.mark.integration
+REST = f"http://localhost:{os.environ.get('OPERATON_PILOT_PORT', '8080')}/engine-rest"
+AUTH = (
+    os.environ.get("ZM_ADMIN_USER_ID", "zm-service"),
+    os.environ.get("ZM_ADMIN_USER_PASSWORD", "zm-local-only"),
+)
+
+
+def _at(value: str) -> datetime:
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%f%z")
+
+
+async def _case(workflow: dict[str, Any], day: str, check: Callable[..., Awaitable[None]]) -> None:
+    """Deploys `workflow`, starts a case due on `day` and hands `check` the engine and its task."""
+    slug, code = f"t{uuid.uuid4().hex[:6]}", f"T-{uuid.uuid4().hex[:6]}"
+    release = compile(WorkflowV1.model_validate(workflow), slug)
+    async with httpx.AsyncClient(base_url=REST, auth=AUTH, timeout=30) as rest:
+        files = {n: (n, xml, "application/xml") for n, xml in release.bpmn.items()}
+        made = await rest.post("/deployment/create", data={"deployment-name": slug}, files=files)
+        assert made.status_code == 200, made.text
+        try:
+            values = {"initiator_groups": ",bd__L1,", "inspection_date": day}
+            body = {
+                "businessKey": code,
+                "variables": {k: {"value": v, "type": "String"} for k, v in values.items()},
+            }
+            key = release.process_keys["f"]
+            started = await rest.post(f"/process-definition/key/{key}/start", json=body)
+            assert started.status_code == 200, started.text
+            query = {"processInstanceBusinessKey": code, "taskDefinitionKey": "check"}
+            for _ in range(100):  # a stage starts as an async job
+                if found := (await rest.get("/task", params=query)).json():
+                    break
+                await asyncio.sleep(0.2)
+            await check(rest, found[0])
+        finally:
+            await rest.delete(f"/deployment/{made.json()['id']}", params={"cascade": "true"})
+
+
+@pytest.mark.parametrize("count", ["calendar", "working"])
+def test_a_corrected_date_moves_the_due_and_its_escalations(
+    monkeypatch: pytest.MonkeyPatch, count: str
+) -> None:
+    workflow = from_due(count, {"field": "inspection_date"})
+    # two that only their place in the list tells apart, the second a handover (several timers)
+    workflow["flows"][0]["stages"][0]["tasks"][0]["sla"]["escalate"] = [
+        {"after": "P1D", "to": "initiator"},
+        {"after": "P3D", "to": {"department": "bd", "level": 2}, "action": "reassign"},
+    ]
+
+    async def lookup(ctx: Any, definition: str) -> SimpleNamespace:
+        return SimpleNamespace(version=1, workflow=workflow)
+
+    monkeypatch.setattr(releases, "release_for_task", lookup)
+    # a Wednesday some weeks ahead: neither it nor the next day meets the weekend
+    day = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+    day += timedelta(days=21 + (2 - day.weekday()) % 7)
+
+    async def check(rest: httpx.AsyncClient, task: dict[str, Any]) -> None:
+        op = OperatonClient(REST, auth=AUTH, client="test")
+        mine = {"processInstanceId": task["processInstanceId"], "timers": "true"}
+
+        class Mine:
+            """The engine, seeing this case only: others may be on it."""
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(op, name)
+
+            async def all_jobs(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+                return await op.all_jobs({**query, **mine})
+
+            async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+                return await op.all_tasks({**query, "processInstanceId": mine["processInstanceId"]})
+
+        ctx = SimpleNamespace(db=Db(), operaton=Mine(), client=SimpleNamespace(slug="p"))
+
+        async def late() -> list[timedelta]:
+            """How long after the day each escalation timer fires."""
+            jobs = await op.all_jobs({**mine, "activityId": "check"})
+            return sorted({_at(j["dueDate"]) - day for j in jobs})
+
+        async def breach() -> datetime:
+            (job,) = await op.all_jobs({**mine, "activityId": "check_breach"})
+            return _at(job["dueDate"])
+
+        await wd.adjust(ctx)
+        # 3 working days from a Wednesday, with Saturday and Sunday off, are 5 in the calendar
+        days = [timedelta(days=1), timedelta(days=3 if count == "calendar" else 5)]
+        assert await late() == days
+        opened = await breach()
+        assert await wd.follow_dates(ctx) == {}  # nothing moved
+
+        week = timedelta(days=7)
+        await op.set_variables(
+            task["processInstanceId"], {"inspection_date": f"{day + week:%Y-%m-%d}"}
+        )
+        assert await wd.follow_dates(ctx) == {"date_followed": 1}
+        await wd.adjust(ctx)
+        assert _at((await op.get_task(task["id"]))["due"]) == day + week
+        assert await late() == [d + week for d in days]
+        assert abs(await breach() - opened) < timedelta(seconds=1)  # counted from the opening
+        assert await wd.follow_dates(ctx) == {}
+        await op.aclose()
+
+    asyncio.run(_case(workflow, f"{day:%Y-%m-%d}", check))

@@ -3,6 +3,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ZmProvider } from "@zm/ui";
 import { afterEach, expect, test, vi } from "vitest";
+import { personaAs } from "./Preview";
 import { CompareGrid, cellUrl } from "./PreviewGrid";
 
 const ID = "c0ffee00-0000-4000-8000-000000000001";
@@ -67,4 +68,16 @@ test("Legal L1 on a phone and Management L2 on desktop render side by side; Use 
   expect((screen.getByRole("button", { name: "Add a preview" }) as HTMLButtonElement).disabled).toBe(true); // 4 at most
   await user.click(screen.getByRole("button", { name: "Remove preview 4" }));
   expect(screen.queryByRole("group", { name: "Preview 4" })).toBeNull();
+});
+
+test("a persona key becomes every department level and role the preview token carries", () => {
+  expect(personaAs("legal:2")).toEqual({ memberships: [{ department: "legal", level: 2, region: null }], roles: [] });
+  expect(personaAs("legal:3,design:3@west+cfo+audit")).toEqual({
+    memberships: [
+      { department: "legal", level: 3, region: null },
+      { department: "design", level: 3, region: "west" },
+    ],
+    roles: ["cfo", "audit"],
+  });
+  expect(personaAs("+cfo")).toEqual({ memberships: [], roles: ["cfo"] });
 });

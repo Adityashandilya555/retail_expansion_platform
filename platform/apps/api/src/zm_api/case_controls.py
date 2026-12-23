@@ -81,9 +81,15 @@ def may(
     roles: frozenset[str] | set[str],
 ) -> bool:
     """True if some entry of the flow's `controls.<kind>.who` admits the user: the initiator, a
-    role's holder, or a member of the department at the entry's level or above. No control: no."""
+    role's holder, or a member of the department at the entry's level or above; or a role they
+    hold may do it (its `may`, #510). No control: no."""
     control = control_of(workflow, flow_key, kind)
-    for e in control["who"] if control else []:
+    if control is None:
+        return False
+    org_roles = workflow.get("org", {}).get("roles") or []
+    if any(r["key"] in roles and kind in r.get("may", []) for r in org_roles):
+        return True
+    for e in control["who"]:
         if e.get("initiator"):
             if initiator == user_id:
                 return True

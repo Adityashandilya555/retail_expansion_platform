@@ -398,13 +398,17 @@ def answer(
 
 
 def visible(
-    kpis: Iterable[Mapping[str, Any]], levels: Mapping[str, int], keys: Sequence[str] | None
+    kpis: Iterable[Mapping[str, Any]],
+    levels: Mapping[str, int],
+    keys: Sequence[str] | None,
+    roles: Iterable[str] = (),
 ) -> list[Mapping[str, Any]]:
     """The KPIs the user may see (their `visible_to`), those of `keys` only (in that order) when
     given; a key the release hasn't, or the user may not see, is left out. A KPI without
     `visible_to` goes to every user: which pages show it isn't checked (it says nothing a page
-    the user can't open would, over their own cases)."""
-    shown = {k["key"]: k for k in kpis if audience.admits(k.get("visible_to"), levels)}
+    the user can't open would, over their own cases). `roles`: the role keys they hold (#510)."""
+    held = frozenset(roles)
+    shown = {k["key"]: k for k in kpis if audience.admits(k.get("visible_to"), levels, held)}
     if keys is None:
         return list(shown.values())
     return [shown[k] for k in dict.fromkeys(keys) if k in shown]

@@ -344,6 +344,8 @@ class _Needs:
                 self.want(self.level(a["department"], a["level"], region=region), use, count)
         elif "department" in a:
             self.want(self.level(a["department"], a["level"]), use, count)
+        elif "role" in a:  # issue 509
+            self.want(self.role(a["role"]), use, count)
         elif "relative" in a:
             department = policy.start_department(flow)
             if department is not None:
