@@ -157,3 +157,48 @@ def test_publish_refuses_an_empty_stage(slug: str) -> None:
     with pytest.raises(UnprocessableContent, match="stage 'fit' has no steps"):
         asyncio.run(go())
     assert vault_sql("qsr", "select count(*) from app.releases") == [(0,)]
+
+
+def test_the_diff_tells_org_control_and_calendar_changes_since_the_release(slug: str) -> None:
+    """Issue 538: against what publish recorded; right after a publish nothing would change."""
+    doc = draft()
+    doc["org"]["departments"].append(
+        {
+            "key": "ops",
+            "name": "Ops",
+            "levels": [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Head"}],
+        }
+    )
+    doc["org"]["roles"] = [{"key": "coo", "name": "COO", "department": "bd"}]
+    doc["flows"][0]["controls"] = {"withdraw": {"who": [{"department": "bd", "level": 2}]}}
+
+    def save() -> None:
+        vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+
+    async def step(ship: bool) -> tuple[Doc, Doc]:
+        async with Stack() as stack:
+            ctx = await stack.ctx(slug)
+            if ship:
+                await publish(ctx, stack.registry.engine(), None)
+            diff = await tools.call(ctx, OWNER, "diff_vs_live", {})
+            return diff, (await tools.call(ctx, OWNER, "get_overview", {}))["data"]
+
+    try:
+        save()
+        diff, _ = asyncio.run(step(ship=True))
+        assert diff["summary"] == "Nothing would change" and diff["data"]["groups"] == []
+        doc["org"]["roles"][0]["department"] = "ops"
+        doc["org"]["calendar"] = {"weekly_off": ["fri"]}  # a 6-day week
+        doc["flows"][0]["controls"]["withdraw"]["who"] = [{"role": "coo"}]
+        save()
+        diff, seen = asyncio.run(step(ship=False))
+        assert {g["key"]: g["lines"] for g in diff["data"]["groups"]} == {
+            "people": [
+                "Role “COO”: department BD → Ops",
+                "Flow “Launch”: withdraw: allowed to BD L2 → the COO role",
+            ],
+            "deadlines": ["Working calendar: weekly days off Sunday → Friday"],
+        }
+        assert seen["calendar"]["weekly_off"] == ["fri"]
+    finally:
+        vault_sql("qsr", "delete from app.releases")

@@ -43,7 +43,7 @@ from pydantic_core import PydanticUndefined
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import connections, drafts, releases, sandbox, templates
+from zm_api import connections, draft_diff, drafts, releases, sandbox, templates
 from zm_api.agent import fragments
 from zm_api.context import ClientContext
 from zm_api.errors import (
@@ -55,6 +55,7 @@ from zm_api.errors import (
     NotFound,
     UnprocessableContent,
 )
+from zm_api.words import approver_words
 from zm_compiler import process_key
 from zm_compiler.forms import field_schema
 from zm_schema import (
@@ -90,9 +91,11 @@ from zm_schema.errors import loc_to_path
 from zm_schema.forms import submission_errors
 from zm_schema.locale import DEFAULT_FLOW_ICON, flow_icon, locale_of, plural_label
 from zm_schema.models import (
+    DEFAULT_LOCALE,
     Approver,
     BriefPart,
     BriefState,
+    Calendar,
     Condition,
     FieldDef,
     FieldType,
@@ -3573,7 +3576,7 @@ def _chain_step(c: ChainStep) -> Doc:
 def _chain_words(c: ChainStep) -> str:
     who = f"{c.department} L{c.level}"
     if c.approver:
-        who = sandbox._approver({"approver": c.approver}, {}, {})
+        who = approver_words({"approver": c.approver}, {}, {})
     if c.mode == "all":
         who += f" (all {c.of})"
     elif c.mode == "at_least":
@@ -4233,6 +4236,10 @@ def overview(doc: Doc) -> Doc:
             {"key": d["key"], "name": d["name"], "levels": [lv["name"] for lv in d["levels"]]}
             for d in doc["org"]["departments"]
         ],
+        "regions": doc["org"].get("regions", []),
+        # as they apply: an unset one shows what it stands for (issue 538)
+        "calendar": Calendar().model_dump() | (doc["org"].get("calendar") or {}),
+        "locale": DEFAULT_LOCALE.model_dump() | (doc["org"].get("locale") or {}),
         "roles": [{**r, "used_by": uses.get(r["key"], [])} for r in doc["org"].get("roles", [])],
         "org_moves": doc["org"].get("moves", []),
         "flows": [
@@ -4443,7 +4450,7 @@ async def reset_draft(ctx: ClientContext, author: UUID, a: ResetDraft) -> Result
     )
     if change is None:
         return {"ok": True, "summary": "Nothing changed"}
-    diff = (await drafts.diff_vs_live(ctx)).model_dump()
+    diff = _diff_data(await drafts.diff_vs_live(ctx))
     return {
         "ok": True,
         "summary": summary,
@@ -4692,9 +4699,21 @@ async def validate_draft(ctx: ClientContext, _: NoArgs) -> Result:
     return {"ok": False, "summary": summary, "errors": found, "gaps": gaps}
 
 
+def _diff_data(found: drafts.DraftDiff) -> Doc:
+    """The diff as a tool returns it: a draft too big for one result loses the lists of keys, then
+    the last lines of each group, which says how many. Measured as it is sent: JSON writes a letter
+    that isn't ASCII as six characters."""
+    data, keep = found.model_dump(), draft_diff.MAX_LINES
+    while keep and len(json.dumps(data)) > MAX_DATA:
+        data = {"groups": [g.shorter(keep).model_dump() for g in found.groups]}
+        keep //= 2
+    return data
+
+
 async def diff_vs_live(ctx: ClientContext, _: NoArgs) -> Result:
     found = await drafts.diff_vs_live(ctx)
-    return _ok("The draft against the live release", found.model_dump())
+    summary = "The draft against the live release" if found.groups else "Nothing would change"
+    return _ok(summary, _diff_data(found))
 
 
 class FlowToRead(_Args):
@@ -5081,8 +5100,9 @@ TOOLS: dict[str, Tool] = {
     # read
     "get_overview": Tool(
         "The draft at a glance: the pages (layout, department, flow; get_page has their blocks),"
-        " the menu, the KPIs, departments and levels, each flow's stages (department, `after`)"
-        " with their tasks, every field's type and label, and the form keys.",
+        " the menu, the KPIs, departments and levels, regions, the working calendar (time zone,"
+        " weekly days off), the locale (currency, formats), each flow's stages (department,"
+        " `after`) with their tasks, every field's type and label, and the form keys.",
         NoArgs,
         read=get_overview,
     ),
@@ -6167,7 +6187,10 @@ TOOLS: dict[str, Tool] = {
         read=explain_flow,
     ),
     "diff_vs_live": Tool(
-        "What publishing the draft would change against the live release.",
+        "What publishing the draft would change against the live release: `groups` says every"
+        " change in plain words (people and access, flow, forms, deadlines, pages), access,"
+        " controls, deadlines and the calendar included; the other lists name the keys of"
+        " changed stages, tasks, fields, rules, brief items and pages.",
         NoArgs,
         read=diff_vs_live,
     ),

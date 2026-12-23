@@ -12,7 +12,6 @@ import { api, must } from "./session";
 import { CASES, cap, nounsOf, useCaseNouns, type CaseNouns } from "./nouns";
 
 type DraftDiff = components["schemas"]["DraftDiff"];
-type KeyChanges = components["schemas"]["KeyChanges"];
 type FieldDecisionOut = components["schemas"]["FieldDecisionOut"];
 type Choice = NonNullable<FieldDecisionOut["choice"]>;
 type EngineMessage = components["schemas"]["EngineMessage"];
@@ -20,25 +19,24 @@ type MovesOut = components["schemas"]["OrgMovesOut"];
 type UniqueGroups = components["schemas"]["UniqueGroupsOut"];
 type ClientOverview = components["schemas"]["ClientOverview"];
 
-function keyed(label: string, changes: KeyChanges): string[] {
-  const parts = (["added", "changed", "removed"] as const)
-    .filter((kind) => changes[kind].length > 0)
-    .map((kind) => `${kind} ${changes[kind].join(", ")}`);
-  return parts.length ? [`${label}: ${parts.join("; ")}`] : [];
-}
-
-/** One line per kind of change, in the order an owner reads a release: data, flow, screens, look. */
-export function summary(diff: DraftDiff): string[] {
-  return [
-    ...keyed("Fields", diff.fields),
-    ...keyed("Stages", diff.stages),
-    ...keyed("Tasks", diff.tasks),
-    ...keyed("Rule tables", diff.rules),
-    ...keyed("Brief", diff.brief),
-    ...(diff.blocks.length ? [`Pages with changed blocks: ${diff.blocks.join(", ")}`] : []),
-    ...(diff.theme ? [`Theme: ${diff.theme.live ?? "none"} → ${diff.theme.draft ?? "none"}`] : []),
-    ...(diff.accent ? [`Accent: ${diff.accent.live ?? "none"} → ${diff.accent.draft ?? "none"}`] : []),
-  ];
+/** What a publish would change, as the API words it (issue 538): a short list per group with a change. */
+export function Changes({ diff, label }: { diff: DraftDiff; label: string }) {
+  return (
+    <Stack gap="xs" role="group" aria-label={label}>
+      {diff.groups.map((group) => (
+        <Stack gap={4} key={group.key}>
+          <Text size="sm" fw={500}>
+            {group.title}
+          </Text>
+          <List size="sm" aria-label={group.title}>
+            {group.lines.map((line, i) => (
+              <List.Item key={i}>{line}</List.Item>
+            ))}
+          </List>
+        </Stack>
+      ))}
+    </Stack>
+  );
 }
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -250,7 +248,6 @@ export function PublishDialog({
   const [warnings, setWarnings] = useState<string[]>([]);
   const [published, setPublished] = useState<{ version: number; created: boolean } | null>(null);
   const live = next - 1;
-  const lines = diff.data ? summary(diff.data) : [];
   // a check that failed doesn't block: publishing checks the draft again; a cached one waits for its
   // refetch, so the summary on screen is the one that gets published
   const blocked =
@@ -285,7 +282,7 @@ export function PublishDialog({
       );
       const people = done.moved?.people ? ` ${count(done.moved.people, "person", "people")} moved with the org changes.` : "";
       if (done.created) notifyInfo("Published", `Release v${done.version} is live.${people}`);
-      else notifyInfo("No new release", `Nothing changed since v${done.version}.`);
+      else notifyInfo("No new release", `v${done.version} stays live.`);
       if (done.warnings?.length) {
         setPublished({ version: done.version, created: done.created });
         setWarnings(done.warnings);
@@ -303,7 +300,7 @@ export function PublishDialog({
     return (
       <Modal opened={opened} onClose={close} title={published?.created === false ? "No new release" : `Published v${published?.version ?? next}`}>
         <Stack>
-          <Notice tone="warning" title={published?.created === false ? `Nothing changed since v${published.version}, but:` : "Published, with warnings"}>
+          <Notice tone="warning" title={published?.created === false ? `v${published.version} stays live` : "Published, with warnings"}>
             <List size="sm" aria-label="Publish warnings">
               {warnings.map((w) => (
                 <List.Item key={w}>{w}</List.Item>
@@ -342,12 +339,8 @@ export function PublishDialog({
           </Notice>
         )}
         {diff.data &&
-          (lines.length ? (
-            <List size="sm" aria-label={live ? `Changes since v${live}` : "What v1 holds"}>
-              {lines.map((line) => (
-                <List.Item key={line}>{line}</List.Item>
-              ))}
-            </List>
+          (diff.data.groups.length ? (
+            <Changes diff={diff.data} label={live ? `Changes since v${live}` : "What v1 holds"} />
           ) : (
             <Text size="sm">{live ? `No changes since v${live}.` : "The draft is empty."}</Text>
           ))}

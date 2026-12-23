@@ -41,7 +41,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases, versioning
+from zm_api import draft_diff, releases, versioning
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.errors import Conflict, FieldError, NotFound, UnprocessableContent
 from zm_api.registry import get_client
@@ -126,9 +126,14 @@ class LiveOut(BaseModel):
 
 
 class DraftDiff(BaseModel):
-    """What publishing the draft would change; every list empty and both looks null = nothing."""
+    """What publishing the draft would change; `groups` empty = nothing."""
 
     model_config = ConfigDict(use_attribute_docstrings=True)
+
+    groups: list[draft_diff.DiffGroup]
+    """Every change in plain words, by people and access, flow, forms, deadlines and pages; a
+    group without a change is left out. The rest names the keys of some parts, for a reader that
+    works by key."""
 
     stages: KeyChanges
     """By `<flow>.<stage>`: its name, department, `after`, the order of its tasks and its rule
@@ -286,9 +291,16 @@ def _problem(error: Any) -> tuple[str, str]:
     return _POSITION.sub("[]", error.path), _POSITION.sub("[]", message)
 
 
-def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
-    """What the diff compares, with defaults filled in, so an unset default equals a set one."""
-    if doc is None:  # nothing published yet
+def _model(doc: dict[str, Any] | None) -> WorkflowV1 | None:
+    """With defaults filled in, so an unset default equals a set one; None: nothing published."""
+    if doc is None:
+        return None
+    return WorkflowV1.model_validate(upgrade(dict(doc)), context={"structural_only": True})
+
+
+def _outline(wf: WorkflowV1 | None) -> dict[str, Any]:
+    """The parts the diff names by key. `draft_diff` compares the whole document."""
+    if wf is None:  # nothing published yet
         return {
             "stages": {},
             "tasks": {},
@@ -299,7 +311,6 @@ def _outline(doc: dict[str, Any] | None) -> dict[str, Any]:
             "theme": None,
             "accent": None,
         }
-    wf = WorkflowV1.model_validate(upgrade(dict(doc)), context={"structural_only": True})
     stages: dict[str, Any] = {}
     tasks: dict[str, Any] = {}
     for flow in wf.flows:
@@ -359,9 +370,14 @@ def _changed(live: str | None, draft: str | None) -> ValueChange | None:
 
 def diff(live: dict[str, Any] | None, draft: dict[str, Any]) -> DraftDiff:
     """The draft against the live release's workflow (None before the first publish)."""
-    old, new = _outline(live), _outline(draft)
+    was, now = _model(live), _model(draft)
+    assert now is not None
+    if was is not None:  # carried out when it was published, which cleared the draft's (issue 332)
+        was.org.moves = []
+    old, new = _outline(was), _outline(now)
     blocks = _by_key(old["blocks"], new["blocks"])
     return DraftDiff(
+        groups=draft_diff.groups(was, now),
         stages=_by_key(old["stages"], new["stages"]),
         tasks=_by_key(old["tasks"], new["tasks"]),
         fields=_by_key(old["fields"], new["fields"]),

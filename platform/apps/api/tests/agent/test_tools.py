@@ -1719,6 +1719,32 @@ def test_remove_role_refused_while_used_names_the_uses(held: SimpleNamespace) ->
     assert [r["key"] for r in held.doc["org"]["roles"]] == ["cfo"]
 
 
+def test_the_overview_and_the_diff_cover_the_calendar_and_the_organisation(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 538: a read shows the calendar, regions and locale, as they apply when unset."""
+    data = call(held, "get_overview", {})["data"]
+    assert data["regions"] == []
+    assert data["calendar"] == {
+        "timezone": "Asia/Kolkata",
+        "weekly_off": ["sun"],
+        "region_field": None,
+    }
+    assert data["locale"] == {"currency": "INR", "number_format": "en-IN", "country": "IN"}
+    held.doc["org"]["calendar"] = {"weekly_off": ["fri"]}  # a 6-day week
+    held.doc["org"]["regions"] = [{"key": "north", "name": "North"}]
+    held.doc["org"]["roles"] = [{"key": "coo", "name": "COO", "department": "bd"}]
+    held.doc["flows"][0]["controls"] = {"withdraw": {"who": [{"role": "coo"}]}}
+    data = call(held, "get_overview", {})["data"]
+    assert data["calendar"]["weekly_off"] == ["fri"]
+    assert data["calendar"]["timezone"] == "Asia/Kolkata"
+    assert data["regions"] == [{"key": "north", "name": "North"}]
+    # nothing is live here: the organisation is told as new, the calendar against the default one
+    groups = {g["key"]: g["lines"] for g in call(held, "diff_vs_live", {})["data"]["groups"]}
+    assert "Role added: COO" in groups["people"] and "Region added: North" in groups["people"]
+    assert groups["deadlines"] == ["Working calendar: weekly days off Sunday → Friday"]
+
+
 def test_a_role_is_an_approval_step_and_cant_be_removed_while_it_is(
     held: SimpleNamespace,
 ) -> None:

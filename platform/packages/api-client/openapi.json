@@ -3741,6 +3741,40 @@
         "title": "DeptLevel",
         "type": "object"
       },
+      "DiffGroup": {
+        "properties": {
+          "key": {
+            "enum": [
+              "people",
+              "flow",
+              "forms",
+              "deadlines",
+              "pages"
+            ],
+            "title": "Key",
+            "type": "string"
+          },
+          "lines": {
+            "description": "What changed, one line a thing, in the workflow's own names. A long list ends with how many\nmore there are.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Lines",
+            "type": "array"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "title",
+          "lines"
+        ],
+        "title": "DiffGroup",
+        "type": "object"
+      },
       "DocumentValue": {
         "properties": {
           "key": {
@@ -3765,7 +3799,7 @@
         "type": "object"
       },
       "DraftDiff": {
-        "description": "What publishing the draft would change; every list empty and both looks null = nothing.",
+        "description": "What publishing the draft would change; `groups` empty = nothing.",
         "properties": {
           "accent": {
             "anyOf": [
@@ -3794,6 +3828,14 @@
             "$ref": "#/components/schemas/KeyChanges",
             "description": "By field key."
           },
+          "groups": {
+            "description": "Every change in plain words, by people and access, flow, forms, deadlines and pages; a\ngroup without a change is left out. The rest names the keys of some parts, for a reader that\nworks by key.",
+            "items": {
+              "$ref": "#/components/schemas/DiffGroup"
+            },
+            "title": "Groups",
+            "type": "array"
+          },
           "rules": {
             "$ref": "#/components/schemas/KeyChanges",
             "description": "By rule table key (issue 228)."
@@ -3819,6 +3861,7 @@
           }
         },
         "required": [
+          "groups",
           "stages",
           "tasks",
           "fields",
