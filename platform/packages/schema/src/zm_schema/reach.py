@@ -432,12 +432,13 @@ class _Reach:
                 self._add(sub.stages, f"subflows.{key}.stages", f"subflows.{key}", users, set())
 
     def _required(self) -> set[str]:
-        """The fields a form that holds them never leaves empty."""
+        """The fields a form that holds them never leaves empty. Not a checklist: a required one
+        is answered for every item, and with no item answered `yes` a rule reads it as empty."""
         out = {
             k
             for k, f in self.wf.fields.items()
             if f.required and not f.hidden and f.visible_if is None
-            and f.type not in ("info", "computed", "lookup")
+            and f.type not in ("checklist", "info", "computed", "lookup")
         }  # fmt: skip
         for form in self.wf.forms.values():
             for s in form.sections:
@@ -738,7 +739,7 @@ class _Reach:
         tests = [x for x in found if isinstance(x, FieldCondition)]
         for key in dict.fromkeys(k for x in tests for k in fields_of(x)):
             empty = [] if self._filled(u, graph, key, node) else [None]
-            samples[key] = [*_samples(key, self.wf.fields[key], tests), *empty]
+            samples[key] = [*_samples(key, self.wf.fields, tests), *empty]
         for x in found:
             if isinstance(x, OutcomeRule):
                 task = x.outcome.task
@@ -911,24 +912,32 @@ def _literals(tests: Iterable[FieldCondition], key: str | None) -> list[Any]:
     return list(dict.fromkeys(v for v in out if v is not None))
 
 
-def _samples(key: str, f: FieldDef, tests: Sequence[FieldCondition]) -> list[Any]:
+def _samples(
+    key: str, fields: Mapping[str, FieldDef], tests: Sequence[FieldCondition]
+) -> list[Any]:
     """Values of field `key` that together stand for every answer `tests` can give; ValueError
     when there is no such small set."""
-    # a field compared with another needs values around that one's too
-    paired = any(isinstance(t.value, FieldRef) and key in fields_of(t) for t in tests)
+    f = fields[key]
+    # fields compared with each other share their points (each one's literals and limits), with
+    # room between any two for every one of them: so they can be equal, or in any order
+    mates = {k for t in tests if isinstance(t.value, FieldRef) for k in fields_of(t)}
+    paired = key in mates
+    room = max(2, len(mates)) if paired else 2
     named = _literals(tests, None if paired else key)
-    check = f.validate_
     if f.type in NUMBER:
         points = [v for v in named if isinstance(v, int | float) and not isinstance(v, bool)]
-        low, high = (check.min, check.max) if check else (None, None)
-        points = sorted({*points, *(v for v in (low, high) if v is not None)}) or [0]
-        out = [points[0] - 2, points[0] - 1, points[-1] + 1, points[-1] + 2, *points]
+        checks = [c for k in (mates if paired else [key]) if (c := fields[k].validate_)]
+        limits = {v for c in checks for v in (c.min, c.max) if v is not None}
+        points = sorted({*points, *limits}) or [0]
+        out = [*points, *(points[0] - n for n in range(1, room + 1))]
+        out += [points[-1] + n for n in range(1, room + 1)]
         for a, b in itertools.pairwise(points):
-            out += [a + (b - a) / 3, a + 2 * (b - a) / 3]
+            out += [a + n * (b - a) / (room + 1) for n in range(1, room + 1)]
+        low, high = (f.validate_.min, f.validate_.max) if f.validate_ else (None, None)
         return [v for v in out if (low is None or v >= low) and (high is None or v <= high)]
     if f.type == "date":
         days = [date.fromisoformat(v) for v in named if isinstance(v, str)] or [date(2026, 1, 1)]
-        near = {d + timedelta(days=n) for d in days for n in (-2, -1, 0, 1, 2)}
+        near = {d + timedelta(days=n) for d in days for n in range(-room, room + 1)}
         return [d.isoformat() for d in sorted(near)]
     if f.type == "yes_no":
         return [True, False]
