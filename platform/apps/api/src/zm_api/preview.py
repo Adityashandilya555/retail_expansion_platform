@@ -530,7 +530,10 @@ def open_task(view: View, task_id: str) -> tuple[tasks.TaskView, dict]:
     """A mock task as `tasks.open_task` gives a real one, and the values it shows (those of its
     own case). Never editable: a preview can't submit. A bare step id opens the newest case's."""
     for s in _seen(view):
-        found = next((m for m, _ in s.tasks if task_id in (m.id, m.step["id"])), None)
+        # as live, a step someone holds can still be read by its own group: no list has it
+        theirs = [t for t in s.case.open if t.groups & view.person.groups]
+        known = [*(m for m, _ in s.tasks), *theirs]
+        found = next((m for m in known if task_id in (m.id, m.step["id"])), None)
         if found is None:
             continue
         step = found.step["id"]

@@ -826,6 +826,24 @@ def test_a_region_persona_has_the_approvals_of_its_region_only() -> None:
     assert not {t.id for _, t in _open(no_region, step)} & _mine(no_region)
 
 
+def test_a_step_someone_else_holds_opens_for_its_own_group_and_is_in_no_list() -> None:
+    """As live: whatever the flow's takeover policy says, the step's own candidates can read it."""
+    doc = qsr_extended()
+    for flow in doc["flows"]:
+        flow["reassign"] = {"by": [{"role": "cfo"}]}
+    release = preview.build("qsr", doc)
+    l1 = _view("qsr", release, Preview.of("legal", 1, ""))
+    held = [
+        t
+        for c in l1.data.cases
+        for t in c.open
+        if t.assignee not in (None, l1.me) and t.groups & l1.person.groups
+    ]
+    assert held and not _mine(l1) & {t.id for t in held}
+    found, _ = preview.open_task(l1, held[0].id)
+    assert found.item.id == held[0].id and not found.editable
+
+
 def test_a_role_step_is_its_holders_only() -> None:
     release = preview.build("qsr", qsr_extended())
     cfo = _view("qsr", release, Preview.of("budget", 2, "", role="cfo"))
