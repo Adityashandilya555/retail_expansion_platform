@@ -16,8 +16,10 @@ function CaseCard({ c, flow, subtitleFields, details }: { c: CaseRow; flow: Flow
     .filter((key) => isHidden(c, key) || (c.fields[key] !== null && c.fields[key] !== undefined && c.fields[key] !== ""))
     .map((key) => (isHidden(c, key) ? `${fieldOf(flow, key)?.label ?? key}: Hidden` : startFieldText(flow, key, c.fields[key])))
     .join(" · ");
-  // the field that names the case (a "Site name" column) is already the card's title
-  const lines = details.filter((d) => startFieldText(flow, d.key, c.fields[d.key]) !== c.title);
+  // the field that names the case (a "Site name" column) is already the card's title: the first text start field with a
+  // value, as the API picks it. Another field that happens to read the same (a city) stays
+  const titled = flow.start_fields.find((f) => f.type === "text" && c.fields[f.key])?.key;
+  const lines = details.filter((d) => d.key !== titled);
   const at = currentStage(c.stages);
   const n = flow.stages.findIndex((s) => s.key === at?.key) + 1;
   return (
