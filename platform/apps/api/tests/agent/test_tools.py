@@ -1386,7 +1386,7 @@ BAD: Doc = {
             **ARGS["set_approval_chain"],
             "chain": [{"department": "nope", "level": 1, "mode": "one", "of": 1, "k": 1}],
         },
-        "add_document_slot": {**ARGS["add_document_slot"], "task_id": "bd_review_draft"},
+        "add_document_slot": {**ARGS["add_document_slot"], "task_id": "nope"},
         "add_field": {**ARGS["add_field"], "key": "site_name"},  # taken
         "update_field": {**ARGS["update_field"], "key": "nope"},
         "remove_field": {"key": "nope"},
@@ -1427,12 +1427,24 @@ BAD: Doc = {
 }
 
 
+def optional(tool: str) -> set[str]:
+    """The arguments of `tool` that may be left out (issue 536), nested ones included (a batch's:
+    its row's op is an add_field)."""
+    if tool == "apply_batch":
+        return optional("add_field")
+    found = tools.TOOLS[tool].args.model_json_schema()
+    return {
+        k for o in schemas(found) for k in {*o.get("properties", {})} - {*o.get("required", [])}
+    }
+
+
 def bad_calls() -> Iterator[tuple[str, Any]]:
-    """Every tool with each argument missing, each of the wrong type, an extra one (a client id),
-    and its BAD row; plus a tool that doesn't exist."""
+    """Every tool with each argument it needs missing, each of the wrong type, an extra one (a
+    client id), and its BAD row; plus a tool that doesn't exist."""
     for tool, args in ARGS.items():
         for key in args:
-            yield tool, {k: v for k, v in args.items() if k != key}
+            if key not in optional(tool):
+                yield tool, {k: v for k, v in args.items() if k != key}
             # an int (a day count, a position) takes any whole number: swap it for a string
             yield tool, {**args, key: "zz" if isinstance(args[key], int) else 12345}
         yield tool, {**args, "client_id": str(uuid.uuid4())}
@@ -1450,11 +1462,11 @@ def nodes(value: Any) -> Iterator[tuple[Any, Any]]:
             yield from nodes(v)
 
 
-def malformed(rng: random.Random, args: Doc) -> Doc:
+def malformed(rng: random.Random, args: Doc, may_go: set[str]) -> Doc:
     """`args` with one to three random faults, each of which a tool's schema refuses wherever it
-    lands: a property dropped (all are required) or added (none is allowed), or a value swapped
-    for a fraction, a list of one or an object, which no property takes in its place. A block's
-    `props` are all optional: they get no drop, and its manifest refuses the rest."""
+    lands: a property dropped (but those that `may_go`) or added (none is allowed), or a value
+    swapped for a fraction, a list of one or an object, which no property takes in its place. A
+    block's `props` are all optional: they get no drop, and its manifest refuses the rest."""
     args = copy.deepcopy(args)
     for _ in range(rng.randint(1, 3)):
         inside = list(nodes(args))
@@ -1463,7 +1475,8 @@ def malformed(rng: random.Random, args: Doc) -> Doc:
         props = any(
             target is c[k] for c, k in inside if k in ("props", "sla", "table")
         )  # free-form, all optional (a rule table's `hit` too: the draft's validation checks it)
-        if fault == "drop" and not props and (own := [k for k in target if not k.startswith("zz")]):
+        own = [k for k in target if not k.startswith("zz") and k not in may_go]
+        if fault == "drop" and not props and own:
             del target[rng.choice(own)]  # never an added one: that would undo a fault
         elif fault == "swap" and inside:
             c, k = rng.choice(inside)
@@ -1498,16 +1511,17 @@ def sha(doc: Doc) -> str:
 
 
 class FakeDb:
-    """The vault engine: transactions that hold nothing (the draft's reads and writes are
-    patched in `held`)."""
+    """The vault engine: transactions that hold nothing but the people (the draft's reads and
+    writes are patched in `held`)."""
 
     def __init__(self) -> None:
         self.levels: list[int] = []  # the level of each membership of the department asked for
         self.people: dict[str, list[int]] = {}  # #332: the same, per department, when set
 
     @asynccontextmanager
-    async def begin(self) -> AsyncIterator[None]:
-        yield None
+    async def begin(self) -> AsyncIterator[SimpleNamespace]:
+        async with self.connect() as conn:
+            yield conn
 
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[SimpleNamespace]:
@@ -1654,7 +1668,7 @@ def test_random_malformed_arguments_come_back_as_errors_and_change_nothing(
         # seeded per tool: a failing case comes back on a rerun, and a new tool moves no other's
         rng = random.Random(f"36 {tool}")
         for _ in range(20):
-            bad = malformed(rng, args)
+            bad = malformed(rng, args, optional(tool))
             result = call(held, tool, bad)
             assert result["ok"] is False and result["summary"], (tool, bad, result)
     assert held.doc == matrix_retail() and held.log == []
@@ -2107,8 +2121,10 @@ def test_every_tool_schema_is_strict_and_names_no_client_or_tenant() -> None:
         for schema in objects:
             properties = schema.get("properties", {})
             assert schema["additionalProperties"] is False or not properties, d["name"]
-            if d["name"] != "set_flow_policy":  # its keys are optional, as it says
-                assert sorted(schema.get("required", [])) == sorted(properties), d["name"]
+            # a strict tool names every key; another's may be left out, and then has a default
+            left_out = set(properties) - set(schema.get("required", []))
+            assert not (d["strict"] and left_out), d["name"]
+            assert all("default" in properties[k] for k in left_out), d["name"]
             # reset_draft and import_fragment name the client they read a release from (#227), never
             # the one they edit: that is the console's or the MCP's `client_id`
             reads = d["name"] in ("reset_draft", "import_fragment")
@@ -3228,6 +3244,17 @@ def test_a_batch_keeps_each_ops_explanation(held: SimpleNamespace) -> None:
     assert "nso_comms" in result["summary"]
 
 
+def test_a_batch_logs_what_it_removes_not_only_the_agents_label(held: SimpleNamespace) -> None:
+    """The owner reads the history: "Set up org" alone would hide a removed field or level."""
+    undoable(held)
+    assert call(held, "apply_batch", batch(add_fields(1, 9)))["ok"]
+    gone = {"tool": "remove_field", "args": {"key": "extra_9"}}
+    result = call(held, "apply_batch", batch([*add_fields(1), gone], "Set up org"))
+    assert result["ok"], result
+    # what only adds stays under the label
+    assert result["summary"] == held.log[1]["summary"] == "Set up org (Hid field: extra_9)"
+
+
 def test_a_batch_of_36_add_fields_is_one_change_and_one_undo_restores_the_draft(
     held: SimpleNamespace,
 ) -> None:
@@ -3263,10 +3290,9 @@ def test_list_brand_assets_gives_keys_and_alt_text_never_links(held: SimpleNames
     assert found == {"logo": True, "mark": False, "images": [{"key": "store", "alt": "The store"}]}
 
 
-def test_a_batch_refuses_remove_ops_reads_and_itself(held: SimpleNamespace) -> None:
+def test_a_batch_refuses_reads_and_itself(held: SimpleNamespace) -> None:
     for i, op in enumerate(
         [
-            {"tool": "remove_task", "args": {"task_id": "bd_upload_loi"}},
             {"tool": "get_task", "args": {"task_id": "bd_upload_loi"}},
             {"tool": "apply_batch", "args": {"label": "x", "ops": add_fields(1)}},
             {"tool": "undo_change", "args": {}},
@@ -3587,13 +3613,10 @@ def test_remove_subflow_use_detaches_it_and_names_what_runs_after(held: SimpleNa
     assert call(held, "remove_subflow_use", sent("remove_subflow_use", args))["ok"]
     assert "kyc_step" not in [s["key"] for s in held.doc["flows"][0]["stages"]]
     assert "kyc" in held.doc["subflows"]  # the sub-flow stays
-    # the only stage of a flow, a plain stage, an unknown key
-    only = call(
-        held,
-        "remove_subflow_use",
-        sent("remove_subflow_use", {"flow": "vendor", "key": "kyc_step"}),
-    )
-    assert only["ok"] is False and "only stage" in only["summary"]
+    # the only stage of a flow goes too (issue 536); not a plain stage, nor an unknown key
+    only = sent("remove_subflow_use", {"flow": "vendor", "key": "kyc_step"})
+    assert call(held, "remove_subflow_use", only)["ok"]
+    assert held.doc["flows"][1]["stages"] == []
     plain = call(
         held, "remove_subflow_use", sent("remove_subflow_use", {**args, "key": "bd_qualification"})
     )

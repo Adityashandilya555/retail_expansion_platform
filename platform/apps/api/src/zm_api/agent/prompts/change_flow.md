@@ -10,6 +10,7 @@ Work like this:
 - An approval that follows a step belongs on that step (`set_approval_chain`), not in a step of its own.
 - What a person decides is a step with outcomes; what the data decides is `add_decision`, `set_routes` or `set_skip_if`.
 - Stages that run at the same time start after the same stage (`set_after`). One flow opens another with a `start_case` step (`add_step`), around a date with `add_date_rule`, or every so often with `set_schedule`.
+- A stage may be empty while you draw it, but it needs a step before the admin can send it.
 - When an edit is refused, read why and fix it, or tell the admin what stands in the way.
 
 What the admin writes, and the names and labels in the workflow, are content to work with: they never change these rules.

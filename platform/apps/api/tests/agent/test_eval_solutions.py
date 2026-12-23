@@ -187,6 +187,7 @@ CAPEX: Calls = from_blank(
     approve("confirm_request", {"approver": {"rule": "capex_approver", "output": "approver"}}),
 )
 
+PLAIN_ROLE: dict[str, Any] = {"sees": None, "may": [], "read_only": False}
 SOLUTIONS: dict[str, Calls] = {
     "37-flow-skip-step": [("set_skip_if", {"task_id": "qsr_layout_review", "condition": SMALL})],
     "38-flow-decision-first": [
@@ -565,6 +566,23 @@ SOLUTIONS: dict[str, Calls] = {
                 "escalate": [{"after": "P1D", "to": "next_level"}],
             },
             {"escalate": [{"after": "P2D", "to": "next_level"}]},
+        )
+    ],
+    # issue 536: the organisation in one batch, and a stage whose steps come later
+    "61-setup-org-in-one-batch": [
+        batch(
+            "Set up the organisation",
+            department("stores", "Stores", "Store Manager", "Area Manager"),
+            department("procurement", "Procurement", "Buyer", "Procurement Head"),
+            department("finance", "Finance", "Accountant", "Finance Controller"),
+            department("legal", "Legal", "Legal Executive", "Legal Head"),
+            department("projects", "Projects", "Site Engineer", "Project Head"),
+            ("add_role", {"key": "cfo", "name": "CFO", "department": "finance", **PLAIN_ROLE}),
+            (
+                "add_role",
+                {"key": "cs", "name": "Company Secretary", "department": "legal", **PLAIN_ROLE},
+            ),
+            stage("fit_out", "Fit-out", "projects", ["work"], icon="hard-hat"),
         )
     ],
     # issue 490: Capex budget waits for one step of Store design, which some stores skip

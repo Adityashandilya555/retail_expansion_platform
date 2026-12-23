@@ -387,7 +387,7 @@ def _flow_watches(doc: Doc, key: str) -> set[int]:
     """The indexes of flow `key`'s watches some of its stages can fire, as the compiler places
     them (a stage that fills a field the watch reads); none when the draft doesn't validate."""
     try:
-        typed = WorkflowV1.model_validate(doc)
+        typed = WorkflowV1.model_validate(doc, context={"draft": True})
     except (ValueError, TypeError):
         return set()
     flow = next((f for f in typed.flows if f.key == key), None)

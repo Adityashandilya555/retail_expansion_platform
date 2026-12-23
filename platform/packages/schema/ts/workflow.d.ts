@@ -515,9 +515,9 @@ export interface Flow {
   case_code: CaseCode;
   start: Start;
   /**
-   * @minItems 1
+   * Empty only in a draft (issue 536): Publish refuses a flow with no stage.
    */
-  stages: [Stage | SubflowUse, ...(Stage | SubflowUse)[]];
+  stages: (Stage | SubflowUse)[];
   /**
    * Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
    * user in the department of a level entry at its level or above, or a role entry's holders
@@ -699,12 +699,9 @@ export interface Stage {
    */
   after?: (string | StepRef)[];
   /**
-   * @minItems 1
+   * Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none.
    */
-  tasks: [
-    Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | IntegrationStep | RuleStep,
-    ...(Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | IntegrationStep | RuleStep)[]
-  ];
+  tasks: (Task | Parallel | Decision | StartCaseStep | ForEachBlock | WaitStep | IntegrationStep | RuleStep)[];
   /**
    * Days a case may spend in this stage; longer shows it as overdue (S2-29).
    */

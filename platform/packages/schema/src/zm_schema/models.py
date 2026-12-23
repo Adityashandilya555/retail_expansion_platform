@@ -1282,7 +1282,8 @@ class Stage(_Model):
     after: list[str | StepRef] = []
     """Stage keys of the same flow that must finish first; several = parallel join. A `StepRef`
     (#409) waits only for one step of that stage."""
-    tasks: list[StageItem] = Field(min_length=1)
+    tasks: list[StageItem]
+    """Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none."""
     sla_days: Annotated[int, Field(ge=1)] | None = None
     """Days a case may spend in this stage; longer shows it as overdue (S2-29)."""
     run_if: Condition | None = None
@@ -1462,7 +1463,8 @@ class Flow(_Model):
     site, "wrench" for a work order); unset: "folder"."""
     case_code: CaseCode
     start: Start
-    stages: list[StageEntry] = Field(min_length=1)
+    stages: list[StageEntry]
+    """Empty only in a draft (issue 536): Publish refuses a flow with no stage."""
     repair_by: list[PolicyPerformer] | None = None
     """Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
     user in the department of a level entry at its level or above, or a role entry's holders
@@ -1957,8 +1959,10 @@ class WorkflowV1(_Model):
             return self
         from zm_schema.semantics import semantic_errors
 
-        rules = not isinstance(info.context, dict) or info.context.get("rules", True)
-        errors = semantic_errors(self, rules=rules)
+        context = info.context if isinstance(info.context, dict) else {}
+        errors = semantic_errors(
+            self, rules=context.get("rules", True), draft=context.get("draft", False)
+        )
         if errors:
             raise ValueError("; ".join(f"{e.path}: {e.message}" for e in errors))
         return self

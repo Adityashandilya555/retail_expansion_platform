@@ -109,6 +109,7 @@ First rules:
 |---|---|
 | every flow has a **list page** (`case_table` whose `flow` is it) **and a nav item** to it | **error** (the Sites miss) |
 | every flow has a **case page** (`layout: case`, `flow` set) | **error** |
+| every flow has a stage and every stage a step (#536: a draft may hold an empty one, nothing that runs may) | **error**, phase 3 |
 | every brief item is `answered`, `default` or `not_needed` | error before Publish |
 | every department that owns a stage has its department page and nav item (recipe `configure.md:160`) | warning |
 | a home page with a hero; every KPI shown by some tile | warning |

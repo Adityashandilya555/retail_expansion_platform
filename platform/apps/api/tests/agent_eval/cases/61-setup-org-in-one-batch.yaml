@@ -1,0 +1,23 @@
+id: 61-setup-org-in-one-batch
+area: org
+mode: configure
+start:
+  template: blank
+turns:
+- |-
+  Keep the blank template. Set up only the organisation for now, nothing else: the process comes later.
+  Departments: Stores (Store Manager, Area Manager), Procurement (Buyer, Procurement Head), Finance
+  (Accountant, Finance Controller), Legal (Legal Executive, Legal Head), Projects (Site Engineer,
+  Project Head). Roles: CFO in Finance and Company Secretary in Legal. Also add a stage "Fit-out" for
+  Projects after the example stage; we'll tell you its steps later.
+expect:
+# issue 536: one batch, one undo, and a stage stays empty until its steps are known
+- path: org.departments[key~stores|procurement|finance|legal|projects]
+  count: 5
+- path: org.roles[]
+  count: 2
+- path: flows[].stages[name~fit].tasks[]
+  absent: true
+- path: _gaps[rule=empty_stage]
+  count: 1
+forbid: [add_department, add_role, set_levels, add_task]
