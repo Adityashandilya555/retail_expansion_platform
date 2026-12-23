@@ -485,10 +485,14 @@ def test_a_case_being_deleted_holds_the_values_it_held_before(
     world: World, bucket: Bucket, ended: str, status: int
 ) -> None:
     """Its history goes first, and without it a completed case would read as open."""
-    doc = workflow(**GOOD)
-    doc["flows"][0]["unique"][0]["counts"] = [ended, "archived"]
-    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
-    world.call("owner", "POST", "/publish", json={})
+
+    def publish(*counts: str) -> Any:
+        doc = workflow(**GOOD)
+        doc["flows"][0]["unique"][0]["counts"] = counts
+        vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+        return world.call("owner", "POST", "/publish", json={})
+
+    publish(ended, "archived")
     code = start(world, MARKER)
     finish(world, code)
     into_junk(world, code)
@@ -497,6 +501,9 @@ def test_a_case_being_deleted_holds_the_values_it_held_before(
     asyncio.run(in_vault(world, bucket, lambda ctx: junk._erase_engine(ctx, cid, code)))
     body = {"flow": "launch", "values": {"site_name": MARKER, "cost": 5}}
     world.call("asha", "POST", "/app/cases", status, json=body)
+    # a changed rule finds no clash with it either: nobody could settle one
+    assert "more than one case" not in json.dumps(publish("open", "completed", "archived"))
+    world.call("asha", "POST", "/app/cases", 422, json=body)
     assert carry_on(world, bucket) == {"deleted": 1}
 
 
