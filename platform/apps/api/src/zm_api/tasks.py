@@ -2221,9 +2221,17 @@ async def check(
     documents = await _documents(
         ctx,
         uploads,
-        # an upload no submission has committed yet (no version) is only its uploader's to submit
-        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u)",
-        {"c": view.case.id, "t": view.task["taskDefinitionKey"], "u": user_id},
+        # an upload no submission has committed yet (no version) is only its uploader's to submit,
+        # or the owner's of a step whose colleague answered with it (`delegation`)
+        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u"
+        " or exists (select 1 from app.task_delegations d where d.operaton_task_id = :task"
+        " and d.owner = :u and strpos(cast(d.values as text), app.files.key) > 0))",
+        {
+            "c": view.case.id,
+            "t": view.task["taskDefinitionKey"],
+            "u": user_id,
+            "task": view.task["id"],
+        },
     )
     _validate(
         view.form,

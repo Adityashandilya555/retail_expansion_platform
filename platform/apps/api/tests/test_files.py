@@ -944,7 +944,7 @@ def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
             form_key="legal_dd_checklist",
             form=dd_form(),
             case=SimpleNamespace(id=uuid.uuid4(), flow="store_launch"),
-            task={"taskDefinitionKey": "legal_dd_checklist"},
+            task={"id": "t1", "taskDefinitionKey": "legal_dd_checklist"},
             release=SimpleNamespace(
                 workflow=matrix_retail(), forms={"legal_dd_checklist": dd_form()}
             ),
@@ -967,9 +967,11 @@ def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
         )
     assert seen["keys"] == [VALUE["key"]]
     assert seen["slot"] == (
-        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u)"
+        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u"
+        " or exists (select 1 from app.task_delegations d where d.operaton_task_id = :task"
+        " and d.owner = :u and strpos(cast(d.values as text), app.files.key) > 0))"
     )
-    assert seen["params"]["u"] == me
+    assert (seen["params"]["u"], seen["params"]["task"]) == (me, "t1")
 
 
 def test_a_submission_holds_its_uploads_under_the_cleanups_lock() -> None:
@@ -1005,7 +1007,7 @@ def test_a_submit_whose_upload_the_cleanup_removed_after_validation_is_409(
             form_key="legal_dd_checklist",
             form=dd_form(),
             case=SimpleNamespace(id=uuid.uuid4(), flow="store_launch"),
-            task={"taskDefinitionKey": "legal_dd_checklist"},
+            task={"id": "t1", "taskDefinitionKey": "legal_dd_checklist"},
             release=SimpleNamespace(
                 workflow=matrix_retail(), forms={"legal_dd_checklist": dd_form()}
             ),

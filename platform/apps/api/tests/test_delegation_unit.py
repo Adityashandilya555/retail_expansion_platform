@@ -862,7 +862,7 @@ def test_check_validates_a_submission_without_recording_it(monkeypatch: pytest.M
     shown = SimpleNamespace(
         release=SimpleNamespace(workflow=doc, forms={"legal_dd_checklist": {"schema": {}}}),
         case=SimpleNamespace(id=uuid.uuid4(), flow="store_launch"),
-        task={"taskDefinitionKey": "legal_dd_checklist"},
+        task={"id": "t1", "taskDefinitionKey": "legal_dd_checklist"},
         form_key="legal_dd_checklist",
         form=form(doc, "legal_dd_checklist"),
     )
