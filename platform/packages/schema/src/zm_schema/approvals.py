@@ -15,15 +15,17 @@ ALLOW_SELF_FROM = 3
 
 
 def approver(link: Mapping[str, Any]) -> Mapping[str, Any]:
-    """The link's approver: `{department, level}`, `{relative: "initiator", up}`, `{from_field}`
-    or `{rule, output}` (#228)."""
+    """The link's approver: `{department, level}`, `{relative: "initiator", up}`, `{from_field}`,
+    `{rule, output}` (#228), `{manager_of}`, `{department, level, region_from}` (issue 256) or
+    `{role}` (issue 509)."""
     found = link.get("approver")
     return found if isinstance(found, Mapping) else link
 
 
 def dept_level(link: Mapping[str, Any]) -> dict[str, Any] | None:
     """`{department, level}` of a fixed level approver; None for a relative, field, rule,
-    manager or region one (issue 256: a region step's group is the case's, like a relative's)."""
+    manager, role (issue 509) or region one (issue 256: a region step's group is the case's,
+    like a relative's)."""
     a = approver(link)
     if "department" not in a or "region_from" in a:
         return None
@@ -64,6 +66,8 @@ def _key(a: Mapping[str, Any]) -> str:
         return f"up{a['up']}"
     if "rule" in a:
         return f"rule_{a['rule']}_{a['output']}"
+    if "role" in a:  # issue 509
+        return f"role_{a['role']}"
     return f"by_{a['from_field']}"
 
 
@@ -98,6 +102,8 @@ def step_name(workflow: Mapping[str, Any], task_name: str, link: Mapping[str, An
         name = f"{task_name}: approval by the {boss} of {who}"
     elif "rule" in a:
         name = f"{task_name}: approval by {workflow['rules'][a['rule']]['name']}"
+    elif "role" in a:  # issue 509
+        name = f"{task_name}: {role_name(workflow, a['role'])} approval"
     else:
         dept = next(d for d in workflow["org"]["departments"] if d["key"] == a["department"])
         name = f"{task_name}: {dept['name']} L{a['level']} approval"
@@ -107,6 +113,12 @@ def step_name(workflow: Mapping[str, Any], task_name: str, link: Mapping[str, An
     elif mode(link) == "at_least":
         name += f" ({link['k']} of {link['of']})"
     return name
+
+
+def role_name(workflow: Mapping[str, Any], key: str) -> str:
+    """A role's name in `org.roles`, or its key when it has none there."""
+    roles = (workflow.get("org") or {}).get("roles") or []
+    return next((str(r["name"]) for r in roles if r["key"] == key), key)
 
 
 def allows_self(approval: Mapping[str, Any], schema_version: int | None) -> bool:

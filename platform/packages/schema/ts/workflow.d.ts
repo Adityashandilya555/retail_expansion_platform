@@ -1,10 +1,10 @@
 /* Generated from workflow.schema.json by json-schema-to-typescript. Do not edit: run `uv run zm-schema export && pnpm --filter @zm/schema gen`. */
 
 /**
- * One client's `workflow.json` (the class keeps its v1 name; documents are schema v6).
+ * One client's `workflow.json` (the class keeps its v1 name; documents are schema v7).
  */
 export interface WorkflowV1 {
-  schema_version: 6;
+  schema_version: 7;
   org: Org;
   /**
    * @minItems 1
@@ -102,6 +102,241 @@ export interface Role {
    * Display only: the department it sits in, if any.
    */
   department?: string | null;
+  /**
+   * Which cases its holders see (issue 510): `own`, `all`, `{region_from}` (their region's) or
+   * `{when}` (those meeting a condition). The widest of a person's levels and roles wins. Unset:
+   * the role adds no reach. A role that sets anything but `all` limits who sees what, as a level's
+   * `scope` does: people with no membership and no such role then see their own cases only.
+   */
+  sees?: ("own" | "all") | SeesRegion | SeesWhen | null;
+  /**
+   * What its holders may do to a case they see, on every flow with the control (issue 510).
+   */
+  may?: ("withdraw" | "hold")[];
+  /**
+   * Its holders only look (issue 510): no step, flow start, control or capability names it.
+   */
+  read_only?: boolean;
+}
+/**
+ * The cases of the holder's region (issue 510): those whose `region_from` field holds the
+ * region the client admin gave the person with the role. A holder without one sees only
+ * their own.
+ */
+export interface SeesRegion {
+  /**
+   * A `select` field whose option ids are the `org.regions` keys.
+   */
+  region_from: string;
+}
+/**
+ * The cases whose fields meet a typed condition (issue 510), e.g. every flagship store.
+ */
+export interface SeesWhen {
+  /**
+   * Over the case's latest field values: fields only, no outcome, stage or initiator.
+   */
+  when:
+    | FieldCondition
+    | SumCondition
+    | CountCondition
+    | AllOf
+    | AnyOf
+    | NotOf
+    | InitiatorAtLeastRule
+    | InitiatorInRule
+    | OutcomeRule
+    | StageRule
+    | RuleOutputRule
+    | LegacyRule;
+}
+export interface FieldCondition {
+  field: string;
+  op:
+    | "eq"
+    | "ne"
+    | "gt"
+    | "gte"
+    | "lt"
+    | "lte"
+    | "between"
+    | "is_set"
+    | "is_empty"
+    | "contains"
+    | "in"
+    | "not_in"
+    | "contains_any"
+    | "contains_all"
+    | "is_true"
+    | "is_false"
+    | "before"
+    | "after"
+    | "on_or_before"
+    | "on_or_after"
+    | "is_uploaded";
+  /**
+   * A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
+   * `contains_all`: option ids) or `{field}`; absent for the `is_*` ops.
+   */
+  value?: number | string | number[] | string[] | FieldRef | null;
+}
+export interface FieldRef {
+  /**
+   * Compare with another field's value instead of a literal.
+   */
+  field: string;
+}
+/**
+ * The total of a line_items field's amounts, compared as a number: `{sum, op, value}`.
+ */
+export interface SumCondition {
+  sum: string;
+  op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between";
+  value: number | number[] | FieldRef;
+}
+/**
+ * How many rows a line_items field has (0 until it is filled): `{count, op, value}`.
+ */
+export interface CountCondition {
+  count: string;
+  op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between";
+  value: number | number[] | FieldRef;
+}
+export interface AllOf {
+  /**
+   * @minItems 1
+   */
+  all: [
+    (
+      | FieldCondition
+      | SumCondition
+      | CountCondition
+      | AllOf
+      | AnyOf
+      | NotOf
+      | InitiatorAtLeastRule
+      | InitiatorInRule
+      | OutcomeRule
+      | StageRule
+      | RuleOutputRule
+      | LegacyRule
+    ),
+    ...(
+      | FieldCondition
+      | SumCondition
+      | CountCondition
+      | AllOf
+      | AnyOf
+      | NotOf
+      | InitiatorAtLeastRule
+      | InitiatorInRule
+      | OutcomeRule
+      | StageRule
+      | RuleOutputRule
+      | LegacyRule
+    )[]
+  ];
+}
+export interface AnyOf {
+  /**
+   * @minItems 1
+   */
+  any: [
+    (
+      | FieldCondition
+      | SumCondition
+      | CountCondition
+      | AllOf
+      | AnyOf
+      | NotOf
+      | InitiatorAtLeastRule
+      | InitiatorInRule
+      | OutcomeRule
+      | StageRule
+      | RuleOutputRule
+      | LegacyRule
+    ),
+    ...(
+      | FieldCondition
+      | SumCondition
+      | CountCondition
+      | AllOf
+      | AnyOf
+      | NotOf
+      | InitiatorAtLeastRule
+      | InitiatorInRule
+      | OutcomeRule
+      | StageRule
+      | RuleOutputRule
+      | LegacyRule
+    )[]
+  ];
+}
+export interface NotOf {
+  not:
+    | FieldCondition
+    | SumCondition
+    | CountCondition
+    | AllOf
+    | AnyOf
+    | NotOf
+    | InitiatorAtLeastRule
+    | InitiatorInRule
+    | OutcomeRule
+    | StageRule
+    | RuleOutputRule
+    | LegacyRule;
+}
+export interface InitiatorAtLeastRule {
+  initiator_at_least: DeptLevel;
+}
+export interface DeptLevel {
+  department: string;
+  level: number;
+}
+export interface InitiatorInRule {
+  /**
+   * A department key: the person who started the case is in it, at any level.
+   */
+  initiator_in: string;
+}
+export interface OutcomeRule {
+  outcome: OutcomeRef;
+}
+export interface OutcomeRef {
+  task: string;
+  /**
+   * One of the task's outcome ids, or a waiting start-case step's result: completed, rejected or
+   * withdrawn.
+   */
+  is: string;
+}
+/**
+ * A stage's result (issue 216): `completed`, `rejected` (an approval with `on_reject:
+ * end_stage`, or a watch with `end_stage`, issue 392) or `skipped` (its `run_if` didn't hold).
+ * Only a later stage's `run_if` reads it.
+ */
+export interface StageRule {
+  stage: string;
+  is: "completed" | "rejected" | "skipped";
+}
+/**
+ * An output of a rule table (issue 228), as its `rule` step set it: `{rule, output, is}`.
+ */
+export interface RuleOutputRule {
+  /**
+   * The key of a `rules` table; a `rule` step for it runs before this point.
+   */
+  rule: string;
+  output: string;
+  is: boolean | number | string;
+}
+export interface LegacyRule {
+  /**
+   * A schema v1 rule the migration couldn't type: JUEL the compiler passes through, so live
+   * releases keep working. A draft or Publish refuses it: the next release rewrites it.
+   */
+  legacy: string;
 }
 export interface Region {
   /**
@@ -285,10 +520,10 @@ export interface Flow {
   stages: [Stage | SubflowUse, ...(Stage | SubflowUse)[]];
   /**
    * Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
-   * user in the department of an entry at its level or above. Unset: the top level of the
-   * `management` department; without that department, only platform owners.
+   * user in the department of a level entry at its level or above, or a role entry's holders
+   * (#511). Unset: only platform owners, through the console; no department name is special.
    */
-  repair_by?: LevelPerformer[] | null;
+  repair_by?: (LevelPerformer | RolePerformer)[] | null;
   /**
    * Who may reassign or delegate this flow's steps (#232). Unset: `level_above`.
    */
@@ -608,7 +843,8 @@ export interface Approval {
   sets_status?: ApprovalStatuses | null;
 }
 export interface ApprovalStep {
-  approver: DeptLevel | RelativeApprover | FieldApprover | RuleApprover | ManagerApprover | RegionApprover;
+  approver:
+    DeptLevel | RelativeApprover | FieldApprover | RuleApprover | ManagerApprover | RegionApprover | RoleApprover;
   /**
    * The step runs only when this holds (#217); null: always.
    */
@@ -642,10 +878,6 @@ export interface ApprovalStep {
    * `at_least`: how many approvals are enough, at most `of`.
    */
   k?: number | null;
-}
-export interface DeptLevel {
-  department: string;
-  level: number;
 }
 export interface RelativeApprover {
   relative: "initiator";
@@ -693,189 +925,11 @@ export interface RegionApprover {
    */
   region_from: string;
 }
-export interface FieldCondition {
-  field: string;
-  op:
-    | "eq"
-    | "ne"
-    | "gt"
-    | "gte"
-    | "lt"
-    | "lte"
-    | "between"
-    | "is_set"
-    | "is_empty"
-    | "contains"
-    | "in"
-    | "not_in"
-    | "contains_any"
-    | "contains_all"
-    | "is_true"
-    | "is_false"
-    | "before"
-    | "after"
-    | "on_or_before"
-    | "on_or_after"
-    | "is_uploaded";
+export interface RoleApprover {
   /**
-   * A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
-   * `contains_all`: option ids) or `{field}`; absent for the `is_*` ops.
+   * Issue 509: a role of `org.roles`; the step goes to `role__<key>`, whoever holds it then.
    */
-  value?: number | string | number[] | string[] | FieldRef | null;
-}
-export interface FieldRef {
-  /**
-   * Compare with another field's value instead of a literal.
-   */
-  field: string;
-}
-/**
- * The total of a line_items field's amounts, compared as a number: `{sum, op, value}`.
- */
-export interface SumCondition {
-  sum: string;
-  op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between";
-  value: number | number[] | FieldRef;
-}
-/**
- * How many rows a line_items field has (0 until it is filled): `{count, op, value}`.
- */
-export interface CountCondition {
-  count: string;
-  op: "eq" | "ne" | "gt" | "gte" | "lt" | "lte" | "between";
-  value: number | number[] | FieldRef;
-}
-export interface AllOf {
-  /**
-   * @minItems 1
-   */
-  all: [
-    (
-      | FieldCondition
-      | SumCondition
-      | CountCondition
-      | AllOf
-      | AnyOf
-      | NotOf
-      | InitiatorAtLeastRule
-      | InitiatorInRule
-      | OutcomeRule
-      | StageRule
-      | RuleOutputRule
-      | LegacyRule
-    ),
-    ...(
-      | FieldCondition
-      | SumCondition
-      | CountCondition
-      | AllOf
-      | AnyOf
-      | NotOf
-      | InitiatorAtLeastRule
-      | InitiatorInRule
-      | OutcomeRule
-      | StageRule
-      | RuleOutputRule
-      | LegacyRule
-    )[]
-  ];
-}
-export interface AnyOf {
-  /**
-   * @minItems 1
-   */
-  any: [
-    (
-      | FieldCondition
-      | SumCondition
-      | CountCondition
-      | AllOf
-      | AnyOf
-      | NotOf
-      | InitiatorAtLeastRule
-      | InitiatorInRule
-      | OutcomeRule
-      | StageRule
-      | RuleOutputRule
-      | LegacyRule
-    ),
-    ...(
-      | FieldCondition
-      | SumCondition
-      | CountCondition
-      | AllOf
-      | AnyOf
-      | NotOf
-      | InitiatorAtLeastRule
-      | InitiatorInRule
-      | OutcomeRule
-      | StageRule
-      | RuleOutputRule
-      | LegacyRule
-    )[]
-  ];
-}
-export interface NotOf {
-  not:
-    | FieldCondition
-    | SumCondition
-    | CountCondition
-    | AllOf
-    | AnyOf
-    | NotOf
-    | InitiatorAtLeastRule
-    | InitiatorInRule
-    | OutcomeRule
-    | StageRule
-    | RuleOutputRule
-    | LegacyRule;
-}
-export interface InitiatorAtLeastRule {
-  initiator_at_least: DeptLevel;
-}
-export interface InitiatorInRule {
-  /**
-   * A department key: the person who started the case is in it, at any level.
-   */
-  initiator_in: string;
-}
-export interface OutcomeRule {
-  outcome: OutcomeRef;
-}
-export interface OutcomeRef {
-  task: string;
-  /**
-   * One of the task's outcome ids, or a waiting start-case step's result: completed, rejected or
-   * withdrawn.
-   */
-  is: string;
-}
-/**
- * A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:
- * end_stage`, or a watch with `end_stage`, #392) or `skipped` (its `run_if` didn't hold).
- * Only a later stage's `run_if` reads it.
- */
-export interface StageRule {
-  stage: string;
-  is: "completed" | "rejected" | "skipped";
-}
-/**
- * An output of a rule table (#228), as the table's `rule` step set it: `{rule, output, is}`.
- */
-export interface RuleOutputRule {
-  /**
-   * The key of a `rules` table; a `rule` step for it runs before this point.
-   */
-  rule: string;
-  output: string;
-  is: boolean | number | string;
-}
-export interface LegacyRule {
-  /**
-   * A schema v1 rule the migration couldn't type: JUEL the compiler passes through, so live
-   * releases keep working. A draft or Publish refuses it: the next release rewrites it.
-   */
-  legacy: string;
+  role: string;
 }
 export interface Option {
   id: string;
@@ -893,9 +947,9 @@ export interface Sla {
    */
   due?: string | DueField | null;
   /**
-   * Due-soon reminders: how long before `due` the worker sends each.
+   * Reminders the worker sends: a plain duration is how long before `due`.
    */
-  remind?: string[];
+  remind?: (string | Reminder)[];
   escalate?: Escalation[];
   on_breach?: Breach | null;
   /**
@@ -910,11 +964,33 @@ export interface DueField {
    */
   field: string;
 }
+export interface Reminder {
+  /**
+   * How long after `from`; `PT0S`: right then.
+   */
+  after?: string | null;
+  /**
+   * How long before the due date.
+   */
+  before?: string | null;
+  /**
+   * `due`: the task's due date, and it moves with it. `created`: when the task opened.
+   */
+  from?: "due" | "created";
+}
 export interface Escalation {
   /**
-   * Time since the task was created.
+   * How long after `from`; `PT0S`: right then.
    */
-  after: string;
+  after?: string | null;
+  /**
+   * How long before the due date.
+   */
+  before?: string | null;
+  /**
+   * `due`: the task's due date, and it moves with it. `created`: when the task opened.
+   */
+  from?: "due" | "created";
   /**
    * `next_level`: the level above the performer's (each chain link's, for an approval).
    * `holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by
@@ -927,7 +1003,18 @@ export interface Escalation {
   action?: "add" | "reassign";
 }
 export interface Breach {
-  after: string;
+  /**
+   * How long after `from`; `PT0S`: right then.
+   */
+  after?: string | null;
+  /**
+   * How long before the due date.
+   */
+  before?: string | null;
+  /**
+   * `due`: the task's due date, and it moves with it. `created`: when the task opened.
+   */
+  from?: "due" | "created";
   /**
    * On a task only `close_case`; on an approval, the outcome it takes.
    */

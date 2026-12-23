@@ -1098,7 +1098,7 @@ def eventful(**wait: Any) -> dict[str, Any]:
     levels = [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Sup"}]
     rows = lambda *f: [[{"field": x}] for x in f]  # noqa: E731
     return {
-        "schema_version": 6,
+        "schema_version": 7,
         "org": {
             "departments": [
                 {"key": "bd", "name": "BD", "levels": levels},

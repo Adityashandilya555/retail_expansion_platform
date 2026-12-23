@@ -108,7 +108,7 @@ def two_tracks(on_reject: Any = "end_stage") -> dict[str, Any]:
     completed) and a site track (a survey) at once."""
     legal1 = {"department": "legal", "level": 1}
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 6
+    data["schema_version"] = 7
     bd = data["flows"][0]["stages"][0]
 
     def stage(key: str, task: dict[str, Any], **more: Any) -> dict[str, Any]:
@@ -142,7 +142,7 @@ def watched(**watch: Any) -> dict[str, Any]:
     """Issue 249: BD fills the budget, then revises it; a watch on the BD stage opens a CFO
     approval (legal L2 here) when the budget goes above ₹50 L."""
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 6
+    data["schema_version"] = 7
     data["fields"]["bud_total"] = {"type": "currency", "label": "Budget"}
     data["forms"]["budget"] = {
         "sections": [{"key": "b", "title": "Budget", "rows": [[{"field": "bud_total"}]]}]
@@ -168,7 +168,7 @@ def cleaned() -> dict[str, Any]:
     """Issue 247: BD (cleanup: refund the deposit), Legal (cleanup: cancel the agreement), then
     Design, each of which can close the case; the case can be withdrawn too."""
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 6
+    data["schema_version"] = 7
     flow = data["flows"][0]
     flow["controls"] = {"withdraw": {"who": [{"initiator": True}]}}
     bd, legal = flow["stages"]
@@ -200,7 +200,7 @@ def milestones(outcome: str | None = None) -> dict[str, Any]:
     Register); Design from the start beside them; Fit-out after Design and the LOI's signing."""
     legal1 = {"department": "legal", "level": 1, "or_above": True}
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 6
+    data["schema_version"] = 7
     data["fields"]["skip_loi"] = {"type": "yes_no", "label": "Skip the LOI"}
     data["forms"]["start"]["sections"][0]["rows"].append([{"field": "skip_loi"}])
     bd = data["flows"][0]["stages"][0]
@@ -244,7 +244,7 @@ def decided(
     """TWO_STAGE with an amount on its start form, its legal review these buttons and routes, and
     two steps after it: `sign`, then `finance_check`."""
     out = copy.deepcopy(TWO_STAGE)
-    out["schema_version"] = 6
+    out["schema_version"] = 7
     out["fields"]["amount"] = {"type": "number", "label": "Amount"}
     out["forms"]["start"]["sections"][0]["rows"].append([{"field": "amount"}])
     steps = out["flows"][0]["stages"][1]["tasks"]

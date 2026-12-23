@@ -9,7 +9,7 @@ Cross-reference rules live in `semantics.py`; a constructed `WorkflowV1` has pas
 
 from collections.abc import Iterable, Mapping
 from datetime import date
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -107,12 +107,45 @@ class Department(_Model):
     """Contiguous from 1 (L1 = most junior)."""
 
 
+class SeesRegion(_Model):
+    """The cases of the holder's region (issue 510): those whose `region_from` field holds the
+    region the client admin gave the person with the role. A holder without one sees only
+    their own."""
+
+    region_from: str
+    """A `select` field whose option ids are the `org.regions` keys."""
+
+
+class SeesWhen(_Model):
+    """The cases whose fields meet a typed condition (issue 510), e.g. every flagship store."""
+
+    when: "Condition"
+    """Over the case's latest field values: fields only, no outcome, stage or initiator."""
+
+
+RoleSees = Literal["own", "all"] | SeesRegion | SeesWhen
+"""Which cases a role's holders see besides their department levels' (issue 510)."""
+
+RoleCapability = Literal["withdraw", "hold"]
+"""What a role's holders may do to any case they see whose flow has that control (issue 510): end it
+(`withdraw`), or hold and resume it (`hold`). Grows additively (D14)."""
+
+
 class Role(_Model):
     key: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
     """Operaton group `role__<key>`."""
     name: Text
     department: str | None = None
     """Display only: the department it sits in, if any."""
+    sees: RoleSees | None = None
+    """Which cases its holders see (issue 510): `own`, `all`, `{region_from}` (their region's) or
+    `{when}` (those meeting a condition). The widest of a person's levels and roles wins. Unset:
+    the role adds no reach. A role that sets anything but `all` limits who sees what, as a level's
+    `scope` does: people with no membership and no such role then see their own cases only."""
+    may: list[RoleCapability] = []
+    """What its holders may do to a case they see, on every flow with the control (issue 510)."""
+    read_only: bool = False
+    """Its holders only look (issue 510): no step, flow start, control or capability names it."""
 
 
 class Region(_Model):
@@ -451,8 +484,8 @@ StageResult = Literal["completed", "rejected", "skipped"]
 
 
 class StageRule(_Model):
-    """A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:
-    end_stage`, or a watch with `end_stage`, #392) or `skipped` (its `run_if` didn't hold).
+    """A stage's result (issue 216): `completed`, `rejected` (an approval with `on_reject:
+    end_stage`, or a watch with `end_stage`, issue 392) or `skipped` (its `run_if` didn't hold).
     Only a later stage's `run_if` reads it."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
@@ -462,7 +495,7 @@ class StageRule(_Model):
 
 
 class RuleOutputRule(_Model):
-    """An output of a rule table (#228), as the table's `rule` step set it: `{rule, output, is}`."""
+    """An output of a rule table (issue 228), as its `rule` step set it: `{rule, output, is}`."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 
@@ -527,6 +560,8 @@ Condition = Annotated[
     ),
 ]
 for _m in (AllOf, AnyOf, NotOf):
+    _m.model_rebuild()
+for _m in (SeesWhen, Role, Org):
     _m.model_rebuild()
 
 Rule = Condition
@@ -619,9 +654,30 @@ EscalateTo = Annotated[
 ]
 
 
-class Escalation(_SlaModel):
-    after: Duration
-    """Time since the task was created."""
+class _SlaTime(_SlaModel):
+    """When something of an SLA happens (issue 514): exactly one of `after` and `before`."""
+
+    after: Duration | None = None
+    """How long after `from`; `PT0S`: right then."""
+    before: Duration | None = None
+    """How long before the due date."""
+    from_: Literal["due", "created"] = Field(default="due", alias="from")
+    """`due`: the task's due date, and it moves with it. `created`: when the task opened."""
+
+    @model_validator(mode="after")
+    def _one_time(self) -> Self:
+        if (self.after is None) == (self.before is None):
+            raise ValueError("give exactly one of `after` and `before`")
+        if self.before is not None and self.from_ == "created":
+            raise ValueError("nothing happens before the step opens: use `after`")
+        return self
+
+
+class Reminder(_SlaTime):
+    pass
+
+
+class Escalation(_SlaTime):
     to: EscalateTo
     """`next_level`: the level above the performer's (each chain link's, for an approval).
     `holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by
@@ -630,8 +686,7 @@ class Escalation(_SlaModel):
     """`add`: the target may also do the task. `reassign`: only the target may."""
 
 
-class Breach(_SlaModel):
-    after: Duration
+class Breach(_SlaTime):
     do: Literal["approve", "reject", "send_back", "close_case"]
     """On a task only `close_case`; on an approval, the outcome it takes."""
 
@@ -639,13 +694,17 @@ class Breach(_SlaModel):
 class Sla(_SlaModel):
     due: Duration | DueField | None = None
     """A duration from the task's creation, or a date field."""
-    remind: list[Duration] = []
-    """Due-soon reminders: how long before `due` the worker sends each."""
+    remind: list[Duration | Reminder] = []
+    """Reminders the worker sends: a plain duration is how long before `due`."""
     escalate: list[Escalation] = []
     on_breach: Breach | None = None
     count: Literal["calendar", "working"] = "calendar"
     """Issue 257: `working` counts days on the client's working days (`org.calendar`, holidays
     skipped) and is set by the worker; `calendar` counts every hour, as the engine does."""
+
+    @property
+    def reminders(self) -> list[Reminder]:
+        return [Reminder(before=r) if isinstance(r, str) else r for r in self.remind]
 
 
 class ApprovalStatuses(_Model):
@@ -688,6 +747,11 @@ class RegionApprover(_Model):
     `<dept>__L<n>__r_<region>`, that level's members in the case's region."""
 
 
+class RoleApprover(_Model):
+    role: str
+    """Issue 509: a role of `org.roles`; the step goes to `role__<key>`, whoever holds it then."""
+
+
 class RuleApprover(_Model):
     rule: str
     """A `rules` table whose `rule` step runs before the approval (#228)."""
@@ -713,6 +777,8 @@ def _approver_tag(v: Any) -> str | None:
         return "FieldApprover"
     if "rule" in keys:
         return "RuleApprover"
+    if "role" in keys:
+        return "RoleApprover"
     if "department" in keys:
         return "DeptLevel"
     return None
@@ -724,13 +790,15 @@ Approver = Annotated[
     | Annotated[FieldApprover, Tag("FieldApprover")]
     | Annotated[RuleApprover, Tag("RuleApprover")]
     | Annotated[ManagerApprover, Tag("ManagerApprover")]
-    | Annotated[RegionApprover, Tag("RegionApprover")],
+    | Annotated[RegionApprover, Tag("RegionApprover")]
+    | Annotated[RoleApprover, Tag("RoleApprover")],
     Discriminator(
         _approver_tag,
         custom_error_type="approver",
         custom_error_message=(
             "approver must be {department, level}, {relative: initiator, up}, {from_field}, "
-            "{rule, output}, {manager_of, up, fallback} or {department, level, region_from}"
+            "{rule, output}, {manager_of, up, fallback}, {department, level, region_from} "
+            "or {role}"
         ),
     ),
 ]
@@ -1372,10 +1440,10 @@ class Flow(_Model):
     case_code: CaseCode
     start: Start
     stages: list[StageEntry] = Field(min_length=1)
-    repair_by: list[LevelPerformer] | None = None
+    repair_by: list[PolicyPerformer] | None = None
     """Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
-    user in the department of an entry at its level or above. Unset: the top level of the
-    `management` department; without that department, only platform owners."""
+    user in the department of a level entry at its level or above, or a role entry's holders
+    (#511). Unset: only platform owners, through the console; no department name is special."""
     reassign: ReassignPolicy | None = None
     """Who may reassign or delegate this flow's steps (#232). Unset: `level_above`."""
     correct_by: list[PolicyPerformer] | None = None
@@ -1805,11 +1873,11 @@ class Checks(_Model):
 
 
 class WorkflowV1(_Model):
-    """One client's `workflow.json` (the class keeps its v1 name; documents are schema v6)."""
+    """One client's `workflow.json` (the class keeps its v1 name; documents are schema v7)."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, title="WorkflowV1")
 
-    schema_version: Literal[6]
+    schema_version: Literal[7]
     org: Org
     flows: list[Flow] = Field(min_length=1)
     subflows: dict[Id, Subflow] = {}
