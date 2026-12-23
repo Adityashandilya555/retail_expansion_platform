@@ -36,7 +36,20 @@ export type Column<T> = {
   align?: "left" | "right";
 };
 
-type Sort = { key: string; dir: "ascending" | "descending" } | null;
+export type Sort = { key: string; dir: "ascending" | "descending" } | null;
+
+/** `rows` in the order of a sorted column; as they came without one. DataTable sorts with it, and so does a view of
+ * the same rows that isn't a table (case_table's cards). */
+export function sortRows<T>(rows: T[], columns: Column<T>[], sort: Sort): T[] {
+  const value = sort && columns.find((c) => c.key === sort.key)?.sortValue;
+  if (!value) return rows;
+  const factor = sort.dir === "ascending" ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    const x = value(a);
+    const y = value(b);
+    return factor * (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y)));
+  });
+}
 
 /** Rows picked with a checkbox each (S3-56), by `rowKey`; the header's checkbox picks the rows shown. */
 export type Selection = { selected: string[]; onChange: (keys: string[]) => void; label?: (row: unknown) => string };
@@ -80,17 +93,7 @@ export function DataTable<T>({
   // a row opens a page: the old one cross-fades into it
   const open = onRowClick && ((row: T) => transition(() => onRowClick(row)));
 
-  const sorted = useMemo(() => {
-    const column = sort && columns.find((c) => c.key === sort.key);
-    if (!sort || !column?.sortValue) return rows;
-    const value = column.sortValue;
-    const factor = sort.dir === "ascending" ? 1 : -1;
-    return [...rows].sort((a, b) => {
-      const x = value(a);
-      const y = value(b);
-      return factor * (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y)));
-    });
-  }, [rows, columns, sort]);
+  const sorted = useMemo(() => sortRows(rows, columns, sort), [rows, columns, sort]);
 
   const toggle = (key: string) =>
     setSort((s) => (s?.key === key && s.dir === "ascending" ? { key, dir: "descending" } : { key, dir: "ascending" }));

@@ -4389,13 +4389,21 @@ export interface components {
             events: components["schemas"]["EventOut"][];
             /**
              * Fields
-             * @description Start-form values, without fields hidden from the user's level.
+             * @description The case's latest saved values of its start fields and of the fields the live release's
+             *     lists, cards and case headers name (issue 462), without fields hidden from the user's level.
              */
             fields: {
                 [key: string]: unknown;
             };
             /** Flow */
             flow: string;
+            /**
+             * Hidden
+             * @description The fields those pages name that the user may not see on this case, whether or not it has a
+             *     value: show them as hidden, and never search, sort or filter by them.
+             * @default []
+             */
+            hidden: string[];
             /**
              * History
              * @description Committed submissions, oldest first.
@@ -4561,13 +4569,21 @@ export interface components {
             created_at: string;
             /**
              * Fields
-             * @description Start-form values, without fields hidden from the user's level.
+             * @description The case's latest saved values of its start fields and of the fields the live release's
+             *     lists, cards and case headers name (issue 462), without fields hidden from the user's level.
              */
             fields: {
                 [key: string]: unknown;
             };
             /** Flow */
             flow: string;
+            /**
+             * Hidden
+             * @description The fields those pages name that the user may not see on this case, whether or not it has a
+             *     value: show them as hidden, and never search, sort or filter by them.
+             * @default []
+             */
+            hidden: string[];
             /** My Tasks */
             my_tasks: number;
             /**
@@ -8804,6 +8820,11 @@ export interface components {
              * @default []
              */
             statuses: components["schemas"]["UiStatus"][];
+            /**
+             * Step Fields
+             * @default []
+             */
+            step_fields: components["schemas"]["UiField"][];
         };
         /**
          * UiLocale

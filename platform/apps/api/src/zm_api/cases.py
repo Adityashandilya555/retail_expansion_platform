@@ -17,7 +17,7 @@ activity (S2-29, which carries no values); field values hide what the user's lev
 
 import asyncio
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal
@@ -178,7 +178,12 @@ def stage_states(
 
 def start_fields(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[str]:
     """The start form's fields, in layout order."""
-    form = workflow.get("forms", {}).get(flow["start"]["form"], {})
+    return form_fields(workflow, flow["start"]["form"])
+
+
+def form_fields(workflow: Mapping[str, Any], key: str | None) -> list[str]:
+    """A form's fields, in layout order; none for an unknown form."""
+    form = workflow.get("forms", {}).get(key, {})
     out: list[str] = []
     for section in form.get("sections", []):
         for row in section["rows"]:
@@ -206,16 +211,51 @@ def hidden_start_fields(
     return props - set(tasks.visible_form(start_form, levels)["schema"].get("properties", {}))
 
 
-def masked_start_values(
-    start_form: Mapping[str, Any] | None, values: Mapping[str, Any], levels: Mapping[str, int]
-) -> dict[str, Any]:
-    """Start values the user may see: exactly the fields of the start form as `visible_form`
-    shows it to them, so `fields` and `sections` always agree."""
-    if start_form is None:
-        return {}
-    hidden = hidden_start_fields(start_form, levels)
-    props = start_form["schema"].get("properties", {})
-    return {k: v for k, v in values.items() if k in props and k not in hidden}
+PAGE_FIELDS = {
+    "case_table": ("columns", "subtitle_fields", "filters"),
+    "case_header": ("title_field", "fields"),
+}
+"""The blocks that draw a case's row, and their props that name fields (issue 462)."""
+
+
+def page_fields(ui: Mapping[str, Any], workflow: Mapping[str, Any], flow_key: str) -> list[str]:
+    """The fields a release's lists, cards and case headers name for a flow (issue 462), in page
+    order: any field of the flow, not only a start field. Only these travel with a case's row next
+    to its start fields, so a list never carries every answer of 500 cases. The flow of a block is
+    the shell's (cases.tsx `flowOf`): the one it names, else the release's first."""
+    flows = [f["key"] for f in workflow.get("flows", [])]
+    out: dict[str, None] = {}
+    for page in ui.get("pages") or []:
+        for ref in (r for refs in (page.get("regions") or {}).values() for r in refs):
+            props = ref.get("props") or {}
+            named = page.get("flow") if ref["block"] == "case_header" else props.get("flow")
+            if (named if named in flows else next(iter(flows), None)) != flow_key:
+                continue
+            for prop in PAGE_FIELDS.get(ref["block"], ()):
+                found = props.get(prop) or []
+                out |= dict.fromkeys([found] if isinstance(found, str) else found)
+    return [f for f in out if f in workflow.get("fields", {})]  # not a built-in column
+
+
+def row_fields(
+    start_form: Mapping[str, Any] | None,
+    workflow: Mapping[str, Any],
+    levels: Mapping[str, int],
+    paged: Collection[str],
+    newly: Collection[str] = (),
+) -> tuple[set[str], list[str]]:
+    """(the fields a case's row may carry to this user, those of `paged` hidden from them). The
+    first: the start form's and `paged`, without any the start form hides from the user, every
+    form of the case's release hides (`tasks.hidden_fields`) or the active release does (`newly`):
+    the fields `field_history.hidden_for` refuses. The second is told from the rules alone, never
+    from whether the case has a value."""
+    hidden = hidden_start_fields(start_form, levels) | tasks.hidden_fields(workflow, levels)
+    hidden |= set(newly)
+    return (start_props(start_form) | set(paged)) - hidden, sorted(hidden & set(paged))
+
+
+def start_props(start_form: Mapping[str, Any] | None) -> set[str]:
+    return set() if start_form is None else set(start_form["schema"].get("properties", {}))
 
 
 def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
@@ -266,15 +306,22 @@ class CaseRow:
     """The business status (#231): what the flow's `sets_status` last set."""
     on_hold: bool = False
     """Held (issue 220): set while an open case's main instance has `case_on_hold`."""
+    hidden: list[str] = field(default_factory=list)
+    """The fields the pages name that the user may not see on this case (`row_fields`)."""
 
 
-async def _start_values(conn: AsyncConnection, case_ids: Iterable[UUID]) -> dict[UUID, dict]:
+async def _latest_values(
+    conn: AsyncConnection, case_ids: Iterable[UUID], fields: Iterable[str]
+) -> dict[UUID, dict[str, Any]]:
+    """Each case's latest saved value of each of `fields`, whichever form, correction or import
+    saved it (issue 462): one query for every case, over the `case_values_latest` index."""
     rows = await conn.execute(
         text(
-            "select case_id, field, value from app.case_values"
-            " where case_id = any(:ids) and submission_id is null order by id"
+            "select distinct on (case_id, field) case_id, field, value from app.case_values"
+            " where case_id = any(:ids) and field = any(:fields)"
+            " order by case_id, field, at desc, id desc"
         ),
-        {"ids": list(case_ids)},
+        {"ids": list(case_ids), "fields": sorted(set(fields))},
     )
     out: dict[UUID, dict[str, Any]] = {}
     for r in rows:
@@ -346,9 +393,10 @@ async def list_cases(
     status: CaseStatus | None = None,
     status_key: str | None = None,
 ) -> tuple[list[CaseRow], bool]:
-    """Cases, newest first: stages, start values (masked by level) and task counts, and whether
-    more matched than the 500-row cap. `?status=` and the user's scope (#56) are applied before
-    the cap, from the same history requests."""
+    """Cases, newest first: stages, task counts and the latest values, masked by level, of their
+    start fields and of the fields the active release's pages name (issue 462); and whether more
+    matched than the 500-row cap. `?status=` and the user's scope (#56) are applied before the
+    cap, from the same history requests."""
     inbox = await tasks.list_tasks(ctx, user_id, "mine")
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
@@ -379,9 +427,16 @@ async def list_cases(
         versions = {c.release_version for c in cases}
         workflows = await tasks._workflows(conn, versions)
         start_forms = await _start_forms(conn, versions)
-        newly = await tasks.hidden_now(conn, None, me.levels)  # the active release's rules too
+        active = await releases.active_release(conn)
     if not cases:
         return [], False
+    # the active release's rules too, and its pages, whose lists draw these rows
+    newly = tasks.hidden_fields(active.workflow, me.levels) if active is not None else set()
+    carried: dict[tuple[int, str], tuple[set[str], list[str]]] = {}
+    for version, key in {(c.release_version, c.flow) for c in cases}:
+        paged = [] if active is None else page_fields(active.ui, active.workflow, key)
+        start = start_forms.get((version, key))
+        carried[version, key] = row_fields(start, workflows[version], me.levels, paged, newly)
     names = {"case_status", ON_HOLD} | {
         f"{prefix}{s['key']}{suffix}"
         for wf in workflows.values()
@@ -404,7 +459,8 @@ async def list_cases(
     truncated = len(picked) > MAX_CASES
     picked = picked[:MAX_CASES]
     async with ctx.db.connect() as conn:
-        values = await _start_values(conn, [c.id for c in picked])
+        asked = set().union(*(carried[c.release_version, c.flow][0] for c in picked))
+        values = await _latest_values(conn, [c.id for c in picked], asked)
         imported = await stage_imports(conn, [c.id for c in picked])
         ids = [
             tasks.person_ids(workflows[c.release_version].get("fields", {}), values.get(c.id, {}))
@@ -447,15 +503,10 @@ async def list_cases(
         if flow_def is None:
             continue
         variables = history.get(c.process_instance_id, {})
+        may_see, hidden = carried[c.release_version, c.flow]
         shown = tasks.named(
             workflow.get("fields", {}),
-            {
-                k: v
-                for k, v in masked_start_values(
-                    start_forms.get((c.release_version, c.flow)), values.get(c.id, {}), me.levels
-                ).items()
-                if k not in newly
-            },
+            {k: v for k, v in values.get(c.id, {}).items() if k in may_see},
             names,
         )
         out.append(
@@ -479,6 +530,7 @@ async def list_cases(
                 status_key=c.status_key,
                 status_label=c.status_label,
                 on_hold=_held(variables),
+                hidden=hidden,
             )
         )
     return out, truncated
@@ -1348,17 +1400,16 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     async with ctx.db.connect() as conn:
         release = (
             await conn.execute(
-                text("select workflow, forms, active from app.releases where version = :v"),
+                text("select workflow, forms, ui, active from app.releases where version = :v"),
                 {"v": case.release_version},
             )
         ).one()
         newer = (
             await conn.execute(
-                text("select workflow, forms from app.releases where active and version > :v"),
+                text("select workflow, forms, ui from app.releases where active and version > :v"),
                 {"v": case.release_version},
             )
         ).one_or_none()
-        values = (await _start_values(conn, [case.id])).get(case.id, {})
         imported = (await stage_imports(conn, [case.id])).get(case.id)
         # the active release's rules too, from the rows already read: the case's own release when
         # it is the active one, `newer` when one is, else (a rollback) the one fetch
@@ -1370,6 +1421,10 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         else:
             active = await releases.active_release(conn)
         newly = tasks.hidden_fields(active.workflow, me.levels) if active is not None else set()
+        start = release.forms.get(f"start:{case.flow}")
+        paged = [] if active is None else page_fields(active.ui, active.workflow, case.flow)
+        may_see, unseen = row_fields(start, release.workflow, me.levels, paged, newly)
+        values = (await _latest_values(conn, [case.id], may_see)).get(case.id, {})
         defs = release.workflow.get("fields", {})  # the case's release recorded the values
         names = await tasks.names_of(conn, tasks.person_ids(defs, values))
         decisions = (
@@ -1511,12 +1566,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         activities = await with_inner_activities(ctx, activities, uses)
     breaches = await breach_events(ctx, workflow, flow_def, activities)
     key = f"start:{case.flow}"
-    start = forms.get(key)
-    shown = tasks.named(
-        defs,
-        {k: v for k, v in masked_start_values(start, values, me.levels).items() if k not in newly},
-        names,
-    )
+    shown = tasks.named(defs, values, names)
     # the active release's start form when it is newer than the case's own (an older one, after
     # a rollback, lacks fields the case has) and still has the flow; else the case's own
     now = newer if newer is not None and key in newer.forms else release
@@ -1537,6 +1587,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         status_key=case.status_key,
         status_label=case.status_label,
         on_hold=_held(variables),
+        hidden=unseen,
     )
 
     def controlled(kind: case_controls.Control) -> bool:
@@ -1608,7 +1659,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             # `newly` also when `now` is the case's own release: a field the active release hides is
             # dropped from the layout, not drawn blank
             tasks.visible_form(now.forms[key], me.levels, newly),
-            shown,
+            {k: v for k, v in shown.items() if k in start_props(start)},
             now.workflow.get("fields", {}),
             workflow.get("fields", {}),
             release_properties(forms),

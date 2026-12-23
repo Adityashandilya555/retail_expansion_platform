@@ -1,20 +1,23 @@
-import { Badge, Button, Group, Paper, SimpleGrid, Stack, Text } from "@mantine/core";
-import { StageTracker } from "@zm/ui";
+import { Badge, Button, Group, Paper, Select, SimpleGrid, Stack, Text } from "@mantine/core";
+import { sortRows, StageTracker, type Column, type Sort } from "@zm/ui";
+import { useState } from "react";
 import { useNavigate } from "react-router";
-import { CaseStatus, currentStage, Failed, Loading, shortName, startFieldText, trackerStages, type CaseRow, type FlowOf } from "../../src/cases";
+import { CaseStatus, currentStage, Failed, fieldOf, isHidden, Loading, shortName, startFieldText, trackerStages, type CaseRow, type FlowOf } from "../../src/cases";
 
 type Flow = NonNullable<FlowOf>;
 
 const casePath = (code: string) => `/app/cases/${encodeURIComponent(code)}`;
 
 /** One case as a card (case_table `view: cards`, S3-40): its code, title, subtitle, where it is,
- * the stage strip, and History and Open. */
-function CaseCard({ c, flow, subtitleFields }: { c: CaseRow; flow: Flow; subtitleFields: string[] }) {
+ * the stage strip, the page's other columns by name (`details`, issue 462), and History and Open. */
+function CaseCard({ c, flow, subtitleFields, details }: { c: CaseRow; flow: Flow; subtitleFields: string[]; details: Column<CaseRow>[] }) {
   const navigate = useNavigate();
   const subtitle = subtitleFields
-    .filter((key) => c.fields[key] !== null && c.fields[key] !== undefined && c.fields[key] !== "")
-    .map((key) => startFieldText(flow, key, c.fields[key]))
+    .filter((key) => isHidden(c, key) || (c.fields[key] !== null && c.fields[key] !== undefined && c.fields[key] !== ""))
+    .map((key) => (isHidden(c, key) ? `${fieldOf(flow, key)?.label ?? key}: Hidden` : startFieldText(flow, key, c.fields[key])))
     .join(" · ");
+  // the field that names the case (a "Site name" column) is already the card's title
+  const lines = details.filter((d) => startFieldText(flow, d.key, c.fields[d.key]) !== c.title);
   const at = currentStage(c.stages);
   const n = flow.stages.findIndex((s) => s.key === at?.key) + 1;
   return (
@@ -47,6 +50,20 @@ function CaseCard({ c, flow, subtitleFields }: { c: CaseRow; flow: Flow; subtitl
           </Group>
           <StageTracker compact stages={trackerStages(c.stages, flow)} label={`${c.code} stages`} />
         </div>
+        {lines.length > 0 && (
+          <Stack component="dl" gap={4} m={0}>
+            {lines.map((d) => (
+              <Group key={d.key} justify="space-between" wrap="nowrap" gap="xs">
+                <Text component="dt" size="sm" c="dimmed">
+                  {d.header}
+                </Text>
+                <Text component="dd" size="sm" m={0} ta="right" style={{ overflowWrap: "anywhere" }}>
+                  {d.render?.(c)}
+                </Text>
+              </Group>
+            ))}
+          </Stack>
+        )}
         <Group justify="flex-end" gap="xs">
           <Button size="xs" variant="subtle" onClick={() => navigate(`${casePath(c.code)}?tab=activity`)} aria-label={`History of ${c.code}`}>
             History
@@ -60,11 +77,14 @@ function CaseCard({ c, flow, subtitleFields }: { c: CaseRow; flow: Flow; subtitl
   );
 }
 
-/** The cases as cards, with case_table's loading, error and empty states. */
+/** The cases as cards, with case_table's loading, error and empty states, sorted by any of its columns ("Sort by", as
+ * a table's headers do; newest first until one is picked). */
 export function CaseCards({
   rows,
   flow,
   subtitleFields,
+  columns,
+  details,
   loading,
   error,
   onRetry,
@@ -73,11 +93,14 @@ export function CaseCards({
   rows: CaseRow[];
   flow: Flow;
   subtitleFields: string[];
+  columns: Column<CaseRow>[];
+  details: Column<CaseRow>[];
   loading: boolean;
   error: string | null;
   onRetry: () => void;
   emptyText: string;
 }) {
+  const [sort, setSort] = useState<Sort>(null);
   if (error) return <Failed message={error} onRetry={onRetry} />;
   if (loading) return <Loading />;
   if (rows.length === 0)
@@ -87,10 +110,28 @@ export function CaseCards({
       </Text>
     );
   return (
-    <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
-      {rows.map((c) => (
-        <CaseCard key={c.code} c={c} flow={flow} subtitleFields={subtitleFields} />
-      ))}
-    </SimpleGrid>
+    <Stack gap="sm">
+      <Group gap="xs" align="flex-end">
+        <Select
+          label="Sort by"
+          placeholder="Newest first"
+          data={columns.filter((x) => x.sortValue).map((x) => ({ value: x.key, label: x.header }))}
+          value={sort?.key ?? null}
+          onChange={(key) => setSort(key ? { key, dir: sort?.dir ?? "ascending" } : null)}
+          clearable
+          w={180}
+        />
+        {sort && (
+          <Button variant="default" onClick={() => setSort({ ...sort, dir: sort.dir === "ascending" ? "descending" : "ascending" })}>
+            {sort.dir === "ascending" ? "Ascending" : "Descending"}
+          </Button>
+        )}
+      </Group>
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="sm">
+        {sortRows(rows, columns, sort).map((c) => (
+          <CaseCard key={c.code} c={c} flow={flow} subtitleFields={subtitleFields} details={details} />
+        ))}
+      </SimpleGrid>
+    </Stack>
   );
 }

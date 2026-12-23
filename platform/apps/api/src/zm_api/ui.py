@@ -17,7 +17,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from zm_api import preview, releases, tasks
+from zm_api import cases, preview, releases, tasks
 from zm_api.brand import SESSION_TTL, BrandOut, brand_out
 from zm_api.context import ClientCtx, Preview, Viewer, client_router
 from zm_api.errors import Forbidden, NotFound
@@ -111,6 +111,10 @@ class UiFlow(BaseModel):
     stages: list[UiStage]
     start_fields: list[UiField]
     """The start form's fields in form order, so blocks can label and order case columns."""
+    step_fields: list[UiField] = []
+    """The other fields the release's lists, cards and case headers name for the flow (issue 462):
+    those a later step fills. A viewer who may not see one still gets its label (the column reads
+    Hidden); its values are masked per case."""
     start_form: FormOut | None
     """The start form as `POST /app/cases` validates it for this user, without sections hidden
     from their level; null when they may not start the flow."""
@@ -130,23 +134,34 @@ class AppUi(BaseModel):
     locale: UiLocale
 
 
+def ui_field(wf: WorkflowV1, key: str) -> UiField:
+    f = wf.fields[key]
+    return UiField(
+        key=key,
+        label=f.label,
+        type=f.type,
+        options=None
+        if f.options is None
+        else [UiOption(id=o.id, label=o.label) for o in f.options],
+        unit=f.unit,
+    )
+
+
 def form_fields(wf: WorkflowV1, form: str) -> list[UiField]:
     """A form's fields in form order."""
     return [
-        UiField(
-            key=c.field,
-            label=f.label,
-            type=f.type,
-            options=None
-            if f.options is None
-            else [UiOption(id=o.id, label=o.label) for o in f.options],
-            unit=f.unit,
-        )
+        ui_field(wf, c.field)
         for section in wf.forms[form].sections
         for row in section.rows
         for c in row
-        for f in [wf.fields[c.field]]
     ]
+
+
+def step_fields(wf: WorkflowV1, release: ReleaseRow, flow: Any) -> list[UiField]:
+    """The fields the release's pages name for `flow` that its start form doesn't have."""
+    start = {f.key for f in form_fields(wf, flow.start.form)}
+    named = cases.page_fields(release.ui, release.workflow, flow.key)
+    return [ui_field(wf, k) for k in named if k not in start]
 
 
 def document_fields(wf: WorkflowV1, flow: Any, hidden: set[str]) -> list[UiField]:
@@ -254,6 +269,7 @@ def visible_ui(
             case_code=f.case_code.pattern,
             stages=ui_stages(release.workflow, flows_raw[f.key]),
             start_fields=form_fields(wf, f.start.form),
+            step_fields=step_fields(wf, release, f),
             start_form=start_form(release, f.key, levels, groups),
             document_fields=document_fields(wf, f, hidden),
             statuses=[UiStatus(key=x.key, label=x.label) for x in f.statuses],

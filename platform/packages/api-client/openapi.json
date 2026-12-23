@@ -1450,13 +1450,22 @@
           },
           "fields": {
             "additionalProperties": true,
-            "description": "Start-form values, without fields hidden from the user's level.",
+            "description": "The case's latest saved values of its start fields and of the fields the live release's\nlists, cards and case headers name (issue 462), without fields hidden from the user's level.",
             "title": "Fields",
             "type": "object"
           },
           "flow": {
             "title": "Flow",
             "type": "string"
+          },
+          "hidden": {
+            "default": [],
+            "description": "The fields those pages name that the user may not see on this case, whether or not it has a\nvalue: show them as hidden, and never search, sort or filter by them.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Hidden",
+            "type": "array"
           },
           "history": {
             "description": "Committed submissions, oldest first.",
@@ -1768,13 +1777,22 @@
           },
           "fields": {
             "additionalProperties": true,
-            "description": "Start-form values, without fields hidden from the user's level.",
+            "description": "The case's latest saved values of its start fields and of the fields the live release's\nlists, cards and case headers name (issue 462), without fields hidden from the user's level.",
             "title": "Fields",
             "type": "object"
           },
           "flow": {
             "title": "Flow",
             "type": "string"
+          },
+          "hidden": {
+            "default": [],
+            "description": "The fields those pages name that the user may not see on this case, whether or not it has a\nvalue: show them as hidden, and never search, sort or filter by them.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Hidden",
+            "type": "array"
           },
           "my_tasks": {
             "title": "My Tasks",
@@ -12226,6 +12244,14 @@
               "$ref": "#/components/schemas/UiStatus"
             },
             "title": "Statuses",
+            "type": "array"
+          },
+          "step_fields": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/UiField"
+            },
+            "title": "Step Fields",
             "type": "array"
           }
         },
