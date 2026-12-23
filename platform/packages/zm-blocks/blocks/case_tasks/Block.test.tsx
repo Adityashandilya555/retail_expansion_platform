@@ -428,6 +428,30 @@ test("issue 499: a refusal names the step that can't move, and the dialog stays"
   expect(within(dialog).getByRole<HTMLInputElement>("checkbox", { name: /2D layout/ }).checked).toBe(true);
 });
 
+test("issue 499: a ticked step finished meanwhile is left out of the next try", async () => {
+  const sent: unknown[] = [];
+  const gone = () => sent.length > 0;
+  drawPicking(
+    (body) => {
+      sent.push(body);
+      return sent.length === 1 ? problem(404) : { task_id: "t-r", assignee: "u-ravi", assignee_name: "Ravi Kumar", moved: ["t-r", "t-x"], not_moved: [] };
+    },
+    () => (gone() ? TEAM.filter((t) => t.id !== "t-2d") : TEAM),
+  );
+  const user = userEvent.setup();
+  const dialog = await pickRavi(user);
+  await user.click(within(dialog).getByRole("checkbox", { name: /2D layout/ }));
+  await user.click(within(dialog).getByRole("checkbox", { name: /MX-0002/ }));
+  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await waitFor(() => expect(within(dialog).queryByRole("checkbox", { name: /2D layout/ })).toBeNull());
+  await user.click(within(dialog).getByRole("button", { name: "Reassign" }));
+  await waitFor(() => expect(sent).toHaveLength(2));
+  expect(sent).toEqual([
+    { user_id: "u-ravi", task_ids: ["t-2d", "t-x"] },
+    { user_id: "u-ravi", task_ids: ["t-x"] },
+  ]);
+});
+
 test("a step the user can't reassign shows no Reassign", async () => {
   drawPage(tasksPage, { path: `${PATH}?tab=tasks`, routes: { "GET /app/cases/MX-0001": () => sampleCase() } });
   await screen.findByText("Fill DD checklist");

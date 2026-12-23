@@ -17,7 +17,7 @@ export function ReassignForm({ task, busy, setBusy, done }: StepForm) {
   const api = useBlocksApi();
   const [picked, setPicked] = useState<string | null>(null);
   const [reason, setReason] = useState("");
-  const [steps, setSteps] = useState([task.id]);
+  const [picks, setPicks] = useState([task.id]);
   const [later, setLater] = useState(false);
   const people = useQuery({
     queryKey: ["app", "task", task.id, "assignee-candidates"],
@@ -39,6 +39,7 @@ export function ReassignForm({ task, busy, setBusy, done }: StepForm) {
   // the same holder's first, otherwise in the server's order (most urgent first)
   const theirs = (t: { assignee?: string | null }) => Number(t.assignee === task.assignee);
   const others = (team.data ?? []).filter((t) => t.id !== task.id).sort((a, b) => theirs(b) - theirs(a));
+  const steps = picks.filter((id) => id === task.id || others.some((t) => t.id === id)); // not one finished since it was ticked
   if (people.isError) return <Failed message={people.error.message} onRetry={() => void people.refetch()} />;
   const found = people.data;
   const reasoned = !found?.reason_required || reason.trim() !== "";
@@ -57,6 +58,7 @@ export function ReassignForm({ task, busy, setBusy, done }: StepForm) {
       if (!data) {
         // of several, the detail names each step that can't move
         notifyError((more.length === 0 && error?.errors?.[0]?.message) || (error?.detail ?? "Couldn't reassign this step."));
+        await team.refetch(); // a step that is gone leaves the list, so the next try can go through
         return;
       }
       const what = data.moved.length > 1 ? `${data.moved.length} steps are` : `${task.name} is`;
@@ -72,7 +74,7 @@ export function ReassignForm({ task, busy, setBusy, done }: StepForm) {
       {found?.holder_name && <Text size="sm">Now with {found.holder_name}.</Text>}
       {team.isError && <Failed message={team.error.message} onRetry={() => void team.refetch()} />}
       {others.length > 0 && (
-        <Checkbox.Group label="Steps to move" description={steps.length >= MAX ? `${MAX} at most at once` : undefined} value={steps} onChange={setSteps}>
+        <Checkbox.Group label="Steps to move" description={steps.length >= MAX ? `${MAX} at most at once` : undefined} value={steps} onChange={setPicks}>
           <Stack gap="xs" mah={200} style={{ overflowY: "auto" }}>
             <Checkbox value={task.id} label={task.name} disabled />
             {others.map((t) => (
