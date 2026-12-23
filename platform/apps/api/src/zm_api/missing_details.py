@@ -293,7 +293,7 @@ async def open_requests(conn: AsyncConnection, release: ReleaseRow, found: Seque
 
 _OPEN = (
     "select d.id, d.case_id, d.flow, d.step, d.fields, d.release_version, d.status, d.assignee,"
-    " d.reason, d.created_at, d.done_by, c.code, c.created_by, c.archived_at"
+    " d.reason, d.created_at, d.done_by, c.code, c.created_by"
     " from app.missing_details d"
     " join app.cases c on c.id = d.case_id"
 )
@@ -501,21 +501,16 @@ def _not_open(status: str) -> Conflict:
     return Conflict("These details were waived" if status == "waived" else "Already filled in")
 
 
-def _not_archived(r: Row[Any]) -> None:
-    if r.archived_at is not None:
-        raise Conflict(tasks.ARCHIVED)
-
-
 async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping[str, Any]) -> None:
     """Fill the request in: 404 as `_load`, 409 once it isn't open, 422 for what its form refuses.
     An engine or write failure changes nothing (the variables are put back)."""
     found = await _load(ctx, user_id, md_id)
     r, form, workflow = found.row, found.form, found.live.workflow
-    _not_archived(r)
     if r.status != "open":
         raise _not_open(r.status)
     async with ctx.db.connect() as conn:
         case = (await tasks._cases_by_code(conn, [r.code]))[r.code]
+        tasks.refuse_archived(case)
         mine = (
             await conn.execute(
                 text("select workflow, routing_vars from app.releases where version = :v"),
@@ -547,6 +542,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
     done = corrections._Done()
     try:
         async with uniques.said(ctx, user_id, merged), ctx.db.begin() as conn:
+            await tasks.hold_unarchived(conn, case.id)
             status = (
                 await conn.execute(
                     text("select status from app.missing_details where id = :id for update"),
@@ -600,8 +596,8 @@ async def people(
 async def waive(ctx: ClientContext, user_id: UUID, md_id: UUID, reason: str) -> None:
     """The client admin waives it for this site, with a reason: it no longer blocks anything."""
     found = await _load(ctx, user_id, md_id, admin_only=True)
-    _not_archived(found.row)
     async with ctx.db.begin() as conn:
+        await tasks.hold_unarchived(conn, found.row.case_id)
         status = (
             await conn.execute(
                 text(
@@ -619,8 +615,8 @@ async def waive(ctx: ClientContext, user_id: UUID, md_id: UUID, reason: str) -> 
 async def give(ctx: ClientContext, user_id: UUID, md_id: UUID, to: UUID) -> None:
     """The client admin asks one active person instead of the step's performer."""
     found = await _load(ctx, user_id, md_id, admin_only=True)
-    _not_archived(found.row)
     async with ctx.db.begin() as conn:
+        await tasks.hold_unarchived(conn, found.row.case_id)
         active = (
             await conn.execute(
                 text("select status = 'active' and not is_system from app.users where id = :u"),

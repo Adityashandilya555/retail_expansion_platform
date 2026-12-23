@@ -12,12 +12,14 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from zm_api import hooks, tasks, uniques
 from zm_api.context import ClientContext
@@ -507,6 +509,17 @@ def test_an_event_with_a_number_in_use_is_kept_for_review(world: World) -> None:
 # --- publishing a rule ---------------------------------------------------------------------------
 
 
+def keep(world: World, rule: str, groups: list[list[str]]) -> Any:
+    """The owner decides to publish with these clashes as they are."""
+
+    async def go(ctx: ClientContext, _: Stack) -> Any:
+        owner: Any = SimpleNamespace(owner_id=uuid.uuid4())
+        body = uniques.UniqueDecisionIn(groups=groups)
+        return await uniques.keep_unique_clashes(world.client_id, rule, body, ctx, owner)
+
+    return world.run(go)
+
+
 def test_publishing_over_clashes_waits_for_the_owner(world: World) -> None:
     world.publish([])
     one, two = world.start(ca_code="Z-1")["code"], world.start(ca_code="z1")["code"]
@@ -514,24 +527,17 @@ def test_publishing_over_clashes_waits_for_the_owner(world: World) -> None:
         world.publish([RULES[0]])
     assert e.value.errors and f"{one} and {two}" in e.value.errors[0].message
 
-    async def decide(ctx: ClientContext, groups: list[list[str]]) -> Any:
-        from types import SimpleNamespace
-
-        owner: Any = SimpleNamespace(owner_id=uuid.uuid4())
-        body = uniques.UniqueDecisionIn(groups=groups)
-        return await uniques.keep_unique_clashes(world.client_id, "launch.ca", body, ctx, owner)
-
     [asked] = world.run(lambda ctx, _: uniques.listed(ctx))
     assert (asked.label, asked.groups, asked.decided) == ("CA code", [[one, two]], False)
     with pytest.raises(Conflict):
-        world.run(lambda ctx, _: decide(ctx, [[one, "UQ-9999"]]))
-    [kept] = world.run(lambda ctx, _: decide(ctx, asked.groups))
+        keep(world, "launch.ca", [[one, "UQ-9999"]])
+    [kept] = keep(world, "launch.ca", asked.groups)
     assert kept.decided
     # a clash nobody has seen asks again
     three = world.start(ca_code="Z 1")["code"]
     with pytest.raises(UnprocessableContent):
         world.publish([RULES[0]])
-    world.run(lambda ctx, _: decide(ctx, [[one, two, three]]))
+    keep(world, "launch.ca", [[one, two, three]])
     done = world.publish([RULES[0]])
     assert any("no other case can take it" in w for w in done.warnings)
     assert [holds(c, "ca") for c in (one, two, three)] == [
@@ -633,6 +639,31 @@ def test_a_publish_keeps_what_a_waiting_step_reserved(world: World) -> None:
     world.start(422, ca_code="p-1")
     end(world, sub, "commit")
     assert holds(code, "ca") == [False]
+
+
+def test_a_publish_keeps_which_approval_accepted_a_clash(world: World) -> None:
+    """The engine then refuses that approval: the next approver is asked for a reason again."""
+    one, two = world.start()["code"], world.start()["code"]
+    end(world, reserve(world, one, {"gstin": "29ABC"}), "commit")
+    end(world, reserve(world, two, {"gstin": "29ABC"}), "commit")
+    approval = waiting(two, {})
+
+    async def accept(ctx: ClientContext, _: Stack) -> None:
+        async with ctx.db.begin() as conn:
+            ids = [r[0] for r in await conn.execute(text("select id from app.unique_values"))]
+            await uniques.accept(conn, ids, world.users["head"], "Two shops", approval)
+
+    world.run(accept)
+    [rule] = [r for r in RULES if r["key"] == "gstin"]
+    counts = [rule | {"counts": ["open", "completed"]}]
+    with pytest.raises(UnprocessableContent):
+        world.publish(counts)
+    keep(world, "launch.gstin", [[one, two]])
+    world.publish(counts)
+    accepted = "select count(*) from app.unique_values where accepted_at is not null"
+    assert vault_sql("qsr", accepted) == [(2,)]
+    end(world, approval, "fail")
+    assert vault_sql("qsr", accepted) == [(0,)]
 
 
 def test_a_rule_published_while_a_step_is_submitted_binds_it(

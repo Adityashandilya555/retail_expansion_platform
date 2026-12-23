@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from zm_schema import WorkflowV1, coverage
-from zm_schema.coverage import Gap
+from zm_schema.coverage import Gap, reaches_nobody
 from zm_schema.models import Checks
 
 TEMPLATES = Path(__file__).resolve().parents[2] / "templates"
@@ -348,6 +348,61 @@ def test_a_flow_key_that_isnt_a_string_has_no_pages() -> None:
 
 
 # --- #353: phases ------------------------------------------------------------------------------
+
+
+def test_who_a_case_that_skips_stages_would_reach() -> None:
+    """Issue 526: a step's field is there when the case holds it or a step still ahead asks."""
+    doc = template("blank")
+    dept = doc["org"]["departments"][0]
+    me = {"department": dept["key"], "level": dept["levels"][0]["n"]}
+    people = ("lead", "boss", "helper")
+    doc["fields"] |= {k: {"type": "user", "label": k.title()} for k in people}
+    doc["forms"] |= {
+        k: {"sections": [{"key": "s", "title": "S", "rows": [[{"field": k}]]}]} for k in people
+    }
+
+    def task(tid: str, form: str | None = None, **more: Any) -> dict[str, Any]:
+        out = {"id": tid, "name": tid.title(), "performer": me, **more}
+        return out | ({"form": form} if form else {})
+
+    def stage(key: str, *tasks: Any, after: Sequence[str] = ()) -> dict[str, Any]:
+        base = {"key": key, "name": key, "department": dept["key"], "after": list(after)}
+        return {**base, "tasks": list(tasks)}
+
+    by = {k: {"performer": {"from_field": k}} for k in people}
+    approval = {"chain": [{"approver": {"from_field": "boss"}}]}
+    lanes = [[task("ask_boss", "boss")], [task("helped", **by["helper"])]]
+    doc["subflows"] = {"sub": {"name": "Sub", "stages": [stage("inner", task("do", **by["lead"]))]}}
+    doc["flows"][0]["stages"] = [
+        stage("one", task("ask_lead", "lead"), task("ask_helper", "helper")),
+        stage("two", {"key": "both", "lanes": lanes}, task("sign", approval=approval))
+        | {"after": ["one"]},
+        {"key": "three", "use": "sub", "after": ["two"]},
+    ]
+    WorkflowV1.model_validate(doc)
+    key = doc["flows"][0]["key"]
+    assert reaches_nobody(doc, key, [], []) == []
+    assert reaches_nobody(doc, key, ["one"], []) == [("Helped", "helper"), ("Do", "lead")]
+    assert reaches_nobody(doc, key, ["one"], ["lead", "helper"]) == []
+    assert reaches_nobody(doc, key, ["one", "two"], []) == [("Do", "lead")]
+    assert reaches_nobody(doc, key, ["one", "two", "three"], []) == []
+    # a step done per item, one a watch adds, and one that cleans up after a stage behind it
+    doc["fields"]["helpers"] = {"type": "user", "label": "Helpers", "multiple": True}
+    doc["fields"]["fee"] = {"type": "number", "label": "Fee"}
+    one, two, _ = doc["flows"][0]["stages"]
+    refund = task("refund", **by["boss"])
+    each = {"key": "each", "for_each": "helpers", "steps": [task("ring", **by["lead"])]}
+    alert = {"add_step": task("warn", **by["helper"])}
+    watch = {"key": "dear", "when": {"field": "fee", "op": "gt", "value": 5}, "then": alert}
+    many = {**two, "tasks": [each], "watch": [watch]}
+    doc["flows"][0]["stages"] = [{**one, "cleanup": [refund]}, many]
+    lost = [("Ring", "lead"), ("Warn", "helper"), ("Refund", "boss")]
+    assert sorted(reaches_nobody(doc, key, ["one"], [])) == sorted(lost)
+    assert reaches_nobody(doc, key, ["one"], people) == []
+    doc["flows"][0]["stages"] = [one, two]
+    # an approver its own task's form names is known by then
+    doc["flows"][0]["stages"][1]["tasks"] = [task("sign", "boss", approval=approval)]
+    assert reaches_nobody(doc, key, ["one"], ["lead"]) == []
 
 
 def test_every_rule_and_brief_part_has_one_phase() -> None:

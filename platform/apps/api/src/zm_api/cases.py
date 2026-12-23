@@ -392,7 +392,9 @@ async def list_cases(
     more matched than the 500-row cap. `?status=` and the user's scope (#56) are applied before
     the cap, from the same history requests. `archived`: the archived ones instead (issue 555),
     last archived first; else none of them. `junked`, with `archived`: those in Junk (issue 556),
-    else the archived ones that aren't. `among`: only the cases with these codes."""
+    last moved there first, else the archived ones that aren't. `among`: only the cases with these
+    codes."""
+    latest = "junked_at desc, " if junked else "archived_at desc, " if archived else ""
     inbox = await tasks.list_tasks(ctx, user_id, "mine", archived=archived)
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
@@ -418,8 +420,7 @@ async def list_cases(
                         + ("" if among is None else " and code = any(:among)")
                         # a restricted scope is a list of codes: filtered here, under the cap
                         + ("" if who.scope == "all" else " and code = any(:seen)")
-                        + (" order by archived_at desc," if archived else " order by")
-                        + " created_at desc, code desc"
+                        + f" order by {latest}created_at desc, code desc"
                         + ("" if status else " limit :n")
                     ),
                     # one more tells a cut-off list

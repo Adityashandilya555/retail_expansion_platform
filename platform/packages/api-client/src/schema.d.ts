@@ -1628,7 +1628,8 @@ export interface paths {
         };
         /**
          * Get Junk
-         * @description The cases in Junk the user may see, last moved first, and what the user may do with each.
+         * @description The cases in Junk the user may see, last moved first, and what the user may do with each, at
+         *     most 500: `before` (the last one's `junked_at`) gives the next ones.
          */
         get: operations["get_junk_app_junk_get"];
         put?: never;
@@ -13529,7 +13530,9 @@ export interface operations {
     };
     get_junk_app_junk_get: {
         parameters: {
-            query?: never;
+            query?: {
+                before?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -13539,7 +13542,7 @@ export interface operations {
             /** @description Successful Response */
             200: {
                 headers: {
-                    /** @description `true`: more than 500 are in Junk. */
+                    /** @description `true`: there are older ones; ask again with `before`. */
                     "X-Truncated"?: unknown;
                     [name: string]: unknown;
                 };
