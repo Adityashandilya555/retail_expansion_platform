@@ -200,7 +200,7 @@ def test_a_task_inside_a_for_each_is_named_with_its_item() -> None:
     }
     assert tasks.for_each_field(wf, tid) == "stores"
     assert tasks.for_each_field(wf, f"{tid}__appr_bd_L2") == "stores"  # its approval too
-    case = SimpleNamespace(id=uuid.uuid4(), release_version=7)
+    case = SimpleNamespace(id=uuid.uuid4(), release_version=7, archived_at=None)
 
     class Engine:
         async def task_variable(self, task_id: str, name: str) -> int:
@@ -265,7 +265,11 @@ def test_only_a_sequential_blocks_tasks_are_labelled_with_their_place(
         {"key": "b", "for_each": "stores", "steps": [second]},
     ]
     case = SimpleNamespace(
-        id=uuid.uuid4(), code="C-1", flow=wf["flows"][0]["key"], release_version=7
+        id=uuid.uuid4(),
+        code="C-1",
+        flow=wf["flows"][0]["key"],
+        release_version=7,
+        archived_at=None,
     )
     seen: list[Any] = []
 

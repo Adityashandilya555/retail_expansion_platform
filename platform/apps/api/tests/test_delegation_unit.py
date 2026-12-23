@@ -244,7 +244,9 @@ def test_a_taken_step_reads_with_a_and_b_cannot_submit(
             "created": "2026-12-01T09:00:00.000+0000",
         },
     ]
-    case = SimpleNamespace(id=uuid.uuid4(), code="SP-0001", flow="spend", release_version=1)
+    case = SimpleNamespace(
+        id=uuid.uuid4(), code="SP-0001", flow="spend", release_version=1, archived_at=None
+    )
 
     async def instances(ids: Any) -> list[dict]:
         return [{"id": "p1", "businessKey": "SP-0001"}]

@@ -5,7 +5,7 @@
 import { Alert, Anchor, Button, Group, Modal, Select, Stack, Text, Textarea, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
-import { fileApi, peopleLoader } from "@zm/blocks";
+import { fileApi, peopleLoader, uniqueChecker } from "@zm/blocks";
 import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
 import { notifyError, notifyInfo, PageHeader, StatusPill, TONE_COLORS } from "@zm/ui";
 import { useMemo, useState } from "react";
@@ -30,8 +30,8 @@ export default function MissingDetailsPage() {
     queryFn: () => must(api.GET("/app/missing-details/{md_id}", { params: { path: { md_id: id } } })),
   });
   const files = useMemo(() => fileApi(api, { missing_details: id }), [id]);
-  const flow = found.data?.flow;
-  const loadPeople = useMemo(() => (flow ? peopleLoader(api, { flow }) : undefined), [flow]);
+  const checkUnique = useMemo(() => uniqueChecker(api, { missing_details: id }), [id]);
+  const loadPeople = useMemo(() => peopleLoader(api, { missing_details: id }), [id]);
   if (found.isPending) return null;
   if (found.isError) return <Alert title="These details aren't asked of you.">They may have been filled in already, or given to someone else.</Alert>;
   const r = found.data;
@@ -59,7 +59,7 @@ export default function MissingDetailsPage() {
         </Anchor>
       </Group>
       {r.status === "open" ? (
-        <ZmForm key={r.id} schema={r.form.schema as FormSchema} layout={r.form.layout as ZmFormProps["layout"]} onSubmit={submit} files={files} loadPeople={loadPeople} submitLabel="Save details" />
+        <ZmForm key={r.id} schema={r.form.schema as FormSchema} layout={r.form.layout as ZmFormProps["layout"]} onSubmit={submit} files={files} loadPeople={loadPeople} checkUnique={checkUnique} submitLabel="Save details" />
       ) : (
         <Alert title={r.status === "done" ? "Already filled in" : "Waived for this site"}>{r.reason ?? "Nothing more is needed here."}</Alert>
       )}

@@ -41,7 +41,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases, secrets, tasks
+from zm_api import releases, secrets, tasks, uniques
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import (
@@ -227,11 +227,13 @@ async def deliver(
     values: Mapping[str, Any],
     by: UUID,
     source: str,
+    who: UUID | None = None,
 ) -> UUID | None:
     """Save `values` as `by`'s submission for the event, then correlate its message to the case.
-    The submission id, or None when nothing waited (the submission is gone again)."""
+    The submission id, or None when nothing waited (the submission is gone again). 422 when
+    another case holds a unique value (#481); `who`: the person told, None for the system."""
     key = f"event:{event_key}"
-    async with ctx.db.begin() as conn:
+    async with uniques.said(ctx, who, values), ctx.db.begin() as conn:
         submission = await tasks.save_step(
             conn, case, key=key, source=source, form_key=key, values=values, by=by
         )
@@ -247,6 +249,7 @@ async def deliver(
         return submission
     async with ctx.db.begin() as conn:  # its values go with it
         await conn.execute(text("delete from app.submissions where id = :s"), {"s": submission})
+        await uniques.settle(conn, case.id)  # it holds its earlier values again
     return None
 
 
@@ -284,7 +287,9 @@ async def settle(
         held = case is not None and await _held(conn, case.id)
         workflow = await _case_workflow(conn, case) if case is not None else {}
     took, reason = None, "No case has that code"
-    if case is not None and held:
+    if case is not None and case.archived_at is not None:
+        reason = tasks.ARCHIVED  # kept in the inbox, for after the restore
+    elif case is not None and held:
         reason = HELD  # its instances are suspended: nothing of it waits until it resumes
     elif case is not None:
         ev = event_def(workflow, event_key)  # the case's own release, which may be older
@@ -297,8 +302,11 @@ async def settle(
             async with ctx.db.connect() as conn:
                 system = await _system_user(conn)
             source = f"event:{event_key}:{row}:{uuid4().hex[:8]}"
-            took = await deliver(ctx, case, event_key, fit, system, source)
-            reason = None if took else NOTHING_WAITS
+            try:
+                took = await deliver(ctx, case, event_key, fit, system, source)
+                reason = None if took else NOTHING_WAITS
+            except uniques.UniqueRefused as e:  # kept for review: someone must settle who has it
+                reason = e.detail
     async with ctx.db.begin() as conn:
         await conn.execute(
             text(
@@ -418,8 +426,10 @@ async def mark_received(
         raise NotFound("The case doesn't wait for that event")
     if not admin and not departments & set(me.levels):
         raise Forbidden("You can't mark this event received")
+    tasks.refuse_archived(case)
     values = check_values(workflow, ev, body.values)
-    if not await deliver(ctx, case, event_key, values, user_id, f"event:{event_key}:{uuid4()}"):
+    source = f"event:{event_key}:{uuid4()}"
+    if not await deliver(ctx, case, event_key, values, user_id, source, user_id):
         raise Conflict(NOTHING_WAITS)
     return ReceivedOut(code=code, event=event_key)
 

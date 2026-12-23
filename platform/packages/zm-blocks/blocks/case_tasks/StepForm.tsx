@@ -13,7 +13,7 @@ type Draft = NonNullable<TaskDetail["draft"]>;
 /** Characters of a save the browser may finish after the page is gone: it allows 64 KiB in all, and one can take 3 bytes. */
 const KEEPALIVE_MAX = 20_000;
 
-export type StepFormProps = Pick<ZmFormProps, "caseLabel" | "caseData" | "files" | "loadPeople" | "loadPicks"> & {
+export type StepFormProps = Pick<ZmFormProps, "caseLabel" | "caseData" | "files" | "loadPeople" | "loadPicks" | "checkUnique"> & {
   detail: TaskDetail;
   /** Resolves with the API's 422 errors; false when the step wasn't submitted for another reason. */
   onSubmit: (...args: Parameters<ZmFormProps["onSubmit"]>) => Promise<Exclude<Awaited<ReturnType<ZmFormProps["onSubmit"]>>, void> | false | undefined>;

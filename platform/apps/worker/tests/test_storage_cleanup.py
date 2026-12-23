@@ -79,7 +79,7 @@ class Vault:
             gone = [r for r in self.rows if r.version is None and r.created_at < params["cutoff"]]
             if "app.comments" in sql:  # a file a comment attaches is kept
                 gone = [r for r in gone if not getattr(r, "commented", False)]
-            if "app.task_delegations" in sql:  # a colleague's answer waits for the step's owner
+            if "app.task_delegations d join operaton.act_ru_task" in sql:  # its step is open
                 gone = [r for r in gone if not getattr(r, "answered", False)]
             if "app.step_drafts" in sql:  # issue 478: an open step's saved answers name it
                 gone = [r for r in gone if not getattr(r, "drafted", False)]
@@ -148,7 +148,7 @@ def test_a_file_a_comment_attaches_is_kept_though_it_has_no_version() -> None:
     assert [r.key for r in ctx.db.rows] == [kept] and list(ctx.storage.objects) == [kept]
 
 
-def test_a_file_in_a_colleagues_answer_is_kept_until_the_owner_submits() -> None:
+def test_a_file_in_a_colleagues_answer_is_kept_while_its_step_is_open() -> None:
     kept, lost = "cases/MX-0001/t/f/1-answer.pdf", "cases/MX-0001/t/f/2-replaced.pdf"
     answer = row(kept, "confirmed", OLD)
     answer.answered = True

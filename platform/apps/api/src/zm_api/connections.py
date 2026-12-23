@@ -8,21 +8,23 @@ per run, so a run repeated after a crash finds it), then the engine gets the few
 """
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 
+import httpx
 from cryptography.fernet import InvalidToken
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import secrets, tasks
+from zm_api import outbound, secrets, tasks, uniques
 from zm_api.context import ClientContext, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict, NotFound, UnprocessableContent
+from zm_api.outbound import url_problem
 from zm_schema import connectors
 from zm_schema.blocks import stage_steps, steps_in
 
@@ -66,6 +68,27 @@ async def run_of(conn: AsyncConnection, task_id: str) -> Run | None:
     return None if row is None else Run(*row)
 
 
+class Away(Conflict):
+    """The case isn't where it was when the run began: nothing of the run is saved."""
+
+
+async def _hold(conn: AsyncConnection, case: tasks.Case) -> None:
+    """`Away` once the case has moved to another flow (issue 526) or is archived (issue 555), else
+    neither happens until `conn`'s transaction ends: the other service may have had the call for a
+    while."""
+    found = await conn.execute(
+        text(
+            "select process_instance_id, archived_at from app.cases where id = :c for no key update"
+        ),
+        {"c": case.id},
+    )
+    now = found.one_or_none()
+    if now is None or now.process_instance_id != case.process_instance_id:
+        raise Away("The case has moved to another flow meanwhile")
+    if now.archived_at is not None:
+        raise Away(tasks.ARCHIVED)
+
+
 async def save_run(
     ctx: ClientContext,
     case: tasks.Case,
@@ -77,8 +100,9 @@ async def save_run(
 ) -> dict[str, Any]:
     """Save the run (once per external task: an earlier one stays) and return the values the
     engine gets. A person's values take the place of a refusal that never reached the engine;
-    409 when an earlier try left values, as theirs would be dropped."""
-    async with ctx.db.begin() as conn:
+    409 when an earlier try left values, as theirs would be dropped, or the case is `Away`."""
+    async with uniques.said(ctx, None, run.values), ctx.db.begin() as conn:
+        await _hold(conn, case)
         if run.outcome == BY_HAND:
             await conn.execute(
                 text("delete from app.submissions where operaton_task_id = :t and outcome = :o"),
@@ -105,19 +129,13 @@ async def save_run(
 # --- the owner console ---------------------------------------------------------------------------
 
 
-def url_problem(url: str) -> str | None:
-    """Why the URL can't be a connection's: only https to a named host, no password in it. The
-    worker checks where the name leads each time it sends (`zm_worker.connectors`)."""
-    try:
-        at = urlsplit(url)
-        host, _ = at.hostname, at.port
-    except ValueError:
-        return "That isn't a URL"
-    if at.scheme != "https" or not host or "." not in host:
-        return "The URL must start with https:// and name a host"
-    if at.username or at.password:
-        return "Put the secret in the secret field, not in the URL"
-    return None
+class TestOut(BaseModel):
+    """The connection's last test call (issue 533)."""
+
+    at: datetime
+    ok: bool
+    said: str
+    """What came of it, in our words: the status at most, never the answer or the address."""
 
 
 class ConnectionOut(BaseModel):
@@ -129,6 +147,8 @@ class ConnectionOut(BaseModel):
     again), so its steps wait under Needs attention."""
     secret_kind: Literal["hmac", "bearer"] | None
     set_at: datetime | None
+    test: TestOut | None = None
+    """Null: not tested since it was set. It doesn't expire."""
 
 
 class ConnectionIn(BaseModel):
@@ -142,15 +162,40 @@ class ConnectionIn(BaseModel):
     """Never returned: the API keeps it sealed."""
 
 
-async def load(conn: AsyncConnection, key: str) -> dict[str, Any] | None:
-    """The connection's `{url, kind, secret}`; None when it isn't set up, or no longer opens."""
-    box = (
-        await conn.execute(text("select sealed from app.connections where key = :k"), {"k": key})
-    ).scalar_one_or_none()
+def _opened(box: Any) -> dict[str, Any] | None:
     try:
         return None if box is None else secrets.unseal(bytes(box))
     except InvalidToken:
         return None
+
+
+async def load(conn: AsyncConnection, key: str) -> dict[str, Any] | None:
+    """The connection's `{url, kind, secret}`; None when it isn't set up, or no longer opens."""
+    box = await conn.execute(text("select sealed from app.connections where key = :k"), {"k": key})
+    return _opened(box.scalar_one_or_none())
+
+
+@dataclass(frozen=True)
+class SetUp:
+    """A connection the owner set that still opens."""
+
+    to: dict[str, Any] = field(repr=False)
+    """Its `{url, kind, secret}`."""
+    at: datetime
+    test: TestOut | None
+
+
+async def set_up(conn: AsyncConnection) -> dict[str, SetUp]:
+    """Every connection that is set up, with its last test."""
+    rows = await conn.execute(
+        text("select key, sealed, updated_at, tested_at, test_ok, test_said from app.connections")
+    )
+    out = {}
+    for r in rows:
+        if to := _opened(r.sealed):
+            test = TestOut(at=r.tested_at, ok=r.test_ok, said=r.test_said) if r.tested_at else None
+            out[r.key] = SetUp(to, r.updated_at, test)
+    return out
 
 
 async def _named(conn: AsyncConnection) -> dict[str, list[str]]:
@@ -172,17 +217,15 @@ async def _named(conn: AsyncConnection) -> dict[str, list[str]]:
 
 
 async def listed(conn: AsyncConnection) -> list[ConnectionOut]:
-    named = await _named(conn)
-    rows = await conn.execute(text("select key, updated_at from app.connections"))
-    at = {r.key: r.updated_at for r in rows}
-    found = {k: await load(conn, k) if k in at else None for k in named}
+    named, found = await _named(conn), await set_up(conn)
     return [
         ConnectionOut(
             key=k,
             used_by=steps,
-            host=urlsplit(c["url"]).hostname if (c := found[k]) else None,
-            secret_kind=c["kind"] if c else None,
-            set_at=at[k] if c else None,
+            host=urlsplit(c.to["url"]).hostname if (c := found.get(k)) else None,
+            secret_kind=c.to["kind"] if c else None,
+            set_at=c.at if c else None,
+            test=c.test if c else None,
         )
         for k, steps in sorted(named.items())
     ]
@@ -201,7 +244,7 @@ async def list_connections(client_id: UUID, ctx: OwnedClient) -> list[Connection
 
 @owner_routes.put(PATH + "/{key}", status_code=204)
 async def put_connection(client_id: UUID, key: str, body: ConnectionIn, ctx: OwnedClient) -> None:
-    """Set (or replace) where the connection sends and its secret."""
+    """Set (or replace) where the connection sends and its secret. It has to be tested again."""
     if problem := url_problem(body.url):
         raise UnprocessableContent(problem)
     async with ctx.db.begin() as conn:
@@ -210,10 +253,62 @@ async def put_connection(client_id: UUID, key: str, body: ConnectionIn, ctx: Own
         await conn.execute(
             text(
                 "insert into app.connections (key, sealed) values (:k, :s) on conflict (key)"
-                " do update set sealed = excluded.sealed, updated_at = now()"
+                " do update set sealed = excluded.sealed, updated_at = now(),"
+                " tested_at = null, test_ok = null, test_said = null"
             ),
             {"k": key, "s": secrets.seal(body.model_dump())},
         )
+
+
+def judged(status: int) -> tuple[bool, str]:
+    """Whether a test's answer lets the connection's steps go out, and why (not). A refusal of the
+    HEAD itself (405, 501) is an answer: the endpoint may take only POST. A 404 looks the same as a
+    mistyped address, so it fails; an owner who knows better passes the check with a reason."""
+    said = f"answered {status}"
+    if status in (401, 403):
+        return False, f"{said}: check the secret"
+    if 300 <= status < 400:
+        return False, f"{said}: redirects aren't followed, set the final URL"
+    if status in outbound.TRY_AGAIN or (status >= 500 and status != 501):
+        return False, f"{said}: it can't take requests now"
+    if status in (404, 410):
+        return False, f"{said}: check the URL's path (some that take only POST say this too)"
+    return True, said
+
+
+async def call(to: Mapping[str, Any]) -> tuple[bool, str]:
+    """One test call: a signed HEAD with no body, which asks the other side to change nothing."""
+    try:
+        status, _ = await outbound.send("HEAD", to, b"", f"test-{uuid4()}")
+    except (outbound.Refused, outbound.Busy) as e:
+        return False, e.why
+    except (httpx.InvalidURL, UnicodeError):  # its text may quote the URL or the secret
+        return False, "has characters in its URL or secret that can't be sent"
+    return judged(status)
+
+
+@owner_routes.post(PATH + "/{key}/test")
+async def try_connection(client_id: UUID, key: str, ctx: OwnedClient) -> TestOut:
+    """Send the connection a signed `HEAD` with no body and keep what came of it. Release to client
+    and a live client's Publish wait for one that worked; they never call out themselves."""
+    async with ctx.db.connect() as conn:
+        found = (await set_up(conn)).get(key)
+    if found is None:
+        raise NotFound("That connection isn't set up")
+    ok, said = await call(found.to)  # no database connection is held meanwhile
+    async with ctx.db.begin() as conn:
+        at = (
+            await conn.execute(
+                text(
+                    "update app.connections set tested_at = now(), test_ok = :ok, test_said = :said"
+                    " where key = :k and updated_at = :at returning tested_at"
+                ),
+                {"k": key, "at": found.at, "ok": ok, "said": said},
+            )
+        ).scalar_one_or_none()
+    if at is None:
+        raise Conflict("The connection was changed meanwhile: test it again")
+    return TestOut(at=at, ok=ok, said=said)
 
 
 # --- rehearsal answers (#364) --------------------------------------------------------------------

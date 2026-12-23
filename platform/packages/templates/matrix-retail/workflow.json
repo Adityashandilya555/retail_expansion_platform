@@ -1,5 +1,13 @@
 {
   "schema_version": 7,
+  "brief": {
+    "items": [
+      {"id": "case", "part": "objects", "ask": "What is a case, and what names it?", "state": "example", "answer": "One site to open, named by the site's name."},
+      {"id": "starter", "part": "actors", "ask": "Who starts a case?", "state": "example", "answer": "BD, level 1 or above."},
+      {"id": "stages", "part": "lifecycle", "ask": "Which stages does it go through, and which run at once?", "state": "example", "answer": "BD qualification and LOI; then Legal and Finance at the same time; then design, the GFC budget, the project, NSO readiness, launch and financial closure."},
+      {"id": "approvals", "part": "approvals", "ask": "Who approves what?", "state": "example", "answer": "Each department's head reviews its work; Management approves finance, the layouts, the budget, the project's quality audit, the launch and the closure."}
+    ]
+  },
   "org": {
     "departments": [
       {

@@ -217,6 +217,9 @@ def test_a_case_starts_with_every_routing_variable_of_its_flow() -> None:
     approvals = {k for k in release.routing_vars if "__appr_" in k}
     assert all(f"{k}_outcome" in names for k in approvals)
     assert "initiator" not in names  # set from the user at start, never null
+    # a rule reads it from the start form, which a moved or imported case never filled
+    start = {"start:store_launch": ["initiator", "initiator_groups", "city"], "start:other": ["x"]}
+    assert tasks.flow_routing_names(start, doc["flows"][0]) == {"city"}
     assert tasks.assignee_fields(doc["flows"][0]) >= {"design_exec", "pe_exec", "project_exec"}
 
 
@@ -767,7 +770,7 @@ def test_people_to_pick_need_exactly_one_of_task_id_and_flow(rows: dict[str, Cli
         for params in ({}, {"task_id": "t1", "flow": "store_launch"}):
             response = http.get(path, params=params, headers=user)
             assert response.status_code == 400, params
-            assert "task_id or flow" in response.json()["detail"]
+            assert "exactly one of task_id, flow" in response.json()["detail"]
 
 
 @respx.mock
@@ -1041,6 +1044,42 @@ def test_pick_from_narrows_a_user_field_to_a_level_or_above() -> None:
     assert tasks._listed(matrix_retail(), flow, "anyone", found, form).department == "Design"
 
 
+def test_pick_from_takes_anyone_who_fits_one_of_its_entries() -> None:
+    """Issue 508: a level, a role and the case's region, side by side."""
+    flow = matrix_retail()["flows"][0]
+    people = [
+        (ASHA, "Asha Rao", "asha@x.test", ["design:1:west"], []),
+        (DEV, "Dev Menon", "dev@x.test", ["design:2", "pe:1"], ["cfo"]),
+        (MANI, "Mani Iyer", "mani@x.test", ["pe:1:east"], []),
+    ]
+    level = {"department": "design", "level": 1, "or_above": False}
+
+    def listed(*entries: Any, **values: Any) -> list[str]:
+        found = tasks.pickable(flow, ["anyone"], people, {"anyone": list(entries)}, values)
+        return [c.name.split()[0] for c in found["anyone"].values()]
+
+    assert listed(level) == ["Asha"]
+    assert listed(level, {"role": "cfo"}) == ["Asha", "Dev"]
+    assert listed({"region_from": "zone"}, zone="east") == ["Mani"]
+    assert listed({"region_from": "zone"}) == []  # no region yet: nobody, never everybody
+    assert listed({"region_from": "zone"}, {"role": "cfo"}) == ["Dev"]
+
+
+def test_the_list_says_whose_people_it_holds_and_what_it_waits_for() -> None:
+    workflow = matrix_retail()
+    workflow["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+    workflow["fields"]["zone"] = {"type": "select", "label": "Zone"}
+    rule = [{"department": "design", "region_from": "zone"}, {"role": "cfo"}]
+    form = {"schema": {"properties": {"anyone": {"x-zm-type": "user", "x-zm-pick-from": rule}}}}
+    flow = workflow["flows"][0]
+
+    def said(**regions: Any) -> Any:
+        return tasks._listed(workflow, flow, "anyone", {"anyone": {}}, form, regions)
+
+    assert (said().department, said().waits_for) == ("Design or CFO", "Zone")
+    assert said(zone="west").waits_for is None
+
+
 def _rules_view() -> Any:
     """An open task whose form is the vendor rules fixture, in a release with no flow."""
     return SimpleNamespace(
@@ -1151,7 +1190,7 @@ def test_a_linked_start_skips_the_starter_check(monkeypatch: pytest.MonkeyPatch)
 def test_task_items_carry_due(monkeypatch: pytest.MonkeyPatch) -> None:
     """#219: the Operaton task's `due` reaches the item as an aware UTC time; no SLA, no due."""
     flow = {"key": "f", "stages": []}
-    case = SimpleNamespace(flow="f", code="C-1", release_version=1)
+    case = SimpleNamespace(flow="f", code="C-1", release_version=1, archived_at=None)
 
     class Engine:
         async def process_instances(self, ids: list[str]) -> list[dict]:
@@ -1238,7 +1277,7 @@ class InboxEngine:
 def inbox(
     monkeypatch: pytest.MonkeyPatch, engine: InboxEngine, people: dict[uuid.UUID, tasks.Person]
 ) -> Any:
-    case = SimpleNamespace(flow="f", code="C-1", release_version=1)
+    case = SimpleNamespace(flow="f", code="C-1", release_version=1, archived_at=None)
 
     async def cases_by_code(conn: Any, codes: Any) -> dict:
         return {"C-1": case}
@@ -1255,7 +1294,7 @@ def inbox(
     async def names_of(conn: Any, ids: Any) -> dict:
         return {}
 
-    async def no_requests(*_: Any) -> list:  # #424: no missing details open
+    async def no_requests(*_: Any, **__: Any) -> list:  # #424: no missing details open
         return []
 
     monkeypatch.setattr(tasks, "person", person)

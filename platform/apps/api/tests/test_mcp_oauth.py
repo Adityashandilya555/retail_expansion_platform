@@ -129,7 +129,17 @@ class FakeStore:
         row = self.tokens.get(access_hash)
         if row is None or row.kind != "access" or row.expired or not self._live(row.grant_id):
             return None
-        return TokenOwner(self.grants[row.grant_id]["owner"], "adi@example.com", row.grant_id)
+        g = self.grants[row.grant_id]
+        name = self.clients[g["client"]].name
+        may = g.get("may", False)
+        return TokenOwner(g["owner"], "adi@example.com", row.grant_id, name, may)
+
+    async def let_create(self, owner_id, grant_id, may) -> bool:
+        g = self.grants.get(grant_id)
+        if g is None or g["owner"] != owner_id or g["revoked"]:
+            return False
+        g["may"] = may
+        return True
 
     async def assistants(self, owner_id: uuid.UUID) -> list[AssistantOut]:
         now = datetime.now(UTC)
@@ -140,6 +150,7 @@ class FakeStore:
                 redirect_hosts=mcp_oauth._hosts(self.clients[g["client"]].redirect_uris),
                 created_at=now,
                 last_used_at=None,
+                may_create_clients=g.get("may", False),
             )
             for gid, g in self.grants.items()
             if g["owner"] == owner_id and not g["revoked"]
@@ -730,6 +741,16 @@ async def test_the_flow_on_the_platform_database(real) -> None:
         ]
         assert listed[0]["last_used_at"] is not None  # the verify above
 
+        # #559: the right to create clients is off, and the console's to give
+        right = f"/owner/assistants/{listed[0]['id']}"
+        may = {"may_create_clients": True}
+        assert listed[0]["may_create_clients"] is False
+        stranger = await api.patch(right, json=may, headers=owner_jwt(uuid.uuid4()))
+        assert stranger.status_code == 404
+        assert (await api.patch(right, json=may, headers=owner_jwt(owner))).status_code == 204
+        signed = await oauth.verify(mcp_oauth._sha(new["access_token"]))
+        assert (signed.name, signed.may_create_clients) == ("Claude", True)
+
         await approve(api, owner, params(client_id, challenge))  # the same grant, kept
         assert len(await _assistants(api, owner)) == 1
 
@@ -743,7 +764,9 @@ async def test_the_flow_on_the_platform_database(real) -> None:
 
         code = await approve(api, owner, params(client_id, challenge))
         got = (await exchange(api, client_id, code, verifier)).json()
-        grant = (await _assistants(api, owner))[0]["id"]
+        [again] = await _assistants(api, owner)
+        assert again["may_create_clients"] is False  # a new sign-in starts without it
+        grant = again["id"]
         gone = await api.delete(f"/owner/assistants/{grant}", headers=owner_jwt(owner))
         assert gone.status_code == 204
         call = await api.post(

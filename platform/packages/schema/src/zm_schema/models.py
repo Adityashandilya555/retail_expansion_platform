@@ -342,6 +342,55 @@ class HoldControl(_Model):
     who: list[ControlPerformer] = Field(min_length=1)
 
 
+class CloseControl(_Model):
+    who: list[ControlPerformer] = Field(min_length=1)
+
+
+class ArchiveControl(_Model):
+    """Who may archive a case, and which cases (issue 555). An archived case leaves every list,
+    queue, search and open count; nothing of it is deleted."""
+
+    who: list[ControlPerformer] = []
+    """A department level (that level or above), a role's holders, or the case's initiator."""
+    admins: bool = True
+    """Client admins may too."""
+    when: "Condition | None" = None
+    """A rule on the case's fields that must hold; null: always."""
+    open: bool = False
+    """Cases that still run may be archived too: they are paused, and their deadlines with them.
+    Off: only cases that have ended."""
+    after_days: Annotated[int, Field(ge=1, le=3650)] | None = None
+    """Archive a case by itself this many days after it ended; null: never."""
+    in_kpis: bool = True
+    """Past KPI figures keep archived cases (open counts never do). Off: no figure counts them."""
+
+
+class RestoreControl(_Model):
+    """Who may bring an archived case back (issue 555)."""
+
+    who: list[ControlPerformer] = []
+    admins: bool = True
+    """Client admins may too."""
+    when: "Condition | None" = None
+
+
+class JunkControl(_Model):
+    """Who may move an archived case to Junk (issue 556). Nothing is deleted by it."""
+
+    who: list[ControlPerformer] = []
+    admins: bool = True
+    """Client admins may too."""
+
+
+class DeleteControl(_Model):
+    """Who may delete a case in Junk for good, with all its data (issue 556). It can't be undone, so
+    one of them asks and another agrees, each time. Unset: nobody, client admins included."""
+
+    who: list[PolicyPerformer] = Field(min_length=1)
+    """A role's holders (never whoever covers for them), or a department level: that level alone,
+    unless `or_above`. Client admins only if named here."""
+
+
 class FlowControls(_Model):
     """What may be done to a running case besides its steps (issue 220); unset: nothing."""
 
@@ -349,6 +398,18 @@ class FlowControls(_Model):
     """Ends the case as `withdrawn`: every open task goes."""
     hold: HoldControl | None = None
     """Pauses the case (its tasks can't be done and its timers wait) until resumed."""
+    close: CloseControl | None = None
+    """Who of the client may close a case, always with a reason (issue 526): it ends as `closed`.
+    Read from the live release for every running case. Unset: only platform owners, who always
+    may."""
+    archive: ArchiveControl | None = None
+    """Read from the live release for every case. Unset: client admins, ended cases only."""
+    restore: RestoreControl | None = None
+    """Read from the live release for every case. Unset: client admins."""
+    junk: JunkControl | None = None
+    """Read from the live release for every case. Unset: client admins."""
+    delete: DeleteControl | None = None
+    """Read from the live release for every case. Unset: nobody may delete a case for good."""
 
 
 def _escalate_target_tag(v: Any) -> str | None:
@@ -1290,7 +1351,8 @@ class Stage(_Model):
     after: list[str | StepRef] = []
     """Stage keys of the same flow that must finish first; several = parallel join. A `StepRef`
     (#409) waits only for one step of that stage."""
-    tasks: list[StageItem] = Field(min_length=1)
+    tasks: list[StageItem]
+    """Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none."""
     sla_days: Annotated[int, Field(ge=1)] | None = None
     """Days a case may spend in this stage; longer shows it as overdue (S2-29)."""
     run_if: Condition | None = None
@@ -1431,6 +1493,33 @@ class StartRule(_Model):
     """A step's only: how many of it may be open on the case at once; unset: one."""
 
 
+CaseState = Literal["open", "completed", "closed", "withdrawn", "archived"]
+"""A case's state, as a unique rule counts it. `closed`: rejected, or closed in a stage."""
+
+
+class UniqueRule(_Model):
+    """Values no two cases may both hold (#481): one field, or several taken together. Checked on
+    every write by the live release's rules, whichever release a case runs on."""
+
+    key: Id
+    label: Text | None = None
+    """What people see in the message, e.g. "Site address"; null: the fields' labels."""
+    fields: list[str] = Field(min_length=1, max_length=5)
+    """Together they are one value (address + city); it counts once every one is filled."""
+    counts: list[CaseState] = Field(
+        default=["open", "completed", "closed", "withdrawn", "archived"], min_length=1
+    )
+    """The states in which another case still holds its value. Unset: all of them; only a case
+    deleted for good gives its value back."""
+    match: Literal["exact", "normalised"] = "normalised"
+    """`normalised`: upper and lower case, spaces and punctuation don't count, except that two
+    numbers next to each other stay apart (`CA 10-1` isn't `CA 101`)."""
+    on_clash: Literal["refuse", "warn"] = "refuse"
+    """`warn`: the value is taken, and the case's next approver must accept it with a reason."""
+    across: list[str] = []
+    """Other flows whose cases share the rule: they are checked too, by the same fields."""
+
+
 class Flow(_Model):
     key: Id
     name: Text
@@ -1443,7 +1532,8 @@ class Flow(_Model):
     site, "wrench" for a work order); unset: "folder"."""
     case_code: CaseCode
     start: Start
-    stages: list[StageEntry] = Field(min_length=1)
+    stages: list[StageEntry]
+    """Empty only in a draft (issue 536): Publish refuses a flow with no stage."""
     repair_by: list[PolicyPerformer] | None = None
     """Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
     user in the department of a level entry at its level or above, or a role entry's holders
@@ -1457,7 +1547,7 @@ class Flow(_Model):
     statuses: list[StatusDef] = []
     """The business statuses a case of this flow passes through, set by `sets_status` (#231)."""
     controls: FlowControls | None = None
-    """Withdraw and hold a running case (issue 220). Unset: neither."""
+    """Withdraw, hold and close a running case (issue 220, issue 526). Unset: none of them."""
     notify: list[NotifyRule] | None = None
     """Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
     app, approved and rejected to the initiator by email, escalated to its targets in the app);
@@ -1473,6 +1563,8 @@ class Flow(_Model):
     """Steps the console or a client admin may send to many running cases at once (issue 248)."""
     start_rules: list[StartRule] = []
     """Who may start an on-demand step, or a held-up stage early, on one case (#394)."""
+    unique: list[UniqueRule] = []
+    """Fields that identify a case: no two cases may hold the same value (#481)."""
 
 
 # ── fields and forms ────────────────────────────────────────────────────────
@@ -1515,11 +1607,52 @@ class FieldValidate(_Model):
 
 
 class PickFrom(_Model):
-    """Who a `user` field may pick (#221): members of `department` at `level` (or above)."""
+    """Members of `department` at `level` (or above), #221."""
 
     department: str
     level: LevelNo = 1
     or_above: bool = True
+    """Also the levels above `level`; false: that level only."""
+    region_from: str | None = None
+    """Issue 508: only those of them in the case's region, as `PickRegion` reads it."""
+
+
+class PickRole(_Model):
+    """Whoever holds the role (issue 508)."""
+
+    role: str
+    """An `org.roles` key."""
+
+
+class PickRegion(_Model):
+    """Members of any department in the same region as the case (issue 508)."""
+
+    region_from: str
+    """The `select` field that says the case's region: its option ids are the `org.regions` keys.
+    While it is empty, nobody fits."""
+
+
+def _pick_tag(v: Any) -> str:
+    if isinstance(v, list):
+        return "Several"
+    keys = (
+        set(v)
+        if isinstance(v, dict)
+        else set(type(v).model_fields)
+        if isinstance(v, BaseModel)
+        else set()  # no entry at all: PickFrom says what it must be
+    )
+    if "role" in keys:
+        return "PickRole"
+    return "PickRegion" if "region_from" in keys and "department" not in keys else "PickFrom"
+
+
+PickEntry = Annotated[
+    Annotated[PickFrom, Tag("PickFrom")]
+    | Annotated[PickRole, Tag("PickRole")]
+    | Annotated[PickRegion, Tag("PickRegion")],
+    Discriminator(_pick_tag),
+]
 
 
 # ── data lists and lookups (S3-56) ──────────────────────────────────────────
@@ -1607,8 +1740,19 @@ class FieldDef(_Model):
     and its value is cleared on submit."""
     required_if: Condition | None = None
     """Required when this holds over the form's values (#221)."""
-    pick_from: PickFrom | None = None
-    """user: who may be picked; unset, the department of the step it assigns, else anyone."""
+    pick_from: (
+        Annotated[
+            Annotated[PickFrom, Tag("PickFrom")]
+            | Annotated[PickRole, Tag("PickRole")]
+            | Annotated[PickRegion, Tag("PickRegion")]
+            | Annotated[list[PickEntry], Field(min_length=1), Tag("Several")],
+            Discriminator(_pick_tag),
+        ]
+        | None
+    ) = None
+    """user: who may be picked, one entry or a list (anyone who fits any of them): a department's
+    level, a role's holders, or the people in the case's region; unset, the department of the step
+    it assigns, else anyone."""
     multiple: bool = False
     """user: several people (a list of user ids), for a `people_from_field` performer (#250)."""
     help: HelpText | None = None
@@ -1814,11 +1958,20 @@ class EventDef(_Model):
 
 
 BriefPart = Literal[
+    # the guided session's parts, in its order (issue 229, `zm_schema.session`)
+    "central_object",
+    "associated_objects",
+    "organisation",
+    "tasks",
+    "approvals",
+    "roles",
+    "deadlines",
+    "pages",
+    # from before the session: they still load
     "objects",
     "actors",
     "lifecycle",
     "steps",
-    "approvals",
     "conditions",
     "repeats",
     "time",
@@ -1828,7 +1981,7 @@ BriefPart = Literal[
     "views",
     "data",
 ]
-BriefState = Literal["open", "answered", "default", "not_needed"]
+BriefState = Literal["open", "answered", "default", "not_needed", "later", "example"]
 
 
 class BriefSeat(_Model):
@@ -1864,7 +2017,9 @@ class BriefItem(_Model):
     """The question, as the agent asked it."""
     state: BriefState = "open"
     """`open` until the owner answers (`answered`), accepts the agent's default (`default`) or
-    says it doesn't apply (`not_needed`). An open item stops Publish."""
+    says it doesn't apply (`not_needed`). An open item stops Publish. `later`: wanted, but left
+    for a later release, or not something a draft can hold yet; it stops nothing. `example`: a
+    template's own words, which nobody has answered yet."""
     answer: Annotated[str, StringConstraints(max_length=4000)] | None = None
     """The owner's words, or the default they accepted."""
     refs: list[Annotated[str, StringConstraints(min_length=1, max_length=300)]] = []
@@ -1936,8 +2091,10 @@ class WorkflowV1(_Model):
             return self
         from zm_schema.semantics import semantic_errors
 
-        rules = not isinstance(info.context, dict) or info.context.get("rules", True)
-        errors = semantic_errors(self, rules=rules)
+        context = info.context if isinstance(info.context, dict) else {}
+        errors = semantic_errors(
+            self, rules=context.get("rules", True), draft=context.get("draft", False)
+        )
         if errors:
             raise ValueError("; ".join(f"{e.path}: {e.message}" for e in errors))
         return self

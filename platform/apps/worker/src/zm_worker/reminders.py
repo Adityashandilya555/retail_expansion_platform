@@ -3,8 +3,9 @@
 A reminder of a task's SLA (`remind`) fires once its time has come: `w` before due until the due
 date, or (issue 514) some time after it or after the step opened. The pass claims (Operaton task
 id, `remind:<w>`, or `remind:<from>+<w>` for one after) in `app.sla_notices` before sending, so
-the next pass skips it; a failed send deletes the claim, so the next pass retries, and so does a
-due date that moves (`working_days.follow_dates`). Escalation
+the next pass skips it; a failed send turns the claim into an unsent mail with its reason (0063,
+the owner's list; #472), so the next pass retries. A due date that moves deletes the claim
+(`working_days.follow_dates`). Escalation
 notices ("escalated to you") aren't sent here: `zm_worker.notify` reads the same identity-link
 history (#231), which also gives a claimed reminder an in-app `due_soon` event.
 """
@@ -20,7 +21,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from sqlalchemy import text
 
-from zm_api import notifications
+from zm_api import notifications, pauses
 from zm_api.context import ClientContext
 from zm_schema.models import DEFAULT_TIMEZONE, Calendar, DueField
 from zm_schema.semantics import (
@@ -33,6 +34,21 @@ from zm_worker import invites, working_days
 log = logging.getLogger("zm_worker.reminders")
 
 
+_CLAIM = text(
+    "insert into app.sla_notices as s (operaton_task_id, kind) values (:t, :k)"
+    " on conflict (operaton_task_id, kind) do update"
+    " set user_ids = null, subject = null, send_error = null, tried_at = null"
+    " where s.user_ids is not null returning 1"
+)
+# `mine`: this pass claimed it; else one that was sent stays so
+_UNSENT = text(
+    "insert into app.sla_notices as s"
+    " (operaton_task_id, kind, user_ids, subject, send_error, tried_at)"
+    " values (:t, :k, cast(:who as uuid[]), :subject, :why, :now)"
+    " on conflict (operaton_task_id, kind) do update set user_ids = excluded.user_ids,"
+    " subject = excluded.subject, send_error = excluded.send_error, tried_at = excluded.tried_at"
+    " where :mine or s.user_ids is not null"
+)
 _ACTIVE = "select u.id::text, u.email from app.users u {} and u.status = 'active'"
 
 
@@ -108,7 +124,8 @@ async def send(
     """Remind for every due task inside a window: counts `reminded`, `remind_failed`,
     `remind_suppressed` (a rehearsal's, issue 361: claimed, never mailed). The
     `due_soon` event (the bell, #231) is emitted every pass, mail or not; the email claim and send
-    run only with a mail client, so a reminder missed without one goes out once there is one."""
+    run only with a mail client, so a reminder missed without one goes out once there is one. What
+    didn't go is kept for the owner's list of unsent mail (#472) while it is still tried."""
     now = now or datetime.now(UTC)
     out: Counter[str] = Counter()
     # A task is reminded as its own release says (its process definition's deployment), not the
@@ -121,8 +138,10 @@ async def send(
         tz = ZoneInfo(calendar.timezone if calendar else DEFAULT_TIMEZONE)
         return f"{due.astimezone(tz):%d %b %Y %H:%M %Z}"
 
+    away = await pauses.of_client(ctx)
     # not a held case's (issue 220): its tasks are suspended and can't be submitted
     found = await ctx.operaton.all_tasks({"active": "true"})
+    still = await pauses.of_instances(ctx, away, found)  # issue 555
     base = os.environ.get("CLIENT_APP_BASE_URL", "").rstrip("/")
     cases: dict[str, Any] | None = None  # task id -> case: read once, when a reminder is claimed
     for task in found:
@@ -130,11 +149,16 @@ async def send(
         sla = plan.slas.get(task["taskDefinitionKey"]) if plan else None
         if plan is None or sla is None or not sla.remind:
             continue
+        stood = still.get(task.get("processInstanceId") or "", ())
+        if any(p.end is None for p in stood):  # a restore is moving its dates
+            continue
         due = _time(task["due"]) if task.get("due") else None
         opened = _time(task["created"]) if task.get("created") else None
         cal = await cals.of(plan, task.get("processInstanceId") or "")
         for r in sla.reminders:
             opens = working_days.moment(sla, r, opened, due, cal)
+            if opens is not None and opened is not None and r.from_ == "created":
+                opens += pauses.paused(stood, opened, now)
             if opens is None or now < opens:
                 continue
             if due is not None and opens < due <= now:
@@ -165,18 +189,16 @@ async def send(
                             "head": head,
                         },
                     )
-            if mail is None:
-                continue  # nothing claimed: the email goes out once mail is configured
+            subject = f"{head}: {task['name']}"
+            unsent = {"t": task["id"], "k": kind, "subject": subject, "now": now}
+            if mail is None:  # nothing claimed: the email goes out once mail is configured
+                if who and invites.mails_people(ctx.client):
+                    waits = unsent | {"who": [uid for uid, _ in who], "why": None, "mine": False}
+                    async with ctx.db.begin() as conn:
+                        await conn.execute(_UNSENT, waits)
+                continue
             async with ctx.db.begin() as conn:
-                claimed = (
-                    await conn.execute(
-                        text(
-                            "insert into app.sla_notices (operaton_task_id, kind)"
-                            " values (:t, :k) on conflict do nothing returning 1"
-                        ),
-                        {"t": task["id"], "k": kind},
-                    )
-                ).first()
+                claimed = (await conn.execute(_CLAIM, {"t": task["id"], "k": kind})).first()
             if claimed is None:
                 continue
             if not invites.mails_people(ctx.client):  # issue 361: claimed, so counted once
@@ -185,15 +207,17 @@ async def send(
             # the mail service drops a key it saw within a day: a moved date is another mail
             moves = isinstance(sla.due, DueField)
             mail_key = f"{task['id']}:{kind}:" + (f"{task.get('due')}:" if moves else "")
+            left = [uid for uid, _ in who]
             try:
                 for _, to in who:
                     await invites.email(
                         mail,
                         to,
-                        f"{head}: {task['name']}",
+                        subject,
                         f"{task['name']} {says}. Open it: {base}\n",
                         mail_key + to,
                     )
+                    left.pop(0)
             except httpx.HTTPError as e:
                 status = e.response.status_code if isinstance(e, httpx.HTTPStatusError) else None
                 log.warning(
@@ -201,16 +225,20 @@ async def send(
                     status or type(e).__name__,
                     extra={"client": ctx.client.slug},
                 )
+                failed = unsent | {"who": left, "why": invites.why(e), "mine": True}
                 async with ctx.db.begin() as conn:
-                    await conn.execute(
-                        text(
-                            "delete from app.sla_notices where operaton_task_id = :t and kind = :k"
-                        ),
-                        {"t": task["id"], "k": kind},
-                    )
+                    await conn.execute(_UNSENT, failed)
                 out["remind_failed"] += 1
                 continue
             out["reminded"] += 1
+    async with ctx.db.begin() as conn:  # done, too late or on hold: no longer tried
+        await conn.execute(
+            text(
+                "delete from app.sla_notices"
+                " where user_ids is not null and tried_at is distinct from :now"
+            ),
+            {"now": now},
+        )
     return out
 
 
@@ -229,10 +257,15 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
     now = now or datetime.now(UTC)
     out: Counter[str] = Counter()
     cals = working_days.Calendars(ctx)
+    away = await pauses.of_client(ctx)
     found = await ctx.operaton.all_tasks({"assigned": "true", "active": "true"})
     cases: dict[str, Any] | None = None
+    still = await pauses.of_instances(ctx, away, found)  # issue 555
     for task in found:
         if not task.get("created") or not task.get("assignee"):
+            continue
+        stood = still.get(task.get("processInstanceId") or "", ())
+        if any(p.end is None for p in stood):  # a restore is moving its dates
             continue
         plan = await cals.plan(task.get("processDefinitionId") or "")
         sla = plan.slas.get(task["taskDefinitionKey"]) if plan else None
@@ -242,6 +275,8 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
             opened, due = _time(task["created"]), _time(task["due"]) if task.get("due") else None
             cal = await cals.of(plan, task.get("processInstanceId") or "")
             at = working_days.moment(sla, e, opened, due, cal)
+            if at is not None and e.from_ == "created":  # a due date has moved by itself
+                at += pauses.paused(stood, opened, now)
             if at is None or at > now:
                 continue
             kind = f"escalate_manager:{i}"

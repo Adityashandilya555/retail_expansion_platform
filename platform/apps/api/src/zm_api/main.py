@@ -7,13 +7,16 @@ from starlette.routing import Route
 
 from zm_api import (
     activity,
+    archives,
     attention,
     auth,
     brand,
     bulk,
     cases_routes,
     change_requests,
+    checks,
     client_mcp,
+    client_setup,
     client_tokens,
     clients,
     connections,
@@ -21,6 +24,8 @@ from zm_api import (
     cr_review,
     decisions,
     drafts,
+    dropped,
+    endings,
     errors,
     escalate,
     files,
@@ -28,6 +33,7 @@ from zm_api import (
     holidays,
     hooks,
     imports,
+    junk,
     kpis_routes,
     lists,
     logs,
@@ -50,6 +56,7 @@ from zm_api import (
     settings,
     tasks_routes,
     ui,
+    uniques,
 )
 from zm_api.agent import loop
 from zm_api.context import PREVIEW_HEADERS, PlatformRegistry, Resolver
@@ -74,6 +81,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
     app.state.draft_limit = auth.RateLimit(20, 3600.0)
     # /app/admin/workflow/ask: one message can take a dozen calls
     app.state.flow_limit = auth.RateLimit(90, 3600.0)
+    # POST /app/unique-check: a form asks as each unique field is left; no probing for values
+    app.state.unique_limit = auth.RateLimit(60, 60.0)
     app.state.hook_limit = auth.RateLimit(*hooks.RATE)  # POST /hooks/{client}/…, per client and IP
     app.state.oauth = mcp_oauth.SqlStore(app.state.platform)  # MCP sign-in (S3-06)
     app.state.oauth_limit = mcp_oauth.limit()
@@ -84,13 +93,19 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         auth.owner_auth,
         auth.owner_routes,
         clients.routes,
+        client_setup.routes,
         drafts.routes,
         brand.routes,
         brand.public,
         publish.routes,
         decisions.routes,
+        checks.routes,
+        uniques.routes,
+        uniques.app_routes,
         org_moves.routes,
         migration.routes,
+        endings.routes,
+        dropped.routes,
         release_change.owner_routes,
         release_change.routes,
         rehearsal_log.routes,
@@ -98,6 +113,8 @@ def create_app(resolver: Resolver | None = None) -> FastAPI:
         tasks_routes.routes,
         notifications_routes.routes,
         cases_routes.routes,
+        archives.routes,
+        junk.routes,
         escalate.routes,
         bulk.routes,
         bulk.owner_routes,

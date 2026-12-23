@@ -776,3 +776,40 @@ test("issue 248: a step whose flow allows no escalation shows no Escalate", asyn
   await screen.findByRole("group", { name: "Fill DD checklist" });
   expect(screen.queryByRole("button", { name: /^Escalate/ })).toBeNull();
 });
+
+test("issue 481: an approver sees the clash and must say why both may have the value; sending back needs no reason", async () => {
+  const appr = {
+    ...sampleTask,
+    task: { ...sampleTask.task, id: "t-ap", name: "Legal L3 approval", form_key: "zm:qsr_licences__appr_legal_L3" },
+    form: { schema: sampleApproval, layout: [] },
+    show: {},
+    show_labels: {},
+    approval: { chain: [], reasons: [], send_back_targets: [] },
+    clashes: [{ label: "GSTIN", message: "GSTIN is already used by MX-0007", accepted_by: null, accepted_reason: null, accepted_at: null }],
+  };
+  const tasks = [{ id: "t-ap", name: appr.task.name, stage: "legal", assignee: null, can_act: true, can_reassign: false, can_escalate: false }];
+  const sent: unknown[] = [];
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks&task=t-ap`,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks }),
+      "GET /app/tasks/t-ap": () => appr,
+      "POST /app/tasks/t-ap/submit": async (r) => {
+        sent.push(await r.json());
+        return committed;
+      },
+    },
+  });
+  expect(await screen.findByText("GSTIN is already used by MX-0007.")).toBeDefined();
+  const user = userEvent.setup();
+  const approve = await screen.findByRole("button", { name: "Approve" });
+  await user.click(approve);
+  expect(await screen.findByText("Say why, or send it back")).toBeDefined();
+  const why = screen.getByLabelText("Why may both have it?");
+  expect(document.activeElement).toBe(why);
+  expect(sent).toEqual([]);
+  await expectNoAxeViolations();
+  await user.type(why, "Same landlord");
+  await user.click(approve);
+  await waitFor(() => expect(sent).toEqual([{ draft_version: 0, values: { qsr_licences__appr_legal_L3_outcome: "approve" }, clash_reason: "Same landlord" }]));
+});

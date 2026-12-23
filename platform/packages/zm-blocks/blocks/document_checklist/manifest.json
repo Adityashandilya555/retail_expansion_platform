@@ -7,7 +7,7 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "fields": { "type": "array", "items": { "type": "string" }, "minItems": 1, "uniqueItems": true }
+      "fields": { "type": "array", "items": { "type": "string", "x-zm-holds": "document" }, "minItems": 1, "uniqueItems": true }
     }
   }
 }

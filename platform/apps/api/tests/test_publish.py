@@ -15,7 +15,8 @@ import asyncio
 import json
 import os
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -33,7 +34,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from zm_api import clients as clients_mod
 from zm_api import secrets
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
-from zm_api.errors import Conflict
+from zm_api.errors import Conflict, ServiceUnavailable
 from zm_api.main import create_app
 from zm_api.operaton import OperatonError
 from zm_api.publish import RELEASE_RESOURCE, publish
@@ -412,6 +413,111 @@ def test_a_release_the_sandbox_refuses_creates_no_groups_and_no_deployment(
         assert op.get(f"group/{group}").status_code == 404
     assert deployments("pilot", f"{clients.slugs['pilot']}-release") == []
     assert vault_sql("pilot", "select count(*) from app.releases") == [(0,)]
+
+
+def test_with_the_sandbox_down_a_live_client_publishes_only_with_a_reason_the_log_keeps(
+    clients: Clients, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 531, through the API: refused with nothing written, then listed with the reason."""
+    monkeypatch.setenv("SANDBOX_OPERATON_URL", ENGINES["down"])
+    monkeypatch.setenv("SANDBOX_OPERATON_USER", "zm-sandbox")
+    monkeypatch.setenv("SANDBOX_OPERATON_PASSWORD", "x")
+    asyncio.run(_seed(clients, "pilot"))
+    claims = {"sub": str(clients.owner), "kind": "owner", "exp": 4102444800}
+    owner = {"Authorization": f"Bearer {jwt.encode(claims, JWT_SECRET, algorithm='HS256')}"}
+    client = f"/owner/clients/{clients.ids['pilot']}"
+    with TestClient(create_app()) as api:
+        refused = api.post(f"{client}/publish", headers=owner)
+        assert (refused.status_code, refused.json()["code"]) == (503, "no_engine_check")
+        assert "isn't answering" in refused.json()["detail"]
+        assert vault_sql("pilot", "select count(*) from app.releases") == [(0,)]
+        reason = {"without_sandbox": "Launch is today"}
+        done = api.post(f"{client}/publish", headers=owner, json=reason)
+        assert done.status_code == 200, done.text
+        assert any("engine check was skipped" in w for w in done.json()["warnings"])
+        [release] = api.get(client, headers=owner).json()["releases"]
+    assert (release["version"], release["engine_check_skipped"]) == (1, "Launch is today")
+
+
+def test_a_release_the_log_cant_keep_isnt_live_and_the_retry_is_checked_itself(
+    clients: Clients, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 531: published without the check, its reason must never be lost with the log row."""
+
+    class Down:
+        """Reads still answer; what Publish writes to it fails."""
+
+        def __init__(self, engine: Any) -> None:
+            self.connect = engine.connect
+
+        def begin(self) -> None:
+            raise OSError("the platform database is down")
+
+    async def go() -> tuple[int, Any, list[dict]]:
+        async with Stack(clients) as stack:
+            ctx = await stack.ctx("qsr")
+            await seed_draft(ctx, "qsr")
+            monkeypatch.delenv("SANDBOX_OPERATON_URL", raising=False)
+            with pytest.raises(ServiceUnavailable, match="publish again"):
+                down: Any = Down(stack.platform())
+                await publish(ctx, down, clients.owner, without_sandbox="Launch is today")
+            [(live,)] = vault_sql("qsr", "select count(*) from app.releases")
+            done = await publish(ctx, stack.platform(), clients.owner, without_sandbox="Still down")
+            logged = await platform_sql(
+                "select version, engine_check_skipped from platform.releases where client_id = :c",
+                c=clients.ids["qsr"],
+            )
+            return live, done, logged
+
+    live, done, logged = asyncio.run(go())
+    assert live == 0
+    assert (done.version, done.created) == (1, True)
+    assert logged == [{"version": 1, "engine_check_skipped": "Still down"}]
+
+
+class ThenFails:
+    """The control plane, keeping what Publish writes to it before the client's database fails."""
+
+    def __init__(self, engine: Any) -> None:
+        self.engine, self.connect = engine, engine.connect
+
+    @asynccontextmanager
+    async def begin(self) -> AsyncIterator[Any]:
+        async with self.engine.begin() as conn:
+            yield conn
+        raise OSError("the client's database is down")
+
+
+def test_a_retry_after_the_vault_failed_keeps_its_own_check_in_the_log(
+    clients: Clients, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 531: the first attempt's row (checked) is written, then its release isn't."""
+
+    async def skipped() -> str | None:
+        [row] = await platform_sql(
+            "select engine_check_skipped from platform.releases where client_id = :c",
+            c=clients.ids["qsr"],
+        )
+        return row["engine_check_skipped"]
+
+    async def go() -> list[str | None]:
+        async with Stack(clients) as stack:
+            ctx, platform = await stack.ctx("qsr"), stack.platform()
+            await seed_draft(ctx, "qsr")
+            with pytest.raises(ServiceUnavailable, match="publish again"):
+                fails: Any = ThenFails(platform)
+                await publish(ctx, fails, clients.owner)
+            assert vault_sql("qsr", "select count(*) from app.releases") == [(0,)]
+            seen = [await skipped()]
+            with monkeypatch.context() as down:
+                down.delenv("SANDBOX_OPERATON_URL", raising=False)
+                await publish(ctx, platform, clients.owner, without_sandbox="Launch is today")
+            seen.append(await skipped())
+            # live now: publishing it again doesn't rewrite how it went live
+            await publish(ctx, platform, clients.owner)
+            return [*seen, await skipped()]
+
+    assert asyncio.run(go()) == [None, "Launch is today", "Launch is today"]
 
 
 def test_concurrent_publishes_make_one_release(clients: Clients) -> None:

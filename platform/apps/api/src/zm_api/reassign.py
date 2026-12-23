@@ -2,13 +2,13 @@
 
 A step with `performer: {from_field: <field>}` goes to whoever the field holds (the compiled
 `operaton:assignee="${<field>}"`). A level-2 member of the step's stage department may hand the
-open step to someone else the field could have picked (`tasks.pickable_department`). If they are
-level 2 in every department whose steps the field assigns, this sets the field to that person on
-every running instance of the case and in the case's values, and hands them every open step the
-field assigns that the old person held, so the later steps follow. Otherwise only this step moves:
-a Management L2 handing off `fc_actuals` never changes who does the Project steps. The case's
-activity records who reassigned it, from whom and to whom
-(`app.task_reassignments`, vault migration 0015). The new value is a case value without a
+open step to someone else the field could have picked (its `pick_from`, else
+`tasks.pickable_department`). If they are level 2 in every department whose steps the field
+assigns, this sets the field to that person on every running instance of the case and in the
+case's values, and hands them every open step the field assigns that the old person held, so the
+later steps follow. Otherwise only this step moves: a Management L2 handing off `fc_actuals` never
+changes who does the Project steps. The case's activity records who reassigned it, from whom and
+to whom (`app.task_reassignments`, vault migration 0015). The new value is a case value without a
 submission, like the start form's: a field placed on the start form shows the person holding it
 now. Operaton is called as the service account. The steps move first (one completed meanwhile
 fails there, before anything else changed), then the variables, then the rows; a failure after
@@ -264,9 +264,11 @@ async def reassignable(
         field in view.hidden
     ):  # who holds it is that field's value (this release's rules or the active one's)
         raise Forbidden("You can't see who this step is for, so you can't reassign it")
-    form = {"schema": {"properties": {field: {"x-zm-type": "user"}}}}
-    found = await tasks.people_for(ctx, flow, form)
-    listed = tasks._listed(workflow, flow, field, found, form)
+    # by the field's own limit (issue 508): the step goes to whom the field could have named
+    limit = workflow.get("fields", {}).get(field, {}).get("pick_from")
+    rule = {"x-zm-pick-from": limit} if limit else {}
+    form = {"schema": {"properties": {field: {"x-zm-type": "user", **rule}}}}
+    listed = await tasks._people_on(ctx, workflow, flow, form, field, {}, view.case.id)
     listed = replace(listed, people=[p for p in listed.people if p.id not in barred])
     return Reassignable(view, field, listed)
 

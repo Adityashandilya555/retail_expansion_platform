@@ -5,8 +5,8 @@ import { ActionIcon, Alert, Menu, Modal, Text } from "@mantine/core";
 import { useQueryClient } from "@tanstack/react-query";
 import { ZmForm, type FieldError, type FieldSchema } from "@zm/forms";
 import { EditIcon, notifyError, notifyInfo, TONE_COLORS } from "@zm/ui";
-import { useRef, useState } from "react";
-import { useBlocksApi } from "./api";
+import { useMemo, useRef, useState } from "react";
+import { peopleLoader, useBlocksApi } from "./api";
 import type { CaseDetail, FlowOf } from "./cases";
 
 type Field = CaseDetail["sections"][number]["fields"][number];
@@ -43,6 +43,11 @@ export function CorrectValue({ code, field, flow }: { code: string; field: Field
   const [refused, setRefused] = useState<string | undefined>();
   const checked = useRef<string | null>(null); // the value the warning above was asked for
   const path = { code, field: field.key };
+  // the dialog's one field is `value`: a person is picked from its own field's list
+  const loadPeople = useMemo(() => {
+    const load = peopleLoader(api, { case_code: code });
+    return () => load(field.key);
+  }, [api, code, field.key]);
   const close = () => {
     setOpened(false);
     setWarning(null);
@@ -114,7 +119,7 @@ export function CorrectValue({ code, field, flow }: { code: string; field: Field
             {refused}
           </Text>
         )}
-        <ZmForm schema={schema} layout={layout} values={field.value === null || field.value === undefined ? {} : { value: field.value }} submitLabel="Confirm" onSubmit={send} />
+        <ZmForm schema={schema} layout={layout} values={field.value === null || field.value === undefined ? {} : { value: field.value }} submitLabel="Confirm" onSubmit={send} loadPeople={loadPeople} />
       </Modal>
     </>
   );

@@ -14,7 +14,9 @@ from pydantic import ValidationError
 from zm_api import cases, comments, tasks
 from zm_api.errors import Conflict, Forbidden, FormInvalid, NotFound
 
-CASE = SimpleNamespace(id=uuid.uuid4(), code="MX-0001", flow="f", release_version=1)
+CASE = SimpleNamespace(
+    id=uuid.uuid4(), code="MX-0001", flow="f", release_version=1, archived_at=None
+)
 ANA, RAJ, LEE, UMA, OUT, TAL, EVE = (uuid.uuid4() for _ in range(7))
 NAMES = {
     ANA: "Ana",
