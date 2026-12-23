@@ -609,7 +609,38 @@
       "additionalProperties": false,
       "properties": {
         "after": {
-          "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long after `from`; `PT0S`: right then."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long before the due date."
+        },
+        "from": {
+          "default": "due",
+          "description": "`due`: the task's due date, and it moves with it. `created`: when the task opened.",
+          "enum": [
+            "due",
+            "created"
+          ],
           "type": "string"
         },
         "do": {
@@ -624,7 +655,6 @@
         }
       },
       "required": [
-        "after",
         "do"
       ],
       "title": "Breach",
@@ -1175,8 +1205,38 @@
       "additionalProperties": false,
       "properties": {
         "after": {
-          "description": "Time since the task was created.",
-          "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long after `from`; `PT0S`: right then."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long before the due date."
+        },
+        "from": {
+          "default": "due",
+          "description": "`due`: the task's due date, and it moves with it. `created`: when the task opened.",
+          "enum": [
+            "due",
+            "created"
+          ],
           "type": "string"
         },
         "to": {
@@ -1216,7 +1276,6 @@
         }
       },
       "required": [
-        "after",
         "to"
       ],
       "title": "Escalation",
@@ -3780,6 +3839,48 @@
       "title": "RelativeApprover",
       "type": "object"
     },
+    "Reminder": {
+      "additionalProperties": false,
+      "properties": {
+        "after": {
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long after `from`; `PT0S`: right then."
+        },
+        "before": {
+          "anyOf": [
+            {
+              "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long before the due date."
+        },
+        "from": {
+          "default": "due",
+          "description": "`due`: the task's due date, and it moves with it. `created`: when the task opened.",
+          "enum": [
+            "due",
+            "created"
+          ],
+          "type": "string"
+        }
+      },
+      "title": "Reminder",
+      "type": "object"
+    },
     "Role": {
       "additionalProperties": false,
       "properties": {
@@ -4399,10 +4500,17 @@
         },
         "remind": {
           "default": [],
-          "description": "Due-soon reminders: how long before `due` the worker sends each.",
+          "description": "Reminders the worker sends: a plain duration is how long before `due`.",
           "items": {
-            "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^P(?!$)(\\d+W)?(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$",
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/Reminder"
+              }
+            ]
           },
           "type": "array"
         },
@@ -5627,10 +5735,10 @@
     }
   },
   "additionalProperties": false,
-  "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v6).",
+  "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v7).",
   "properties": {
     "schema_version": {
-      "const": 6,
+      "const": 7,
       "type": "integer"
     },
     "org": {
