@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from zm_schema import validate
-from zm_schema.forms import _bound, pattern_problem, submission_errors
+from zm_schema.forms import _bound, misfits, pattern_problem, submission_errors
 
 WF = json.loads(
     (Path(__file__).parents[2] / "compiler" / "tests" / "fixtures" / "form_rules.json").read_text()
@@ -209,3 +209,13 @@ def test_today_on_the_server_is_any_date_it_is_somewhere_now() -> None:
 )
 def test_date_bounds(bound: Any, day: str | None) -> None:
     assert _bound(bound, {"signed_on": "2026-01-05"}, date(2026, 1, 31)) == day
+
+
+def test_misfits_are_the_values_a_field_no_longer_takes() -> None:
+    """Issue 474: each alone, so nothing is said of what is missing."""
+    schema = {
+        "properties": {"n": {"type": "number"}, "o": {"enum": ["a"]}, "t": {"type": "string"}},
+        "required": ["n", "o", "t"],
+    }
+    assert misfits(schema, {"n": "5", "o": "b"}) == {"n", "o"}
+    assert misfits(schema, {"n": 5}) == set()

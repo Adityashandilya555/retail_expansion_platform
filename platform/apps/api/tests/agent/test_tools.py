@@ -521,6 +521,18 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         False,
     ),
     (
+        "set_draft_visibility",
+        {"flow": "store_launch", "task": "bd_upload_loi", "visible_to": "step_group"},
+        lambda d: task(d, "bd_upload_loi")["draft_visible_to"],
+        "step_group",
+    ),
+    (
+        "set_on_return",
+        {"flow": "store_launch", "task": "bd_upload_loi", "opens_with": "empty"},
+        lambda d: task(d, "bd_upload_loi")["on_return"],
+        "empty",
+    ),
+    (
         "set_statuses",
         {
             "flow": "store_launch",
@@ -3233,7 +3245,7 @@ def test_a_block_with_a_wrong_name_is_refused_with_the_nearest(held: SimpleNames
     result = call(held, "place_block", {**block, "props": {"columns": ["code", "citty"]}})
     assert result["ok"] is False
     assert [e["message"] for e in result["errors"]] == [
-        "page 'home', region 'main': block 'case_table': 'citty' is not a field on the start form"
+        "page 'home', region 'main': block 'case_table': 'citty' is not a field"
         " of flow 'store_launch'; did you mean 'city'?"
     ]
 
@@ -3252,7 +3264,7 @@ def test_taking_a_field_off_the_start_form_names_the_blocks_showing_it(
         )
     on_pages = [x.message for x in e.value.errors if x.path.startswith("apps.")]
     assert len(on_pages) == 3  # a column, the cards' subtitle and the case header
-    assert all("'city' is not a field on the start form" in m for m in on_pages)
+    assert all("'city' is not a field of flow" in m for m in on_pages)
     assert "page 'site', region 'header': block 'case_header'" in on_pages[-1]
 
 
@@ -3580,6 +3592,29 @@ def test_set_delegable(held: SimpleNamespace) -> None:
         held, "set_delegable", sent("set_delegable", {**args, "flow": "vendor_onboarding"})
     )
     assert wrong["ok"] is False and "No task" in wrong["summary"]
+
+
+def test_set_draft_visibility(held: SimpleNamespace) -> None:
+    """Issue 478: the default, only the holder, isn't written."""
+    args = {"flow": "store_launch", "task": "bd_upload_loi", "visible_to": "holder_and_supervisors"}
+    done = call(held, "set_draft_visibility", sent("set_draft_visibility", args))
+    assert done["ok"], done
+    assert task(held.doc, "bd_upload_loi")["draft_visible_to"] == "holder_and_supervisors"
+    holder = sent("set_draft_visibility", {**args, "visible_to": "holder"})
+    assert call(held, "set_draft_visibility", holder)["ok"]
+    assert "draft_visible_to" not in task(held.doc, "bd_upload_loi")
+    assert call(held, "set_draft_visibility", holder)["summary"] == "Nothing changed"
+
+
+def test_set_on_return(held: SimpleNamespace) -> None:
+    """Issue 474: the default, the previous answers, isn't written."""
+    args = {"flow": "store_launch", "task": "bd_upload_loi", "opens_with": "latest_values"}
+    assert call(held, "set_on_return", sent("set_on_return", args))["ok"]
+    assert task(held.doc, "bd_upload_loi")["on_return"] == "latest_values"
+    default = sent("set_on_return", {**args, "opens_with": "previous_answers"})
+    assert call(held, "set_on_return", default)["ok"]
+    assert "on_return" not in task(held.doc, "bd_upload_loi")
+    assert call(held, "set_on_return", default)["summary"] == "Nothing changed"
 
 
 def two_flows_with_kyc(held: SimpleNamespace) -> None:

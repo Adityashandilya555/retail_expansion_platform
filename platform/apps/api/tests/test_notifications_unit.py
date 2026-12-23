@@ -135,6 +135,8 @@ class Db:
         if "select count(*) from app.notifications" in sql:
             n = sum(1 for x in self.notifications if x["user"] == p["u"] and not x["read"])
             return SimpleNamespace(scalar_one=lambda: n)
+        if "update app.step_drafts set ended_at" in sql:  # issue 478: nothing was saved
+            return SimpleNamespace()
         if "update app.notifications set read_at" in sql:
             for n in self.notifications:
                 if n["user"] == p["u"] and (p["ids"] is None or n["id"] in p["ids"]):

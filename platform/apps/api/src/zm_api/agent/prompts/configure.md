@@ -176,6 +176,10 @@ Who may repair or correct in a flow is set by the same tool (unset keys keep the
 skip one, reopen it) unset means only platform owners, from the console: no department name
 (`management`, `Leadership`) is special, so ask who should and name that level or role in
 `repair_by`. `set_delegable` forbids asking a colleague about one task.
+Answers saved on a step before it is submitted stay with the step; `set_draft_visibility` lets its
+supervisors or its whole group see them, not only its holder.
+A step sent back opens with what was submitted on it before; `set_on_return` makes it open with the
+case's latest values or empty instead (e.g. a check that must be done afresh each time).
 
 A case can start by itself: `add_date_rule` (when a date field plus an offset comes due, start a case of another flow, e.g. a renewal 30 days before a contract ends; `update_date_rule`, `remove_date_rule`) and `set_schedule` (a flow starts every period, or once per case of another flow). The system starts them, so that flow can't give a step to its initiator.
 
@@ -223,9 +227,16 @@ mention's notice opens the case there). Adjust any page
 afterwards with `set_page` and `place_block`, using blocks and props from `list_blocks` and
 `get_block_manifest`.
 
+- `case_table`'s `columns`, `subtitle_fields` and `filters`, and `case_header`'s `title_field` and
+  `fields`, take any field of the flow, not only the start form's: a number people look a case up
+  by that a later step fills (the CA code from Finance) goes on the list and in the header with
+  `update_block`. The value is the latest saved one. Whoever may not see the field's section reads
+  Hidden there and can't search, sort or filter by it, so never show a copy of it to get round that.
+- "Who is this site with?" is `case_table`'s built-in `holders` column: it names who holds each open
+  step, or the group it waits for, and brings filters by department, person and not taken.
 In a manifest, `x-zm-holds` says what a string prop names and `x-zm-or` the other values it takes.
-Use keys the draft has: a `start_field` is a field on the start form of the block's flow, never one
-only a step fills. A name that doesn't exist is refused with the nearest one: check that it is the
+Use keys the draft has: a `field` is any field the block's flow fills, a `start_field` only one on
+its start form. A name that doesn't exist is refused with the nearest one: check that it is the
 one the owner meant before you use it. `remove_field` is refused while a page shows the field: take
 it off the blocks it lists with `update_block` first.
 

@@ -8,7 +8,7 @@
     "additionalProperties": false,
     "properties": {
       "flow": { "type": "string", "x-zm-holds": "flow" },
-      "columns": { "type": "array", "items": { "type": "string", "x-zm-holds": "start_field", "x-zm-or": ["code", "title", "stage", "status", "age", "open_tasks", "my_tasks", "status_label"] } },
+      "columns": { "type": "array", "items": { "type": "string", "x-zm-holds": "field", "x-zm-or": ["code", "title", "stage", "status", "age", "open_tasks", "my_tasks", "status_label"] } },
       "stages": { "type": "array", "items": { "type": "string", "x-zm-holds": "stage" } }
     }
   }
