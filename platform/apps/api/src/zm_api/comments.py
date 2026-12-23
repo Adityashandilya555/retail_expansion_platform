@@ -59,7 +59,7 @@ class CommentIn(_Model):
     task_id: str | None = None
     """An open task of the case: the comment belongs to it. Absent: a comment on the case."""
     mentions: list[UUID] = Field(default=[], max_length=MAX_LISTED)
-    """People who can see the case (at most 20); they are told once notifications exist."""
+    """People who can see the case (at most 20); each gets a notice that opens the comment."""
     file_ids: list[UUID] = Field(default=[], max_length=MAX_LISTED)
     """Confirmed uploads of yours (at most 20), attached to the comment."""
 
@@ -143,6 +143,8 @@ class Member:
     admin: bool
     regions: dict[str, str] = dc_field(default_factory=dict)
     """Department → region (issue 256, opt-in)."""
+    holdings: scope.Holdings = dc_field(default_factory=dict)
+    """Role → the regions they hold it for (#510)."""
 
 
 @dataclass(frozen=True)
@@ -174,9 +176,10 @@ async def _directory(ctx: ClientContext, case: tasks.Case) -> Directory:
                 levels[r.department] = r.level
                 if r.region:
                     regions[r.department] = r.region
-        roles: dict[UUID, set[str]] = {}
-        for r in await conn.execute(text("select user_id, role from app.role_holders")):
-            roles.setdefault(r.user_id, set()).add(r.role)
+        held: dict[UUID, list[tuple[str, str | None]]] = {}
+        for r in await conn.execute(text("select user_id, role, region from app.role_holders")):
+            held.setdefault(r.user_id, []).append((r.role, r.region))
+        roles = {i: scope.holdings_of(rows) for i, rows in held.items()}
         took_part = await conn.execute(
             text(
                 "select created_by as u from app.cases where id = :c union select submitted_by"
@@ -187,7 +190,7 @@ async def _directory(ctx: ClientContext, case: tasks.Case) -> Directory:
         involved = frozenset(r.u for r in took_part)
         release = await releases.active_release(conn)
     people = {
-        i: Member(name, levels, frozenset(roles.get(i, ())), admin, regions)
+        i: Member(name, levels, frozenset(roles.get(i, {})), admin, regions, roles.get(i, {}))
         for i, (name, admin, levels, regions) in found.items()
     }
     return Directory(people, involved, release.workflow if release else None)
@@ -218,11 +221,15 @@ async def _mentionable_ids(ctx: ClientContext, case: tasks.Case) -> dict[UUID, s
     workflow = directory.workflow
     scopes = {
         i: (
-            scope.scope_of(workflow, m.levels, m.admin),
+            scope.scope_of(workflow, m.levels, m.admin, m.holdings),
             scope.level_scopes(workflow or {}, m.levels),
         )
         for i, m in directory.people.items()
     }
+    # a held role that sees a region or a condition (#510): read off the case's latest values
+    people = directory.people.values()
+    reads = set().union(*(scope.role_reads(workflow, m.holdings) for m in people))
+    values = await _latest(ctx, case, reads) if reads else {}
     wide = {
         d
         for _, per in scopes.values()
@@ -243,6 +250,7 @@ async def _mentionable_ids(ctx: ClientContext, case: tasks.Case) -> dict[UUID, s
         if (
             sc == "all"
             or i in directory.involved
+            or scope.role_admits(workflow, m.holdings, values)
             or str(i) in users
             or held
             or (
@@ -255,6 +263,19 @@ async def _mentionable_ids(ctx: ClientContext, case: tasks.Case) -> dict[UUID, s
         ):
             out[i] = m.name
     return out
+
+
+async def _latest(ctx: ClientContext, case: tasks.Case, fields: set[str]) -> dict[str, Any]:
+    """The case's latest value of each of `fields`."""
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text(
+                "select distinct on (field) field, value from app.case_values"
+                " where case_id = :c and field = any(:f) order by field, at desc, id desc"
+            ),
+            {"c": case.id, "f": sorted(fields)},
+        )
+        return {r.field: r.value for r in rows}
 
 
 async def _files(ctx: ClientContext, ids: list[UUID]) -> dict[UUID, str]:

@@ -276,7 +276,7 @@ async def give(
                 UnreachableRefusal(task_id=task_id, reason=f"{name} already decided this step")
             )
             continue
-        await ctx.operaton.set_assignee(task_id, str(to))
+        await ctx.operaton.hand(task_id, str(to))
         async with ctx.db.begin() as conn:
             await reassign.record(
                 conn,
@@ -325,7 +325,7 @@ async def offer(
         await org_moves.move_task(ctx, task_id, [group], out.dead)
         holder = tasks._person_uuid(out.task.get("assignee"))
         if holder is not None:
-            await ctx.operaton.set_assignee(task_id, None)
+            await ctx.operaton.hand(task_id, None)
         async with ctx.db.begin() as conn:
             await reassign.record(
                 conn,
