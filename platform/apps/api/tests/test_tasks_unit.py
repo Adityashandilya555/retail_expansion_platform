@@ -597,6 +597,7 @@ def _submit_world(monkeypatch: pytest.MonkeyPatch, *, stuck: bool) -> tuple[Any,
     sub = submission(submitted_by=uid, case_id=uuid.UUID(int=2))
     view = SimpleNamespace(
         task={"taskDefinitionKey": "fin_supervisor", "assignee": str(uid)},
+        item=SimpleNamespace(item_key=None),
         case=SimpleNamespace(id=sub.case_id, flow="launch", code="MX-0054"),
         release=SimpleNamespace(workflow={"flows": []}, version=1, routing_vars={}),
         read_only_reason=None,
@@ -1087,6 +1088,7 @@ def _rules_view() -> Any:
         release=SimpleNamespace(forms={"vendor": RULES_FORM}, workflow={"flows": []}),
         case=SimpleNamespace(flow="store_launch", id=uuid.uuid4()),
         task={"id": "t1", "taskDefinitionKey": "vendor"},
+        item=SimpleNamespace(item_key=None),
     )
 
 

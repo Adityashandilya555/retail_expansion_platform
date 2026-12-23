@@ -1,5 +1,6 @@
 """`/app/cases` and `/app/tasks` (#26): the HTTP side of `zm_api.tasks`."""
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -14,6 +15,8 @@ from zm_api import (
     preview,
     reassign,
     releases,
+    returned,
+    step_drafts,
     tasks,
     uniques,
 )
@@ -146,7 +149,8 @@ class TaskDetail(_Model):
     339. A field without one is left out."""
     prefill: dict[str, Any] = {}
     """Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
-    rows the case recorded for that field, when the user may see it."""
+    rows the case recorded for that field, when the user may see it. Over them, on a step that came
+    back, its earlier answers (issue 474), and over those the ones saved since."""
     approval: ApprovalOut | None = None
     """Only on an approval step (#52)."""
     clashes: list[ClashOut] = []
@@ -154,6 +158,14 @@ class TaskDetail(_Model):
     delegation: "DelegationOut | None" = None
     """The colleague asked about this step and their answers, for whoever asked or was asked
     (S3-34); the form is prefilled from the answers."""
+    draft: "StepDraftOut | None" = None
+    """The answers saved for this step so far (issue 478), when the user may know of them; the form
+    is prefilled from them."""
+    earlier: "EarlierOut | None" = None
+    """On a step that came back (issue 474): the submission its form opens with. On an approval
+    step: what was submitted the round before, to compare."""
+    returned: "ReturnedOut | None" = None
+    """Who sent the step back (issue 474), when it was a person."""
     saving: bool = False
     """True while an earlier step's details are still being saved (issue 446): the step waits for
     them (`editable` is false and `read_only_reason` says so), instead of a form missing them."""
@@ -171,13 +183,91 @@ class SubmitIn(_Model):
         str | None, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
     ] = None
     """Why another case may hold the same value too (issue 481): to approve a case with a clash."""
+    draft_version: int | None = None
+    """The version of the step's draft the form shows, 0 without one (issue 478): 409
+    `draft_changed` when newer answers were saved since. Left out: not compared."""
 
 
 class DelegationOut(_Model):
     by_name: str
     """The colleague asked."""
     values: dict[str, Any] | None
+    """What they filled in; null until they answer."""
     resolved_at: datetime | None
+    fields: list[str] | None = None
+    """The fields they were asked for (issue 554); null: any."""
+    kind: str = "ask"
+    """`away`: a cover, who does the whole step, its decision too; else asked to help."""
+    filled: list[str] = []
+    """The labels of what they filled in."""
+    missing: list[str] = []
+    """Once they answered: the labels of the fields the step still needs before its submit."""
+
+
+class EarlierOut(_Model):
+    by_name: str
+    """Who submitted it."""
+    at: datetime
+    latest: bool = False
+    """The form opens with the case's latest values instead (`on_return`)."""
+    form: FormOut | None = None
+    """Only on an approval step: the approved step's form as this user sees it, to draw `values`
+    read-only."""
+    values: dict[str, Any] = {}
+    """Only with `form`: people by name, without what is hidden from this user."""
+
+
+class ReturnedOut(_Model):
+    by_name: str
+    at: datetime
+    comment: str | None
+    """What they wrote, as the case's history shows it."""
+
+
+class SavedFieldOut(_Model):
+    by: UUID
+    by_name: str
+    at: datetime
+
+
+class DraftFileOut(_Model):
+    id: UUID
+    """For `GET /app/files/{id}/download`."""
+    field: str
+    name: str
+    uploaded_by_name: str
+
+
+class StepDraftOut(_Model):
+    version: int
+    """Send it with the next save; another save in between makes that one 409."""
+    visible: bool
+    """False: answers are saved, and taking the step shows them."""
+    saved_at: datetime | None
+    saved_by_name: str | None
+    fields: dict[str, SavedFieldOut]
+    """Who saved each field last, and when."""
+    files: list[DraftFileOut]
+    """The draft's uploads nobody has submitted yet."""
+
+
+class StepDraftIn(_Model):
+    values: dict[str, Any]
+    """The fields that changed since the last save; null clears one. A field left out keeps what was
+    saved."""
+    version: int = Field(ge=0)
+    """The draft's version this save is based on; 0 when nothing was saved yet."""
+
+
+def _draft_out(found: step_drafts.Shown) -> StepDraftOut:
+    return StepDraftOut(
+        version=found.version,
+        visible=found.visible,
+        saved_at=found.saved_at,
+        saved_by_name=found.saved_by_name,
+        fields={k: SavedFieldOut(**f.__dict__) for k, f in (found.fields or {}).items()},
+        files=[DraftFileOut(**f.__dict__) for f in found.files],
+    )
 
 
 class SubmitOut(_Model):
@@ -314,12 +404,20 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     if seeds and made_up is None:
         found = await tasks.shown_values(ctx, view.case.id, sorted(set(seeds.values())), defs)
         prefill = {k: found[src] for k, src in seeds.items() if isinstance(found.get(src), list)}
-    asked = None
+    asked = draft = None
+    came = returned.Returned()
     if made_up is None:
+        came = await returned.for_view(ctx, uid, view)
+        prefill |= came.answers
         asked = await delegation.for_task(ctx, uid, view.task["id"])
         if asked is not None and asked.values:
             props = view.form["schema"].get("properties", {})
             prefill |= {k: v for k, v in asked.values.items() if k in props and k not in hidden}
+        draft = await step_drafts.for_view(ctx, uid, view)
+        if draft is not None:  # issue 478: over both, a cleared field stays cleared
+            prefill = {k: v for k, v in (prefill | draft.values).items() if v is not None}
+        if not view.editable or (draft is not None and not draft.visible):  # read-only: by name
+            prefill = await returned.named(ctx, view, prefill)
     # the form key is the step id (`zm:<id>`; preview tasks carry only that)
     step = approvals.step_of(view.release.workflow, view.form_key)
     approval = None
@@ -368,8 +466,23 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         prefill=prefill,
         approval=approval,
         clashes=clashes,
-        delegation=DelegationOut(**asked.__dict__) if asked is not None else None,
+        delegation=_delegation_out(asked, view, prefill) if asked is not None else None,
+        draft=_draft_out(draft) if draft is not None else None,
+        earlier=EarlierOut(**came.earlier.__dict__) if came.earlier else None,
+        returned=ReturnedOut(**came.by.__dict__) if came.by else None,
         saving=saving,
+    )
+
+
+def _delegation_out(
+    asked: delegation.Delegation, view: tasks.TaskView, prefill: Mapping[str, Any]
+) -> DelegationOut:
+    props = view.form["schema"].get("properties", {})
+    done = asked.resolved_at is not None and asked.values is not None
+    return DelegationOut(
+        **asked.__dict__,
+        filled=[p.get("title") or k for k, p in props.items() if k in (asked.values or {})],
+        missing=tasks.still_missing(view.form, prefill) if done else [],
     )
 
 
@@ -411,6 +524,15 @@ async def people_to_pick(
     )
 
 
+@routes.patch("/tasks/{task_id}/draft")
+async def save_draft(task_id: str, body: StepDraftIn, ctx: ClientCtx, uid: UserId) -> StepDraftOut:
+    """Save the answers of the step I hold, as far as they go: they stay with the step whoever
+    holds it next, and count for nothing until it is submitted. Only the changed fields, with the
+    `version` last read: 409 `draft_changed` when someone saved in between (read the task again),
+    409 while nobody or someone else holds the step."""
+    return _draft_out(await step_drafts.save(ctx, uid, task_id, body.values, body.version))
+
+
 @routes.post("/tasks/{task_id}/submit")
 async def submit_task(
     task_id: str,
@@ -447,6 +569,7 @@ async def submit_task(
         reason=body.reason,
         clash_reason=body.clash_reason,
         idempotency_key=idempotency_key,
+        draft_version=body.draft_version,
     )
     taken = sub.status == "completed"
     if taken:
@@ -562,13 +685,15 @@ async def unclaim_task(task_id: str, ctx: ClientCtx, uid: UserId) -> HeldOut:
 class DelegateIn(_Model):
     to: UUID
     reason: str | None = None
+    fields: list[str] | None = None
+    """The form's fields I need from them (issue 554); none: any."""
 
 
 @routes.post("/tasks/{task_id}/delegate")
 async def delegate_task(task_id: str, body: DelegateIn, ctx: ClientCtx, uid: UserId) -> HeldOut:
     """Ask a colleague to help with the step I hold: they get the task, I stay its owner and
     submit it after their answer."""
-    done = await delegation.delegate(ctx, uid, task_id, body.to, body.reason)
+    done = await delegation.delegate(ctx, uid, task_id, body.to, body.reason, body.fields or ())
     return HeldOut(
         task_id=done.task_id, assignee=UUID(done.assignee), assignee_name=done.assignee_name
     )

@@ -682,12 +682,14 @@ def _validate(
     *,
     documents: Mapping[str, list[dict[str, Any]]] | None = None,
     people: Mapping[str, Container[str]] | None = None,
+    only: Container[str] | None = None,
 ) -> None:
     """422 for what the schema refuses, an empty field that assigns a later step, a `user` field
     naming someone outside `people` (field → the ids it may hold, `people_for`), and a document
     value that isn't in `documents`: each document field's confirmed uploads for this slot (#51),
     as form values `{key, sha256, name}`, so a key of another case, task or field, or one never
-    confirmed, is refused."""
+    confirmed, is refused. `only` (issue 554): a partial answer's fields; what is wrong with any
+    other, or with a field left empty, is for whoever submits the step."""
     errors = submission_errors(form["schema"], dict(values))
     paths = {e["path"] for e in errors}
     for field in sorted(assignees):
@@ -709,9 +711,38 @@ def _validate(
             if one not in allowed:
                 where = f"/{field}/{i}" if isinstance(value, list) else f"/{field}"
                 errors.append({"path": where, "message": "Pick someone from the list"})
+    if only is not None:
+        errors = [e for e in errors if (f := _field_of(e)) in only and not blank(values.get(f))]
     if errors:
         errors.sort(key=lambda e: e["path"])
         raise FormInvalid([FieldError(**e) for e in errors])
+
+
+def _field_of(error: Mapping[str, str]) -> str:
+    """The form's field an error's JSON Pointer is in."""
+    return error["path"].split("/")[1].replace("~1", "/").replace("~0", "~")
+
+
+def blank(value: Any) -> bool:
+    return value is None or value in ("", [], {})
+
+
+def still_missing(form: Mapping[str, Any], values: Mapping[str, Any]) -> list[str]:
+    """The labels of the fields the step's submit would still refuse as empty (issue 554), in form
+    order. Not the decision and its comment, nor what a lookup's pick fills in."""
+    props = form["schema"].get("properties", {})
+    errors = submission_errors(
+        form["schema"], {k: v for k, v in values.items() if k in props and not blank(v)}
+    )
+    empty = {f for e in errors if blank(values.get(f := _field_of(e)))}
+    filled_in = {t for p in props.values() for t in (p.get("x-zm-lookup") or {}).get("fills", [])}
+    decided = {k for k, p in props.items() if p.get("x-zm-type") == "outcome"}
+    decided |= {f"{k.removesuffix('_outcome')}_comment" for k in decided}
+    return [
+        str(p.get("title") or k)
+        for k, p in props.items()
+        if k in empty and k not in filled_in | decided
+    ]
 
 
 def _shown(form: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
@@ -1354,6 +1385,8 @@ class TaskItem:
     """#424: a request for missing details (`zm_api.missing_details`) has the request's id."""
     release_version: int | None = None
     """A missing-details request's: the release that asked for them."""
+    item_key: str | None = None
+    """Tells its item from the block's others, on a later round too (issue 474, `item_key`)."""
 
 
 def priority_label(priority: int) -> str:
@@ -1426,6 +1459,27 @@ LABEL_CALLS = 8
 """How many `loopCounter` reads one task list sends to the engine at once (issue 218)."""
 
 
+def item_key(field: Mapping[str, Any], value: Any, n: int) -> str:
+    """What a submission inside a for-each records as its item (issue 474): an option's id (two may
+    share a label), a row's label, or the row itself where the label is only its place ("Row 2").
+    Two alike are told apart by their place in this very list: once the list changes, neither is
+    taken for the other."""
+    # labelled by its id, an option reads as it
+    options = [{"id": o["id"], "label": o["id"]} for o in field.get("options") or []]
+    labels = for_each_items({**field, "options": options}, value)
+
+    def one(i: int) -> str:
+        row = value[i] if isinstance(value, list) else None
+        if isinstance(row, dict) and not row.get("label"):
+            return json.dumps(row, sort_keys=True)
+        return labels[i]
+
+    keys = [one(i) for i in range(len(labels))]
+    if keys.count(keys[n]) == 1:
+        return keys[n]
+    return json.dumps([n, value], sort_keys=True)
+
+
 async def _for_each_items(
     ctx: ClientContext,
     found: list[tuple[TaskItem, Case, dict[str, Any] | None]],
@@ -1467,12 +1521,14 @@ async def _for_each_items(
         n, field = at.get(item.id), keys.get(item.id)
         if isinstance(n, int) and field is not None:
             defs = workflows[case.release_version].get("fields", {})
-            labels = for_each_items(defs.get(field) or {}, values.get((case.id, field)))
+            picked = values.get((case.id, field))
+            labels = for_each_items(defs.get(field) or {}, picked)
             if 0 <= n < len(labels):
+                key = item_key(defs.get(field) or {}, picked, n)
                 label = labels[n]
                 if item.id in in_order:
                     label = f"Item {n + 1} of {len(labels)}: {label}"
-                item = replace(item, item=label)
+                item = replace(item, item=label, item_key=key)
         out.append((item, case, stage))
     return out
 
@@ -2039,6 +2095,13 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
                 ),
                 {"id": sub.id},
             )
+            await conn.execute(  # issue 478: its saved answers are the submission's now
+                text(
+                    "update app.step_drafts set ended_at = now()"
+                    " where operaton_task_id = :t and ended_at is null"
+                ),
+                {"t": sub.operaton_task_id},
+            )
             await uniques.settle(conn, sub.case_id)  # #481: no longer waiting, so as saved
             await _decided(conn, sub)
         return await _submission(conn, "id = :v", submission_id)  # type: ignore[return-value]
@@ -2171,11 +2234,13 @@ async def submit(
     reason: str | None = None,
     clash_reason: str | None = None,
     idempotency_key: str,
+    draft_version: int | None = None,
 ) -> Submission:
     """Validate, record `pending`, claim if unassigned, complete with the routing variables
     (`completed`), write the values (`committed`). The same key again returns the first result.
     `clash_reason`: why an approver accepts a value another case holds (#481), needed to approve
-    a case that has one."""
+    a case that has one. `draft_version`: the saved answers the form showed (issue 478); 409
+    when newer ones exist."""
     async with ctx.db.connect() as conn:
         prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
     if prior is not None:
@@ -2189,7 +2254,7 @@ async def submit(
         raise Forbidden(view.read_only_reason)
     if not view.editable:
         raise NotFound("No such task")
-    from zm_api import missing_details  # it reads this module
+    from zm_api import missing_details, step_drafts  # they read this module
 
     await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow)  # #424
     await refuse_if_unsaved(ctx, view.case.id, task_id)  # issue 446
@@ -2205,14 +2270,17 @@ async def submit(
     try:
         async with uniques.said(ctx, user_id, merged), ctx.db.begin() as conn:
             await _hold(conn, uploads)
+            if draft_version is not None:
+                await step_drafts.refuse_if_changed(conn, task_id, draft_version)
             row = (
                 (
                     await conn.execute(
                         text(
                             "insert into app.submissions (case_id, task_def_key, operaton_task_id,"
                             " form_key, release_version, values, outcome, comment, reason,"
-                            " submitted_by, idempotency_key) values (:case, :tdk, :tid, :fk, :rv,"
-                            f" :vals, :o, :c, :reason, :by, :key) returning {_SUB_COLUMNS}"
+                            " submitted_by, idempotency_key, item) values (:case, :tdk, :tid, :fk,"
+                            " :rv, :vals, :o, :c, :reason, :by, :key, :item)"
+                            f" returning {_SUB_COLUMNS}"
                         ).bindparams(bindparam("vals", type_=JSONB)),
                         {
                             "case": view.case.id,
@@ -2226,6 +2294,7 @@ async def submit(
                             "reason": reason,
                             "by": user_id,
                             "key": idempotency_key,
+                            "item": view.item.item_key,  # issue 474: whose answers these are
                         },
                     )
                 )
@@ -2405,6 +2474,38 @@ async def set_follow_up(
     return replace(view.item, follow_up=at)
 
 
+async def step_documents(
+    ctx: ClientContext, view: TaskView, user_id: UUID, uploads: list[str]
+) -> dict[str, list[dict[str, Any]]]:
+    """The files among `uploads` this user may put on the open step they fill, by field."""
+    return await _documents(
+        ctx,
+        uploads,
+        # an upload no submission has committed yet (no version) is its uploader's to submit, or
+        # the owner's of a step whose colleague answered with it (`delegation`), or, saved in the
+        # step's draft (issue 478), whoever's the step is now. One with a version was submitted on
+        # this step before; inside a for-each it must have been for the same item (issue 474)
+        "case_id = :c and task_def_key = :t and ((version is not null and (not cast(:each as"
+        " boolean) or exists (select 1 from app.submissions b where b.case_id = :c"
+        " and b.task_def_key = :t and b.item = :item and b.status = 'committed'"
+        " and strpos(cast(b.values -> app.files.field as text), app.files.key) > 0)))"
+        " or (version is null and uploaded_by = :u)"
+        " or exists (select 1 from app.task_delegations d where d.operaton_task_id = :task"
+        f" and d.owner = :u and {file_in('d.values', 'app.files')})"
+        " or exists (select 1 from app.step_drafts s where s.operaton_task_id = :task"
+        " and s.ended_at is null and app.files.key = any(s.files)))",
+        {
+            "c": view.case.id,
+            "t": view.task["taskDefinitionKey"],
+            "u": user_id,
+            "task": view.task["id"],
+            "each": for_each_field(view.release.workflow, view.task["taskDefinitionKey"])
+            is not None,
+            "item": view.item.item_key,
+        },
+    )
+
+
 async def check(
     ctx: ClientContext,
     view: TaskView,
@@ -2413,9 +2514,12 @@ async def check(
     outcome: str | None,
     comment: str | None,
     reason: str | None,
+    *,
+    only: Container[str] | None = None,
 ) -> tuple[dict[str, Any], str | None, str | None, list[str]]:
     """Validate a submission of the open task, without recording it: `(values with the computed
-    ones, outcome, comment, the document keys it uploads)`; 422 when it doesn't fit."""
+    ones, outcome, comment, the document keys it uploads)`; 422 when it doesn't fit. `only`: a
+    colleague's partial answer (issue 554), checked on those fields alone (`_validate`)."""
     key = view.form_key
     merged = without_computed(view.release.forms[key], values)
     if outcome is not None:
@@ -2429,21 +2533,7 @@ async def check(
     hidden = form_rules.hidden_fields(view.form["schema"], merged)
     merged = _shown(view.form, merged)
     uploads = _document_keys(view.form, merged)
-    documents = await _documents(
-        ctx,
-        uploads,
-        # an upload no submission has committed yet (no version) is only its uploader's to submit,
-        # or the owner's of a step whose colleague answered with it (`delegation`)
-        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u"
-        " or exists (select 1 from app.task_delegations d where d.operaton_task_id = :task"
-        f" and d.owner = :u and {file_in('d.values', 'app.files')}))",
-        {
-            "c": view.case.id,
-            "t": view.task["taskDefinitionKey"],
-            "u": user_id,
-            "task": view.task["id"],
-        },
-    )
+    documents = await step_documents(ctx, view, user_id, uploads)
     _validate(
         view.form,
         merged,
@@ -2453,6 +2543,7 @@ async def check(
         people=await people_for(ctx, flow, view.form, merged | dict.fromkeys(hidden), view.case.id)
         if flow
         else None,
+        only=only,
     )
     outcome = merged.pop(f"{key}_outcome", None)
     comment = merged.pop(f"{key}_comment", None)

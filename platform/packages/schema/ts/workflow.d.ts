@@ -793,6 +793,18 @@ export interface Task {
    */
   delegable?: boolean;
   /**
+   * Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
+   * step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
+   * step is offered to.
+   */
+  draft_visible_to?: "holder" | "holder_and_supervisors" | "step_group";
+  /**
+   * What the form opens with when the step comes back to be done again (issue 474):
+   * `previous_answers` what was last submitted on it, `latest_values` what the case holds now for
+   * its fields, `empty` nothing.
+   */
+  on_return?: "previous_answers" | "latest_values" | "empty";
+  /**
    * A key of the flow's `statuses`: the case shows it once the task completes (#231).
    */
   sets_status?: string | null;
@@ -1635,6 +1647,18 @@ export interface Task1 {
    * False: nobody may ask a colleague to help with this step (#232).
    */
   delegable?: boolean;
+  /**
+   * Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the
+   * step, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the
+   * step is offered to.
+   */
+  draft_visible_to?: "holder" | "holder_and_supervisors" | "step_group";
+  /**
+   * What the form opens with when the step comes back to be done again (issue 474):
+   * `previous_answers` what was last submitted on it, `latest_values` what the case holds now for
+   * its fields, `empty` nothing.
+   */
+  on_return?: "previous_answers" | "latest_values" | "empty";
   /**
    * A key of the flow's `statuses`: the case shows it once the task completes (#231).
    */
