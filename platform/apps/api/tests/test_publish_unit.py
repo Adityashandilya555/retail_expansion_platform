@@ -497,6 +497,20 @@ def test_publish_warns_for_a_used_role_nobody_holds() -> None:
     assert "warnings" in publish.PublishOut.model_fields
 
 
+def test_publish_warns_for_a_role_approval_step_nobody_holds() -> None:
+    """Issue 509, AC2: a role used only as an approval step is named too."""
+    doc = matrix_retail()
+    doc["org"]["roles"] = [{"key": "business_admin", "name": "Business admin"}]
+    t = doc["flows"][0]["stages"][0]["tasks"][0]
+    t["approval"] = {"chain": [{"approver": {"role": "business_admin"}}]}
+    wf = migrate(doc)
+    assert publish.role_warnings(wf, set()) == (
+        f'Nobody holds the role "Business admin" (business_admin), used by approval of {t["id"]};'
+        " its steps reach no one until a client admin assigns it on People",
+    )
+    assert publish.role_warnings(wf, {"business_admin"}) == ()
+
+
 def test_a_rule_table_row_no_case_reaches_is_a_warning() -> None:
     """Issue 228: a `first` table's row an earlier one covers never blocks Publish."""
     from pathlib import Path

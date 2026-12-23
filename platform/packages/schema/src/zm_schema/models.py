@@ -712,6 +712,11 @@ class RegionApprover(_Model):
     `<dept>__L<n>__r_<region>`, that level's members in the case's region."""
 
 
+class RoleApprover(_Model):
+    role: str
+    """Issue 509: a role of `org.roles`; the step goes to `role__<key>`, whoever holds it then."""
+
+
 class RuleApprover(_Model):
     rule: str
     """A `rules` table whose `rule` step runs before the approval (#228)."""
@@ -737,6 +742,8 @@ def _approver_tag(v: Any) -> str | None:
         return "FieldApprover"
     if "rule" in keys:
         return "RuleApprover"
+    if "role" in keys:
+        return "RoleApprover"
     if "department" in keys:
         return "DeptLevel"
     return None
@@ -748,13 +755,15 @@ Approver = Annotated[
     | Annotated[FieldApprover, Tag("FieldApprover")]
     | Annotated[RuleApprover, Tag("RuleApprover")]
     | Annotated[ManagerApprover, Tag("ManagerApprover")]
-    | Annotated[RegionApprover, Tag("RegionApprover")],
+    | Annotated[RegionApprover, Tag("RegionApprover")]
+    | Annotated[RoleApprover, Tag("RoleApprover")],
     Discriminator(
         _approver_tag,
         custom_error_type="approver",
         custom_error_message=(
             "approver must be {department, level}, {relative: initiator, up}, {from_field}, "
-            "{rule, output}, {manager_of, up, fallback} or {department, level, region_from}"
+            "{rule, output}, {manager_of, up, fallback}, {department, level, region_from} "
+            "or {role}"
         ),
     ),
 ]

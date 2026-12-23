@@ -818,6 +818,82 @@ def test_a_conditional_chain_takes_two_steps_for_7_l_and_three_for_60_l(
     assert len(legal) == 1
 
 
+def role_chain() -> dict[str, Any]:
+    """Issue 509: BD's task approved by Finance L2 always, then by whoever holds the Business admin
+    role when the amount is above 10 L (in rupees)."""
+    wf = copy.deepcopy(TWO_STAGE)
+    levels = [{"n": 1, "name": "Analyst"}, {"n": 2, "name": "Controller"}]
+    wf["org"]["departments"].append({"key": "finance", "name": "Finance", "levels": levels})
+    wf["org"]["roles"] = [{"key": "business_admin", "name": "Business admin"}]
+    wf["fields"]["amount"] = {"type": "number", "label": "Amount"}
+    wf["forms"]["start"]["sections"][0]["rows"].append([{"field": "amount"}])
+    wf["flows"][0]["stages"][0]["tasks"][0]["approval"] = {
+        "chain": [
+            {"approver": {"department": "finance", "level": 2}},
+            {
+                "approver": {"role": "business_admin"},
+                "when": {"field": "amount", "op": "gt", "value": 1_000_000},
+            },
+        ],
+        "allow_self": False,
+    }
+    wf["schema_version"] = 3
+    return wf
+
+
+@pytest.mark.parametrize(("amount", "steps"), [(1_200_000, 2), (500_000, 1)])
+def test_a_role_step_opens_for_the_roles_holders_only_above_10_l(
+    rest, deploy, amount, steps
+) -> None:
+    """Issue 509, AC1: at 12 L the second step opens for `role__business_admin` alone (no level
+    group); at 5 L it is skipped and Legal follows Finance's approval."""
+    release = compile(doc(role_chain()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "role-approval-test")
+    business_key = f"T-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": {
+                "initiator_groups": {"value": ",bd__L1,", "type": "String"},
+                "amount": {"value": amount, "type": "Long"},
+            },
+        },
+    )
+    assert started.status_code == 200, started.text
+    complete(rest, business_key, "bd_task")
+    expected = [
+        ("bd_task__appr_finance_L2", {"finance__L2"}),
+        ("bd_task__appr_role_business_admin", {"role__business_admin"}),
+    ]
+    for i, (step, groups) in enumerate(expected):
+        found = eventually(
+            lambda s=step: rest.get(
+                "/task",
+                params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": s},
+            ).json(),
+            wait=20 if i < steps else 3,
+        )
+        if i >= steps:
+            assert found == [], f"{step} ran for {amount}"
+            continue
+        assert len(found) == 1, (step, found)
+        links = rest.get(f"/task/{found[0]['id']}/identity-links").json()
+        assert {x["groupId"] for x in links if x["type"] == "candidate"} == groups
+        assert not any(x.get("userId") for x in links if x["type"] == "candidate")
+        complete(rest, business_key, step, **{f"{step}_outcome": "approve"})
+    legal = eventually(
+        lambda: rest.get(
+            "/task",
+            params={
+                "processInstanceBusinessKey": business_key,
+                "taskDefinitionKey": "legal_review",
+            },
+        ).json()
+    )
+    assert len(legal) == 1
+
+
 # --- issue 228: rule tables ----------------------------------------------------------------------
 
 RULES = Path(__file__).parents[2] / "schema" / "tests" / "valid" / "rule_tables.json"

@@ -267,6 +267,9 @@
             },
             {
               "$ref": "#/$defs/RegionApprover"
+            },
+            {
+              "$ref": "#/$defs/RoleApprover"
             }
           ]
         },
@@ -3916,6 +3919,20 @@
         "name"
       ],
       "title": "Role",
+      "type": "object"
+    },
+    "RoleApprover": {
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "description": "Issue 509: a role of `org.roles`; the step goes to `role__<key>`, whoever holds it then.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "RoleApprover",
       "type": "object"
     },
     "RolePerformer": {

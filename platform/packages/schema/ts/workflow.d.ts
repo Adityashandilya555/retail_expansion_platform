@@ -608,7 +608,8 @@ export interface Approval {
   sets_status?: ApprovalStatuses | null;
 }
 export interface ApprovalStep {
-  approver: DeptLevel | RelativeApprover | FieldApprover | RuleApprover | ManagerApprover | RegionApprover;
+  approver:
+    DeptLevel | RelativeApprover | FieldApprover | RuleApprover | ManagerApprover | RegionApprover | RoleApprover;
   /**
    * The step runs only when this holds (#217); null: always.
    */
@@ -692,6 +693,12 @@ export interface RegionApprover {
    * `<dept>__L<n>__r_<region>`, that level's members in the case's region.
    */
   region_from: string;
+}
+export interface RoleApprover {
+  /**
+   * Issue 509: a role of `org.roles`; the step goes to `role__<key>`, whoever holds it then.
+   */
+  role: string;
 }
 export interface FieldCondition {
   field: string;
