@@ -887,7 +887,8 @@ async def confirm_person(
 ) -> InviteOut:
     """Add the person as the client admin's Add person does: an invite with its one-time link on a
     live client, a test user on one in rehearsal. Their levels and roles must be in the published
-    release (422). A failure leaves the proposal waiting."""
+    release (422). A failure leaves the proposal waiting, and confirming again finishes it: the
+    account has the proposal's id, so one that an earlier try saved is known, with a new link."""
     async with _platform(request).begin() as conn:
         payload = await _take(conn, "person", proposal_id, client_id)
         row = await get_client(conn, "id", client_id)
@@ -895,16 +896,31 @@ async def confirm_person(
             raise NotFound("No such client")
         ctx = await request.app.state.resolver.context(row)  # 503 until it's provisioned
         async with ctx.db.connect() as vault:
-            if await _known(vault, [payload["email"]]):
+            made = await people._users(vault, "u.id = :id", id=proposal_id)
+            if not made and await _known(vault, [payload["email"]]):
                 raise Conflict("Someone here already uses this email: dismiss this proposal")
         body = UserIn(**{k: payload[k] for k in ("name", "email", "memberships")})
         # before the invite, whose failure takes this back: once the person is there, all that is
         # left to go wrong is this commit
         await _decided(conn, proposal_id, "confirmed", owner.owner_id)
-        # someone new only: an invite the client admin sends just now stays as they made it
-        added = await people.invite(ctx, body, roles=payload["roles"], renew=False)
+        if made:
+            added = await _made_before(ctx, made[0])
+        else:
+            # someone new only: an invite the client admin sends just now stays as they made it
+            added = await people.invite(
+                ctx, body, roles=payload["roles"], renew=False, new_id=proposal_id
+            )
     response.headers["Cache-Control"] = "no-store"
     return added
+
+
+async def _made_before(ctx: ClientContext, person: people.UserOut) -> InviteOut:
+    """The answer for someone an earlier confirmation added, as they are now: whoever hasn't
+    accepted gets a new link, the first one's was never shown."""
+    if person.status != "invited":
+        return InviteOut(**person.model_dump(), invite_path=None, invite_expires_at=None)
+    same = UserIn(name=person.name, email=person.email)  # what they hold stays
+    return await people.invite(ctx, same, admin=person.is_client_admin)
 
 
 @routes.delete(PEOPLE + "/{proposal_id}", status_code=204)
