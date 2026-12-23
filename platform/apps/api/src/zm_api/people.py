@@ -407,6 +407,7 @@ async def invite(
     admin: bool = False,
     roles: list[str] | None = None,
     renew: bool = True,
+    new_id: UUID | None = None,
 ) -> InviteOut:
     """An `invited` person with their memberships and a one-time invite, whose link goes back to
     the inviter and, sealed, to the worker to email. Someone invited who never accepted gets this
@@ -417,7 +418,8 @@ async def invite(
     client admin could renew another admin's pending invite and accept it as them (403). The
     answer is built before the commit, so a new link is never committed without being returned.
     `roles` (a proposal the owner confirmed, issue 559) are set with the memberships. Without
-    `renew`, a pending invite is a 409 like anyone else here.
+    `renew`, a pending invite is a 409 like anyone else here. `new_id`: the id of someone new, so
+    that whoever asked can tell later that this account is the one they made.
 
     While the client is a rehearsal (issue 358) the person is created `active` and `rehearsal`, with
     the client's test password, mirrored into Operaton at once, and gets no invite or link.
@@ -425,20 +427,21 @@ async def invite(
     if ctx.client.stage == "releasing":  # the purge may have passed app.users already
         raise Conflict("The client is being released: add people once it is live")
     if ctx.client.stage == "rehearsal":
-        return await _rehearsal_user(ctx, body, roles)
+        return await _rehearsal_user(ctx, body, roles, new_id)
     raw = token_bytes.token_urlsafe(32)
     token = f"{ctx.client.slug}.{raw}"
     async with ctx.db.begin() as conn:
         user_id = (
             await conn.execute(
                 text(
-                    "insert into app.users (email, name, is_client_admin) values (:e, :n, :a)"
+                    "insert into app.users (id, email, name, is_client_admin)"
+                    " values (coalesce(cast(:id as uuid), gen_random_uuid()), :e, :n, :a)"
                     " on conflict (email) do update set name = excluded.name,"
                     " is_client_admin = app.users.is_client_admin or excluded.is_client_admin"
                     " where :renew and app.users.status = 'invited'"
                     " and (:a or not app.users.is_client_admin) returning id"
                 ),
-                {"e": body.email, "n": body.name, "a": admin, "renew": renew},
+                {"id": new_id, "e": body.email, "n": body.name, "a": admin, "renew": renew},
             )
         ).scalar_one_or_none()
         if user_id is None:
@@ -476,18 +479,21 @@ async def invite(
 
 
 async def _rehearsal_user(
-    ctx: ClientContext, body: UserIn, roles: list[str] | None = None
+    ctx: ClientContext,
+    body: UserIn,
+    roles: list[str] | None = None,
+    new_id: UUID | None = None,
 ) -> InviteOut:
     password_hash = hash_password(rehearsal_password(ctx.client))
     async with ctx.db.begin() as conn:
         user_id = (
             await conn.execute(
                 text(
-                    "insert into app.users (email, name, status, rehearsal, password_hash)"
-                    " values (:e, :n, 'active', true, :p) on conflict (email) do nothing"
-                    " returning id"
+                    "insert into app.users (id, email, name, status, rehearsal, password_hash)"
+                    " values (coalesce(cast(:id as uuid), gen_random_uuid()), :e, :n, 'active',"
+                    " true, :p) on conflict (email) do nothing returning id"
                 ),
-                {"e": body.email, "n": body.name, "p": password_hash},
+                {"id": new_id, "e": body.email, "n": body.name, "p": password_hash},
             )
         ).scalar_one_or_none()
         if user_id is None:
