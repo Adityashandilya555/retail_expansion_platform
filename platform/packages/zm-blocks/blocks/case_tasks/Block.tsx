@@ -18,7 +18,6 @@ const ReassignForm = lazy(() => forms().then((m) => ({ default: m.ReassignForm }
 const EscalationNote = lazy(() => forms().then((m) => ({ default: m.EscalationNote })));
 
 type Decision = CaseDetail["history"][number];
-type OpenTask = CaseDetail["tasks"][number];
 type OpenStep = CaseDetail["open_steps"][number];
 
 const named = (t: Pick<OpenStep, "name" | "item">) => (t.item ? `${t.name} · ${t.item}` : t.name);
