@@ -461,9 +461,9 @@ class FlowPolicy(_Edit):
     """Only the keys you give change; a key given as null is removed (back to its default)."""
 
     flow: str
-    repair_by: list[LevelPerformer] | None = None
-    """Who may repair a case: a user at or above an entry's level; unset: the top level of
-    `management`."""
+    repair_by: list[LevelPerformer | RolePerformer] | None = None
+    """Who may repair a case (move it to a stage, skip one, reopen it): a user at or above a level
+    entry's level, or a role's holders; unset: only platform owners."""
     reassign: ReassignPolicy | None = None
     """Who may reassign or delegate its steps; unset: `level_above`, with a reason."""
     correct_by: list[LevelPerformer | RolePerformer] | None = None

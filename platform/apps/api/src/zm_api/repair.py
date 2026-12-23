@@ -26,12 +26,13 @@ only after it succeeded. One repair at a time per case: a transaction holding
 a double submit plans from the state the first one left (a reopen's new instance is relinked at
 once, before any later step can fail).
 
-Who may repair is the flow's `repair_by` (any member at or above an entry's level), by default
-the top level of the `management` department; a platform owner always may, through the console.
+Who may repair is the flow's `repair_by` (a level entry: any member at or above it; a role entry:
+the role's holders, #511); unset, nobody in the client. No department name is special. A platform
+owner always may, through the console.
 """
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -52,7 +53,6 @@ _log = logging.getLogger(__name__)
 
 Action = Literal["move", "skip", "reopen"]
 Kind = Literal["client", "owner"]
-MANAGEMENT = "management"
 
 
 class RepairIn(BaseModel):
@@ -99,27 +99,32 @@ class RepairStageOut(BaseModel):
 # --- who may repair (pure) ---------------------------------------------------------------------
 
 
-def may_repair(workflow: Mapping[str, Any], flow_key: str, memberships: Mapping[str, int]) -> bool:
-    """True if a user with `memberships` (department → level) may repair cases of the flow: some
-    entry of its `repair_by` is met (same department, level at least the entry's, as
-    `reassign.may_reassign`); unset, the top level of the `management` department, and without
-    that department nobody (only platform owners)."""
-    flow = tasks._flow(workflow, flow_key) or {}
-    entries = flow.get("repair_by")
-    if entries is None:
-        levels = [
-            lv["n"]
-            for d in workflow["org"]["departments"]
-            if d["key"] == MANAGEMENT
-            for lv in d["levels"]
-        ]
-        entries = [{"department": MANAGEMENT, "level": max(levels)}] if levels else []
-    return any(memberships.get(e["department"], 0) >= e["level"] for e in entries)
+def may_repair(
+    workflow: Mapping[str, Any],
+    flow_key: str,
+    memberships: Mapping[str, int],
+    roles: Iterable[str] = (),
+) -> bool:
+    """True if a user with `memberships` (department → level) and `roles` may repair cases of the
+    flow: some entry of its `repair_by` is met (a level entry: same department, level at least the
+    entry's, as `reassign.may_reassign`; a role entry: they hold the role). Unset, nobody: only
+    platform owners, through the console (#511: no department name is special)."""
+    entries = (tasks._flow(workflow, flow_key) or {}).get("repair_by") or []
+    held = set(roles)
+    return any(
+        e["role"] in held if "role" in e else memberships.get(e["department"], 0) >= e["level"]
+        for e in entries
+    )
 
 
-def require(workflow: Mapping[str, Any], flow_key: str, memberships: Mapping[str, int]) -> None:
+def require(
+    workflow: Mapping[str, Any],
+    flow_key: str,
+    memberships: Mapping[str, int],
+    roles: Iterable[str] = (),
+) -> None:
     """403 unless `may_repair`."""
-    if not may_repair(workflow, flow_key, memberships):
+    if not may_repair(workflow, flow_key, memberships, roles):
         raise Forbidden("You can't repair this case")
 
 
@@ -534,7 +539,7 @@ async def _case_for(ctx: ClientContext, actor: UUID, kind: Kind, code: str) -> t
         workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
     if not await cases.visible(ctx, actor, case, me.levels):
         raise NotFound("No such case")
-    require(workflow, case.flow, me.levels)
+    require(workflow, case.flow, me.levels, me.roles)
     return case
 
 

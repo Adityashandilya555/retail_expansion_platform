@@ -285,10 +285,10 @@ export interface Flow {
   stages: [Stage | SubflowUse, ...(Stage | SubflowUse)[]];
   /**
    * Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
-   * user in the department of an entry at its level or above. Unset: the top level of the
-   * `management` department; without that department, only platform owners.
+   * user in the department of a level entry at its level or above, or a role entry's holders
+   * (#511). Unset: only platform owners, through the console; no department name is special.
    */
-  repair_by?: LevelPerformer[] | null;
+  repair_by?: (LevelPerformer | RolePerformer)[] | null;
   /**
    * Who may reassign or delegate this flow's steps (#232). Unset: `level_above`.
    */

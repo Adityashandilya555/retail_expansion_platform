@@ -15,20 +15,32 @@ from .test_repair_flow_unit import CASE, Engine, FakeDb, ctx
 from .test_tasks_unit import matrix_retail
 
 
-def test_repair_by_default_is_the_top_level_of_management() -> None:
+def test_repair_by_unset_is_nobody_in_the_client() -> None:
+    """#511: unset, only platform owners repair; no department name is special."""
     doc = matrix_retail()
-    flow = doc["flows"][0]["key"]
-    assert repair.may_repair(doc, flow, {"management": 1})  # management has one level
-    assert not repair.may_repair(doc, flow, {"bd": 2, "legal": 2})
-    # another top level: only it
+    flow = doc["flows"][0]
+    assert flow["repair_by"] == [{"department": "management", "level": 1}]  # the template's own
+    assert repair.may_repair(doc, flow["key"], {"management": 1})
+    del flow["repair_by"]
+    assert not repair.may_repair(doc, flow["key"], {"management": 1})
     for d in doc["org"]["departments"]:
         if d["key"] == "management":
-            d["levels"].append({**d["levels"][0], "n": 2})
-    assert not repair.may_repair(doc, flow, {"management": 1})
-    assert repair.may_repair(doc, flow, {"management": 2})
-    # no management department: nobody (only owners)
-    doc["org"]["departments"] = [d for d in doc["org"]["departments"] if d["key"] != "management"]
-    assert not repair.may_repair(doc, flow, {"management": 2, "bd": 2})
+            d["key"], d["name"] = "leadership", "Leadership"
+    assert not repair.may_repair(doc, flow["key"], {"leadership": 1, "management": 1})
+
+
+def test_a_role_in_repair_by_lets_its_holders_repair() -> None:
+    """#511: a role entry, e.g. Business admin, as for the other policies."""
+    doc = matrix_retail()
+    doc["org"]["roles"] = [{"key": "business_admin", "name": "Business admin"}]
+    flow = doc["flows"][0]
+    flow["repair_by"] = [{"role": "business_admin"}]
+    assert repair.may_repair(doc, flow["key"], {}, {"business_admin"})
+    assert repair.may_repair(doc, flow["key"], {"bd": 1}, frozenset({"business_admin"}))
+    assert not repair.may_repair(doc, flow["key"], {"management": 1}, {"other"})
+    repair.require(doc, flow["key"], {}, {"business_admin"})
+    with pytest.raises(Forbidden):
+        repair.require(doc, flow["key"], {"management": 1})
 
 
 def test_a_user_not_in_repair_by_is_refused_403() -> None:
