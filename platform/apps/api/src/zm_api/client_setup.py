@@ -927,7 +927,9 @@ async def _made_before(ctx: ClientContext, person: people.UserOut) -> InviteOut:
     """The answer for someone an earlier confirmation added, as they are now: whoever hasn't
     accepted gets a new link, the first one's was never shown."""
     if person.status != "invited":
-        return InviteOut(**person.model_dump(), invite_path=None, invite_expires_at=None)
+        return InviteOut(
+            **person.model_dump(), invite_path=None, invite_expires_at=None, emailed=False
+        )
     same = UserIn(name=person.name, email=person.email)  # what they hold stays
     return await people.invite(ctx, same, admin=person.is_client_admin)
 
