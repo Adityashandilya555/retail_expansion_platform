@@ -16,3 +16,6 @@ create table app.step_drafts (
 );
 create index step_drafts_step on app.step_drafts (case_id, task_def_key, updated_at);
 create index step_drafts_open on app.step_drafts (updated_at) where ended_at is null;
+-- 0058's guard: nothing is written to a case that is being deleted
+create trigger skip_deleting before insert or update on app.step_drafts
+  for each row execute function app.skip_deleting();
