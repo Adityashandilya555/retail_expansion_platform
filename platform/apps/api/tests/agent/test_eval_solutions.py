@@ -318,6 +318,16 @@ SOLUTIONS: dict[str, Calls] = {
             },
         )
     ],
+    "69-flow-hold-clock": [
+        (
+            "set_flow_controls",
+            {
+                "flow": STORE,
+                "withdraw": None,
+                "hold": {"who": [who("bd", 2)], "clock": "keep_running"},
+            },
+        )
+    ],
     "47-forms-conditional-document": [
         batch(
             "Excise licence",

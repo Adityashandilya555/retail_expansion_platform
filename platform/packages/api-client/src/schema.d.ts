@@ -8269,6 +8269,12 @@ export interface components {
             department: string;
             /** Ended At */
             ended_at: string | null;
+            /**
+             * Held Seconds
+             * @description How long of it the case was on hold with its clock paused (issue 521): days in stage and
+             *     overdue leave it out. Null when the stage hasn't started, or (in the list) has ended.
+             */
+            held_seconds?: number | null;
             /** Key */
             key: string;
             /** Name */

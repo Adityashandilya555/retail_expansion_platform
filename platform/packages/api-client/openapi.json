@@ -10958,6 +10958,18 @@
             ],
             "title": "Ended At"
           },
+          "held_seconds": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How long of it the case was on hold with its clock paused (issue 521): days in stage and\noverdue leave it out. Null when the stage hasn't started, or (in the list) has ended.",
+            "title": "Held Seconds"
+          },
           "key": {
             "title": "Key",
             "type": "string"

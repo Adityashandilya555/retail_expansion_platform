@@ -486,14 +486,20 @@ def test_a_held_case_refuses_auto_and_a_second_hold() -> None:
 
 
 def test_a_held_timer_waits_and_fires_once_resumed() -> None:
+    """Issue 521: with its two days still to go, or at once when the hold lets the clock run."""
     from .test_sandbox_unit import controlled
 
     bd = {"task": "bd_task", "values": {}}
     held = walk(controlled(), bd, {"control": "hold"}, {"advance": "P3D"})[0]
     assert held.timers == [] and "pause" not in held.ended
-    trace, proved = walk(
-        controlled(), bd, {"control": "hold"}, {"advance": "P3D"}, {"control": "resume"}, AUTO
-    )
+    resumed = ({"control": "hold"}, {"advance": "P3D"}, {"control": "resume"})
+    assert walk(controlled(), bd, *resumed, {"advance": "P1D"})[0].timers == []
+    late = walk(controlled(), bd, *resumed, {"advance": "P2D"})[0]
+    assert len(late.timers) == 1 and "pause" in late.ended
+    running = controlled()
+    running["flows"][0]["controls"]["hold"]["clock"] = "keep_running"
+    assert len(walk(running, bd, *resumed)[0].timers) == 1
+    trace, proved = walk(controlled(), bd, *resumed, {"advance": "P2D"}, AUTO)
     assert len(trace.timers) == 1 and "pause" in trace.ended and "wait:pause" in proved
     assert trace.case_status == "completed", trace
 

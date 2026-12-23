@@ -2,6 +2,7 @@
 the database, against a fake database and a fake engine."""
 
 import asyncio
+import json
 import uuid
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -40,11 +41,17 @@ class Result:
     def scalar_one(self) -> Any:
         return self.row
 
+    def all(self) -> Any:
+        return self.row
+
 
 class FakeDb:
     def __init__(self, wf: dict[str, Any]) -> None:
         self.workflow = wf
         self.writes: list[dict[str, Any]] = []
+        self.holds: list[Any] = []
+        """The case's last control, as `_paused` reads it; none: held before 0029 recorded it."""
+        self.log: list[tuple[Any, ...]] = []
 
     @asynccontextmanager
     async def connect(self) -> Any:
@@ -57,7 +64,18 @@ class FakeDb:
                     return Result(db.workflow)
                 if "from app.cases" in sql:
                     return Result(ASHA)  # the initiator
+                if "pg_advisory_xact_lock" in sql:
+                    return Result(None)
+                if "update app.case_controls set dues" in sql:
+                    db.log.append(("dues kept",))
+                    db.holds = [
+                        SimpleNamespace(**{**vars(db.holds[0]), "dues": json.loads(params["d"])})
+                    ]
+                    return Result(None)
+                if "from app.case_controls" in sql:
+                    return Result(db.holds)
                 if "insert into app.case_controls" in sql:
+                    db.log.append(("recorded", params["a"]))
                     db.writes.append(params)
                     return Result(None)
                 raise AssertionError(sql)
@@ -178,7 +196,9 @@ def test_the_initiator_withdraws_with_a_reason(monkeypatch: pytest.MonkeyPatch) 
             },
         )
     ]
-    assert ctx.db.writes == [{"c": CASE.id, "a": "withdraw", "r": "landlord backed out", "u": ASHA}]
+    assert ctx.db.writes == [
+        {"c": CASE.id, "a": "withdraw", "r": "landlord backed out", "u": ASHA, "k": None}
+    ]
 
 
 def test_withdraw_refusals(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -296,7 +316,9 @@ def test_a_system_hold_needs_no_permission_and_records_no_user(
     ctx = world(monkeypatch, controls=None)
     out = asyncio.run(case_controls.hold_case(ctx, CASE, "rent changed", None))
     assert out.status == "on_hold"
-    assert ctx.db.writes == [{"c": CASE.id, "a": "hold", "r": "rent changed", "u": None}]
+    assert ctx.db.writes == [
+        {"c": CASE.id, "a": "hold", "r": "rent changed", "u": None, "k": "pause"}
+    ]
 
 
 def test_a_reason_is_at_most_1000_characters() -> None:

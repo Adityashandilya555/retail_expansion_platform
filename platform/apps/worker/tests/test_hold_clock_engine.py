@@ -1,0 +1,220 @@
+"""Issue 521 on the engine and a client's vault (`-m integration`): a case held for ten days, then
+resumed. Its timers and due dates are put where ten days would have left them, and the hold's row
+is dated back, so nothing has to wait."""
+
+import asyncio
+import copy
+import json
+import os
+import uuid
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import psycopg
+import pytest
+from sqlalchemy.ext.asyncio import create_async_engine
+
+from zm_api import case_controls, cases, tasks
+from zm_api.errors import Conflict
+from zm_api.operaton import OperatonClient
+from zm_compiler import compile
+from zm_schema import WorkflowV1
+from zm_worker import working_days as wd
+
+from .test_working_days import WORKFLOW, doc
+from .test_working_days_engine import AUTH, REST, _at
+
+pytestmark = pytest.mark.integration
+PG = f"localhost:{os.environ.get('PG_ISO_PORT', 5434)}/postgres"
+PASSWORD = os.environ.get("ZM_ISO_API_DB_PASSWORD", "zm-api-iso-local")
+DAY = timedelta(days=1)
+HELD = 10 * DAY
+L1 = {"department": "bd", "level": 1}
+
+
+def workflow(clock: str | None) -> dict[str, Any]:
+    """Four steps at once and a wait, each with a deadline of its own kind."""
+    raw = doc(WORKFLOW).model_dump(mode="json", by_alias=True, exclude_unset=True)
+    raw["fields"]["inspection_date"] = {"type": "date", "label": "Inspection"}
+    raw["forms"]["start"]["sections"][0]["rows"].append([{"field": "inspection_date"}])
+    up = {"after": "P1D", "to": "next_level"}
+    slas = {
+        "plain": {
+            "due": "P2D",
+            "escalate": [up],
+            "on_breach": {"after": "P3D", "do": "close_case"},
+        },
+        "worked": {"due": "P2D", "count": "working", "escalate": [up]},
+        "dated": {
+            "due": {"field": "inspection_date"},
+            "escalate": [up, {**up, "from": "created"}],
+        },
+    }
+    lanes = [[{"id": k, "name": k, "performer": L1, "sla": s}] for k, s in slas.items()]
+    lanes.append([{"id": "pause", "name": "Pause", "wait": {"after": "P5D"}}])
+    flow = raw["flows"][0]
+    flow["stages"][0]["tasks"] = [{"key": "all", "lanes": lanes}]
+    hold: dict[str, Any] = {"who": [{"initiator": True}]}
+    flow["controls"] = {"hold": hold | ({"clock": clock} if clock else {})}
+    return raw
+
+
+class World:
+    def __init__(self, ctx: Any, case: tasks.Case, vault: Any) -> None:
+        self.ctx, self.case, self.vault, self.op = ctx, case, vault, ctx.operaton
+
+    async def dues(self) -> dict[str, datetime]:
+        """Each open step's due date, and each timer's, by name."""
+        out: dict[str, datetime] = {}
+        for t in await self.op.all_tasks({"processInstanceBusinessKey": self.case.code}):
+            out[t["taskDefinitionKey"]] = _at(t["due"])
+        for j in await self.jobs():
+            jd = await self.op.job_definition(j["jobDefinitionId"])
+            kind = jd["jobConfiguration"].split(":")[0]
+            out[f"{jd['activityId']}/{kind}"] = _at(j["dueDate"])
+        return out
+
+    async def jobs(self) -> list[dict[str, Any]]:
+        found = await self.op.find_instances({"businessKey": self.case.code})
+        ids = ",".join(i["id"] for i in found)
+        return await self.op.all_jobs({"processInstanceIds": ids, "timers": "true"}) if ids else []
+
+    async def inbox(self) -> list[tasks.TaskItem]:
+        found = await self.op.all_tasks({"processInstanceBusinessKey": self.case.code})
+        return [item for item, _, _ in await tasks._items(self.ctx, found, None)]
+
+    async def ten_days_on_hold(self) -> None:
+        """Holds the case as it was ten days ago: what hangs on its opening moves back with it."""
+        for t in await self.op.all_tasks({"processInstanceBusinessKey": self.case.code}):
+            if t["taskDefinitionKey"] != "dated":  # a real date stays where it is
+                await self.op.set_task_due(t["id"], _at(t["due"]) - HELD)
+        await case_controls.hold_case(self.ctx, self.case, "landlord", None)
+        for j in await self.jobs():
+            jd = await self.op.job_definition(j["jobDefinitionId"])
+            if jd["jobConfiguration"].startswith("DURATION"):
+                await self.op.set_job_due(j["id"], _at(j["dueDate"]) - HELD)
+        self.vault.execute(
+            "update app.case_controls set at = at - interval '10 days' where case_id = %s",
+            [self.case.id],
+        )
+
+
+async def _with_case(raw: dict[str, Any], check: Callable[[World], Awaitable[None]]) -> None:
+    slug, code = f"t{uuid.uuid4().hex[:6]}", f"T-{uuid.uuid4().hex[:6]}"
+    version = uuid.uuid4().int % 10**9
+    release = compile(WorkflowV1.model_validate(copy.deepcopy(raw)), slug)
+    db = create_async_engine(f"postgresql+asyncpg://zm_api:{PASSWORD}@{PG}")
+    op = OperatonClient(REST, auth=AUTH, client="test")
+    async with httpx.AsyncClient(base_url=REST, auth=AUTH, timeout=30) as rest:
+        files = {n: (n, xml, "application/xml") for n, xml in release.bpmn.items()}
+        made = await rest.post("/deployment/create", data={"deployment-name": slug}, files=files)
+        assert made.status_code == 200, made.text
+        deployment = made.json()["id"]
+        with psycopg.connect(f"postgresql://postgres:postgres@{PG}", autocommit=True) as vault:
+            try:
+                tomorrow = f"{datetime.now(UTC) + DAY:%Y-%m-%d}"
+                values = {"initiator_groups": ",bd__L1,", "inspection_date": tomorrow}
+                body = {
+                    "businessKey": code,
+                    "variables": {k: {"value": v, "type": "String"} for k, v in values.items()},
+                }
+                key = release.process_keys["f"]
+                started = await rest.post(f"/process-definition/key/{key}/start", json=body)
+                assert started.status_code == 200, started.text
+                vault.execute(
+                    "insert into app.releases (version, deployment_id, workflow, forms, ui,"
+                    " routing_vars, process_keys, sha256)"
+                    " values (%s, %s, %s, '{}', '{}', '{}', '{}', 'x')",
+                    [version, deployment, json.dumps(raw)],
+                )
+                vault.execute(
+                    "insert into app.cases (flow_key, code, release_version, process_instance_id,"
+                    " created_by) values ('f', %s, %s, %s, gen_random_uuid())",
+                    [code, version, started.json()["id"]],
+                )
+                async with db.connect() as conn:
+                    case = (await tasks._cases_by_code(conn, [code]))[code]
+
+                class Mine:
+                    """The engine, seeing this case only: others may be on it."""
+
+                    def __getattr__(self, name: str) -> Any:
+                        return getattr(op, name)
+
+                    async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+                        return await op.all_tasks({**query, "processInstanceBusinessKey": code})
+
+                    async def all_jobs(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+                        found = await op.find_instances({"businessKey": code})
+                        ids = ",".join(i["id"] for i in found)
+                        return await op.all_jobs({"processInstanceIds": ids, **query})
+
+                client = SimpleNamespace(slug=slug, stage="live")
+                ctx = SimpleNamespace(db=db, operaton=Mine(), client=client)
+                for _ in range(100):  # a stage starts as an async job
+                    if len(await op.all_tasks({"processInstanceBusinessKey": code})) == 3:
+                        break
+                    await asyncio.sleep(0.2)
+                await wd.adjust(ctx)
+                await check(World(ctx, case, vault))
+            finally:
+                vault.execute("delete from app.cases where code = %s", [code])
+                vault.execute("delete from app.releases where version = %s", [version])
+                await rest.delete(f"/deployment/{deployment}", params={"cascade": "true"})
+                await op.aclose()
+                await db.dispose()
+
+
+def test_ten_days_on_hold_leave_every_deadline_as_far_away_as_it_was() -> None:
+    async def check(w: World) -> None:
+        before = await w.dues()
+        assert len(before) == 3 + 6, before
+        await w.ten_days_on_hold()
+        shown = {t.name: t.due for t in await w.inbox()}  # held: moves on with the hold
+        assert all(abs(shown[k] - before[k]) < timedelta(minutes=2) for k in ("plain", "dated"))
+        await case_controls.resume_case(w.ctx, w.case, None, None)
+        with pytest.raises(Conflict):
+            await case_controls.resume_case(w.ctx, w.case, None, None)
+        await asyncio.sleep(8)  # the engine takes a due timer within seconds
+        await wd.follow_dates(w.ctx)
+        await wd.adjust(w.ctx)
+        after = await w.dues()
+        assert after.keys() == before.keys()  # nothing fired
+        for name, was in before.items():
+            slack = DAY * 5 if name.startswith("worked") else timedelta(minutes=2)
+            assert abs(after[name] - was) < slack, (name, was, after[name])
+        assert await cases.status_of(w.ctx, w.case) == "open"
+        # held again, and the process dies between waking the case and moving its due dates
+        await w.ten_days_on_hold()
+        hold, instances = (
+            await case_controls._paused(w.ctx, w.case),
+            await case_controls._running(w.ctx, w.case),
+        )
+        assert hold is not None
+        await case_controls._move_timers(w.ctx, w.case, hold, instances)
+        await case_controls.activate_case(w.op, w.case.process_instance_id, instances)
+        assert await case_controls.finish_resumes(w.ctx) == {"resumed": 1}
+        assert await case_controls.finish_resumes(w.ctx) == {}
+        await wd.adjust(w.ctx)
+        again = await w.dues()
+        assert again.keys() == before.keys()
+        for name in ("plain", "dated"):
+            assert abs(again[name] - before[name]) < timedelta(minutes=2), name
+
+    asyncio.run(_with_case(workflow(None), check))
+
+
+def test_keep_running_fires_what_fell_due_meanwhile() -> None:
+    async def check(w: World) -> None:
+        await w.ten_days_on_hold()
+        await case_controls.resume_case(w.ctx, w.case, None, None)
+        for _ in range(60):
+            if await cases.status_of(w.ctx, w.case) == "closed":  # the breach
+                return
+            await asyncio.sleep(0.5)
+        raise AssertionError("the overdue breach never fired")
+
+    asyncio.run(_with_case(workflow("keep_running"), check))

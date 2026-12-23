@@ -18,6 +18,11 @@ a deadline already past is set as it is and fires at the engine's next job acqui
 
 `follow_dates` (issue 514) runs before it: a task due on a date field whose date has changed since
 gets the new due date, and its timers count from it again.
+
+A hold that paused the case's clock (issue 521) moves what counts from a step's opening, or from a
+due date that does, by the time held (`Calendars.later`). The resume moves the due dates and the
+calendar timers itself (`zm_api.case_controls`); until it is recorded, nothing here touches the
+case's deadlines, and `zm_worker.reminders` sends nothing for it.
 """
 
 import logging
@@ -32,7 +37,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import releases
+from zm_api import case_controls, pauses, releases
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_compiler.compile import DORMANT, _Compiler
@@ -136,6 +141,23 @@ def subtract(end: datetime, duration: str, cal: WorkCalendar) -> datetime:
     return start.astimezone(UTC)
 
 
+def working_time(start: datetime, end: datetime, cal: WorkCalendar) -> timedelta:
+    """How much of `start` to `end` falls on working days, whole ones counting 24 hours."""
+    out, at, last = timedelta(), start.astimezone(cal.tz), end.astimezone(cal.tz)
+    while at < last:
+        nxt = min(_at(at.date() + timedelta(days=1), time(), cal), last)
+        if cal.working(at.date()):
+            out += nxt - at
+        at = nxt
+    return out
+
+
+def forward(start: datetime, by: timedelta, cal: WorkCalendar) -> datetime:
+    """`start` moved on by `by` of working time: the time left before it stays the same when the
+    clock stood still for that long (issue 521)."""
+    return add(start, f"P{by.days}DT{by.seconds}S", cal) if by else start
+
+
 def moment(
     sla: Sla,
     x: Reminder | Escalation | Breach,
@@ -234,6 +256,39 @@ class Calendars:
         self.plans: dict[int, Plan] = {}
         self.release_of: dict[str, int | None] = {}
         self.values: dict[tuple[str, str], str | None] = {}
+        self.paused: dict[str, list[pauses.Pause]] = {}
+        self.codes: dict[str, str] = {}
+
+    async def read_pauses(self) -> None:
+        """Before the pass lists its tasks or jobs: a resume records itself once it has moved
+        every deadline, so one listed with its old due date is of a case that reads as paused."""
+        async with self.ctx.db.connect() as conn:
+            self.paused = await pauses.load(conn)
+
+    async def _pauses(self, instance: str) -> list[pauses.Pause]:
+        if not self.paused:
+            return []
+        if instance not in self.codes:  # a stage's instance has its case's business key
+            found = await self.ctx.operaton.process_instances([instance])
+            self.codes[instance] = (found[0].get("businessKey") or "") if found else ""
+        return self.paused.get(self.codes[instance], [])
+
+    async def is_paused(self, instance: str) -> bool:
+        return any(until is None for _, until in await self._pauses(instance))
+
+    async def later(
+        self, at: datetime, opened: datetime, instance: str, sla: Sla, cal: WorkCalendar
+    ) -> datetime:
+        """`at`, counted from the step's opening, moved on by the case's pauses since then."""
+        for since, until in await self._pauses(instance):
+            if until is None or until <= opened:
+                continue
+            start = max(since, opened)
+            if sla.count == "working":
+                at = forward(at, working_time(start, until, cal), cal)
+            else:
+                at += until - start
+        return at
 
     async def plan(self, definition: str) -> Plan | None:
         if definition not in self.release_of:
@@ -344,7 +399,9 @@ async def follow_dates(ctx: ClientContext) -> Counter[str]:
             for activity in (key, f"{key}_breach"):
                 query = {"processInstanceId": instance, "activityId": activity, "timers": "true"}
                 for job in await ctx.operaton.all_jobs(query):
-                    await ctx.operaton.recalculate_due(job["id"], from_creation=True)
+                    jd = await ctx.operaton.job_definition(job["jobDefinitionId"])
+                    if case_controls.reset_on_recalculate(jd):
+                        await ctx.operaton.recalculate_due(job["id"], from_creation=True)
             async with ctx.db.begin() as conn:  # undone when the due date can't be set
                 await _forget_sent(conn, task["id"], sla)
                 await ctx.operaton.set_task_due(task["id"], due)
@@ -366,12 +423,13 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
     now = now or datetime.now(UTC)
     out: Counter[str] = Counter()
     dormant = (now + DORMANT_AFTER).astimezone(UTC).strftime(_STAMP)
+    cals = Calendars(ctx)
+    await cals.read_pauses()
     jobs = await ctx.operaton.all_jobs({"timers": "true", "dueDates": f"gt_{dormant}"})
     # not a held case's (issue 220): a suspended task can't be updated; it waits for the resume
     tasks = await ctx.operaton.all_tasks({"dueAfter": dormant, "active": "true"})
     if not jobs and not tasks:
         return out
-    cals = Calendars(ctx)
     definitions: dict[str, dict[str, Any]] = {}
     for job in jobs:
         try:
@@ -388,6 +446,8 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
             sla, instance = found.slas[task_key], job.get("processInstanceId") or ""
             if sla.count != "working":  # the engine's own, dormant while its date is empty
                 continue
+            if await cals.is_paused(instance):  # the resume moves it, then it is set here
+                continue
             cal, opened = await cals.of(found, instance), _time(job["createTime"])
             if isinstance(sla.due, DueField):
                 due = await cals.date(instance, sla.due.field)
@@ -396,6 +456,8 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
             at = moment(sla, x, opened, due, cal)
             if at is None:  # no date yet
                 continue
+            if x.from_ == "created" or not isinstance(sla.due, DueField):
+                at = await cals.later(at, opened, instance, sla, cal)
             await ctx.operaton.set_job_due(job["id"], at)
             await _record(ctx, job["id"], key, at)
             out["timer_adjusted"] += 1
@@ -411,8 +473,11 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
                 continue
             if sla.count != "working" or not isinstance(sla.due, str):
                 continue
-            cal = await cals.of(found, task.get("processInstanceId") or "")
-            due = add(_time(task["created"]), sla.due, cal)
+            instance, opened = task.get("processInstanceId") or "", _time(task["created"])
+            if await cals.is_paused(instance):
+                continue
+            cal = await cals.of(found, instance)
+            due = await cals.later(add(opened, sla.due, cal), opened, instance, sla, cal)
             await ctx.operaton.set_task_due(task["id"], due)
             await _record(ctx, task["id"], "due", due)
             out["due_adjusted"] += 1

@@ -812,7 +812,9 @@ def test_explain_reads_waits_and_case_controls() -> None:
     assert "- Contract starts: waits until Start date" in text
     assert "- Cooling off: waits for P2D" in text
     assert "A case may be withdrawn by " in text and " with a reason." in text
-    assert "A case may be put on hold and resumed by BD L1." in text
+    assert "A case may be put on hold and resumed by BD L1; its deadlines wait meanwhile." in text
+    wf["flows"][0]["controls"]["hold"]["clock"] = "keep_running"  # type: ignore[index]
+    assert "by BD L1; its deadlines keep running meanwhile." in sandbox.explain(wf, "f")
 
 
 def test_explain_reads_a_wait_for_an_event() -> None:

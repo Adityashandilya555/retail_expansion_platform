@@ -169,8 +169,13 @@ export function CaseTable({ props, ui }: BlockProps) {
 
   /** Whole days in the stage the case is overdue in, else in its current stage. */
   const daysIn = (c: CaseRow): number | null => {
-    const started = ageStage(c, flow)?.started_at;
-    return started ? daysSince(started) : null;
+    const s = ageStage(c, flow);
+    return s?.started_at ? daysSince(s.started_at, s.held_seconds) : null;
+  };
+  /** "+ 10 on hold" under the days: what they leave out (issue 521). */
+  const onHold = (c: CaseRow) => {
+    const days = Math.floor((ageStage(c, flow)?.held_seconds ?? 0) / 86_400);
+    return days > 0 && <Text size="xs" c="dimmed">{`+ ${days} on hold`}</Text>;
   };
   const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c.stages)?.key);
   const known: Record<string, Column<CaseRow>> = {
@@ -194,7 +199,7 @@ export function CaseTable({ props, ui }: BlockProps) {
       sortValue: (c) => c.status,
     },
     status_label: { key: "status_label", header: "Business status", render: (c) => c.status_label ?? "—", sortValue: (c) => c.status_label ?? "" },
-    age: { key: "age", header: "Days in stage", align: "right", render: (c) => <Num value={daysIn(c)} />, sortValue: (c) => daysIn(c) ?? -1 },
+    age: { key: "age", header: "Days in stage", align: "right", render: (c) => <><Num value={daysIn(c)} />{onHold(c)}</>, sortValue: (c) => daysIn(c) ?? -1 },
     open_tasks: { key: "open_tasks", header: "Open tasks", align: "right", render: (c) => <Num value={c.open_tasks} />, sortValue: (c) => c.open_tasks },
     my_tasks: { key: "my_tasks", header: "My tasks", align: "right", render: (c) => <Num value={c.my_tasks} />, sortValue: (c) => c.my_tasks },
   };

@@ -52,6 +52,8 @@ WORKFLOW: dict[str, Any] = {
 
 
 class Db:
+    paused: list[tuple[str, datetime, datetime | None]] = []
+
     def __init__(self, managers: dict[str, str]) -> None:
         self.claims: set[tuple[str, str]] = set()
         self.managers = managers
@@ -70,6 +72,8 @@ class Db:
 
     async def execute(self, query: Any, params: dict[str, Any] | None = None) -> Any:
         sql, p = str(query), params or {}
+        if "from app.case_controls" in sql:  # issue 521: the cases' pauses
+            return SimpleNamespace(all=lambda: self.paused)
         if "insert into app.sla_notices" in sql:
             key = (p["t"], p["k"])
             new = key not in self.claims

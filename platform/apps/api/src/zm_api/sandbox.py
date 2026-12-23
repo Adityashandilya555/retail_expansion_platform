@@ -296,6 +296,7 @@ class _Case:
         self.engine, self.workflow, self.release, self.key = engine, workflow, release, key
         self.main_id, self.flow_key = main_id, flow_key
         self.held = False  # by a script's `hold`: the only way a sandbox case is held
+        self.held_from = timedelta()  # the time passed when it was
         self.done: list[Traced] = []
         self.timers: list[str] = []
         self.offset = timedelta()
@@ -444,14 +445,17 @@ class _Case:
             if held:
                 return "the case is already on hold"
             await case_controls.suspend_case(self.engine, self.key, self.main_id, instances)
-            self.held = True
+            self.held, self.held_from = True, self.offset
             return None
         if kind == "resume":
             if not held:
                 return "the case isn't on hold"
+            if case_controls.hold_clock(self.workflow, self.flow_key) == "pause":  # issue 521
+                passed = self.offset - self.held_from
+                await case_controls.move_timers(self.engine, instances, passed)
             await case_controls.activate_case(self.engine, self.main_id, instances)
             self.held = False
-            await self.advance(timedelta(), definitions)  # the time that passed meanwhile
+            await self.advance(timedelta(), definitions)  # what fell due meanwhile
             return None
         await case_controls.set_suspended(self.engine, instances, False)
         self.held = False
@@ -1010,6 +1014,9 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
         if control:  # issue 220
             who = ", ".join(_who(p, fields, names) for p in control["who"])
             why = " with a reason" if control.get("reason_required") else ""
+            if kind == "hold":
+                runs = case_controls.hold_clock(workflow, flow["key"]) == "keep_running"
+                why = f"; its deadlines {'keep running' if runs else 'wait'} meanwhile"
             lines.append(f"A case may be {verb} by {who}{why}.")
     lines += _start_rules(flow, stages, fields, names, steps)
     for st in stages:

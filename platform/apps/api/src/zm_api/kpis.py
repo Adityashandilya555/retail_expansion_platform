@@ -13,6 +13,8 @@ The range is the current month (or ISO week) and the ones before it: `12m` is th
 into the current one, so a partial current month is compared with the same part of a month, not
 a whole one. Months and weeks are those of a time zone (the client's calendar timezone unless
 `GET /app/kpis?tz=` says otherwise): a launch at 02:00 IST on the 1st is that month's.
+Days per stage and overdue leave out the time a case was on hold with its clock paused (issue 521);
+`duration`, from one milestone to another, is the calendar's.
 A series has a point per month or week of the range, oldest first; a period without data is 0.
 
 Over whose cases is the client's choice (`kpi_scope`, a KPI's own `scope` winning): `viewer`
@@ -35,7 +37,7 @@ from typing import Any, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import tasks
+from zm_api import pauses, tasks
 from zm_schema import audience
 
 Unit = Literal["count", "days"]
@@ -75,11 +77,15 @@ class Facts:
 
     cases: Sequence[CaseSpan]
     runs: Sequence[Run]
+    paused: Mapping[str, Sequence[pauses.Pause]] = field(default_factory=dict)
+    """Case -> when its clock stood still (issue 521)."""
 
     def only(self, codes: Collection[str]) -> "Facts":
         """The facts of these cases only: a restricted scope's."""
         return Facts(
-            [c for c in self.cases if c.case in codes], [r for r in self.runs if r.case in codes]
+            [c for c in self.cases if c.case in codes],
+            [r for r in self.runs if r.case in codes],
+            self.paused,
         )
 
 
@@ -200,6 +206,12 @@ class _Index:
     """(case, stage) → when the stage's first run completed."""
     began: dict[tuple[str, str], datetime]
     """(case, stage) → when the stage first started (skips aside)."""
+    paused: Mapping[str, Sequence[pauses.Pause]]
+
+    def spent(self, r: Run, until: datetime) -> timedelta:
+        """The run's time to `until`, the case's time on hold left out (issue 521)."""
+        held = pauses.held(self.paused.get(r.case, ()), r.started_at, until)
+        return until - r.started_at - held
 
     @classmethod
     def of(cls, facts: Facts, flow: str | None) -> "_Index":
@@ -213,7 +225,7 @@ class _Index:
                 reached[k] = min(reached.get(k, r.ended_at), r.ended_at)
             if r.end_state != "skipped":
                 began[k] = min(began.get(k, r.started_at), r.started_at)
-        return cls(cases, runs, reached, began)
+        return cls(cases, runs, reached, began, facts.paused)
 
 
 def _open_at(c: CaseSpan, t: datetime) -> bool:
@@ -250,7 +262,7 @@ def measure(
         return _stat(spans, kpi.get("stat", "median"))
     if kind == "stage_duration":
         spans = [
-            (r.ended_at - r.started_at).total_seconds()
+            ix.spent(r, r.ended_at).total_seconds()
             for r in ix.runs
             if r.end_state in _ENDED
             and r.ended_at is not None
@@ -268,7 +280,7 @@ def measure(
         if r.case in running
         and r.stage in sla
         and r.end_state != "skipped"
-        and r.started_at + timedelta(days=sla[r.stage]) < hi
+        and ix.spent(r, hi) > timedelta(days=sla[r.stage])
         and (r.ended_at is None or r.ended_at >= hi)
     }
     return len(late)
@@ -440,6 +452,7 @@ async def load_facts(conn: AsyncConnection) -> Facts:
     return Facts(
         cases=[CaseSpan(r[0], r[1], r[2], r[3]) for r in spans],
         runs=[Run(r[0], r[1], r[2], r[3], r[4], r[5]) for r in runs],
+        paused=await pauses.load(conn),
     )
 
 

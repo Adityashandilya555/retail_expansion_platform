@@ -189,6 +189,8 @@ def stamp(at: datetime) -> str:
 
 
 class Db:
+    paused: list[tuple[str, datetime, datetime | None]] = []
+
     def __init__(self, holidays: list[tuple[date, str | None]] = ()) -> None:  # type: ignore[assignment]
         self.holidays, self.adjusted = list(holidays), {}
 
@@ -205,6 +207,8 @@ class Db:
 
     async def execute(self, query: Any, params: dict[str, Any] | None = None) -> Any:
         sql, p = str(query), params or {}
+        if "from app.case_controls" in sql:  # issue 521: the cases' pauses
+            return SimpleNamespace(all=lambda: self.paused)
         if "from app.holidays" in sql:
             return SimpleNamespace(all=lambda: self.holidays)
         if "app.sla_notices" in sql or "update app.events" in sql:  # test_moved_dates.py
@@ -250,6 +254,9 @@ class Engine:
 
     async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
         return [t for t in self.tasks.values() if t["due"] > query["dueAfter"]]
+
+    async def process_instances(self, ids: list[str]) -> list[dict[str, Any]]:
+        return [{"id": i, "businessKey": "T-1"} for i in ids]
 
     async def job_definition(self, definition_id: str) -> dict[str, Any]:
         return self.definitions[definition_id]
@@ -467,3 +474,58 @@ def test_a_step_with_no_date_yet_stays_dormant(monkeypatch: pytest.MonkeyPatch) 
     assert engine.jobs["j_esc"]["dueDate"] > stamp(FRIDAY + timedelta(days=3000))
     engine.day = "2026-12-17"  # filled in later
     assert follow(engine) == Counter(date_followed=1)
+
+
+# ── issue 521: a hold that paused the clock ──
+
+
+def paused_db(*spans: tuple[datetime, datetime | None]) -> Db:
+    db = Db()
+    db.paused = [("T-1", *s) for s in spans]
+    return db
+
+
+def test_working_time_and_forward_keep_the_time_left() -> None:
+    fri, mon = ist(2026, 12, 11, 17, 0), ist(2026, 12, 14, 17, 0)
+    assert wd.working_time(fri, mon, cal()) == timedelta(days=1)  # 7 h of Friday, 17 h of Monday
+    assert wd.working_time(ist(2026, 12, 12), ist(2026, 12, 14), cal()) == timedelta()
+    assert wd.forward(mon, timedelta(days=1), cal()) == ist(2026, 12, 15, 17, 0)
+    assert wd.forward(mon, timedelta(), cal()) == mon
+
+
+def test_working_day_deadlines_move_by_the_working_time_held() -> None:
+    """Opened on Friday 17:00, held from Monday 17:00 to Thursday 17:00 (3 working days): the due
+    Tuesday 17:00 had one working day left, so it is Friday 17:00."""
+    held = (ist(2026, 12, 14, 17, 0), ist(2026, 12, 17, 17, 0))
+    engine = Engine(FRIDAY)
+    assert run(paused_db(held), engine, held[1]) == Counter(timer_adjusted=2, due_adjusted=1)
+    assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 18, 17, 0))
+    assert engine.jobs["j_breach"]["dueDate"] == stamp(ist(2026, 12, 21, 17, 0))  # one more
+
+
+def test_two_holds_add_up_and_one_before_the_step_opened_doesnt_count() -> None:
+    before = (ist(2026, 12, 1), ist(2026, 12, 9))
+    one = (ist(2026, 12, 14, 9, 0), ist(2026, 12, 15, 9, 0))
+    two = (ist(2026, 12, 15, 12, 0), ist(2026, 12, 16, 12, 0))
+    engine = Engine(FRIDAY)
+    run(paused_db(before, one, two), engine, two[1])
+    assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 17, 17, 0))  # Tuesday + 2
+
+
+def test_a_case_whose_resume_isnt_recorded_yet_is_left_alone() -> None:
+    engine = Engine(FRIDAY)
+    db = paused_db((FRIDAY, None))
+    assert run(db, engine, FRIDAY) == Counter() and db.adjusted == {}
+
+
+def test_a_date_that_moves_leaves_a_timer_the_resume_moved(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The breach counts 3 calendar days from the opening: recalculated, the time held is lost."""
+    monkeypatch.setattr(
+        releases, "release_for_task", release_of(from_due("calendar", {"field": "inspection_date"}))
+    )
+    engine = Dated(FRIDAY, "2026-12-17")
+    engine.definitions["d_esc"]["jobConfiguration"] = "DATE: ${inspection_date}"
+    engine.definitions["d_br"]["jobConfiguration"] = "DURATION: P3D"
+    engine.day = "2026-12-24"
+    assert follow(engine) == Counter(date_followed=1)
+    assert engine.recalculated == ["j_esc"]

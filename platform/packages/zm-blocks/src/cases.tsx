@@ -186,8 +186,8 @@ export function useCases(flow: string | undefined, status?: string | null, enabl
   });
 }
 
-/** Whole days since `at`. */
-export const daysSince = (at: string) => Math.floor((Date.now() - Date.parse(at)) / 86_400_000);
+/** Whole days since `at`, `held` seconds of them (a stage's time on hold, issue 521) left out. */
+export const daysSince = (at: string, held?: number | null) => Math.floor((Date.now() - Date.parse(at) - (held ?? 0) * 1000) / 86_400_000);
 
 /** The open stage the case has run longer than its `sla_days` (S2-29), checking every open stage
  * (parallel ones too) or only `stage` when given; the first such in flow order. The kpi_strip
@@ -195,7 +195,7 @@ export const daysSince = (at: string) => Math.floor((Date.now() - Date.parse(at)
 export function overdueStage(c: CaseRow, flow: Flow, stage?: string): StageOut | undefined {
   return c.stages.find((s) => {
     const sla = flow.stages.find((f) => f.key === s.key)?.sla_days;
-    return s.state === "open" && (!stage || s.key === stage) && !!sla && !!s.started_at && daysSince(s.started_at) > sla;
+    return s.state === "open" && (!stage || s.key === stage) && !!sla && !!s.started_at && daysSince(s.started_at, s.held_seconds) > sla;
   });
 }
 

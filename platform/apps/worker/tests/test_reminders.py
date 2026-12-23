@@ -53,6 +53,8 @@ WORKFLOW = {
 class Db:
     """`ctx.db`: the claim table and who sits in which group."""
 
+    paused: list[tuple[str, datetime, datetime | None]] = []
+
     def __init__(self) -> None:
         self.claims: set[tuple[str, str]] = set()
         self.members = {"bd__L1": ["ana@x.test", "ben@x.test"]}
@@ -72,6 +74,8 @@ class Db:
 
     async def execute(self, query: Any, params: dict[str, Any] | None = None) -> Any:
         sql, p = str(query), params or {}
+        if "from app.case_controls" in sql:  # issue 521: the cases' pauses
+            return SimpleNamespace(all=lambda: self.paused)
         if "insert into app.sla_notices" in sql:
             key = (p["t"], p["k"])
             new = key not in self.claims
@@ -318,3 +322,29 @@ def test_a_reminder_from_the_opening_needs_no_due(monkeypatch: pytest.MonkeyPatc
     got, sent = run(Db(), [opened])
     assert got == Counter(reminded=1) and sent[0]["subject"] == "Reminder: Check"
     assert run(Db(), [{**opened, "created": due_in(hours=-23)}])[0] == Counter()
+
+
+# ── issue 521: a hold that paused the clock ──
+
+
+def test_a_reminder_from_the_opening_waits_for_the_time_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wf = reminding({"after": "P1D", "from": "created"}, due=None)
+    monkeypatch.setattr(releases, "release_for_task", release_of({"d": (2, wf)}))
+    opened = task(created=due_in(hours=-25), processDefinitionId="d")
+    db = Db()
+    db.paused = [("T-001", NOW - timedelta(hours=20), NOW - timedelta(hours=10))]
+    assert run(db, [opened])[0] == Counter()  # open for 15 hours of its own time
+    assert run(db, [{**opened, "created": due_in(hours=-35)}])[0] == Counter(reminded=1)
+
+
+def test_a_case_still_resuming_is_not_reminded_and_a_sent_reminder_not_repeated() -> None:
+    db = Db()
+    soon = [task(due=due_in(hours=3))]
+    db.paused = [("T-001", NOW - timedelta(days=2), None)]  # active, its due date not moved yet
+    assert run(db, soon) == (Counter(), [])
+    db.paused = []
+    assert run(db, soon)[0] == Counter(reminded=1)
+    db.paused = [("T-001", NOW - timedelta(days=2), NOW)]  # held and resumed since: already sent
+    assert run(db, soon) == (Counter(), [])

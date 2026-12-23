@@ -19,14 +19,14 @@ import asyncio
 import logging
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, escalate, hooks, reassign, releases, scope, tasks
+from zm_api import approvals, escalate, hooks, pauses, reassign, releases, scope, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import Json, time_of, time_or_none
@@ -60,6 +60,8 @@ class Stage:
     """The sub-flow use that holds the stage (its key in the flow), or None (S3-54)."""
     via_name: str | None = None
     """That sub-flow's name, the group label over its stages."""
+    held_seconds: int | None = None
+    """How long of it the case's clock stood still (issue 521); None when its times aren't known."""
 
 
 # --- derivation (pure) -----------------------------------------------------------------------
@@ -104,6 +106,7 @@ def stage_states(
     started: Mapping[str, Any] | None = None,
     repaired: Mapping[str, StageState] | None = None,
     imported: Mapping[str, tuple[datetime | None, datetime | None]] | None = None,
+    paused: Iterable[pauses.Pause] = (),
 ) -> list[Stage]:
     """Each stage's state from the main process's history.
 
@@ -122,7 +125,9 @@ def stage_states(
     state instead of `closed`: `skipped` for a skip, `queued` for a move or reopen.
 
     `imported` (S3-59): the stages a site imported from a sheet had finished before it came in,
-    with the sheet's start and end dates: done, though the engine never ran them."""
+    with the sheet's start and end dates: done, though the engine never ran them.
+
+    `paused` (issue 521): the case's pauses, counted per stage in `held_seconds`."""
     status = str(variables.get("case_status") or "")
     # issue 247: while its cleanup runs, a closing case's stages read as once it closed
     closing = status.split(":", 1)[1] if status.startswith(("closed:", "closing:")) else None
@@ -161,16 +166,22 @@ def stage_states(
         if status in ("withdrawn", "closing") and state == "queued":  # issue 220: it won't run now
             state = "closed"
         since = None if state == "queued" else (started or {}).get(f"m_{k}")
+        began = mine[0] if mine else time_or_none(a.get("startTime") if a else since)
+        ended = mine[1] if mine else time_or_none(a.get("endTime") if a else None)
+        until = ended or (datetime.now(UTC) if state == "open" else None)
         out.append(
             Stage(
                 key=k,
                 name=s["name"],
                 department=s["department"],
                 state=state,
-                started_at=mine[0] if mine else time_or_none(a.get("startTime") if a else since),
-                ended_at=mine[1] if mine else time_or_none(a.get("endTime") if a else None),
+                started_at=began,
+                ended_at=ended,
                 via=s.get("via"),
                 via_name=s.get("via_name"),
+                held_seconds=int(pauses.held(paused, began, until).total_seconds())
+                if began and until
+                else None,
             )
         )
     return out
@@ -406,6 +417,7 @@ async def list_cases(
     async with ctx.db.connect() as conn:
         values = await _start_values(conn, [c.id for c in picked])
         imported = await stage_imports(conn, [c.id for c in picked])
+        paused = await pauses.load(conn, [c.id for c in picked])
         ids = [
             tasks.person_ids(workflows[c.release_version].get("fields", {}), values.get(c.id, {}))
             for c in picked
@@ -470,6 +482,7 @@ async def list_cases(
                     activities.get(c.process_instance_id),
                     created.get(c.process_instance_id),
                     imported=imported.get(c.id),
+                    paused=paused.get(c.code, ()),
                 ),
                 fields=shown,
                 open_tasks=open_counts.get(c.code, 0),
@@ -1436,6 +1449,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 {"c": case.id},
             )
         ).all()
+        paused = await pauses.load(conn, [case.id])
         escalations = (
             await conn.execute(
                 text(
@@ -1527,7 +1541,12 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         title=title(workflow, flow_def, shown) or case.code,
         status=case_status(variables),
         stages=stage_states(
-            flow_def["stages"], variables, activities, repaired=repaired, imported=imported
+            flow_def["stages"],
+            variables,
+            activities,
+            repaired=repaired,
+            imported=imported,
+            paused=paused.get(case.code, ()),
         ),
         fields=shown,
         open_tasks=0,

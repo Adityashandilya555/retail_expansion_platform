@@ -22,7 +22,7 @@ from collections import Counter
 
 import sentry_sdk
 
-from zm_api import migration, org_moves, release_change, tasks, unreachable, users
+from zm_api import case_controls, migration, org_moves, release_change, tasks, unreachable, users
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.registry import ready_clients
 from zm_worker import invites, notify, reminders, working_days
@@ -54,6 +54,8 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     out[row.slug] += await org_moves.finish(ctx)
                     if mail is not None:
                         out[row.slug] += await invites.send(ctx, mail)
+                    # issue 521: a resume cut short part-way, before anything reads its deadlines
+                    out[row.slug] += await case_controls.finish_resumes(ctx)
                     # issue 514: a due date that moved with its field, then issue 257's working-day
                     # deadlines, so reminders read the real due
                     out[row.slug] += await working_days.follow_dates(ctx)

@@ -30,7 +30,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, lookups, releases
+from zm_api import approvals, lookups, pauses, releases
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -1248,7 +1248,8 @@ class TaskItem:
     assignee: str | None
     form_key: str | None
     due: datetime | None = None
-    """When the task is due (its SLA, #219); None without one."""
+    """When the task is due (its SLA, #219); None without one. A held case's moves on with the
+    hold (issue 521), as the resume will move it."""
     assignee_name: str | None = None
     """Who holds it, by name: "With <name>" for anyone else (#232)."""
     priority: int = 50
@@ -1284,6 +1285,8 @@ async def _items(
     `TaskDto` has no business key, so it comes from the tasks' process instances (stage processes
     get it from their call activity). Tasks of no case of ours are left out. A task inside a
     for-each block costs one engine call each and one query (`_for_each_items`)."""
+    from zm_api import case_controls  # it imports this module
+
     instances = await ctx.operaton.process_instances(
         sorted({t["processInstanceId"] for t in tasks if t.get("processInstanceId")})
     )
@@ -1294,6 +1297,16 @@ async def _items(
         holders = await names_of(
             conn, {u for t in tasks if (u := _person_uuid(t.get("assignee"))) is not None}
         )
+        held = {business.get(t.get("processInstanceId")) for t in tasks if t.get("suspended")}
+        ids = [c.id for c in cases.values() if c.code in held]
+        paused = await pauses.load(conn, ids) if ids else {}
+    slas = {
+        cases[code].release_version: case_controls.task_slas(
+            workflows.get(cases[code].release_version) or {}
+        )
+        for code in paused
+    }
+    now = datetime.now(UTC)
     out = []
     in_blocks: dict[str, str] = {}
     in_order: set[str] = set()
@@ -1303,6 +1316,15 @@ async def _items(
             continue
         workflow = workflows.get(case.release_version)
         stage = stage_of(workflow, t["taskDefinitionKey"]) if workflow else None
+        due = time_or_none(t.get("due"))
+        since, until = paused[case.code][-1] if case.code in paused else (now, now)
+        # shortcut: a working-day one moves by calendar time until the resume sets it exactly
+        if (
+            due is not None
+            and until is None
+            and not case_controls.dated(slas[case.release_version].get(t["taskDefinitionKey"], {}))
+        ):
+            due += now - since
         item = TaskItem(
             id=t["id"],
             name=t.get("name") or t["taskDefinitionKey"],
@@ -1312,7 +1334,7 @@ async def _items(
             created=time_of(t["created"]),
             assignee=t.get("assignee"),
             form_key=t.get("formKey"),
-            due=time_or_none(t.get("due")),
+            due=due,
             assignee_name=holders.get(t["assignee"]) if t.get("assignee") else None,
             priority=t.get("priority", 50),
             follow_up=time_or_none(t.get("followUpDate") or t.get("followUp")),
