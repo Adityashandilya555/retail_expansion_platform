@@ -15,7 +15,7 @@ does today, so a yes changes nothing."""
 
 import hashlib
 import re
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -440,7 +440,8 @@ class _Around:
                 f" If {name} itself is rejected or can't be done, what does that do to the case?"
                 " How long may it take?"
             )
-            says.append(_fails(step))
+            leaving = [f"{b} {self._lands(stage, to)}" for b, to in self._leaving(stage, step)]
+            says.append(_fails(step, leaving))
             due = step.sla.due if step.sla else None
             deadline = "No deadline." if due is None else "Its deadline stays as the draft has it."
             says.append(deadline)
@@ -492,7 +493,21 @@ class _Around:
         node = graph._to(to.to) if isinstance(to, TimeoutTo) else CLOSE
         if node in (CLOSE, END):
             return "the case closes" if node == CLOSE else "the stage ends"
-        return f"the case goes to '{graph.steps[node[1]].name}'"
+        return f"the case {self._lands(stage, node)}"
+
+    def _lands(self, stage: Stage, node: Node) -> str:
+        if node == END:
+            return "ends the stage"
+        return f"goes to '{self.graphs[stage.key].steps[node[1]].name}'"
+
+    def _leaving(self, stage: Stage, task: Task) -> list[tuple[str, Node]]:
+        """The buttons of `task` that leave its normal way without closing the case, each with
+        where it goes. They pass its approval by."""
+        graph = self.graphs[stage.key]
+        onward = graph.edges["ms", task.id][0][0]
+        found = [(o.label, graph._to(o.to)) for o in task.outcomes if o.to is not None]
+        normal = (CLOSE, onward) if task.approval is None else (CLOSE,)
+        return [(f"'{label}'", node) for label, node in found if node not in normal]
 
     def _unmet(self, b: _Before, stage: Stage, name: str) -> str:
         """What the draft does today when `b` doesn't go its normal way."""
@@ -505,6 +520,15 @@ class _Around:
             return f"skipped, {starts}; {self._by_itself(b.stage, b.step)[1]}"
         approval = b.step.approval
         more = "".join(f"; {c} closes the case and {name} never starts" for c in _closing(b.step))
+        leaving = [] if b.outcome else self._leaving(b.stage, b.step)
+        if b.alone and leaving:
+            more += f"; answered {_any([w for w, _ in leaving])}, {name} waits until"
+            more += f" '{b.stage.name}' ends"
+        elif b.stage is stage:
+            for button, node in leaving:
+                lands = self._lands(stage, node)
+                if lands != f"goes to {name}":  # that starts it
+                    more += f"; {button} {lands}" + (f" without {name}" if node == END else "")
         if b.outcome:
             more = f"; answered otherwise, {name} waits until '{b.stage.name}' ends{more}"
         if approval is None or not approval.allow_reject:
@@ -565,7 +589,8 @@ _LATE = {
 }
 
 
-def _fails(task: Task) -> str:
+def _fails(task: Task, leaving: Sequence[str]) -> str:
+    """`leaving`: what its buttons do that leave its normal way."""
     approval: Approval | None = task.approval
     said = []
     if approval is not None and approval.allow_reject:
@@ -576,6 +601,8 @@ def _fails(task: Task) -> str:
         else:
             said.append("Rejected, it ends its stage and the case goes on.")
     said += [f"{c[0].upper()}{c[1:]} closes the case." for c in _closing(task)]
+    past = " without the approval" if approval is not None else ""
+    said += [f"{b}{past}." for b in leaving]
     if not said:
         said.append("It can't fail: the case waits until it is done.")
     late = approval.sla.on_breach if approval is not None and approval.sla else None
