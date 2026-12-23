@@ -2675,8 +2675,9 @@ def add_step(doc: Doc, a: StepIn) -> Patch:
 def update_task(doc: Doc, a: TaskChanges) -> Patch:
     at, task = _task(doc, a.task_id, steps=True)
     values = a.model_dump(exclude={"task_id"})
-    was = task["performer"]  # this tool can't say a fallback, so it keeps the field's (issue 488)
-    if was.get("fallback") and was.get("from_field") == values["performer"].get("from_field"):
+    was, new = task["performer"], values["performer"]
+    # this tool can't say a fallback, so the same field keeps its own (issue 488)
+    if any(was.get(k) and was[k] == new.get(k) for k in ("from_field", "people_from_field")):
         values["performer"] = was
     return _set(at, task, values)
 

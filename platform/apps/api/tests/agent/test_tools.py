@@ -4332,6 +4332,29 @@ def test_a_person_field_that_may_be_empty_needs_a_fallback(held: SimpleNamespace
     assert task(held.doc, "design_recce")["performer"] == fallback
 
 
+@pytest.mark.parametrize(
+    "to",
+    [
+        {"department": "design", "level": 2, "or_above": False},
+        {"initiator": True},
+        {"role": "cfo"},
+        {"from_field": "pe_exec"},
+    ],
+)
+@pytest.mark.parametrize("was", ["from_field", "people_from_field"])
+def test_a_new_performer_replaces_one_with_a_fallback(
+    held: SimpleNamespace, was: str, to: Doc
+) -> None:
+    held.doc["org"].setdefault("roles", []).append({"key": "cfo", "name": "CFO"})
+    held.doc["fields"]["pe_exec"]["required"] = True
+    t = task(held.doc, "design_recce")
+    t["performer"] = {was: "design_exec", "fallback": {"department": "design", "level": 2}}
+    changes = {"task_id": "design_recce", "name": t["name"], "form": None, "show": []}
+    a = tools.TaskChanges.model_validate(sent("update_task", changes | {"performer": to}))
+    after = jsonpatch.apply_patch(held.doc, tools.update_task(held.doc, a))
+    assert task(after, "design_recce")["performer"] == to
+
+
 def test_validate_draft_names_a_value_that_may_be_missing_and_its_path(
     held: SimpleNamespace,
 ) -> None:

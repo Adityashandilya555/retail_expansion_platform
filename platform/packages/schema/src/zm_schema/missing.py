@@ -33,6 +33,7 @@ from zm_schema.models import (
     IntegrationStep,
     ManagerApprover,
     NotOf,
+    OpensStage,
     OutcomeRule,
     Parallel,
     PeopleFromFieldPerformer,
@@ -44,6 +45,7 @@ from zm_schema.models import (
     Stage,
     StageRule,
     StartCaseStep,
+    StartRule,
     StepRef,
     SubflowUse,
     Task,
@@ -186,6 +188,8 @@ class State:
     ways: Mapping[str, Ways]
     known: Facts = frozenset()
     live: bool = True
+    cleared: frozenset[tuple[str, str]] = frozenset()
+    """(field, way) wherever a form on the way here may have hidden a field, which empties it."""
 
     def forget(self, names: Iterable[str]) -> State:
         """Once `names` change, a rule that read one says nothing any more."""
@@ -207,17 +211,28 @@ def _either(ends: Sequence[tuple[State, str]], keys: Iterable[str] | None = None
         for k in keys:
             for way, known in s.ways.get(k, {why: s.known}).items():
                 out[k][way] = out[k][way] & known if way in out[k] else known
-    return State(out, frozenset.intersection(*(s.known for s, _ in live)))
+    cleared = frozenset[tuple[str, str]]().union(*(s.cleared for s, _ in live))
+    return State(out, frozenset.intersection(*(s.known for s, _ in live)), cleared=cleared)
 
 
 def _together(ends: Sequence[State]) -> State:
-    """All of these are done: a field one of them surely fills is filled."""
+    """All of these are done: a field one of them surely fills is filled, unless another, beside
+    it, may have emptied it. (One that had the emptying behind it already has filled it again.)"""
     out: dict[str, Ways] = {}
     for k in set().union(*(s.ways for s in ends)):
         found = [s.ways[k] for s in ends if k in s.ways]
-        out[k] = min(found, key=lambda ws: (len(ws), -sum(len(fs) for fs in ws.values())))
+        kept = min(found, key=lambda ws: (len(ws), -sum(len(fs) for fs in ws.values())))
+        gone = {
+            way: known
+            for s in ends
+            for way, known in s.ways.get(k, {}).items()
+            if (k, way) in s.cleared
+            and all(way in o.ways.get(k, {}) or (k, way) not in o.cleared for o in ends)
+        }
+        out[k] = {**gone, **kept}
     known = frozenset[Fact]().union(*(s.known for s in ends))
-    return State(out, known, all(s.live for s in ends))
+    cleared = frozenset[tuple[str, str]]().union(*(s.cleared for s in ends))
+    return State(out, known, all(s.live for s in ends), cleared)
 
 
 def _asked(node: Any) -> set[str]:
@@ -257,6 +272,8 @@ class _Check:
         self.noisy: frozenset[str] = frozenset()
         """What work going on beside this may change at any moment."""
         self.flow = ""
+        self.opened: dict[str, list[State]] = {}
+        """Each step of the flow -> the case as it opens."""
         self.asked = _asked(doc.model_dump(by_alias=True, exclude_none=True))
         self._pairs: dict[tuple[Fact, Fact], bool] = {}
         self._facts: dict[tuple[int, bool], list[Fact]] = {}
@@ -335,7 +352,7 @@ class _Check:
             }
         for k in frozenset[str]().union(*(f.needs for f in new)):
             ways[k] = {}
-        return State(ways, st.known | keep)
+        return replace(st, ways=ways, known=st.known | keep)
 
     # ── what reads a field ──
 
@@ -399,13 +416,15 @@ class _Check:
             fill.to: k for k in asked for fill in self.doc.fields[k].fills if fill.to in asked
         }
 
+        hidden = f"it isn't always shown in {where}"
+
         def asks(k: str) -> dict[str, Facts]:
             """The ways `where` leaves `k` empty: in the section that asks it most often."""
             f = self.doc.fields[k]
             found = []
             for s in placed[k]:
                 shows = [c for c in (s.visible_if, f.visible_if) if c is not None]
-                gaps = [(f"it isn't always shown in {where}", self.facts(c, False)) for c in shows]
+                gaps = [(hidden, self.facts(c, False)) for c in shows]
                 if not f.required:
                     needed = [c for c in (s.required_if, f.required_if) if c is not None]
                     known = [x for c in shows for x in self.facts(c, True)]
@@ -446,7 +465,8 @@ class _Check:
             k: {w: fs for w, fs in out[k].items() if self._learn(sent, list(fs)).live}
             for k in asked
         }
-        return replace(sent, ways={**out, **real})
+        cleared = st.cleared | {(k, hidden) for k in asked if hidden in real[k]}
+        return replace(sent, ways={**out, **real}, cleared=cleared)
 
     def surely(self, st: State, keys: Iterable[str]) -> State:
         keys = [k for k in keys if k in self.types]
@@ -572,6 +592,8 @@ class _Check:
 
     def reads(self, t: Task, p: str, st: State) -> None:
         """What a step reads as it opens."""
+        if self.reporting and st.live:
+            self.opened.setdefault(t.id, []).append(st)
         name = f"step '{t.id}'"
         for i, key in enumerate(t.show):
             self._say(st, key, join(p, "show", i), f"{name} shows", "", False)
@@ -693,11 +715,31 @@ class _Check:
         skipped = self._ended(self.assume(st, s.run_if, False), s.key, "skipped")
         return _either([(out, ""), (skipped, f"stage '{s.key}' is skipped")])
 
-    def stages(self, stages: Sequence[Stage | SubflowUse], p: str, start: State) -> State:
-        """The case once every one of `stages` is over."""
+    def early(self, r: StartRule, start: State, before: Sequence[State]) -> State:
+        """The case when `r` opens its stage (#394), at any moment while the stages in `before`
+        still run: only the start form is sure to be sent, or what comes before the step it waits
+        on. What one of those stages may empty may be empty already."""
+        why = f"start rule '{r.key}' can open stage '{getattr(r.opens, 'stage', '')}' early"
+        pending = [st for t in r.while_pending for st in self.opened.get(t, [])]
+        sure = all(t in self.opened for t in r.while_pending)
+        ends = pending if pending and sure else [start, *before]
+        return self.assume(_either([(st, why) for st in ends]), r.when)
+
+    def stages(
+        self,
+        stages: Sequence[Stage | SubflowUse],
+        p: str,
+        start: State,
+        rules: Sequence[StartRule] = (),
+    ) -> State:
+        """The case once every one of `stages` is over. `rules`: the flow's own, for stages."""
         by_key = {s.key: (i, s) for i, s in enumerate(stages)}
         order = {k: {after_key(a) for a in s.after} & set(by_key) for k, (_, s) in by_key.items()}
         before = {k: ancestors(order, k) for k in order}
+        early = {r.opens.stage: r for r in rules if isinstance(r.opens, OpensStage)}
+        # as compiled: a stage a rule may open waits for none, nor do those after it for its own
+        waits = {k: set() if k in early else deps for k, deps in order.items()}
+        ended = {k: ancestors(waits, k) for k in order}
         changes = {k: self._stage_writes(s) for k, (_, s) in by_key.items()}
         came: dict[str, State] = {}
         out: dict[str, State] = {}
@@ -705,15 +747,20 @@ class _Check:
         while ready := [k for k in by_key if k not in out and order[k] <= out.keys()]:
             for k in ready:  # none is ready in a cycle: the validator says so
                 i, s = by_key[k]
-                beside = [x for x in by_key if x != k and x not in before[k] and k not in before[x]]
+                beside = [x for x in by_key if x != k and x not in ended[k] and k not in ended[x]]
                 loud = frozenset[str]().union(*(changes[x] for x in beside))
+                after = [x for x in beside if x not in before[k]]
                 # a milestone's stage (#409) goes on: only what it started from is there
                 ends = [
                     came[after_key(a)] if isinstance(a, StepRef) else out[a]
                     for a in s.after
                     if after_key(a) in out
                 ]
-                came[k] = (_together(ends) if ends else start).forget(loud)
+                here = _together(ends) if ends else start
+                came[k] = here.forget(frozenset[str]().union(*(changes[x] for x in after)))
+                if k in early:
+                    soon = self.early(early[k], start, [out[x] for x in by_key if x in before[k]])
+                    came[k] = _either([(came[k], ""), (soon.forget(loud), "")])
                 self.noisy = outer | loud
                 if isinstance(s, Stage):
                     out[k] = self.stage(s, join(p, "stages", i), came[k])
@@ -737,7 +784,8 @@ class _Check:
         for fi, flow in enumerate(self.doc.flows):
             self.flow = flow.key
             start = self.fill(State({}), flow.start.form, "the start form")
-            self.stages(flow.stages, join("flows", fi), start)
+            self.opened = {}
+            self.stages(flow.stages, join("flows", fi), start, flow.start_rules)
             for bi, b in enumerate(flow.broadcasts):
                 self.reads(b.step, join("flows", fi, "broadcasts", bi, "step"), start)
 

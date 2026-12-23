@@ -18,6 +18,7 @@ import httpx
 import pytest
 
 from zm_compiler import Release, compile
+from zm_schema import validate
 
 from .conftest import TWO_STAGE, cleaned, doc, milestones, template, two_tracks, watched
 
@@ -1942,7 +1943,7 @@ def test_a_steps_fallback_gets_it_when_its_field_is_empty(rest, deploy, several:
     """Issue 488: `{from_field}` and `{people_from_field}`, for an empty value, an unset one and
     a person named."""
     wf = copy.deepcopy(TWO_STAGE)
-    wf["schema_version"] = 6
+    wf["schema_version"] = 7
     wf["fields"]["owner"] = {"type": "user", "label": "Owner", "multiple": several}
     wf["forms"]["start"]["sections"][0]["rows"].append([{"field": "owner"}])
     wf["flows"][0]["stages"][0]["tasks"][0]["performer"] = {
@@ -1993,6 +1994,36 @@ def _start_early(rest: httpx.Client, release: Release, business_key: str) -> htt
 
     name = start_message(release.process_keys["store_launch"], "legal")
     return rest.post("/message", json={"messageName": name, "businessKey": business_key})
+
+
+def test_a_stage_started_early_gives_its_step_to_the_fallback(rest, deploy) -> None:
+    """Issue 488: the person comes from the stage before, which is still open."""
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 7
+    data["fields"]["owner"] = {"type": "user", "label": "Owner", "required": True}
+    data["forms"]["pick"] = {
+        "sections": [{"key": "p", "title": "Pick", "rows": [[{"field": "owner"}]]}]
+    }
+    bd, legal = data["flows"][0]["stages"]
+    bd["tasks"][0]["form"] = "pick"
+    legal["tasks"][0]["performer"] = {"from_field": "owner"}
+    rule = {"key": "now", "label": "Now", "opens": {"stage": "legal"}, "who": [{"initiator": True}]}
+    data["flows"][0]["start_rules"] = [rule]
+    [refused] = validate(data)
+    assert "start rule 'now' can open stage 'legal' early" in refused.message
+    legal["tasks"][0]["performer"]["fallback"] = {"department": "legal", "level": 2}
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "early-fallback-test")
+    key = f"T-{uuid.uuid4().hex[:6]}"
+    started = rest.post(  # the API starts a case with every routing variable null
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={"businessKey": key, "variables": {"owner": {"value": None}}},
+    )
+    assert started.status_code == 200, started.text
+    eventually(lambda: _open_keys(rest, key))
+    assert _start_early(rest, release, key).status_code == 204
+    task = _step(rest, key, "legal_review")
+    assert task["assignee"] is None and _links(rest, task["id"]) == {(None, "legal__L2")}
 
 
 def test_a_stage_started_early_runs_beside_the_one_before_it_once(rest, deploy) -> None:

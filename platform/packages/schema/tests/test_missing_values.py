@@ -36,7 +36,7 @@ def build(*stages: Any, start: str = "size", **changed: Any) -> Doc:
         base |= {"after": [f"s{i - 1}"]} if i else {}
         whole.append(base | (st if isinstance(st, dict) else {"tasks": st}))
     return {
-        "schema_version": 6,
+        "schema_version": 7,
         "org": {
             "departments": [
                 {
@@ -278,6 +278,89 @@ def test_a_sub_flow_reads_what_its_caller_filled() -> None:
     doc["fields"]["owner"]["required"] = False
     [error] = validate(doc)
     assert error.path == "subflows.sub.stages[0].tasks[0].performer.from_field"
+
+
+# ── a stage started early (#394) ──
+
+
+def early(doc: Doc, stage: str = "s1", **more: Any) -> Doc:
+    rule = {"key": "now", "label": "Start now", "opens": {"stage": stage}, "who": [L1], **more}
+    doc["flows"][0].setdefault("start_rules", []).append(rule)
+    return doc
+
+
+def picks_then_visits(**changed: Any) -> Doc:
+    return build([step("ask"), step("pick", "owner")], [step("visit", performer=OWNER)], **changed)
+
+
+def test_a_stage_started_early_finds_what_the_ones_before_it_fill_empty() -> None:
+    assert errors(picks_then_visits()) == []
+    [m] = errors(early(picks_then_visits()))
+    assert "step 'visit' is assigned from 'owner'" in m
+    assert "start rule 'now' can open stage 's1' early" in m
+    assert errors(early(build([step("a")], [step("visit", performer=OWNER)], start="owner"))) == []
+
+
+def test_a_start_rules_own_conditions_may_settle_it() -> None:
+    assert errors(early(picks_then_visits(), when={"field": "owner", "op": "is_set"})) == []
+    # `last` opens once `pick` is done; `pick` itself is open before
+    doc = build([step("pick", "owner"), step("last")], [step("visit", performer=OWNER)])
+    assert errors(early(doc, while_pending=["last"])) == []
+    doc["flows"][0]["start_rules"] = []
+    assert len(errors(early(doc, while_pending=["last", "pick"]))) == 1
+
+
+def test_a_stage_after_an_early_one_runs_before_the_first_ends_too() -> None:
+    """As compiled: s2 waits only for s1, which no longer waits for s0."""
+    stages = [[step("pick", "owner")], [step("a")], [step("visit", performer=OWNER)]]
+    assert len(errors(early(build(*stages)))) == 1
+    both = {"tasks": [step("visit", performer=OWNER)], "after": ["s0", "s1"]}
+    assert errors(early(build(*stages[:2], both))) == []
+
+
+# ── work side by side that clears a field ──
+
+
+def beside(*other: Doc) -> list[Doc]:
+    """`amount`, on the start form, cleared in one lane if its form's rule hides it."""
+    return [
+        {"key": "p", "lanes": [[step("again", "clear")], list(other)]},
+        step("a", skip_if=READS),
+    ]
+
+
+def clearing(*stages: Any) -> Doc:
+    doc = build(*stages, start="both", both={"type": "text"}, clear={"type": "text"})
+    rows = [[{"field": "size"}], [{"field": "amount"}]]
+    doc["forms"]["both"]["sections"][0]["rows"] = rows
+    hides = {"key": "main", "title": "Main", "rows": [[{"field": "amount"}]], "visible_if": SKIP}
+    asks = {"key": "size", "title": "Size", "rows": [[{"field": "size"}]]}
+    doc["forms"]["clear"]["sections"] = [asks, hides]
+    return doc
+
+
+def test_a_lane_that_clears_a_field_counts_beside_one_that_leaves_it() -> None:
+    for other in ([step("b")], [step("b", "amount")]):  # the clear may come last
+        [m] = warnings(clearing(beside(*other)))
+        assert "'amount'" in m and "it isn't always shown in step 'again'" in m
+    # filled again after the lanes, or read only where it was shown
+    lanes, reader = beside(step("b"))
+    assert warnings(clearing([lanes, step("fill", "amount"), reader])) == []
+    shown = {"all": [SKIP, READS]}
+    assert warnings(clearing([lanes, step("a", skip_if=shown)])) == []
+
+
+def test_stages_side_by_side_that_clear_a_field() -> None:
+    first, clears, other = [step("go")], [step("again", "clear")], [step("b")]
+    fills = [step("b", "amount")]
+    after = {"tasks": [step("a", skip_if=READS)], "after": ["s1", "s2"]}
+    for left in (other, fills):
+        doc = clearing(first, clears, {"tasks": left, "after": ["s0"]}, after)
+        [m] = warnings(doc)
+        assert "it isn't always shown in step 'again'" in m
+    # cleared before both: the one that fills it again settles it
+    other = [step("c")]
+    assert warnings(clearing(clears, fills, {"tasks": other, "after": ["s0"]}, after)) == []
 
 
 # ── no false alarms ──
