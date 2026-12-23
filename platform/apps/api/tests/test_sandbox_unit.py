@@ -464,10 +464,11 @@ def test_a_sandbox_that_cant_answer_is_said_so(engine: None, answer: dict[str, A
 
 @pytest.mark.parametrize("name", ["URL", "USER", "PASSWORD"])
 def test_a_half_set_sandbox_is_not_set_up(
-    engine: None, monkeypatch: pytest.MonkeyPatch, name: str
+    engine: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, name: str
 ) -> None:
     monkeypatch.delenv(f"SANDBOX_OPERATON_{name}")
     assert run(sandbox.unavailable()) == sandbox.UNSET
+    assert f"SANDBOX_OPERATON_{name} isn't set" in caplog.text
 
 
 def test_the_cli_refuses_a_blank_reason(capsys: pytest.CaptureFixture[str]) -> None:
