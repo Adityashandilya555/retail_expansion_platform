@@ -308,17 +308,19 @@ async def _with_me(
 ) -> tuple[list[tasks.Candidate], str | None]:
     """`able` with the viewer first, and their id, when a list of the policy names them and they
     aren't among them (issue 501): taking the step over is reassigning it to oneself. Never
-    someone barred from the step, or who already decided it for another of its approvers."""
+    someone barred from the step, or who already decided it for another of its approvers. Whoever
+    holds it already stays among them, so the same request again is no error."""
     workflow, me, key = view.release.workflow, view.me, view.task["taskDefinitionKey"]
     if not (tasks._flow(workflow, view.case.flow) or {}).get("reassign"):
         return able, None
     mine = str(me.id)
-    if mine in barred or view.task.get("assignee") == mine or any(p.id == mine for p in able):
+    if mine in barred or any(p.id == mine for p in able):
         return able, None
-    if await standing_on(ctx, me, workflow, view.task, view.case) != "takes":
-        return able, None
-    if me.id in await tasks._deciders(ctx, workflow, key, view.case):
-        return able, None
+    if view.task.get("assignee") != mine:
+        if await standing_on(ctx, me, workflow, view.task, view.case) != "takes":
+            return able, None
+        if me.id in await tasks._deciders(ctx, workflow, key, view.case):
+            return able, None
     found = (await people(ctx)).get(me.id)
     return ([found[0], *able], mine) if found else (able, None)
 
@@ -481,6 +483,21 @@ async def _undo(ctx: ClientContext, name: str | None, done: _Done) -> None:
             _log.exception("reassign: couldn't restore %s on %s", name, instance_id)
 
 
+async def _may_move(
+    ctx: ClientContext, view: tasks.TaskView, flow: Mapping[str, Any], others: list[dict[str, Any]]
+) -> bool:
+    """Whether the flow's policy lets the viewer reassign each of the case's `others` too."""
+    workflow, me = view.release.workflow, view.me
+    if not flow.get("reassign"):
+        return True  # the default: level 2 in every department the field assigns, checked already
+    for t in others:
+        held, known = await _read(ctx, me, workflow, flow, t, view.case.id)
+        key = t["taskDefinitionKey"]
+        if not may_reassign(workflow, flow, key, me.levels, me.roles, held, known):
+            return False
+    return True
+
+
 async def _reassign(
     ctx: ClientContext,
     conn: AsyncConnection,
@@ -531,6 +548,10 @@ async def _reassign(
             for t in open_now
             if assigned_from(flow, t["taskDefinitionKey"]) == name and _holder(t) == holder
         ]
+        if not await _may_move(ctx, view, flow, [t for t in held if t["id"] != task_id]):
+            # an exception of the policy (issue 501) keeps one of them from the caller: only the
+            # step they opened moves, and the field, which names who does the others, stays
+            whole, held = False, [this]
     sets_field = whole and latest != new
     if not sets_field and not held:
         return  # done already

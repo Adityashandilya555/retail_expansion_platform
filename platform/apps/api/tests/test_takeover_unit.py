@@ -417,6 +417,36 @@ def test_taking_over_a_held_step_is_reassigning_it_to_oneself(
     assert found.pickable.people == [other] and found.taking is None
 
 
+def test_taking_over_again_after_a_lost_answer_is_no_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first request made them the holder: the same one again still finds them."""
+    w = World(monkeypatch, ABOVE_10L, ADMIN, holder=ME)
+    who = tasks.Candidate(str(ME), "Priya", "p@x")
+
+    async def people(ctx: Any) -> dict:
+        return {ME: (who, {}, {"business_admin"}, {})}
+
+    async def eligible(*_: Any) -> list:
+        return []
+
+    monkeypatch.setattr(reassign, "people", people)
+    monkeypatch.setattr(reassign, "eligible", eligible)
+    found = asyncio.run(reassign.reassignable(w.ctx, ME, "t1", ME))
+    assert found.pickable.people == [who] and found.taking == str(ME)
+
+
+def test_take_is_not_offered_where_it_would_be_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Separation of duties, or already one of the step's approvers: listed, without Take."""
+
+    async def me(*_: Any) -> set:
+        return {ME}
+
+    for check in ("_barred", "_deciders"):
+        with monkeypatch.context() as m:
+            w = World(m, ABOVE_10L, ADMIN)
+            m.setattr(tasks, check, me)
+            assert w.team() == [("t1", False)], check
+
+
 def test_a_lead_without_a_policy_is_not_offered_the_step_themselves(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

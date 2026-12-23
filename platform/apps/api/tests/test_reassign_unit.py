@@ -10,7 +10,7 @@ import httpx
 import pytest
 import respx
 
-from zm_api import reassign, tasks
+from zm_api import reassign, takeover, tasks
 from zm_api.errors import Conflict, Forbidden, UnprocessableContent
 from zm_api.operaton import OperatonClient
 
@@ -285,6 +285,35 @@ def test_two_open_steps_from_one_field_move_together(monkeypatch: pytest.MonkeyP
     run(monkeypatch, db, engine, "design_recce")
     moved = {c[1]: c[2] for c in engine.calls if c[0] == "assignee"}
     assert moved == {"t-design_recce": BOB, "t-design_2d": BOB}
+
+
+def test_a_step_the_policy_keeps_from_them_does_not_move_along(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 501: an exception gives design_2d's reassigning to a role this Design L2 doesn't
+    hold. Only the step they opened moves, and the field keeps naming Asha for the others."""
+    db = FakeDb()
+    engine = RecordingEngine(db, {"design_recce": ASHA, "design_2d": ASHA})
+    ctx, found = world(db, engine)
+    flow = next(f for f in found.view.release.workflow["flows"] if f["key"] == "store_launch")
+    flow["reassign"] = {
+        "by": "same_or_above",
+        "exceptions": [{"step": "design_2d", "by": [{"role": "design_head"}]}],
+    }
+
+    async def reassignable(*_: Any) -> Any:
+        return found
+
+    async def read(*_: Any) -> tuple:
+        return {"design": 1}, takeover.NOTHING
+
+    monkeypatch.setattr(reassign, "reassignable", reassignable)
+    monkeypatch.setattr(reassign, "_read", read)
+    asyncio.run(
+        reassign.reassign(ctx, uuid.uuid4(), "t-design_recce", uuid.UUID(BOB), reason="his")
+    )
+    assert [c for c in engine.calls if c[0] == "assignee"] == [("assignee", "t-design_recce", BOB)]
+    assert not [c for c in engine.calls if c[0] == "variables"]
 
 
 def test_a_parallel_stage_ending_later_keeps_the_new_person(
