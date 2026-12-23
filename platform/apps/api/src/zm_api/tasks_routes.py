@@ -254,7 +254,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     else:
         view = await tasks.open_task(ctx, uid, task_id)  # 404 outside the user's scope (#56)
     # issue 446: an earlier step's values aren't written yet: the step waits for them
-    saving = made_up is None and view.editable and await tasks.unsaved(ctx, view.case.id)
+    saving = made_up is None and view.editable and await tasks.unsaved(ctx, view.case.id, task_id)
     # the task's release's rules and the active one's (#56), read once with the task
     hidden = (
         view.hidden

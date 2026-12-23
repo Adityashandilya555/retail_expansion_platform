@@ -2007,7 +2007,7 @@ async def submit(
     from zm_api import missing_details  # it reads this module
 
     await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow)  # #424
-    await refuse_if_unsaved(ctx, view.case.id)  # issue 446
+    await refuse_if_unsaved(ctx, view.case.id, task_id)  # issue 446
     key = view.form_key
     merged, outcome, comment, uploads = await check(
         ctx, view, user_id, values, outcome, comment, reason
@@ -2126,24 +2126,28 @@ STUCK_AFTER = 3
 minutes."""
 
 
-async def unsaved(ctx: ClientContext, case_id: UUID) -> bool:
-    """True while a step of the case was taken by the engine but its values aren't written."""
+async def unsaved(ctx: ClientContext, case_id: UUID, task_id: str) -> bool:
+    """True while a step of the case was taken by the engine but its values aren't written, or
+    another step than `task_id` may have been: the engine gave no clear answer to its submit
+    (`pending` with an error), and the reconciler hasn't settled it yet. A `pending` one without
+    an error is being submitted right now, and holds up nobody."""
     async with ctx.db.connect() as conn:
         return (
             await conn.execute(
                 text(
                     "select exists (select 1 from app.submissions"
-                    " where case_id = :c and status = 'completed')"
+                    " where case_id = :c and (status = 'completed' or (status = 'pending'"
+                    " and last_error is not null and operaton_task_id <> :t)))"
                 ),
-                {"c": case_id},
+                {"c": case_id, "t": task_id},
             )
         ).scalar_one()
 
 
-async def refuse_if_unsaved(ctx: ClientContext, case_id: UUID) -> None:
+async def refuse_if_unsaved(ctx: ClientContext, case_id: UUID, task_id: str) -> None:
     """409 while a step of the case is unsaved (issue 446): the next one would read none of its
     values. Every step of the case waits, not only the ones reading those fields."""
-    if await unsaved(ctx, case_id):
+    if await unsaved(ctx, case_id, task_id):
         raise Conflict(UNSAVED)
 
 
@@ -2354,10 +2358,14 @@ async def _commit_counted(ctx: ClientContext, sub: Submission) -> str:
 
 
 def _commit_error(e: Exception) -> str:
-    """The database's own message (a driver error's, without SQLAlchemy's statement and the
-    values it bound): what the owner reads on Needs attention."""
-    cause = getattr(e, "orig", None) or e
-    return f"{type(cause).__name__}: {cause}"[:1000]
+    """What failed, for the owner on Needs attention: the driver error's class and the constraint
+    it broke. Never its message, which can quote the client's values (Postgres' "Failing row
+    contains (…)", asyncpg's "invalid input for query argument $3: '…'")."""
+    orig: BaseException | None = getattr(e, "orig", None)
+    # SQLAlchemy's asyncpg adapter wraps the driver's own error, which names the constraint
+    cause = e if orig is None else orig.__cause__ or orig
+    constraint = getattr(cause, "constraint_name", None)
+    return type(cause).__name__ + (f" ({constraint})" if constraint else "")
 
 
 async def _count_commit_failure(

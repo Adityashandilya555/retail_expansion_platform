@@ -6,6 +6,7 @@ import asyncio
 import copy
 import json
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ import pytest
 import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import IntegrityError
 
 from zm_api import errors, missing_details, tasks
 from zm_api.context import Resolver
@@ -512,10 +514,29 @@ def test_a_failing_commit_is_counted_and_logged_with_the_case_and_pass(
         f"couldn't save the details of case MX-0054, pass {n}" for n in (1, 2, 3)
     ]
     assert all(r.levelname == "ERROR" and r.exc_info for r in caplog.records)
-    assert failing_commit[0] == (
-        "commit_failed",
-        "RuntimeError: duplicate key value violates unique constraint",
-    )
+    assert failing_commit[0] == ("commit_failed", "RuntimeError")
+
+
+def test_a_commit_error_names_the_constraint_and_never_a_value() -> None:
+    """The owner reads it on Needs attention: the client's values stay out, whichever driver
+    message holds them."""
+
+    def wrapped(cause: Exception) -> IntegrityError:
+        orig = RuntimeError(f"<class 'x'>: {cause}")
+        orig.__cause__ = cause
+        return IntegrityError("insert …", {"v": 4460}, orig)
+
+    class CheckViolationError(Exception):
+        constraint_name = "case_values_check"
+
+    class DataError(Exception):
+        pass
+
+    row = CheckViolationError("violates check\nDETAIL:  Failing row contains (monthly_rent, 4460).")
+    assert tasks._commit_error(wrapped(row)) == "CheckViolationError (case_values_check)"
+    argument = DataError("invalid input for query argument $3: '4460'")
+    assert tasks._commit_error(wrapped(argument)) == "DataError"
+    assert tasks._commit_error(KeyError("4460")) == "KeyError"
 
 
 def test_a_pending_one_the_engine_took_waits_as_completed_when_its_commit_fails(
@@ -546,8 +567,6 @@ class FakeDb:
                     return SimpleNamespace(mappings=lambda: rows)
                 rows = SimpleNamespace(one=lambda: db.row)
                 return SimpleNamespace(mappings=lambda: rows)
-
-        from contextlib import asynccontextmanager
 
         @asynccontextmanager
         async def cm() -> Any:
@@ -641,6 +660,27 @@ def test_a_case_with_an_unsaved_step_refuses_every_other_submit_before_the_engin
     with pytest.raises(errors.Conflict, match="The previous step's details are still being saved"):
         asyncio.run(tasks.submit(ctx, uuid.UUID(int=1), "t1", {}, idempotency_key="k-446"))  # type: ignore[arg-type]
     assert engine.calls == []
+
+
+def test_a_step_the_engine_gave_no_clear_answer_for_holds_up_the_others() -> None:
+    """Its values may be missing from the next step just the same. Not its own task, which says
+    the submission is being processed; nor one being submitted right now (no error yet)."""
+    seen: list[tuple[str, dict]] = []
+
+    class Conn:
+        async def execute(self, stmt: Any, params: Any = None) -> Any:
+            seen.append((" ".join(str(stmt).split()), params))
+            return SimpleNamespace(scalar_one=lambda: True)
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        yield Conn()
+
+    ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
+    assert asyncio.run(tasks.unsaved(ctx, uuid.UUID(int=2), "t2")) is True
+    [(sql, params)] = seen
+    assert "status = 'pending' and last_error is not null and operaton_task_id <> :t" in sql
+    assert params == {"c": uuid.UUID(int=2), "t": "t2"}
 
 
 def test_retry_commit_ignores_ids_that_arent_a_waiting_save() -> None:

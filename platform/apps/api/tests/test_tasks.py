@@ -1884,7 +1884,9 @@ def test_a_step_whose_details_keep_failing_to_save_holds_the_case_until_retried(
             "BD - Site qualification",
         )
         assert mine["message"] == "The step was taken, but its details couldn't be saved"
-        assert theirs["id"] == mine["id"] and "zm_test_unsaved" in theirs["message"]
+        # the owner reads what failed, never the client's values
+        assert theirs["id"] == mine["id"]
+        assert theirs["message"] == "CheckViolationError (zm_test_unsaved)"
         retry = f"/app/admin/attention/{mine['id']}/retry"
         again = world.http.post(retry, headers=world.auth("bd1"))  # the cause is still there
         assert again.status_code == 409, again.text
@@ -1904,4 +1906,41 @@ def test_a_step_whose_details_keep_failing_to_save_holds_the_case_until_retried(
         vault_sql("pilot", "update app.users set is_client_admin = false where id = %s", admin)
     detail = world.http.get(f"/app/tasks/{approve['id']}", headers=world.auth("bd2")).json()
     assert detail["saving"] is False and detail["show"]["monthly_rent"] == 4460
+    world.do("bd2", "bd_approve_details", code, outcome="approve")
+
+
+def test_a_step_without_a_clear_engine_answer_holds_the_next_one_until_settled(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 446: the engine took Site details but its answer was lost, so the submission is
+    `pending` and its values aren't written. The approval that opened waits for the reconciler
+    too, instead of being decided on an empty step."""
+    code = world.start("bd1", "store_launch", START).json()["code"]
+    world.do("bd2", "bd_review_draft", code, outcome="shortlist")
+    site = world.task("bd1", "zm:bd_site_details", code)
+    values = {
+        "carpet_area": 1200,
+        "frontage_ft": 30,
+        "monthly_rent": 250000,
+        "nearest_competitor_m": 500,
+    }
+    real_complete = OperatonClient.complete
+
+    async def answer_lost(self: OperatonClient, task_id: str, sent: dict) -> None:
+        await real_complete(self, task_id, sent)
+        raise OperatonError("complete", None, None)
+
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "complete", answer_lost)
+        assert world.submit("bd1", site["id"], values=values).status_code == 503
+    approve = world.task("bd2", "zm:bd_approve_details", code)
+    detail = world.http.get(f"/app/tasks/{approve['id']}", headers=world.auth("bd2")).json()
+    assert detail["saving"] is True and detail["editable"] is False
+    held = world.submit("bd2", approve["id"], outcome="approve")
+    assert held.status_code == 409, held.text
+    assert held.json()["detail"] == "The previous step's details are still being saved"
+
+    asyncio.run(reconcile_all(older_than=0))
+    detail = world.http.get(f"/app/tasks/{approve['id']}", headers=world.auth("bd2")).json()
+    assert detail["saving"] is False and detail["show"]["monthly_rent"] == 250000
     world.do("bd2", "bd_approve_details", code, outcome="approve")
