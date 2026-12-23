@@ -49,7 +49,8 @@ def site(make: Callable[[str], Site]) -> Site:  # noqa: F811
     s.save()
     # the pages and paths are issue 539's to test
     for rule in {c for c in s.stopping()} | {"paths_proved"}:
-        s.call("PUT", f"/checks/{rule}/setting", 204, json={"mode": "warn"})
+        said = {"mode": "warn", "reason": "Not tested here"}
+        s.call("PUT", f"/checks/{rule}/setting", 204, json=said)
     return s
 
 
@@ -175,7 +176,8 @@ def test_passes_are_kept_by_the_next_publish_and_logged_at_release(site: Site) -
     for rule in left:
         s.pass_(rule, "Agreed", "release")
     s.call("POST", "/release", 202)
-    assert {(step, rule) for step, rule, _ in s.log()[0]} == {
+    passed = {(step, rule) for step, rule, why in s.log()[0] if not why.startswith("Set to warn")}
+    assert passed == {
         ("release", "real_person"),
         ("release", "rehearsal_case"),
         ("release", "event_secret_unset"),
