@@ -34,6 +34,8 @@ def gaps(doc: dict[str, Any], rule: str) -> list[Gap]:
 def full() -> dict[str, Any]:
     """The blank template made complete: a department page, a hero on Home, statuses set."""
     doc = template("blank")
+    for item in doc["brief"]["items"]:
+        item["state"] = "answered"
     doc["apps"]["pages"].append(
         {
             "key": "admin",

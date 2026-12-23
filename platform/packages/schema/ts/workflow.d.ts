@@ -1474,8 +1474,8 @@ export interface JunkControl {
  */
 export interface DeleteControl {
   /**
-   * A role's holders (never whoever covers for them), or a department level (that level or
-   * above). Client admins only if named here.
+   * A role's holders (never whoever covers for them), or a department level: that level alone,
+   * unless `or_above`. Client admins only if named here.
    *
    * @minItems 1
    */
@@ -1661,7 +1661,8 @@ export interface UniqueRule {
     ...("open" | "completed" | "closed" | "withdrawn" | "archived")[]
   ];
   /**
-   * `normalised`: upper and lower case, spaces and punctuation don't count.
+   * `normalised`: upper and lower case, spaces and punctuation don't count, except that two
+   * numbers next to each other stay apart (`CA 10-1` isn't `CA 101`).
    */
   match?: "exact" | "normalised";
   /**

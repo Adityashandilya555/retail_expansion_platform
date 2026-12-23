@@ -132,7 +132,23 @@ def test_two_owners_confirming_at_once_make_one_client(session: Session) -> None
     assert clients_named("Twice") == 1
 
 
-def test_with_the_right_it_creates_and_only_the_console_gives_it(session: Session) -> None:
+def test_a_proposal_nobody_decides_on_goes_with_its_name_and_email(session: Session) -> None:
+    session.call("propose_client", name=name("Old"))
+    session.call("propose_client", name=name("New"))
+    old = "created_at = now() - interval '31 days' where key = 'old-" + RUN.lower() + "'"
+    sql(f"update platform.setup_proposals set {old}")
+
+    async def go() -> None:
+        async with Stack() as stack, stack.platform().begin() as conn:
+            await client_setup.expire(conn)
+
+    asyncio.run(go())
+    assert [p["name"] for p in session.http.get("/owner/client-proposals").json()] == [name("New")]
+
+
+def test_with_the_right_it_creates_and_only_the_console_gives_it(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
     [listed] = [t for t in session.http.get("/owner/tokens").json() if t["id"] == session.token_id]
     assert listed["may_create_clients"] is False
     asked = {"json": {"may_create_clients": True}}
@@ -148,6 +164,15 @@ def test_with_the_right_it_creates_and_only_the_console_gives_it(session: Sessio
     assert setup["provisioning"]["now"]["step"] == "supabase_project"
     again = session.call("propose_client", name=name("Direct"))
     assert not again["ok"] and "exists already" in again["summary"]
+
+    [row] = sql("select * from platform.setup_proposals")
+    assert (row["status"], row["via"], row["decided_by"]) == ("confirmed", "Claude", None)
+    assert (str(row["client_id"]), row["payload"]) == (said["client_id"], {})
+
+    # a looping assistant can't go on making clients: past the day's few, an owner confirms again
+    monkeypatch.setattr(client_setup, "MAX_CLIENTS_A_DAY", 1)
+    capped = session.call("propose_client", name=name("One more"))
+    assert capped["ok"] and capped["created"] is False and clients_named("One more") == 0
 
     session.may_create(False)
     assert session.call("propose_client", name=name("After"))["created"] is False

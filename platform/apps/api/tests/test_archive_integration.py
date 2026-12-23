@@ -19,7 +19,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import archives, cases, comments, kpis, tasks, uniques
+from zm_api import archives, cases, comments, endings, files, kpis, tasks, uniques
 from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, OperatonError
@@ -375,6 +375,49 @@ def test_an_open_case_restored_after_ten_days_is_not_overdue(world: World) -> No
     assert kpi(world)["late"] == 0 and kpi(world)["live"] == 1
     world.submit(code, "Visit")
     assert eventually(lambda: world.names(code)) == ["Sign"]
+
+
+def test_files_stay_with_the_case_and_none_is_added_while_it_is_away(world: World) -> None:
+    code = ended(world)
+    [[case_id]] = vault_sql("qsr", "select id from app.cases where code = %s", code)
+    vault_sql(
+        "qsr",
+        "insert into app.files (case_id, flow_key, task_def_key, field, key, name, size_bytes,"
+        " sha256, version, status, uploaded_by, confirmed_at) values (%s, 'launch', 'visit',"
+        " 'lease', %s, 'lease.pdf', 10, 'x', 1, 'confirmed', %s, now())",
+        *(case_id, f"cases/{code}/lease.pdf", world.users["asha"]),
+    )
+    boss = world.users["boss"]
+
+    def listed() -> list[str]:
+        found = asyncio.run(in_vault(world, lambda ctx: cases.case_files(ctx, boss, code)))
+        return [f.name for f in found]
+
+    archive(world, code)
+    assert listed() == ["lease.pdf"]
+    with pytest.raises(Conflict, match="archived"):
+        asyncio.run(in_vault(world, lambda ctx: files.comment_slot(ctx, boss, code)))
+    restore(world, code)
+    assert listed() == ["lease.pdf"]
+
+
+def test_a_close_that_waited_for_an_archive_is_refused(world: World) -> None:
+    """Review of #586: it was checked before the lock only. An owner who drops its flow may."""
+    live(world, **OPEN)
+    code = started(world)
+    archive(world, code)
+    end: dict[str, Any] = {"by": world.owner, "by_kind": "owner"}
+    with pytest.raises(Conflict, match="archived"):
+        asyncio.run(in_vault(world, lambda ctx: endings.end_case(ctx, code, "Late", **end)))
+    end["archived"] = True
+    asyncio.run(in_vault(world, lambda ctx: endings.end_case(ctx, code, "Flow dropped", **end)))
+    [[still, state, pauses]] = vault_sql(
+        "qsr",
+        "select archived_at is not null, archive_state, (select count(*) from app.case_pauses p"
+        " where p.case_id = c.id) from app.cases c where code = %s",
+        code,
+    )
+    assert (still, state, pauses) == (True, None, 1)  # its pause ended with it
 
 
 def test_a_held_case_comes_back_on_hold_with_its_dates(world: World) -> None:

@@ -24,7 +24,17 @@ from collections import Counter
 
 import sentry_sdk
 
-from zm_api import archives, junk, migration, org_moves, release_change, tasks, unreachable, users
+from zm_api import (
+    archives,
+    client_setup,
+    junk,
+    migration,
+    org_moves,
+    release_change,
+    tasks,
+    unreachable,
+    users,
+)
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.registry import ready_clients
 from zm_worker import invites, notify, reminders, working_days
@@ -40,6 +50,11 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
     mail = invites.client()
     out: dict[str, Counter[str]] = {}
     try:
+        try:
+            async with registry.engine().begin() as conn:
+                await client_setup.expire(conn)  # issue 559: proposals nobody decided on
+        except Exception:  # tidying: it must not stop the clients' own passes
+            log.exception("expiring setup proposals failed")
         async with registry.engine().connect() as conn:
             rows = await ready_clients(conn)
         for row in rows:

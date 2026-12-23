@@ -126,6 +126,20 @@ class PublishResult:
     moved: Moved = field(default_factory=Moved)
 
 
+def not_live(row: releases.ReleaseRow, draft: dict[str, Any]) -> tuple[str, ...]:
+    """What the draft changes although Publish gave back release `row`: settings that aren't
+    compiled (issue 573), such as who may withdraw. The diff (issue 538) listed them, so the owner
+    must hear that the old ones still hold."""
+    lines = [line for g in drafts.diff(row.workflow, draft).groups for line in g.lines]
+    if not lines:
+        return ()
+    more = f"; and {len(lines) - 3} more" if len(lines) > 3 else ""
+    return (
+        f"Not live: v{row.version} stays as it was, since these changes alone make no new version:"
+        f" {'; '.join(lines[:3])}{more}. They go live with the next change to a step, form or page",
+    )
+
+
 def rule_warnings(wf: Any) -> tuple[str, ...]:
     """Rows of a `first` rule table that no case reaches (issue 228): never blocking."""
     return tuple(
@@ -418,6 +432,8 @@ async def publish(
             shipping = await cr_review.carried(conn)
             await checks.forget_fixed(conn, checked)
             warnings = checks.warnings(checked) + rule_warnings(wf) + clashing
+            if not created:
+                warnings = not_live(row, draft) + warnings
             unplaced = await org_moves.unplaced(conn, row.workflow)
             await junk.lapse(conn)  # of whoever this release, or its moves, let delete no more
 

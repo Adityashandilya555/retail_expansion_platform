@@ -80,6 +80,24 @@ def test_no_flow_is_added_before_the_central_object_is_settled(new: SimpleNamesp
     assert refused(new, *batch("A flow", skip, VENDOR)).endswith("batch: central_name")
 
 
+def test_the_blank_templates_own_flow_is_no_way_round_it(new: SimpleNamespace) -> None:
+    """Review of #584: only new flow keys were looked at, so the process could go into `main`."""
+    site = batch(
+        "A stage", *stage("site", "Site", "admin", ["work"], step("s1", "S", who("admin")))
+    )
+    assert "what a case is about" in refused(new, *site)
+    assert "what a case is about" in refused(new, "remove_task", {"task_id": "do_work"})
+    do(new, ("add_department", {"key": "bd", "name": "BD", "levels": ["Executive"]}))  # no process
+    do(new, CENTRAL)
+    do(new, site)
+
+
+def test_next_steps_says_when_nobody_was_asked(new: SimpleNamespace) -> None:
+    assert "note" not in part(new)
+    do(new, ("load_template", {"template": "matrix-retail"}))
+    assert "Nobody was asked what a case is about" in part(new)["note"]
+
+
 def test_a_batch_is_judged_on_its_end_result(new: SimpleNamespace) -> None:
     said = answers(central_name="A Site", central_start="Its name", central_unique="none")
     do(new, batch("Both", VENDOR, said))  # whichever comes first

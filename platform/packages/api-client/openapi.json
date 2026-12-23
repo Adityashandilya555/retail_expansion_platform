@@ -3862,6 +3862,11 @@
             "title": "Files",
             "type": "integer"
           },
+          "hidden_children": {
+            "description": "More of them, that the user can't see.",
+            "title": "Hidden Children",
+            "type": "integer"
+          },
           "parent": {
             "anyOf": [
               {
@@ -3889,6 +3894,7 @@
           "comments",
           "parent",
           "children",
+          "hidden_children",
           "second_person"
         ],
         "title": "DeletePreview",
@@ -6998,8 +7004,16 @@
       "LinkedOut": {
         "properties": {
           "code": {
-            "title": "Code",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: a case the user can't see.",
+            "title": "Code"
           },
           "waiting": {
             "description": "The parent waits for this case: it goes on, as when this one was withdrawn.",
@@ -11211,6 +11225,20 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Needed to make a check that stops by default only warn; kept with each release that goes out\nwith a problem it would have stopped.",
+            "title": "Reason"
           }
         },
         "required": [
@@ -11244,6 +11272,18 @@
           "phase_name": {
             "title": "Phase Name",
             "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it only warns although it stops by default, and who said so.",
+            "title": "Reason"
           },
           "rule": {
             "title": "Rule",
@@ -16341,7 +16381,7 @@
     },
     "/app/admin/users/{user_id}": {
       "patch": {
-        "description": "New memberships and/or status, then the Operaton mirror. If Operaton fails (502) the change\nis kept, and the reconciler finishes the mirror (`users.resync`), as does sending it again.",
+        "description": "New memberships and/or status, then the Operaton mirror. If Operaton fails (502) the change\nis kept, and the reconciler finishes the mirror (`users.resync`), as does sending it again.\n403 for a change that lets the client admin themselves delete cases for good (issue 556).",
         "operationId": "update_user_app_admin_users__user_id__patch",
         "parameters": [
           {
@@ -20062,7 +20102,7 @@
     },
     "/app/unique-check": {
       "post": {
-        "description": "Whether another case already holds a unique value on a form being filled (issue 481).\nReserves nothing: starting or submitting checks again.",
+        "description": "Whether another case already holds a unique value on a form being filled (issue 481).\nReserves nothing: starting or submitting checks again. 429 past 60 checks a minute: it tells\nwhether a value exists, in cases the person may not see too.",
         "operationId": "check_unique_app_unique_check_post",
         "requestBody": {
           "content": {
@@ -22440,7 +22480,7 @@
     },
     "/owner/clients/{client_id}/checks/{rule}/setting": {
       "put": {
-        "description": "Whether the check stops this client or only warns.",
+        "description": "Whether the check stops this client or only warns; turning one down needs a reason.",
         "operationId": "set_check_owner_clients__client_id__checks__rule__setting_put",
         "parameters": [
           {

@@ -14,6 +14,7 @@ trace of what ran. `explain_flow`: the flow in words, no engine.
 import asyncio
 import contextlib
 import dataclasses
+import io
 import logging
 import re
 import time
@@ -134,16 +135,28 @@ async def _delete(engine: Any, deployment_id: str) -> None:
             await asyncio.sleep(0.2 * (attempt + 1))
 
 
+SAID_FOR = 30.0
+_said: tuple[float, str | None] | None = None
+"""When the sandbox was last asked, and its answer."""
+
+
 async def unavailable() -> str | None:
-    """Why no check can run now; None when the sandbox answers a signed-in query."""
+    """Why no check can run now; None when the sandbox answers a signed-in query. An answer holds
+    for `SAID_FOR` seconds: every `next_steps` asks, and a dead sandbox takes `PING_TIMEOUT` to
+    show. Publish doesn't ask here; it runs the check itself."""
+    global _said
     engine = client(PING_TIMEOUT)
     if engine is None:
         return UNSET
     try:
-        await engine.count("deployment")
-        return None
-    except ApiError:  # an OperatonError, or the NotFound of a URL with no engine behind it
-        return DOWN
+        if _said is None or time.monotonic() - _said[0] > SAID_FOR:
+            try:
+                await engine.count("deployment")
+                why = None
+            except ApiError:  # an OperatonError, or the NotFound of a URL with no engine there
+                why = DOWN
+            _said = (time.monotonic(), why)
+        return _said[1]
     finally:
         await engine.aclose()
 
@@ -175,16 +188,6 @@ async def check_release(
 
 WAY = "zm_way__"
 """The start of the variables that record a simulated case's ways (issue 490)."""
-BPMN = "http://www.omg.org/spec/BPMN/20100524/MODEL"  # NOSONAR: an XML namespace
-OPERATON = "http://operaton.org/schema/1.0/bpmn"  # NOSONAR: an XML namespace
-PREFIXES = {
-    "bpmn": BPMN,
-    "operaton": OPERATON,
-    "bpmndi": "http://www.omg.org/spec/BPMN/20100524/DI",  # NOSONAR: an XML namespace
-    "dc": "http://www.omg.org/spec/DD/20100524/DC",  # NOSONAR: an XML namespace
-    "di": "http://www.omg.org/spec/DD/20100524/DI",  # NOSONAR: an XML namespace
-    "xsi": "http://www.w3.org/2001/XMLSchema-instance",
-}
 
 
 def _gateways(workflow: Mapping[str, Any]) -> set[str]:
@@ -210,34 +213,37 @@ def with_ways(release: Release, gateways: set[str]) -> tuple[Release, list[str]]
     `check_publish` deploy the release as it is."""
     if not gateways:
         return release, []
-    for prefix, uri in PREFIXES.items():
-        ET.register_namespace(prefix, uri)
     names: list[str] = []
     files = dict(release.bpmn)
     for file, xml in release.bpmn.items():
         if not file.endswith(".bpmn"):
             continue
+        # the namespaces the compiler wrote, kept under the same prefixes when it is written back
+        ns = dict(uri for _, uri in ET.iterparse(io.BytesIO(xml), events=["start-ns"]))
+        for prefix, uri in ns.items():
+            ET.register_namespace(prefix, uri)
+        bpmn, operaton = f"{{{ns['bpmn']}}}", f"{{{ns['operaton']}}}"
         root = ET.fromstring(xml)
-        here = {g.get("id") for g in root.iter(f"{{{BPMN}}}exclusiveGateway")} & gateways
+        here = {g.get("id") for g in root.iter(f"{bpmn}exclusiveGateway")} & gateways
         if not here:
             continue
         count: dict[str, int] = {}
-        for flow in root.iter(f"{{{BPMN}}}sequenceFlow"):
+        for flow in root.iter(f"{bpmn}sequenceFlow"):
             gateway = flow.get("sourceRef", "")
             if gateway not in here:
                 continue
             n = count[gateway] = count.get(gateway, -1) + 1
             name = f"{WAY}{gateway}__{n}"
             names.append(name)
-            extra = flow.find(f"{{{BPMN}}}extensionElements")
+            extra = flow.find(f"{bpmn}extensionElements")
             if extra is None:
-                extra = ET.Element(f"{{{BPMN}}}extensionElements")
+                extra = ET.Element(f"{bpmn}extensionElements")
                 flow.insert(0, extra)  # the schema wants it first
             attrs = {
                 "event": "take",
                 "expression": f"${{execution.setVariable('{name}', 'true')}}",
             }
-            ET.SubElement(extra, f"{{{OPERATON}}}executionListener", attrs)
+            ET.SubElement(extra, f"{operaton}executionListener", attrs)
         files[file] = ET.tostring(root, encoding="utf-8", xml_declaration=True)
     return dataclasses.replace(release, bpmn=files), names
 

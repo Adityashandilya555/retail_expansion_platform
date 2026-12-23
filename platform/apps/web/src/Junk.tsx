@@ -36,21 +36,22 @@ function WhatGoes({ code, children: form }: { code: string; children: ReactNode 
   });
   if (found.isPending) return <Skeleton h={120} />;
   if (found.isError) return <Alert color="red">Couldn't read what would be deleted. Close this and try again.</Alert>;
-  const { steps, files, comments, parent, children, second_person } = found.data;
+  const { steps, files, comments, parent, children, hidden_children, second_person } = found.data;
+  const opened = [...children, ...(hidden_children > 0 ? [`${some(hidden_children, "case")} you can't see`] : [])];
   return (
     <>
       <Alert color="red" title="This can't be undone">
         <Text size="sm">
-          {some(steps, "step")}, {some(files, "file")} and {some(comments, "comment")} go, with all the case's values and history. One line stays in the log: the code, who, when and why. Database
-          backups keep the data until they expire.
+          {some(steps, "step")}, {some(files, "file")} and {some(comments, "comment")} go, with all the case's values and history. One line stays in the log: the code, who, when and why. Reports
+          forget its dates within a day; database backups keep the data until they expire.
         </Text>
       </Alert>
       {parent && (
         <Text size="sm">
-          {parent.code} opened this case{parent.waiting && " and waits for it: it goes on, as when this one ended or was withdrawn"}. It isn't deleted.
+          {parent.code ?? "A case you can't see"} opened this case{parent.waiting && " and waits for it: it goes on, as when this one ended or was withdrawn"}. It isn't deleted.
         </Text>
       )}
-      {children.length > 0 && <Text size="sm">Cases it opened, which aren't deleted: {children.join(", ")}.</Text>}
+      {opened.length > 0 && <Text size="sm">Cases it opened, which aren't deleted: {opened.join(", ")}.</Text>}
       {second_person && <Text size="sm">Two people have to want this: one asks, another agrees.</Text>}
       {form}
     </>
