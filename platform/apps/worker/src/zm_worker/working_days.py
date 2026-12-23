@@ -3,17 +3,21 @@
 Operaton's business calendars count calendar time (`DueDateBusinessCalendar.resolveDuedate` adds
 an ISO period to the start, v2.2.2), and a custom `BusinessCalendar` would need an engine plugin.
 So the compiler gives each `count: working` SLA timer and task due a dormant `P3650D`
-(`zm_compiler.compile.DORMANT`), and every pass this worker:
+(`zm_compiler.compile.DORMANT`; an escalation's has its index as seconds), and every pass this
+worker:
 
 - finds the dormant timer jobs (`GET /job?timers=true&dueDates=gt_<now + 3000 days>`,
-  JobQueryDto at v2.2.2) and tells which SLA each is from its job definition (`activityId`, and a
-  task listener timer's `jobConfiguration` `<task>$taskListener~<listener id>`);
-- counts the SLA's duration from the job's creation on working days (`add`) and sets it
-  (`PUT /job/{id}/duedate`), and the task's `due` likewise (`PUT /task/{id}`);
+  JobQueryDto at v2.2.2) and tells which SLA each is from its job definition (`timer_key`);
+- counts the SLA's durations on working days (`add`, `subtract`), from the job's creation or from
+  the task's due date (issue 514, `moment`), and sets it (`PUT /job/{id}/duedate`), and the task's
+  `due` likewise (`PUT /task/{id}`);
 - records each in `app.sla_adjusted`.
 
 Nothing it hasn't adjusted fires: with the worker down the timers stay dormant, and when it is back
 a deadline already past is set as it is and fires at the engine's next job acquisition.
+
+`follow_dates` (issue 514) runs before it: a task due on a date field whose date has changed since
+gets the new due date, and its timers count from it again.
 """
 
 import logging
@@ -26,13 +30,23 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import releases
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
-from zm_compiler.compile import _Compiler
+from zm_compiler.compile import DORMANT, _Compiler
 from zm_schema import WorkflowV1
-from zm_schema.models import DEFAULT_TIMEZONE, Calendar, DeptLevel, Sla
+from zm_schema.models import (
+    DEFAULT_TIMEZONE,
+    Breach,
+    Calendar,
+    DeptLevel,
+    DueField,
+    Escalation,
+    Reminder,
+    Sla,
+)
 from zm_schema.semantics import duration_seconds, stage_tasks
 from zm_schema.subflows import flat_stage_models
 from zm_schema.versioning import upgrade
@@ -43,7 +57,7 @@ WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 DORMANT_AFTER = timedelta(days=3000)
 """A due date further ahead than this is a dormant `P3650D` one, not yet adjusted."""
 _STAMP = "%Y-%m-%dT%H:%M:%S.000+0000"
-_LISTENER = re.compile(r"^(?P<host>.+)_esc(?P<i>\d+)(?:_add|_del\d+)?$")
+_ESCALATION = re.compile(rf"DURATION: {DORMANT}T(?P<i>\d+)S")
 
 
 @dataclass(frozen=True)
@@ -122,28 +136,47 @@ def subtract(end: datetime, duration: str, cal: WorkCalendar) -> datetime:
     return start.astimezone(UTC)
 
 
-# ── what the compiler made dormant ──────────────────────────────────────────
+def moment(
+    sla: Sla,
+    x: Reminder | Escalation | Breach,
+    opened: datetime | None,
+    due: datetime | None,
+    cal: WorkCalendar,
+) -> datetime | None:
+    """When `x` happens (issue 514), counted from the step's opening or its due date, on working
+    days for `count: working`; None while the one it counts from isn't known."""
+    start = opened if x.from_ == "created" else due
+    if start is None:
+        return None
+    if sla.count == "working":
+        if x.before is not None:
+            return subtract(start, x.before, cal)
+        return add(start, x.after or "", cal)
+    if x.before is not None:
+        return start - timedelta(seconds=duration_seconds(x.before))
+    return start + timedelta(seconds=duration_seconds(x.after or ""))
+
+
+# ── a release's SLAs ────────────────────────────────────────────────────────
 
 
 @dataclass
 class Plan:
-    """One release's working-day SLAs: the engine ids the compiler gave them, to durations."""
+    """One release's SLAs, by the engine ids the compiler gave them."""
 
     calendar: Calendar | None = None
-    due: dict[str, str] = field(default_factory=dict)
-    """Task definition key -> its due duration."""
-    timers: dict[str, str] = field(default_factory=dict)
-    """`<task>_esc<i>` or `<task>_breach` -> the escalation's or breach's `after`."""
-    remind: dict[str, list[str]] = field(default_factory=dict)
-    """Task definition key -> its reminder windows."""
+    slas: dict[str, Sla] = field(default_factory=dict)
+    """Task definition key -> its SLA."""
+    timers: dict[str, tuple[str, Escalation | Breach]] = field(default_factory=dict)
+    """`<task>_esc<i>` or `<task>_breach` -> the task's key, and the escalation or breach."""
 
 
-def _escalations(sla: Sla, fixed_level: bool) -> list[str]:
-    """The `after` of each escalation the compiler times, in its `_esc<i>` order: as in
+def _escalations(sla: Sla, fixed_level: bool) -> list[Escalation]:
+    """The escalations the compiler times, in their `_esc<i>` order: as in
     `_Compiler.sla_args`, `holders_manager` is the worker's, and a step with no fixed level
     has no `next_level`."""
     return [
-        e.after
+        e
         for e in sla.escalate
         if e.to != "holders_manager" and (fixed_level or e.to != "next_level")
     ]
@@ -153,15 +186,13 @@ def plan(wf: WorkflowV1) -> Plan:
     out = Plan(calendar=wf.org.calendar)
 
     def put(key: str, sla: Sla | None, fixed_level: bool) -> None:
-        if sla is None or sla.count != "working":
+        if sla is None:
             return
-        if isinstance(sla.due, str):
-            out.due[key] = sla.due
-            out.remind[key] = list(sla.remind)
-        for i, after in enumerate(_escalations(sla, fixed_level)):
-            out.timers[f"{key}_esc{i}"] = after
+        out.slas[key] = sla
+        for i, e in enumerate(_escalations(sla, fixed_level)):
+            out.timers[f"{key}_esc{i}"] = (key, e)
         if sla.on_breach is not None:
-            out.timers[f"{key}_breach"] = sla.on_breach.after
+            out.timers[f"{key}_breach"] = (key, sla.on_breach)
 
     for flow in wf.flows:
         for stage in flat_stage_models(wf, flow):
@@ -175,13 +206,13 @@ def plan(wf: WorkflowV1) -> Plan:
 
 
 def timer_key(definition: dict[str, Any]) -> str:
-    """The SLA id of a timer job's definition: a task listener timer's listener id without its
-    `_add`/`_del<k>` suffix (`<task>_esc<i>`), else the boundary event's id (`<task>_breach`)."""
-    config = definition.get("jobConfiguration") or ""
-    _, sep, listener = config.partition("$taskListener~")
-    if sep and (m := _LISTENER.fullmatch(listener)):
-        return f"{m['host']}_esc{m['i']}"
-    return definition.get("activityId") or ""
+    """The SLA id of a timer job's definition: an escalation's is its task's `activityId` and the
+    index in its dormant duration (`P3650DT1S`: `<task>_esc1`), a breach's its boundary event's
+    id (`<task>_breach`). The definition doesn't name the task listener: `jobConfiguration` is
+    the timer's type and text (BpmnParse.java:3630 at v2.2.2)."""
+    activity = definition.get("activityId") or ""
+    m = _ESCALATION.fullmatch(definition.get("jobConfiguration") or "")
+    return f"{activity}_esc{m['i']}" if m else activity
 
 
 def _time(value: str) -> datetime:
@@ -195,13 +226,14 @@ async def holidays(ctx: ClientContext) -> list[tuple[date, str | None]]:
 
 
 class Calendars:
-    """Per pass: each release's plan, each case's region and its calendar."""
+    """Per pass: each release's plan, each case's calendar and the values its SLAs read."""
 
-    def __init__(self, ctx: ClientContext, days_off: list[tuple[date, str | None]]) -> None:
-        self.ctx, self.days_off = ctx, days_off
+    def __init__(self, ctx: ClientContext) -> None:
+        self.ctx = ctx
+        self.days_off: list[tuple[date, str | None]] | None = None  # read once a calendar is asked
         self.plans: dict[int, Plan] = {}
         self.release_of: dict[str, int | None] = {}
-        self.regions: dict[str, str | None] = {}
+        self.values: dict[tuple[str, str], str | None] = {}
 
     async def plan(self, definition: str) -> Plan | None:
         if definition not in self.release_of:
@@ -219,17 +251,28 @@ class Calendars:
         version = self.release_of[definition]
         return None if version is None else self.plans[version]
 
+    async def _value(self, instance: str, name: str) -> str | None:
+        if (instance, name) not in self.values:
+            value = await self.ctx.operaton.variable(instance, name)
+            self.values[instance, name] = value if isinstance(value, str) else None
+        return self.values[instance, name]
+
     async def of(self, found: Plan, instance: str) -> WorkCalendar:
         """The calendar of a case: its region's holidays too, when the client names a region
         field and the case has one."""
+        if self.days_off is None:
+            self.days_off = await holidays(self.ctx)
         region = None
         cal = found.calendar
         if cal is not None and cal.region_field is not None and instance:
-            if instance not in self.regions:
-                value = await self.ctx.operaton.variable(instance, cal.region_field)
-                self.regions[instance] = value if isinstance(value, str) else None
-            region = self.regions[instance]
+            region = await self._value(instance, cal.region_field)
         return WorkCalendar.of(cal, self.days_off, region)
+
+    async def date(self, instance: str, name: str) -> datetime | None:
+        """A date field's value as the engine reads it for a due date: midnight in the engine's
+        timezone, UTC in our image."""
+        value = await self._value(instance, name)
+        return datetime.fromisoformat(value).replace(tzinfo=UTC) if value else None
 
 
 async def _record(ctx: ClientContext, operaton_id: str, kind: str, due: datetime) -> None:
@@ -237,10 +280,84 @@ async def _record(ctx: ClientContext, operaton_id: str, kind: str, due: datetime
         await conn.execute(
             text(
                 "insert into app.sla_adjusted (operaton_id, kind, due_at)"
-                " values (:i, :k, :d) on conflict do nothing"
+                " values (:i, :k, :d) on conflict (operaton_id, kind)"
+                " do update set due_at = excluded.due_at, at = now()"
             ),
             {"i": operaton_id, "k": kind, "d": due},
         )
+
+
+def remind_key(r: Reminder) -> str:
+    """How a reminder is named in its claim (`remind:<key>`) and its `due_soon` event."""
+    if r.before is not None:
+        return str(duration_seconds(r.before))
+    return f"{r.from_}+{duration_seconds(r.after or '')}"
+
+
+async def _forget_sent(conn: AsyncConnection, task_id: str, sla: Sla) -> None:
+    """The step's reminders and `holders_manager` escalations that count from its due date may
+    happen again: their claims go, and their events (kept: the bell lists them) give up the
+    `dedupe` key. The keys hold no date, so nothing sent before this existed is sent twice."""
+    reminds = [remind_key(r) for r in sla.reminders if r.from_ == "due"]
+    managers = [
+        f"escalate_manager:{i}"
+        for i, e in enumerate(sla.escalate)
+        if e.to == "holders_manager" and e.from_ == "due"
+    ]
+    await conn.execute(
+        text("delete from app.sla_notices where operaton_task_id = :t and kind = any(:kinds)"),
+        {"t": task_id, "kinds": [*(f"remind:{k}" for k in reminds), *managers]},
+    )
+    await conn.execute(
+        text("update app.events set dedupe = dedupe || :moved where dedupe = any(:keys)"),
+        {
+            "moved": f"@{datetime.now(UTC).isoformat()}",
+            "keys": [
+                *(f"due_soon:{task_id}:{k}" for k in reminds),
+                *(f"escalated:{task_id}:{k}" for k in managers),
+            ],
+        },
+    )
+
+
+async def follow_dates(ctx: ClientContext) -> Counter[str]:
+    """Issue 514: a task due on a date field follows it when the date is corrected, or filled in
+    or cleared later. Its open timers are recalculated (a working-day one is dormant again until
+    `adjust`, right after); one counted from the step's opening keeps its time. Reminders and
+    manager escalations already sent go out again for the new date. The due date is set last, so
+    whatever fails is tried again next pass. A timer that already fired isn't undone.
+    Counts `date_followed` and `date_failed`."""
+    out: Counter[str] = Counter()
+    cals = Calendars(ctx)
+    # shortcut: one variable read per open step due on a date, each pass; a bulk
+    # `/variable-instance` query if a client has thousands of them
+    for task in await ctx.operaton.all_tasks({"active": "true"}):
+        try:
+            found = await cals.plan(task.get("processDefinitionId") or "")
+            key, instance = task.get("taskDefinitionKey") or "", task.get("processInstanceId") or ""
+            sla = found.slas.get(key) if found else None
+            if sla is None or not isinstance(sla.due, DueField):
+                continue
+            due = await cals.date(instance, sla.due.field)
+            if due == (_time(task["due"]) if task.get("due") else None):
+                continue
+            for activity in (key, f"{key}_breach"):
+                query = {"processInstanceId": instance, "activityId": activity, "timers": "true"}
+                for job in await ctx.operaton.all_jobs(query):
+                    await ctx.operaton.recalculate_due(job["id"], from_creation=True)
+            async with ctx.db.begin() as conn:  # undone when the due date can't be set
+                await _forget_sent(conn, task["id"], sla)
+                await ctx.operaton.set_task_due(task["id"], due)
+            out["date_followed"] += 1
+        except Exception:
+            log.warning(
+                "due date not followed (task %s)",
+                task["id"],
+                exc_info=True,
+                extra={"client": ctx.client.slug},
+            )
+            out["date_failed"] += 1
+    return out
 
 
 async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str]:
@@ -254,7 +371,7 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
     tasks = await ctx.operaton.all_tasks({"dueAfter": dormant, "active": "true"})
     if not jobs and not tasks:
         return out
-    cals = Calendars(ctx, await holidays(ctx))
+    cals = Calendars(ctx)
     definitions: dict[str, dict[str, Any]] = {}
     for job in jobs:
         try:
@@ -267,10 +384,20 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
             key = timer_key(definitions[jd])
             if key not in found.timers:
                 continue
-            cal = await cals.of(found, job.get("processInstanceId") or "")
-            due = add(_time(job["createTime"]), found.timers[key], cal)
-            await ctx.operaton.set_job_due(job["id"], due)
-            await _record(ctx, job["id"], key, due)
+            task_key, x = found.timers[key]
+            sla, instance = found.slas[task_key], job.get("processInstanceId") or ""
+            if sla.count != "working":  # the engine's own, dormant while its date is empty
+                continue
+            cal, opened = await cals.of(found, instance), _time(job["createTime"])
+            if isinstance(sla.due, DueField):
+                due = await cals.date(instance, sla.due.field)
+            else:
+                due = add(opened, sla.due, cal) if sla.due else None
+            at = moment(sla, x, opened, due, cal)
+            if at is None:  # no date yet
+                continue
+            await ctx.operaton.set_job_due(job["id"], at)
+            await _record(ctx, job["id"], key, at)
             out["timer_adjusted"] += 1
         except Exception:  # the engine or database briefly down: still dormant, next pass
             log.warning("working-day timer not adjusted", extra={"client": ctx.client.slug})
@@ -279,10 +406,13 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
         try:
             found = await cals.plan(task.get("processDefinitionId") or "")
             key = task.get("taskDefinitionKey") or ""
-            if found is None or key not in found.due or not task.get("created"):
+            sla = found.slas.get(key) if found else None
+            if found is None or sla is None or not task.get("created"):
+                continue
+            if sla.count != "working" or not isinstance(sla.due, str):
                 continue
             cal = await cals.of(found, task.get("processInstanceId") or "")
-            due = add(_time(task["created"]), found.due[key], cal)
+            due = add(_time(task["created"]), sla.due, cal)
             await ctx.operaton.set_task_due(task["id"], due)
             await _record(ctx, task["id"], "due", due)
             out["due_adjusted"] += 1

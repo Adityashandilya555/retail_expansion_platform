@@ -108,13 +108,35 @@ def _v5_to_v6(doc: dict[str, Any]) -> dict[str, Any]:
     return doc
 
 
-CURRENT_VERSION = 6
+def dated_slas(doc: dict[str, Any]) -> dict[str, Any]:
+    """Issue 514: `doc` with the `from` of every escalation and breach written out, as its own
+    version reads one left out: `due` since v7, the step's opening (`created`) before."""
+    doc = copy.deepcopy(doc)
+    start = "due" if check_version(doc) >= 7 else "created"
+
+    def walk(node: Any) -> None:
+        for v in node.values() if isinstance(node, dict) else node:
+            if isinstance(v, dict | list):
+                walk(v)
+        sla = node.get("sla") if isinstance(node, dict) else None
+        if isinstance(sla, dict):
+            escalate = sla.get("escalate")
+            for x in [*(escalate if isinstance(escalate, list) else []), sla.get("on_breach")]:
+                if isinstance(x, dict):
+                    x.setdefault("from", start)
+
+    walk([doc.get("flows") or [], doc.get("subflows") or {}])
+    return doc
+
+
+CURRENT_VERSION = 7
 MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
     1: _v1_to_v2,
     2: _v2_to_v3,
     3: _v3_to_v4,
     4: _v4_to_v5,
     5: _v5_to_v6,
+    6: dated_slas,
 }
 
 

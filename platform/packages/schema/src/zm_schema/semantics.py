@@ -39,10 +39,12 @@ from zm_schema.models import (
     AnyOf,
     Approval,
     ApprovalStep,
+    Breach,
     Condition,
     Decision,
     DeptLevel,
     DueField,
+    Escalation,
     FieldApprover,
     FieldDef,
     FieldPerformer,
@@ -68,6 +70,7 @@ from zm_schema.models import (
     RegionApprover,
     RejectTo,
     RelativeApprover,
+    Reminder,
     RoleApprover,
     RolePerformer,
     RuleApprover,
@@ -255,6 +258,17 @@ def duration_seconds(s: str) -> int:
         raise ValueError(f"'{s}' is not a duration like P2D or PT4H")
     w, d, h, mi, sec = (int(x or 0) for x in m.groups())
     return ((w * 7 + d) * 24 + h) * 3600 + mi * 60 + sec
+
+
+def sla_offset(sla: Sla, x: Reminder | Escalation | Breach) -> tuple[bool, int]:
+    """When `x` happens (issue 514): (whether that counts from the due date's field, else from
+    the step's opening, seconds from there, negative for before)."""
+    by = duration_seconds(x.after) if x.after is not None else -duration_seconds(x.before or "")
+    if x.from_ == "created" or sla.due is None:
+        return False, by
+    if isinstance(sla.due, DueField):
+        return True, by
+    return False, duration_seconds(sla.due) + by
 
 
 def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
@@ -916,14 +930,33 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
         sla: Sla, path: str, task: Task, approval: Approval | None, before: set[str]
     ) -> None:
         """#219: `approval` set: the SLA of the chain's steps; else the task's own."""
-        if sla.remind and sla.due is None:
-            err(join(path, "remind"), "reminders need a due")
+        steps = [
+            *((join("remind", i), r) for i, r in enumerate(sla.reminders)),
+            *((join("escalate", i), e) for i, e in enumerate(sla.escalate)),
+            *((("on_breach", sla.on_breach),) if sla.on_breach else ()),
+        ]
+        for where, x in steps:  # issue 514
+            if x.from_ == "due" and sla.due is None:
+                err(
+                    join(path, where),
+                    "counts from the due date, and there is none: set due, or use from: created",
+                )
+            # a reminder may: published releases have them, and it goes out as the step opens
+            elif (
+                not isinstance(x, Reminder)
+                and isinstance(sla.due, str)
+                and sla_offset(sla, x)[1] < 0
+            ):
+                err(join(path, where), "falls before the step opens: due is sooner than that")
         if sla.count == "working":  # issue 257: a week of working days isn't a fixed length
             durations = [
                 *((("due", sla.due),) if isinstance(sla.due, str) else ()),
-                *((join("remind", i), w) for i, w in enumerate(sla.remind)),
-                *((join("escalate", i, "after"), e.after) for i, e in enumerate(sla.escalate)),
-                *((("on_breach.after", sla.on_breach.after),) if sla.on_breach else ()),
+                *(
+                    (join(where, k), d)
+                    for where, x in steps
+                    for k, d in (("after", x.after), ("before", x.before))
+                    if d is not None
+                ),
             ]
             for where, d in durations:
                 if "W" in d:
