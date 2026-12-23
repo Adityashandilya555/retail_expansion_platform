@@ -9,13 +9,16 @@ and the case goes on.
 
 An incident in a stage's process is copied to the case's main process (`IncidentEntity
 .createRecursiveIncidents`), without its message or job: only the root one is listed.
+
+A step the engine took whose values the reconciler failed to save `tasks.STUCK_AFTER` times is
+listed too (issue 446, kind `unsaved`), its id the submission's: Retry saves them once more.
 """
 
 import logging
 import re
 from collections.abc import Mapping
 from datetime import datetime
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
@@ -39,6 +42,9 @@ class AttentionItem(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
     id: str
+    kind: Literal["incident", "unsaved"] = "incident"
+    """`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the
+    submission's. Retry saves them again."""
     case_code: str
     flow: str | None
     """Null when the process has no case recorded (its start failed half-way): the owner's only."""
@@ -78,11 +84,41 @@ def where(
     return names.get(last), activity
 
 
+UNSAVED = "The step was taken, but its details couldn't be saved"
+
+
+async def unsaved_items(ctx: ClientContext, *, engine_messages: bool) -> list[AttentionItem]:
+    """The steps whose details keep failing to save (issue 446): the database's error for the
+    owner."""
+    stuck = await tasks.stuck_saves(ctx)
+    if not stuck:
+        return []
+    async with ctx.db.connect() as conn:
+        workflows = await tasks._workflows(conn, {u.release_version for u in stuck})
+    out = []
+    for u in stuck:
+        stage, step = where(workflows.get(u.release_version, {}), u.flow, "", u.task_def_key)
+        out.append(
+            AttentionItem(
+                id=str(u.id),
+                kind="unsaved",
+                case_code=u.case_code,
+                flow=u.flow,
+                stage=stage,
+                step=step,
+                since=u.since,
+                message=(u.last_error or UNSAVED) if engine_messages else UNSAVED,
+            )
+        )
+    return out
+
+
 async def items(ctx: ClientContext, *, engine_messages: bool) -> list[AttentionItem]:
     """Every case held up by a failure, the longest wait first."""
+    unsaved = await unsaved_items(ctx, engine_messages=engine_messages)
     found = await ctx.operaton.root_incidents()
     if not found:
-        return []
+        return unsaved
     instances = {
         i["id"]: i
         for i in await ctx.operaton.process_instances(
@@ -129,7 +165,7 @@ async def items(ctx: ClientContext, *, engine_messages: bool) -> list[AttentionI
                 else None,
             )
         )
-    return sorted(out, key=lambda a: a.since)
+    return sorted(out + unsaved, key=lambda a: a.since)
 
 
 def by_hand(workflow: Mapping[str, Any], flow: str, step: str) -> list[ReceivableField] | None:
@@ -191,7 +227,13 @@ async def do_by_hand(
 
 async def retry(ctx: ClientContext, incident_id: str, by: str) -> None:
     """One more try, now. 404: no such incident (it was retried already, or the case ended);
-    409: the case is on hold, so the try would wait, out of this list, until it resumes."""
+    409: the case is on hold, so the try would wait, out of this list, until it resumes. An
+    unsaved step's id (issue 446) saves its details once more instead: 409 when that fails again."""
+    if await tasks.retry_commit(ctx, incident_id):
+        _log.info(
+            "unsaved step %s retried by %s", incident_id, by, extra={"client": ctx.client.slug}
+        )
+        return
     incident = await ctx.operaton.incident(incident_id)
     kind, work = incident.get("incidentType"), incident.get("configuration")
     if not work or kind not in (JOB, EXTERNAL):  # a main process's copy, or an engine plugin's

@@ -34,6 +34,7 @@ from zm_api.context import ClientContext
 from zm_api.errors import ApiError, Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import OperatonClient
 from zm_compiler import process_key, withdraw_message
+from zm_compiler.compile import DORMANT
 
 Engine = OperatonClient
 """The client project's engine, or the sandbox's."""
@@ -83,9 +84,15 @@ def may(
     roles: frozenset[str] | set[str],
 ) -> bool:
     """True if some entry of the flow's `controls.<kind>.who` admits the user: the initiator, a
-    role's holder, or a member of the department at the entry's level or above. No control: no."""
+    role's holder, or a member of the department at the entry's level or above; or a role they
+    hold may do it (its `may`, #510). No control: no."""
     control = control_of(workflow, flow_key, kind)
-    for e in control["who"] if control else []:
+    if control is None:
+        return False
+    org_roles = workflow.get("org", {}).get("roles") or []
+    if any(r["key"] in roles and kind in r.get("may", []) for r in org_roles):
+        return True
+    for e in control["who"]:
         if e.get("initiator"):
             if initiator == user_id:
                 return True
@@ -223,6 +230,14 @@ async def activate_case(engine: Engine, main_id: str, instances: list[dict[str, 
     except BaseException:
         await engine.set_variables(main_id, {ON_HOLD: True})
         raise
+
+
+def reset_on_recalculate(definition: Mapping[str, Any]) -> bool:
+    """Whether a timer's job definition works its date out anew: from a date field (`DATE: ...`),
+    or dormant until the worker sets it. Any other counts a duration from when it was made
+    (`DURATION: P2D`), which would put a moved one back."""
+    says = str(definition.get("jobConfiguration") or "")
+    return says.startswith(("DATE: ", f"DURATION: {DORMANT}"))
 
 
 def withdraw_values(reason: str | None, by: str) -> dict[str, Any]:

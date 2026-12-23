@@ -45,6 +45,7 @@ def no_archives(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch)
     async def nothing(*_: object) -> int:
         return 0
 
+    monkeypatch.setattr(pauses, "of_client", none)
     monkeypatch.setattr(pauses, "of_instances", none)
     monkeypatch.setattr(archives, "sweep", nothing)
 

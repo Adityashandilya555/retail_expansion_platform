@@ -1,10 +1,11 @@
 // The Rehearsal tab (#359) of a client that isn't live yet: one self-contained section per concern, stacked.
 // Members (the cast, the test password of #358, "Open the app as") is the first, then sample sites (#360), the connector answers (#364),
 // the rehearsal outbox (#361), the versions and log (#362), and last Release to client (#363).
-import { Anchor, Button, Checkbox, Code, CopyButton, Group, List, Modal, NativeSelect, NumberInput, Stack, Text, TextInput, Title } from "@mantine/core";
+import { ActionIcon, Anchor, Button, Checkbox, Code, CopyButton, Group, List, Modal, NativeSelect, NumberInput, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { DataTable, notifyError } from "@zm/ui";
+import { Plus, X } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { StepChecks, useChecks, type Go, type Place } from "./Checks";
 import { Outbox } from "./Outbox";
@@ -16,6 +17,7 @@ import { api, must } from "./session";
 type Member = components["schemas"]["UserOut"];
 type Batch = components["schemas"]["PastImport"];
 type Keyed = { key: string; name: string };
+type Held = { department: string; level: number; region: string | null };
 type Org = { departments: (Keyed & { levels: { n: number; name?: string }[] })[]; roles?: Keyed[]; regions?: Keyed[] };
 
 /** The client app's sign-in with the workspace code and the member's email filled in. */
@@ -291,33 +293,29 @@ function AddMember({
   const draft = useQuery({ queryKey: ["draft", clientId], queryFn: () => must(api.GET("/owner/clients/{client_id}/draft", path)), enabled: opened });
   const org = draft.data?.workflow.org as Org | undefined;
   const [name, setName] = useState("");
-  const [department, setDepartment] = useState("");
-  const [level, setLevel] = useState("");
-  const [role, setRole] = useState("");
-  const [region, setRegion] = useState("");
+  // null until the owner changes it: one membership in the draft's first department
+  const [edited, setHeld] = useState<Held[] | null>(null);
+  const [roles, setRoles] = useState<string[]>([]);
   const [manager, setManager] = useState("");
   const [admin, setAdmin] = useState(false);
   const [pending, setPending] = useState(false);
-  const dept = org?.departments.find((d) => d.key === department) ?? org?.departments[0];
+  const departments = org?.departments ?? [];
+  const first = departments[0];
+  const held = edited ?? (first ? [{ department: first.key, level: first.levels[0]?.n ?? 1, region: null }] : []);
+  const unused = departments.find((d) => !held.some((h) => h.department === d.key));
   const none = { value: "", label: "None" };
+  const set = (i: number, change: Partial<Held>) => setHeld(held.map((h, j) => (j === i ? { ...h, ...change } : h)));
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (!dept) return;
     setPending(true);
     try {
-      const body = {
-        name,
-        department: dept.key,
-        level: Number(level || dept.levels[0]?.n),
-        role: role || null,
-        region: region || null,
-        manager: manager || null,
-        admin,
-      };
+      const body = { name, memberships: held, roles, manager: manager || null, admin };
       await must(api.POST("/owner/clients/{client_id}/rehearsal/members", { ...path, body }));
       onAdded();
       setName("");
+      setHeld(null);
+      setRoles([]);
       setAdmin(false);
       onClose();
     } catch (err) {
@@ -332,25 +330,75 @@ function AddMember({
       <form onSubmit={(e) => void submit(e)}>
         <Stack gap="sm">
           <TextInput label="Name" description="Their email is made from it." required value={name} onChange={(e) => setName(e.currentTarget.value)} />
-          <NativeSelect
-            label="Department"
-            value={dept?.key ?? ""}
-            onChange={(e) => {
-              setDepartment(e.currentTarget.value);
-              setLevel("");
-            }}
-            data={(org?.departments ?? []).map((d) => ({ value: d.key, label: d.name }))}
-          />
-          <NativeSelect label="Level" value={level} onChange={(e) => setLevel(e.currentTarget.value)} data={(dept?.levels ?? []).map((l) => ({ value: String(l.n), label: `L${l.n}${l.name ? ` · ${l.name}` : ""}` }))} />
-          {!!org?.roles?.length && <NativeSelect label="Role" value={role} onChange={(e) => setRole(e.currentTarget.value)} data={[none, ...org.roles.map((r) => ({ value: r.key, label: r.name }))]} />}
-          {!!org?.regions?.length && <NativeSelect label="Region" value={region} onChange={(e) => setRegion(e.currentTarget.value)} data={[none, ...org.regions.map((r) => ({ value: r.key, label: r.name }))]} />}
+          <Stack gap={4}>
+            <Text size="sm" fw={500}>
+              Departments
+            </Text>
+            <Text size="xs" c="dimmed">
+              One level in each department they belong to. Someone who only holds a role needs none.
+            </Text>
+            {held.map((h, i) => {
+              const dept = departments.find((d) => d.key === h.department);
+              const label = dept?.name ?? h.department;
+              return (
+                <Group key={i} gap="xs" wrap="nowrap" align="flex-end">
+                  <NativeSelect
+                    aria-label={i === 0 ? "Department" : `Department ${i + 1}`}
+                    value={h.department}
+                    onChange={(e) => {
+                      const to = departments.find((d) => d.key === e.currentTarget.value);
+                      set(i, { department: e.currentTarget.value, level: to?.levels[0]?.n ?? 1 });
+                    }}
+                    data={departments.filter((d) => d.key === h.department || !held.some((x) => x.department === d.key)).map((d) => ({ value: d.key, label: d.name }))}
+                  />
+                  <NativeSelect
+                    aria-label={i === 0 ? "Level" : `Level in ${label}`}
+                    value={String(h.level)}
+                    onChange={(e) => set(i, { level: Number(e.currentTarget.value) })}
+                    data={(dept?.levels ?? []).map((l) => ({ value: String(l.n), label: `L${l.n}${l.name ? ` · ${l.name}` : ""}` }))}
+                  />
+                  {!!org?.regions?.length && (
+                    <NativeSelect
+                      aria-label={i === 0 ? "Region" : `Region in ${label}`}
+                      value={h.region ?? ""}
+                      onChange={(e) => set(i, { region: e.currentTarget.value || null })}
+                      data={[none, ...org.regions.map((r) => ({ value: r.key, label: r.name }))]}
+                    />
+                  )}
+                  <ActionIcon variant="subtle" color="gray" size="lg" aria-label={`Remove ${label}`} onClick={() => setHeld(held.filter((_, j) => j !== i))}>
+                    <X size={16} strokeWidth={1.5} aria-hidden />
+                  </ActionIcon>
+                </Group>
+              );
+            })}
+            {unused && (
+              <Group>
+                <Button
+                  variant="subtle"
+                  leftSection={<Plus size={14} strokeWidth={1.5} aria-hidden />}
+                  onClick={() => setHeld([...held, { department: unused.key, level: unused.levels[0]?.n ?? 1, region: null }])}
+                >
+                  Add department
+                </Button>
+              </Group>
+            )}
+          </Stack>
+          {!!org?.roles?.length && (
+            <Checkbox.Group label="Roles" value={roles} onChange={setRoles}>
+              <Group gap="md" mt={4}>
+                {org.roles.map((r) => (
+                  <Checkbox key={r.key} value={r.key} label={r.name} />
+                ))}
+              </Group>
+            </Checkbox.Group>
+          )}
           <NativeSelect label="Manager" value={manager} onChange={(e) => setManager(e.currentTarget.value)} data={[none, ...members.map((m) => ({ value: m.id, label: m.name }))]} />
           <Checkbox label="Client admin" description="Sees Admin and Import in the client app." checked={admin} onChange={(e) => setAdmin(e.currentTarget.checked)} />
           <Group justify="flex-end">
             <Button variant="default" onClick={onClose}>
               Cancel
             </Button>
-            <Button type="submit" loading={pending} disabled={!dept}>
+            <Button type="submit" loading={pending} disabled={!held.length && !roles.length}>
               Add
             </Button>
           </Group>

@@ -1,5 +1,5 @@
 """One client set up by the guided session (issue 229), a batch for each part, as the agent's own
-calls. The eval cases 62 to 64 and `test_setup_session` use it, from whichever part they start."""
+calls. The eval cases 64 to 66 and `test_setup_session` use it, from whichever part they start."""
 
 from typing import Any
 
@@ -16,7 +16,8 @@ def answers(**given: str | tuple[str, str]) -> Op:
     for id_, said in given.items():
         part, ask = PART.get(id_, ("tasks", f"What about {id_}?"))
         state, words = ("answered", said) if isinstance(said, str) else said
-        items.append({"id": id_, "part": part, "ask": ask, "state": state, "answer": words})
+        item = {"id": id_, "part": part, "ask": ask, "state": state, "answer": words}
+        items.append({**item, "people": None})
     return "set_brief", {"items": items}
 
 

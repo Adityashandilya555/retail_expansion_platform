@@ -43,13 +43,15 @@ AWAY = timedelta(days=10)
 
 def workflow(**controls: Any) -> dict[str, Any]:
     unique, scope = controls.pop("unique", None), controls.pop("scope", "all")
+    sla = controls.pop("sla", None)
     visit = {
         "id": "visit",
         "name": "Visit",
         "performer": EXEC,
-        "sla": {
+        "sla": sla
+        or {
             "due": "P3D",
-            "escalate": [{"after": "P2D", "to": "next_level", "action": "add"}],
+            "escalate": [{"after": "P2D", "from": "created", "to": "next_level", "action": "add"}],
         },
     }
     sign = {"id": "sign", "name": "Sign", "performer": EXEC}
@@ -68,13 +70,22 @@ def workflow(**controls: Any) -> dict[str, Any]:
     levels = [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Head", "scope": scope}]
     return with_flow_pages(
         {
-            "schema_version": 6,
+            "schema_version": 7,
             "org": {"departments": [{"key": "bd", "name": "BD", "levels": levels}]},
             "flows": [launch],
-            "fields": {"site_name": {"type": "text", "label": "Site name", "required": True}},
+            "fields": {
+                "site_name": {"type": "text", "label": "Site name", "required": True},
+                "lease_start": {"type": "date", "label": "Lease start"},
+            },
             "forms": {
                 "start": {
-                    "sections": [{"key": "s", "title": "Site", "rows": [[{"field": "site_name"}]]}]
+                    "sections": [
+                        {
+                            "key": "s",
+                            "title": "Site",
+                            "rows": [[{"field": "site_name"}], [{"field": "lease_start"}]],
+                        }
+                    ]
                 }
             },
             "kpis": [
@@ -375,6 +386,28 @@ def test_an_open_case_restored_after_ten_days_is_not_overdue(world: World) -> No
     assert kpi(world)["late"] == 0 and kpi(world)["live"] == 1
     world.submit(code, "Visit")
     assert eventually(lambda: world.names(code)) == ["Sign"]
+
+
+def test_a_deadline_on_a_real_date_stays_where_it_is(world: World) -> None:
+    """Issue 514's date field: a lease that starts on the 30th still does, archived or not."""
+    soon = {"after": "P1D", "from": "due", "to": "next_level"}
+    aged = {"after": "P2D", "from": "created", "to": "next_level"}
+    live(world, sla={"due": {"field": "lease_start"}, "escalate": [soon, aged]}, **OPEN)
+    day = f"{datetime.now(UTC) + timedelta(days=30):%Y-%m-%d}"
+    values = {"site_name": uuid.uuid4().hex, "lease_start": day}
+    body = {"flow": "launch", "values": values}
+    code = world.call("asha", "POST", "/app/cases", 201, json=body)["code"]
+    assert eventually(lambda: world.names(code)) == ["Visit"]
+    mine = f"/app/tasks?scope=mine&case={code}"
+    archive(world, code)
+    ten_days_pass(code)
+    aged_at, soon_at = sorted(timers(code))
+    assert near(aged_at, timedelta(days=-8))
+    restore(world, code)
+    [task] = world.call("asha", "GET", mine)
+    assert datetime.fromisoformat(task["due"]) == soon_at - timedelta(days=1)
+    now_aged, now_soon = sorted(timers(code))
+    assert now_soon == soon_at and near(now_aged, timedelta(days=2))
 
 
 def test_files_stay_with_the_case_and_none_is_added_while_it_is_away(world: World) -> None:

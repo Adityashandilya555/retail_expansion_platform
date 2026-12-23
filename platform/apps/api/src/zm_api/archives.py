@@ -33,10 +33,21 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import case_controls, cases, endings, hooks, releases, start_rules, tasks, uniques
+from zm_api import (
+    approvals,
+    case_controls,
+    cases,
+    endings,
+    hooks,
+    releases,
+    start_rules,
+    tasks,
+    uniques,
+)
 from zm_api.context import ClientContext, ClientCtx, UserId, client_router
 from zm_api.errors import ApiError, Conflict, Forbidden, NotFound
 from zm_api.operaton import Json, time_of, time_or_none
+from zm_schema.blocks import stage_steps, tasks_in
 
 _log = logging.getLogger(__name__)
 
@@ -339,18 +350,19 @@ def moved(
     return None
 
 
-def date_waits(workflow: Mapping[str, Any]) -> set[str]:
-    """The ids of the wait steps that wait until a date field's date."""
+def dated(workflow: Mapping[str, Any]) -> set[str]:
+    """The steps due on a date field's date (issue 514), approval steps too: a date in the world,
+    which stays where it is."""
     found: set[str] = set()
-    todo: list[Any] = [workflow.get("flows", []), workflow.get("subflows", [])]
-    while todo:
-        node = todo.pop()
-        if isinstance(node, list):
-            todo += node
-        elif isinstance(node, dict):
-            if isinstance(node.get("wait"), dict) and node["wait"].get("until"):
-                found.add(str(node.get("id")))
-            todo += node.values()
+    for flow in tasks.flat_flows(workflow):
+        for stage in flow["stages"]:
+            for t in tasks_in(stage_steps(stage)):
+                for ids, sla in (
+                    ([t["id"]], t.get("sla")),
+                    (approvals.step_ids(t), (t.get("approval") or {}).get("sla")),
+                ):
+                    if isinstance((sla or {}).get("due"), Mapping):
+                        found.update(ids)
     return found
 
 
@@ -369,10 +381,17 @@ async def _wake(
     if not any(i["id"] == main for i in instances):
         return  # an owner ended it meanwhile
     workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
-    waits = date_waits(workflow)
+    real = dated(workflow)
     jobs: dict[str, datetime] = {}
+    anew: list[str] = []
     for j in await _timers(ctx, case.code):
-        if await _activity(ctx, j) in waits:
+        timer = await _definition(ctx, j)
+        if str(timer.get("jobConfiguration") or "").startswith("DATE: "):
+            continue  # a wait until a date, or a deadline counted from one
+        if str(timer.get("activityId")).removesuffix(
+            "_breach"
+        ) in real and case_controls.reset_on_recalculate(timer):
+            anew.append(j["id"])  # a working-day one: the worker works it out again
             continue
         due = moved(
             state["jobs"].get(j["id"]), j.get("dueDate"), j.get("createTime"), archived, now
@@ -382,7 +401,8 @@ async def _wake(
     dues = {
         t["id"]: due
         for t in await _tasks(ctx, case.code)
-        if (due := moved(state["tasks"].get(t["id"]), t.get("due"), t["created"], archived, now))
+        if t["taskDefinitionKey"] not in real
+        and (due := moved(state["tasks"].get(t["id"]), t.get("due"), t["created"], archived, now))
     }
     await _write_down(ctx, case, state, jobs, dues, now)
     held = bool(state["held"])
@@ -390,6 +410,8 @@ async def _wake(
     parked = {k: max(d, now + PARKED) for k, d in jobs.items()} if held and dues else jobs
     for job, due in parked.items():
         await _set_job(ctx, job, due)
+    for job in anew:
+        await engine.recalculate_due(job)
     if held and not dues:
         return
     await case_controls.activate_case(engine, main, instances)
@@ -431,11 +453,11 @@ async def _running(ctx: ClientContext, code: str) -> list[Json]:
     return await ctx.operaton.find_instances({"businessKey": code})
 
 
-async def _activity(ctx: ClientContext, job: Mapping[str, Any]) -> str | None:
-    """The step a timer belongs to."""
+async def _definition(ctx: ClientContext, job: Mapping[str, Any]) -> Json:
+    """Which step a timer belongs to, and what it counts from."""
     if not job.get("jobDefinitionId"):
-        return None
-    return (await ctx.operaton.job_definition(job["jobDefinitionId"])).get("activityId")
+        return {}
+    return await ctx.operaton.job_definition(job["jobDefinitionId"])
 
 
 async def _set_job(ctx: ClientContext, job: str, due: datetime) -> None:

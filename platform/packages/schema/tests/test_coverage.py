@@ -52,6 +52,7 @@ def full() -> dict[str, Any]:
     flow["statuses"] = [{"key": "open", "label": "Open"}]
     flow["stages"][0]["sets_status"] = {"start": "open"}
     flow["controls"] = {"close": {"who": [{"initiator": True}]}}
+    flow["repair_by"] = [{"department": "admin", "level": 1}]
     WorkflowV1.model_validate(doc)
     assert coverage(doc) == [], coverage(doc)
     return doc
@@ -221,6 +222,32 @@ def test_a_trend_chart_shows_its_kpi(full: dict[str, Any]) -> None:
     assert gaps(full, "home_hero") == []
 
 
+# --- repair_by -------------------------------------------------------------------------------
+
+
+def test_repair_by_unset_says_only_platform_owners_repair(full: dict[str, Any]) -> None:
+    """#511: unset, nobody in the client may repair; the gap says so, as a hint."""
+    del full["flows"][0]["repair_by"]
+    (gap,) = gaps(full, "repair_by")
+    assert (gap.severity, gap.path, gap.tool, gap.phase) == (
+        "warning",
+        "flows[0]",
+        "set_flow_policy",
+        4,
+    )
+    assert "platform owners" in gap.message
+    full["flows"][0]["repair_by"] = [{"role": "anyone"}]
+    assert gaps(full, "repair_by") == []
+
+
+def test_a_management_department_is_nothing_special() -> None:
+    """#511: the template that had relied on a department called `management` now names it."""
+    doc = template("matrix-retail")
+    assert gaps(doc, "repair_by") == []
+    del doc["flows"][0]["repair_by"]
+    assert [g.rule for g in gaps(doc, "repair_by")] == ["repair_by"]
+
+
 # --- flow_statuses ---------------------------------------------------------------------------
 
 
@@ -274,7 +301,7 @@ def test_a_table_with_an_empty_stages_filter_lists_nothing(full: dict[str, Any])
 
 
 MALFORMED: list[Any] = [
-    {"schema_version": 6, "flows": [{"key": []}]},
+    {"schema_version": 7, "flows": [{"key": []}]},
     {"flows": [{"key": {"a": 1}, "stages": "nope", "statuses": [1]}]},
     {"flows": [{"key": "f", "stages": [1, "x", {"use": []}, {"use": "missing"}]}]},
     {"flows": [{"key": "f", "stages": [{"department": ["d"]}]}], "subflows": []},
@@ -316,7 +343,7 @@ def test_a_malformed_draft_never_raises(doc: dict[str, Any]) -> None:
 
 
 def test_a_flow_key_that_isnt_a_string_has_no_pages() -> None:
-    doc: dict[str, Any] = {"schema_version": 6, "flows": [{"key": []}]}
+    doc: dict[str, Any] = {"schema_version": 7, "flows": [{"key": []}]}
     assert rules(doc, "error") == ["flow_list_page", "flow_case_page", "brief_empty"]
 
 

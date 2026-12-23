@@ -7,7 +7,7 @@
 import { Box, CloseButton, Button, Group, Modal, NativeSelect, SegmentedControl, SimpleGrid, Stack, Text } from "@mantine/core";
 import { ACCENTS, PRESETS, accentLabel } from "@zm/ui";
 import { useState } from "react";
-import { onWeb } from "./Preview";
+import { onWeb, personaAs } from "./Preview";
 import { api, must } from "./session";
 
 export const DEVICES = { desktop: 1440, tablet: 834, phone: 390 } as const;
@@ -104,8 +104,7 @@ export function CompareGrid({ clientId, personas, opened, onClose }: { clientId:
   async function show() {
     setFailed(null);
     try {
-      const [department = "", level] = first.split(":");
-      const body = { as: { department, level: Number(level) } };
+      const body = { as: personaAs(first === "initiator" ? (personas[0]?.value ?? "") : first) };
       const { access_token } = await must(api.POST("/owner/clients/{client_id}/preview-token", { ...path, body }));
       setToken(access_token);
     } catch (e) {

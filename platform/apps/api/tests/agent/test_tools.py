@@ -235,7 +235,14 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ),
     (
         "add_role",
-        {"key": "cfo", "name": "CFO", "department": "bd"},
+        {
+            "key": "cfo",
+            "name": "CFO",
+            "department": "bd",
+            "sees": None,
+            "may": [],
+            "read_only": False,
+        },
         lambda d: d["org"]["roles"],
         [{"key": "cfo", "name": "CFO", "department": "bd"}],
     ),
@@ -1240,7 +1247,15 @@ ARGS |= {  # #332: it needs people or a live release; test_org_move_tools runs i
 }
 ARGS |= {  # edits that need a role the template doesn't have: test_add_update_remove_role runs them
     "update_role": sent(
-        "update_role", {"role": "cfo", "name": "Chief Financial Officer", "department": None}
+        "update_role",
+        {
+            "role": "cfo",
+            "name": "Chief Financial Officer",
+            "department": None,
+            "sees": None,
+            "may": [],
+            "read_only": False,
+        },
     ),
     "remove_role": sent("remove_role", {"role": "cfo"}),
 }
@@ -1767,6 +1782,31 @@ def test_the_overview_and_the_diff_cover_the_calendar_and_the_organisation(
     assert groups["deadlines"] == ["Working calendar: weekly days off Sunday → Friday"]
 
 
+def test_a_role_is_an_approval_step_and_cant_be_removed_while_it_is(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 509: set_approval_chain takes `{role}` with a `when`; remove_role names the use."""
+    call(held, "add_role", ARGS["add_role"])
+    one = {"department": None, "level": None, "mode": "one", "of": 1, "k": 1, "when": None}
+    big = {"field": "ca_amount", "op": "gt", "value": 1000000}
+    steps = [
+        {**one, "department": "management", "level": 1, "approver": None},
+        {**one, "approver": {"role": "cfo"}, "when": big},
+    ]
+    args = {**ARGS["set_approval_chain"], "task_id": "fin_ca_entry", "chain": steps}
+    result = call(held, "set_approval_chain", args)
+    assert result["ok"], result
+    assert result["summary"] == (
+        "Approval of Enter CA code, KYC and amount: management L1 → the cfo role"
+        " when ca_amount is more than 1000000"
+    )
+    chain = task(held.doc, "fin_ca_entry")["approval"]["chain"]
+    assert chain[1] == {"approver": {"role": "cfo"}, "when": big}
+    removed = call(held, "remove_role", ARGS["remove_role"])
+    assert removed["ok"] is False
+    assert removed["summary"] == "Role 'cfo' is used by: approval of fin_ca_entry"
+
+
 def test_overview_lists_roles_and_their_uses(held: SimpleNamespace) -> None:
     assert call(held, "get_overview", {})["data"]["roles"] == []
     _cfo_signs(held)
@@ -1937,9 +1977,16 @@ def test_load_template_only_replaces_an_untouched_draft(held: SimpleNamespace) -
 
 
 def test_set_sla_on_a_task_and_an_approval_and_clear_it(held: SimpleNamespace) -> None:
-    sla = {"due": "P2D", "remind": ["PT4H"], "on_breach": {"after": "P3D", "do": "close_case"}}
+    sla = {
+        "due": "P2D",
+        "remind": ["PT4H"],
+        "on_breach": {"after": "P3D", "from": "due", "do": "close_case"},
+    }
     done = call(held, "set_sla", {**ARGS["set_sla"], "sla": sla})
-    assert done["ok"] and done["summary"] == "SLA set on Upload LOI"
+    assert done["ok"] and done["summary"] == (
+        "SLA set on Upload LOI (due 2 days after it opens; reminds 4 hours before due;"
+        " closes the case 3 days after due)"
+    )
     assert task(held.doc, "bd_upload_loi")["sla"] == sla
     briefs = [
         b
@@ -1953,7 +2000,7 @@ def test_set_sla_on_a_task_and_an_approval_and_clear_it(held: SimpleNamespace) -
     refused = call(held, "set_sla", {**on_approval, "sla": {"due": "P1D"}})
     assert refused["ok"] is False and "Task fc_send has no approval" in refused["summary"]
     assert call(held, "set_approval_chain", ARGS["set_approval_chain"])["ok"]
-    breach = {"due": "P1D", "on_breach": {"after": "P2D", "do": "approve"}}
+    breach = {"due": "P1D", "on_breach": {"after": "P2D", "from": "due", "do": "approve"}}
     assert call(held, "set_sla", {**on_approval, "sla": breach})["ok"]
     assert task(held.doc, "fc_send")["approval"]["sla"] == breach
     # replacing the chain keeps the approval's SLA; a task's own breach can't reject
@@ -1969,6 +2016,57 @@ def test_set_sla_on_a_task_and_an_approval_and_clear_it(held: SimpleNamespace) -
     assert "sla" not in task(held.doc, "bd_upload_loi")
     assert "sla" not in task(held.doc, "fc_send")["approval"]
     assert call(held, "set_sla", {**ARGS["set_sla"], "sla": None})["summary"] == "Nothing changed"
+
+
+def test_set_sla_changes_one_part_and_says_it_in_words(held: SimpleNamespace) -> None:
+    """Issue 514: only the keys given change; a null one goes; `count` is the SLA's own."""
+    whole = {
+        "due": "P5D",
+        "count": "working",
+        "remind": ["P1D"],
+        "escalate": [{"after": "P2D", "from": "due", "to": "initiator"}],
+    }
+    first = call(held, "set_sla", {**ARGS["set_sla"], "sla": whole})
+    assert first["ok"], first
+
+    def change(**sla: Any) -> str:
+        done = call(held, "set_sla", {**ARGS["set_sla"], "sla": sla})
+        assert done["ok"], done
+        return done["summary"].removeprefix("SLA set on Upload LOI (").removesuffix(")")
+
+    said = change(escalate=[{"after": "P1D", "to": "initiator"}])
+    assert said == "escalates 1 working day after due to the initiator"
+    escalate = [{"after": "P1D", "from": "due", "to": "initiator"}]  # `from` written out
+    assert task(held.doc, "bd_upload_loi")["sla"] == {**whole, "escalate": escalate}
+    said = change(
+        escalate=[
+            {"after": "P1DT4H", "from": "created", "to": {"department": "bd", "level": 2}},
+            {"after": "PT0S", "to": "initiator", "action": "reassign"},
+        ]
+    )
+    assert said == (
+        "escalates 1 working day 4 hours after it opens to bd L2;"
+        " hands over when due to the initiator"
+    )
+    assert change(remind=None, escalate=None) == "no reminders; no escalation"
+    assert task(held.doc, "bd_upload_loi")["sla"] == {"due": "P5D", "count": "working"}
+
+
+def test_set_sla_on_an_older_draft_keeps_what_it_does_not_change(held: SimpleNamespace) -> None:
+    """Issue 514: a draft stored before v7 counts from the opening; an edit writes that out, so
+    what the owner now adds counts from due and the rest stays as it was."""
+    held.doc["schema_version"] = 6
+    task(held.doc, "bd_upload_loi")["sla"] = {
+        "due": "P2D",
+        "escalate": [{"after": "P3D", "to": "next_level"}],
+    }
+    breach = {"after": "P1D", "do": "close_case"}
+    assert call(held, "set_sla", {**ARGS["set_sla"], "sla": {"on_breach": breach}})["ok"]
+    assert task(held.doc, "bd_upload_loi")["sla"] == {
+        "due": "P2D",
+        "escalate": [{"after": "P3D", "from": "created", "to": "next_level"}],
+        "on_breach": {**breach, "from": "due"},
+    }
 
 
 def test_an_empty_approval_chain_removes_the_approval(held: SimpleNamespace) -> None:
@@ -3677,7 +3775,7 @@ def test_a_person_field_is_limited_and_its_level_role_and_region_stay(
 ) -> None:
     """Issue 508: add_field and update_field take pick_from; what it names can't be removed, and
     follows a renumbering."""
-    call(held, "add_role", sent("add_role", {"key": "cfo", "name": "CFO", "department": None}))
+    assert call(held, "add_role", ARGS["add_role"])["ok"]
     regions = [{"key": "west", "name": "West"}, {"key": "east", "name": "East"}]
     call(held, "set_regions", sent("set_regions", {"regions": regions}))
     options = [{"id": r["key"], "label": r["name"]} for r in regions]
@@ -5291,7 +5389,7 @@ def test_the_list_and_case_pages_object_views_adds_never_share_a_key(held: Simpl
 
 def brief_item(i: str, state: str = "open", answer: str | None = None) -> Doc:
     return {"id": i, "part": "approvals", "ask": f"Who approves {i}?", "state": state,
-            "answer": answer, "refs": []}  # fmt: skip
+            "answer": answer, "refs": [], "people": None}  # fmt: skip
 
 
 def test_set_brief_upserts_by_id_is_logged_undoable_and_diffed(held: SimpleNamespace) -> None:
@@ -5320,8 +5418,29 @@ def test_set_brief_upserts_by_id_is_logged_undoable_and_diffed(held: SimpleNames
     assert held.doc == before
 
 
+def test_set_brief_records_a_person_who_holds_several_positions(held: SimpleNamespace) -> None:
+    """Issue 528: the owner says one person heads two departments; the cast and preview read it."""
+    held.doc["brief"] = {"items": []}
+    departments = held.doc["org"]["departments"][:2]
+    seats = [
+        {"department": d["key"], "level": d["levels"][-1]["n"], "region": None} for d in departments
+    ]
+    head = {"name": "Head of both", "memberships": seats, "roles": []}
+    one = {**brief_item("heads", "answered", "One person heads both"), "part": "actors"}
+    assert call(held, "set_brief", sent("set_brief", {"items": [{**one, "people": [head]}]}))["ok"]
+    [stored] = held.doc["brief"]["items"]
+    assert stored["people"] == [
+        {**head, "memberships": [{k: v for k, v in m.items() if v is not None} for m in seats]}
+    ]
+    assert call(held, "set_brief", sent("set_brief", {"items": [one]}))["ok"]
+    assert "people" not in held.doc["brief"]["items"][0]  # replaced as a whole, as before
+
+
 def test_an_open_brief_item_stops_publish_and_an_answered_one_doesnt(held: SimpleNamespace) -> None:
-    held.doc["brief"] = {"items": [brief_item("capex")]}
+    stored = {
+        k: v for k, v in brief_item("capex").items() if k != "people"
+    }  # as set_brief keeps it
+    held.doc["brief"] = {"items": [stored]}
     [gap] = [g for g in call(held, "next_steps", {})["gaps"] if g["rule"] == "brief_open"]
     assert (gap["path"], gap["severity"], gap["stops"]) == ("brief.items[0]", "error", "publish")
     assert "'capex'" in gap["message"]
@@ -5541,6 +5660,26 @@ def test_add_object_views_fills_an_empty_case_page_and_heads_a_headless_one(
     assert regions["tasks"] == [{"block": "case_tasks"}]
     assert "case_comments" in {b["block"] for r in regions.values() for b in r}  # issue 539
     assert "flow_case_page" not in page_errors(held.doc)
+    again = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
+    assert again["summary"] == "Nothing changed"
+
+
+def test_add_object_views_puts_case_comments_on_a_case_page_without_it(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 470: step comments show only in the open step's panel, so a case page without
+    case_comments lost them on submit and a mentioned person found no comment. The recipe adds the
+    thread at the end of the Activity tab, keeps the blocks there, and adds it only once."""
+    pages = held.doc["apps"]["pages"]
+    at = next(i for i, p in enumerate(pages) if p["layout"] == "case")
+    pages[at]["regions"]["activity"] = [{"block": "case_activity"}]
+    assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
+    assert held.doc["apps"]["pages"][at]["regions"]["activity"] == [
+        {"block": "case_activity"}, {"block": "case_comments"},
+    ]  # fmt: skip
+    held.doc["apps"]["pages"][at]["regions"].pop("activity")
+    assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
+    assert held.doc["apps"]["pages"][at]["regions"]["activity"] == [{"block": "case_comments"}]
     again = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
     assert again["summary"] == "Nothing changed"
 
