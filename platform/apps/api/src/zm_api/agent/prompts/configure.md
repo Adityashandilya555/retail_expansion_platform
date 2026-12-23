@@ -182,7 +182,9 @@ A flow's pages come from `add_object_views`: its list page, its menu item and it
 `add_flow` and `import_fragment` already call it, so a new flow arrives with them. A department
 that owns stages gets its page and menu item from `add_department_page`. Both keep the pages a flow
 or department already has, except that `add_object_views` repairs the flow's case page when it has
-no block (it fills it) or no `case_header` (it adds one above the blocks). Adjust any page
+no block (it fills it), no `case_header` (it adds one above the blocks) or no `case_comments`
+(it adds it to the Activity tab: step comments show nowhere else once the step is submitted, and a
+mention's notice opens the case there). Adjust any page
 afterwards with `set_page` and `place_block`, using blocks and props from `list_blocks` and
 `get_block_manifest`.
 

@@ -39,7 +39,7 @@
     "pages": [
       {"key": "home", "layout": "standard", "regions": {"main": [{"block": "task_inbox", "props": {"scope": "mine", "group_by": "case"}}]}},
       {"key": "list", "layout": "standard", "regions": {"main": [{"block": "case_table", "props": {"flow": "main", "columns": ["code", "title", "stage", "status"]}}]}},
-      {"key": "case", "layout": "case", "flow": "main", "regions": {"header": [{"block": "case_header", "props": {"title_field": "title", "fields": []}}], "tasks": [{"block": "case_tasks"}]}}
+      {"key": "case", "layout": "case", "flow": "main", "regions": {"header": [{"block": "case_header", "props": {"title_field": "title", "fields": []}}], "tasks": [{"block": "case_tasks"}], "activity": [{"block": "case_comments"}]}}
     ]
   }
 }

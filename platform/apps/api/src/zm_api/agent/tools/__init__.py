@@ -3793,6 +3793,9 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
         "header": [{"block": "case_header", "props": header}],
         "overview": [{"block": "case_fields"}],
         "tasks": [{"block": "case_tasks"}],
+        # every comment, step comments included, after the step is submitted too; a mention's
+        # notice opens it (issue 470)
+        "activity": [{"block": "case_comments"}],
     }
     # the page the app opens for the flow: its first case page (Shell's casePageFor)
     at = next(
@@ -3816,7 +3819,29 @@ def object_views(doc: Doc, flow_key: str) -> Patch:
             patch.append(
                 {"op": "add", "path": _ptr("apps", "pages", at, "regions", "header"), "value": top}
             )
+    if at is not None and any((pages[at].get("regions") or {}).values()):
+        patch += _with_comments(pages[at], at)
     return patch
+
+
+def _with_comments(page: Doc, at: int) -> Patch:
+    """case_comments at the end of the Activity tab of a case page that places it nowhere: step
+    comments show nowhere else once the step is submitted (issue 470)."""
+    placed = page.get("regions") or {}
+    if any(
+        isinstance(b, dict) and b.get("block") == "case_comments"
+        for r in placed.values()
+        for b in r
+    ):
+        return []
+    ref = {"block": "case_comments"}
+    if placed.get("activity") is None:
+        return [
+            {"op": "add", "path": _ptr("apps", "pages", at, "regions", "activity"), "value": [ref]}
+        ]
+    return [
+        {"op": "add", "path": _ptr("apps", "pages", at, "regions", "activity", "-"), "value": ref}
+    ]
 
 
 def _has_case_header(page: Doc) -> bool:
@@ -5115,8 +5140,9 @@ TOOLS: dict[str, Tool] = {
         " list page (a case_table of all its cases with the Active, Awaiting me, Completed and"
         " Closed tabs; cards up to 8 stages), the menu item to it and the case page. It also"
         " repairs the case page the app opens: one with no block is filled (header, fields,"
-        " tasks), one without a case_header gets it above its blocks. Other pages it has stay as"
-        " they are; adjust them with set_page and place_block.",
+        " tasks, comments), one without a case_header gets it above its blocks, one without"
+        " case_comments gets it in its Activity tab. Other pages it has stay as they are; adjust"
+        " them with set_page and place_block.",
         FlowRef,
         edit=add_object_views,
         summary=lambda a: f"Pages for flow {a.flow}",
