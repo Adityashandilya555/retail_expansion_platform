@@ -133,11 +133,59 @@ def test_escalations_reach_levels_roles_and_managers() -> None:
         {"after": "P4D", "to": "initiator"},
     ]
     wf = doc(task(level("bd", 1), sla={"due": "P1D", "escalate": late}))
-    assert missing(wf) == ["BD L2", 'Role "CFO"', "Somebody with a manager"]
-    assert missing(wf, person("cfo", bd=2, manager=STARTER.id)) == []
+    assert missing(wf) == ["BD L2", 'Role "CFO"', "BD L1 with a manager"]
+    assert missing(wf, person("cfo", bd=2), person(bd=1, manager=STARTER.id)) == []
     by_hand = doc(task(level("legal", 1)), escalate_to=["next_level", level("bd", 2)])
     assert missing(by_hand, person(legal=1)) == ["Legal L2 or above", "BD L2"]
     assert missing(by_hand, person(legal=1), person(legal=3, bd=2)) == []
+
+
+def test_a_deadlines_manager_is_that_of_someone_who_may_hold_the_step() -> None:
+    """Issue 542: somebody else's manager never hears of it."""
+    late = {"due": "P1D", "escalate": [{"after": "P1D", "to": "holders_manager"}]}
+    boss = person(bd=2)
+    others = [boss, person(bd=1, manager=boss.id), person(legal=1), person(legal=2)]
+    lawyer = person(legal=1, manager=boss.id)
+    step = doc(task(level("legal", 1), sla=late))
+    assert missing(step, *others) == ["Legal L1 with a manager"]
+    assert missing(step, *others, lawyer) == []
+
+    approved = task(level("bd", 1), level("legal", 2))
+    approved["approval"]["sla"] = late
+    assert missing(doc(approved), *others) == ["Legal L2 with a manager"]
+
+    by_manager = task(level("bd", 1), {"manager_of": "initiator", "up": 1})
+    by_manager["approval"]["sla"] = late  # the approval is the manager's: theirs hears of it
+    assert missing(doc(by_manager), *others) == ["BD L1's manager with a manager"]
+    top = person(bd=2)
+    above = person(bd=2, manager=top.id)
+    assert missing(doc(by_manager), *others, top, above, person(bd=1, manager=above.id)) == []
+
+    picked = doc(task({"from_field": "lawyer"}, sla=late))
+    picked["fields"]["lawyer"] = {"type": "user", "label": "Lawyer"}
+    assert missing(picked, *others) == ["Somebody in Legal with a manager"]
+    own = doc(task({"initiator": True}, sla=late))
+    assert missing(own, person(legal=1, manager=STARTER.id)) == ["BD L1 with a manager"]
+
+
+def test_a_managers_fallback_is_needed_only_by_someone_with_no_manager() -> None:
+    fallback = {"manager_of": "initiator", "fallback": level("legal", 3)}
+    wf = doc(task(level("bd", 1), fallback))
+    boss = person(bd=2)
+    assert [g.name for g in needs(wf, [boss, person(bd=1, manager=boss.id)])] == []
+    assert missing(wf, boss, person(bd=1, manager=boss.id)) == ["Legal L3"]  # STARTER has none
+
+
+def test_the_level_above_is_that_of_the_real_starters() -> None:
+    wf = doc(
+        task(level("bd", 1), {"relative": "initiator", "up": 1}),
+        start=[level("legal", 1, or_above=True)],
+    )
+    four = [*DEPARTMENTS[0]["levels"], {"n": 4, "name": "L4"}]
+    wf["org"]["departments"] = [{**DEPARTMENTS[0], "levels": four}, DEPARTMENTS[1]]
+    assert missing(wf, person(legal=3), person(legal=4)) == []  # nobody starts it at L1
+    assert missing(wf, person(legal=3)) == ["Legal L4"]
+    assert missing(wf) == ["Legal L1 or above", "Legal L2"]  # nobody starts it yet
 
 
 def test_a_person_field_needs_somebody_it_may_pick() -> None:
