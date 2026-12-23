@@ -1069,3 +1069,7 @@ def test_one_person_never_gets_two_votes_on_one_approval(monkeypatch: pytest.Mon
     with pytest.raises(UnprocessableContent, match="only one of this step's approvals"):
         site.move("A:fin_check#1", "A:fin_check#2")
     assert site.steps == votes
+    site.steps["A:fin_check#2"] = BOB  # his already, not decided yet
+    with pytest.raises(UnprocessableContent, match="only one of this step's approvals"):
+        site.move("A:fin_check#1")
+    assert site.steps["A:fin_check#1"] == ASHA
