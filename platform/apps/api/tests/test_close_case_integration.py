@@ -84,6 +84,18 @@ def workflow(*, close: bool = False, old: bool = True) -> dict[str, Any]:
         ],
         "OLD-{seq:4}",
     )
+    survey = flow(
+        "survey",
+        [
+            {"key": "pick", "tasks": [step("pick_lead") | {"form": "pick"}]},
+            {
+                "key": "check",
+                "after": ["pick"],
+                "tasks": [step("look") | {"performer": {"from_field": "lead"}}],
+            },
+        ],
+        "SU-{seq:4}",
+    )
     return with_flow_pages(
         {
             "schema_version": 7,
@@ -96,12 +108,18 @@ def workflow(*, close: bool = False, old: bool = True) -> dict[str, Any]:
                     }
                 ]
             },
-            "flows": [launch, older] if old else [launch],
-            "fields": {"site_name": {"type": "text", "label": "Site name", "required": True}},
+            "flows": [launch, survey, older] if old else [launch, survey],
+            "fields": {
+                "site_name": {"type": "text", "label": "Site name", "required": True},
+                "lead": {"type": "user", "label": "Lead", "required": True},
+            },
             "forms": {
+                "pick": {
+                    "sections": [{"key": "s", "title": "Lead", "rows": [[{"field": "lead"}]]}]
+                },
                 "start": {
                     "sections": [{"key": "s", "title": "Site", "rows": [[{"field": "site_name"}]]}]
-                }
+                },
             },
         }
     )
@@ -504,14 +522,15 @@ def test_a_case_moves_to_a_stage_of_another_flow(world: World) -> None:
     world.draft(old=False)
     targets = world.call("owner", "GET", "/draft/dropped-flows")["targets"]
     assert [(t["flow"], [s["key"] for s in t["stages"]]) for t in targets] == [
-        ("launch", ["bd", "legal", "design"])
+        ("launch", ["bd", "legal", "design"]),
+        ("survey", ["pick", "check"]),
     ]
     where = {"action": "move", "to_flow": "launch", **WHY}
     act(world, 422, **where)  # to which stage?
     done = act(world, **where, to_stage="legal")
     assert done["done"] == [code]
     [failed] = done["failed"]  # another site of that flow has its name
-    assert failed["code"] == clash and "Taken" not in done["done"]
+    assert failed == {"code": clash, "reason": f"Site name is already used by {taken}"}
     detail = world.detail(code)
     assert (detail["flow"], detail["status"]) == ("launch", "open")
     assert {s["key"]: s["state"] for s in detail["stages"]} == {
@@ -526,6 +545,21 @@ def test_a_case_moves_to_a_stage_of_another_flow(world: World) -> None:
     world.submit(code, "Sign")
     assert eventually(lambda: world.detail(code)["status"] == "completed")
     assert world.detail(clash)["flow"] == "old" and world.detail(taken)["status"] == "open"
+
+
+def test_a_case_never_moves_to_a_step_that_would_reach_nobody(world: World) -> None:
+    """The field that says who does it is asked for in a stage the case would skip."""
+    code = world.start("old")
+    before = engine_rows(code)
+    world.draft(old=False)
+    where = {"action": "move", "to_flow": "survey", **WHY}
+    [failed] = act(world, **where, to_stage="check")["failed"]
+    assert failed["reason"] == (
+        "It has no Lead, which says who gets 'Look', and no step from Check on asks for it first"
+    )
+    assert world.detail(code)["flow"] == "old" and engine_rows(code) == before
+    assert act(world, **where, to_stage="pick") == {"done": [code], "failed": []}
+    assert eventually(lambda: "Pick Lead" in world.names(code))
 
 
 def test_a_held_case_stays_on_hold_in_its_new_flow(world: World) -> None:
@@ -622,7 +656,7 @@ def test_a_moved_case_has_the_approvers_above_its_initiator(world: World) -> Non
         {**step(key), "approval": {"chain": [{"approver": who}], "allow_reject": False}}
         for key, who in (("sign", above), ("seal", manager))
     ]
-    both = {**doc, "flows": [*doc["flows"], workflow()["flows"][1]]}
+    both = {**doc, "flows": [*doc["flows"], workflow()["flows"][-1]]}
     vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(both))
     world.call("owner", "POST", "/publish", json={})
     vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))

@@ -29,6 +29,8 @@ from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
 from zm_api.operaton import Json, time_of
 from zm_api.releases import ReleaseRow
 from zm_compiler import process_key
+from zm_schema.coverage import reaches_nobody
+from zm_schema.versioning import upgrade
 
 _log = logging.getLogger(__name__)
 
@@ -303,7 +305,7 @@ async def change_flow(
     before, finished = imports.stage_tokens(own, [stage])
     engine, started = ctx.operaton, ""
     try:
-        async with uniques.said(ctx, None, ()), ctx.db.begin() as conn:
+        async with uniques.said(ctx, None, (), "/to_stage"), ctx.db.begin() as conn:
             case = await endings.locked(conn, code)
             old = case.process_instance_id
             if case.flow == flow_key:
@@ -328,6 +330,7 @@ async def change_flow(
             values = await tasks.latest_values(
                 conn, case.id, list(release.workflow.get("fields", {}))
             )
+            _refuse_nobody(release.workflow, flow, names[stage], finished, values)
             await _stages_done(conn, case.id, finished)
             label = next((f["name"] for f in was["flows"] if f["key"] == case.flow), case.flow)
             said = f"{label} to {flow['name']}, {names[stage]}: {reason}"
@@ -365,6 +368,26 @@ async def change_flow(
         await engine.delete_process_instance(old)
     except NotFound:
         pass
+
+
+def _refuse_nobody(
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    stage: str,
+    finished: list[str],
+    values: Mapping[str, Any],
+) -> None:
+    """422 when a step would reach nobody: the case lacks the field that says who gets it, as the
+    forms that ask for it belong to stages it skips."""
+    held = {k for k, v in values.items() if v not in (None, "", [])}
+    labels = tasks.field_labels(workflow, workflow.get("fields", {}))
+    if found := reaches_nobody(upgrade(dict(workflow)), flow["key"], finished, held):
+        raise UnprocessableContent(
+            "; ".join(
+                f"It has no {labels.get(f, f)}, which says who gets '{step}'" for step, f in found
+            )
+            + f", and no step from {stage} on asks for it first"
+        )
 
 
 async def _start_values(
