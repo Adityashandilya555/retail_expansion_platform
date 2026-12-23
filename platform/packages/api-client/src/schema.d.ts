@@ -5521,7 +5521,8 @@ export interface components {
             cleaning: boolean;
             /**
              * Cleanup
-             * @description The finished stages whose clean-up steps would run first.
+             * @description The finished stages whose clean-up steps would run first; one that finished more than once
+             *     says how often (`BD (2 times)`), as its steps run for each.
              */
             cleanup: string[];
             /**

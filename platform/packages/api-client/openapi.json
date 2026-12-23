@@ -3082,7 +3082,7 @@
             "type": "boolean"
           },
           "cleanup": {
-            "description": "The finished stages whose clean-up steps would run first.",
+            "description": "The finished stages whose clean-up steps would run first; one that finished more than once\nsays how often (`BD (2 times)`), as its steps run for each.",
             "items": {
               "type": "string"
             },
