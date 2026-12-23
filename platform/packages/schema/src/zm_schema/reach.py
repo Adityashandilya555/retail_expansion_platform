@@ -1,0 +1,963 @@
+"""Which ways through a draft no case can take (issue 490): a branch an earlier one always wins, a
+skip rule that always holds, a step nothing leads to. `paths` leaves them out, or a draft could
+never be proved to its end.
+
+It only rules out what it can be sure of. A rule is tried on sample values around every value it
+names; a field counts as filled only where every case fills it first. Whatever it can't decide (a
+rule over a total, too many combinations, a value a later step may change) stays listed.
+
+Each stage's steps are read as a graph, as the compiler wires them."""
+
+from __future__ import annotations
+
+import itertools
+import math
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from typing import Any
+
+from zm_schema.conditions import LIST, NUMBER, TEXT, evaluate, fields_of, leaves
+from zm_schema.errors import join
+from zm_schema.groups import group_id
+from zm_schema.models import (
+    Condition,
+    CountCondition,
+    Decision,
+    FieldCondition,
+    FieldDef,
+    FieldRef,
+    Flow,
+    ForEachBlock,
+    InitiatorAtLeastRule,
+    InitiatorInRule,
+    IntegrationStep,
+    LegacyRule,
+    LevelPerformer,
+    OpensStage,
+    OutcomeRule,
+    Parallel,
+    RejectTo,
+    RuleOutputRule,
+    RuleStep,
+    Stage,
+    StageRule,
+    StartCaseStep,
+    StepRef,
+    SubflowUse,
+    SumCondition,
+    Task,
+    TimeoutTo,
+    WaitStep,
+    WorkflowV1,
+    after_key,
+)
+from zm_schema.rules import default_row
+
+TRIES = 4000
+"""At most this many sets of sample values are tried for a rule; past it, it may hold."""
+
+Node = tuple[Any, ...]
+Guard = tuple[Any, ...]
+Holds = tuple[Condition, bool]
+"""A rule, and whether it must hold or fail."""
+END: Node = ("end",)
+"""The stage is over: its last step, `@end`, or a reject that ends it."""
+CLOSE: Node = ("close",)
+"""The case is over."""
+
+
+@dataclass(frozen=True)
+class Dead:
+    """What no case can take."""
+
+    ids: frozenset[str] = frozenset()
+    """Path ids."""
+    where: tuple[str, ...] = ()
+    """JSON paths: everything at or under one of them."""
+
+    def __contains__(self, path: object) -> bool:
+        pid, where = getattr(path, "id", ""), getattr(path, "where", "")
+        return pid in self.ids or any(
+            where == w or where.startswith((f"{w}.", f"{w}[")) for w in self.where
+        )
+
+
+def dead(doc: Mapping[str, Any]) -> Dead:
+    """What no case of `doc` can take; nothing while the draft can't be read."""
+    try:
+        wf = WorkflowV1.model_validate(doc, context={"structural_only": True})
+        return _Reach(wf).dead()
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return Dead()
+
+
+# --- a stage's steps as a graph -------------------------------------------------------------------
+
+
+@dataclass
+class _Place:
+    """Where a rule is read: the node, and the rules that hold there already, each with what
+    could have changed its answer since."""
+
+    node: Node
+    given: list[tuple[Holds, frozenset[str]]] = field(default_factory=list)
+
+
+class _Graph:
+    """A sequence of steps (a stage's, a watch's one step, a cleanup's). `edges`: what follows
+    each node, with the guard that must hold; `guards`: each guard's rules and place."""
+
+    def __init__(
+        self, items: Sequence[Any], given: Sequence[tuple[Holds, frozenset[str]]], sets: _Sets
+    ) -> None:
+        self.edges: dict[Node, list[tuple[Node, Guard | None]]] = {}
+        self.guards: dict[Guard, tuple[list[Holds], _Place]] = {}
+        self.steps: dict[str, Any] = {}
+        self.beside: dict[str, frozenset[Node]] = {}
+        """Per step, the ends of the lanes beside its own: they wait for it."""
+        self.partners: dict[str, list[Any]] = {}
+        """Per step, the items that may still be open beside it."""
+        self.never: set[Guard] | None = None
+        """The guards no case passes; None until they are worked out."""
+        self.sets = sets
+        self.all = sets.of(items)
+        self.jumpable = {t.id for t in _walk(items) if isinstance(t, Task)}
+        self.first = _entry(items[0]) if items else END
+        self._seen: dict[tuple[Any, ...], set[Node]] = {}
+        self._build(items, END, list(given), frozenset(), [], shared=False)
+
+    def _edge(self, a: Node, b: Node, guard: Guard | None = None) -> None:
+        self.edges.setdefault(a, []).append((b, guard))
+
+    def _to(self, to: str) -> Node:
+        return {"@end": END, "@close": CLOSE}.get(to, ("in", to))
+
+    def _straight(self, to: str) -> Node:
+        """A send-back's target: past its skip rule."""
+        return ("do", to) if to in self.jumpable else ("in", to)
+
+    def _build(
+        self,
+        items: Sequence[Any],
+        nxt: Node,
+        given: list[tuple[Holds, frozenset[str]]],
+        beside: frozenset[Node],
+        partners: list[Any],
+        *,
+        shared: bool,
+    ) -> None:
+        """`shared`: other steps of the stage may run at the same time."""
+        for i, it in enumerate(items):
+            after = _entry(items[i + 1]) if i + 1 < len(items) else nxt
+            here = _entry(it)
+            if isinstance(it, Parallel):
+                self._lanes(it.key, it.lanes, [None] * len(it.lanes), after, given, beside,
+                            partners)  # fmt: skip
+            elif isinstance(it, Decision):
+                self._decision(it, after, given, beside, partners, shared=shared)
+            elif isinstance(it, ForEachBlock):
+                end = ("lane", it.key, 0)
+                self._edge(here, _entry(it.steps[0]))
+                f = self.sets.wf.fields.get(it.for_each)
+                guard = None
+                if f is not None and f.type == "multi_select":  # a required one has an item
+                    guard = ("none", it.key)
+                    empty = FieldCondition(field=it.for_each, op="is_empty")
+                    self.guards[guard] = [(empty, True)], _Place(here, given)
+                self._edge(here, after, guard)  # a list with no item
+                self._edge(end, after)
+                more = partners if it.order == "sequential" else [*partners, *it.steps]
+                self._build(it.steps, end, [], beside, more, shared=True)
+            else:
+                self.steps[it.id] = it
+                self.beside[it.id], self.partners[it.id] = beside, partners
+                self._step(it, after, given)
+
+    def _decision(
+        self,
+        d: Decision,
+        nxt: Node,
+        given: list[tuple[Holds, frozenset[str]]],
+        beside: frozenset[Node],
+        partners: list[Any],
+        *,
+        shared: bool,
+    ) -> None:
+        here = _entry(d)
+        whens = [b.when for b in d.branches]
+        place = _Place(here, given)
+        none: list[Holds] = [(w, False) for w in whens]
+        self.guards["branch", d.key, "otherwise"] = none, place
+        if d.mode == "all":
+            for bi, w in enumerate(whens):
+                self.guards["branch", d.key, bi] = [(w, True)], place
+                self.guards["not", d.key, bi] = [(w, False)], place
+            seqs = [*(b.steps for b in d.branches), *([d.otherwise] if d.otherwise else [])]
+            keys: list[Any] = [*range(len(whens)), *(["otherwise"] if d.otherwise else [])]
+            self._lanes(d.key, seqs, keys, nxt, given, beside, partners)
+            return
+        for bi, b in enumerate(d.branches):
+            holds: list[Holds] = [*((w, False) for w in whens[:bi]), (b.when, True)]
+            self.guards["branch", d.key, bi] = holds, place
+            self._edge(here, _entry(b.steps[0]), ("branch", d.key, bi))
+            inside = [*given, *self._given(holds, b.steps, shared)]
+            self._build(b.steps, nxt, inside, beside, partners, shared=shared)
+        first = _entry(d.otherwise[0]) if d.otherwise else nxt
+        self._edge(here, first, ("branch", d.key, "otherwise"))
+        inside = [*given, *self._given(none, d.otherwise, shared)]
+        self._build(d.otherwise, nxt, inside, beside, partners, shared=shared)
+
+    def _given(
+        self, holds: list[Holds], steps: Sequence[Any], shared: bool
+    ) -> list[tuple[Holds, frozenset[str]]]:
+        changed = self.all if shared else self.sets.of(steps)
+        return [(h, changed) for h in holds]
+
+    def _lanes(
+        self,
+        key: str,
+        seqs: Sequence[Sequence[Any]],
+        branches: Sequence[Any],
+        nxt: Node,
+        given: list[tuple[Holds, frozenset[str]]],
+        beside: frozenset[Node],
+        partners: list[Any],
+    ) -> None:
+        """Lanes at once; `branches`: each lane's branch in a `mode: all` decision, else None."""
+        here, ends = ("in", key), [("lane", key, i) for i in range(len(seqs))]
+        for i, (steps, branch) in enumerate(zip(seqs, branches, strict=True)):
+            guard = None if branch is None else ("branch", key, branch)
+            self._edge(here, _entry(steps[0]), guard)
+            if branch is not None:  # not needed: straight to the join
+                self._edge(here, ends[i], ("not", key, branch))
+            self._edge(ends[i], nxt)
+            others = [x for j, s in enumerate(seqs) if j != i for x in s]
+            holds: list[Holds] = [] if guard is None else self.guards[guard][0]
+            self._build(
+                steps,
+                ends[i],
+                [*given, *((h, self.all) for h in holds)],
+                beside | {e for e in ends if e != ends[i]},
+                [*partners, *others],
+                shared=True,
+            )
+
+    def _step(self, it: Any, nxt: Node, given: list[tuple[Holds, frozenset[str]]]) -> None:
+        here = _entry(it)
+        if isinstance(it, Task):
+            self._task(it, nxt, given)
+            return
+        self._edge(here, nxt)
+        if isinstance(it, WaitStep):
+            on = it.wait.on_timeout
+            if on == "close_case":
+                self._edge(here, CLOSE)
+        else:
+            on = it.integration.on_error if isinstance(it, IntegrationStep) else None
+        if isinstance(on, TimeoutTo):
+            self._edge(here, self._to(on.to))
+
+    def _task(self, t: Task, nxt: Node, given: list[tuple[Holds, frozenset[str]]]) -> None:
+        here, do, appr, ms = _entry(t), ("do", t.id), ("appr", t.id), ("ms", t.id)
+        if t.skip_if is None:
+            self._edge(here, do)
+        else:
+            for name, to, holds in (("skipped", nxt, True), ("done", do, False)):
+                self.guards["skip", t.id, name] = [(t.skip_if, holds)], _Place(here, given)
+                self._edge(here, to, ("skip", t.id, name))
+        after = ms if t.approval is None else appr
+        self._edge(ms, nxt)
+        for o in t.outcomes:
+            self._edge(do, after if o.to is None else self._to(o.to))
+        if not t.outcomes:  # with buttons, a route is never read
+            for ri, r in enumerate(t.route):
+                holds = [*((x.when, False) for x in t.route[:ri]), (r.when, True)]
+                self.guards["route", t.id, ri] = holds, _Place(do, given)
+                self._edge(do, self._to(r.to), ("route", t.id, ri))
+            none = [(r.when, False) for r in t.route]
+            self.guards["route", t.id, "otherwise"] = none, _Place(do, given)
+            self._edge(do, after, ("route", t.id, "otherwise"))
+        if t.sla is not None and t.sla.on_breach is not None:
+            self._edge(do, CLOSE)
+        if t.approval is None:
+            return
+        self._edge(appr, ms)
+        whens = [x.when for x in t.approval.chain]
+        for n, w in enumerate(whens):
+            if w is not None:
+                for side, holds in (("above", True), ("below", False)):
+                    self.guards["when", t.id, n, side] = [(w, holds)], _Place(appr, given)
+        back = t.approval.send_back_to or t.id
+        for b in [back] if isinstance(back, str) else back:
+            self._edge(appr, self._straight(b), ("judged", t.id))
+        if t.approval.allow_reject:
+            on = t.approval.on_reject
+            to = self._straight(on.to) if isinstance(on, RejectTo) else CLOSE
+            self._edge(appr, END if on == "end_stage" else to, ("judged", t.id))
+        breach = t.approval.sla.on_breach if t.approval.sla else None
+        if breach is not None and breach.do == "close_case":
+            self._edge(appr, CLOSE)
+
+    def reach(
+        self,
+        start: Node | None = None,
+        without: Collection[Node] = (),
+        *,
+        pruned: bool = True,
+    ) -> set[Node]:
+        """The nodes a case can get to from `start` (the first step), never through `without`;
+        `pruned`: without the guards that can't hold."""
+        key = (start or self.first, frozenset(without), pruned)
+        if key in self._seen:
+            return self._seen[key]
+        seen: set[Node] = set()
+        todo = [key[0]]
+        while todo:
+            n = todo.pop()
+            if n in seen or n in key[1]:
+                continue
+            seen.add(n)
+            todo += [
+                b for b, g in self.edges.get(n, []) if not (pruned and g in (self.never or ()))
+            ]
+        self._seen[key] = seen
+        return seen
+
+    def done(self, step: str) -> Node:
+        """The node a case passes when `step` is done."""
+        return ("do", step) if step in self.jumpable else ("in", step)
+
+    def waits(self, node: Node) -> bool:
+        """Whether a case can rest at `node`: a step waits there for someone or something. A
+        task's skip rule and a rule step are passed at once."""
+        step = self.steps.get(node[1]) if len(node) > 1 else None
+        if isinstance(step, Task):
+            return node[0] in ("do", "appr")
+        return step is not None and not isinstance(step, RuleStep)
+
+    def surely(self, step: str, node: Node) -> bool:
+        """Whether every case at `node` did `step` before."""
+        at = self.done(step)
+        if node == ("appr", step):  # its approval reads what the step itself filled
+            return True
+        return node not in self.reach(None, {at, *self.beside[step]}, pruned=False)
+
+
+def _entry(it: Any) -> Node:
+    return ("in", it.key if isinstance(it, Parallel | Decision | ForEachBlock) else it.id)
+
+
+def _walk(items: Iterable[Any]) -> Iterator[Any]:
+    """Every step of `items`, those inside blocks included."""
+    for it in items:
+        if isinstance(it, Parallel):
+            yield from _walk(x for lane in it.lanes for x in lane)
+        elif isinstance(it, Decision):
+            yield from _walk([*(x for b in it.branches for x in b.steps), *it.otherwise])
+        elif isinstance(it, ForEachBlock):
+            yield from _walk(it.steps)
+        else:
+            yield it
+
+
+class _Sets:
+    """What steps change, by name: `<field>`, `outcome:<step>`, `rule:<table>`."""
+
+    def __init__(self, wf: WorkflowV1) -> None:
+        self.wf = wf
+        self.events = {e.key: [s.field for s in e.sets] for e in wf.events}
+
+    def of(self, items: Iterable[Any]) -> frozenset[str]:
+        out: set[str] = set()
+        for it in _walk(items):
+            out.add(f"outcome:{it.id}")
+            if isinstance(it, Task):
+                out |= set(self.form(it.form))
+            elif isinstance(it, IntegrationStep):
+                out |= set(it.integration.outputs.values())
+            elif isinstance(it, RuleStep):
+                out.add(f"rule:{it.rule}")
+            elif isinstance(it, WaitStep) and it.wait.event:
+                out |= set(self.events.get(it.wait.event, []))
+        return frozenset(out)
+
+    def form(self, form_id: str | None) -> list[str]:
+        form = self.wf.forms.get(form_id) if form_id else None
+        return [c.field for s in (form.sections if form else []) for row in s.rows for c in row]
+
+
+# --- the whole draft ------------------------------------------------------------------------------
+
+
+@dataclass
+class _Unit:
+    """A stage where it runs: its flow (or its sub-flow, and the flows using it)."""
+
+    stage: Stage
+    at: str
+    scope: str
+    users: list[Flow]
+    before: list[Stage]
+    """The stages every case has finished (or skipped) when this one starts."""
+    beside: frozenset[str]
+    """What stages that may run at the same time change."""
+    graph: _Graph
+
+
+class _Reach:
+    def __init__(self, wf: WorkflowV1) -> None:
+        self.wf = wf
+        self.sets = _Sets(wf)
+        self.levels = {d.key: [lv.n for lv in d.levels] for d in wf.org.departments}
+        self.types = {k: f.type for k, f in wf.fields.items()}
+        self.required = self._required()
+        self.opened = {  # by a schedule or another case: whoever that is may be its initiator
+            i.start_case.flow
+            for f in [*wf.flows, *wf.subflows.values()]
+            for st in f.stages
+            if isinstance(st, Stage)
+            for i in _walk(st.tasks)
+            if isinstance(i, StartCaseStep)
+        } | {f.key for f in wf.flows if f.schedule is not None}
+        self.runs: dict[int, tuple[bool, bool]] = {}
+        """Per stage (by identity), whether it can run and whether it can be skipped."""
+        self.units: list[_Unit] = []
+        self.by_stage: dict[int, _Unit] = {}
+        for fi, flow in enumerate(wf.flows):
+            self._add(flow.stages, join("flows", fi, "stages"), flow.key, [flow], _early(flow))
+        for key, sub in wf.subflows.items():
+            users = [f for f in wf.flows if any(_uses(s, key) for s in f.stages)]
+            if users:
+                self._add(sub.stages, f"subflows.{key}.stages", f"subflows.{key}", users, set())
+
+    def _required(self) -> set[str]:
+        """The fields a form that holds them never leaves empty. Not a checklist: a required one
+        is answered for every item, and with no item answered `yes` a rule reads it as empty."""
+        out = {
+            k
+            for k, f in self.wf.fields.items()
+            if f.required and not f.hidden and f.visible_if is None
+            and f.type not in ("checklist", "info", "computed", "lookup")
+        }  # fmt: skip
+        for form in self.wf.forms.values():
+            for s in form.sections:
+                if s.visible_if or s.hidden_below_level or s.visible_to:
+                    out -= {c.field for row in s.rows for c in row}
+        for ev in self.wf.events:  # another system's value may be empty
+            out -= {s.field for s in ev.sets}
+        for unit in [*self.wf.flows, *self.wf.subflows.values()]:
+            for st in unit.stages:
+                for i in _walk(st.tasks) if isinstance(st, Stage) else ():
+                    if isinstance(i, IntegrationStep):
+                        out -= set(i.integration.outputs.values())
+        return out
+
+    def _add(
+        self,
+        entries: Sequence[Stage | SubflowUse],
+        base: str,
+        scope: str,
+        users: list[Flow],
+        early: set[str],
+    ) -> None:
+        own = {s.key: s for s in entries}
+        for si, st in enumerate(entries):
+            if not isinstance(st, Stage):
+                continue
+            ended = ancestors_ended(own, st.key, early) if st.key not in early else set()
+            before = [s for k in ended if isinstance(s := own[k], Stage)]
+            others = [s for k, s in own.items() if k != st.key and k not in ended]
+            changed = self._changes(others)
+            for f in users if scope.startswith("subflows.") else []:
+                changed |= self._changes(f.stages)  # what the calling flow does is not placed
+            for f in users:
+                changed |= self.sets.of(b.step for b in f.broadcasts)
+            changed |= self.sets.of(w.then.add_step for w in st.watch if w.then.add_step)
+            given: list[tuple[Holds, frozenset[str]]] = []
+            if st.run_if is not None:
+                given.append(((st.run_if, True), self.sets.of(st.tasks) | changed))
+            graph = _Graph(st.tasks, given, self.sets)
+            unit = _Unit(st, join(base, si), scope, users, before, frozenset(changed), graph)
+            self.units.append(unit)
+            self.by_stage[id(st)] = unit
+
+    def _changes(self, entries: Iterable[Stage | SubflowUse]) -> frozenset[str]:
+        out: frozenset[str] = frozenset()
+        for s in entries:
+            if isinstance(s, SubflowUse):
+                sub = self.wf.subflows.get(s.use)
+                out |= self._changes(sub.stages) if sub else frozenset()
+            else:
+                steps = [w.then.add_step for w in s.watch if w.then.add_step]
+                out |= self.sets.of([*s.tasks, *steps])
+        return out
+
+    # --- what is dead ---
+
+    def dead(self) -> Dead:
+        ids: set[str] = set()
+        where: list[str] = []
+        for u in self.units:
+            st = u.stage
+            runs, skips = self._run(u)
+            if st.run_if is not None:
+                sid = f"stage:{u.scope}:{st.key}"
+                ids |= {sid + end for end, ok in ((":runs", runs), (":skipped", skips)) if not ok}
+            if not runs:
+                where += [join(u.at, part) for part in ("tasks", "watch", "cleanup")]
+                ids |= {
+                    f"broadcast:{f.key}:{b.key}:{st.key}" for f in u.users for b in f.broadcasts
+                }
+                continue
+            self._prune(u, u.graph)
+            self._dead_items(u, st.tasks, join(u.at, "tasks"), u.graph, ids, where)
+            for wi, w in enumerate(st.watch):
+                if w.then.add_step is not None:
+                    at = join(u.at, "watch", wi, "then.add_step")
+                    self._apart(u, [w.then.add_step], [at], ids, where)
+            if st.cleanup and not self._undone(u):
+                where.append(join(u.at, "cleanup"))
+            elif st.cleanup:
+                ats = [join(u.at, "cleanup", i) for i in range(len(st.cleanup))]
+                self._apart(u, st.cleanup, ats, ids, where)
+        for flow in self.wf.flows:
+            ids |= self._triggers(flow)
+        return Dead(frozenset(ids), tuple(where))
+
+    def _apart(
+        self, u: _Unit, steps: Sequence[Task], ats: list[str], ids: set[str], where: list[str]
+    ) -> None:
+        """Steps beside the stage's own: a watch's, or its cleanup."""
+        graph = self._alone(u, steps)
+        seen = graph.reach()
+        for t, at in zip(steps, ats, strict=True):
+            self._dead_step(t, at, graph, seen, ids, where)
+
+    def _alone(self, u: _Unit, steps: Sequence[Task]) -> _Graph:
+        graph = _Graph(steps, [], self.sets)
+        self._prune(u, graph)
+        return graph
+
+    def _run(self, u: _Unit) -> tuple[bool, bool]:
+        """Whether the stage can run, and whether its `run_if` can skip it."""
+        cond = u.stage.run_if
+        if cond is None:
+            return True, False
+        key = id(u.stage)
+        if key not in self.runs:
+            self.runs[key] = True, True  # while it is worked out (a cycle in a broken draft)
+            place = _Place(("run",))
+            self.runs[key] = (
+                self.may(u, None, [(cond, True)], place),
+                self.may(u, None, [(cond, False)], place),
+            )
+        return self.runs[key]
+
+    def _prune(self, u: _Unit, graph: _Graph) -> None:
+        if graph.never is not None:
+            return
+        never = {g for g, (holds, at) in graph.guards.items() if not self.may(u, graph, holds, at)}
+        for t in graph.steps.values():
+            if isinstance(t, Task) and t.approval is not None:
+                chain = enumerate(t.approval.chain)
+                if all(s.when and ("when", t.id, n, "above") in never for n, s in chain):
+                    never.add(("judged", t.id))  # no approver ever sees it
+        graph.never = never
+
+    def _dead_items(
+        self,
+        u: _Unit,
+        items: Sequence[Any],
+        base: str,
+        graph: _Graph,
+        ids: set[str],
+        where: list[str],
+    ) -> None:
+        seen = graph.reach()
+        for i, it in enumerate(items):
+            at = join(base, i)
+            if _entry(it) not in seen and not (isinstance(it, Task) and ("do", it.id) in seen):
+                where.append(at)
+            elif isinstance(it, Parallel):
+                for li, lane in enumerate(it.lanes):
+                    self._dead_items(u, lane, join(at, "lanes", li), graph, ids, where)
+            elif isinstance(it, Decision):
+                for bi, b in enumerate(it.branches):
+                    if ("branch", it.key, bi) in (graph.never or ()):
+                        where.append(join(at, "branches", bi))
+                    else:
+                        inner = join(at, "branches", bi, "steps")
+                        self._dead_items(u, b.steps, inner, graph, ids, where)
+                if ("branch", it.key, "otherwise") in (graph.never or ()):
+                    where.append(join(at, "otherwise"))
+                else:
+                    self._dead_items(u, it.otherwise, join(at, "otherwise"), graph, ids, where)
+            elif isinstance(it, ForEachBlock):
+                self._dead_items(u, it.steps, join(at, "steps"), graph, ids, where)
+            elif isinstance(it, Task):
+                self._dead_step(it, at, graph, seen, ids, where)
+
+    def _dead_step(
+        self, t: Task, at: str, graph: _Graph, seen: set[Node], ids: set[str], where: list[str]
+    ) -> None:
+        never = graph.never or set()
+        ids |= {f"skip:{t.id}:{x}" for x in ("skipped", "done") if ("skip", t.id, x) in never}
+        ids |= {f"route:{g[1]}:{g[2]}" for g in never if g[:2] == ("route", t.id)}
+        ids |= {f"approval:{t.id}:{g[2]}:{g[3]}" for g in never if g[:2] == ("when", t.id)}
+        if _entry(t) not in seen:  # only sent back to: its skip rule is never read
+            ids |= {f"skip:{t.id}:skipped", f"skip:{t.id}:done"}
+        if ("do", t.id) not in seen:
+            where += [join(at, "outcomes"), join(at, "route"), join(at, "approval")]
+        elif t.approval is not None and ("appr", t.id) not in seen:
+            where.append(join(at, "approval"))
+        elif ("judged", t.id) in never:
+            approval = t.approval
+            assert approval is not None
+            on, back = approval.on_reject, approval.send_back_to or t.id
+            ids.add(f"reject:{t.id}:{on.to if isinstance(on, RejectTo) else on}")
+            ids |= {f"send_back:{t.id}:{b}" for b in ([back] if isinstance(back, str) else back)}
+
+    # --- stages ---
+
+    def _ends(self, stage: Stage) -> bool:
+        """Whether a reject or an exit watch can end the stage as `rejected`."""
+        u = self.by_stage[id(stage)]
+        if not self._run(u)[0]:
+            return False
+        if any(w.then.end_stage for w in stage.watch):
+            return True
+        self._prune(u, u.graph)
+        seen = u.graph.reach()
+        return any(
+            isinstance(t, Task)
+            and t.approval is not None
+            and t.approval.allow_reject
+            and t.approval.on_reject == "end_stage"
+            and ("appr", t.id) in seen
+            and ("judged", t.id) not in (u.graph.never or ())
+            for t in u.graph.steps.values()
+        )
+
+    def _undone(self, u: _Unit) -> bool:
+        """Whether the stage's cleanup can run: the case is closed or withdrawn once the stage
+        has finished, so some other stage is still running then."""
+        [flow] = u.users
+        withdraw = flow.controls is not None and flow.controls.withdraw is not None
+        for s in flow.stages:
+            if s is u.stage or any(s is b for b in u.before):
+                continue
+            stages = self.wf.subflows[s.use].stages if isinstance(s, SubflowUse) else [s]
+            for x in stages:
+                other = self.by_stage[id(x)]
+                if not self._run(other)[0]:
+                    continue
+                self._prune(other, other.graph)
+                if (
+                    withdraw
+                    or any(w.then.close_case for w in x.watch)
+                    or CLOSE in other.graph.reach()
+                ):
+                    return True
+        return False
+
+    def _triggers(self, flow: Flow) -> set[str]:
+        """The results of the flow's step triggers (a stage's `after` a step) no case can see."""
+        own = {s.key: s for s in flow.stages}
+        early = _early(flow)
+        out: set[str] = set()
+        for st in flow.stages:
+            refs = [a for a in st.after if isinstance(a, StepRef)]
+            ended = ancestors_ended(own, st.key, early)
+            for ref in refs:
+                source = own.get(ref.stage)
+                if not isinstance(source, Stage):
+                    continue
+                tid = trigger_id(flow.key, st.key, ref.stage, ref.step, ref.outcome)
+                if ref.stage in ended or not self._leaves_open(source, ref, flow):
+                    out.add(f"{tid}:open")
+                if not self._misses(source, ref):
+                    out.add(f"{tid}:not_met")
+        return out
+
+    def _leaves_open(self, stage: Stage, ref: StepRef, flow: Flow) -> bool:
+        """Whether the stage can still have something open once the step has gone on."""
+        u = self.by_stage[id(stage)]
+        if ref.step not in u.graph.steps or not self._run(u)[0]:
+            return False
+        self._prune(u, u.graph)
+        ms, reached = ("ms", ref.step), u.graph.reach()
+        if ms not in reached:
+            return False
+        for w in stage.watch:
+            if w.then.add_step:
+                beside = self._alone(u, [w.then.add_step])
+                if any(beside.waits(n) for n in beside.reach()):
+                    return True
+        if any(stage.key in b.stages for b in flow.broadcasts):
+            return True
+        partners = {s.id for s in _walk(u.graph.partners[ref.step])}
+        if any(u.graph.waits(n) and n[1] in partners for n in reached):
+            return True
+        return any(u.graph.waits(n) for n in u.graph.reach(ms))
+
+    def _misses(self, stage: Stage, ref: StepRef) -> bool:
+        """Whether the stage can end (or be skipped) without the step going its normal way on."""
+        u = self.by_stage[id(stage)]
+        runs, skips = self._run(u)
+        if skips or any(w.then.end_stage for w in stage.watch):
+            return True
+        step = u.graph.steps.get(ref.step)
+        if not runs or step is None:
+            return False
+        self._prune(u, u.graph)
+        ms = ("ms", ref.step)
+        if ref.outcome is not None and ms in u.graph.reach():
+            if any(o.to is None and o.id != ref.outcome for o in step.outcomes):
+                return True  # another button goes the same way
+        return END in u.graph.reach(None, {ms, *u.graph.beside[ref.step]})
+
+    # --- can a rule hold here? ---
+
+    def may(self, u: _Unit, graph: _Graph | None, holds: list[Holds], at: _Place) -> bool:
+        """Whether some case at `at` makes each of `holds` true (or false, as it says)."""
+        all_ = [*holds]
+        for held, changed in at.given:
+            names = {n for leaf in leaves(held[0]) for n in _names(leaf)}
+            if not names & (changed | u.beside):
+                all_.append(held)
+        try:
+            return self._try(u, graph, all_, at.node)
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+            return True  # not one it can decide
+
+    def _try(self, u: _Unit, graph: _Graph | None, holds: list[Holds], node: Node) -> bool:
+        found = [leaf for c, _ in holds for leaf in leaves(c)]
+        if any(isinstance(x, SumCondition | CountCondition | LegacyRule) for x in found):
+            return True
+        samples: dict[str, list[Any]] = {}
+        tests = [x for x in found if isinstance(x, FieldCondition)]
+        for key in dict.fromkeys(k for x in tests for k in fields_of(x)):
+            empty = [] if self._filled(u, graph, key, node) else [None]
+            samples[key] = [*_samples(key, self.wf.fields, tests), *empty]
+        for x in found:
+            if isinstance(x, OutcomeRule):
+                task = x.outcome.task
+                samples[f"{task}_outcome"] = self._outcomes(u, graph, task, node)
+            elif isinstance(x, StageRule):
+                samples[f"{x.stage}_result"] = self._results(u, x.stage)
+            elif isinstance(x, RuleOutputRule):
+                samples[f"{x.rule}__{x.output}"] = self._outputs(u, graph, x, node)
+        groups = [x for x in found if isinstance(x, InitiatorAtLeastRule | InitiatorInRule)]
+        if groups:
+            samples["initiator_groups"] = self._groups(u, groups)
+        names = list(samples)
+        tries = 0
+        for values in itertools.product(*samples.values()):
+            tries += 1
+            if tries > TRIES:
+                return True
+            case = dict(zip(names, values, strict=True))
+            if all(evaluate(c, case, self.types, self.levels) is want for c, want in holds):
+                return True
+        return False
+
+    def _did(self, u: _Unit, graph: _Graph | None, node: Node, does: Callable[[Any], bool]) -> bool:
+        """Whether every case at `node` has done a step that `does` it."""
+        if graph is not None:
+            if any(does(s) and graph.surely(k, node) for k, s in graph.steps.items()):
+                return True
+            if node[0] == "do" and does(graph.steps[node[1]]):
+                return True  # a route reads what its own step filled
+        for stage in u.before:
+            other = self.by_stage[id(stage)]
+            if stage.run_if is not None or any(w.then.exits for w in stage.watch):
+                continue
+            if any(does(s) and other.graph.surely(k, END) for k, s in other.graph.steps.items()):
+                return True
+        return False
+
+    def _filled(self, u: _Unit, graph: _Graph | None, key: str, node: Node) -> bool:
+        """Whether no case gets to `node` with field `key` empty."""
+        if key not in self.required:
+            return False
+        if all(key in self.sets.form(f.start.form) for f in u.users):
+            return True
+        return self._did(
+            u, graph, node, lambda s: isinstance(s, Task) and key in self.sets.form(s.form)
+        )
+
+    def _outcomes(self, u: _Unit, graph: _Graph | None, task: str, node: Node) -> list[Any]:
+        """What `task`'s outcome can be at `node`: the buttons that lead there; None: not done."""
+        done = self._did(u, graph, node, lambda s: s.id == task)
+        out: list[Any] = [] if done else [None]
+        where = graph if graph is not None and task in graph.steps else None
+        if where is None:
+            unit = next(x for x in self.units if task in x.graph.steps)
+            where, node = unit.graph, END
+            if not any(unit.stage is b for b in u.before):  # beside this one: whatever it was
+                return [None, *(o.id for o in unit.graph.steps[task].outcomes)]
+        step = where.steps[task]
+        if isinstance(step, StartCaseStep):
+            return [*out, "completed", "rejected", "withdrawn"]
+        for o in step.outcomes:
+            to = where._to(o.to) if o.to is not None else ("ms", task)
+            if o.to is None and step.approval is not None:
+                to = ("appr", task)
+            if node in where.reach(to, {("do", task)}, pruned=False):
+                out.append(o.id)
+        return out or [None]
+
+    def _results(self, u: _Unit, key: str) -> list[Any]:
+        stage = next((s for s in u.before if s.key == key), None)
+        if stage is None:  # it may still run, or be a sub-flow's
+            return [None, "completed", "rejected", "skipped"]
+        runs, skips = self._run(self.by_stage[id(stage)])
+        rejected = ["rejected"] if self._ends(stage) else []
+        return [*(["completed"] if runs else []), *rejected, *(["skipped"] if skips else [])]
+
+    def _outputs(self, u: _Unit, graph: _Graph | None, x: RuleOutputRule, node: Node) -> list[Any]:
+        table = self.wf.rules[x.rule]
+        given = list(dict.fromkeys(r.then.get(x.output) for r in table.rows))
+        sure = default_row(table) is not None and self._did(
+            u, graph, node, lambda s: isinstance(s, RuleStep) and s.rule == x.rule
+        )
+        return given if sure or None in given else [None, *given]
+
+    def _groups(self, u: _Unit, tests: Sequence[Any]) -> list[Any]:
+        """The initiator's groups, as far as the rules read them: at most one level of each
+        department they name, and one a flow's start allows. ValueError past `TRIES` of them."""
+        read = {
+            t.initiator_in if isinstance(t, InitiatorInRule) else t.initiator_at_least.department
+            for t in tests
+        }
+        depts = sorted(read)
+        picks = [[None, *(group_id(d, n) for n in self.levels[d])] for d in depts]
+        if math.prod(map(len, picks)) > TRIES:
+            raise ValueError("too many groups")
+        allowed: list[Mapping[str, set[str]] | None] = []
+        for f in u.users:
+            for p in f.start.performers:
+                if not isinstance(p, LevelPerformer) or f.key in self.opened:
+                    allowed.append(None)  # anyone
+                    continue
+                levels = [n for n in self.levels[p.department] if n >= p.level]
+                mine = levels if p.or_above else [p.level]
+                allowed.append({p.department: {group_id(p.department, n) for n in mine}})
+
+        def starts(pick: tuple[str | None, ...]) -> bool:
+            has = dict(zip(depts, pick, strict=True))
+            return any(
+                a is None or all(has[d] in gs for d, gs in a.items() if d in has) for a in allowed
+            )
+
+        return [
+            "," + ",".join(g for g in pick if g) + ","
+            for pick in itertools.product(*picks)
+            if starts(pick)
+        ]
+
+
+def trigger_id(flow: str, stage: str, source: str, step: str, outcome: str | None) -> str:
+    """The start of a step trigger's two path ids: `stage` starts after `step` of `source`."""
+    return f"trigger:{flow}:{stage}:{source}:{step}" + (f":{outcome}" if outcome else "")
+
+
+def ancestors_ended(
+    own: Mapping[str, Stage | SubflowUse], key: str, early: Collection[str]
+) -> set[str]:
+    """The stages that have surely ended (or were skipped) once `key`'s wait is over. A stage
+    waiting for a step (#409) has that step's stage before it only as far as it started; one a
+    start rule may start early (#394) has none."""
+    out: set[str] = set()
+    todo, seen = [key], set()
+    while todo:
+        k = todo.pop()
+        if k in seen or k not in own or k in early:
+            continue
+        seen.add(k)
+        for a in own[k].after:
+            if isinstance(a, str) and a in own:
+                out.add(a)
+            todo.append(after_key(a))
+    return out
+
+
+def _early(flow: Flow) -> set[str]:
+    return {r.opens.stage for r in flow.start_rules if isinstance(r.opens, OpensStage)}
+
+
+def _uses(entry: Stage | SubflowUse, sub: str) -> bool:
+    return isinstance(entry, SubflowUse) and entry.use == sub
+
+
+# --- sample values --------------------------------------------------------------------------------
+
+
+def _names(leaf: Condition) -> list[str]:
+    """What a leaf reads, as `_Sets` names it."""
+    if isinstance(leaf, OutcomeRule):
+        return [f"outcome:{leaf.outcome.task}"]
+    if isinstance(leaf, RuleOutputRule):
+        return [f"rule:{leaf.rule}"]
+    return fields_of(leaf)
+
+
+def _literals(tests: Iterable[FieldCondition], key: str | None) -> list[Any]:
+    """The values rules compare field `key` with (None: any field)."""
+    out: list[Any] = []
+    for t in tests:
+        if (key is None or t.field == key) and not isinstance(t.value, FieldRef):
+            out += t.value if isinstance(t.value, list) else [t.value]
+    return list(dict.fromkeys(v for v in out if v is not None))
+
+
+def _samples(
+    key: str, fields: Mapping[str, FieldDef], tests: Sequence[FieldCondition]
+) -> list[Any]:
+    """Values of field `key` that together stand for every answer `tests` can give; ValueError
+    when there is no such small set."""
+    f = fields[key]
+    # fields compared with each other share their points (each one's literals and limits), with
+    # room between any two for every one of them: so they can be equal, or in any order
+    mates = {k for t in tests if isinstance(t.value, FieldRef) for k in fields_of(t)}
+    paired = key in mates
+    room = max(2, len(mates)) if paired else 2
+    named = _literals(tests, None if paired else key)
+    if f.type in NUMBER:
+        points = [v for v in named if isinstance(v, int | float) and not isinstance(v, bool)]
+        checks = [c for k in (mates if paired else [key]) if (c := fields[k].validate_)]
+        limits = {v for c in checks for v in (c.min, c.max) if v is not None}
+        points = sorted({*points, *limits}) or [0]
+        out = [*points, *(points[0] - n for n in range(1, room + 1))]
+        out += [points[-1] + n for n in range(1, room + 1)]
+        for a, b in itertools.pairwise(points):
+            out += [a + n * (b - a) / (room + 1) for n in range(1, room + 1)]
+        low, high = (f.validate_.min, f.validate_.max) if f.validate_ else (None, None)
+        return [v for v in out if (low is None or v >= low) and (high is None or v <= high)]
+    if f.type == "date":
+        days = [date.fromisoformat(v) for v in named if isinstance(v, str)] or [date(2026, 1, 1)]
+        near = {d + timedelta(days=n) for d in days for n in range(-room, room + 1)}
+        return [d.isoformat() for d in sorted(near)]
+    if f.type == "yes_no":
+        return [True, False]
+    if f.type in TEXT:
+        if paired or len(named) > 4:
+            raise ValueError("too many texts")
+        # beside each text itself, one that holds it (or several) and is none of them
+        around = [f"\u2026{'\u2026'.join(c)}\u2026" for n in range(1, len(named) + 1)
+                  for c in itertools.combinations(named, n)]  # fmt: skip
+        return ["\u2026", *named, *around]
+    if f.type == "select":
+        if f.options_from is not None:
+            return [*named, "\u2026"]
+        return [o.id for o in f.options or []]
+    if f.type in LIST:
+        if len(named) > 6:
+            raise ValueError("too many options")
+        some = [list(c) for n in range(1, len(named) + 1)
+                for c in itertools.combinations(named, n)]  # fmt: skip
+        return [["\u2026"], *some]
+    if f.type == "document":
+        return [{"key": "k", "sha256": "s"}]
+    return ["\u2026"]  # a person: only whether it is filled is read

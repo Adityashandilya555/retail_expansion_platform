@@ -119,13 +119,15 @@ def test_unproved_paths_are_a_publish_warning_never_a_refusal() -> None:
     """#354: decided on the issue: Publish names how many paths no run took, and goes on."""
     qsr = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == "qsr"))
     assert publish.path_warnings(qsr, set()) == (
-        "2 paths not proved: flow:store_launch:normal, reject:qsr_licences:close_case",
+        "7 paths not proved: flow:store_launch:normal, outcome:qsr_site_signoff:send_back,"
+        " outcome:qsr_site_signoff:reject, reject:qsr_licences:close_case,"
+        " send_back:qsr_licences:qsr_licences…",
     )
-    assert publish.path_warnings(qsr, {"flow:store_launch:normal"}) == (
+    every = {p.id for p in publish.paths(qsr)}
+    assert publish.path_warnings(qsr, every - {"reject:qsr_licences:close_case"}) == (
         "1 path not proved: reject:qsr_licences:close_case",
     )
-    both = {"flow:store_launch:normal", "reject:qsr_licences:close_case"}
-    assert publish.path_warnings(qsr, both) == ()
+    assert publish.path_warnings(qsr, every) == ()
     assert publish.path_warnings([], set()) == ()  # a draft that isn't one: no warning
     publish._compile("pilot-local", qsr, [], {}, gaps=True)  # nothing refused
 
