@@ -5,7 +5,7 @@ import { notifyError, notifyInfo } from "@zm/ui";
 import { useState } from "react";
 import { useBlocksApi } from "../../src/api";
 import { Failed } from "../../src/cases";
-import type { StepForm } from "./Block";
+import type { StepDialogForm } from "./Block";
 
 type Target = components["schemas"]["TargetOut"]["target"];
 
@@ -14,7 +14,7 @@ const keyOf = (t: Target) => (typeof t === "string" ? t : "role" in t ? `role:${
 /** Issue 248: raise an open step to the level above, a department level or a role, with a reason.
  * The step stays open with whoever holds it; the target gets an "Escalation" task. Offered on a step
  * whose flow lists `escalate_to` (`can_escalate`); the targets load when the dialog opens. */
-export function EscalateForm({ task, busy, setBusy, done }: StepForm) {
+export function EscalateForm({ task, busy, setBusy, done }: StepDialogForm) {
   const api = useBlocksApi();
   const [picked, setPicked] = useState<string | null>(null);
   const [reason, setReason] = useState("");

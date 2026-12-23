@@ -4,7 +4,7 @@ import { notifyError, notifyInfo } from "@zm/ui";
 import { useState } from "react";
 import { useBlocksApi } from "../../src/api";
 import { Failed } from "../../src/cases";
-import type { StepForm } from "./Block";
+import type { StepDialogForm } from "./Block";
 
 /** The most steps one request moves (the API's limit). */
 const MAX = 50;
@@ -13,7 +13,7 @@ const MAX = 50;
  * could pick, or a member of their group), or back to their group, with the reason the policy asks
  * for. The opened step moves, and any other step ticked here, of this case or another; the later
  * steps from its person field only when asked. */
-export function ReassignForm({ task, busy, setBusy, done }: StepForm) {
+export function ReassignForm({ task, busy, setBusy, done, beforeMove }: StepDialogForm) {
   const api = useBlocksApi();
   const [picked, setPicked] = useState<string | null>(null);
   const [reason, setReason] = useState("");
@@ -47,6 +47,7 @@ export function ReassignForm({ task, busy, setBusy, done }: StepForm) {
     const more = steps.filter((id) => id !== task.id);
     setBusy(true);
     try {
+      if (beforeMove && !(await beforeMove(steps))) return notifyError("Save your answers, or reload, first.");
       const { data, error } = await api.POST("/app/tasks/{task_id}/assignee", {
         params: { path: { task_id: task.id } },
         body: {
