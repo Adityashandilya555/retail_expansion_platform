@@ -1991,7 +1991,8 @@ export interface paths {
         /**
          * Check Unique
          * @description Whether another case already holds a unique value on a form being filled (issue 481).
-         *     Reserves nothing: starting or submitting checks again.
+         *     Reserves nothing: starting or submitting checks again. 429 past 60 checks a minute: it tells
+         *     whether a value exists, in cases the person may not see too.
          */
         post: operations["check_unique_app_unique_check_post"];
         delete?: never;

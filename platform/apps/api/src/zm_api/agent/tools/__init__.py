@@ -535,7 +535,8 @@ class UniqueRuleIn(_Args):
     """Which other cases still hold their value (`closed`: rejected or closed in a stage); null =
     all: only a case deleted for good gives it back."""
     match: Literal["exact", "normalised"] | None
-    """null = `normalised`: capitals, spaces and punctuation don't count ("CA-101" = "ca 101")."""
+    """null = `normalised`: capitals, spaces and punctuation don't count ("CA-101" = "ca 101"), but
+    two numbers next to each other stay apart ("CA 10-1" is not "CA 101")."""
     on_clash: Literal["refuse", "warn"] | None
     """null = `refuse`. `warn`: the case goes on, and its next approver must accept the clash with
     a reason (needs an approval after the field is filled)."""

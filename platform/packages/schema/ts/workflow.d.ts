@@ -1530,7 +1530,8 @@ export interface UniqueRule {
     ...("open" | "completed" | "closed" | "withdrawn" | "archived")[]
   ];
   /**
-   * `normalised`: upper and lower case, spaces and punctuation don't count.
+   * `normalised`: upper and lower case, spaces and punctuation don't count, except that two
+   * numbers next to each other stay apart (`CA 10-1` isn't `CA 101`).
    */
   match?: "exact" | "normalised";
   /**
