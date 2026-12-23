@@ -189,12 +189,17 @@ async def _judged(
             continue
         source = reassign.assigned_from(flow, rule[2]) if flow else None
         secret = source in newly | tasks.hidden_fields(workflow, me.levels)
+        takes = not secret and standing == "takes" and item.assignee is None
+        if takes and "__appr_" in rule[2]:  # never offered where the claim would be refused
+            # shortcut: one read of the case's decisions per free approval the policy gives them
+            takes = me.id not in await tasks._barred(ctx, workflow, rule[2], case)
+            takes = takes and me.id not in await tasks._deciders(ctx, workflow, rule[2], case)
         out.append(
             Step(
                 replace(item, assignee=None, assignee_name=None) if secret else item,
                 stage["department"] if stage else None,
                 not secret and reassign.may_reassign(*rule),
-                not secret and standing == "takes" and item.assignee is None,
+                takes,
                 standing == "takes",
             )
         )

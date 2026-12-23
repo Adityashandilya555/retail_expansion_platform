@@ -286,6 +286,8 @@ def _readable(value: Any, ftype: str) -> bool:
     if ftype == "yes_no":
         return isinstance(value, bool)
     if ftype in LIST:
+        if isinstance(value, dict):  # a checklist answered no throughout is answered
+            return bool(value) and all(v in ("yes", "no", "na") for v in value.values())
         return bool(_items(value))
     return isinstance(value, list) if ftype == "line_items" else isinstance(value, str)
 

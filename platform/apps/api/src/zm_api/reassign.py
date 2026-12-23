@@ -353,17 +353,19 @@ async def _with_me(
 ) -> tuple[list[tasks.Candidate], str | None]:
     """`able` with the viewer first, and their id, when a list of the policy names them and they
     aren't among them (issue 501): taking the step over is reassigning it to oneself. Never
-    someone barred from the step, or who already decided it for another of its approvers."""
+    someone barred from the step, or who already decided it for another of its approvers. Whoever
+    holds it already stays among them, so the same request again is no error."""
     workflow, me, key = view.release.workflow, view.me, view.task["taskDefinitionKey"]
     if not (tasks._flow(workflow, view.case.flow) or {}).get("reassign"):
         return able, None
     mine = str(me.id)
-    if mine in barred or view.task.get("assignee") == mine or any(p.id == mine for p in able):
+    if mine in barred or any(p.id == mine for p in able):
         return able, None
-    if await standing_on(ctx, me, workflow, view.task, view.case) != "takes":
-        return able, None
-    if me.id in await tasks._deciders(ctx, workflow, key, view.case):
-        return able, None
+    if view.task.get("assignee") != mine:
+        if await standing_on(ctx, me, workflow, view.task, view.case) != "takes":
+            return able, None
+        if me.id in await tasks._deciders(ctx, workflow, key, view.case):
+            return able, None
     found = (await people(ctx)).get(me.id)
     return ([found[0], *able], mine) if found else (able, None)
 
