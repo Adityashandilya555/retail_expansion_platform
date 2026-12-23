@@ -160,17 +160,30 @@ async def _for(
     if not await cases.visible(ctx, user_id, case, me.levels):
         raise NotFound("No such case")
     async with ctx.db.connect() as conn:
-        who = await actor(conn, user_id, me)
-        rules = await _rules(conn, case)
-        initiator = (
-            await conn.execute(
-                text("select created_by from app.cases where id = :c"), {"c": case.id}
-            )
-        ).scalar_one()
-        values = await uniques._current(conn, case.id)
-    if not may(rules, case.flow, kind, who, initiator, values):
+        return case, await allowed(conn, user_id, kind, case, me)
+
+
+async def allowed(
+    conn: AsyncConnection,
+    user_id: UUID | None,
+    kind: Kind,
+    case: tasks.Case,
+    me: tasks.Person | None = None,
+) -> Mapping[str, Any]:
+    """The flow's rule, if it lets the person (None: the system, which only its condition binds) act
+    on the case as it is now; 403 if not. Asked again once the case is held: a value or the rule may
+    have changed since."""
+    rules = await _rules(conn, case)
+    rule = control(rules, case.flow, kind)
+    ok = start_rules.holds(rule, rules, await uniques._current(conn, case.id))
+    if ok and user_id is not None:
+        initiator = await conn.execute(
+            text("select created_by from app.cases where id = :c"), {"c": case.id}
+        )
+        ok = named(rule, await actor(conn, user_id, me), initiator.scalar_one())
+    if not ok:
         raise Forbidden(f"You can't {SAID[kind]}")
-    return case, control(rules, case.flow, kind)
+    return rule
 
 
 async def _rules(conn: AsyncConnection, case: tasks.Case) -> Mapping[str, Any]:
@@ -201,25 +214,24 @@ class ArchiveOut(BaseModel):
 async def archive(ctx: ClientContext, user_id: UUID, code: str, body: ArchiveIn) -> ArchiveOut:
     """Archive the case for someone who may: 404/403 as `_for`, 409 for one the flow doesn't let
     be archived now."""
-    _, rule = await _for(ctx, user_id, "archive", code)
-    await archive_case(ctx, code, body.reason, by=user_id, running=bool(rule.get("open")))
+    await _for(ctx, user_id, "archive", code)
+    await archive_case(ctx, code, body.reason, by=user_id)
     return ArchiveOut(code=code, archived=True)
 
 
-async def archive_case(
-    ctx: ClientContext, code: str, reason: str, *, by: UUID | None, running: bool
-) -> None:
-    """Archive the case, without a permission check (`by` None: the system). `running`: one that
-    hasn't ended may be too, and is paused. A failure after the pause takes it back."""
+async def archive_case(ctx: ClientContext, code: str, reason: str, *, by: UUID | None) -> None:
+    """Archive the case, if `by` may as it is now (None: the system, only one that has ended). One
+    that still runs is paused; a failure after that takes it back."""
     woken: tuple[str, list[Json]] | None = None
     try:
         async with ctx.db.begin() as conn:
             case = await endings.locked(conn, code)
-            tasks.refuse_archived(case)
+            await tasks.hold_unarchived(conn, case.id)  # no value of it changes from here on
+            rule = await allowed(conn, by, "archive", case)
             open_now = await ctx.operaton.find_instances({"businessKey": code})
             state: dict[str, Any] | None = None
             if any(i["id"] == case.process_instance_id for i in open_now):
-                await _may_pause(ctx, case, running)
+                await _may_pause(ctx, case, by is not None and bool(rule.get("open")))
                 held = await hooks._held(conn, case.id)
                 if not held:
                     woken = (case.process_instance_id, open_now)
@@ -297,8 +309,8 @@ async def restore(ctx: ClientContext, user_id: UUID, code: str, body: RestoreIn)
 async def restore_case(
     ctx: ClientContext, code: str, reason: str | None, *, by: UUID | None
 ) -> None:
-    """Bring the case back as it was, without a permission check. A failure after it was woken
-    pauses it again."""
+    """Bring the case back as it was, if `by` may as it is now (None: the system). A failure after
+    it was woken pauses it again."""
     woken: tasks.Case | None = None
     await _write_down(ctx, code)
     try:
@@ -306,6 +318,8 @@ async def restore_case(
             case = await endings.locked(conn, code)
             if case.archived_at is None:
                 raise Conflict("The case isn't archived")
+            if by is not None:
+                await allowed(conn, by, "restore", case)
             status = await uniques.ending(conn, case.id)
             await uniques.recheck(conn, case.id, status)
             state = await _state(conn, code)
@@ -531,12 +545,10 @@ async def sweep(ctx: ClientContext, now: datetime | None = None) -> int:
         ripe = [c for c, v in ended.items() if start_rules.holds(rule, live.workflow, v)]
         for code in ripe[:SWEEP]:
             try:
-                await archive_case(
-                    ctx, code, f"Ended more than {days} days ago", by=None, running=False
-                )
+                await archive_case(ctx, code, f"Ended more than {days} days ago", by=None)
                 done += 1
-            except (Conflict, NotFound):
-                continue  # reopened, archived or deleted meanwhile
+            except (Conflict, Forbidden, NotFound):
+                continue  # reopened, corrected, archived or deleted meanwhile
             except ApiError:
                 _log.exception("archive: couldn't archive a case by itself; tried again next pass")
                 return done
