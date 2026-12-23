@@ -235,11 +235,13 @@ def test_exactly_one_level_is_offered_and_accepted(world: World) -> None:
     said = world.submit("asha", task, 422, designer=world.id("west2"))
     assert said["errors"] == [{"path": "/designer", "message": PICK}]
     world.submit("asha", task, designer=world.id("east1"))
-    # the step it assigns may only be handed on to someone the field could have named
+    # the step it assigns may only be handed on to someone the field could have named, or taken
+    # over by whom the flow's policy names (issue 501): the head, who then has this step alone
     drawn = world.task("east1", code)
     path = f"/app/tasks/{drawn}/assignee"
     offered = world.call("head", "GET", f"{path}/candidates", 200)
-    assert {p["id"] for p in offered["people"]} == {world.id("west1"), world.id("east1")}
+    able = {world.id("head"), world.id("west1"), world.id("east1")}
+    assert {p["id"] for p in offered["people"]} == able
     world.call("head", "POST", path, 422, json={"user_id": world.id("west2")})
     world.call("head", "POST", path, 200, json={"user_id": world.id("west1")})
 
