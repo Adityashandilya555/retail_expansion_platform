@@ -246,7 +246,7 @@ def test_a_step_reassigned_to_the_colleague_asked_is_theirs(world: World) -> Non
     step = world.step(world.start())
     world.ok("asha", step, "claim")
     world.ask("asha", step, "bina")
-    world.ok("sup", step, "reassign", user_id=world.ids["bina"], reason="hers now")
+    world.ok("sup", step, "assignee", user_id=world.ids["bina"], reason="hers now")
     held = engine_task(step)
     assert (held["assignee"], held["owner"]) == (world.ids["bina"], None)
     done = world.ok("bina", step, "submit", values=ANSWER)
