@@ -207,6 +207,47 @@ def test_a_level_that_may_not_see_the_field_cant_tell_who_has_a_value(
     assert "ca_code" not in conn.reads[0]["fields"]  # it never leaves the database
 
 
+def with_unique(only: list[str] | None = None) -> dict[str, Any]:
+    """The template, whose pages don't show the CA code, with a rule that it is unique."""
+    doc = with_ca_code(only)
+    doc["apps"] = matrix_retail()["apps"]
+    doc["flows"][0]["unique"] = [{"key": "ca", "fields": ["ca_code"]}]
+    return doc
+
+
+def test_a_unique_field_no_page_shows_travels_with_the_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    doc = with_unique()
+    assert validate(doc) == [] and "ca_code" not in paged(doc)
+    values = {0: {"ca_code": "CA-7", "ca_amount": 5}}
+    found, conn = listed(monkeypatch, doc, {"bd": 1}, values)
+    assert found[0].fields == {"ca_code": "CA-7"} and len(conn.reads) == 1
+    (flow,) = ui.visible_ui("M", release(workflow=doc), {"bd": 1}).flows
+    assert [f.key for f in flow.unique_fields] == ["ca_code"] and flow.step_fields == []
+
+
+def test_a_unique_field_hidden_from_the_user_is_neither_sent_nor_named(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No page shows it, so nothing reads Hidden either."""
+    doc = with_unique(only=["bd"])
+    found, conn = listed(monkeypatch, doc, {"legal": 1}, {0: {"ca_code": "CA-7"}})
+    assert found[0].fields == {} and found[0].hidden == []
+    assert "ca_code" not in conn.reads[0]["fields"]
+    (flow,) = ui.visible_ui("M", release(workflow=doc), {"legal": 1}).flows
+    assert flow.unique_fields == []
+    legal = preview.list_cases(view(doc, Preview.of("legal", 2, "Legal L2")), FLOW, None)
+    assert legal and all("ca_code" not in r.fields and r.hidden == [] for r in legal)
+
+
+def test_a_rule_that_covers_another_flow_makes_its_cases_searchable_too() -> None:
+    fields = {k: {"type": "text", "label": k} for k in "ab"}
+    rule = {"key": "k", "fields": ["a", "b"], "across": ["two"]}
+    flows = [{"key": "one", "unique": [rule]}, {"key": "two"}, {"key": "three"}]
+    doc = {"fields": fields, "flows": flows}
+    assert cases.unique_fields(doc, "one") == cases.unique_fields(doc, "two") == ["a", "b"]
+    assert cases.unique_fields(doc, "three") == []
+
+
 # --- `/app/ui` and the preview --------------------------------------------------------------------
 
 

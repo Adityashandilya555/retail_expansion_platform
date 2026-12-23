@@ -114,6 +114,7 @@ export const sampleUi: AppUi = {
         { key: "city", label: "City", type: "text" },
       ],
       step_fields: [],
+      unique_fields: [],
       start_form: null,
       statuses: [],
       document_fields: [

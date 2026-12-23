@@ -48,6 +48,7 @@ from zm_compiler import ESCALATION_TASK
 from zm_schema import group_id
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.models import after_keys
+from zm_schema.uniques import rules_for
 
 _log = logging.getLogger("zm_api.cases")
 CLOSED_READS = 8  # closed cases' activity histories read at once (no batch query exists)
@@ -282,6 +283,14 @@ def page_fields(ui: Mapping[str, Any], workflow: Mapping[str, Any], flow_key: st
     return [f for f in out if f in workflow.get("fields", {})]  # not a built-in column
 
 
+def unique_fields(workflow: Mapping[str, Any], flow_key: str) -> list[str]:
+    """The fields of the unique rules that bind a flow's cases (issue 481), each once. They travel
+    with a case's row too, so a list's search finds a case by its CA code on a page that doesn't
+    show it (issue 462)."""
+    named = dict.fromkeys(f for r in rules_for(workflow, flow_key) for f in r.fields)
+    return [f for f in named if f in workflow.get("fields", {})]
+
+
 def unseen_fields(
     start_form: Mapping[str, Any] | None,
     workflow: Mapping[str, Any],
@@ -300,13 +309,16 @@ def row_fields(
     levels: Mapping[str, int],
     paged: Collection[str],
     newly: Collection[str] = (),
+    searched: Collection[str] = (),
 ) -> tuple[set[str], list[str]]:
     """(the fields a case's row may carry to this user, those of `paged` hidden from them). The
-    first: the start form's and `paged`, without the `unseen_fields`, which
-    `field_history.hidden_for` refuses. The second is told from the rules alone, never from
-    whether the case has a value."""
+    first: the start form's, `paged` and `searched` (`unique_fields`), without the
+    `unseen_fields`, which `field_history.hidden_for` refuses. The second is told from the
+    rules alone, never from whether the case has a value."""
     hidden = unseen_fields(start_form, workflow, levels, newly)
-    return (start_props(start_form) | set(paged)) - hidden, sorted(hidden & set(paged))
+    return (start_props(start_form) | set(paged) | set(searched)) - hidden, sorted(
+        hidden & set(paged)
+    )
 
 
 def start_props(start_form: Mapping[str, Any] | None) -> set[str]:
@@ -515,8 +527,11 @@ async def list_cases(
     unseen: dict[tuple[int, str], set[str]] = {}
     for version, key in {(c.release_version, c.flow) for c in cases}:
         paged = [] if active is None else page_fields(active.ui, active.workflow, key)
+        searched = [] if active is None else unique_fields(active.workflow, key)
         start = start_forms.get((version, key))
-        carried[version, key] = row_fields(start, workflows[version], me.levels, paged, newly)
+        carried[version, key] = row_fields(
+            start, workflows[version], me.levels, paged, newly, searched
+        )
         unseen[version, key] = unseen_fields(start, workflows[version], me.levels, newly)
     names = {"case_status", ON_HOLD} | {
         f"{prefix}{s['key']}{suffix}"

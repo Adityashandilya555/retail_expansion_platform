@@ -14459,6 +14459,14 @@
             },
             "title": "Step Fields",
             "type": "array"
+          },
+          "unique_fields": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/UiField"
+            },
+            "title": "Unique Fields",
+            "type": "array"
           }
         },
         "required": [
