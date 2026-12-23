@@ -3593,6 +3593,21 @@ def picking(pick_from: Any) -> Doc:
     return {**named, **empty, **rules, "pick_from": pick_from}
 
 
+def test_an_older_limit_is_kept_as_get_form_gives_it_and_a_cleared_one_is_said(
+    held: SimpleNamespace,
+) -> None:
+    """A draft from before issue 508 holds one entry, not a list."""
+    entry = {"department": "design", "level": 1}
+    held.doc["fields"]["lead"] = {"type": "user", "label": "Lead", "pick_from": entry}
+    change = {k: v for k, v in picking(entry).items() if k != "type"} | {"label": "Design lead"}
+    result = call(held, "update_field", sent("update_field", change))
+    assert result["ok"] and "anyone" not in result["summary"], result
+    assert held.doc["fields"]["lead"]["pick_from"] == [entry]
+    result = call(held, "update_field", sent("update_field", {**change, "pick_from": None}))
+    assert result["summary"] == "Updated field: lead (anyone may be picked now)"
+    assert "pick_from" not in held.doc["fields"]["lead"]
+
+
 def test_a_person_field_is_limited_and_its_level_role_and_region_stay(
     held: SimpleNamespace,
 ) -> None:

@@ -25,12 +25,20 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass
-from typing import Any, Literal, NamedTuple, get_args
+from typing import Annotated, Any, Literal, NamedTuple, get_args
 from uuid import UUID
 
 import jsonpatch
 from jsonpointer import JsonPointer
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    model_validator,
+)
 from pydantic_core import PydanticUndefined
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -1288,7 +1296,11 @@ class FieldChanges(_Edit):
     options_from: dict[str, Any] | None
     """select, multi_select (S3-56): `{"list": <list>, "label": <its column>}` instead of
     `options`, so the options change with the list, with no publish; null = none."""
-    pick_from: list[dict[str, Any]] | None
+    pick_from: Annotated[
+        list[dict[str, Any]] | None,
+        # an older draft holds one entry on its own, and get_form gives it as it is
+        BeforeValidator(lambda v: [v] if isinstance(v, dict) else v),
+    ]
     """user (issue 508): who may be picked, anyone who fits one of the entries:
     `{"department", "level", "or_above"}` (that level and the ones above it; `"or_above": false`:
     exactly that level), `{"role"}` (whoever holds the role), or `{"region_from": <region field>}`
@@ -3690,12 +3702,17 @@ def update_field(doc: Doc, a: FieldChanges) -> Patch:
 
 
 def explain_field(doc: Doc, a: FieldChanges) -> str:
-    """The pages a field's new label shows on (issue 469)."""
+    """The pages a field's new label shows on (issue 469), and a limit on who may be picked that
+    goes (issue 508): null clears it without a word."""
     field = doc.get("fields", {}).get(a.key)
-    if field is None or field["label"] == a.label:
+    if field is None:
         return ""
-    shown = _blocks_naming(doc, page_names.FIELDS, a.key) + _blocks_drawing(doc, a.key)
-    return f"its new label shows in: {', '.join(shown)}" if shown else ""
+    notes = ["anyone may be picked now"] if field.get("pick_from") and not a.pick_from else []
+    if field["label"] != a.label:
+        shown = _blocks_naming(doc, page_names.FIELDS, a.key) + _blocks_drawing(doc, a.key)
+        if shown:
+            notes.append(f"its new label shows in: {', '.join(shown)}")
+    return "; ".join(notes)
 
 
 def remove_field(doc: Doc, a: FieldRef) -> Patch:
