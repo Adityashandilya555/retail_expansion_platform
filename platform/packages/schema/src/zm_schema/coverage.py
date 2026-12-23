@@ -45,6 +45,7 @@ RULE_PHASE: dict[str, int] = {
     "list_sources": 3,
     "empty_stage": 3,
     "condition_matrix": 4,
+    "repair_by": 4,
     "flow_list_page": 6,
     "flow_case_page": 6,
     "department_page": 6,
@@ -121,6 +122,7 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         *_department_pages(doc),
         *_home_hero(doc),
         *_flow_statuses(doc),
+        *_repair_by(doc),
         *_list_sources(doc),
         *_empty_stages(doc),
         *_condition_matrix(doc),
@@ -365,6 +367,23 @@ def _flow_statuses(doc: Doc) -> Iterator[Gap]:
                 path,
                 f"flow '{key}' has statuses but nothing sets them",
                 "set_sets_status",
+            )
+
+
+def _repair_by(doc: Doc) -> Iterator[Gap]:
+    """`repair_by` (#511): a flow that names nobody who may repair its cases (move one to a stage,
+    skip a stage, reopen it) leaves that to platform owners, through the console. No department
+    name stands in for it."""
+    for fi, flow in _flows(doc):
+        if flow.get("repair_by") is None:
+            yield Gap(
+                "repair_by",
+                "warning",
+                join("flows", fi),
+                f"nobody in the client may move, skip or reopen a case of flow '{flow.get('key')}':"
+                " only platform owners can, from the console. Name a department level or a role"
+                " in repair_by if someone should",
+                "set_flow_policy",
             )
 
 

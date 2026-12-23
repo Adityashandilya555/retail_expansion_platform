@@ -133,3 +133,13 @@ def test_a_region_approval_is_delegated_only_within_its_department_level_and_reg
     level = {"department": "legal", "level": 2}
     assert _could_approve(level, {"legal": 2}, {})
     assert _could_approve(None, {}, {})
+
+
+def test_a_role_approval_is_delegated_only_to_a_holder_of_the_role() -> None:
+    """Issue 509: asking a colleague about a role step needs the role, whatever their levels."""
+    from zm_api.delegation import _could_approve
+
+    admin = {"role": "business_admin"}
+    assert _could_approve(admin, {}, {}, {"business_admin"})
+    assert not _could_approve(admin, {"finance": 3}, {}, {"cfo"})
+    assert not _could_approve(admin, {"finance": 3}, {})

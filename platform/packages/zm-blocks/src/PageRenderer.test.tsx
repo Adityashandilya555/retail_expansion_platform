@@ -5,6 +5,7 @@ import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, expect, test, vi } from "vitest";
 import { PageRenderer, casePageFor, defaultCasePage, layouts, type BlockEntry, type UiPage } from "./index";
 import { sampleUi, testBlocks } from "./test";
+import { casePage } from "./test/render";
 
 const pageOf = (key: string) => sampleUi.pages.find((p) => p.key === key) as UiPage;
 
@@ -198,6 +199,41 @@ test("the built-in case page: case_header, then case_fields, case_tasks and case
   draw(defaultCasePage("store_launch"), { path: "/app/cases/MX-0001?tab=overview" });
   expect(blockNames()).toEqual(["case_header", "case_fields"]);
   expect(screen.getAllByRole("tab").map((t) => t.textContent)).toEqual(["Overview", "Tasks", "Activity"]);
+});
+
+test("issue 470: the built-in case page's Activity tab shows the case's comments", () => {
+  draw(defaultCasePage("store_launch"), { path: "/app/cases/MX-0001?tab=activity" });
+  expect(blockNames()).toEqual(["case_header", "case_activity", "case_comments"]);
+});
+
+test("issue 470: a link naming a comment and no tab opens the tab holding case_comments", async () => {
+  const page = casePage({
+    header: [{ block: "case_header", props: {} }],
+    overview: [{ block: "case_fields", props: {} }],
+    tasks: [
+      { block: "case_tasks", props: {} },
+      { block: "case_comments", props: {} },
+    ],
+    activity: [{ block: "case_activity", props: {} }],
+  });
+  draw(page, { path: "/app/cases/MX-0001?comment=7" });
+  expect(screen.getByRole("tab", { name: "Tasks" }).getAttribute("aria-selected")).toBe("true");
+  expect(blockNames()).toContain("case_comments");
+  // a tab the person picks wins, and drops the comment so it stays picked
+  await userEvent.setup().click(screen.getByRole("tab", { name: "Activity" }));
+  expect(screen.getByTestId("search").textContent).toBe("?tab=activity");
+});
+
+test("issue 470: a tab named in the link wins over the comment", () => {
+  draw(defaultCasePage("store_launch"), { path: "/app/cases/MX-0001?tab=tasks&comment=7" });
+  expect(screen.getByRole("tab", { name: "Tasks" }).getAttribute("aria-selected")).toBe("true");
+});
+
+test("issue 470: a page without case_comments opens its first tab for a comment link", () => {
+  draw(casePage({ overview: [{ block: "case_fields", props: {} }], tasks: [{ block: "case_tasks", props: {} }] }), {
+    path: "/app/cases/MX-0001?comment=7",
+  });
+  expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
 });
 
 test("a case page with no block falls back to the built-in one; one with blocks is used as it is", () => {
