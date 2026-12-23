@@ -872,5 +872,10 @@ def test_a_person_field_limited_to_a_region_has_a_persona_per_region() -> None:
             }
         },
     }
-    regional = [(p.department, p.level, p.region) for p in preview.people_of(doc) if p.region]
+    regional = [
+        (s.department, s.level, s.region)
+        for p in preview.people_of(doc)
+        for s in p.seats
+        if s.region
+    ]
     assert regional == [(d, n, r) for d, n in (("bd", 1), ("design", 2)) for r in ("west", "east")]

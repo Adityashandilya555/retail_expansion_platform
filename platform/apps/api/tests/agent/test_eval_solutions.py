@@ -556,7 +556,10 @@ SOLUTIONS: dict[str, Calls] = {
         ),
     ],
     "62-forms-limit-who-is-picked": [
-        ("add_role", {"key": "design_lead", "name": "Design Lead", "department": "design"}),
+        (
+            "add_role",
+            {"key": "design_lead", "name": "Design Lead", "department": "design", **PLAIN_ROLE},
+        ),
         (
             "update_field",
             {
