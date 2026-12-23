@@ -272,7 +272,7 @@ SOLUTIONS: dict[str, Calls] = {
     "43-approvals-by-amount": [
         approve("qsr_capex", by("budget", 2), by("bd", 2, rule("capex_total", "gt", 2500000)))
     ],
-    "58-approvals-role-step": [  # issue 509: a role is a chain step, not a task of its own
+    "59-approvals-role-step": [  # issue 509: a role is a chain step, not a task of its own
         (
             "add_role",
             {
@@ -290,7 +290,7 @@ SOLUTIONS: dict[str, Calls] = {
             {"approver": {"role": "business_admin"}, "when": rule("capex_total", "gt", 1000000)},
         ),
     ],
-    "70-approvals-takeover-policy": [  # issue 501: a list decides alone, so it names the heads too
+    "60-approvals-takeover-policy": [  # issue 501: a list decides alone, so it names the heads too
         (
             "add_role",
             {
@@ -339,7 +339,7 @@ SOLUTIONS: dict[str, Calls] = {
                 "sla": {
                     "due": "P5D",
                     "remind": ["P1D"],
-                    "escalate": [{"after": "P7D", "to": "next_level"}],
+                    "escalate": [{"after": "P2D", "to": "next_level"}],
                 },
             },
         )
@@ -486,7 +486,7 @@ SOLUTIONS: dict[str, Calls] = {
             {
                 "task_id": "budget_check",
                 "on": "approval",
-                "sla": {"escalate": [{"after": "P2D", "to": HEAD}]},
+                "sla": {"escalate": [{"after": "P2D", "from": "created", "to": HEAD}]},
             },
         ),
     ),
@@ -591,6 +591,18 @@ SOLUTIONS: dict[str, Calls] = {
     ],
     # issue 390: the approver matrix is one rule table, read by the approval step
     "57-rule-table-approval-matrix": [*CAPEX],
+    # issue 514: the second edit sends the escalation only
+    "58-flow-sla-one-part": [
+        ("set_sla", {"task_id": "qsr_layout", "on": "task", "sla": sla})
+        for sla in (
+            {
+                "due": "P5D",
+                "remind": ["P1D"],
+                "escalate": [{"after": "P1D", "to": "next_level"}],
+            },
+            {"escalate": [{"after": "P2D", "to": "next_level"}]},
+        )
+    ],
 }
 
 

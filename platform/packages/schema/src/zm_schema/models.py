@@ -9,7 +9,7 @@ Cross-reference rules live in `semantics.py`; a constructed `WorkflowV1` has pas
 
 from collections.abc import Iterable, Mapping
 from datetime import date
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -704,9 +704,30 @@ EscalateTo = Annotated[
 ]
 
 
-class Escalation(_SlaModel):
-    after: Duration
-    """Time since the task was created."""
+class _SlaTime(_SlaModel):
+    """When something of an SLA happens (issue 514): exactly one of `after` and `before`."""
+
+    after: Duration | None = None
+    """How long after `from`; `PT0S`: right then."""
+    before: Duration | None = None
+    """How long before the due date."""
+    from_: Literal["due", "created"] = Field(default="due", alias="from")
+    """`due`: the task's due date, and it moves with it. `created`: when the task opened."""
+
+    @model_validator(mode="after")
+    def _one_time(self) -> Self:
+        if (self.after is None) == (self.before is None):
+            raise ValueError("give exactly one of `after` and `before`")
+        if self.before is not None and self.from_ == "created":
+            raise ValueError("nothing happens before the step opens: use `after`")
+        return self
+
+
+class Reminder(_SlaTime):
+    pass
+
+
+class Escalation(_SlaTime):
     to: EscalateTo
     """`next_level`: the level above the performer's (each chain link's, for an approval).
     `holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by
@@ -715,8 +736,7 @@ class Escalation(_SlaModel):
     """`add`: the target may also do the task. `reassign`: only the target may."""
 
 
-class Breach(_SlaModel):
-    after: Duration
+class Breach(_SlaTime):
     do: Literal["approve", "reject", "send_back", "close_case"]
     """On a task only `close_case`; on an approval, the outcome it takes."""
 
@@ -724,13 +744,17 @@ class Breach(_SlaModel):
 class Sla(_SlaModel):
     due: Duration | DueField | None = None
     """A duration from the task's creation, or a date field."""
-    remind: list[Duration] = []
-    """Due-soon reminders: how long before `due` the worker sends each."""
+    remind: list[Duration | Reminder] = []
+    """Reminders the worker sends: a plain duration is how long before `due`."""
     escalate: list[Escalation] = []
     on_breach: Breach | None = None
     count: Literal["calendar", "working"] = "calendar"
     """Issue 257: `working` counts days on the client's working days (`org.calendar`, holidays
     skipped) and is set by the worker; `calendar` counts every hour, as the engine does."""
+
+    @property
+    def reminders(self) -> list[Reminder]:
+        return [Reminder(before=r) if isinstance(r, str) else r for r in self.remind]
 
 
 class ApprovalStatuses(_Model):
@@ -1922,11 +1946,11 @@ class Checks(_Model):
 
 
 class WorkflowV1(_Model):
-    """One client's `workflow.json` (the class keeps its v1 name; documents are schema v6)."""
+    """One client's `workflow.json` (the class keeps its v1 name; documents are schema v7)."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, title="WorkflowV1")
 
-    schema_version: Literal[6]
+    schema_version: Literal[7]
     org: Org
     flows: list[Flow] = Field(min_length=1)
     subflows: dict[Id, Subflow] = {}

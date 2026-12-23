@@ -13,6 +13,7 @@ import httpx
 import pytest
 
 from zm_api import releases
+from zm_schema.versioning import upgrade
 from zm_worker import reminders
 
 NOW = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
@@ -286,3 +287,34 @@ def test_a_working_day_reminder_counts_back_over_the_weekend(
     # the same SLA counted in calendar time opens on Sunday 22:00: not yet
     wf["flows"][0]["stages"][0]["tasks"][0]["sla"]["count"] = "calendar"
     assert run(Db(), [task(due=due, processDefinitionId="d")])[0] == Counter()
+
+
+# ── issue 514: reminders after due, or counted from the step's opening ──
+
+
+def reminding(*remind: Any, due: Any = "P2D") -> dict[str, Any]:
+    wf = upgrade(with_remind())
+    wf["flows"][0]["stages"][0]["tasks"][0]["sla"] = {"due": due, "remind": list(remind)}
+    return wf
+
+
+def test_a_reminder_after_due_is_sent_once_as_overdue(monkeypatch: pytest.MonkeyPatch) -> None:
+    wf = reminding("PT4H", {"after": "P1D"})
+    monkeypatch.setattr(releases, "release_for_task", release_of({"d": (2, wf)}))
+    db = Db()
+    late = [task(due=due_in(hours=-25), processDefinitionId="d")]
+    got, sent = run(db, late)
+    assert got == Counter(reminded=1)  # the one before due is too late to send
+    assert {m["subject"] for m in sent} == {"Overdue: Check"} and "was due" in sent[0]["text"]
+    assert list(db.events) == ["due_soon:t1:due+86400"]
+    assert run(db, late) == (Counter(), [])
+    assert run(Db(), [task(due=due_in(hours=-23), processDefinitionId="d")])[0] == Counter()
+
+
+def test_a_reminder_from_the_opening_needs_no_due(monkeypatch: pytest.MonkeyPatch) -> None:
+    wf = reminding({"after": "P1D", "from": "created"}, due=None)
+    monkeypatch.setattr(releases, "release_for_task", release_of({"d": (2, wf)}))
+    opened = task(created=due_in(hours=-25), processDefinitionId="d")
+    got, sent = run(Db(), [opened])
+    assert got == Counter(reminded=1) and sent[0]["subject"] == "Reminder: Check"
+    assert run(Db(), [{**opened, "created": due_in(hours=-23)}])[0] == Counter()

@@ -1,5 +1,5 @@
 {
-  "schema_version": 6,
+  "schema_version": 7,
   "org": {
     "departments": [
       {"key": "admin", "name": "Admin", "levels": [{"n": 1, "name": "Admin"}]}

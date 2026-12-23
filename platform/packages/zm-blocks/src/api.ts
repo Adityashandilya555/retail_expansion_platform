@@ -23,7 +23,7 @@ export function tasksQuery(api: ApiClient, scope: "mine" | "team", flow?: string
       const ask = (s: "mine" | "team") => api.GET("/app/tasks", { params: { query: { scope: s, flow } } });
       let shown = scope;
       let { data, response } = await ask(scope);
-      // team tasks are for level 2 and above and whoever a flow's policy names (#26, #501), but
+      // team tasks are for level 2 and above and whoever a flow's policy names (issues 26, 501), but
       // GET /app/ui sends department pages to every level: for anyone else the page shows the user's own work instead of an error
       if (scope === "team" && response.status === 403) ({ data, response } = await ask((shown = "mine")));
       if (!data) throw new Error(`GET /app/tasks answered ${response.status}`);
