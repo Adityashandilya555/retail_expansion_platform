@@ -4523,7 +4523,13 @@ async def list_connectors(ctx: ClientContext, _: NoArgs) -> Result:
             "on_error": "{to: <task of the stage>}: where the case goes when the data is refused;"
             " null: it waits for the client admin under Needs attention",
             "connections": [
-                {"key": c.key, "used_by": c.used_by, "set_up": c.host is not None} for c in found
+                {
+                    "key": c.key,
+                    "used_by": c.used_by,
+                    "set_up": c.host is not None,
+                    "test": None if c.test is None else "ok" if c.test.ok else c.test.said,
+                }
+                for c in found
             ],
         },
     )
@@ -5129,8 +5135,9 @@ TOOLS: dict[str, Tool] = {
         "What a step without a person can do (add_step `integration`): send data to a system of"
         " the client and save its answer, send an e-mail, write a PDF letter. Each with its inputs"
         " and outputs, and the connections (the client's endpoints) the draft names and whether"
-        " the owner has set each up in the console. Only the owner sets a URL or a secret: never"
-        " ask for one or write one.",
+        " the owner has set each up in the console, with its last test (`ok`, why it failed, or"
+        " null: not tested). Only the owner sets a URL or a secret, or tests one: never ask for"
+        " either or write one.",
         NoArgs,
         read=list_connectors,
     ),

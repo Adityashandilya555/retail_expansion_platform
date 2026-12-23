@@ -30,6 +30,7 @@ const FIX: Record<string, { label: string; to: Place }> = {
   rehearsal_case: { label: "Open the members, to use the app as one", to: { tab: "rehearsal", id: "members" } },
   role_holder: { label: "Open the members", to: { tab: "rehearsal", id: "members" } },
   connection_unset: { label: "Open Connections", to: { tab: "overview", id: "connections" } },
+  connection_test: { label: "Open Connections", to: { tab: "overview", id: "connections" } },
   event_secret_unset: { label: "Open Events", to: { tab: "overview", id: "events" } },
   email_unchecked: { label: "See the mail held back", to: { tab: "rehearsal", id: "outbox" } },
 };

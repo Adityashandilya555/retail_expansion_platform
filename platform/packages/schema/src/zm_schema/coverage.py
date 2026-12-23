@@ -94,6 +94,7 @@ RULES: dict[str, Rule] = {
     "role_holder": Rule(8, "Roles nobody holds", "release"),
     "new_role": Rule(8, "New roles to assign after Publish"),
     "connection_unset": Rule(9, "Connections not set up", "release"),
+    "connection_test": Rule(9, "Connections with no test that worked", "release"),
     # what Release to client asks besides (issue 542, `zm_api.ready`)
     "not_published": Rule(8, "Nothing published", "release", passable=False, release_only=True),
     "rehearsal_case": Rule(8, "No full case run in rehearsal", "release", release_only=True),

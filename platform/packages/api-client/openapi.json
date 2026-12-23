@@ -3274,6 +3274,16 @@
             ],
             "title": "Set At"
           },
+          "test": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TestOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "used_by": {
             "items": {
               "type": "string"
@@ -12591,6 +12601,31 @@
         "title": "TemplateOut",
         "type": "object"
       },
+      "TestOut": {
+        "description": "The connection's last test call (issue 533).",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "said": {
+            "title": "Said",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "ok",
+          "said"
+        ],
+        "title": "TestOut",
+        "type": "object"
+      },
       "ThemeIn": {
         "additionalProperties": false,
         "properties": {
@@ -21742,7 +21777,7 @@
     },
     "/owner/clients/{client_id}/connections/{key}": {
       "put": {
-        "description": "Set (or replace) where the connection sends and its secret.",
+        "description": "Set (or replace) where the connection sends and its secret. It has to be tested again.",
         "operationId": "put_connection_owner_clients__client_id__connections__key__put",
         "parameters": [
           {
@@ -21791,6 +21826,59 @@
           }
         },
         "summary": "Put Connection",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/connections/{key}/test": {
+      "post": {
+        "description": "Send the connection a signed `HEAD` with no body and keep what came of it. Release to client\nand a live client's Publish wait for one that worked; they never call out themselves.",
+        "operationId": "try_connection_owner_clients__client_id__connections__key__test_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Try Connection",
         "tags": [
           "owner"
         ]

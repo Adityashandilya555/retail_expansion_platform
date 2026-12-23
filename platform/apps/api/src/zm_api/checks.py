@@ -298,19 +298,29 @@ async def _managers(conn: AsyncConnection, at: Subject) -> list[Gap]:
 
 async def _connections(conn: AsyncConnection, at: Subject) -> list[Gap]:
     """`connection_unset`: a step sends to a connection nobody set up (or that no longer opens).
-    A rehearsal's connectors are answered in the other system's place, so it still publishes."""
-    return [
-        Gap(
-            "connection_unset",
-            "warning",
-            f"connections.{key}",
-            f"Connection '{key}' isn't set up, used by {', '.join(steps)}: set it under"
-            " Connections in the console",
-            "",
+    `connection_test`: the owner's last test of it (issue 533) failed, or there is none since it was
+    set; nothing is called here. A rehearsal's connectors are answered in the other system's place,
+    so it still publishes."""
+    named = connectors.connections(at.doc)
+    found = await connections.set_up(conn) if named else {}
+    out = []
+    for key, steps in sorted(named.items()):
+        it = found.get(key)
+        if it is not None and it.test is not None and it.test.ok:
+            continue
+        if it is None:
+            rule, what, then = "connection_unset", "isn't set up", "set it"
+        else:
+            why = f"failed its test ({it.test.said})" if it.test else "hasn't been tested"
+            rule, what, then = "connection_test", why, "test it"
+        message = (
+            f"Connection '{key}' {what}, used by {', '.join(steps)}: {then} under Connections in"
+            " the console"
         )
-        for key, steps in sorted(connectors.connections(at.doc).items())
-        if await connections.load(conn, key) is None
-    ]
+        # set again, it is another problem: a pass of the old one doesn't cover it
+        about = it.at.isoformat() if it else ""
+        out.append(Gap(rule, "warning", f"connections.{key}", message, "", about=about))
+    return out
 
 
 SOURCES: tuple[Source, ...] = (_roles, _managers, _connections)

@@ -14,7 +14,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import drafts, publish
+from zm_api import drafts, outbound, publish
 from zm_api.errors import ServiceUnavailable
 from zm_api.main import create_app
 from zm_api.releases import cache_clear
@@ -28,7 +28,7 @@ from .test_tasks import Stack, env_vars
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("real_checks")]
 
 TABLES = ("app.cases", "app.draft_checks", "app.check_passes", "app.check_settings",
-          "app.releases", "app.drafts")  # fmt: skip
+          "app.releases", "app.drafts", "app.connections")  # fmt: skip
 REJECT = "outcome:qsr_site_signoff:reject"
 
 
@@ -293,3 +293,74 @@ def test_only_a_person_in_the_console_passes_a_check(make: Callable[[str], Site]
             answer = s.http.put(url, headers=headers, json=sent)
             assert answer.status_code in (401, 403), answer.text
     assert s.stopping()["paths_proved"]["seen"] == seen
+
+
+def test_a_step_waits_for_its_connection_to_be_set_and_tested(
+    make: Callable[[str], Site], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 533: a rehearsal publishes with a warning; Release is refused and names the step."""
+    status, sent = 401, []
+
+    async def send(method: str, to: Any, body: bytes, _delivery: str) -> tuple[int, bytes]:
+        sent.append((method, to["url"], body))
+        return status, b"answer-secret"
+
+    monkeypatch.setattr(outbound, "send", send)
+    s = make("rehearsal")
+    post = {"connector": "http_post", "connection": "erp", "inputs": {"kind": "site"}}
+    s.doc["flows"][0]["stages"][0]["tasks"].append(
+        {"id": "create_vendor", "name": "Create vendor", "integration": post}
+    )
+    s.save()
+    s.prove()
+
+    def refused(rule: str, says: str) -> None:
+        problem = s.call("POST", "/release", 422)
+        assert [e["path"] for e in problem["errors"]] == [f"checks.{rule}"]
+        said = problem["errors"][0]["message"]
+        assert "'erp'" in said and "Create vendor" in said and says in said
+
+    warned = s.call("POST", "/publish")["warnings"]
+    assert any("'erp' isn't set up" in w and "Create vendor" in w for w in warned)
+    # what Release asks besides (issue 542)
+    s.pass_("rehearsal_case", "Not what is tested here", "release")
+    refused("connection_unset", "isn't set up")
+    s.call("POST", "/connections/erp/test", 404)
+
+    to = {"url": "https://erp.example.com/?key=url-secret", "kind": "bearer", "secret": "s" * 16}
+    s.call("PUT", "/connections/erp", 204, json=to)
+    refused("connection_test", "hasn't been tested")
+    assert s.call("POST", "/connections/erp/test")["ok"] is False
+    refused("connection_test", "answered 401")
+    s.pass_("connection_test", "Their sandbox is down", "release")
+    assert "connection_test" not in s.stopping("release")
+
+    s.call("PUT", "/connections/erp", 204, json=to)  # set again: the pass was for the old one
+    refused("connection_test", "hasn't been tested")
+    status = 405
+    assert s.call("POST", "/connections/erp/test")["ok"] is True
+    [shown] = s.call("GET", "/connections")
+    assert shown["test"]["said"] == "answered 405" and "secret" not in str(shown["test"])
+    for headers in (bearer(token("client", client=s.slug)), bearer("zmpat_" + "a" * 40), {}):
+        answer = s.http.post(f"/owner/clients/{s.id}/connections/erp/test", headers=headers)
+        assert answer.status_code in (401, 403), answer.text
+    assert sent == [("HEAD", to["url"], b"")] * 2  # neither Release nor a refused token sent one
+    kept = vault_sql("qsr", "select test_ok, test_said from app.connections")
+    assert kept == [(True, "answered 405")]
+    assert s.call("POST", "/release", 202)["stage"] == "releasing"
+
+
+def test_a_live_clients_publish_waits_for_a_tested_connection(
+    make: Callable[[str], Site],
+) -> None:
+    s = make("live")
+    post = {"connector": "http_post", "connection": "erp", "inputs": {"kind": "site"}}
+    s.doc["flows"][0]["stages"][0]["tasks"].append(
+        {"id": "create_vendor", "name": "Create vendor", "integration": post}
+    )
+    s.save()
+    s.prove()
+    refused = s.call("POST", "/publish", 422)
+    assert [e["path"] for e in refused["errors"]] == ["checks.connection_unset"]
+    s.pass_("connection_unset", "Set up next week")
+    s.call("POST", "/publish")

@@ -17,12 +17,13 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
+from zm_api import outbound
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.main import create_app
 from zm_api.publish import publish
 from zm_api.releases import cache_clear
 from zm_api.users import seed_users
-from zm_worker import connectors, external_tasks
+from zm_worker import external_tasks
 from zm_worker.provision.supabase import ensure_bucket
 
 from .conftest import bearer, eventually, token, with_flow_pages
@@ -129,7 +130,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> None:
         assert host == "erp.example.com"
         return IP
 
-    monkeypatch.setattr(connectors, "address_of", public)
+    monkeypatch.setattr(outbound, "address_of", public)
 
 
 @pytest.fixture(scope="module")
