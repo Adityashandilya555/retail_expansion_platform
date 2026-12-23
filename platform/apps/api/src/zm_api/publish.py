@@ -355,6 +355,8 @@ async def publish(
 ) -> PublishResult:
     """`pass_reason`: the command line's, which passes every check that stops a local stack's
     first Publish; a person passes them one by one in the console (`zm_api.checks`)."""
+    from zm_api import junk  # which imports this module
+
     slug = ctx.client.slug
     try:
         # One transaction holds the per-client lock from reading the draft to recording the
@@ -439,6 +441,7 @@ async def publish(
             if not created:
                 warnings = not_live(row, draft) + warnings
             unplaced = await org_moves.unplaced(conn, row.workflow)
+            await junk.lapse(conn)  # of whoever this release, or its moves, let delete no more
 
             # the release log first: should it fail, nothing goes live, and the retry's own engine
             # check is the one the log keeps (#531). A row whose release then isn't recorded here

@@ -244,7 +244,7 @@ async def flow_cases(
     only `where` is checked here, a page at a time, at most `SCAN` cases."""
     label = src.show[0] if src.show else "code"
     params: dict[str, Any] = {"f": src.key, "s": list(src.status), "lf": label}
-    where = ["c.flow_key = :f", f"({STATE_SQL}) = any(:s)"]
+    where = ["c.flow_key = :f", "c.junked_at is null", f"({STATE_SQL}) = any(:s)"]
     if codes is not None:
         where.append("c.code = any(:codes)")
         params["codes"] = sorted(set(codes))

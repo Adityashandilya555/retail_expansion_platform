@@ -900,6 +900,8 @@ class Case:
     """The business status (#231, 0026): what `sets_status` last set, as the release labelled it."""
     archived_at: datetime | None = None
     """Archived then (issue 555): in no list or queue until it is restored."""
+    junked_at: datetime | None = None
+    """Moved to Junk then (issue 556); still archived."""
 
 
 ARCHIVED = "The case is archived: restore it first"
@@ -925,7 +927,7 @@ async def hold_unarchived(conn: AsyncConnection, case_id: UUID) -> None:
 
 _CASE_COLUMNS = (
     "id, code, flow_key as flow, release_version, process_instance_id, created_at, started_version,"
-    " status_key, status_label, archived_at"
+    " status_key, status_label, archived_at, junked_at"
 )
 
 
@@ -1295,8 +1297,13 @@ async def _start_case(
 
 
 async def _cases_by_code(conn: AsyncConnection, codes: Iterable[str]) -> dict[str, Case]:
+    """The cases by code. One that is being deleted for good (issue 556) is already gone here, so
+    nothing opens or changes it."""
     rows = await conn.execute(
-        text(f"select {_CASE_COLUMNS} from app.cases where code = any(:codes)"),
+        text(
+            f"select {_CASE_COLUMNS} from app.cases"
+            " where code = any(:codes) and deleting_at is null"
+        ),
         {"codes": sorted(set(codes))},
     )
     return {r["code"]: Case(**r) for r in rows.mappings()}
@@ -2649,6 +2656,8 @@ async def reconcile(
                     text(
                         "select id from app.submissions where status in ('pending', 'completed')"
                         " and updated_at < now() - make_interval(secs => :age)"
+                        " and not exists (select 1 from app.cases c"
+                        " where c.id = case_id and c.deleting_at is not null)"
                         " order by updated_at limit :n"
                     ),
                     {"age": older_than, "n": limit},

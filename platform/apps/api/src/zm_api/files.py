@@ -370,8 +370,10 @@ async def confirm(ctx: ClientContext, user_id: UUID, file_id: UUID) -> dict[str,
                 {"id": file_id, "sha": found.sha256, "type": stored.content_type or None},
             )
         ).one_or_none()
-    if done is None:  # a confirm running alongside settled it first
-        return await confirm(ctx, user_id, file_id)
+    if done is None:
+        if (await _own(ctx, user_id, file_id)).status == "pending":  # 0058's guard
+            raise Conflict("Its case is being deleted for good")
+        return await confirm(ctx, user_id, file_id)  # one running alongside settled it first
     return _value(done)
 
 

@@ -25,3 +25,13 @@ def test_a_change_to_archiving_alone_is_a_new_release() -> None:
     ruled = compile(doc(raw), "t")
     assert ruled.digest() != plain.digest() and ruled.bpmn == plain.bpmn
     assert "archive" not in plain.canonical()
+
+
+def test_a_change_to_who_may_delete_alone_is_a_new_release() -> None:
+    """Issue 556, for the same reason."""
+    raw = copy.deepcopy(TWO_STAGE)
+    plain = compile(doc(raw), "t")
+    raw["flows"][0]["controls"] = {"junk": {"admins": True}}
+    ruled = compile(doc(raw), "t")
+    assert ruled.digest() != plain.digest() and ruled.bpmn == plain.bpmn
+    assert "junk" not in plain.canonical()

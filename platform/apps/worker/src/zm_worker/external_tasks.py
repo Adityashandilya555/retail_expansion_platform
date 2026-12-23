@@ -123,11 +123,16 @@ def child_result(state: str | None, status: str | None) -> str | None:
 # --- the client's database ---------------------------------------------------------------------
 
 
-async def _linked_child(ctx: ClientContext, task_id: str) -> UUID | None:
+async def _linked_child(ctx: ClientContext, task_id: str) -> str | None:
+    """The id of the case the step opened; `deleted` when that one is gone for good since (issue
+    556): the step doesn't open another."""
     async with ctx.db.connect() as conn:
         return (
             await conn.execute(
-                text("select child_case_id from app.case_links where external_task_id = :t"),
+                text(
+                    "select coalesce(cast(child_case_id as text), 'deleted') from app.case_links"
+                    " where external_task_id = :t"
+                ),
                 {"t": task_id},
             )
         ).scalar_one_or_none()
@@ -142,6 +147,7 @@ async def _parent(ctx: ClientContext, code: str) -> Parent | None:
                     text(
                         "select c.id, c.created_by, c.flow_key, r.workflow from app.cases c"
                         " join app.releases r on r.version = c.release_version where c.code = :c"
+                        " and c.deleting_at is null"
                     ),
                     {"c": code},
                 )
@@ -334,8 +340,10 @@ async def notify_waiting(ctx: ClientContext) -> Counter[str]:
                     text(
                         "select l.id, l.step, l.wait, l.parent_instance_id, l.result,"
                         " c.process_instance_id"
-                        " from app.case_links l join app.cases c on c.id = l.child_case_id"
-                        " where l.result is null or (l.wait and l.notified_at is null)"
+                        # a child deleted for good (issue 556) left its result
+                        " from app.case_links l left join app.cases c on c.id = l.child_case_id"
+                        " where (l.result is null and c.deleting_at is null and c.id is not null)"
+                        " or (l.result is not null and l.wait and l.notified_at is null)"
                         " order by l.id"
                     )
                 )

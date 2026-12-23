@@ -385,12 +385,16 @@ async def list_cases(
     status_key: str | None = None,
     *,
     archived: bool = False,
+    junked: bool = False,
     among: Collection[str] | None = None,
 ) -> tuple[list[CaseRow], bool]:
     """Cases, newest first: stages, start values (masked by level) and task counts, and whether
     more matched than the 500-row cap. `?status=` and the user's scope (#56) are applied before
     the cap, from the same history requests. `archived`: the archived ones instead (issue 555),
-    last archived first; else none of them. `among`: only the cases with these codes."""
+    last archived first; else none of them. `junked`, with `archived`: those in Junk (issue 556),
+    last moved there first, else the archived ones that aren't. `among`: only the cases with these
+    codes."""
+    latest = "junked_at desc, " if junked else "archived_at desc, " if archived else ""
     inbox = await tasks.list_tasks(ctx, user_id, "mine", archived=archived)
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
@@ -412,11 +416,11 @@ async def list_cases(
                         f"select {_COLUMNS} from app.cases where (cast(:f as text) is null"
                         " or flow_key = :f) and (cast(:sk as text) is null or status_key = :sk)"
                         " and (archived_at is not null) = :archived"
+                        " and (junked_at is not null) = :junked and deleting_at is null"
                         + ("" if among is None else " and code = any(:among)")
                         # a restricted scope is a list of codes: filtered here, under the cap
                         + ("" if who.scope == "all" else " and code = any(:seen)")
-                        + (" order by archived_at desc," if archived else " order by")
-                        + " created_at desc, code desc"
+                        + f" order by {latest}created_at desc, code desc"
                         + ("" if status else " limit :n")
                     ),
                     # one more tells a cut-off list
@@ -424,6 +428,7 @@ async def list_cases(
                         "f": flow,
                         "sk": status_key,
                         "archived": archived,
+                        "junked": junked,
                         "among": sorted(among or ()),
                         "n": MAX_CASES + 1,
                         "seen": sorted(who.seen),
@@ -1013,6 +1018,8 @@ EventKind = Literal[
     "flow_changed",
     "archived",
     "restored",
+    "junked",
+    "unjunked",
     "held",
     "resumed",
     "escalated",
@@ -1030,6 +1037,8 @@ CONTROL_EVENTS: dict[str, EventKind] = {
     "change_flow": "flow_changed",
     "archive": "archived",
     "restore": "restored",
+    "junk": "junked",
+    "unjunk": "unjunked",
 }
 """What an `app.case_controls` row reads as."""
 
@@ -1290,6 +1299,8 @@ class CaseDetail:
     """The user may hold the open case, or resume it while held."""
     archived: Any = None
     """Who archived the case, when and why (`archives.Record`, issue 555); None: it isn't."""
+    junked: bool = False
+    """It is in Junk (issue 556), so archived too."""
     can_archive: bool = False
     can_restore: bool = False
     """The live release's `controls.archive` and `controls.restore`: `archives.may`."""
@@ -1740,7 +1751,8 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         can_hold=live and row.status == "open" and controlled("hold"),
         archived=put_away,
         can_archive=live and (ended or (paused_too and row.status == "open")) and filed("archive"),
-        can_restore=not live and filed("restore"),
+        can_restore=not live and case.junked_at is None and filed("restore"),
+        junked=case.junked_at is not None,
         start_rules=live and row.status == "open" and bool(flow_def.get("start_rules")),
         receivable=hooks.receivable(workflow, case.flow, me.levels, bool(admin))
         if live and row.status == "open"

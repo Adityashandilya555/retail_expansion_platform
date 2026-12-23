@@ -126,6 +126,7 @@ IGNORED = {
     (m.WorkflowV1, "schema_version"),  # the platform's, not the draft's
     (m.FieldDef, "since"),  # publish stamps both (S2-25)
     (m.FieldDef, "required_from_version"),
+    (m.FlowControls, "delete"),  # told in full, a new flow's too: `_deletes`
 }
 
 # What each setting is called, by its name; `OWN_LABELS` where one name means two things.
@@ -219,6 +220,7 @@ LABELS: dict[str, str] = {
     "inputs": "inputs",
     "integration": "connector",
     "items": "questions",
+    "junk": "moving to Junk",
     "k": "approvals needed",
     "keep_versions": "keeps old versions",
     "key": "key",
@@ -378,6 +380,8 @@ OWN_LABELS: dict[tuple[type[BaseModel], str], str] = {
     (m.ArchiveControl, "when"): "only cases where",
     (m.ArchiveControl, "open"): "cases still running too",
     (m.RestoreControl, "who"): "allowed to",
+    (m.JunkControl, "who"): "allowed to",
+    (m.DeleteControl, "who"): "allowed to",
     (m.RestoreControl, "when"): "only cases where",
     (m.StartCase, "wait"): "waits until it ends",
     (m.Kpi, "scope"): "whose cases it counts",
@@ -430,6 +434,7 @@ UNSET_IS: dict[tuple[type[BaseModel], str], Any] = {
     (m.Org, "locale"): m.DEFAULT_LOCALE,
     (m.WorkflowV1, "kpi_scope"): "viewer",
     (m.Flow, "reassign"): m.ReassignPolicy(),
+    (m.Flow, "controls"): m.FlowControls(),  # so the first ones are told one by one
 }
 """What an unset setting stands for: setting it to just that is no change."""
 UNSET_WORDS: dict[tuple[type[BaseModel], str], str] = {
@@ -989,6 +994,29 @@ def _packed(subject: str, parts: Sequence[str]) -> Iterator[str]:
     yield subject + line
 
 
+def _deletes(a: Doc, b: Doc) -> Iterator[str]:
+    """Who may delete a case for good (issue 556), which can't be undone: told in full, for a new
+    flow too, where every other setting is only part of "added"."""
+    for key, thing in b.things.items():
+        if not isinstance(thing.value, m.Flow):
+            continue
+        twin = a.things.get(key)
+        was, now = (
+            t.value.controls.delete if t and t.value.controls else None for t in (twin, thing)
+        )
+        if was == now:
+            continue
+        subject = f"{_call(b, thing)}: "
+        if now is None:
+            yield f"{subject}nobody may delete its cases for good any more"
+            continue
+        parts = [
+            f"cases can be deleted for good, by {who}" for who in Words(b).items("who", now.who)
+        ]
+        parts.append("another one of them must agree each time")
+        yield from _packed(subject, parts)
+
+
 def compare(old: m.WorkflowV1, new: m.WorkflowV1) -> dict[GroupKey, list[str]]:
     """Every change between two documents, by group, uncut."""
     a, b = _read(old), _read(new)
@@ -998,6 +1026,7 @@ def compare(old: m.WorkflowV1, new: m.WorkflowV1) -> dict[GroupKey, list[str]]:
         *_came(a, [k for k in a.things if k not in b.things], "removed"),
     ):
         out[group].append(line)
+    out["people"][:0] = _deletes(a, b)  # first, so a long list never cuts them
     c = _Compare(a, b)
     c.model(old, new, "flow", "", lambda g, s: out[g].append(_title(s)))
     order = {k: i for i, k in enumerate(dict.fromkeys(KINDS.values()))}

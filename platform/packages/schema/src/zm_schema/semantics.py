@@ -1648,6 +1648,9 @@ def semantic_errors(
                 check_rule(control.when, at, set(doc.fields), set())
         if controls and controls.restore and not (controls.restore.who or controls.restore.admins):
             err(join(fp, "controls.restore.who"), "name who may bring an archived case back")
+        if controls and controls.junk and not (controls.junk.who or controls.junk.admins):
+            # the same people take it out again (issue 556)
+            err(join(fp, "controls.junk.who"), "name who may move a case to Junk")
 
     def check_broadcasts(flow: Flow, fp: str, own: set[str], start_fields: set[str]) -> None:
         """Issue 248: a broadcast's step opens at any moment its stage runs, in a sequence of its
@@ -1727,6 +1730,8 @@ def semantic_errors(
                 ("close", flow.controls.close if flow.controls else None),
                 ("archive", flow.controls.archive if flow.controls else None),
                 ("restore", flow.controls.restore if flow.controls else None),
+                ("junk", flow.controls.junk if flow.controls else None),
+                ("delete", flow.controls.delete if flow.controls else None),
             ):
                 for wi, perf in enumerate(control.who if control else []):
                     check_performer(perf, join(fp, "controls", kind, "who", wi))

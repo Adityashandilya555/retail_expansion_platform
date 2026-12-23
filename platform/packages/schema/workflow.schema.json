@@ -1295,6 +1295,32 @@
       "title": "Decision",
       "type": "object"
     },
+    "DeleteControl": {
+      "additionalProperties": false,
+      "description": "Who may delete a case in Junk for good, with all its data (issue 556). It can't be undone, so\none of them asks and another agrees, each time. Unset: nobody, client admins included.",
+      "properties": {
+        "who": {
+          "description": "A role's holders (never whoever covers for them), or a department level: that level alone,\nunless `or_above`. Client admins only if named here.",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "who"
+      ],
+      "title": "DeleteControl",
+      "type": "object"
+    },
     "Department": {
       "additionalProperties": false,
       "properties": {
@@ -2553,6 +2579,30 @@
           ],
           "default": null,
           "description": "Read from the live release for every case. Unset: client admins."
+        },
+        "junk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JunkControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Read from the live release for every case. Unset: client admins."
+        },
+        "delete": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeleteControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Read from the live release for every case. Unset: nobody may delete a case for good."
         }
       },
       "title": "FlowControls",
@@ -2994,6 +3044,36 @@
         "integration"
       ],
       "title": "IntegrationStep",
+      "type": "object"
+    },
+    "JunkControl": {
+      "additionalProperties": false,
+      "description": "Who may move an archived case to Junk (issue 556). Nothing is deleted by it.",
+      "properties": {
+        "who": {
+          "default": [],
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              },
+              {
+                "$ref": "#/$defs/InitiatorPerformer"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "admins": {
+          "default": true,
+          "description": "Client admins may too.",
+          "type": "boolean"
+        }
+      },
+      "title": "JunkControl",
       "type": "object"
     },
     "Kpi": {

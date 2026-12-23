@@ -869,6 +869,7 @@ export interface paths {
          * Update User
          * @description New memberships and/or status, then the Operaton mirror. If Operaton fails (502) the change
          *     is kept, and the reconciler finishes the mirror (`users.resync`), as does sending it again.
+         *     403 for a change that lets the client admin themselves delete cases for good (issue 556).
          */
         patch: operations["update_user_app_admin_users__user_id__patch"];
         trace?: never;
@@ -1286,6 +1287,93 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/cases/{code}/junk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Junk
+         * @description Move an archived case to Junk, with a reason; nothing is deleted. 403 unless the live
+         *     release's `controls.junk` admits the user (unset: client admins), 409 unless archived.
+         */
+        post: operations["post_junk_app_cases__code__junk_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/junk/agree": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Agree
+         * @description Agree to a deletion someone else asked for: it begins. 403 for the one who asked.
+         */
+        post: operations["post_agree_app_cases__code__junk_agree_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/junk/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Delete Preview
+         * @description What deleting the case would remove, and its linked cases; changes nothing.
+         */
+        get: operations["get_delete_preview_app_cases__code__junk_delete_get"];
+        put?: never;
+        /**
+         * Post Delete
+         * @description Delete a case in Junk for good, with all its data: it can't be undone. 403 unless the live
+         *     release's `controls.delete` names the user (unset: nobody), 422 unless `code` is the case's
+         *     own. Where a second person must agree, this only asks.
+         */
+        post: operations["post_delete_app_cases__code__junk_delete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/junk/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Take Out
+         * @description Take a case out of Junk, back to the Archive; a deletion someone asked for lapses.
+         */
+        post: operations["post_take_out_app_cases__code__junk_restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/cases/{code}/repair": {
         parameters: {
             query?: never;
@@ -1523,6 +1611,48 @@ export interface paths {
          *     `attachment=true`, as a download under the file's name.
          */
         get: operations["download_file_app_files__file_id__download_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/junk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Junk
+         * @description The cases in Junk the user may see, last moved first, and what the user may do with each, at
+         *     most 500: `before` (the last one's `junked_at`) gives the next ones.
+         */
+        get: operations["get_junk_app_junk_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/junk/deleted": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Deleted
+         * @description The cases being deleted for good, and one line for each that was: code, flow, who, when and
+         *     why, at most the last 500. A client admin sees all, others those they deleted or agreed to.
+         */
+        get: operations["get_deleted_app_junk_deleted_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4335,6 +4465,11 @@ export interface components {
             /** Label */
             label: string;
         };
+        /** AgreeIn */
+        AgreeIn: {
+            /** Code */
+            code: string;
+        };
         /** AllOf */
         AllOf: {
             /** All */
@@ -4444,6 +4579,11 @@ export interface components {
              * @description Null: archived by itself, some days after it ended.
              */
             by_name: string | null;
+            /**
+             * Can Junk
+             * @description The user may move it to Junk (issue 556).
+             */
+            can_junk: boolean;
             /** Can Restore */
             can_restore: boolean;
             /** Code */
@@ -4521,16 +4661,6 @@ export interface components {
              *     again.
              */
             unanswered: boolean;
-        };
-        /**
-         * AskedOut
-         * @description A field asked of the moving sites as missing details once they moved (issue 424).
-         */
-        AskedOut: {
-            /** Label */
-            label: string;
-            /** Sites */
-            sites: string[];
         };
         /**
          * AssistantOut
@@ -4972,6 +5102,12 @@ export interface components {
              * @description Committed submissions, oldest first.
              */
             history: components["schemas"]["DecisionOut"][];
+            /**
+             * Junked
+             * @description It is in Junk (issue 556): it has to be taken out before it can be restored.
+             * @default false
+             */
+            junked: boolean;
             /**
              * Linked
              * @description The cases this case's steps opened, oldest first.
@@ -5957,10 +6093,69 @@ export interface components {
                 [key: string]: unknown;
             } | null;
         };
-        /** DeleteIn */
-        DeleteIn: {
-            /** Confirm */
-            confirm: string;
+        /** DeleteOut */
+        DeleteOut: {
+            /** Code */
+            code: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "asked" | "deleting";
+        };
+        /** DeletePreview */
+        DeletePreview: {
+            /**
+             * Children
+             * @description The cases its own steps opened: they are not deleted.
+             */
+            children: string[];
+            /** Comments */
+            comments: number;
+            /**
+             * Files
+             * @description Every version.
+             */
+            files: number;
+            /**
+             * Hidden Children
+             * @description More of them, that the user can't see.
+             */
+            hidden_children: number;
+            /** @description The case whose step opened this one. */
+            parent: components["schemas"]["LinkedOut"] | null;
+            /**
+             * Steps
+             * @description Steps done, the start form included.
+             */
+            steps: number;
+        };
+        /** DeletedOut */
+        DeletedOut: {
+            /** Agreed By Name */
+            agreed_by_name: string | null;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /**
+             * By Name
+             * @description Null: someone who is gone.
+             */
+            by_name: string | null;
+            /** Code */
+            code: string;
+            /** Flow */
+            flow: string;
+            /** Reason */
+            reason: string;
+            /**
+             * State
+             * @description `deleting`: being deleted; it goes on until everything is gone.
+             * @enum {string}
+             */
+            state: "deleting" | "done";
         };
         /** DeliveryOut */
         DeliveryOut: {
@@ -6365,7 +6560,7 @@ export interface components {
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -7028,6 +7223,59 @@ export interface components {
             unassigned: boolean;
         };
         JsonValue: unknown;
+        /** JunkIn */
+        JunkIn: {
+            /**
+             * Reason
+             * @description Shown in Junk and in the case's activity.
+             */
+            reason: string;
+        };
+        /** JunkOut */
+        JunkOut: {
+            /** Code */
+            code: string;
+            /** Junked */
+            junked: boolean;
+        };
+        /** JunkedOut */
+        JunkedOut: {
+            /** @description A deletion that waits for someone else to agree. */
+            asked: components["schemas"]["zm_api__junk__AskedOut"] | null;
+            /** By Name */
+            by_name: string | null;
+            /**
+             * Can Agree
+             * @description Someone else has asked, and the user may agree: `POST /junk/agree`.
+             */
+            can_agree: boolean;
+            /**
+             * Can Delete
+             * @description The flow names the user, and nobody has asked yet: `POST /junk/delete`.
+             */
+            can_delete: boolean;
+            /** Can Take Out */
+            can_take_out: boolean;
+            /** Code */
+            code: string;
+            /** Flow */
+            flow: string;
+            /**
+             * Junked At
+             * Format: date-time
+             */
+            junked_at: string;
+            /** Reason */
+            reason: string | null;
+            /**
+             * Status
+             * @description How it ended; `open`: it still ran, and is paused.
+             * @enum {string}
+             */
+            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
+            /** Title */
+            title: string;
+        };
         /** KeyChanges */
         KeyChanges: {
             /** Added */
@@ -7203,6 +7451,19 @@ export interface components {
              * @description The parent's step that opened the child.
              */
             step: string;
+        };
+        /** LinkedOut */
+        LinkedOut: {
+            /**
+             * Code
+             * @description Null: a case the user can't see.
+             */
+            code: string | null;
+            /**
+             * Waiting
+             * @description The parent waits for this case: it goes on, as when this one was withdrawn.
+             */
+            waiting: boolean;
         };
         /** ListOut */
         ListOut: {
@@ -8167,7 +8428,7 @@ export interface components {
         /** PreviewOut */
         PreviewOut: {
             /** Asked */
-            asked: components["schemas"]["AskedOut"][];
+            asked: components["schemas"]["zm_api__release_change__AskedOut"][];
             /** Counts */
             counts: {
                 [key: string]: number;
@@ -9479,6 +9740,11 @@ export interface components {
             /** Value */
             value: number | (number)[] | components["schemas"]["FieldRef"];
         };
+        /** TakeOutIn */
+        TakeOutIn: {
+            /** Reason */
+            reason?: string | null;
+        };
         /** TargetFlowOut */
         TargetFlowOut: {
             /** Flow */
@@ -10327,6 +10593,46 @@ export interface components {
             client_name: string;
             /** Theme */
             theme: string;
+        };
+        /** DeleteIn */
+        zm_api__clients__DeleteIn: {
+            /** Confirm */
+            confirm: string;
+        };
+        /** AskedOut */
+        zm_api__junk__AskedOut: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** By Name */
+            by_name: string | null;
+            /** Reason */
+            reason: string;
+        };
+        /** DeleteIn */
+        zm_api__junk__DeleteIn: {
+            /**
+             * Code
+             * @description The case's code, typed by the person.
+             */
+            code: string;
+            /**
+             * Reason
+             * @description Stays in the log for good: nothing personal.
+             */
+            reason: string;
+        };
+        /**
+         * AskedOut
+         * @description A field asked of the moving sites as missing details once they moved (issue 424).
+         */
+        zm_api__release_change__AskedOut: {
+            /** Label */
+            label: string;
+            /** Sites */
+            sites: string[];
         };
     };
     responses: never;
@@ -12627,6 +12933,177 @@ export interface operations {
             };
         };
     };
+    post_junk_app_cases__code__junk_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JunkIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JunkOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_agree_app_cases__code__junk_agree_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgreeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_delete_preview_app_cases__code__junk_delete_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletePreview"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_delete_app_cases__code__junk_delete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["zm_api__junk__DeleteIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeleteOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_take_out_app_cases__code__junk_restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TakeOutIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JunkOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     post_repair_app_cases__code__repair_post: {
         parameters: {
             query?: never;
@@ -12986,6 +13463,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SignedUrl"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_junk_app_junk_get: {
+        parameters: {
+            query?: {
+                before?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    /** @description `true`: there are older ones; ask again with `before`. */
+                    "X-Truncated"?: unknown;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JunkedOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_deleted_app_junk_deleted_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DeletedOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -15682,7 +16221,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DeleteIn"];
+                "application/json": components["schemas"]["zm_api__clients__DeleteIn"];
             };
         };
         responses: {

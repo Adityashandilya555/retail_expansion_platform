@@ -208,6 +208,7 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
     can_close: false,
     can_archive: false,
     can_restore: false,
+    junked: false,
     can_hold: false,
     start_rules: false,
     receivable: [],

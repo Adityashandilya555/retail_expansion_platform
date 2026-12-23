@@ -185,6 +185,27 @@ def controlled() -> dict[str, Any]:
     return doc
 
 
+def test_who_may_delete_a_case_for_good_is_always_told_in_full(controlled: dict[str, Any]) -> None:
+    """Issue 556: it can't be undone, so whoever publishes reads it, whatever else changed."""
+    name = "Flow “Matrix BD - Site lifecycle”"
+    bare = copy.deepcopy(controlled)
+    del bare["flows"][0]["controls"]
+    draft = copy.deepcopy(controlled)
+    who = [{"role": "coo"}, {"department": "legal", "level": 2, "or_above": True}]
+    draft["flows"][0]["controls"]["delete"] = {"who": who}
+    line = (
+        f"{name}: cases can be deleted for good, by the COO role; cases can be deleted for good, by"
+        " Legal L2 or above; another one of them must agree each time"
+    )
+    first = said(bare, draft)["people"]
+    assert first[0] == line and "withdraw" in first[1]
+    assert said(controlled, draft) == {"people": [line]}
+    new = draft_diff.groups(None, m.WorkflowV1.model_validate(draft))
+    assert next(g for g in new if g.key == "people").lines[0] == line
+    gone = f"{name}: nobody may delete its cases for good any more"
+    assert said(draft, controlled) == {"people": [gone]}
+
+
 def test_a_changed_withdraw_control_and_a_moved_role_show(controlled: dict[str, Any]) -> None:
     draft = copy.deepcopy(controlled)
     draft["org"]["roles"][0]["department"] = "legal"

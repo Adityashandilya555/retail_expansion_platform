@@ -17,7 +17,8 @@ const REPAIRS = { move: "Moved to", skip: "Skipped", reopen: "Reopened at", keep
 /** how a connector's step ended (issue 245) */
 const CONNECTOR = { done: "done", refused: "refused: sent back to a person", by_hand: "done by hand" } as const;
 
-const CONTROLS = { withdrawn: "Withdrawn", closed: "Closed", flow_changed: "Moved from", held: "Put on hold", resumed: "Resumed", archived: "Archived", restored: "Restored" } as const;
+const CONTROLS = { withdrawn: "Withdrawn", closed: "Closed", flow_changed: "Moved from", held: "Put on hold", resumed: "Resumed", archived: "Archived", restored: "Restored", junked: "Moved to Junk", unjunked: "Taken out of Junk" } as const;
+const isControl = (kind: string): kind is keyof typeof CONTROLS => kind in CONTROLS;
 
 /** "Changes" (S3-53): who changed which field and at which step, without values. */
 function Changes({ code }: { code: string }) {
@@ -68,8 +69,7 @@ export function CaseActivity({ ui, page }: BlockProps) {
     }
     // issue 220: withdraw, hold and resume, with the reason when one was given
     if (e.kind === "flow_changed") return `${CONTROLS[e.kind]} ${e.reason ?? "another flow"}`; // issue 526: "Old to New, Legal: why"
-    if (e.kind === "withdrawn" || e.kind === "closed" || e.kind === "held" || e.kind === "resumed" || e.kind === "archived" || e.kind === "restored")
-      return `${CONTROLS[e.kind]}${e.reason ? `: ${e.reason}` : ""}`;
+    if (isControl(e.kind)) return `${CONTROLS[e.kind]}${e.reason ? `: ${e.reason}` : ""}`;
     // issue 248: an escalation by hand (the step stays open) and a broadcast step
     if (e.kind === "escalated") return `${e.task_name ?? e.task} escalated to ${e.to_name ?? "the next level"}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
     // issue 367: the owner's choice on a move with changed decisions; a reopen reads as done only once the worker

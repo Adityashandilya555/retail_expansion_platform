@@ -344,6 +344,17 @@ SOLUTIONS: dict[str, Calls] = {
             },
         )
     ],
+    "68-flow-junk": [
+        (
+            "set_junk",
+            {
+                "flow": STORE,
+                "junk": None,
+                "delete": {"who": [who("bd", 2)]},
+                "owner_confirmed": True,
+            },
+        )
+    ],
     "47-forms-conditional-document": [
         batch(
             "Excise licence",

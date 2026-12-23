@@ -114,9 +114,10 @@ def test_a_write_on_an_archived_case_is_refused() -> None:
 
 
 def test_an_archived_case_holds_its_unique_value_while_the_rule_counts_it() -> None:
-    def counts(state: str, archived: bool, *counted: str) -> bool:
+    def counts(state: str, archived: bool, *counted: str, deleting: bool = False) -> bool:
         rule = Rule("r", "f", ("f",), "Site", ("name",), frozenset(counted), "text", "refuse")
-        row = SimpleNamespace(state=state, archived_at=NOW if archived else None)
+        gone = NOW if deleting else None
+        row = SimpleNamespace(state=state, archived_at=NOW if archived else None, deleting_at=gone)
         return uniques._counts(rule, row)
 
     every = ("open", "completed", "closed", "withdrawn", "archived")
@@ -124,6 +125,7 @@ def test_an_archived_case_holds_its_unique_value_while_the_rule_counts_it() -> N
     assert not counts("completed", True, *every[:-1])
     assert not counts("closed", True, "open", "archived")  # it held nothing before either
     assert counts("open", False, "open")
+    assert counts("open", True, "completed", "archived", deleting=True)  # until its row goes
 
 
 # --- KPIs ----------------------------------------------------------------------------------------

@@ -44,6 +44,8 @@ CASE_TABLES = (
     "case_links",
     "case_controls",
     "case_pauses",
+    "case_deletions",  # #556, its log lines too
+    "deleted_counts",
     "case_escalations",
     "case_broadcasts",
     "case_stage_imports",

@@ -580,6 +580,31 @@ class FlowArchivingIn(_Edit):
     """null: client admins."""
 
 
+class JunkRuleIn(_Args):
+    who: list[LevelPerformer | RolePerformer | InitiatorPerformer]
+    """Who may, besides client admins; [] = nobody else."""
+    admins: bool
+    """Client admins may too (the default)."""
+
+
+class DeleteRuleIn(_Args):
+    who: list[LevelPerformer | RolePerformer]
+    """Who may delete a case for good: a role's holders, or a department level (that level alone,
+    unless `or_above`). Client admins may not unless they are among them. One of them asks and
+    another agrees, each time, so at least two people have to hold what you name."""
+
+
+class FlowJunkIn(_Edit):
+    flow: str
+    junk: JunkRuleIn | None
+    """Who may move an archived case to Junk and take it out; null: client admins."""
+    delete: DeleteRuleIn | None
+    """Who may delete a case in Junk for good; null: nobody, client admins included."""
+    owner_confirmed: bool
+    """True only once the owner, told that a deletion can't be undone, has said in this
+    conversation exactly who may delete. `delete` is refused without it."""
+
+
 class StartRuleIn(_Args):
     key: str
     """Unique in the flow: a letter, then letters, digits or `_`."""
@@ -2672,7 +2697,7 @@ def set_flow_controls(doc: Doc, a: FlowControlsIn) -> Patch:
     }
     if any(not c["who"] for c in value.values()):
         raise UnprocessableContent("Name who may: `who` needs an entry")
-    return _controls(doc, fi, value, ("archive", "restore"))
+    return _controls(doc, fi, value, ("archive", "restore", "junk", "delete"))
 
 
 def _controls(doc: Doc, fi: int, value: Doc, keep: Sequence[str]) -> Patch:
@@ -2693,7 +2718,26 @@ def set_archiving(doc: Doc, a: FlowArchivingIn) -> Patch:
         if rule is not None:
             dumped = rule.model_dump(by_alias=True)
             value[kind] = {k: v for k, v in dumped.items() if v is not None}
-    return _controls(doc, _flow(doc, a.flow), value, ("withdraw", "hold", "close"))
+    keep = ("withdraw", "hold", "close", "junk", "delete")
+    return _controls(doc, _flow(doc, a.flow), value, keep)
+
+
+def set_junk(doc: Doc, a: FlowJunkIn) -> Patch:
+    """The flow's `controls.junk` and `controls.delete` (issue 556), replaced; null = the
+    default, which for `delete` is nobody."""
+    if a.delete is not None and not a.delete.who:
+        raise UnprocessableContent("Name who may delete: `who` needs an entry")
+    if a.delete is not None and not a.owner_confirmed:
+        raise UnprocessableContent(
+            "Deleting a case for good can't be undone: ask the owner to confirm exactly who may,"
+            " then send `owner_confirmed: true`"
+        )
+    value: Doc = {}
+    for kind, rule in (("junk", a.junk), ("delete", a.delete)):
+        if rule is not None:
+            value[kind] = {k: v for k, v in rule.model_dump().items() if v is not None}
+    keep = ("withdraw", "hold", "close", "archive", "restore")
+    return _controls(doc, _flow(doc, a.flow), value, keep)
 
 
 def set_unique(doc: Doc, a: UniqueIn) -> Patch:
@@ -5757,6 +5801,22 @@ TOOLS: dict[str, Tool] = {
         FlowArchivingIn,
         edit=set_archiving,
         summary=lambda a: f"Archiving of {a.flow}'s cases",
+        strict=False,
+    ),
+    "set_junk": Tool(
+        "Set who may move a flow's archived cases to Junk, and who may delete a case in Junk for"
+        " good. A deletion can't be undone: the case goes with its steps, files, comments and"
+        " history, and one line stays (its code, who, when, why). By default client admins move"
+        " cases to Junk and NOBODY deletes. Never set `delete` on your own account or as a guess:"
+        " tell the owner it can't be undone and that each deletion is asked for by one of those"
+        " named and agreed to by another, ask exactly who may, and set `owner_confirmed` only on"
+        " their clear answer. Nothing is ever deleted by itself. Both replace what the flow has.",
+        FlowJunkIn,
+        edit=set_junk,
+        summary=lambda a: (
+            f"Junk of {a.flow}'s cases: "
+            + ("nobody may delete for good" if a.delete is None else "who may DELETE FOR GOOD")
+        ),
         strict=False,
     ),
     "set_broadcasts": Tool(

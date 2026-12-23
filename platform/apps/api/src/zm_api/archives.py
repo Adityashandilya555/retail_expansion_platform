@@ -20,7 +20,7 @@ the queries that leave them out read `archived_at is null`.
 """
 
 import logging
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -51,8 +51,13 @@ from zm_schema.blocks import stage_steps, tasks_in
 
 _log = logging.getLogger(__name__)
 
-Kind = Literal["archive", "restore"]
-SAID = {"archive": "archive this case", "restore": "restore this case"}
+Kind = Literal["archive", "restore", "junk"]
+SAID = {
+    "archive": "archive this case",
+    "restore": "restore this case",
+    "junk": "move this case to Junk",
+}
+IN_JUNK = "The case is in Junk: take it out first"
 ONLY_ENDED = "Only a case that has ended can be archived here: close it first"
 CLOSING = "The case is closing: its clean-up is running"
 DORMANT = timedelta(days=3000)
@@ -74,6 +79,8 @@ class Actor:
     admin: bool
     levels: Mapping[str, int]
     roles: Collection[str]
+    held: Collection[str] = ()
+    """The roles that are their own, not those of someone they cover for (issue 556)."""
 
 
 def control(workflow: Mapping[str, Any], flow: str, kind: str) -> Mapping[str, Any]:
@@ -110,11 +117,13 @@ def may(
 
 def ever(rules: Iterable[tuple[str, Mapping[str, Any]]], who: Actor) -> bool:
     """Whether the Archive page has anything for the person: some flow (`every_rule`) lets them
-    archive or restore, if only the cases they started."""
+    archive, restore, move to Junk or delete (issue 556), if only the cases they started."""
+    from zm_api import junk  # which imports this module
+
     return any(
-        named(control(workflow, flow, kind), who, who.id)
+        junk.may_delete(workflow, flow, who)
+        or any(named(control(workflow, flow, kind), who, who.id) for kind in SAID)
         for flow, workflow in rules
-        for kind in SAID
     )
 
 
@@ -142,16 +151,23 @@ async def actor(conn: AsyncConnection, user_id: UUID, me: tasks.Person | None = 
     admin = await conn.execute(
         text("select is_client_admin from app.users where id = :u"), {"u": user_id}
     )
-    return Actor(user_id, bool(admin.scalar_one_or_none()), me.levels, me.roles)
+    held = await conn.execute(
+        text("select role from app.role_holders where user_id = :u"), {"u": user_id}
+    )
+    return Actor(
+        user_id,
+        bool(admin.scalar_one_or_none()),
+        me.levels,
+        me.roles,
+        frozenset(held.scalars()),
+    )
 
 
 # --- the case ------------------------------------------------------------------------------------
 
 
-async def _for(
-    ctx: ClientContext, user_id: UUID, kind: Kind, code: str
-) -> tuple[tasks.Case, Mapping[str, Any]]:
-    """The case and its flow's rule, for someone who may. Out of scope is 404 before any 403."""
+async def in_scope(ctx: ClientContext, user_id: UUID, code: str) -> tuple[tasks.Case, tasks.Person]:
+    """The case and the person; 404 when it isn't theirs to see."""
     async with ctx.db.connect() as conn:
         case = (await tasks._cases_by_code(conn, [code])).get(code)
         if case is None:
@@ -159,6 +175,14 @@ async def _for(
         me = await tasks.person(conn, user_id)
     if not await cases.visible(ctx, user_id, case, me.levels):
         raise NotFound("No such case")
+    return case, me
+
+
+async def _for(
+    ctx: ClientContext, user_id: UUID, kind: Kind, code: str
+) -> tuple[tasks.Case, Mapping[str, Any]]:
+    """The case and its flow's rule, for someone who may. Out of scope is 404 before any 403."""
+    case, me = await in_scope(ctx, user_id, code)
     async with ctx.db.connect() as conn:
         return case, await allowed(conn, user_id, kind, case, me)
 
@@ -318,6 +342,8 @@ async def restore_case(
             case = await endings.locked(conn, code)
             if case.archived_at is None:
                 raise Conflict("The case isn't archived")
+            if case.junked_at is not None:
+                raise Conflict(IN_JUNK)
             if by is not None:
                 await allowed(conn, by, "restore", case)
             status = await uniques.ending(conn, case.id)
@@ -584,26 +610,29 @@ async def _ended(
 
 @dataclass(frozen=True)
 class Record:
-    """The case's last archiving."""
+    """The case's last archiving, or move to Junk (issue 556)."""
 
     at: datetime
     by_name: str | None
     reason: str | None
 
 
-async def records(conn: AsyncConnection, codes: Collection[str]) -> dict[str, Record]:
-    """Who archived each of the archived cases, when and why, by code."""
+async def records(
+    conn: AsyncConnection, codes: Collection[str], kind: Literal["archive", "junk"] = "archive"
+) -> dict[str, Record]:
+    """Who archived each of the archived cases (or moved it to Junk), when and why, by code."""
+    at = "c.archived_at" if kind == "archive" else "c.junked_at"
     rows = await conn.execute(
         text(
-            "select distinct on (c.id) c.code, c.archived_at, u.name, r.reason from app.cases c"
-            " join app.case_controls r on r.case_id = c.id and r.action = 'archive'"
+            f"select distinct on (c.id) c.code, {at} as at, u.name, r.reason from app.cases c"
+            " join app.case_controls r on r.case_id = c.id and r.action = :kind"
             " left join app.users u on u.id = r.by_user"
-            " where c.archived_at is not null and c.code = any(:codes)"
+            f" where {at} is not null and c.code = any(:codes)"
             " order by c.id, r.at desc, r.id desc"
         ),
-        {"codes": sorted(codes)},
+        {"codes": sorted(codes), "kind": kind},
     )
-    return {r.code: Record(r.archived_at, r.name, r.reason) for r in rows}
+    return {r.code: Record(r.at, r.name, r.reason) for r in rows}
 
 
 class ArchivedOut(BaseModel):
@@ -619,39 +648,56 @@ class ArchivedOut(BaseModel):
     """Null: archived by itself, some days after it ended."""
     reason: str | None
     can_restore: bool
+    can_junk: bool
+    """The user may move it to Junk (issue 556)."""
+
+
+async def reach(
+    conn: AsyncConnection,
+    before: datetime | None,
+    allows: Callable[[Mapping[str, Any], Any], bool],
+    *,
+    junked: bool = False,
+) -> dict[str, tuple[Any, Mapping[str, Any]]]:
+    """The archived cases (`junked`: those in Junk) that `allows` says are theirs, by code, each
+    with the workflow whose rules count. Asked before the list's cap, or cases they may not touch
+    could fill it. `before`: only those moved there earlier, for the next page."""
+    live = await releases.active_release(conn)
+    if live is None:
+        return {}
+    at = "junked_at" if junked else "archived_at"
+    rows = (
+        await conn.execute(
+            text(
+                "select id, code, flow_key, release_version, created_by from app.cases"
+                " where archived_at is not null and (junked_at is not null) = :junked"
+                f" and deleting_at is null and (cast(:b as timestamptz) is null or {at} < :b)"
+            ),
+            {"junked": junked, "b": before},
+        )
+    ).all()
+    own = await tasks._workflows(conn, {c.release_version for c in rows})
+    ruled = [
+        (c, endings.rules_from(live.workflow, own[c.release_version], c.flow_key)) for c in rows
+    ]
+    return {c.code: (c, rules) for c, rules in ruled if allows(rules, c)}
 
 
 async def listed(
     ctx: ClientContext, user_id: UUID, before: datetime | None = None
 ) -> tuple[list[ArchivedOut], bool]:
     """The archived cases in the user's scope, last archived first, of the flows whose cases they
-    may archive or restore; and whether there are more than the list's cap. `before`: only those
-    archived earlier, for the next page."""
+    may archive, restore or move to Junk; and whether there are more than the list's cap. `before`:
+    only those archived earlier, for the next page."""
     async with ctx.db.connect() as conn:
         who = await actor(conn, user_id)
-        live = await releases.active_release(conn)
-        if live is None or not ever(await every_rule(conn, live.workflow), who):
-            return [], False
-        # who may comes before the cap, or cases they may not touch could fill it
-        away = await conn.execute(
-            text(
-                "select id, code, flow_key, release_version, created_by from app.cases"
-                " where archived_at is not null"
-                " and (cast(:b as timestamptz) is null or archived_at < :b)"
+        theirs = await reach(
+            conn,
+            before,
+            lambda rules, c: any(
+                named(control(rules, c.flow_key, k), who, c.created_by) for k in SAID
             ),
-            {"b": before},
         )
-        theirs = {r.code: r for r in away}
-        own = await tasks._workflows(conn, {c.release_version for c in theirs.values()})
-
-    def rules(c: Any) -> Mapping[str, Any]:
-        return endings.rules_from(live.workflow, own[c.release_version], c.flow_key)
-
-    theirs = {
-        code: c
-        for code, c in theirs.items()
-        if any(named(control(rules(c), c.flow_key, k), who, c.created_by) for k in SAID)
-    }
     if not theirs:
         return [], False
     rows, more = await cases.list_cases(ctx, user_id, archived=True, among=theirs)
@@ -659,10 +705,10 @@ async def listed(
     async with ctx.db.connect() as conn:
         found = await records(conn, [r.code for r in rows])
         for r in rows:
-            case, record = theirs[r.code], found.get(r.code)
+            (case, rules), record = theirs[r.code], found.get(r.code)
             if record is None:  # restored meanwhile
                 continue
-            rule = control(rules(case), r.flow, "restore")
+            rule = control(rules, r.flow, "restore")
             values = await uniques._current(conn, case.id) if rule.get("when") else {}
             out.append(
                 ArchivedOut(
@@ -673,7 +719,8 @@ async def listed(
                     archived_at=record.at,
                     by_name=record.by_name,
                     reason=record.reason,
-                    can_restore=may(rules(case), r.flow, "restore", who, case.created_by, values),
+                    can_restore=may(rules, r.flow, "restore", who, case.created_by, values),
+                    can_junk=may(rules, r.flow, "junk", who, case.created_by, values),
                 )
             )
     return out, more

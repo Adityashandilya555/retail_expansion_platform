@@ -45,6 +45,8 @@ class Release:
     """Flow key → who may close a case (#526), for the flows that say: here as `unique` is."""
     archive: dict[str, Any] = field(default_factory=dict)
     """Flow key → its archive and restore settings (#555), for the flows that have any: the same."""
+    junk: dict[str, Any] = field(default_factory=dict)
+    """Flow key → who may move a case to Junk and delete it for good (#556): the same."""
 
     def canonical(self) -> dict[str, Any]:
         return {
@@ -58,6 +60,7 @@ class Release:
             **({"unique": self.unique} if self.unique else {}),
             **({"close": self.close} if self.close else {}),
             **({"archive": self.archive} if self.archive else {}),
+            **({"junk": self.junk} if self.junk else {}),
         }
 
     def digest(self) -> str:

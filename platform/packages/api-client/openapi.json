@@ -174,6 +174,19 @@
         "title": "AddSelectOption",
         "type": "object"
       },
+      "AgreeIn": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "AgreeIn",
+        "type": "object"
+      },
       "AllOf": {
         "additionalProperties": false,
         "properties": {
@@ -554,6 +567,11 @@
             "description": "Null: archived by itself, some days after it ended.",
             "title": "By Name"
           },
+          "can_junk": {
+            "description": "The user may move it to Junk (issue 556).",
+            "title": "Can Junk",
+            "type": "boolean"
+          },
           "can_restore": {
             "title": "Can Restore",
             "type": "boolean"
@@ -602,7 +620,8 @@
           "archived_at",
           "by_name",
           "reason",
-          "can_restore"
+          "can_restore",
+          "can_junk"
         ],
         "title": "ArchivedOut",
         "type": "object"
@@ -732,28 +751,6 @@
           "unanswered"
         ],
         "title": "Asked",
-        "type": "object"
-      },
-      "AskedOut": {
-        "description": "A field asked of the moving sites as missing details once they moved (issue 424).",
-        "properties": {
-          "label": {
-            "title": "Label",
-            "type": "string"
-          },
-          "sites": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Sites",
-            "type": "array"
-          }
-        },
-        "required": [
-          "label",
-          "sites"
-        ],
-        "title": "AskedOut",
         "type": "object"
       },
       "AssistantOut": {
@@ -1661,6 +1658,12 @@
             },
             "title": "History",
             "type": "array"
+          },
+          "junked": {
+            "default": false,
+            "description": "It is in Junk (issue 556): it has to be taken out before it can be restored.",
+            "title": "Junked",
+            "type": "boolean"
           },
           "linked": {
             "default": [],
@@ -4024,17 +4027,142 @@
         "title": "DelegationOut",
         "type": "object"
       },
-      "DeleteIn": {
+      "DeleteOut": {
         "properties": {
-          "confirm": {
-            "title": "Confirm",
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "asked",
+              "deleting"
+            ],
+            "title": "State",
             "type": "string"
           }
         },
         "required": [
-          "confirm"
+          "code",
+          "state"
         ],
-        "title": "DeleteIn",
+        "title": "DeleteOut",
+        "type": "object"
+      },
+      "DeletePreview": {
+        "properties": {
+          "children": {
+            "description": "The cases its own steps opened: they are not deleted.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Children",
+            "type": "array"
+          },
+          "comments": {
+            "title": "Comments",
+            "type": "integer"
+          },
+          "files": {
+            "description": "Every version.",
+            "title": "Files",
+            "type": "integer"
+          },
+          "hidden_children": {
+            "description": "More of them, that the user can't see.",
+            "title": "Hidden Children",
+            "type": "integer"
+          },
+          "parent": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LinkedOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The case whose step opened this one."
+          },
+          "steps": {
+            "description": "Steps done, the start form included.",
+            "title": "Steps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "steps",
+          "files",
+          "comments",
+          "parent",
+          "children",
+          "hidden_children"
+        ],
+        "title": "DeletePreview",
+        "type": "object"
+      },
+      "DeletedOut": {
+        "properties": {
+          "agreed_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agreed By Name"
+          },
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: someone who is gone.",
+            "title": "By Name"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "state": {
+            "description": "`deleting`: being deleted; it goes on until everything is gone.",
+            "enum": [
+              "deleting",
+              "done"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "flow",
+          "state",
+          "at",
+          "by_name",
+          "agreed_by_name",
+          "reason"
+        ],
+        "title": "DeletedOut",
         "type": "object"
       },
       "DeliveryOut": {
@@ -5038,6 +5166,8 @@
               "flow_changed",
               "archived",
               "restored",
+              "junked",
+              "unjunked",
               "held",
               "resumed",
               "escalated",
@@ -6743,6 +6873,135 @@
         "type": "object"
       },
       "JsonValue": {},
+      "JunkIn": {
+        "properties": {
+          "reason": {
+            "description": "Shown in Junk and in the case's activity.",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "JunkIn",
+        "type": "object"
+      },
+      "JunkOut": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "junked": {
+            "title": "Junked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "junked"
+        ],
+        "title": "JunkOut",
+        "type": "object"
+      },
+      "JunkedOut": {
+        "properties": {
+          "asked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/zm_api__junk__AskedOut"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A deletion that waits for someone else to agree."
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "can_agree": {
+            "description": "Someone else has asked, and the user may agree: `POST /junk/agree`.",
+            "title": "Can Agree",
+            "type": "boolean"
+          },
+          "can_delete": {
+            "description": "The flow names the user, and nobody has asked yet: `POST /junk/delete`.",
+            "title": "Can Delete",
+            "type": "boolean"
+          },
+          "can_take_out": {
+            "title": "Can Take Out",
+            "type": "boolean"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "junked_at": {
+            "format": "date-time",
+            "title": "Junked At",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "description": "How it ended; `open`: it still ran, and is paused.",
+            "enum": [
+              "open",
+              "closing",
+              "completed",
+              "closed",
+              "withdrawn"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "flow",
+          "title",
+          "status",
+          "junked_at",
+          "by_name",
+          "reason",
+          "can_take_out",
+          "can_delete",
+          "can_agree",
+          "asked"
+        ],
+        "title": "JunkedOut",
+        "type": "object"
+      },
       "KeyChanges": {
         "properties": {
           "added": {
@@ -7092,6 +7351,33 @@
           "step"
         ],
         "title": "LinkedCase",
+        "type": "object"
+      },
+      "LinkedOut": {
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: a case the user can't see.",
+            "title": "Code"
+          },
+          "waiting": {
+            "description": "The parent waits for this case: it goes on, as when this one was withdrawn.",
+            "title": "Waiting",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "code",
+          "waiting"
+        ],
+        "title": "LinkedOut",
         "type": "object"
       },
       "ListOut": {
@@ -9434,7 +9720,7 @@
         "properties": {
           "asked": {
             "items": {
-              "$ref": "#/components/schemas/AskedOut"
+              "$ref": "#/components/schemas/zm_api__release_change__AskedOut"
             },
             "title": "Asked",
             "type": "array"
@@ -12551,6 +12837,25 @@
         "title": "SumCondition",
         "type": "object"
       },
+      "TakeOutIn": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "TakeOutIn",
+        "type": "object"
+      },
       "TargetFlowOut": {
         "properties": {
           "flow": {
@@ -14640,6 +14945,94 @@
           "brand"
         ],
         "title": "WorkspaceOut",
+        "type": "object"
+      },
+      "zm_api__clients__DeleteIn": {
+        "properties": {
+          "confirm": {
+            "title": "Confirm",
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirm"
+        ],
+        "title": "DeleteIn",
+        "type": "object"
+      },
+      "zm_api__junk__AskedOut": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By Name"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "by_name",
+          "at",
+          "reason"
+        ],
+        "title": "AskedOut",
+        "type": "object"
+      },
+      "zm_api__junk__DeleteIn": {
+        "properties": {
+          "code": {
+            "description": "The case's code, typed by the person.",
+            "title": "Code",
+            "type": "string"
+          },
+          "reason": {
+            "description": "Stays in the log for good: nothing personal.",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "code"
+        ],
+        "title": "DeleteIn",
+        "type": "object"
+      },
+      "zm_api__release_change__AskedOut": {
+        "description": "A field asked of the moving sites as missing details once they moved (issue 424).",
+        "properties": {
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "sites": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Sites",
+            "type": "array"
+          }
+        },
+        "required": [
+          "label",
+          "sites"
+        ],
+        "title": "AskedOut",
         "type": "object"
       }
     }
@@ -16783,7 +17176,7 @@
     },
     "/app/admin/users/{user_id}": {
       "patch": {
-        "description": "New memberships and/or status, then the Operaton mirror. If Operaton fails (502) the change\nis kept, and the reconciler finishes the mirror (`users.resync`), as does sending it again.",
+        "description": "New memberships and/or status, then the Operaton mirror. If Operaton fails (502) the change\nis kept, and the reconciler finishes the mirror (`users.resync`), as does sending it again.\n403 for a change that lets the client admin themselves delete cases for good (issue 556).",
         "operationId": "update_user_app_admin_users__user_id__patch",
         "parameters": [
           {
@@ -17995,6 +18388,259 @@
         ]
       }
     },
+    "/app/cases/{code}/junk": {
+      "post": {
+        "description": "Move an archived case to Junk, with a reason; nothing is deleted. 403 unless the live\nrelease's `controls.junk` admits the user (unset: client admins), 409 unless archived.",
+        "operationId": "post_junk_app_cases__code__junk_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JunkIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JunkOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Junk",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/junk/agree": {
+      "post": {
+        "description": "Agree to a deletion someone else asked for: it begins. 403 for the one who asked.",
+        "operationId": "post_agree_app_cases__code__junk_agree_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AgreeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Agree",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/junk/delete": {
+      "get": {
+        "description": "What deleting the case would remove, and its linked cases; changes nothing.",
+        "operationId": "get_delete_preview_app_cases__code__junk_delete_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletePreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Delete Preview",
+        "tags": [
+          "app"
+        ]
+      },
+      "post": {
+        "description": "Delete a case in Junk for good, with all its data: it can't be undone. 403 unless the live\nrelease's `controls.delete` names the user (unset: nobody), 422 unless `code` is the case's\nown. Where a second person must agree, this only asks.",
+        "operationId": "post_delete_app_cases__code__junk_delete_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/zm_api__junk__DeleteIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Delete",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/junk/restore": {
+      "post": {
+        "description": "Take a case out of Junk, back to the Archive; a deletion someone asked for lapses.",
+        "operationId": "post_take_out_app_cases__code__junk_restore_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakeOutIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JunkOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Take Out",
+        "tags": [
+          "app"
+        ]
+      }
+    },
     "/app/cases/{code}/repair": {
       "post": {
         "description": "Move the case to a stage, skip a running stage or reopen a closed case, with a reason that\nthe case's activity shows. 422 with the engine's message when it refuses, and nothing is\nrecorded.",
@@ -18653,6 +19299,102 @@
           }
         },
         "summary": "Download File",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/junk": {
+      "get": {
+        "description": "The cases in Junk the user may see, last moved first, and what the user may do with each, at\nmost 500: `before` (the last one's `junked_at`) gives the next ones.",
+        "operationId": "get_junk_app_junk_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/JunkedOut"
+                  },
+                  "title": "Response Get Junk App Junk Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-Truncated": {
+                "description": "`true`: there are older ones; ask again with `before`."
+              }
+            }
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Junk",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/junk/deleted": {
+      "get": {
+        "description": "The cases being deleted for good, and one line for each that was: code, flow, who, when and\nwhy, at most the last 500. A client admin sees all, others those they deleted or agreed to.",
+        "operationId": "get_deleted_app_junk_deleted_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DeletedOut"
+                  },
+                  "title": "Response Get Deleted App Junk Deleted Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Deleted",
         "tags": [
           "app"
         ]
@@ -22842,7 +23584,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/DeleteIn"
+                "$ref": "#/components/schemas/zm_api__clients__DeleteIn"
               }
             }
           },

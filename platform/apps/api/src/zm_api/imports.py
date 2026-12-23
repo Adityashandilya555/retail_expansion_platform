@@ -442,6 +442,11 @@ def _value(
     return sheets.convert("number" if kind == "percent" else kind, cell)
 
 
+def ref_of(row: Mapping[str, Any], id_column: str | None) -> str | None:
+    """The row's ID in the sheet."""
+    return sheets.as_text(row.get(id_column or "")) or None
+
+
 def _mapping_errors(
     mapping: ImportMapping, headers: list[str], flow: list[Mapping[str, Any]], noun: str = "case"
 ) -> list[str]:
@@ -501,7 +506,7 @@ def plan_cases(
     out = []
     for i, row in enumerate(rows):
         n = i + 2
-        ref = sheets.as_text(row.get(mapping.id_column or "")) or None
+        ref = ref_of(row, mapping.id_column)
         p = Planned(RowPlan(row=n, ref=ref, action="import"))
         out.append(p)
         if ref is None:
@@ -1207,11 +1212,12 @@ async def _remove_instance(ctx: ClientContext, instance_id: str, code: str) -> N
                 pass
 
 
-async def _invite(ctx: ClientContext, p: Planned) -> UUID:
+async def _invite(ctx: ClientContext, p: Planned, by: UUID) -> UUID:
     m: Membership | None = p.values.get("membership")
     out = await people.invite(
         ctx,
         people.UserIn(email=p.values["email"], name=p.values["name"], memberships=[m] if m else []),
+        by=by,
     )
     return out.id
 
@@ -1260,7 +1266,7 @@ async def run_batch(ctx: ClientContext, uid: UUID, batch: Batch) -> ProgressOut:
             if batch.kind == "cases":
                 await start_imported(ctx, release, str(batch.target), importer, p, batch.id)
             elif batch.kind == "people":
-                await _invite(ctx, p)
+                await _invite(ctx, p, uid)
             else:
                 async with ctx.db.begin() as conn:
                     await conn.execute(
@@ -1364,6 +1370,12 @@ async def undo(ctx: ClientContext, batch: Batch, uid: UUID, *, samples: bool = F
                 {"c": [c.id for c in cases]},
             )
         ).scalar_one()
+        going = await conn.execute(
+            text("select 1 from app.cases where import_id = :i and deleting_at is not null"),
+            {"i": batch.id},
+        )
+        if going.first() is not None:  # issue 556: its row is what finds the rest of its data
+            raise Conflict("One of its cases is being deleted: try again once it is gone")
     if samples:
         for c in cases:
             try:
@@ -1376,7 +1388,10 @@ async def undo(ctx: ClientContext, batch: Batch, uid: UUID, *, samples: bool = F
         for c in cases:
             await _remove_instance(ctx, c.process_instance_id, c.code)
     async with ctx.db.begin() as conn:
-        await conn.execute(text("delete from app.cases where import_id = :i"), {"i": batch.id})
+        await conn.execute(
+            text("delete from app.cases where import_id = :i and deleting_at is null"),
+            {"i": batch.id},
+        )
         await conn.execute(  # a sample batch's list rows (#360); a sheet's sites import has none
             text("update app.list_rows set active = false where import_id = :i and active"),
             {"i": batch.id},

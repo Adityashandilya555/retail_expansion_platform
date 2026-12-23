@@ -73,6 +73,17 @@ class CaseSpan:
 
 
 @dataclass(frozen=True)
+class Counted:
+    """How many deleted cases first completed a stage in the quarter of an hour from `at`
+    (`app.deleted_counts`)."""
+
+    flow: str
+    stage: str
+    at: datetime
+    n: int
+
+
+@dataclass(frozen=True)
 class Facts:
     """Each case is named by its code, as the scope rules name it."""
 
@@ -80,6 +91,8 @@ class Facts:
     runs: Sequence[Run]
     pauses: Mapping[str, Sequence[Pause]] = field(default_factory=dict)
     """When a case stood still while it ran: in no duration, and never overdue for it."""
+    deleted: Sequence["Counted"] = ()
+    """What is kept of cases deleted for good (issue 556): in `count` only, over every case."""
 
     def kept(self, workflow: Mapping[str, Any]) -> "Facts":
         """Without the archived cases of the flows whose KPIs leave them out
@@ -89,11 +102,14 @@ class Facts:
             for f in workflow.get("flows", [])
             if not ((f.get("controls") or {}).get("archive") or {}).get("in_kpis", True)
         }
+        if not out:
+            return self
         gone = {c.case for c in self.cases if c.archived_at is not None and c.flow in out}
-        return self.only({c.case for c in self.cases} - gone) if gone else self
+        left = self.only({c.case for c in self.cases} - gone) if gone else self
+        return replace(left, deleted=[d for d in self.deleted if d.flow not in out])
 
     def only(self, codes: Collection[str]) -> "Facts":
-        """The facts of these cases only: a restricted scope's."""
+        """The facts of these cases only: a restricted scope's. A deleted case is nobody's."""
         return Facts(
             [c for c in self.cases if c.case in codes],
             [r for r in self.runs if r.case in codes],
@@ -219,6 +235,7 @@ class _Index:
     began: dict[tuple[str, str], datetime]
     """(case, stage) → when the stage first started (skips aside)."""
     pauses: Mapping[str, Sequence[Pause]] = field(default_factory=dict)
+    deleted: Sequence[Counted] = ()
 
     def ran(self, case: str, start: datetime, end: datetime) -> timedelta:
         """`start`..`end` without the time the case stood still."""
@@ -236,7 +253,8 @@ class _Index:
                 reached[k] = min(reached.get(k, r.ended_at), r.ended_at)
             if r.end_state != "skipped":
                 began[k] = min(began.get(k, r.started_at), r.started_at)
-        return cls(cases, runs, reached, began, facts.pauses)
+        deleted = [d for d in facts.deleted if flow in (None, d.flow)]
+        return cls(cases, runs, reached, began, facts.pauses, deleted)
 
 
 def _open_at(c: CaseSpan, t: datetime, pauses: Iterable[Pause] = ()) -> bool:
@@ -265,7 +283,8 @@ def measure(
     kind = kpi["type"]
     if kind == "count":  # a count from before S3-41 may name only `from`
         to = kpi.get("to") or kpi.get("from")
-        return sum(lo <= t < hi for (_, s), t in ix.reached.items() if s == to)
+        gone = sum(d.n for d in ix.deleted if d.stage == to and lo <= d.at < hi)
+        return gone + sum(lo <= t < hi for (_, s), t in ix.reached.items() if s == to)
     if kind == "duration":
         if not (kpi.get("from") and kpi.get("to")):
             return 0
@@ -410,7 +429,8 @@ def answer(
 ) -> list[Value]:
     """`compute` for one person: each KPI in the view `asked` (a pinned KPI in its own), over the
     cases of that view's cut (`cuts`: the codes per view; None: every case). Nothing of it is
-    kept: one person's figures never reach another."""
+    kept: one person's figures never reach another. A deleted case counts in the client's view
+    only, also beside someone who sees every case."""
     cut: dict[View, Facts] = {}
     out = []
     for k in kpis:
@@ -418,7 +438,7 @@ def answer(
         view = asked if asked in mine else mine[0]
         codes = None if view == "client" else cuts[view]
         if codes is None:
-            use = facts
+            use = facts if view == "client" else replace(facts, deleted=())
         else:
             use = cut.get(view) or cut.setdefault(view, facts.only(codes))
         [found] = compute(workflow, [k], use, now, range_, tz)
@@ -448,13 +468,17 @@ def visible(
 
 async def load_facts(conn: AsyncConnection) -> Facts:
     """Every stage run and case of the client, by case code, from the versioned warehouse
-    functions. shortcut: all of them (`since` -infinity): a pilot's few hundred cases are a few
-    thousand rows, read once per client per CACHE_SECONDS (`facts`)."""
+    functions, all as of one moment: a case whose deletion begins between two reads would else count
+    twice, here and in `deleted_counts`. `conn` has read nothing yet. shortcut: all of them (`since`
+    -infinity): a pilot's few hundred cases are a few thousand rows, read once per client per
+    CACHE_SECONDS (`facts`)."""
+    await conn.execute(text("set transaction isolation level repeatable read"))
     runs = (
         await conn.execute(
             text(
                 "select c.code, s.flow_key, s.stage, s.started_at, s.ended_at, s.end_state"
                 " from app.wh_v2_stages('-infinity') s join app.cases c on c.id = s.case_id"
+                " where c.deleting_at is null"
             )
         )
     ).all()
@@ -463,10 +487,13 @@ async def load_facts(conn: AsyncConnection) -> Facts:
             text(
                 "select c.code, v.flow_key, c.created_at, v.ended_at, c.archived_at"
                 " from app.wh_v1_cases('-infinity') v join app.cases c on c.id = v.case_id"
+                " where c.deleting_at is null"
             )
         )
     ).all()
+    kept = await conn.execute(text("select flow_key, stage, at, n from app.deleted_counts"))
     return Facts(
+        deleted=[Counted(r[0], r[1], r[2], r[3]) for r in kept],
         cases=[CaseSpan(r[0], r[1], r[2], r[3], r[4]) for r in spans],
         runs=[Run(r[0], r[1], r[2], r[3], r[4], r[5]) for r in runs],
         pauses=await pauses.by_code(conn),
