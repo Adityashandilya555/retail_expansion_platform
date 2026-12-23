@@ -859,6 +859,24 @@ test("People gives a role that sees by region the region its holder has it for, 
   expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own" }], roles: ["biz"], role_regions: { biz: "west" } }]);
 });
 
+test("People leaves out the region of a role that no longer sees by region, so the person can be saved", async () => {
+  const biz = { key: "biz", name: "Business admin", department: null, sees: { region_from: "zone" }, may: [], read_only: false };
+  const seen = adminApi({
+    "GET /app/admin/users": () => json([{ ...PRIYA, roles: ["biz", "cfo"], role_regions: { biz: "west", cfo: "west" } }]),
+    "GET /app/admin/people-settings": () => json({ regions: [{ key: "west", name: "West" }], uses_managers: false, without_manager: 0 }),
+    "GET /app/admin/roles": () => json([biz, { ...biz, key: "cfo", name: "CFO", sees: null }]),
+    [`PATCH /app/admin/users/${PRIYA.id}`]: () => json(PRIYA),
+  });
+  renderAt("/app/admin/people");
+  const user = userEvent.setup();
+  await user.click(await screen.findByText("Priya"));
+  const drawer = within(await screen.findByRole("dialog", { name: "Priya" }));
+  await drawer.findByLabelText("Business admin: region", {}, { timeout: 4000 });
+  await user.click(drawer.getByRole("button", { name: "Save" }));
+  await vi.waitFor(() => expect(seen.filter((r) => r.method === "PATCH")).toHaveLength(1));
+  expect(await bodies(seen, "PATCH")).toEqual([{ memberships: [{ department: "legal", level: 1, scope: "own" }], roles: ["biz", "cfo"], role_regions: { biz: "west" } }]);
+});
+
 test("without roles in the release, the person editor has no Roles field", async () => {
   adminApi({ "GET /app/admin/roles": () => json([]) });
   renderAt("/app/admin/people");

@@ -1684,6 +1684,31 @@ def test_remove_role_refused_while_used_names_the_uses(held: SimpleNamespace) ->
     assert [r["key"] for r in held.doc["org"]["roles"]] == ["cfo"]
 
 
+def test_a_role_is_an_approval_step_and_cant_be_removed_while_it_is(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 509: set_approval_chain takes `{role}` with a `when`; remove_role names the use."""
+    call(held, "add_role", ARGS["add_role"])
+    one = {"department": None, "level": None, "mode": "one", "of": 1, "k": 1, "when": None}
+    big = {"field": "ca_amount", "op": "gt", "value": 1000000}
+    steps = [
+        {**one, "department": "management", "level": 1, "approver": None},
+        {**one, "approver": {"role": "cfo"}, "when": big},
+    ]
+    args = {**ARGS["set_approval_chain"], "task_id": "fin_ca_entry", "chain": steps}
+    result = call(held, "set_approval_chain", args)
+    assert result["ok"], result
+    assert result["summary"] == (
+        "Approval of Enter CA code, KYC and amount: management L1 → the cfo role"
+        " when ca_amount is more than 1000000"
+    )
+    chain = task(held.doc, "fin_ca_entry")["approval"]["chain"]
+    assert chain[1] == {"approver": {"role": "cfo"}, "when": big}
+    removed = call(held, "remove_role", ARGS["remove_role"])
+    assert removed["ok"] is False
+    assert removed["summary"] == "Role 'cfo' is used by: approval of fin_ca_entry"
+
+
 def test_overview_lists_roles_and_their_uses(held: SimpleNamespace) -> None:
     assert call(held, "get_overview", {})["data"]["roles"] == []
     _cfo_signs(held)

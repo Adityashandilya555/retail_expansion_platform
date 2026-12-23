@@ -331,9 +331,9 @@ def _admits(view: View, seen: _Seen) -> bool:
     return sc == "department" and view.who.department in scope.reached(case.stages)
 
 
-def holdings(view: View) -> dict[str, str | None]:
+def holdings(view: View) -> scope.Holdings:
     """The persona's role (#510), held for the persona's region."""
-    return {view.who.role: view.who.region} if view.who.role else {}
+    return scope.holdings_of([(view.who.role, view.who.region)] if view.who.role else [])
 
 
 def _seen(view: View) -> list[_Seen]:

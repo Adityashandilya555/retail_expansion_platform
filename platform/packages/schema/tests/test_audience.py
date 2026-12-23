@@ -294,6 +294,15 @@ def test_a_read_only_role_does_nothing(minimal: dict[str, Any]) -> None:
     )
 
 
+def test_a_read_only_role_approves_nothing(minimal: dict[str, Any]) -> None:
+    with_roles(minimal)
+    task = minimal["flows"][0]["stages"][0]["tasks"][0]
+    task["approval"] = {"chain": [{"approver": {"role": "observer"}}]}
+    errors = {e.path: e.message for e in validate(minimal)}
+    [message] = [m for path, m in errors.items() if ".approval.chain[0]" in path]
+    assert message == "role 'observer' is read-only: its holders only look"
+
+
 def test_what_a_role_sees_is_checked(minimal: dict[str, Any]) -> None:
     with_roles(minimal)
     minimal["org"]["roles"][1]["sees"] = {"when": {"field": "nope", "op": "is_set"}}

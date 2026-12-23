@@ -143,8 +143,8 @@ class Member:
     admin: bool
     regions: dict[str, str] = dc_field(default_factory=dict)
     """Department → region (issue 256, opt-in)."""
-    holdings: dict[str, str | None] = dc_field(default_factory=dict)
-    """Role → the region they hold it for (#510)."""
+    holdings: scope.Holdings = dc_field(default_factory=dict)
+    """Role → the regions they hold it for (#510)."""
 
 
 @dataclass(frozen=True)
@@ -176,9 +176,10 @@ async def _directory(ctx: ClientContext, case: tasks.Case) -> Directory:
                 levels[r.department] = r.level
                 if r.region:
                     regions[r.department] = r.region
-        roles: dict[UUID, dict[str, str | None]] = {}
+        held: dict[UUID, list[tuple[str, str | None]]] = {}
         for r in await conn.execute(text("select user_id, role, region from app.role_holders")):
-            roles.setdefault(r.user_id, {})[r.role] = r.region
+            held.setdefault(r.user_id, []).append((r.role, r.region))
+        roles = {i: scope.holdings_of(rows) for i, rows in held.items()}
         took_part = await conn.execute(
             text(
                 "select created_by as u from app.cases where id = :c union select submitted_by"
@@ -249,7 +250,7 @@ async def _mentionable_ids(ctx: ClientContext, case: tasks.Case) -> dict[UUID, s
         if (
             sc == "all"
             or i in directory.involved
-            or (bool(values) and scope.role_admits(workflow, m.holdings, values))
+            or scope.role_admits(workflow, m.holdings, values)
             or str(i) in users
             or held
             or (

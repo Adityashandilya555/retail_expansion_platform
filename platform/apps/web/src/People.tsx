@@ -384,8 +384,11 @@ function EditPerson({
             void patch({
               memberships,
               ...(available.length > 0 ? { roles } : {}),
-              // only the held roles' regions: dropping a role drops its region
-              ...(regional.length > 0 ? { role_regions: Object.fromEntries(Object.entries(roleRegions).filter(([k]) => roles.includes(k))) } : {}),
+              // only the regions of held roles that see by region now: one a role had before a
+              // release changed that would be refused, with no field here to clear it
+              ...(regional.length > 0
+                ? { role_regions: Object.fromEntries(Object.entries(roleRegions).filter(([k]) => roles.includes(k) && regional.some((r) => r.key === k))) }
+                : {}),
               // only a change: leaving it out keeps the manager
               ...(manager !== (user.reports_to ?? null) ? { reports_to: manager } : {}),
             })

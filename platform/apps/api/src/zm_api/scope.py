@@ -48,8 +48,17 @@ def level_scopes(workflow: Mapping[str, Any], levels: Mapping[str, int]) -> dict
     return out
 
 
-Holdings = Mapping[str, str | None]
-"""Role key → the region the person holds it for (#510), or None."""
+Holdings = Mapping[str, frozenset[str]]
+"""Role key → the regions the person holds it for (#510): their own and those of whoever they
+cover today. Empty: held for no region, which is not every region."""
+
+
+def holdings_of(rows: Iterable[tuple[str, str | None]]) -> dict[str, frozenset[str]]:
+    """(role, region) rows as `Holdings`."""
+    out: dict[str, frozenset[str]] = {}
+    for role, region in rows:
+        out[role] = out.get(role, frozenset()) | ({region} if region else set())
+    return out
 
 
 def role_sees(workflow: Mapping[str, Any] | None, holdings: Holdings) -> dict[str, Any]:
@@ -124,8 +133,7 @@ def role_admits(
         if not isinstance(sees, Mapping):
             continue
         if "region_from" in sees:
-            region = holdings.get(key)
-            if region and values.get(sees["region_from"]) == region:
+            if values.get(sees["region_from"]) in holdings[key]:
                 return True
         elif "when" in sees:
             try:
@@ -159,21 +167,19 @@ class Viewer:
         return self.scope == "all" or code in self.seen
 
 
-async def holdings(conn: AsyncConnection, user_id: UUID) -> dict[str, str | None]:
-    """The roles the user holds, each with its region (#510), and those of everyone they cover
-    today (an out-of-office window, #232), as `tasks.person` reads their roles."""
+async def holdings(conn: AsyncConnection, user_id: UUID) -> dict[str, frozenset[str]]:
+    """The roles the user holds, each with its regions (#510), and those of everyone they cover
+    today (an out-of-office window, #232), as `tasks.person` reads their roles: East's Business
+    admin covering West's sees both."""
     rows = await conn.execute(
         text(
             "select role, region from app.role_holders where user_id = :u or user_id in"
             " (select user_id from app.away where cover = :u"
-            " and current_date between starts_on and ends_on) order by user_id = :u"
+            " and current_date between starts_on and ends_on)"
         ),
         {"u": user_id},
     )
-    out: dict[str, str | None] = {}
-    for r in rows:  # their own holding last, so its region wins over a covered one's
-        out[r.role] = r.region
-    return out
+    return holdings_of((r.role, r.region) for r in rows)
 
 
 async def user_scope(
@@ -198,21 +204,25 @@ async def granted(
     conn: AsyncConnection, workflow: Mapping[str, Any] | None, held: Holdings
 ) -> frozenset[str]:
     """The codes of the cases a held role's `sees` admits (#510), from each case's latest value
-    of just the fields the roles read: one query, none when no held role sees by fields."""
+    of just the fields the roles read: one query, none when no held role sees by fields. A case
+    with none of those values counts too: a condition may be that a field is empty."""
     reads = role_reads(workflow, held)
     if not reads:
         return frozenset()
     rows = await conn.execute(
         text(
-            "select distinct on (v.case_id, v.field) c.code, v.field, v.value"
-            " from app.case_values v join app.cases c on c.id = v.case_id"
-            " where v.field = any(:f) order by v.case_id, v.field, v.at desc, v.id desc"
+            "select c.code, v.field, v.value from app.cases c left join ("
+            "select distinct on (case_id, field) case_id, field, value from app.case_values"
+            " where field = any(:f) order by case_id, field, at desc, id desc"
+            ") v on v.case_id = c.id"
         ),
         {"f": sorted(reads)},
     )
     values: dict[str, dict[str, Any]] = {}
     for r in rows:
-        values.setdefault(r.code, {})[r.field] = r.value
+        mine = values.setdefault(r.code, {})
+        if r.field is not None:
+            mine[r.field] = r.value
     return frozenset(c for c, v in values.items() if role_admits(workflow, held, v))
 
 
