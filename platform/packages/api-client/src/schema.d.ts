@@ -5236,6 +5236,11 @@ export interface components {
         };
         /** DelegateIn */
         DelegateIn: {
+            /**
+             * Fields
+             * @description The form's fields I need from them (issue 554); none: any.
+             */
+            fields?: string[] | null;
             /** Reason */
             reason?: string | null;
             /**
@@ -5251,9 +5256,29 @@ export interface components {
              * @description The colleague asked.
              */
             by_name: string;
+            /**
+             * Fields
+             * @description The fields they were asked for (issue 554); null: any.
+             */
+            fields?: string[] | null;
+            /**
+             * Filled
+             * @description The labels of what they filled in.
+             * @default []
+             */
+            filled: string[];
+            /**
+             * Missing
+             * @description Once they answered: the labels of the fields the step still needs before its submit.
+             * @default []
+             */
+            missing: string[];
             /** Resolved At */
             resolved_at: string | null;
-            /** Values */
+            /**
+             * Values
+             * @description What they filled in; null until they answer.
+             */
             values: {
                 [key: string]: unknown;
             } | null;

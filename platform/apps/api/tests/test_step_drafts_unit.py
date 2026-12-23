@@ -310,17 +310,18 @@ def test_a_section_hidden_from_the_holder_is_neither_shown_nor_lost(world: World
 
 
 def test_a_colleagues_answer_goes_into_the_draft(world: World) -> None:
-    """What their form showed and they sent back empty is cleared; what it didn't show stays."""
+    """It may be part of the form (issue 554): a field they left out keeps what was saved, seen on
+    their form or not, and only what they changed is theirs."""
     world.save(ASHA, 0, note="n", amount=1, secret="s", bill=None)
     world.holder, world.owner, world.hidden[BINA] = BINA, ASHA, {"secret"}
 
-    async def answer(values: dict[str, Any]) -> None:
+    async def answer(values: dict[str, Any]) -> dict[str, Any]:
         view = await world.open_task(world.ctx, BINA, "t1")
-        await step_drafts.add_answer(world.db, view, BINA, values)  # type: ignore[arg-type]
+        return await step_drafts.add_answer(world.db, view, BINA, values)  # type: ignore[arg-type]
 
-    asyncio.run(answer({"amount": 2, "total": 4}))
+    assert asyncio.run(answer({"note": "n", "amount": 2, "total": 4})) == {"amount": 2}
     draft = world.db.drafts["t1"]
-    assert draft["values"] == {"note": None, "amount": 2, "secret": "s", "bill": None}
+    assert draft["values"] == {"note": "n", "amount": 2, "secret": "s", "bill": None}
     assert draft["saved"]["amount"]["by"] == str(BINA) and draft["version"] == 2
 
 

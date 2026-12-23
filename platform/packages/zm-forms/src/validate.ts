@@ -71,7 +71,7 @@ function toFieldError(e: ErrorObject): FieldError | null {
 
 /** Errors sorted by path (code points, like Python's `sorted`), one per path: the schema's, then the form rules' (issue 221), none
  * at a field its rule hides. `today`: the local date, for a date bound of `today` or an offset. */
-export function formErrors(schema: FormSchema, values: Record<string, unknown>, today: Date = new Date()): FieldError[] {
+export function formErrors(schema: FormSchema, values: Record<string, unknown>, today: Date = new Date(), partial = false): FieldError[] {
   const validate = ajv.compile(schema); // cached per schema object
   const hidden = hiddenFields(schema, values);
   const filled = fillTargets(schema);
@@ -86,7 +86,9 @@ export function formErrors(schema: FormSchema, values: Record<string, unknown>, 
     const path = `/${escape(field)}`;
     if (!byPath.has(path) && !serverFills({ path, message })) byPath.set(path, { path, message });
   }
-  return [...byPath.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  // a partial answer (issue 554): a field left empty is for whoever submits the step
+  const left = (f: FieldError) => partial && empty(values[unescape(f.path.split("/")[1] ?? "")]);
+  return [...byPath.values()].filter((f) => !left(f)).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
 /** The fields a lookup on this form fills from its pick (`x-zm-lookup.fills`, S3-56): the API copies the picked record's

@@ -28,6 +28,7 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
   const draft = t.draft ?? null;
   const holds = t.editable && t.task.assignee !== null;
   const waiting = draft !== null && !draft.visible; // saved answers taking the step opens: nothing to fill over them
+  const asked = holds && t.delegation?.resolved_at === null ? t.delegation : null; // I am the colleague
   const [state, setState] = useState("");
   const [saver] = useState(() => {
     const send = async (values: Record<string, unknown>, version: number): Promise<SaveResult> => {
@@ -62,6 +63,8 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
   }, [saver, saverRef]);
 
   const submit: ZmFormProps["onSubmit"] = async (values, extra) => {
+    // a colleague's answer leaves out what is empty (issue 554): what they cleared is saved as cleared first
+    if (asked && !(await saver.flush())) return;
     await saver.pause(true);
     const failed = () => void saver.pause(false); // still open: what they type next is saved again
     const errors = await onSubmit(values, extra).catch((e: unknown) => {
@@ -103,6 +106,8 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
         onChange={(values, before) => saver.change(values, before)}
         onSubmit={submit}
         approval={t.approval ? { reasons: t.approval.reasons } : undefined}
+        partial={asked ? { only: asked.fields } : undefined}
+        submitLabel={asked ? "Send your answer" : undefined}
       />
     </Stack>
   );

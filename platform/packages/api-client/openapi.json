@@ -3476,6 +3476,21 @@
       },
       "DelegateIn": {
         "properties": {
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The form's fields I need from them (issue 554); none: any.",
+            "title": "Fields"
+          },
           "reason": {
             "anyOf": [
               {
@@ -3506,6 +3521,39 @@
             "title": "By Name",
             "type": "string"
           },
+          "fields": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The fields they were asked for (issue 554); null: any.",
+            "title": "Fields"
+          },
+          "filled": {
+            "default": [],
+            "description": "The labels of what they filled in.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Filled",
+            "type": "array"
+          },
+          "missing": {
+            "default": [],
+            "description": "Once they answered: the labels of the fields the step still needs before its submit.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Missing",
+            "type": "array"
+          },
           "resolved_at": {
             "anyOf": [
               {
@@ -3528,6 +3576,7 @@
                 "type": "null"
               }
             ],
+            "description": "What they filled in; null until they answer.",
             "title": "Values"
           }
         },

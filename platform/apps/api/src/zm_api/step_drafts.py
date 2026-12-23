@@ -193,21 +193,36 @@ async def save(
     return await _shown(ctx, user_id, view, row)
 
 
+async def saved_values(conn: AsyncConnection, view: tasks.TaskView) -> dict[str, Any]:
+    """The answers saved so far on the step, those of its form."""
+    found = await _read(conn, view.task["id"])
+    if found is None or found.ended_at is not None:
+        return {}
+    props = view.form["schema"].get("properties", {})
+    return {k: v for k, v in found.values.items() if v is not None and k in props}
+
+
 async def add_answer(
     conn: AsyncConnection, view: tasks.TaskView, user_id: UUID, values: Mapping[str, Any]
-) -> None:
+) -> dict[str, Any]:
     """A colleague's checked answer, over the draft, in the transaction that stores it with their
-    question: they hold the step, so there is no version to compare."""
+    question: they hold the step, so there is no version to compare. It may be part of the form
+    (issue 554), so a field left out keeps what was saved: their form clears one by saving it empty.
+    Returns the fields of the draft that are theirs."""
     found = await _read(conn, view.task["id"], " for update")
     if found is not None and found.ended_at is not None:
-        return
+        return dict(values)
     before = _row(found) if found else None
     kept = tasks.without_computed(view.release.forms[view.form_key], values)
-    if before is not None:  # what their form showed and they sent back empty is cleared
-        comment = f"{view.form_key}_comment"  # the check hands it back apart from the values
-        shown = {k for k in before.values if _theirs(view, before, user_id, k)} - {comment}
-        kept = dict.fromkeys(shown) | kept
-    await _write(conn, view, user_id, before, kept)
+    if before is None and not kept:
+        return {}
+    row = await _write(conn, view, user_id, before, kept)
+    me = str(user_id)
+    return {
+        k: v
+        for k, v in row.values.items()
+        if v is not None and row.saved.get(k, {}).get("by") == me
+    }
 
 
 # --- who sees it -------------------------------------------------------------------------------

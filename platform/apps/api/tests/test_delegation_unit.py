@@ -209,6 +209,7 @@ def waiting(**changes: Any) -> Any:
         "owner": ASHA,
         "delegate": BOB,
         "kind": "ask",
+        "fields": None,
     } | changes
     return SimpleNamespace(**fields, _mapping=fields)
 
@@ -446,9 +447,9 @@ def test_delegate_submit_resolves_and_owner_submit_completes(
         tasks.refuse_if_with_another(view(assignee=BOB, me=ASHA, name="Bob"), ASHA)
     stored: list[Any] = []
 
-    async def check(ctx_: Any, v: Any, uid: Any, values: Any, outcome: Any, comment: Any, why: Any):
+    async def check(ctx_: Any, v: Any, uid: Any, values: Any, *_: Any, only: Any = None) -> tuple:
         stored.append(values)
-        return {**values, "total": 3}, outcome, comment, []
+        return {**values, "total": 3}, None, None, []
 
     monkeypatch.setattr(tasks, "check", check)
     opens(monkeypatch, view(assignee=BOB, me=BOB, name="Bob"))
@@ -456,7 +457,7 @@ def test_delegate_submit_resolves_and_owner_submit_completes(
     assert done == delegation.Resolved("t1")
     assert engine.calls[-1] == ("resolve", "t1") and ("complete", "t1") not in engine.calls
     assert db.ran("update app.task_delegations set values")[0] == {
-        "v": {"note": "ok", "total": 3},
+        "v": {"note": "ok"},  # what is Bob's: a computed value is the API's, again on the submit
         "id": 7,
     }
     assert db.ran("set resolved_at = now()") == [{"id": 7}]
@@ -508,7 +509,7 @@ def test_a_failed_resolve_keeps_the_answers_to_send_again(
     db.answer("insert into app.step_drafts", [SimpleNamespace(version=1)])
     engine = Engine(fail={"resolve": OperatonError("resolve", 500, None)})
 
-    async def check(*_: Any) -> tuple:
+    async def check(*_: Any, **__: Any) -> tuple:
         return {"note": "ok"}, None, None, []
 
     monkeypatch.setattr(tasks, "check", check)
@@ -585,12 +586,17 @@ def test_a_row_that_cannot_be_written_takes_the_task_back(
 def test_the_task_shows_its_delegation_to_the_two_people_in_it() -> None:
     when = datetime(2026, 12, 5, tzinfo=UTC)
     row = SimpleNamespace(
-        owner=ASHA, delegate=BOB, values={"note": "ok"}, resolved_at=when, name="Bob"
+        owner=ASHA,
+        delegate=BOB,
+        values={"note": "ok"},
+        resolved_at=when,
+        name="Bob",
+        fields=["note"],
     )
     db = Db({"from app.task_delegations d": [row]})
     ctx = ctx_of(db, Engine())
     found = run(delegation.for_task(ctx, ASHA, "t1"))
-    assert found == delegation.Delegation("Bob", {"note": "ok"}, when)
+    assert found == delegation.Delegation("Bob", {"note": "ok"}, when, ["note"])
     assert run(delegation.for_task(ctx, BOB, "t1")) == found
     assert run(delegation.for_task(ctx, CAT, "t1")) is None  # anyone else
     assert run(delegation.for_task(ctx_of(Db(), Engine()), ASHA, "t1")) is None

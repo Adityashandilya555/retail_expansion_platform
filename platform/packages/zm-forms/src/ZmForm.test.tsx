@@ -785,3 +785,35 @@ describe("issue 221: form and document rules", () => {
     expect(screen.getByRole("button", { name: "Remove front.jpg" })).toBeDefined();
   });
 });
+
+describe("a colleague's part of the form (issue 554)", () => {
+  const schema = {
+    type: "object",
+    properties: { name: { type: "string", title: "Name", minLength: 1 }, rent: { type: "number", title: "Rent", maximum: 10, "x-zm-type": "number" } },
+    required: ["name", "rent"],
+    "x-zm-layout": [{ key: "s", title: "S", rows: [[{ field: "name" }, { field: "rent" }]] }],
+  } as unknown as FormSchema;
+
+  test("an empty required field doesn't stop them, a wrong value does", async () => {
+    const { onSubmit, user } = renderForm({ schema, partial: {}, submitLabel: "Send your answer" });
+    const rent = screen.getByLabelText("Rent"); // no asterisk
+    await user.type(rent, "11");
+    await user.click(screen.getByRole("button", { name: "Send your answer" }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    await user.clear(rent);
+    await user.type(rent, "9");
+    await user.click(screen.getByRole("button", { name: "Send your answer" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ rent: 9 }));
+  });
+
+  test("asked for one field, the others are read-only", () => {
+    renderForm({ schema, partial: { only: ["rent"] } });
+    expect(screen.getByLabelText("Name").hasAttribute("readonly")).toBe(true);
+    expect(screen.getByLabelText("Rent").hasAttribute("readonly")).toBe(false);
+  });
+
+  test("an approval step's decision isn't theirs", () => {
+    renderForm({ schema: APPR as FormSchema, partial: {}, submitLabel: "Send your answer" });
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Send your answer"]);
+  });
+});

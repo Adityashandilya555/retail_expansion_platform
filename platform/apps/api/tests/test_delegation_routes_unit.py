@@ -50,9 +50,9 @@ def test_claim_unclaim_and_delegate_answer_who_holds_the_step(
         return delegation.Held(task_id, None, None)
 
     async def delegate(
-        ctx: Any, uid: uuid.UUID, task_id: str, to: uuid.UUID, reason: str | None
+        ctx: Any, uid: uuid.UUID, task_id: str, to: uuid.UUID, reason: str | None, fields: Any
     ) -> delegation.Delegated:
-        assert reason == "help"
+        assert reason == "help" and list(fields) == ["note"]
         return delegation.Delegated(task_id, str(to), "Bob")
 
     monkeypatch.setattr(delegation, "claim", claim)
@@ -62,7 +62,7 @@ def test_claim_unclaim_and_delegate_answer_who_holds_the_step(
     claimed = api.post("/app/tasks/t1/claim", headers=user).json()
     assert claimed["assignee_name"] == "Asha" and claimed["task_id"] == "t1"
     assert api.post("/app/tasks/t1/unclaim", headers=user).json()["assignee"] is None
-    body = {"to": str(BOB), "reason": "help"}
+    body = {"to": str(BOB), "reason": "help", "fields": ["note"]}
     asked = api.post("/app/tasks/t1/delegate", json=body, headers=user).json()
     assert (asked["assignee"], asked["assignee_name"]) == (str(BOB), "Bob")
 

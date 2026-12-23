@@ -1,6 +1,7 @@
-import { Accordion, Button, Group, Modal, Select, Stack, Text, Textarea, Title } from "@mantine/core";
+import { Accordion, Button, Group, Modal, MultiSelect, Select, Stack, Text, Textarea, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
+import type { FormSchema, ZmFormProps } from "@zm/forms";
 import { DataTable, notifyError, notifyInfo, StatusPill, timeText } from "@zm/ui";
 import { lazy, Suspense, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
@@ -131,8 +132,11 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
   const [asking, setAsking] = useState(false);
   const [colleague, setColleague] = useState<string | null>(null);
   const [why, setWhy] = useState("");
+  const [fields, setFields] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const id = detail.task.id;
+  const props = detail.form.schema.properties as FormSchema["properties"];
+  const names = (keys: string[]) => keys.map((k) => props[k]?.title ?? k).join(", ");
   const held = detail.editable && detail.task.assignee !== null;
   const delegation = detail.delegation ?? null;
   const asked = held && delegation !== null && delegation.resolved_at === null; // I am the colleague
@@ -158,6 +162,7 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
       setAsking(false);
       setColleague(null);
       setWhy("");
+      setFields([]);
       await refresh();
     } finally {
       setBusy(false);
@@ -168,10 +173,17 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
     <Stack gap="xs">
       {!detail.editable && detail.task.assignee_name && <Text size="sm">With {detail.task.assignee_name}</Text>}
       {detail.read_only_reason && <Text size="sm">{detail.read_only_reason}</Text>}
-      {asked && <Text size="sm">You were asked to help: your answers go back to the person who asked.</Text>}
+      {asked && (
+        <Text size="sm">
+          You were asked to help{delegation.fields ? ` with ${names(delegation.fields)}` : ""}. Fill in what you can: your answers go back to the person who asked.
+        </Text>
+      )}
       {/* a question the step's release or reassign ended has no answers */}
       {delegation?.resolved_at && delegation.values && (
-        <Text size="sm">{delegation.by_name} answered: their answers are filled in below.</Text>
+        <Text size="sm">
+          {delegation.by_name} {delegation.filled.length ? `filled in ${delegation.filled.join(", ")}.` : "sent it back without an answer."}
+          {delegation.missing.length > 0 && ` Still to fill in: ${delegation.missing.join(", ")}.`}
+        </Text>
       )}
       <Group gap="xs">
         {detail.editable && detail.task.assignee === null && (
@@ -205,12 +217,19 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
                 onChange={setColleague}
                 disabled={colleagues.isPending}
               />
+              <MultiSelect
+                label="Which fields? (optional)"
+                description="They can fill in any if you pick none."
+                data={(detail.form.layout as ZmFormProps["layout"]).flatMap((s) => s.rows.flat().map((c) => c.field)).filter((k) => props[k] && props[k]["x-zm-type"] !== "computed").map((k) => ({ value: k, label: names([k]) }))}
+                value={fields}
+                onChange={setFields}
+              />
               <Textarea label="What do you need? (optional)" value={why} onChange={(e) => setWhy(e.currentTarget.value)} autosize minRows={2} />
               <Group justify="flex-end">
                 <Button
                   disabled={!colleague}
                   loading={busy}
-                  onClick={() => colleague && void run(() => api.POST("/app/tasks/{task_id}/delegate", { ...path, body: { to: colleague, ...(why.trim() && { reason: why.trim() }) } }), "Asked")}
+                  onClick={() => colleague && void run(() => api.POST("/app/tasks/{task_id}/delegate", { ...path, body: { to: colleague, ...(why.trim() && { reason: why.trim() }), ...(fields.length > 0 && { fields }) } }), "Asked")}
                 >
                   Ask
                 </Button>
@@ -264,6 +283,7 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
     }
     // 202 (issue 446): the engine took the step, its details are still being saved
     if (response.status === 202) notifyInfo("Taken", data.message ?? "Its details are being saved.");
+    else if (data.status === "resolved") notifyInfo("Sent", "Your answers went back to the person who asked.");
     else notifyInfo("Submitted", `${t.task.name} is done.`);
     setParams(
       (p) => {
