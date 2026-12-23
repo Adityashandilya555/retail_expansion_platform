@@ -15,13 +15,14 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 
 from zm_api import drafts, publish
+from zm_api.errors import ServiceUnavailable
 from zm_api.main import create_app
 from zm_api.releases import cache_clear
 from zm_api.templates import load_templates
 from zm_schema.paths import paths
 
 from .conftest import bearer, token
-from .test_publish import INI, engine_client, platform_sql, register, vault_sql
+from .test_publish import INI, ThenFails, engine_client, platform_sql, register, vault_sql
 from .test_tasks import Stack, env_vars
 
 pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("real_checks")]
@@ -209,6 +210,40 @@ def test_an_empty_brief_stops_a_rehearsal_and_a_setting_makes_it_warn(
     assert [("publish", "brief_empty", "Set to warn: Told by phone")] in s.log()
     s.call("PUT", "/checks/brief_empty/setting", 204, json={"mode": "stop"})
     assert vault_sql("qsr", "select count(*) from app.check_settings") == [(0,)]
+
+
+def test_a_release_keeps_who_let_it_out_without_the_engine_check(
+    make: Callable[[str], Site], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = make("live")
+    s.prove()
+    why = {"mode": "warn", "reason": "The sandbox moves this week"}
+    s.call("PUT", "/checks/sandbox_engine/setting", 204, json=why)
+    with monkeypatch.context() as down:
+        down.delenv("SANDBOX_OPERATON_URL")
+        s.call("POST", "/publish")
+    s.call("PUT", "/checks/sandbox_engine/setting", 204, json={"mode": "stop"})
+    kept = ("publish", "sandbox_engine", "Set to warn: The sandbox moves this week")
+    assert s.log() == [[kept]]
+
+
+def test_a_retried_publish_keeps_its_own_checks(make: Callable[[str], Site]) -> None:
+    """The first attempt's log is written, then its release isn't."""
+    s = make("live")
+    s.prove(but=REJECT)
+    s.pass_("paths_proved", "The client rejects on paper")
+
+    async def fails() -> None:
+        async with Stack() as stack:
+            platform: Any = ThenFails(stack.registry.engine())
+            with pytest.raises(ServiceUnavailable, match="publish again"):
+                await publish.publish(await stack.ctx(s.slug), platform, None)
+
+    asyncio.run(fails())
+    assert [len(x) for x in s.log()] == [1]
+    s.prove()  # what was passed is proved before the retry
+    s.call("POST", "/publish")
+    assert s.log() == [[]]
 
 
 def test_only_a_person_in_the_console_passes_a_check(make: Callable[[str], Site]) -> None:
