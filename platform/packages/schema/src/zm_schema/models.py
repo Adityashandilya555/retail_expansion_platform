@@ -107,12 +107,45 @@ class Department(_Model):
     """Contiguous from 1 (L1 = most junior)."""
 
 
+class SeesRegion(_Model):
+    """The cases of the holder's region (issue 510): those whose `region_from` field holds the
+    region the client admin gave the person with the role. A holder without one sees only
+    their own."""
+
+    region_from: str
+    """A `select` field whose option ids are the `org.regions` keys."""
+
+
+class SeesWhen(_Model):
+    """The cases whose fields meet a typed condition (issue 510), e.g. every flagship store."""
+
+    when: "Condition"
+    """Over the case's latest field values: fields only, no outcome, stage or initiator."""
+
+
+RoleSees = Literal["own", "all"] | SeesRegion | SeesWhen
+"""Which cases a role's holders see besides their department levels' (issue 510)."""
+
+RoleCapability = Literal["withdraw", "hold"]
+"""What a role's holders may do to any case they see whose flow has that control (issue 510): end it
+(`withdraw`), or hold and resume it (`hold`). Grows additively (D14)."""
+
+
 class Role(_Model):
     key: Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
     """Operaton group `role__<key>`."""
     name: Text
     department: str | None = None
     """Display only: the department it sits in, if any."""
+    sees: RoleSees | None = None
+    """Which cases its holders see (issue 510): `own`, `all`, `{region_from}` (their region's) or
+    `{when}` (those meeting a condition). The widest of a person's levels and roles wins. Unset:
+    the role adds no reach. A role that sets anything but `all` limits who sees what, as a level's
+    `scope` does: people with no membership and no such role then see their own cases only."""
+    may: list[RoleCapability] = []
+    """What its holders may do to a case they see, on every flow with the control (issue 510)."""
+    read_only: bool = False
+    """Its holders only look (issue 510): no step, flow start, control or capability names it."""
 
 
 class Region(_Model):
@@ -451,8 +484,8 @@ StageResult = Literal["completed", "rejected", "skipped"]
 
 
 class StageRule(_Model):
-    """A stage's result (#216): `completed`, `rejected` (an approval with `on_reject:
-    end_stage`, or a watch with `end_stage`, #392) or `skipped` (its `run_if` didn't hold).
+    """A stage's result (issue 216): `completed`, `rejected` (an approval with `on_reject:
+    end_stage`, or a watch with `end_stage`, issue 392) or `skipped` (its `run_if` didn't hold).
     Only a later stage's `run_if` reads it."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
@@ -462,7 +495,7 @@ class StageRule(_Model):
 
 
 class RuleOutputRule(_Model):
-    """An output of a rule table (#228), as the table's `rule` step set it: `{rule, output, is}`."""
+    """An output of a rule table (issue 228), as its `rule` step set it: `{rule, output, is}`."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, populate_by_name=True)
 
@@ -527,6 +560,8 @@ Condition = Annotated[
     ),
 ]
 for _m in (AllOf, AnyOf, NotOf):
+    _m.model_rebuild()
+for _m in (SeesWhen, Role, Org):
     _m.model_rebuild()
 
 Rule = Condition
@@ -720,6 +755,11 @@ class RegionApprover(_Model):
     `<dept>__L<n>__r_<region>`, that level's members in the case's region."""
 
 
+class RoleApprover(_Model):
+    role: str
+    """Issue 509: a role of `org.roles`; the step goes to `role__<key>`, whoever holds it then."""
+
+
 class RuleApprover(_Model):
     rule: str
     """A `rules` table whose `rule` step runs before the approval (#228)."""
@@ -745,6 +785,8 @@ def _approver_tag(v: Any) -> str | None:
         return "FieldApprover"
     if "rule" in keys:
         return "RuleApprover"
+    if "role" in keys:
+        return "RoleApprover"
     if "department" in keys:
         return "DeptLevel"
     return None
@@ -756,13 +798,15 @@ Approver = Annotated[
     | Annotated[FieldApprover, Tag("FieldApprover")]
     | Annotated[RuleApprover, Tag("RuleApprover")]
     | Annotated[ManagerApprover, Tag("ManagerApprover")]
-    | Annotated[RegionApprover, Tag("RegionApprover")],
+    | Annotated[RegionApprover, Tag("RegionApprover")]
+    | Annotated[RoleApprover, Tag("RoleApprover")],
     Discriminator(
         _approver_tag,
         custom_error_type="approver",
         custom_error_message=(
             "approver must be {department, level}, {relative: initiator, up}, {from_field}, "
-            "{rule, output}, {manager_of, up, fallback} or {department, level, region_from}"
+            "{rule, output}, {manager_of, up, fallback}, {department, level, region_from} "
+            "or {role}"
         ),
     ),
 ]
@@ -1402,10 +1446,10 @@ class Flow(_Model):
     case_code: CaseCode
     start: Start
     stages: list[StageEntry] = Field(min_length=1)
-    repair_by: list[LevelPerformer] | None = None
+    repair_by: list[PolicyPerformer] | None = None
     """Who may repair a case of this flow (move it to a stage, skip a stage, reopen it, #243): a
-    user in the department of an entry at its level or above. Unset: the top level of the
-    `management` department; without that department, only platform owners."""
+    user in the department of a level entry at its level or above, or a role entry's holders
+    (#511). Unset: only platform owners, through the console; no department name is special."""
     reassign: ReassignPolicy | None = None
     """Who may reassign or delegate this flow's steps (#232). Unset: `level_above`."""
     correct_by: list[PolicyPerformer] | None = None

@@ -115,6 +115,7 @@ def test_a_delegates_submit_answers_resolved_and_the_team_lists_open_steps(
         "status": "resolved",
         "case_id": None,
         "release_version": None,
+        "message": None,
     }
     item = tasks.TaskItem(
         id="t1",
@@ -215,6 +216,7 @@ def test_the_task_detail_carries_the_delegation_and_prefills_the_owners_form(
         return view
 
     monkeypatch.setattr(tasks, "open_task", open_task)
+    monkeypatch.setattr(tasks, "unsaved", _nothing_unsaved)  # issue 446
     detail = api.get("/app/tasks/t1", headers=bearer(token())).json()
     assert detail["prefill"] == {"note": "ok"}  # not a field of the form, not a hidden one
     assert detail["delegation"]["by_name"] == "Bob"
@@ -229,3 +231,7 @@ def test_the_colleagues_route_lists_people_by_name(
     monkeypatch.setattr(delegation, "colleagues", colleagues)
     found = api.get("/app/tasks/t1/colleagues", headers=bearer(token())).json()
     assert found == [{"id": str(BOB), "name": "Bob", "email": "b@x"}]
+
+
+async def _nothing_unsaved(*_: Any) -> bool:
+    return False

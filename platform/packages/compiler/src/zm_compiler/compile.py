@@ -44,6 +44,7 @@ from zm_schema.models import (
     RegionApprover,
     RejectTo,
     RelativeApprover,
+    RoleApprover,
     RolePerformer,
     RuleApprover,
     RuleStep,
@@ -1286,6 +1287,8 @@ class _Compiler:
             # unset (the step was skipped, or the case moved here past it) or null: the default
             got = f"execution.getVariable('{rule_var(a.rule, a.output)}')"
             return {"groups": f"${{{got} != null ? {got} : '{row.then[a.output]}'}}"}
+        if isinstance(a, RoleApprover):  # issue 509: whoever holds the role when it opens
+            return {"groups": role_group(a.role)}
         assert isinstance(a, DeptLevel)
         return {"groups": group_id(a.department, a.level)}
 
@@ -1368,10 +1371,14 @@ class _Compiler:
                 dept_level = step.approver
                 next_group = group_id(dept_level.department, dept_level.level + 1)
                 own = [group_id(dept_level.department, dept_level.level)]
-            elif sla is not None:
-                # a relative or by-field step has no fixed level above it: no `next_level`
-                keep = [e for e in sla.escalate if e.to != "next_level"]
-                sla = sla.model_copy(update={"escalate": keep})
+            else:
+                if isinstance(step.approver, RoleApprover):  # issue 509: a reassign removes it
+                    own = [role_group(step.approver.role)]
+                if sla is not None:
+                    # a relative, by-field or role step has no fixed level above it: no
+                    # `next_level`
+                    keep = [e for e in sla.escalate if e.to != "next_level"]
+                    sla = sla.model_copy(update={"escalate": keep})
             p.node(
                 aid,
                 "task",

@@ -156,3 +156,20 @@ def test_a_raw_approvals_reject_is_read_by_its_release() -> None:
     assert on_reject({}, 7) == on_reject({}, None) == "close_case"
     assert on_reject({}, 8) == "reject_case"
     assert on_reject({"on_reject": {"to": "fix"}}, 7) == {"to": "fix"}
+
+
+@pytest.mark.parametrize(
+    "sla",
+    [
+        {"due": "P2D", "remind": ["P3D"]},
+        {"due": "P1D", "remind": ["PT30H"], "count": "working"},
+    ],
+)
+def test_a_v6_reminder_longer_than_its_due_is_still_valid(
+    minimal: dict[str, Any], sla: dict[str, Any]
+) -> None:
+    """Issue 514: published releases have them (the worker reminds as the step opens), and one
+    refused by `compat-live` would stop every client's deploy."""
+    minimal["schema_version"] = 6
+    minimal["flows"][0]["stages"][0]["tasks"][0]["sla"] = sla
+    assert validate(minimal) == [] and validate(minimal, rules=False) == []

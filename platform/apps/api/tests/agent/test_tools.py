@@ -235,7 +235,14 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
     ),
     (
         "add_role",
-        {"key": "cfo", "name": "CFO", "department": "bd"},
+        {
+            "key": "cfo",
+            "name": "CFO",
+            "department": "bd",
+            "sees": None,
+            "may": [],
+            "read_only": False,
+        },
         lambda d: d["org"]["roles"],
         [{"key": "cfo", "name": "CFO", "department": "bd"}],
     ),
@@ -1190,7 +1197,15 @@ ARGS |= {  # #332: it needs people or a live release; test_org_move_tools runs i
 }
 ARGS |= {  # edits that need a role the template doesn't have: test_add_update_remove_role runs them
     "update_role": sent(
-        "update_role", {"role": "cfo", "name": "Chief Financial Officer", "department": None}
+        "update_role",
+        {
+            "role": "cfo",
+            "name": "Chief Financial Officer",
+            "department": None,
+            "sees": None,
+            "may": [],
+            "read_only": False,
+        },
     ),
     "remove_role": sent("remove_role", {"role": "cfo"}),
 }
@@ -1668,6 +1683,31 @@ def test_remove_role_refused_while_used_names_the_uses(held: SimpleNamespace) ->
     assert result["ok"] is False
     assert result["summary"] == "Role 'cfo' is used by: task bd_review_draft"
     assert [r["key"] for r in held.doc["org"]["roles"]] == ["cfo"]
+
+
+def test_a_role_is_an_approval_step_and_cant_be_removed_while_it_is(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 509: set_approval_chain takes `{role}` with a `when`; remove_role names the use."""
+    call(held, "add_role", ARGS["add_role"])
+    one = {"department": None, "level": None, "mode": "one", "of": 1, "k": 1, "when": None}
+    big = {"field": "ca_amount", "op": "gt", "value": 1000000}
+    steps = [
+        {**one, "department": "management", "level": 1, "approver": None},
+        {**one, "approver": {"role": "cfo"}, "when": big},
+    ]
+    args = {**ARGS["set_approval_chain"], "task_id": "fin_ca_entry", "chain": steps}
+    result = call(held, "set_approval_chain", args)
+    assert result["ok"], result
+    assert result["summary"] == (
+        "Approval of Enter CA code, KYC and amount: management L1 → the cfo role"
+        " when ca_amount is more than 1000000"
+    )
+    chain = task(held.doc, "fin_ca_entry")["approval"]["chain"]
+    assert chain[1] == {"approver": {"role": "cfo"}, "when": big}
+    removed = call(held, "remove_role", ARGS["remove_role"])
+    assert removed["ok"] is False
+    assert removed["summary"] == "Role 'cfo' is used by: approval of fin_ca_entry"
 
 
 def test_overview_lists_roles_and_their_uses(held: SimpleNamespace) -> None:
@@ -4930,7 +4970,7 @@ def test_the_list_page_takes_the_start_fields_as_columns(held: SimpleNamespace) 
     assert "view" not in table  # 10 stages: a table, not cards
     header = by_key["site"]["regions"]["header"][0]["props"]
     assert header == {"title_field": "site_name", "fields": ["city", "store_model"]}
-    assert [r for r in by_key["site"]["regions"]] == ["header", "overview", "tasks"]
+    assert [r for r in by_key["site"]["regions"]] == ["header", "overview", "tasks", "activity"]
     assert page_errors(held.doc) == []
 
 
@@ -5165,7 +5205,7 @@ def test_add_object_views_fills_an_empty_case_page_and_heads_a_headless_one(
     assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
     filled = held.doc["apps"]["pages"][at]
     assert [b["block"] for r in filled["regions"].values() for b in r] == [
-        "case_header", "case_fields", "case_tasks",
+        "case_header", "case_fields", "case_tasks", "case_comments",
     ]  # fmt: skip
     assert "flow_case_page" not in page_errors(held.doc)
     # a page with blocks but no header keeps them, under a new case_header
@@ -5174,7 +5214,28 @@ def test_add_object_views_fills_an_empty_case_page_and_heads_a_headless_one(
     regions = held.doc["apps"]["pages"][at]["regions"]
     assert [b["block"] for b in regions["header"]] == ["case_header"]
     assert regions["tasks"] == [{"block": "case_tasks"}]
+    assert regions["activity"] == [{"block": "case_comments"}]
     assert "flow_case_page" not in page_errors(held.doc)
+    again = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
+    assert again["summary"] == "Nothing changed"
+
+
+def test_add_object_views_puts_case_comments_on_a_case_page_without_it(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 470: step comments show only in the open step's panel, so a case page without
+    case_comments lost them on submit and a mentioned person found no comment. The recipe adds the
+    thread at the end of the Activity tab, keeps the blocks there, and adds it only once."""
+    pages = held.doc["apps"]["pages"]
+    at = next(i for i, p in enumerate(pages) if p["layout"] == "case")
+    pages[at]["regions"]["activity"] = [{"block": "case_activity"}]
+    assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
+    assert held.doc["apps"]["pages"][at]["regions"]["activity"] == [
+        {"block": "case_activity"}, {"block": "case_comments"},
+    ]  # fmt: skip
+    held.doc["apps"]["pages"][at]["regions"].pop("activity")
+    assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
+    assert held.doc["apps"]["pages"][at]["regions"]["activity"] == [{"block": "case_comments"}]
     again = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
     assert again["summary"] == "Nothing changed"
 

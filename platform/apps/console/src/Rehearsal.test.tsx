@@ -18,6 +18,7 @@ const member = (id: string, name: string, department: string, level: number, is_
   unassigned: false,
   memberships: [{ department, level, scope: "own", retired: false }],
   roles: [],
+  role_regions: {},
   rehearsal: true,
   created_at: "2026-12-16T09:00:00Z",
 });

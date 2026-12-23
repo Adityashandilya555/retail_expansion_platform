@@ -110,6 +110,9 @@ class Engine:
         assert query == {"assigned": "true", "active": "true"}
         return self.tasks
 
+    async def identity_links(self, task_id: str) -> list[dict[str, Any]]:
+        return [{"userId": u, "type": "candidate"} for t, u in self.added if t == task_id]
+
     async def add_candidate_user(self, task_id: str, user_id: str) -> None:
         if self.fail:
             raise RuntimeError("engine down")

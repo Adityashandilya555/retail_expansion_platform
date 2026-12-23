@@ -11,8 +11,8 @@ expect:
   count: 1
 - path: org.roles[key~east]
   count: 1
-- path: _tasks[].performer.role
-  min: 2
+- walk: {flow: launch, fill: {region: West}, steps: ['role__[a-z_]*west'], not_steps: ['role__[a-z_]*east']}
+- walk: {flow: launch, fill: {region: East}, steps: ['role__[a-z_]*east'], not_steps: ['role__[a-z_]*west']}
 - path: org.regions[]
   absent: true
 - valid: true
