@@ -619,7 +619,7 @@ def test_an_upload_saved_in_a_draft_is_the_next_holders_to_submit(world: World) 
     assert httpx.get(signed["url"]).content == pdf(2048)
     sent = send("legal2", "POST", "submit", {"values": {"dd_report": kept}})
     assert sent.status_code == 200, sent.text
-    listed = world.get("legal1", f"/app/cases/{code}/files", field="dd_report")
+    listed = world.get("legal2", f"/app/cases/{code}/files", field="dd_report")
     assert [(v["version"], v["name"], v["uploaded_by"]) for v in listed] == [
         (1, "kept.pdf", str(world.users["legal1"]))
     ]
