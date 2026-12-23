@@ -268,7 +268,7 @@ def test_mention_creates_an_event() -> None:
             if "insert into app.comments" in str(query):
                 row = (7, CASE_ID, None, None, RAJ, "hi", [ANA, TAL], [], datetime.now(UTC), None)
                 return SimpleNamespace(one=lambda: row)
-            if "for share" in str(query):  # `tasks.hold_unarchived`
+            if "for no key update" in str(query):  # `tasks.hold_unarchived`
                 return SimpleNamespace(one_or_none=lambda: SimpleNamespace(archived_at=None))
             return await super().execute(query, params)
 

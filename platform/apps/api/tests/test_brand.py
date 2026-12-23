@@ -457,9 +457,14 @@ def test_app_ui_gives_every_brand_link_with_the_session(
     monkeypatch.setattr(releases, "active_release", active)
     monkeypatch.setattr(tasks, "person", person)
     monkeypatch.setattr(archives, "actor", nobody)
+    monkeypatch.setattr(archives, "every_rule", no_rules)
     found = http.get("/app/ui", headers=bearer(token())).json()["client"]["brand"]
     assert found["logo_url"].startswith("/brand/pilot-local/")
     assert [i["key"] for i in found["images"]] == ["store"]
+
+
+async def no_rules(_conn: object, _live: object) -> list[Any]:
+    return []
 
 
 async def nobody(_conn: object, uid: uuid.UUID, me: tasks.Person) -> archives.Actor:
