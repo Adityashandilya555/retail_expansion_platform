@@ -88,9 +88,9 @@ function sortable(flow: FlowOf, key: string, value: unknown): number | string {
  * and the tile agree; the table's own `stages` still apply. A user who may start the flow gets
  * "New <case>" (S3-02). `view: cards` (v3, S3-40) draws the same rows as cards with a stage strip, the chosen
  * columns and a "Sort by". Columns, subtitle and filters take any field of the flow (issue 462); the search looks in
- * those shown. The `holders` column (issue 460) names who holds each open step and brings the Department and Held by
- * filters. A field the user may not see reads "Hidden": the API never sent its values, so nothing here can match,
- * order or count by them. */
+ * those shown and in the flow's unique fields. The `holders` column (issue 460) names who holds each open step and
+ * brings the Department and Held by filters. A field the user may not see reads "Hidden": the API never sent its
+ * values, so nothing here can match, order or count by them. */
 export function CaseTable({ props, ui }: BlockProps) {
   const {
     flow: flowKey,
