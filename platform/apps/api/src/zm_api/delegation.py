@@ -30,7 +30,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, notifications, reassign, releases, tasks
+from zm_api import approvals, notifications, reassign, releases, step_drafts, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -347,6 +347,8 @@ async def submit_as_delegate(
         async with ctx.db.begin() as conn:  # first: a failed resolve leaves them to send again
             await tasks._hold(conn, uploads)  # the storage cleanup sees the answer, or it is a 409
             await conn.execute(save, {"v": merged, "id": waiting.id})
+            # issue 478: in the step's draft it outlives the question
+            await step_drafts.add_answer(conn, view, user_id, merged)
     except tasks.FileTaken:
         raise Conflict(tasks.FILE_GONE) from None
     await ctx.operaton.resolve(task_id)

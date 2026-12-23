@@ -22,6 +22,19 @@ NEW = NOW - timedelta(minutes=1)
 OPS = ("pending", "rejected", "unclaimed", "objects", "orphans")
 
 
+@pytest.fixture(autouse=True)
+def ended(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The clients whose drafts of ended steps a pass ended (issue 478)."""
+    seen: list[Any] = []
+
+    async def end_closed(ctx: Any) -> int:
+        seen.append(ctx)
+        return 0
+
+    monkeypatch.setattr(storage_cleanup.step_drafts, "end_closed", end_closed)
+    return seen
+
+
 def row(key: str, status: str, created: datetime, version: int | None = None) -> SimpleNamespace:
     return SimpleNamespace(key=key, status=status, created_at=created, version=version)
 
@@ -68,6 +81,8 @@ class Vault:
                 gone = [r for r in gone if not getattr(r, "commented", False)]
             if "app.task_delegations d join operaton.act_ru_task" in sql:  # its step is open
                 gone = [r for r in gone if not getattr(r, "answered", False)]
+            if "app.step_drafts" in sql:  # issue 478: an open step's saved answers name it
+                gone = [r for r in gone if not getattr(r, "drafted", False)]
             self.rows = [r for r in self.rows if r not in gone]
             return Result(gone)
         assert sql == "select key from app.files"
@@ -95,7 +110,8 @@ class Bucket:
 
 
 def clean(rows: list[SimpleNamespace], objects: dict[str, datetime]) -> tuple[Counter, Any]:
-    ctx = SimpleNamespace(db=Vault(rows), storage=Bucket(objects))
+    client = SimpleNamespace(slug="pilot")
+    ctx = SimpleNamespace(client=client, db=Vault(rows), storage=Bucket(objects))
     return asyncio.run(storage_cleanup.clean(ctx, NOW)), ctx
 
 
@@ -139,6 +155,30 @@ def test_a_file_in_a_colleagues_answer_is_kept_while_its_step_is_open() -> None:
     done, ctx = clean([answer, row(lost, "confirmed", OLD)], {kept: OLD, lost: OLD})
     assert done == counts(unclaimed=1, objects=1)
     assert [r.key for r in ctx.db.rows] == [kept] and list(ctx.storage.objects) == [kept]
+
+
+def test_a_file_only_a_draft_names_is_kept_even_while_the_engine_is_down(
+    monkeypatch: pytest.MonkeyPatch, ended: list[Any]
+) -> None:
+    """Issue 478: until its step ends; when the engine can't say, every draft keeps its files and
+    the rest of the pass goes on."""
+    kept, lost = "cases/MX-0001/t/f/1-draft.pdf", "cases/MX-0001/t/f/2-replaced.pdf"
+
+    def rows() -> list[SimpleNamespace]:
+        draft = row(kept, "confirmed", OLD)
+        draft.drafted = True
+        return [draft, row(lost, "confirmed", OLD)]
+
+    done, ctx = clean(rows(), {kept: OLD, lost: OLD})
+    assert ended == [ctx] and done == counts(unclaimed=1, objects=1)
+    assert list(ctx.storage.objects) == [kept]
+
+    async def down(_: Any) -> int:
+        raise RuntimeError("no engine")
+
+    monkeypatch.setattr(storage_cleanup.step_drafts, "end_closed", down)
+    done, ctx = clean(rows(), {kept: OLD, lost: OLD})
+    assert done == counts(unclaimed=1, objects=1) and list(ctx.storage.objects) == [kept]
 
 
 def test_rejected_and_unclaimed_rows_older_than_a_day_go_with_their_objects() -> None:

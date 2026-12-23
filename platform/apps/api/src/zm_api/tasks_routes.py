@@ -14,6 +14,7 @@ from zm_api import (
     preview,
     reassign,
     releases,
+    step_drafts,
     tasks,
     uniques,
 )
@@ -154,6 +155,9 @@ class TaskDetail(_Model):
     delegation: "DelegationOut | None" = None
     """The colleague asked about this step and their answers, for whoever asked or was asked
     (S3-34); the form is prefilled from the answers."""
+    draft: "StepDraftOut | None" = None
+    """The answers saved for this step so far (issue 478), when the user may know of them; the form
+    is prefilled from them."""
     saving: bool = False
     """True while an earlier step's details are still being saved (issue 446): the step waits for
     them (`editable` is false and `read_only_reason` says so), instead of a form missing them."""
@@ -171,6 +175,9 @@ class SubmitIn(_Model):
         str | None, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
     ] = None
     """Why another case may hold the same value too (issue 481): to approve a case with a clash."""
+    draft_version: int | None = None
+    """The version of the step's draft the form shows, 0 without one (issue 478): 409
+    `draft_changed` when newer answers were saved since. Left out: not compared."""
 
 
 class DelegationOut(_Model):
@@ -178,6 +185,52 @@ class DelegationOut(_Model):
     """The colleague asked."""
     values: dict[str, Any] | None
     resolved_at: datetime | None
+
+
+class SavedFieldOut(_Model):
+    by: UUID
+    by_name: str
+    at: datetime
+
+
+class DraftFileOut(_Model):
+    id: UUID
+    """For `GET /app/files/{id}/download`."""
+    field: str
+    name: str
+    uploaded_by_name: str
+
+
+class StepDraftOut(_Model):
+    version: int
+    """Send it with the next save; another save in between makes that one 409."""
+    visible: bool
+    """False: answers are saved, and taking the step shows them."""
+    saved_at: datetime | None
+    saved_by_name: str | None
+    fields: dict[str, SavedFieldOut]
+    """Who saved each field last, and when."""
+    files: list[DraftFileOut]
+    """The draft's uploads nobody has submitted yet."""
+
+
+class StepDraftIn(_Model):
+    values: dict[str, Any]
+    """The fields that changed since the last save; null clears one. A field left out keeps what was
+    saved."""
+    version: int = Field(ge=0)
+    """The draft's version this save is based on; 0 when nothing was saved yet."""
+
+
+def _draft_out(found: step_drafts.Shown) -> StepDraftOut:
+    return StepDraftOut(
+        version=found.version,
+        visible=found.visible,
+        saved_at=found.saved_at,
+        saved_by_name=found.saved_by_name,
+        fields={k: SavedFieldOut(**f.__dict__) for k, f in (found.fields or {}).items()},
+        files=[DraftFileOut(**f.__dict__) for f in found.files],
+    )
 
 
 class SubmitOut(_Model):
@@ -314,12 +367,15 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     if seeds and made_up is None:
         found = await tasks.shown_values(ctx, view.case.id, sorted(set(seeds.values())), defs)
         prefill = {k: found[src] for k, src in seeds.items() if isinstance(found.get(src), list)}
-    asked = None
+    asked = draft = None
     if made_up is None:
         asked = await delegation.for_task(ctx, uid, view.task["id"])
         if asked is not None and asked.values:
             props = view.form["schema"].get("properties", {})
             prefill |= {k: v for k, v in asked.values.items() if k in props and k not in hidden}
+        draft = await step_drafts.for_view(ctx, uid, view)
+        if draft is not None:  # issue 478: over both, a cleared field stays cleared
+            prefill = {k: v for k, v in (prefill | draft.values).items() if v is not None}
     # the form key is the step id (`zm:<id>`; preview tasks carry only that)
     step = approvals.step_of(view.release.workflow, view.form_key)
     approval = None
@@ -369,6 +425,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         approval=approval,
         clashes=clashes,
         delegation=DelegationOut(**asked.__dict__) if asked is not None else None,
+        draft=_draft_out(draft) if draft is not None else None,
         saving=saving,
     )
 
@@ -411,6 +468,15 @@ async def people_to_pick(
     )
 
 
+@routes.patch("/tasks/{task_id}/draft")
+async def save_draft(task_id: str, body: StepDraftIn, ctx: ClientCtx, uid: UserId) -> StepDraftOut:
+    """Save the answers of the step I hold, as far as they go: they stay with the step whoever
+    holds it next, and count for nothing until it is submitted. Only the changed fields, with the
+    `version` last read: 409 `draft_changed` when someone saved in between (read the task again),
+    409 while nobody or someone else holds the step."""
+    return _draft_out(await step_drafts.save(ctx, uid, task_id, body.values, body.version))
+
+
 @routes.post("/tasks/{task_id}/submit")
 async def submit_task(
     task_id: str,
@@ -447,6 +513,7 @@ async def submit_task(
         reason=body.reason,
         clash_reason=body.clash_reason,
         idempotency_key=idempotency_key,
+        draft_version=body.draft_version,
     )
     taken = sub.status == "completed"
     if taken:

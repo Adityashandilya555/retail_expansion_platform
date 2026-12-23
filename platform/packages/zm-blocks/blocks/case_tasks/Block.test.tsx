@@ -62,7 +62,7 @@ test("?tab=tasks&task=<id> opens the DD checklist inline; submitting removes it 
   expect(screen.getByRole("table", { name: "Decision history" })).toBe(history); // same table: no reload
   await waitFor(() => expect(location()).toBe(`${PATH}?tab=tasks`)); // the router may apply it a moment later
   expect(await screen.findByText("Fill DD checklist is done.")).toBeDefined(); // the toast
-  expect(sent).toEqual({ values: { dd_title_doc: true } });
+  expect(sent).toEqual({ draft_version: 0, values: { dd_title_doc: true } });
   const post = calls.find((c) => c.method === "POST");
   expect(post?.headers.get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/);
 });
@@ -203,7 +203,7 @@ test("a document slot uploads for the task, lists the case's versions and submit
   expect(listed.map((c) => new URL(c.url).searchParams.get("field"))).toEqual(["dd_report", "dd_report"]);
 
   await user.click(screen.getByRole("button", { name: "Submit" }));
-  await waitFor(() => expect(sent).toEqual({ values: { dd_report: DD_VALUE } }));
+  await waitFor(() => expect(sent).toEqual({ draft_version: 0, values: { dd_report: DD_VALUE } }));
 });
 
 test("a workspace without Storage: the slot says uploads aren't available", async () => {
@@ -245,7 +245,7 @@ test("a user field picks from the people the API lists for this task, and sends 
   await user.click(picker);
   await user.click(await screen.findByRole("option", { name: /Asha Rao/ }));
   await user.click(screen.getByRole("button", { name: "Submit" }));
-  await waitFor(() => expect(sent).toEqual({ values: { design_exec: "u-asha" } }));
+  await waitFor(() => expect(sent).toEqual({ draft_version: 0, values: { design_exec: "u-asha" } }));
   const people = calls.find((c) => new URL(c.url).pathname === "/app/fields/design_exec/people");
   expect(new URL(people?.url ?? "").searchParams.get("task_id")).toBe("t-alloc");
 });
@@ -408,6 +408,7 @@ test("S2-11: an approval step shows the chain's progress and sends a rejection's
     expect(sent).toEqual({
       values: { qsr_licences__appr_legal_L3_outcome: "reject", qsr_licences__appr_legal_L3_comment: "Title is disputed" },
       reason: "title",
+      draft_version: 0,
     }),
   );
   const table = await screen.findByRole("table", { name: "Decision history" });
@@ -757,5 +758,5 @@ test("issue 481: an approver sees the clash and must say why both may have the v
   await expectNoAxeViolations();
   await user.type(why, "Same landlord");
   await user.click(approve);
-  await waitFor(() => expect(sent).toEqual([{ values: { qsr_licences__appr_legal_L3_outcome: "approve" }, clash_reason: "Same landlord" }]));
+  await waitFor(() => expect(sent).toEqual([{ draft_version: 0, values: { qsr_licences__appr_legal_L3_outcome: "approve" }, clash_reason: "Same landlord" }]));
 });

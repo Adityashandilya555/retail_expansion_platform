@@ -482,11 +482,12 @@ def test_a_for_each_approval_never_shows_another_items_answer(
     async def open_task(*_: Any) -> tasks.TaskView:
         return view
 
-    from zm_api import delegation
+    from zm_api import delegation, step_drafts
 
     monkeypatch.setattr(tasks, "shown_values", shown)
     monkeypatch.setattr(tasks, "open_task", open_task)
     monkeypatch.setattr(delegation, "for_task", no_delegation)
+    monkeypatch.setattr(step_drafts, "for_view", no_delegation)  # issue 478: nothing saved
     monkeypatch.setattr(tasks, "unsaved", _nothing_unsaved)  # issue 446
     with TestClient(create_app(Resolver(FakeRegistry(rows)))) as http:
         detail = http.get("/app/tasks/t1", headers=bearer(token())).json()

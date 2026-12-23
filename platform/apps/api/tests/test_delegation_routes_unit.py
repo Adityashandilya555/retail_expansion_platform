@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import delegation, reassign, tasks
+from zm_api import delegation, reassign, step_drafts, tasks
 from zm_api.context import Resolver
 from zm_api.main import create_app
 from zm_api.registry import Client
@@ -178,7 +178,13 @@ def test_the_task_detail_carries_the_delegation_and_prefills_the_owners_form(
     async def shown(ctx: Any, case_id: Any, fields: Any, defs: Any) -> dict:
         return {}
 
+    saved: list[step_drafts.Shown | None] = [None]
+
+    async def for_view(*_: Any) -> step_drafts.Shown | None:
+        return saved[0]
+
     monkeypatch.setattr(delegation, "for_task", for_task)
+    monkeypatch.setattr(step_drafts, "for_view", for_view)
     monkeypatch.setattr(tasks, "shown_values", shown)
     item = tasks.TaskItem(
         id="t1",
@@ -220,6 +226,15 @@ def test_the_task_detail_carries_the_delegation_and_prefills_the_owners_form(
     detail = api.get("/app/tasks/t1", headers=bearer(token())).json()
     assert detail["prefill"] == {"note": "ok"}  # not a field of the form, not a hidden one
     assert detail["delegation"]["by_name"] == "Bob"
+    assert detail["draft"] is None
+
+    # issue 478: what was saved since is over the answer, and a field cleared by hand stays empty
+    saved[0] = step_drafts.Shown(3, True, {"note": "better"}, when, "Asha")
+    detail = api.get("/app/tasks/t1", headers=bearer(token())).json()
+    assert detail["prefill"] == {"note": "better"}
+    assert (detail["draft"]["version"], detail["draft"]["saved_by_name"]) == (3, "Asha")
+    saved[0] = step_drafts.Shown(4, True, {"note": None}, when, "Asha")
+    assert api.get("/app/tasks/t1", headers=bearer(token())).json()["prefill"] == {}
 
 
 def test_the_colleagues_route_lists_people_by_name(
