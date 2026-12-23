@@ -41,3 +41,16 @@ def held(pauses: Iterable[Pause], start: datetime, end: datetime) -> timedelta:
     """How much of `start` to `end` the case's clock stood still."""
     spans = (min(until or end, end) - max(since, start) for since, until in pauses)
     return sum((s for s in spans if s > timedelta()), timedelta())
+
+
+async def originals(conn: AsyncConnection, case_ids: Iterable[UUID]) -> dict[str, str]:
+    """Task id -> its due date before the resume of these held cases began to move it: one that
+    failed part-way leaves some moved."""
+    rows = await conn.execute(
+        text(
+            "select distinct on (case_id) dues from app.case_controls"
+            " where case_id = any(cast(:ids as uuid[])) order by case_id, at desc, id desc"
+        ),
+        {"ids": list(case_ids)},
+    )
+    return {k: due for (dues,) in rows.all() for k, due in (dues or {}).items()}

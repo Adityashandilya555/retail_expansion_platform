@@ -75,12 +75,17 @@ class FakeDb:
         db = self
 
         class Conn:
+            async def commit(self) -> None:
+                return None
+
+            rollback = commit
+
             async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Any:
                 sql = str(stmt)
                 if sql.startswith("insert"):
                     db.writes.append((sql, params or {}))
                     return None
-                if "pg_advisory_xact_lock" in sql:
+                if "pg_advisory_" in sql:
                     return None
                 if "select workflow from app.releases" in sql:
                     return SimpleNamespace(scalar_one=workflow)

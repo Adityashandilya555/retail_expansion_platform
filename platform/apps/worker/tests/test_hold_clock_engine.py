@@ -106,7 +106,13 @@ async def _with_case(raw: dict[str, Any], check: Callable[[World], Awaitable[Non
     slug, code = f"t{uuid.uuid4().hex[:6]}", f"T-{uuid.uuid4().hex[:6]}"
     version = uuid.uuid4().int % 10**9
     release = compile(WorkflowV1.model_validate(copy.deepcopy(raw)), slug)
-    db = create_async_engine(f"postgresql+asyncpg://zm_api:{PASSWORD}@{PG}")
+    db = create_async_engine(
+        # one connection: an action that asked for a second beside its lock's would hang
+        f"postgresql+asyncpg://zm_api:{PASSWORD}@{PG}",
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=5,
+    )
     op = OperatonClient(REST, auth=AUTH, client="test")
     async with httpx.AsyncClient(base_url=REST, auth=AUTH, timeout=30) as rest:
         files = {n: (n, xml, "application/xml") for n, xml in release.bpmn.items()}
@@ -187,14 +193,22 @@ def test_ten_days_on_hold_leave_every_deadline_as_far_away_as_it_was() -> None:
             slack = DAY * 5 if name.startswith("worked") else timedelta(minutes=2)
             assert abs(after[name] - was) < slack, (name, was, after[name])
         assert await cases.status_of(w.ctx, w.case) == "open"
-        # held again, and the process dies between waking the case and moving its due dates
+        # held again, and a resume fails at its very end: the inbox counts the hold once
         await w.ten_days_on_hold()
-        hold, instances = (
-            await case_controls._paused(w.ctx, w.case),
-            await case_controls._running(w.ctx, w.case),
-        )
-        assert hold is not None
-        await case_controls._move_timers(w.ctx, w.case, hold, instances)
+
+        async def refuse(*_: Any, **__: Any) -> None:
+            raise RuntimeError("database down")
+
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(case_controls, "_record", refuse)
+            with pytest.raises(RuntimeError):
+                await case_controls.resume_case(w.ctx, w.case, None, None)
+        shown = {t.name: t.due for t in await w.inbox()}
+        for name in ("plain", "dated", "worked"):
+            slack = DAY * 5 if name == "worked" else timedelta(minutes=2)
+            assert abs(shown[name] - before[name]) < slack, name
+        # tried again, and the process dies between waking the case and moving its due dates
+        instances = await case_controls._running(w.ctx, w.case)
         await case_controls.activate_case(w.op, w.case.process_instance_id, instances)
         assert await case_controls.finish_resumes(w.ctx) == {"resumed": 1}
         assert await case_controls.finish_resumes(w.ctx) == {}

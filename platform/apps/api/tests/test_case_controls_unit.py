@@ -58,13 +58,18 @@ class FakeDb:
         db = self
 
         class Conn:
+            async def commit(self) -> None:
+                return None
+
+            rollback = commit
+
             async def execute(self, stmt: Any, params: dict[str, Any]) -> Result:
                 sql = str(stmt)
                 if "from app.releases" in sql:
                     return Result(db.workflow)
                 if "from app.cases" in sql:
                     return Result(ASHA)  # the initiator
-                if "pg_advisory_xact_lock" in sql:
+                if "pg_advisory_" in sql:
                     return Result(None)
                 if "update app.case_controls set dues" in sql:
                     db.log.append(("dues kept",))

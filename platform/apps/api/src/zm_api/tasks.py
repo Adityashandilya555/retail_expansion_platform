@@ -1300,6 +1300,7 @@ async def _items(
         held = {business.get(t.get("processInstanceId")) for t in tasks if t.get("suspended")}
         ids = [c.id for c in cases.values() if c.code in held]
         paused = await pauses.load(conn, ids) if ids else {}
+        before = await pauses.originals(conn, ids) if ids else {}
     slas = {
         cases[code].release_version: case_controls.task_slas(
             workflows.get(cases[code].release_version) or {}
@@ -1316,7 +1317,7 @@ async def _items(
             continue
         workflow = workflows.get(case.release_version)
         stage = stage_of(workflow, t["taskDefinitionKey"]) if workflow else None
-        due = time_or_none(t.get("due"))
+        due = time_or_none(before.get(t["id"]) or t.get("due"))
         since, until = paused[case.code][-1] if case.code in paused else (now, now)
         # shortcut: a working-day one moves by calendar time until the resume sets it exactly
         if (
