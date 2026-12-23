@@ -313,8 +313,8 @@ def row_fields(
 ) -> tuple[set[str], list[str]]:
     """(the fields a case's row may carry to this user, those of `paged` hidden from them). The
     first: the start form's, `paged` and `searched` (`unique_fields`), without the
-    `unseen_fields`, which `field_history.hidden_for` refuses. The second is told from the rules alone, never from
-    whether the case has a value."""
+    `unseen_fields`, which `field_history.hidden_for` refuses. The second is told from the
+    rules alone, never from whether the case has a value."""
     hidden = unseen_fields(start_form, workflow, levels, newly)
     return (start_props(start_form) | set(paged) | set(searched)) - hidden, sorted(
         hidden & set(paged)
