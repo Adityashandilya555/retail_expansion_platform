@@ -454,6 +454,23 @@ def test_its_unique_value_is_free_only_once_it_is_gone(world: World, bucket: Buc
     world.call("asha", "POST", "/app/cases", 201, json=body)
 
 
+def test_a_publish_keeps_the_unique_value_of_a_case_being_deleted(
+    world: World, bucket: Bucket
+) -> None:
+    """A changed rule makes every reservation again: that case's too, until its row goes."""
+    live(world, **GOOD)
+    code = junked(world)
+    remove(world, code)
+    doc = workflow(**GOOD)
+    doc["flows"][0]["unique"][0]["counts"] = ["open", "archived"]
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+    world.call("owner", "POST", "/publish", json={})
+    body = {"flow": "launch", "values": {"site_name": MARKER, "cost": 5}}
+    world.call("asha", "POST", "/app/cases", 422, json=body)
+    assert carry_on(world, bucket) == {"deleted": 1}
+    world.call("asha", "POST", "/app/cases", 201, json=body)
+
+
 def test_who_may(world: World, bucket: Bucket) -> None:
     live(world)  # nothing said: client admins fill Junk, nobody deletes
     code = start(world, MARKER)
@@ -1009,5 +1026,6 @@ def test_every_place_that_can_name_a_case_is_handled() -> None:
             "select tgrelid::regclass::text from pg_trigger where tgname = 'skip_deleting'",
         )
     }
-    needed = {t for t, c in columns if c == "case_id"} - {"app.case_deletions"}
+    # but its unique values are held until it is gone, also when a publish makes them again
+    needed = {t for t, c in columns if c == "case_id"} - {"app.case_deletions", "app.unique_values"}
     assert guarded == needed | {"app.cases"}

@@ -99,7 +99,8 @@ export function ProposedPeople({ clientId, stage }: { clientId: string; stage: c
         const { data, error } = await api.POST("/owner/clients/{client_id}/people-proposals/{proposal_id}/confirm", path);
         if (!data) return notifyError(said(error, "Couldn't add the person."));
         if (data.invite_path) setAdded(data);
-        else notifyInfo("Test user added", `${p.name} signs in with the test password.`);
+        else if (data.rehearsal) notifyInfo("Test user added", `${p.name} signs in with the test password.`);
+        else notifyInfo("Person added", `${p.name} has an account already.`); // an earlier try made it
         void queries.invalidateQueries({ queryKey: ["rehearsal-members", clientId] });
         void queries.invalidateQueries({ queryKey: ["mail", clientId] }); // the invite may be listed as unsent now
       } else {

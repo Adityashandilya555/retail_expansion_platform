@@ -414,18 +414,23 @@ async def _moves(
     case: tasks.Case,
     state: Mapping[str, Any],
     now: datetime,
-) -> tuple[dict[str, datetime], dict[str, datetime], list[str]]:
-    """Where the restore puts each timer and each task's due date, and the timers the worker
-    works out again."""
+) -> tuple[dict[str, datetime], dict[str, datetime], list[str], dict[str, datetime]]:
+    """Where the restore puts each timer and each task's due date, the timers the worker works out
+    again, and those of a real date, with it: they stay where they are."""
     assert (archived := case.archived_at) is not None
     workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
     real = dated(workflow)
     jobs: dict[str, datetime] = {}
     anew: list[str] = []
+    fixed: dict[str, datetime] = {}
     for j in await _timers(ctx, case.code):
         timer = await _definition(ctx, j)
         if str(timer.get("jobConfiguration") or "").startswith("DATE: "):
-            continue  # a wait until a date, or a deadline counted from one
+            # a wait until a date, or a deadline counted from one; as written down, in case an
+            # earlier try parked it
+            if (at := time_or_none(state["jobs"].get(j["id"]) or j.get("dueDate"))) is not None:
+                fixed[j["id"]] = at
+            continue
         if str(timer.get("activityId")).removesuffix(
             "_breach"
         ) in real and case_controls.reset_on_recalculate(timer):
@@ -442,7 +447,7 @@ async def _moves(
         if t["taskDefinitionKey"] not in real
         and (due := moved(state["tasks"].get(t["id"]), t.get("due"), t["created"], archived, now))
     }
-    return jobs, dues, anew
+    return jobs, dues, anew, fixed
 
 
 async def _wake(
@@ -459,8 +464,10 @@ async def _wake(
     instances = await engine.find_instances({"businessKey": case.code})
     if not any(i["id"] == main for i in instances):
         return  # an owner ended it meanwhile
-    jobs, dues, anew = await _moves(ctx, conn, case, state, now)
+    jobs, dues, anew, fixed = await _moves(ctx, conn, case, state, now)
     held = bool(state["held"])
+    if held:  # none of them fires while it is awake, one of a real date neither
+        jobs |= fixed
     # on hold before: awake only while its tasks take their dates, with no timer due in between
     parked = {k: max(d, now + PARKED) for k, d in jobs.items()} if held and dues else jobs
     for job, due in parked.items():
@@ -488,12 +495,13 @@ async def _write_down(ctx: ClientContext, code: str) -> None:
         if case.archived_at is None or state is None:
             return
         now = datetime.now(UTC)
-        jobs, dues, _ = await _moves(ctx, conn, case, state, now)
+        jobs, dues, _, fixed = await _moves(ctx, conn, case, state, now)
         away = max(now - case.archived_at, timedelta(0))
         starts = {
             kind: {**state[kind], **{k: (at - away).isoformat() for k, at in found.items()}}
             for kind, found in (("jobs", jobs), ("tasks", dues))
         }
+        starts["jobs"] |= {k: at.isoformat() for k, at in fixed.items()}
         await conn.execute(
             text("update app.cases set archive_state = :s where id = :c").bindparams(
                 bindparam("s", type_=JSONB)

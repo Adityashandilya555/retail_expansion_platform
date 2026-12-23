@@ -429,7 +429,8 @@ def answer(
 ) -> list[Value]:
     """`compute` for one person: each KPI in the view `asked` (a pinned KPI in its own), over the
     cases of that view's cut (`cuts`: the codes per view; None: every case). Nothing of it is
-    kept: one person's figures never reach another."""
+    kept: one person's figures never reach another. A deleted case counts in the client's view
+    only, also beside someone who sees every case."""
     cut: dict[View, Facts] = {}
     out = []
     for k in kpis:
@@ -437,7 +438,7 @@ def answer(
         view = asked if asked in mine else mine[0]
         codes = None if view == "client" else cuts[view]
         if codes is None:
-            use = facts
+            use = facts if view == "client" else replace(facts, deleted=())
         else:
             use = cut.get(view) or cut.setdefault(view, facts.only(codes))
         [found] = compute(workflow, [k], use, now, range_, tz)

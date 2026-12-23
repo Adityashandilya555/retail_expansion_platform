@@ -100,6 +100,35 @@ def test_a_region_that_is_not_known_yet_is_refused() -> None:
     assert at in dict(errors(late))
 
 
+def test_a_broadcast_knows_only_the_start_forms_region() -> None:
+    """Its step opens at any moment, so what another step fills may not be there yet."""
+    at = "fields.checker.pick_from[0].region_from"
+    said = []
+    for start, asked in (((), ("checker",)), (("zone",), ("checker",)), ((), ("zone", "checker"))):
+        doc = draft([DESIGN], start=start)
+        doc["fields"]["checker"] = {"type": "user", "label": "Checker", "pick_from": [REGION]}
+        rows = [[{"field": f}] for f in asked]
+        doc["forms"]["recheck"] = {"sections": [{"key": "s", "title": "Check", "rows": rows}]}
+        flow = doc["flows"][0]
+        flow["broadcasts"] = [
+            {
+                "key": "recheck",
+                "label": "Re-check",
+                "stages": [flow["stages"][0]["key"]],
+                "step": {
+                    "id": "recheck_step",
+                    "name": "Re-check",
+                    "performer": {"department": "design", "level": 1},
+                    "form": "recheck",
+                },
+            }
+        ]
+        said.append(errors(doc))
+    ((path, message),) = said[0]
+    assert path == at and "'zone' is not filled on form 'recheck'" in message
+    assert said[1:] == [[], []]
+
+
 def test_a_region_limit_needs_regions() -> None:
     doc = draft([REGION])
     del doc["org"]["regions"]

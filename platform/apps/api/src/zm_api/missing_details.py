@@ -293,7 +293,7 @@ async def open_requests(conn: AsyncConnection, release: ReleaseRow, found: Seque
 
 _OPEN = (
     "select d.id, d.case_id, d.flow, d.step, d.fields, d.release_version, d.status, d.assignee,"
-    " d.reason, d.created_at, d.done_by, c.code, c.created_by"
+    " d.reason, d.created_at, d.done_by, c.code, c.created_by, c.archived_at"
     " from app.missing_details d"
     " join app.cases c on c.id = d.case_id"
 )

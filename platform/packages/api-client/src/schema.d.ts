@@ -3811,7 +3811,8 @@ export interface paths {
          * Confirm Person
          * @description Add the person as the client admin's Add person does: an invite with its one-time link on a
          *     live client, a test user on one in rehearsal. Their levels and roles must be in the published
-         *     release (422). A failure leaves the proposal waiting.
+         *     release (422). A failure leaves the proposal waiting, and confirming again finishes it: the
+         *     account has the proposal's id, so one that an earlier try saved is known, with a new link.
          */
         post: operations["confirm_person_owner_clients__client_id__people_proposals__proposal_id__confirm_post"];
         delete?: never;
@@ -5824,7 +5825,8 @@ export interface components {
             cleaning: boolean;
             /**
              * Cleanup
-             * @description The finished stages whose clean-up steps would run first.
+             * @description The finished stages whose clean-up steps would run first; one that finished more than once
+             *     says how often (`BD (2 times)`), as its steps run for each.
              */
             cleanup: string[];
             /**
