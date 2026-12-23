@@ -215,8 +215,7 @@ async def keep_counted(conn: AsyncConnection, case_id: UUID) -> None:
     """An archived case is about to be deleted for good: the values it doesn't hold any more go now,
     while its history can still tell."""
     state = await ending(conn, case_id)
-    # without `RULES`: a publish takes that first and then the requests' lock, held here already
-    rules = await live(conn, case_id, lock=False)
+    rules = await live(conn, case_id)
     gone = [r.id for r in rules if not {state, "archived"} <= r.counts]
     await conn.execute(
         text("delete from app.unique_values where case_id = :c and rule = any(:r)"),

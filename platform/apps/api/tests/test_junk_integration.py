@@ -24,7 +24,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import event, text
 
-from zm_api import cases, endings, files, imports, junk, kpis
+from zm_api import cases, endings, files, imports, junk, kpis, uniques
 from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.operaton import OperatonError
@@ -505,6 +505,81 @@ def test_a_case_being_deleted_holds_the_values_it_held_before(
     assert "more than one case" not in json.dumps(publish("open", "completed", "archived"))
     world.call("asha", "POST", "/app/cases", 422, json=body)
     assert carry_on(world, bucket) == {"deleted": 1}
+
+
+async def until_it_waits(running: "asyncio.Task[Any]") -> None:
+    """Until `running` waits for a lock another transaction holds, or is over."""
+    for _ in range(100):
+        await asyncio.sleep(0.05)
+        if running.done() or vault_sql("qsr", "select 1 from pg_locks where not granted limit 1"):
+            return
+    raise AssertionError("it neither waits nor ends")
+
+
+def test_an_agreement_during_a_publish_that_changes_the_rule_waits_for_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Archiving leaves the value a rule doesn't count any more: both would remove it."""
+    doc = workflow(**GOOD)
+    doc["flows"][0]["unique"][0]["counts"] = ["open"]
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+    world.call("owner", "POST", "/publish", json={})
+    code = junked(world)
+    ask(world, code)
+    assert vault_sql("qsr", "select count(*) from app.unique_values") == [(1,)]
+    doc["flows"][0]["unique"][0]["counts"] = ["open", "completed"]
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+    lapse = junk.lapse
+
+    async def run(ctx: Any) -> Any:
+        agreeing: list[asyncio.Task[Any]] = []
+
+        async def late(conn: Any) -> None:  # the publish has removed the values by now
+            body = junk.AgreeIn(code=code)
+            agreeing.append(asyncio.create_task(junk.agree(ctx, world.users["vic"], code, body)))
+            await until_it_waits(agreeing[0])
+            await lapse(conn)
+
+        monkeypatch.setattr(junk, "lapse", late)
+        async with Stack() as stack:
+            await publish(ctx, stack.registry.engine(), None)
+        return await agreeing[0]
+
+    assert asyncio.run(in_vault(world, None, run)).state == "deleting"
+
+
+def test_a_case_that_goes_during_a_publish_that_changes_the_rule_waits_for_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else the publish makes a reservation for a case that is gone."""
+    live(world, **GOOD)
+    code = junked(world)
+    remove(world, code)
+    cid = case_id(code)
+    old, new = workflow(**GOOD), workflow(**GOOD)
+    new["flows"][0]["unique"][0]["counts"] = ["open", "archived"]
+    scan = uniques.scan
+
+    async def run(ctx: Any) -> None:
+        going: list[asyncio.Task[Any]] = []
+
+        async def erase() -> None:
+            async with ctx.db.begin() as conn:
+                await junk._erase_rows(conn, cid, code)
+
+        async def then_goes(*args: Any) -> Any:
+            found = await scan(*args)
+            going.append(asyncio.create_task(erase()))
+            await until_it_waits(going[0])
+            return found
+
+        monkeypatch.setattr(uniques, "scan", then_goes)
+        async with ctx.db.begin() as conn:
+            await uniques.apply(ctx, conn, old, new)
+        await going[0]
+
+    asyncio.run(in_vault(world, None, run))
+    assert vault_sql("qsr", "select count(*) from app.cases") == [(0,)]
 
 
 def test_a_report_read_as_a_deletion_begins_counts_the_case_once(world: World) -> None:

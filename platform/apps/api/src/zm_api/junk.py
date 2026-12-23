@@ -336,6 +336,7 @@ async def _junked(conn: AsyncConnection, code: str) -> tasks.Case:
     case = await endings.locked(conn, code)
     if case.junked_at is None:
         raise Conflict(NOT_IN_JUNK)
+    await uniques._rules_lock(conn)  # before the requests' lock, as a publish takes them
     await _hold_requests(conn)
     return case
 
@@ -599,6 +600,7 @@ async def _erase_files(ctx: ClientContext, case_id: UUID, code: str) -> None:
 async def _erase_rows(conn: AsyncConnection, case_id: UUID, code: str) -> None:
     """The last part, all or nothing: what other rows say of the case, the case with every row
     that names it, and the one line that stays."""
+    await uniques._rules_lock(conn)  # its values go too: not while a publish makes them again
     begun = await conn.execute(
         text(
             "select id from app.case_deletions where case_id = :c and state = 'deleting' for update"
