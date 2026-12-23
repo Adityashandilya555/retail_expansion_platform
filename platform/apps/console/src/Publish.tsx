@@ -3,11 +3,15 @@
 // a check that couldn't run here doesn't block it. Who the draft's org moves take where is listed before Publish (#332).
 // "Move running sites to this release" (issue 333, checked by default) has the worker move the running sites that move
 // cleanly once the release is live; the rest stay on their release, listed under Running sites.
+// The build phases' checks (issue 539) that stop this Publish are listed with their Pass; a check that couldn't load
+// doesn't block. When the sandbox engine can't check a live client's release (issue 531), Publish is refused and the dialog asks why
+// it should go on; the reason is for that one Publish and shows in the Releases table.
 import { Button, Checkbox, Group, List, Modal, Radio, Stack, Text, TextInput } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { Notice, notifyError, notifyInfo } from "@zm/ui";
 import { useState } from "react";
+import { ENGINE, Reason, StepChecks, useChecks } from "./Checks";
 import { api, must } from "./session";
 import { CASES, cap, nounsOf, useCaseNouns, type CaseNouns } from "./nouns";
 
@@ -81,7 +85,7 @@ function Decisions({ clientId, decisions, next }: { clientId: string; decisions:
           body: { choice },
         }),
       );
-      await Promise.all(["decisions", "validate"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
+      await Promise.all(["decisions", "validate", "checks"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
     } catch (e) {
       setFailed(e instanceof Error && e.message !== "Request failed" ? e.message : "Couldn't save the decision.");
     } finally {
@@ -150,7 +154,7 @@ function Clashes({ clientId, rules }: { clientId: string; rules: UniqueGroups[] 
       setFailed(e instanceof Error && e.message !== "Request failed" ? e.message : "Couldn't save the decision.");
     } finally {
       // after a refusal too: the clashes changed, so show them as they are now
-      await Promise.all(["unique-clashes", "validate"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
+      await Promise.all(["unique-clashes", "validate", "checks"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
       setSaving(null);
     }
   }
@@ -225,6 +229,7 @@ export function PublishDialog({
     queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/unique-clashes", path)),
     enabled: opened,
   });
+  const checks = useChecks(clientId, "publish", opened);
   const moves = useQuery({
     queryKey: ["org-moves", clientId],
     queryFn: () => must(api.GET("/owner/clients/{client_id}/draft/moves", path)),
@@ -244,6 +249,13 @@ export function PublishDialog({
   const [failed, setFailed] = useState<string | null>(null);
   // why the client's engine refused the release (#213): owner-only, never shown in the client app
   const [engine, setEngine] = useState<EngineMessage[]>([]);
+  // the sandbox engine couldn't check the release (issue 531): the owner may say why to publish anyway
+  const [unchecked, setUnchecked] = useState(false);
+  const [reason, setReason] = useState("");
+  // what the draft's own errors stop is listed with them, under "Fix these first"
+  const found = (checks.data?.checks ?? []).filter((c) => !c.stops || c.passable || c.rule === ENGINE);
+  const engineOut = found.find((c) => c.rule === ENGINE && c.stops);
+  const askEngine = unchecked || engineOut !== undefined;
   // roles a flow uses that nobody holds: the publish went through, so the dialog stays open to say so
   const [warnings, setWarnings] = useState<string[]>([]);
   const [published, setPublished] = useState<{ version: number; created: boolean } | null>(null);
@@ -251,7 +263,7 @@ export function PublishDialog({
   // a check that failed doesn't block: publishing checks the draft again; a cached one waits for its
   // refetch, so the summary on screen is the one that gets published
   const blocked =
-    problems.isFetching || diff.isFetching || decisions.isFetching || clashes.isFetching || moves.isFetching || (problems.data?.length ?? 0) > 0 || stuck.length > 0;
+    problems.isFetching || diff.isFetching || decisions.isFetching || clashes.isFetching || moves.isFetching || checks.isFetching || found.some((c) => c.stops && c.passable) || (problems.data?.length ?? 0) > 0 || stuck.length > 0;
   // a type change waiting for the owner is asked for above, not listed again as a problem
   const asked = new Set((decisions.data ?? []).filter((d) => d.kind === "type").map((d) => `fields.${d.field}.type`));
   for (const c of clashes.data ?? []) asked.add(`unique.${c.rule}`);
@@ -261,6 +273,8 @@ export function PublishDialog({
     setMoveRunning(true);
     setFailed(null);
     setEngine([]);
+    setUnchecked(false);
+    setReason("");
     setWarnings([]);
     setPublished(null);
     onClose();
@@ -271,14 +285,18 @@ export function PublishDialog({
     setFailed(null);
     setEngine([]);
     try {
-      const body = { move_running: live > 0 && moveRunning };
+      const why = askEngine && reason.trim();
+      const body = { move_running: live > 0 && moveRunning, ...(why ? { without_sandbox: why } : {}) };
       const { data: done, error } = await api.POST("/owner/clients/{client_id}/publish", { ...path, body });
       if (done === undefined) {
         setEngine(error?.engine ?? []);
+        setUnchecked(error?.code === "no_engine_check");
+        // the draft changed since the dialog looked (an agent's edit): show what stops it now
+        if (error?.code === "checks") await queries.invalidateQueries({ queryKey: ["checks", clientId] });
         throw new Error(error?.detail ?? "Request failed");
       }
       await Promise.all(
-        ["client", "diff", "draft", "decisions", "unique-clashes", "migration", "moves", "org-moves"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })),
+        ["client", "diff", "draft", "decisions", "unique-clashes", "migration", "moves", "org-moves", "checks"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })),
       );
       const people = done.moved?.people ? ` ${count(done.moved.people, "person", "people")} moved with the org changes.` : "";
       if (done.created) notifyInfo("Published", `Release v${done.version} is live.${people}`);
@@ -400,6 +418,13 @@ export function PublishDialog({
           </Notice>
         )}
 
+        <StepChecks clientId={clientId} step="publish" checks={found} />
+        {checks.isError && (
+          <Notice tone="warning" title="Couldn't load the build checks">
+            <Text size="sm">Publishing checks them again.</Text>
+          </Notice>
+        )}
+
         {failed && (
           <Notice tone="error" title="Not published">
             <Text size="sm">{failed}</Text>
@@ -417,6 +442,15 @@ export function PublishDialog({
               </List>
             )}
           </Notice>
+        )}
+        {engineOut && !failed && <Text size="sm">{engineOut.problems.join(" ")}</Text>}
+        {askEngine && (
+          <Reason
+            label="Why publish without the engine check?"
+            description="Kept with the release. Leave it empty to try the check again."
+            value={reason}
+            onChange={setReason}
+          />
         )}
 
         <Group justify="flex-end">

@@ -95,43 +95,6 @@ def test_a_required_field_the_app_cant_fill_is_one_422_with_the_versioning_probl
     ]
 
 
-def without_sites() -> dict[str, Any]:
-    draft = matrix_retail()
-    draft["apps"]["pages"] = [p for p in draft["apps"]["pages"] if p["key"] != "sites"]
-    draft["apps"]["nav"] = [n for n in draft["apps"]["nav"] if n["page"] != "sites"]
-    return draft
-
-
-def test_publish_refuses_a_flow_without_its_list_page_and_preview_shows_it() -> None:
-    """#350: the error gaps stop Publish (`gaps`) with their message and tool; preview and the
-    sandbox tools (check_publish, simulate_case) still compile the draft."""
-    with pytest.raises(UnprocessableContent, match="can't be published") as e:
-        publish._compile("pilot-local", without_sites(), [], {}, gaps=True)
-    [gap] = e.value.errors or []
-    assert gap.path == "flows[0]"
-    assert "store_launch" in gap.message and "add_object_views" in gap.message
-    publish._compile("pilot-local", without_sites())
-    publish._compile("pilot-local", without_sites(), [], {})  # the sandbox tools' compile
-    publish._compile("pilot-local", matrix_retail(), [], {}, gaps=True)  # the template publishes
-
-
-def test_unproved_paths_are_a_publish_warning_never_a_refusal() -> None:
-    """#354: decided on the issue: Publish names how many paths no run took, and goes on."""
-    qsr = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == "qsr"))
-    assert publish.path_warnings(qsr, set()) == (
-        "7 paths not proved: flow:store_launch:normal, outcome:qsr_site_signoff:send_back,"
-        " outcome:qsr_site_signoff:reject, reject:qsr_licences:close_case,"
-        " send_back:qsr_licences:qsr_licences…",
-    )
-    every = {p.id for p in publish.paths(qsr)}
-    assert publish.path_warnings(qsr, every - {"reject:qsr_licences:close_case"}) == (
-        "1 path not proved: reject:qsr_licences:close_case",
-    )
-    assert publish.path_warnings(qsr, every) == ()
-    assert publish.path_warnings([], set()) == ()  # a draft that isn't one: no warning
-    publish._compile("pilot-local", qsr, [], {}, gaps=True)  # nothing refused
-
-
 class FakeRegistry:
     def __init__(self, rows: dict[str, Client]) -> None:
         self.rows = rows
@@ -241,18 +204,21 @@ def test_cli_drafts_publish_if_none_skips_a_client_with_a_release(
     async def active_release(_conn: Any) -> Any:
         return None if active is None else SimpleNamespace(version=active)
 
-    async def fake_publish(ctx: Any, engine: Any, by: Any) -> Any:
-        published.append(by)
+    async def fake_publish(
+        ctx: Any, engine: Any, by: Any, *, without_sandbox: Any, pass_reason: Any
+    ) -> Any:
+        published.append((without_sandbox, pass_reason))
         return SimpleNamespace(version=1)
 
     monkeypatch.setattr(cli, "Resolver", lambda *_: One())
     monkeypatch.setattr(cli, "PlatformRegistry", lambda: SimpleNamespace(engine=lambda: None))
     monkeypatch.setattr(cli.releases, "active_release", active_release)
     monkeypatch.setattr(cli.publish, "publish", fake_publish)
-    assert cli.main(["drafts", "publish", "--client", "pilot-local", "--if-none"]) == 0
+    said = ["--if-none", "--without-sandbox", "local stack", "--pass-checks", "first"]
+    assert cli.main(["drafts", "publish", "--client", "pilot-local", *said]) == 0
     out = capsys.readouterr().out
     if active is None:
-        assert published == [None] and "published v1" in out
+        assert published == [("local stack", "first")] and "published v1" in out
     else:
         assert published == [] and "v3 is active" in out
 
@@ -419,6 +385,7 @@ def test_publish_answers_400_with_the_engines_reasons(
     monkeypatch.setattr(releases, "get_draft", draft)
     monkeypatch.setattr(releases, "published_fields", empty)
     monkeypatch.setattr(publish.decisions, "load", lambda _conn: asyncio.sleep(0, {}))
+    monkeypatch.setattr(publish.drafts, "proved_now", lambda _conn: asyncio.sleep(0, set()))
     monkeypatch.setattr(publish, "_ensure_groups", empty)
     monkeypatch.setattr(releases, "active_release", lambda _conn: asyncio.sleep(0, None))
     refusal = OperatonError("deploy", 400, "ParseException", PARSE_REFUSAL["details"])
@@ -430,7 +397,9 @@ def test_publish_answers_400_with_the_engines_reasons(
 
     monkeypatch.setattr(api.app.state.resolver, "context", context)  # type: ignore[attr-defined]
     response = api.post(
-        f"/owner/clients/{row.id}/publish", headers=bearer(token("owner", client=None))
+        f"/owner/clients/{row.id}/publish",
+        headers=bearer(token("owner", client=None)),
+        json={"without_sandbox": "no sandbox here"},
     )
     assert response.status_code == 400, response.text
     (message,) = response.json()["engine"]
@@ -481,39 +450,6 @@ def test_deploy_turns_the_engines_parse_report_into_a_400_and_passes_other_error
     assert passed.value is down
 
 
-def test_publish_warns_for_a_used_role_nobody_holds() -> None:
-    """AC3: the warning names the role, where it is used and what to do; it never blocks."""
-    doc = matrix_retail()
-    doc["org"]["roles"] = [{"key": "cfo", "name": "CFO"}, {"key": "coo", "name": "COO"}]
-    doc["flows"][0]["start"]["performers"].append({"role": "cfo"})
-    doc["flows"][0]["stages"][0]["tasks"][0]["performer"] = {"role": "coo"}
-    wf = migrate(doc)
-    task = doc["flows"][0]["stages"][0]["tasks"][0]["id"]
-    assert publish.role_warnings(wf, {"cfo", "coo"}) == ()
-    assert publish.role_warnings(wf, {"coo"}) == (
-        'Nobody holds the role "CFO" (cfo), used by start of store_launch; its steps reach no one'
-        " until a client admin assigns it on People",
-    )
-    (warning,) = publish.role_warnings(wf, set())[1:]
-    assert f'"COO" (coo), used by task {task};' in warning
-    assert publish.role_warnings(migrate(matrix_retail()), set()) == ()  # no roles, no warnings
-    assert "warnings" in publish.PublishOut.model_fields
-
-
-def test_publish_warns_for_a_role_approval_step_nobody_holds() -> None:
-    """Issue 509, AC2: a role used only as an approval step is named too."""
-    doc = matrix_retail()
-    doc["org"]["roles"] = [{"key": "business_admin", "name": "Business admin"}]
-    t = doc["flows"][0]["stages"][0]["tasks"][0]
-    t["approval"] = {"chain": [{"approver": {"role": "business_admin"}}]}
-    wf = migrate(doc)
-    assert publish.role_warnings(wf, set()) == (
-        f'Nobody holds the role "Business admin" (business_admin), used by approval of {t["id"]};'
-        " its steps reach no one until a client admin assigns it on People",
-    )
-    assert publish.role_warnings(wf, {"business_admin"}) == ()
-
-
 def test_a_rule_table_row_no_case_reaches_is_a_warning() -> None:
     """Issue 228: a `first` table's row an earlier one covers never blocks Publish."""
     from pathlib import Path
@@ -528,18 +464,6 @@ def test_a_rule_table_row_no_case_reaches_is_a_warning() -> None:
     assert publish.rule_warnings(migrate(doc)) == (
         "Rule table approver_matrix: row 2 is never reached: row 1 matches every case it does",
     )
-
-
-def test_publish_refuses_a_flow_whose_case_page_is_empty() -> None:
-    """Issue 350 comment: the page exists but has no blocks, which drew a blank case page."""
-    from zm_api.templates import load_templates
-
-    draft = next(t.workflow for t in load_templates() if t.key == "blank")
-    page = next(p for p in draft["apps"]["pages"] if p.get("layout") == "case")
-    page["regions"] = {"header": [], "tasks": []}
-    with pytest.raises(UnprocessableContent) as e:
-        publish._compile("pilot-local", draft, [], {}, gaps=True)
-    assert any("no case_header" in x.message for x in e.value.errors or [])
 
 
 def test_brief_items_read_none_from_a_workflow_before_v6() -> None:

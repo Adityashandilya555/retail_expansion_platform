@@ -1,0 +1,288 @@
+"""The build checks (issue 539) against a real database and engine: `pytest -m integration` after
+dev-up.sh. qsr publishes its template, live or in rehearsal, through the owner API."""
+
+import argparse
+import asyncio
+import copy
+import json
+import uuid
+from collections.abc import Callable, Iterator
+from typing import Any
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+
+from zm_api import drafts, publish
+from zm_api.errors import ServiceUnavailable
+from zm_api.main import create_app
+from zm_api.releases import cache_clear
+from zm_api.templates import load_templates
+from zm_schema.paths import paths
+
+from .conftest import bearer, token
+from .test_publish import INI, ThenFails, engine_client, platform_sql, register, vault_sql
+from .test_tasks import Stack, env_vars
+
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("real_checks")]
+
+TABLES = ("app.cases", "app.draft_checks", "app.check_passes", "app.check_settings",
+          "app.releases", "app.drafts")  # fmt: skip
+REJECT = "outcome:qsr_site_signoff:reject"
+
+
+def clear() -> None:
+    for table in TABLES:
+        vault_sql("qsr", f"delete from {table}")
+    cache_clear()
+
+
+class Site:
+    """One client, driven as its owner."""
+
+    def __init__(self, http: TestClient, client_id: uuid.UUID, slug: str, owner: uuid.UUID) -> None:
+        self.http, self.id, self.slug = http, client_id, slug
+        self.doc = copy.deepcopy(next(t.workflow for t in load_templates() if t.key == "qsr"))
+        self.auth = bearer(token("owner", client=None, sub=str(owner)))
+        self.save()
+
+    def save(self) -> None:
+        vault_sql(
+            "qsr",
+            "insert into app.drafts (id, workflow, template_key) values (1, %s::jsonb, 'x')"
+            " on conflict (id) do update set workflow = excluded.workflow",
+            json.dumps(self.doc),
+        )
+
+    def call(self, method: str, path: str, status: int = 200, **kw: Any) -> Any:
+        headers = kw.pop("headers", self.auth)
+        response = self.http.request(
+            method, f"/owner/clients/{self.id}{path}", headers=headers, **kw
+        )
+        assert response.status_code == status, response.text
+        return response.json() if response.content else None
+
+    def stopping(self, step: str = "publish") -> dict[str, Any]:
+        found = self.call("GET", f"/checks?step={step}")["checks"]
+        return {c["rule"]: c for c in found if c["stops"]}
+
+    def pass_(self, rule: str, reason: str, step: str = "publish", status: int = 200) -> None:
+        seen = self.stopping(step)[rule]["seen"]
+        body = {"step": step, "seen": seen, "reason": reason}
+        self.call("PUT", f"/checks/{rule}/pass", status, json=body)
+
+    def log(self) -> list[list[tuple[str, str, str]]]:
+        """Each release's passed checks, newest first."""
+        return [
+            [(p["step"], p["rule"], p["reason"]) for p in r["checks_passed"]]
+            for r in self.call("GET", "")["releases"]
+        ]
+
+    def prove(self, but: str | None = None) -> None:
+        """A run on the draft as it is that took every path (but one)."""
+        took = [p.id for p in paths(self.doc) if p.id != but]
+
+        async def go() -> None:
+            async with Stack() as stack:
+                ctx = await stack.ctx(self.slug)
+                async with ctx.db.begin() as conn:
+                    draft, sha = await drafts.read(conn)
+                    _, release = publish._compile(self.slug, draft, [], {})
+                    await drafts.record_check(
+                        conn, sha, "simulate", "store_launch", {}, took, True, None,
+                        release.digest(),
+                    )  # fmt: skip
+
+        asyncio.run(go())
+
+
+@pytest.fixture
+def make(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], Site]]:
+    for k, v in env_vars().items():
+        monkeypatch.setenv(k, v)
+    cfg = Config(str(INI))
+    cfg.cmd_opts = argparse.Namespace(x=["db=platform"])
+    command.upgrade(cfg, "head")
+    clear()
+    made: list[Site] = []
+    [owner] = asyncio.run(
+        platform_sql(
+            "insert into platform.owners (email, name, password_hash) values"
+            " (:e, 'Asha', 'not-a-hash') returning id",
+            e=f"owner-{uuid.uuid4().hex[:8]}@example.com",
+        )
+    )
+    with TestClient(create_app()) as http:
+
+        def go(stage: str) -> Site:
+            client_id, slug = asyncio.run(register("qsr", "qsr", stage))
+            made.append(Site(http, client_id, slug, owner["id"]))
+            return made[-1]
+
+        try:
+            yield go
+        finally:
+            clear()
+            for s in made:
+                asyncio.run(platform_sql("delete from platform.clients where id = :i", i=s.id))
+                with engine_client("qsr") as op:
+                    for d in op.get("deployment", params={"name": f"{s.slug}-release"}).json():
+                        op.delete(f"deployment/{d['id']}", params={"cascade": "true"})
+            asyncio.run(platform_sql("delete from platform.owners where id = :i", i=owner["id"]))
+
+
+def test_one_unproved_reject_path_stops_a_live_client_until_the_owner_says_why(
+    make: Callable[[str], Site],
+) -> None:
+    """AC2."""
+    s = make("live")
+    s.prove(but=REJECT)
+    refused = s.call("POST", "/publish", 422)
+    assert refused["code"] == "checks"
+    [error] = refused["errors"]
+    assert error["path"] == "checks.paths_proved" and REJECT in error["message"]
+    assert s.log() == []
+
+    body = {"seen": "something else", "reason": "x"}
+    s.call("PUT", "/checks/paths_proved/pass", 409, json=body)
+    s.call("PUT", "/checks/paths_proved/pass", 422, json={**body, "reason": "  "})
+    s.pass_("paths_proved", "The client rejects on paper")
+    done = s.call("POST", "/publish")
+    assert any("Passed by Asha" in w and REJECT in w for w in done["warnings"])
+    assert s.log() == [[("publish", "paths_proved", "The client rejects on paper")]]
+    [shown] = [c for c in s.call("GET", "/checks")["checks"] if c["passed"]]
+    assert shown["passed"][0]["by_name"] == "Asha"
+    s.call("POST", "/publish")  # nothing changed: the same record, once
+    assert len(s.log()[0]) == 1
+
+    # the process changed: the path is asked about again
+    s.doc["flows"][0]["stages"][0]["tasks"][0]["name"] = "Another step"
+    s.save()
+    s.prove(but=REJECT)
+    s.call("POST", "/publish", 422)
+    s.prove()  # and once it is proved, the pass goes
+    s.call("POST", "/publish")
+    assert s.log()[0] == [] and vault_sql("qsr", "select count(*) from app.check_passes") == [(0,)]
+
+
+def test_a_rehearsal_publishes_unproved_and_release_stops_until_proved_or_passed(
+    make: Callable[[str], Site],
+) -> None:
+    s = make("rehearsal")
+    assert s.stopping() == {}  # the template needs nothing passed
+    assert any("paths not proved" in w for w in s.call("POST", "/publish")["warnings"])
+    refused = s.call("POST", "/release", 422)
+    assert [e["path"] for e in refused["errors"]] == ["checks.paths_proved"]
+    assert s.call("GET", "")["stage"] == "rehearsal"
+    # what the draft proves since holds for its release: they compile alike
+    s.prove(but=REJECT)
+    [problem] = s.stopping("release")["paths_proved"]["problems"]
+    assert REJECT in problem
+    s.pass_("paths_proved", "Seen in the workshop", "release")
+    assert s.call("POST", "/release", 202)["stage"] == "releasing"
+    assert s.log() == [[("release", "paths_proved", "Seen in the workshop")]]
+
+
+def test_an_empty_brief_stops_a_rehearsal_and_a_setting_makes_it_warn(
+    make: Callable[[str], Site],
+) -> None:
+    """AC1."""
+    s = make("rehearsal")
+    s.doc["brief"] = {"items": []}
+    s.save()
+    refused = s.call("POST", "/publish", 422)
+    assert [e["path"] for e in refused["errors"]] == ["checks.brief_empty"]
+    s.call("PUT", "/checks/page_name/setting", 422, json={"mode": "warn"})
+    s.call("PUT", "/checks/nothing/setting", 404, json={"mode": "warn"})
+    s.call("PUT", "/checks/brief_empty/setting", 422, json={"mode": "warn"})  # say why
+    why = {"mode": "warn", "reason": "Told by phone"}
+    s.call("PUT", "/checks/brief_empty/setting", 204, json=why)
+    assert s.stopping() == {}
+    s.call("POST", "/publish")
+    assert [("publish", "brief_empty", "Set to warn: Told by phone")] in s.log()
+    s.call("PUT", "/checks/brief_empty/setting", 204, json={"mode": "stop"})
+    assert vault_sql("qsr", "select count(*) from app.check_settings") == [(0,)]
+
+
+def test_a_manager_who_was_deactivated_is_nobody_to_escalate_to(
+    make: Callable[[str], Site],
+) -> None:
+    """The worker passes over them (`reminders`), so the deadline would reach no one."""
+    s = make("rehearsal")
+    task = s.doc["flows"][0]["stages"][0]["tasks"][0]
+    task["sla"] = {"due": "P1D", "escalate": [{"after": "P2D", "to": "holders_manager"}]}
+    s.save()
+
+    def told() -> bool:
+        found = s.call("GET", "/checks")["checks"]
+        return "deadline_nobody" in {c["rule"] for c in found}
+
+    emails = [f"{who}-{uuid.uuid4().hex[:8]}@example.com" for who in ("lead", "exec")]
+    try:
+        [(lead,)] = vault_sql(
+            "qsr",
+            "insert into app.users (email, name, status) values (%s, 'Lead', 'active')"
+            " returning id",
+            emails[0],
+        )
+        vault_sql(
+            "qsr",
+            "insert into app.users (email, name, status, reports_to)"
+            " values (%s, 'Exec', 'active', %s)",
+            emails[1],
+            lead,
+        )
+        assert not told()
+        vault_sql("qsr", "update app.users set status = 'deactivated' where id = %s", lead)
+        assert told()
+    finally:
+        for email in reversed(emails):
+            vault_sql("qsr", "delete from app.users where email = %s", email)
+
+
+def test_a_release_keeps_who_let_it_out_without_the_engine_check(
+    make: Callable[[str], Site], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = make("live")
+    s.prove()
+    why = {"mode": "warn", "reason": "The sandbox moves this week"}
+    s.call("PUT", "/checks/sandbox_engine/setting", 204, json=why)
+    with monkeypatch.context() as down:
+        down.delenv("SANDBOX_OPERATON_URL")
+        s.call("POST", "/publish")
+    s.call("PUT", "/checks/sandbox_engine/setting", 204, json={"mode": "stop"})
+    kept = ("publish", "sandbox_engine", "Set to warn: The sandbox moves this week")
+    assert s.log() == [[kept]]
+
+
+def test_a_retried_publish_keeps_its_own_checks(make: Callable[[str], Site]) -> None:
+    """The first attempt's log is written, then its release isn't."""
+    s = make("live")
+    s.prove(but=REJECT)
+    s.pass_("paths_proved", "The client rejects on paper")
+
+    async def fails() -> None:
+        async with Stack() as stack:
+            platform: Any = ThenFails(stack.registry.engine())
+            with pytest.raises(ServiceUnavailable, match="publish again"):
+                await publish.publish(await stack.ctx(s.slug), platform, None)
+
+    asyncio.run(fails())
+    assert [len(x) for x in s.log()] == [1]
+    s.prove()  # what was passed is proved before the retry
+    s.call("POST", "/publish")
+    assert s.log() == [[]]
+
+
+def test_only_a_person_in_the_console_passes_a_check(make: Callable[[str], Site]) -> None:
+    s = make("live")
+    seen = s.stopping()["paths_proved"]["seen"]
+    body = {"seen": seen, "reason": "I say so"}
+    client = bearer(token("client", client=s.slug))
+    for headers in (client, bearer("zmpat_" + "a" * 40), {}):
+        for path, sent in (("pass", body), ("setting", {"mode": "warn"})):
+            url = f"/owner/clients/{s.id}/checks/paths_proved/{path}"
+            answer = s.http.put(url, headers=headers, json=sent)
+            assert answer.status_code in (401, 403), answer.text
+    assert s.stopping()["paths_proved"]["seen"] == seen

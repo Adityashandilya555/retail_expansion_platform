@@ -1122,11 +1122,11 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ["blank", "matrix-retail"],  # #439: qsr is a test fixture, not offered
     ),
     ("validate_draft", {}, lambda r: (r["ok"], "errors" in r), (True, False)),
-    (  # #350: the template misses nothing Publish needs
+    (  # #350: the template misses nothing but its proof, which a live client's Publish needs
         "next_steps",
         {},
-        lambda r: (r["ok"], [g["rule"] for g in r["gaps"] if g["severity"] == "error"]),
-        (True, []),
+        lambda r: (r["ok"], {g["rule"] for g in r["gaps"] if g["severity"] == "error"}),
+        (True, {"paths_proved"}),
     ),
     ("diff_vs_live", {}, lambda r: "site_name" in r["data"]["fields"]["added"], True),
     # #226: the unit tests have no sandbox engine; CI's integration run has one, where both pass
@@ -1551,7 +1551,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     state.ctx = SimpleNamespace(
         working=None,
         db=FakeDb(),
-        client=SimpleNamespace(slug="held"),
+        client=SimpleNamespace(slug="held", stage="live"),
         sources=None,
         operaton=SimpleNamespace(count_instances=count_instances, all_tasks=all_tasks),
     )
@@ -1591,7 +1591,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     state.checks = []  # #354: the proof records, as app.draft_checks holds them
 
     async def record_check(_conn: Any, sha: str, kind: str, flow: Any, script: Any,
-                           paths: Any, ok: bool, by: Any) -> None:  # fmt: skip
+                           paths: Any, ok: bool, by: Any, _release: str) -> None:  # fmt: skip
         state.checks.append(
             {"sha": sha, "kind": kind, "flow": flow, "paths": list(paths), "ok": ok}
         )
@@ -1601,6 +1601,7 @@ def held(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(drafts, "record_check", record_check)
     monkeypatch.setattr(drafts, "proved", proved)
+    monkeypatch.setattr(sandbox, "unavailable", lambda: asyncio.sleep(0, None))
     return state
 
 
@@ -1852,6 +1853,7 @@ def test_validate_draft_and_next_steps_name_a_missing_list_page_and_its_tool(
 ) -> None:
     """#350: the Sites page gone, the draft is still valid, but its gaps say what Publish will
     refuse and which tool closes it; next_steps gives the same gaps, errors first."""
+    held.ctx.client.stage = "rehearsal"  # unproved paths stop only Release there (issue 539)
     assert call(held, "next_steps", {})["gaps"][0]["severity"] == "warning"  # the template
     apps = held.doc["apps"]
     apps["pages"] = [p for p in apps["pages"] if p["key"] != "sites"]
@@ -5356,6 +5358,7 @@ def brief_item(i: str, state: str = "open", answer: str | None = None) -> Doc:
 
 def test_set_brief_upserts_by_id_is_logged_undoable_and_diffed(held: SimpleNamespace) -> None:
     undoable(held)
+    held.doc["brief"] = {"items": []}
     before = copy.deepcopy(held.doc)
     first = call(
         held, "set_brief", sent("set_brief", {"items": [brief_item("capex"), brief_item("audit")]})
@@ -5381,6 +5384,7 @@ def test_set_brief_upserts_by_id_is_logged_undoable_and_diffed(held: SimpleNames
 
 def test_set_brief_records_a_person_who_holds_several_positions(held: SimpleNamespace) -> None:
     """Issue 528: the owner says one person heads two departments; the cast and preview read it."""
+    held.doc["brief"] = {"items": []}
     departments = held.doc["org"]["departments"][:2]
     seats = [
         {"department": d["key"], "level": d["levels"][-1]["n"], "region": None} for d in departments
@@ -5397,21 +5401,16 @@ def test_set_brief_records_a_person_who_holds_several_positions(held: SimpleName
 
 
 def test_an_open_brief_item_stops_publish_and_an_answered_one_doesnt(held: SimpleNamespace) -> None:
-    from zm_api import publish
-    from zm_api.errors import UnprocessableContent
-
     stored = {
         k: v for k, v in brief_item("capex").items() if k != "people"
     }  # as set_brief keeps it
     held.doc["brief"] = {"items": [stored]}
-    with pytest.raises(UnprocessableContent) as e:
-        publish._compile("pilot-local", held.doc, [], {}, gaps=True)
-    assert [x.path for x in e.value.errors or []] == ["brief.items[0]"]
-    assert "'capex'" in (e.value.errors or [])[0].message
-    assert "brief_open" in [g["rule"] for g in call(held, "next_steps", {})["gaps"]]
+    [gap] = [g for g in call(held, "next_steps", {})["gaps"] if g["rule"] == "brief_open"]
+    assert (gap["path"], gap["severity"], gap["stops"]) == ("brief.items[0]", "error", "publish")
+    assert "'capex'" in gap["message"]
     for state in ("answered", "default", "not_needed"):
         held.doc["brief"]["items"][0]["state"] = state
-        publish._compile("pilot-local", held.doc, [], {}, gaps=True)
+        assert "brief_open" not in [g["rule"] for g in call(held, "next_steps", {})["gaps"]]
 
 
 # --- #353: phases -----------------------------------------------------------------------------
@@ -5447,23 +5446,142 @@ def test_next_steps_for_a_flow_without_its_pages_is_phase_6_naming_add_object_vi
     assert "work on phase 6, Views" in steps["summary"]
 
 
+def stopped(held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """What Publish refuses on the draft, by path: its errors, then its checks."""
+    from zm_api import checks, publish
+    from zm_api.errors import UnprocessableContent
+
+    async def none(_conn: Any) -> Any:
+        return set()
+
+    monkeypatch.setattr(drafts, "proved_now", none)
+    try:
+        publish._compile("held", held.doc, [], {})
+        asyncio.run(checks.at_publish(None, held.ctx, held.doc, None))  # type: ignore[arg-type]
+    except UnprocessableContent as e:
+        return {x.path: x.message for x in e.errors or []} or {"": str(e)}
+    return {}
+
+
+@pytest.mark.usefixtures("real_checks")
+@pytest.mark.parametrize("stage", ["rehearsal", "live"])
+def test_an_empty_brief_stops_at_phase_1_and_publish_refuses_it(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    """Issue 539, AC1."""
+    quiet(monkeypatch)
+    held.ctx.client.stage = stage
+    held.doc["brief"] = {"items": []}
+    steps = call(held, "next_steps", {})
+    assert steps["phase"] == 1 and "work on phase 1, Brief" in steps["summary"]
+    assert "checks.brief_empty" in stopped(held, monkeypatch)
+
+
+@pytest.mark.usefixtures("real_checks")
+def test_a_page_naming_a_field_that_doesnt_exist_stops_the_views_phase_and_names_it(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 539, AC3: the draft isn't valid, so nobody can pass it."""
+    quiet(monkeypatch)
+    held.ctx.client.stage = "rehearsal"
+    case = next(p for p in held.doc["apps"]["pages"] if p["layout"] == "case")
+    header = next(b for b in case["regions"]["header"] if b["block"] == "case_header")
+    header["props"]["title_field"] = "site_nmae"
+    steps = call(held, "next_steps", {})
+    assert steps["phase"] == 6
+    [gap] = [g for g in steps["gaps"] if g["severity"] == "error"]
+    assert (gap["rule"], gap["tool"]) == ("page_name", "set_page")
+    assert "site_nmae" in gap["message"] and gap["path"].startswith("apps.pages")
+    assert "site_nmae" in " ".join(stopped(held, monkeypatch).values())
+
+
+@pytest.mark.usefixtures("real_checks")
+def test_a_passed_check_is_shown_with_its_reason_and_no_tool_passes_one(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from zm_api import checks
+
+    quiet(monkeypatch)
+    held.doc["brief"] = {"items": []}
+    [empty] = [g for g in call(held, "next_steps", {})["gaps"] if g["rule"] == "brief_empty"]
+    by = checks.Pass("Agreed by phone", OWNER, "Asha", datetime.now(UTC))
+    [gap] = [g for g in coverage(held.doc) if g.rule == "brief_empty"]
+    quiet(monkeypatch, checks.Kept(passes={gap.id: by}))
+    [now] = [g for g in call(held, "next_steps", {})["gaps"] if g["rule"] == "brief_empty"]
+    assert empty["severity"] == "error" and "passed" not in empty
+    assert (now["severity"], now["stops"], now["passed"]) == ("warning", None, "Agreed by phone")
+    assert {name for name in tools.TOOLS if "check" in name} == {
+        "check_publish",
+        "set_matrix_check",  # tunes the draft's matrix advice; a client's `stop` ignores it
+    }
+
+
+def quiet(monkeypatch: pytest.MonkeyPatch, kept: Any = None) -> None:
+    """The checks as they are, on a client database with only `kept` in it."""
+    from zm_api import checks
+
+    monkeypatch.setattr(checks, "load", lambda _conn: asyncio.sleep(0, kept or checks.Kept()))
+    monkeypatch.setattr(checks, "SOURCES", ())
+
+
 def test_with_nothing_stopping_publish_the_phase_is_null(held: SimpleNamespace) -> None:
+    held.ctx.client.stage = "rehearsal"
     steps = call(held, "next_steps", {})
     assert steps["phase"] is None and steps["ask"] == []
     assert "work on phase" not in steps["summary"]
 
 
-def test_unproved_paths_are_phase_7_warnings_beside_their_scripts(held: SimpleNamespace) -> None:
-    """#353 with #354: the proof gaps sit in phase 7 (Proof) as warnings, so they never make the
-    current phase; `scripts` still gives a skeleton for each."""
+@pytest.mark.parametrize(
+    ("stage", "severity", "phase"), [("live", "error", 7), ("rehearsal", "warning", None)]
+)
+def test_a_sandbox_that_cant_check_is_a_proof_gap_as_publish_takes_it(
+    held: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    stage: str,
+    severity: str,
+    phase: int | None,
+) -> None:
+    """Issue 531: it stops a live client's Proof phase; in rehearsal Publish goes on."""
+    monkeypatch.setattr(sandbox, "unavailable", lambda: asyncio.sleep(0, sandbox.DOWN))
+    held.ctx.client.stage = stage
+    steps = call(held, "next_steps", {})
+    [gap] = [g for g in steps["phases"][6]["gaps"] if g["rule"] == "sandbox_engine"]
+    assert (gap["severity"], gap["message"]) == (severity, sandbox.DOWN)
+    assert steps["phase"] == phase
+    assert (steps["gaps"][0]["rule"] == "sandbox_engine") == (severity == "error")  # errors first
+
+
+def test_check_publish_says_when_the_sandbox_cant_check(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def out(*_: Any, **__: Any) -> Any:
+        raise sandbox.Unavailable(sandbox.DOWN)
+
+    monkeypatch.setattr(sandbox, "check_release", out)
+    assert call(held, "check_publish", {}) == {"ok": False, "summary": sandbox.DOWN}
+
+
+@pytest.mark.parametrize(
+    ("stage", "severity", "stops", "phase"),
+    [("rehearsal", "warning", "release", None), ("live", "error", "publish", 7)],
+)
+def test_unproved_paths_are_phase_7_beside_their_scripts(
+    held: SimpleNamespace, stage: str, severity: str, stops: str, phase: int | None
+) -> None:
+    """#353 with #354 and issue 539: in rehearsal the proof gaps stop Release only, on a live
+    client Publish; `scripts` gives a skeleton for each."""
+    held.ctx.client.stage = stage
     steps = call(held, "next_steps", {})
     proof = steps["phases"][6]
     assert proof["name"] == "Proof"
     unproved_ids = {g["message"].split()[1] for g in proof["gaps"] if g["rule"] == "paths_proved"}
     assert "flow:store_launch:normal" in unproved_ids
-    assert all(g["severity"] == "warning" for g in proof["gaps"])
-    assert steps["phase"] is None
+    assert {(g["severity"], g["stops"]) for g in proof["gaps"]} == {(severity, stops)}
+    assert steps["phase"] == phase
     assert {s["id"] for s in steps["scripts"]} == unproved_ids
+    assert ("stopping Release" in steps["summary"]) == (stage == "rehearsal")
 
 
 def test_add_object_views_fills_an_empty_case_page_and_heads_a_headless_one(
@@ -5488,7 +5606,7 @@ def test_add_object_views_fills_an_empty_case_page_and_heads_a_headless_one(
     regions = held.doc["apps"]["pages"][at]["regions"]
     assert [b["block"] for b in regions["header"]] == ["case_header"]
     assert regions["tasks"] == [{"block": "case_tasks"}]
-    assert regions["activity"] == [{"block": "case_comments"}]
+    assert "case_comments" in {b["block"] for r in regions.values() for b in r}  # issue 539
     assert "flow_case_page" not in page_errors(held.doc)
     again = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
     assert again["summary"] == "Nothing changed"

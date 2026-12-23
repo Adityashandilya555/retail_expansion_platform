@@ -103,7 +103,8 @@ offered and accepted) or `not_needed`. The agent's "ask every gap in one message
 
 It sits next to `page_warnings`. `validate_draft` returns its gaps, and a new read tool,
 **`next_steps`**, returns them grouped by phase (A3). Each gap names the tool that closes it.
-First rules:
+First rules (since #539 every rule, its phase and what it stops by default are in `RULES`,
+`zm_schema/coverage.py`; `zm_api/checks.py` decides what a gap stops for one client):
 
 | Rule | Severity |
 |---|---|
@@ -114,9 +115,9 @@ First rules:
 | every department that owns a stage has its department page and nav item (recipe `configure.md:160`) | warning |
 | a home page with a hero; every KPI shown by some tile | warning |
 | every flow has business statuses, and something sets them | warning |
-| every lookup's source and every `options_from` list exists and has rows planned (Lists page or import) | warning |
-| every connector step's connection and every event's secret is set in the console (`connections.py`, `hooks.py`) | warning at Release to client (a rehearsal never calls out, C2) |
-| every path was proved (A4) | error before Publish |
+| every lookup's source and every `options_from` list exists | error (#539) |
+| every connector step's connection and every event's secret is set in the console (`connections.py`, `hooks.py`) | stops Release to client (a rehearsal never calls out, C2), and a live client's Publish (#539; connections only) |
+| every path was proved (A4) | stops Release to client, and a live client's Publish (#539) |
 
 The two page rules can be errors at once, because all three templates already pass them.
 
@@ -285,7 +286,8 @@ A rehearsal log lists each release, move and sample batch.
 
 ### C4. Release
 
-One button, **Release to client**. It opens a confirmation that counts what goes:
+One button, **Release to client**. It opens a confirmation that lists the checks that stop it (#539)
+and counts what goes:
 
 - the rehearsal members (`app.users.rehearsal`) and their Operaton users;
 - every case of every release (the process instances, cascade, and their `app` rows);

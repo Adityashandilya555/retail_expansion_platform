@@ -512,6 +512,14 @@ def empty_errors(doc: WorkflowV1) -> list[Error]:
     ]
 
 
+def filled_before(doc: WorkflowV1) -> dict[str, set[str]]:
+    """Each step's path → the fields filled before it (issue 539), as an approver's field must
+    be; for a sub-flow's step, before it in every flow that uses the sub-flow."""
+    out: dict[str, set[str]] = {}
+    semantic_errors(doc, draft=True, known=out)
+    return out
+
+
 def brief_person_errors(
     doc: WorkflowV1, who: BriefPerson, at: str, err: Callable[[str, str], None]
 ) -> None:
@@ -538,8 +546,16 @@ def brief_person_errors(
             err(join(f"{at}.roles", k), f"no role '{r}'")
 
 
-def semantic_errors(doc: WorkflowV1, *, rules: bool = True, draft: bool = False) -> list[Error]:
+def semantic_errors(
+    doc: WorkflowV1,
+    *,
+    rules: bool = True,
+    draft: bool = False,
+    known: dict[str, set[str]] | None = None,
+) -> list[Error]:
+    """`known` collects `filled_before`."""
     errs: list[Error] = [] if draft else empty_errors(doc)
+    outside: dict[str, set[str]] = {}  # sub-flow → what every flow using it fills before it
     err = lambda path, msg: errs.append(Error(path, msg))  # noqa: E731
     event_keys = {e.key for e in doc.events}
     event_sets = {e.key: {x.field for x in e.sets} for e in doc.events}
@@ -1976,6 +1992,7 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True, draft: bool = False)
             outer = set(start_fields)
             for a in ancestors(graph, u.key):
                 outer |= filled_by_stage.get(a, set())
+            outside[u.use] = outside.get(u.use, outer) & outer
             for path, value, inside in sub_steps.get(u.use, []):
                 if isinstance(flow, Flow):
                     if value not in inside and value not in outer:
@@ -2024,6 +2041,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True, draft: bool = False)
 
         def check_task(t: Task, tp: str, before: set[str], decided: set[str]) -> set[str]:
             """Checks one task's `show` and rules; returns the fields its form fills."""
+            if known is not None:
+                known[tp] = set(before)
             for shi, key in enumerate(t.show):
                 if key not in doc.fields:
                     err(join(tp, "show", shi), f"unknown field '{key}'")
@@ -2848,6 +2867,10 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True, draft: bool = False)
                     f"a {types[fill.from_]} value can't fill the {target.type} field '{fill.to}'",
                 )
 
+    for at, before in (known or {}).items():
+        for use, outer in outside.items():
+            if at.startswith(f"subflows.{use}."):
+                before |= outer
     return errs
 
 

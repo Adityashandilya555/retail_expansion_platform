@@ -80,7 +80,14 @@ def test_the_demo_runs_and_can_be_reset_and_run_again(
         return response.json()
 
     def publish() -> int:
-        return ok("POST", f"/owner/clients/{client}/publish", as_owner)["version"]
+        # the owner passes what stops it (issue 539): the demo proves no path
+        checks = f"/owner/clients/{client}/checks"
+        for c in ok("GET", checks, as_owner)["checks"]:
+            if c["stops"] and c["passable"]:
+                why = {"step": "publish", "seen": c["seen"], "reason": "the demo"}
+                ok("PUT", f"{checks}/{c['rule']}/pass", as_owner, why)
+        body = {"without_sandbox": "no sandbox here"}
+        return ok("POST", f"/owner/clients/{client}/publish", as_owner, body)["version"]
 
     def accept(invite: dict[str, Any]) -> dict[str, str]:
         body = {"token": invite["invite_path"].removeprefix("/invite/"), "password": PASSWORD}

@@ -22,6 +22,7 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { Dock } from "./agent/Dock";
 import { Brand } from "./Brand";
+import { BuildChecks } from "./Checks";
 import { ClientCards } from "./ClientCards";
 import { EngineHistory } from "./EngineHistory";
 import { Attention } from "./Attention";
@@ -600,11 +601,32 @@ export function ClientPage() {
                     { key: "version", header: "Version", render: (r) => `v${r.version}` },
                     { key: "published_at", header: "Published", render: (r) => timeText(r.published_at) },
                     { key: "deployment_id", header: "Deployment", render: (r) => <Code>{r.deployment_id}</Code> },
+                    // issue 531: a release that went out unchecked, and why; no column while there is none
+                    ...(c.releases.some((r) => r.engine_check_skipped)
+                      ? [{ key: "engine_check", header: "Engine check", render: (r: ReleaseOut) => (r.engine_check_skipped ? `Not run: ${r.engine_check_skipped}` : "") }]
+                      : []),
+                    // issue 539: the build checks a person passed to let it through, and why
+                    ...(c.releases.some((r) => r.checks_passed?.length)
+                      ? [
+                          {
+                            key: "checks_passed",
+                            header: "Passed checks",
+                            render: (r: ReleaseOut) =>
+                              (r.checks_passed ?? []).map((p, i) => (
+                                <Text size="sm" key={i}>
+                                  {`${p.title}${p.step === "release" ? " (at Release to client)" : ""}: ${p.reason} (${p.by_name})`}
+                                </Text>
+                              )),
+                          },
+                        ]
+                      : []),
                     { key: "template", header: "Template", render: (r) => <SaveAsTemplate clientId={id} version={r.version} /> },
                   ]}
                 />
               </Stack>
             )}
+
+            {c.status === "ready" && <BuildChecks clientId={id} />}
 
             {/* an older release can have running sites to move (#66) */}
             {/* #362: before go-live they are in the Rehearsal tab, with the rehearsal log */}
