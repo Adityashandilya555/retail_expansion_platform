@@ -1,7 +1,7 @@
 // The Junk and Deleted views of the Archive page (issue 556): take a case out again, or delete it for good with all its
 // data. The API says what each person may do with each case; nobody deletes until the flow names who.
 import { Alert, Anchor, Button, Group, Modal, Skeleton, Stack, Text, Textarea, TextInput } from "@mantine/core";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { archivedAt } from "@zm/blocks/archive";
 import { DataTable, notifyInfo, StatusPill, type Column } from "@zm/ui";
@@ -25,6 +25,29 @@ const TITLE: Record<Act, (code: string) => string> = {
   agree: (code) => `Delete ${code} for good`,
 };
 const SEND: Record<Act, string> = { junk: "Move to Junk", out: "Take out", delete: "Ask to delete", agree: "Agree and delete" };
+
+/** A list the API gives 500 at a time, last moved first (`at`), and the button for the next ones: those moved before
+ * the last one shown. */
+export function useOlder<Row>(key: string, at: (row: Row) => string, get: (before?: string) => Promise<{ data?: Row[]; error?: { detail?: string | null }; response: Response }>) {
+  const found = useInfiniteQuery({
+    queryKey: ["app", key],
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam }) => {
+      const { data, error, response } = await get(pageParam);
+      if (!data) throw new Error(error?.detail ?? "Request failed");
+      return { rows: data, more: response.headers.get("X-Truncated") === "true" };
+    },
+    getNextPageParam: (last) => (last.more ? last.rows.slice(-1).map(at)[0] : undefined),
+  });
+  const older = found.hasNextPage && (
+    <Group justify="center">
+      <Button variant="default" loading={found.isFetchingNextPage} onClick={() => void found.fetchNextPage()}>
+        Load older ones
+      </Button>
+    </Group>
+  );
+  return { found, rows: found.data?.pages.flatMap((p) => p.rows) ?? [], older };
+}
 
 /** What goes, and the linked cases: read before anyone can confirm. */
 function WhatGoes({ code, children: form }: { code: string; children: ReactNode }) {
@@ -133,7 +156,7 @@ export function JunkDialog({ code, act, asked, onClose, onDone }: { code: string
 
 export function Junk({ ui, onDeleted }: { ui: AppUi; onDeleted: () => void }) {
   const [open, setOpen] = useState<{ row: JunkedOut; act: Act } | null>(null);
-  const found = useQuery({ queryKey: ["app", "junk"], queryFn: () => must(api.GET("/app/junk")) });
+  const { found, rows, older } = useOlder<JunkedOut>("junk", (c) => c.junked_at, (before) => api.GET("/app/junk", { params: { query: { before } } }));
   const button = (row: JunkedOut, act: Act, label: string) => (
     <Button variant="subtle" size="xs" color={act === "out" ? undefined : "red"} onClick={() => setOpen({ row, act })} aria-label={`${label} ${row.code}`}>
       {label}
@@ -182,13 +205,14 @@ export function Junk({ ui, onDeleted }: { ui: AppUi; onDeleted: () => void }) {
       <DataTable
         caption="Cases in Junk"
         columns={columns}
-        rows={found.data ?? []}
+        rows={rows}
         rowKey={(c) => c.code}
         loading={found.isPending}
         error={found.isError ? "Couldn't load Junk." : null}
         onRetry={() => void found.refetch()}
         emptyText="Junk is empty"
       />
+      {older}
       {open && <JunkDialog code={open.row.code} act={open.act} asked={open.row.asked} onClose={() => setOpen(null)} onDone={onDeleted} />}
     </>
   );

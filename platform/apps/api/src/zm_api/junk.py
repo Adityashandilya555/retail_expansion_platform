@@ -18,6 +18,7 @@ values, and leaves the line.
 """
 
 import asyncio
+import json
 import logging
 from collections import Counter
 from collections.abc import Mapping
@@ -26,7 +27,7 @@ from typing import Any, Literal
 from uuid import UUID
 
 from fastapi import Response
-from pydantic import BaseModel, ConfigDict
+from pydantic import AwareDatetime, BaseModel, ConfigDict
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -65,9 +66,10 @@ def may_delete(workflow: Mapping[str, Any], flow: str, who: archives.Actor) -> b
     )
 
 
-async def rights(conn: AsyncConnection, user_id: UUID) -> frozenset[str]:
-    """The flows whose cases the person may delete for good, active or not yet: those of the live
-    release, and dropped ones that still have cases (their own release's rule counts)."""
+async def rights(conn: AsyncConnection, user_id: UUID) -> frozenset[tuple[str, str]]:
+    """The rules that let the person delete cases for good, active or not yet, each with its flow:
+    the live release's, and of a dropped flow each its cases are still under (`every_rule`), which
+    may name different people."""
     levels = await conn.execute(
         text("select department, level from app.memberships where user_id = :u"), {"u": user_id}
     )
@@ -79,19 +81,11 @@ async def rights(conn: AsyncConnection, user_id: UUID) -> frozenset[str]:
     live = await releases.active_release(conn)
     if live is None:
         return frozenset()
-    flows = {f["key"]: live.workflow for f in live.workflow["flows"]}
-    dropped = (
-        await conn.execute(
-            text(
-                "select distinct flow_key, release_version from app.cases"
-                " where not flow_key = any(:live)"
-            ),
-            {"live": sorted(flows)},
-        )
-    ).all()
-    own = await tasks._workflows(conn, {r.release_version for r in dropped})
-    named = [*flows.items(), *((r.flow_key, own[r.release_version]) for r in dropped)]
-    return frozenset(flow for flow, rules in named if may_delete(rules, flow, who))
+    return frozenset(
+        (flow, json.dumps(archives.control(rules, flow, "delete"), sort_keys=True))
+        for flow, rules in await archives.every_rule(conn, live.workflow)
+        if may_delete(rules, flow, who)
+    )
 
 
 async def granted(
@@ -99,7 +93,7 @@ async def granted(
     conn: AsyncConnection,
     user_id: UUID,
     by: UUID,
-    before: frozenset[str] = frozenset(),
+    before: frozenset[tuple[str, str]] = frozenset(),
 ) -> None:
     """A client admin changed what someone is: nobody gives themselves the right to delete for
     good, and who gave it to whom is logged."""
@@ -113,7 +107,7 @@ async def granted(
             "client": ctx.client.slug,
             "by": str(by),
             "to": str(user_id),
-            "flows": sorted(gained),
+            "flows": sorted({flow for flow, _ in gained}),
         },
     )
 
@@ -653,6 +647,8 @@ async def _forget_picks(conn: AsyncConnection, code: str) -> None:
                     f'select id, "{column}" as v from app.{table} where jsonb_path_exists('
                     f"\"{column}\", '$.** ? (@.id == $code)',"
                     " jsonb_build_object('code', cast(:code as text)))"
+                    # held: an answer saved meanwhile is waited for and read, not overwritten
+                    " order by id for no key update"
                 ),
                 {"code": code},
             )
@@ -749,29 +745,37 @@ class DeletedOut(BaseModel):
     reason: str
 
 
-async def listed(ctx: ClientContext, user_id: UUID) -> tuple[list[JunkedOut], bool]:
+async def listed(
+    ctx: ClientContext, user_id: UUID, before: datetime | None = None
+) -> tuple[list[JunkedOut], bool]:
     """The cases in Junk in the user's scope, last moved first, of the flows that let them move
-    cases there or delete them; and whether there are more than the list's cap."""
+    cases there or delete them; and whether there are more than the list's cap. `before`: only
+    those moved earlier, for the next page."""
     async with ctx.db.connect() as conn:
         who = await archives.actor(conn, user_id)
-        live = await releases.active_release(conn)
-        ever = live is not None and archives.ever(
-            await archives.every_rule(conn, live.workflow), who
+
+        def moves(rules: Mapping[str, Any], c: Any) -> bool:
+            return archives.named(archives.control(rules, c.flow_key, "junk"), who, c.created_by)
+
+        theirs = await archives.reach(
+            conn,
+            before,
+            lambda rules, c: may_delete(rules, c.flow_key, who) or moves(rules, c),
+            junked=True,
         )
-    if live is None or not ever:
+    if not theirs:
         return [], False
-    rows, more = await cases.list_cases(ctx, user_id, archived=True, junked=True)
+    rows, more = await cases.list_cases(ctx, user_id, archived=True, junked=True, among=theirs)
     codes = [r.code for r in rows]
     out = []
     async with ctx.db.connect() as conn:
         found = await archives.records(conn, codes, "junk")
         by_code = await tasks._cases_by_code(conn, codes)
-        own = await tasks._workflows(conn, {c.release_version for c in by_code.values()})
         more_of = {
             r.code: r
             for r in await conn.execute(
                 text(
-                    "select c.code, c.created_by, d.by_user, d.at, d.reason, u.name"
+                    "select c.code, d.by_user, d.at, d.reason, u.name"
                     " from app.cases c left join app.case_deletions d on d.case_id = c.id"
                     " left join app.users u on u.id = d.by_user where c.code = any(:c)"
                 ),
@@ -782,12 +786,8 @@ async def listed(ctx: ClientContext, user_id: UUID) -> tuple[list[JunkedOut], bo
             case, record = by_code.get(r.code), found.get(r.code)
             if case is None or record is None:  # taken out meanwhile
                 continue
-            rules = endings.rules_from(live.workflow, own[case.release_version], case.flow)
-            had = more_of[r.code]
-            mine = may_delete(rules, r.flow, who)
-            can_move = archives.named(archives.control(rules, r.flow, "junk"), who, had.created_by)
-            if not (mine or can_move):
-                continue
+            c, rules = theirs[r.code]
+            had, mine = more_of[r.code], may_delete(rules, r.flow, who)
             stands = had.by_user is not None and await _named(conn, case, had.by_user)
             others = stands and had.by_user != user_id
             out.append(
@@ -799,7 +799,7 @@ async def listed(ctx: ClientContext, user_id: UUID) -> tuple[list[JunkedOut], bo
                     junked_at=record.at,
                     by_name=record.by_name,
                     reason=record.reason,
-                    can_take_out=can_move,
+                    can_take_out=moves(rules, c),
                     can_delete=mine and not stands,
                     can_agree=mine and others,
                     asked=(
@@ -808,6 +808,20 @@ async def listed(ctx: ClientContext, user_id: UUID) -> tuple[list[JunkedOut], bo
                 )
             )
     return out, more
+
+
+LOGGED = " d.state <> 'asked' and (:all or :u in (d.by_user, d.agreed_by))"
+"""The lines of the log someone sees: all for a client admin, else those they asked for or agreed
+to, though they may delete no more."""
+
+
+async def logged(conn: AsyncConnection, who: archives.Actor) -> bool:
+    """Whether `log` has a line for the person."""
+    found = await conn.execute(
+        text(f"select exists (select 1 from app.case_deletions d where{LOGGED})"),
+        {"all": who.admin, "u": who.id},
+    )
+    return found.scalar_one()
 
 
 async def log(ctx: ClientContext, user_id: UUID) -> list[DeletedOut]:
@@ -822,7 +836,7 @@ async def log(ctx: ClientContext, user_id: UUID) -> list[DeletedOut]:
                 " a.name as agreed_by_name from app.case_deletions d"
                 " left join app.users b on b.id = d.by_user"
                 " left join app.users a on a.id = d.agreed_by"
-                " where d.state <> 'asked' and (:all or :u in (d.by_user, d.agreed_by))"
+                f" where{LOGGED}"
                 " order by d.state = 'done', d.at desc limit 500"
             ),
             {"all": who.admin, "u": user_id},
@@ -839,12 +853,21 @@ routes = client_router()
 @routes.get(
     "/junk",
     responses={
-        200: {"headers": {"X-Truncated": {"description": "`true`: more than 500 are in Junk."}}}
+        200: {
+            "headers": {
+                "X-Truncated": {
+                    "description": "`true`: there are older ones; ask again with `before`."
+                }
+            }
+        }
     },
 )
-async def get_junk(ctx: ClientCtx, uid: UserId, response: Response) -> list[JunkedOut]:
-    """The cases in Junk the user may see, last moved first, and what the user may do with each."""
-    found, more = await listed(ctx, uid)
+async def get_junk(
+    ctx: ClientCtx, uid: UserId, response: Response, before: AwareDatetime | None = None
+) -> list[JunkedOut]:
+    """The cases in Junk the user may see, last moved first, and what the user may do with each, at
+    most 500: `before` (the last one's `junked_at`) gives the next ones."""
+    found, more = await listed(ctx, uid, before)
     if more:
         response.headers["X-Truncated"] = "true"
     return found

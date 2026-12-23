@@ -19306,8 +19306,27 @@
     },
     "/app/junk": {
       "get": {
-        "description": "The cases in Junk the user may see, last moved first, and what the user may do with each.",
+        "description": "The cases in Junk the user may see, last moved first, and what the user may do with each, at\nmost 500: `before` (the last one's `junked_at`) gives the next ones.",
         "operationId": "get_junk_app_junk_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -19324,7 +19343,7 @@
             "description": "Successful Response",
             "headers": {
               "X-Truncated": {
-                "description": "`true`: more than 500 are in Junk."
+                "description": "`true`: there are older ones; ask again with `before`."
               }
             }
           },

@@ -20,7 +20,7 @@ the queries that leave them out read `archived_at is null`.
 """
 
 import logging
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -632,6 +632,37 @@ class ArchivedOut(BaseModel):
     """The user may move it to Junk (issue 556)."""
 
 
+async def reach(
+    conn: AsyncConnection,
+    before: datetime | None,
+    allows: Callable[[Mapping[str, Any], Any], bool],
+    *,
+    junked: bool = False,
+) -> dict[str, tuple[Any, Mapping[str, Any]]]:
+    """The archived cases (`junked`: those in Junk) that `allows` says are theirs, by code, each
+    with the workflow whose rules count. Asked before the list's cap, or cases they may not touch
+    could fill it. `before`: only those moved there earlier, for the next page."""
+    live = await releases.active_release(conn)
+    if live is None:
+        return {}
+    at = "junked_at" if junked else "archived_at"
+    rows = (
+        await conn.execute(
+            text(
+                "select id, code, flow_key, release_version, created_by from app.cases"
+                " where archived_at is not null and (junked_at is not null) = :junked"
+                f" and deleting_at is null and (cast(:b as timestamptz) is null or {at} < :b)"
+            ),
+            {"junked": junked, "b": before},
+        )
+    ).all()
+    own = await tasks._workflows(conn, {c.release_version for c in rows})
+    ruled = [
+        (c, endings.rules_from(live.workflow, own[c.release_version], c.flow_key)) for c in rows
+    ]
+    return {c.code: (c, rules) for c, rules in ruled if allows(rules, c)}
+
+
 async def listed(
     ctx: ClientContext, user_id: UUID, before: datetime | None = None
 ) -> tuple[list[ArchivedOut], bool]:
@@ -640,29 +671,13 @@ async def listed(
     only those archived earlier, for the next page."""
     async with ctx.db.connect() as conn:
         who = await actor(conn, user_id)
-        live = await releases.active_release(conn)
-        if live is None or not ever(await every_rule(conn, live.workflow), who):
-            return [], False
-        # who may comes before the cap, or cases they may not touch could fill it
-        away = await conn.execute(
-            text(
-                "select id, code, flow_key, release_version, created_by from app.cases"
-                " where archived_at is not null"
-                " and (cast(:b as timestamptz) is null or archived_at < :b)"
+        theirs = await reach(
+            conn,
+            before,
+            lambda rules, c: any(
+                named(control(rules, c.flow_key, k), who, c.created_by) for k in SAID
             ),
-            {"b": before},
         )
-        theirs = {r.code: r for r in away}
-        own = await tasks._workflows(conn, {c.release_version for c in theirs.values()})
-
-    def rules(c: Any) -> Mapping[str, Any]:
-        return endings.rules_from(live.workflow, own[c.release_version], c.flow_key)
-
-    theirs = {
-        code: c
-        for code, c in theirs.items()
-        if any(named(control(rules(c), c.flow_key, k), who, c.created_by) for k in SAID)
-    }
     if not theirs:
         return [], False
     rows, more = await cases.list_cases(ctx, user_id, archived=True, among=theirs)
@@ -670,10 +685,10 @@ async def listed(
     async with ctx.db.connect() as conn:
         found = await records(conn, [r.code for r in rows])
         for r in rows:
-            case, record = theirs[r.code], found.get(r.code)
+            (case, rules), record = theirs[r.code], found.get(r.code)
             if record is None:  # restored meanwhile
                 continue
-            rule = control(rules(case), r.flow, "restore")
+            rule = control(rules, r.flow, "restore")
             values = await uniques._current(conn, case.id) if rule.get("when") else {}
             out.append(
                 ArchivedOut(
@@ -684,8 +699,8 @@ async def listed(
                     archived_at=record.at,
                     by_name=record.by_name,
                     reason=record.reason,
-                    can_restore=may(rules(case), r.flow, "restore", who, case.created_by, values),
-                    can_junk=may(rules(case), r.flow, "junk", who, case.created_by, values),
+                    can_restore=may(rules, r.flow, "restore", who, case.created_by, values),
+                    can_junk=may(rules, r.flow, "junk", who, case.created_by, values),
                 )
             )
     return out, more

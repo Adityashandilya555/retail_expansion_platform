@@ -10,6 +10,7 @@ import argparse
 import asyncio
 import dataclasses
 import json
+import urllib.parse
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -19,9 +20,9 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import event
+from sqlalchemy import event, text
 
-from zm_api import endings, imports, junk, kpis
+from zm_api import cases, endings, imports, junk, kpis
 from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.operaton import OperatonError
@@ -507,6 +508,96 @@ def test_a_client_admin_cant_make_themselves_one_who_deletes(world: World) -> No
     ask(world, code, "vic", 403)
     world.call("boss", "PATCH", vic, json={"roles": ["shredder"]})  # someone else's: logged
     ask(world, code, "vic")
+
+
+def test_a_dropped_flows_releases_each_name_their_own(world: World) -> None:
+    """Holding the role one release names is no way to the role another one does."""
+    for who, name in ((GOOD, "One"), ({"delete": NOT_THEM}, "Two")):
+        live(world, **who)
+        code = start(world, name)
+        finish(world, code)
+        into_junk(world, code)
+    renamed = json.dumps(workflow()).replace('"launch"', '"relaunch"')
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", renamed)
+    world.call("owner", "POST", "/publish", json={})
+    boss = world.users["boss"]
+    vault_sql("qsr", "insert into app.role_holders (user_id, role) values (%s, 'shredder')", boss)
+    me, both = f"/app/admin/users/{boss}", ["shredder", "other"]
+    try:
+        world.call("boss", "PATCH", me, 403, json={"roles": both})
+        ask(world, code, "boss", 403)
+        world.call("boss", "PATCH", me, json={"roles": ["shredder"]})  # theirs already
+    finally:
+        vault_sql("qsr", "delete from app.role_holders where user_id = %s", boss)
+
+
+def test_junk_reaches_every_case_they_may_touch(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cases of a flow that doesn't name them don't use up the page (here one long)."""
+    live(world, **GOOD)
+    codes = [start(world, "First"), start(world, "Second")]
+    for code in codes[::-1]:  # archived in another order than moved to Junk
+        world.call("boss", "POST", f"/app/cases/{code}/archive", json=WHY)
+    for code in codes:
+        world.call("boss", "POST", f"/app/cases/{code}/junk", json=WHY)
+    body: dict[str, Any] = {"flow": "audit", "values": {}}
+    other = world.call("asha", "POST", "/app/cases", 201, json=body)["code"]
+    world.submit(other, "Walk")
+    assert eventually(lambda: world.detail(other)["status"] == "completed")
+    into_junk(world, other)  # last, and nobody named deletes an audit
+    monkeypatch.setattr(cases, "MAX_CASES", 1)
+    found, path = [], "/app/junk"
+    while rows := world.call("gail", "GET", path):
+        [row] = rows
+        found.append(row["code"])
+        path = f"/app/junk?before={urllib.parse.quote(row['junked_at'])}"
+    assert found == codes[::-1]
+    assert [r["code"] for r in world.call("boss", "GET", "/app/junk")] == [other]
+
+
+def test_whoever_deleted_still_reads_it_without_the_right(world: World) -> None:
+    live(world, **GOOD)
+    remove(world, junked(world))
+    gail = f"/app/admin/users/{world.users['gail']}"
+    world.call("boss", "PATCH", gail, json={"roles": []})
+    try:
+        shown = {u: world.call(u, "GET", "/app/ui")["archive"] for u in ("gail", "asha")}
+        assert shown == {"gail": True, "asha": False}
+        assert world.call("gail", "GET", "/app/junk") == []
+        assert len(world.call("gail", "GET", "/app/junk/deleted")) == 1
+    finally:
+        world.call("boss", "PATCH", gail, json={"roles": ["shredder"]})
+
+
+def test_a_newer_answer_is_never_overwritten_with_an_older_one(world: World) -> None:
+    """Someone saves a form that holds a pick of the case while its name is taken out of it."""
+    code, other = start(world, MARKER), start(world, "Other")
+    pick = {"source": "flow:launch", "id": code, "label": MARKER}
+    vault_sql(
+        "qsr",
+        "insert into app.case_values (case_id, field, value, release_version)"
+        " select id, 'site', %s::jsonb, release_version from app.cases where code = %s",
+        *(json.dumps({"site": pick}), other),
+    )
+
+    async def late(ctx: Any) -> None:
+        async def forget() -> None:
+            async with ctx.db.begin() as conn:
+                await junk._forget_picks(conn, code)
+
+        async with ctx.db.begin() as conn:
+            newer = (
+                "update app.case_values set value = value || '{\"cost\": 7}' where field = 'site'"
+            )
+            await conn.execute(text(newer))
+            forgetting = asyncio.create_task(forget())
+            await asyncio.sleep(0.5)  # it has found the row, and waits
+        await forgetting
+
+    asyncio.run(in_vault(world, None, late))
+    [(kept,)] = vault_sql("qsr", "select value from app.case_values where field = 'site'")
+    assert kept == {"site": {**pick, "label": code}, "cost": 7}
 
 
 def test_an_import_isnt_undone_while_one_of_its_cases_is_being_deleted(

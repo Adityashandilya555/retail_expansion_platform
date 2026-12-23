@@ -2,13 +2,12 @@
 // Restore; and its Junk (issue 556). For whoever some flow lets archive, restore or delete (client admins by default);
 // the API lists what each may see.
 import { Anchor, Button, Group, SegmentedControl, Stack } from "@mantine/core";
-import { useInfiniteQuery } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { archivedAt, useRestore } from "@zm/blocks/archive";
 import { DataTable, PageHeader, StatusPill, type Column, type StatusTone } from "@zm/ui";
 import { useState } from "react";
 import { Link } from "react-router";
-import { Deleted, Junk, JunkDialog } from "./Junk";
+import { Deleted, Junk, JunkDialog, useOlder } from "./Junk";
 import { api, type AppUi } from "./session";
 
 type ArchivedOut = components["schemas"]["ArchivedOut"];
@@ -49,17 +48,7 @@ export function Archive({ ui }: { ui: AppUi }) {
 function Archived({ ui }: { ui: AppUi }) {
   const [junking, setJunking] = useState<string | null>(null);
   const [busy, restore] = useRestore();
-  // 500 at a time, last archived first: the next page is what was archived before the last one shown
-  const found = useInfiniteQuery({
-    queryKey: ["app", "archive"],
-    initialPageParam: undefined as string | undefined,
-    queryFn: async ({ pageParam }) => {
-      const { data, error, response } = await api.GET("/app/archive", { params: { query: { before: pageParam } } });
-      if (!data) throw new Error(error?.detail ?? "Request failed");
-      return { rows: data, more: response.headers.get("X-Truncated") === "true" };
-    },
-    getNextPageParam: (last) => (last.more ? last.rows.at(-1)?.archived_at : undefined),
-  });
+  const { found, rows, older } = useOlder<ArchivedOut>("archive", (c) => c.archived_at, (before) => api.GET("/app/archive", { params: { query: { before } } }));
 
   const columns: Column<ArchivedOut>[] = [
     {
@@ -111,20 +100,14 @@ function Archived({ ui }: { ui: AppUi }) {
       <DataTable
         caption="Archived cases"
         columns={columns}
-        rows={found.data?.pages.flatMap((p) => p.rows) ?? []}
+        rows={rows}
         rowKey={(c) => c.code}
         loading={found.isPending}
         error={found.isError ? "Couldn't load the archive." : null}
         onRetry={() => void found.refetch()}
         emptyText="Nothing is archived"
       />
-      {found.hasNextPage && (
-        <Group justify="center">
-          <Button variant="default" loading={found.isFetchingNextPage} onClick={() => void found.fetchNextPage()}>
-            Load older ones
-          </Button>
-        </Group>
-      )}
+      {older}
       {junking && <JunkDialog code={junking} act="junk" onClose={() => setJunking(null)} />}
     </>
   );

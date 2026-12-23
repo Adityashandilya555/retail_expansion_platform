@@ -53,20 +53,20 @@ def test_nobody_gives_themselves_the_right_to_delete(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Review of #587: a client admin sets everyone's roles and levels, their own too."""
-    now: set[str] = {"f"}
+    now = {("f", "its rule")}
 
-    async def rights(*_: Any) -> frozenset[str]:
+    async def rights(*_: Any) -> frozenset[tuple[str, str]]:
         return frozenset(now)
 
     monkeypatch.setattr(junk, "rights", rights)
     ctx: Any = SimpleNamespace(client=SimpleNamespace(slug="pilot"))
 
-    def granted(to: uuid.UUID, before: set[str]) -> None:
+    def granted(to: uuid.UUID, before: set[tuple[str, str]]) -> None:
         asyncio.run(junk.granted(ctx, None, to, ASHA, frozenset(before)))  # type: ignore[arg-type]
 
     with pytest.raises(Forbidden, match="ask another client admin"):
         granted(ASHA, set())
-    granted(ASHA, {"f"})  # had it already: any other change of theirs is fine
+    granted(ASHA, now)  # had it already: any other change of theirs is fine
     assert caplog.records == []
     other = uuid.uuid4()
     granted(other, set())

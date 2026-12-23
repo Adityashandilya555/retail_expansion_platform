@@ -2345,6 +2345,26 @@ test("issue 556: deleting a case is asked for once its code is typed, and waits 
   expect(calls).toContain("POST /app/cases/MX-0009/junk/delete");
 });
 
+test("issue 556: older cases in Junk than the first page load from the last one's date", async () => {
+  const asked: (string | null)[] = [];
+  signedInApi({ ...sampleUi, archive: true }, {
+    "GET /app/archive": () => json([]),
+    "GET /app/junk": (r: Request) => {
+      const before = new URL(r.url).searchParams.get("before");
+      asked.push(before);
+      return before ? json([{ ...inJunk, code: "MX-0001" }]) : new Response(JSON.stringify([inJunk]), { headers: { "Content-Type": "application/json", "X-Truncated": "true" } });
+    },
+  });
+  renderAt("/app/admin/archive");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("radio", { name: "Junk" }));
+  await user.click(await screen.findByRole("button", { name: "Load older ones" }));
+  expect(await screen.findByRole("link", { name: "MX-0001" })).toBeDefined();
+  expect(screen.getByRole("link", { name: "MX-0009" })).toBeDefined();
+  expect(asked).toEqual([null, "2026-12-01T09:00:00Z"]);
+  expect(screen.queryByRole("button", { name: "Load older ones" })).toBeNull();
+});
+
 test("issue 556: an archived case goes to Junk with a reason; it is deleted once a second person agrees", async () => {
   let may = false;
   const away = { code: "MX-0007", flow: "store_launch", title: "Hebbal", status: "completed", archived_at: "2026-12-01T09:00:00Z", by_name: "Priya", reason: "Old", can_restore: true, can_junk: true };
