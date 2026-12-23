@@ -166,7 +166,8 @@ function TaskActions({ detail }: { detail: TaskDetail }) {
       {!detail.editable && detail.task.assignee_name && <Text size="sm">With {detail.task.assignee_name}</Text>}
       {detail.read_only_reason && <Text size="sm">{detail.read_only_reason}</Text>}
       {asked && <Text size="sm">You were asked to help: your answers go back to the person who asked.</Text>}
-      {delegation?.resolved_at && (
+      {/* a question the step's release or reassign ended has no answers */}
+      {delegation?.resolved_at && delegation.values && (
         <Text size="sm">{delegation.by_name} answered: their answers are filled in below.</Text>
       )}
       <Group gap="xs">

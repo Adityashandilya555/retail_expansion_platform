@@ -495,6 +495,16 @@ class OperatonClient:
         body |= {"assignee": user_id, "owner": None, "delegationState": None}
         await self._call("hand", "PUT", f"task/{_id(task_id)}", json=body)
 
+    async def restore_holder(self, task: Mapping[str, Any]) -> None:
+        """Undo a `hand` (#553): the holder, owner and delegation `task` had when it was read, or a
+        colleague's `resolve` would hand it to no one."""
+        if not task.get("owner") and not task.get("delegationState"):
+            return await self.set_assignee(task["id"], task.get("assignee"))
+        now = await self.get_task(task["id"])
+        body = {k: now.get(k) for k in _TASK_FIELDS} | {"followUp": now.get("followUp")}
+        body |= {k: task.get(k) for k in ("assignee", "owner", "delegationState")}
+        await self._call("restore_holder", "PUT", f"task/{_id(task['id'])}", json=body)
+
     async def set_owner(self, task_id: str, user_id: str) -> None:
         """Make `user_id` the task's owner (#553), before a `delegate`, so the colleague's
         `resolve` hands it back to them. `PUT /task/{id}`, read first, as `set_follow_up`."""

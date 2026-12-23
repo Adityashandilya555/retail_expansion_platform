@@ -58,6 +58,9 @@ class FakeEngine:
         if task_id in self.fail:
             raise RuntimeError("engine down")
 
+    async def restore_holder(self, task: dict) -> None:
+        await self.set_assignee(task["id"], task["assignee"])
+
     async def set_variables(self, instance_id: str, values: dict) -> None:
         self.calls.append(("variables", instance_id, values))
         if instance_id in self.fail:
@@ -70,9 +73,8 @@ def test_the_undo_gives_steps_back_and_each_instance_its_own_value() -> None:
     stop the rest."""
     engine = FakeEngine(fail={"t1"})
     done = reassign._Done(
-        holder="asha",
         latest="asha",
-        moved=["t1", "t2"],
+        moved=[{"id": "t1", "assignee": "asha"}, {"id": "t2", "assignee": "asha"}],
         changed=[("root", None), ("design", "asha")],
     )
     asyncio.run(reassign._undo(SimpleNamespace(operaton=engine), "design_exec", done))  # type: ignore[arg-type]
@@ -172,6 +174,7 @@ class RecordingEngine:
         self.db, self.fail = db, fail
         self.steps = steps  # task definition key -> assignee
         self.calls: list[tuple] = []
+        self.asked: dict[str, str] = {}  # task definition key -> its owner, a colleague helping
         self.values = {"root": ASHA, "stage": ASHA}
 
     def _call(self, *call: Any) -> None:
@@ -183,14 +186,22 @@ class RecordingEngine:
     async def all_tasks(self, query: Any) -> list[dict]:
         self._call("all_tasks")
         return [
-            {"id": f"t-{k}", "taskDefinitionKey": k, "assignee": a} for k, a in self.steps.items()
+            {"id": f"t-{k}", "taskDefinitionKey": k, "assignee": a}
+            | ({"owner": self.asked[k], "delegationState": "PENDING"} if k in self.asked else {})
+            for k, a in self.steps.items()
         ]
 
     async def set_assignee(self, task_id: str, user_id: str | None) -> None:
         self._call("assignee", task_id, user_id)
 
-    async def hand(self, task_id: str, user_id: str | None) -> None:  # #553: no owner here
+    async def hand(self, task_id: str, user_id: str | None) -> None:
         await self.set_assignee(task_id, user_id)
+
+    async def restore_holder(self, task: dict) -> None:
+        if task.get("owner"):
+            self._call("restore", task["id"], task["assignee"], task["owner"])
+        else:
+            await self.set_assignee(task["id"], task["assignee"])
 
     async def find_instances(self, query: Any) -> list[dict]:
         self._call("find_instances")
@@ -555,6 +566,70 @@ def test_a_failed_row_puts_the_group_step_back(monkeypatch: pytest.MonkeyPatch) 
         ("assignee", "t-fin_check", BOB),
         ("assignee", "t-fin_check", ASHA),  # the undo
     ]
+
+
+def test_reassigning_to_the_colleague_asked_makes_the_step_theirs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#553: Asha asked Bob, so he is the engine's assignee already. Reassigned to him it is his:
+    the owner goes, the question ends, and he isn't told his help is no longer needed."""
+    db = FakeDb()
+    engine = RecordingEngine(db, {"fin_check": BOB})
+    engine.asked["fin_check"] = ASHA
+    real = FakeConn.execute
+
+    async def ending(self: FakeConn, sql: Any, params: Any = None) -> Any:
+        done = await real(self, sql, params)
+        if "update app.task_delegations" in str(sql):
+            row = SimpleNamespace(
+                operaton_task_id="t-fin_check",
+                task_def_key="fin_check",
+                delegate=uuid.UUID(BOB),
+                kind="ask",
+            )
+            done.all = lambda: [row]
+        return done
+
+    monkeypatch.setattr(FakeConn, "execute", ending)
+    hand(monkeypatch, db, engine, {"finance": 3}, reason="his now")
+    assert [c for c in engine.calls if c[0] == "assignee"] == [("assignee", "t-fin_check", BOB)]
+    row = inserted(db)
+    assert (row["fr"], row["to"]) == (uuid.UUID(ASHA), uuid.UUID(BOB))  # from its holder, Asha
+    ended = [e[2] for e in db.log if e[0] == "sql" and "app.task_delegations" in e[1]]
+    assert ended == [{"ids": ["t-fin_check"]}]
+    told = [e[2]["kind"] for e in db.log if e[0] == "sql" and "app.events" in e[1]]
+    assert told == ["task_assigned"]  # no "no longer needed" for the person who has it now
+
+
+def test_a_field_steps_colleague_counts_as_helping_its_holder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#553: Asha holds both steps of the field, Bob helping with one. Both move with her."""
+    db = FakeDb()
+    engine = RecordingEngine(db, {"design_recce": BOB, "design_2d": ASHA})
+    engine.asked["design_recce"] = ASHA
+    run(monkeypatch, db, engine, "design_recce")
+    moved = [c for c in engine.calls if c[0] == "assignee"]
+    assert moved == [("assignee", "t-design_recce", BOB), ("assignee", "t-design_2d", BOB)]
+
+
+def test_a_failed_row_puts_the_question_back_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#553: undone, the step is with Bob for Asha again: without the owner his answer would hand
+    it to no one."""
+    db = FakeDb()
+    engine = RecordingEngine(db, {"fin_check": BOB})
+    engine.asked["fin_check"] = ASHA
+    real = FakeConn.execute
+
+    async def failing(self: FakeConn, sql: Any, params: Any = None) -> Any:
+        if "insert into app.task_reassignments" in str(sql):
+            raise RuntimeError("db down")
+        return await real(self, sql, params)
+
+    monkeypatch.setattr(FakeConn, "execute", failing)
+    with pytest.raises(RuntimeError):
+        hand(monkeypatch, db, engine, {"finance": 3}, reason="x")
+    assert engine.calls[-1] == ("restore", "t-fin_check", BOB, ASHA)
 
 
 def test_to_group_on_a_field_step_is_409(monkeypatch: pytest.MonkeyPatch) -> None:

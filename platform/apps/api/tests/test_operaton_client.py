@@ -663,6 +663,21 @@ def test_hand_without_an_owner_is_the_plain_assignee_call(op: OperatonClient) ->
 
 
 @respx.mock
+def test_restore_holder_puts_the_question_back(op: OperatonClient) -> None:
+    """#553: the undo of a `hand`: holder, owner and delegation as they were, the rest as it is."""
+    before = {"id": "t1", "assignee": "bina", "owner": "asha", "delegationState": "PENDING"}
+    respx.get(f"{BASE}/task/t1").respond(200, json={"id": "t1", "assignee": "chitra", "name": "C"})
+    put = respx.put(f"{BASE}/task/t1").mock(return_value=httpx.Response(204))
+    run(op.restore_holder(before))
+    sent = body(put)
+    assert {k: sent[k] for k in before if k != "id"} == {k: before[k] for k in before if k != "id"}
+    assert sent["name"] == "C"
+    plain = respx.post(f"{BASE}/task/t2/assignee").respond(204)
+    run(op.restore_holder({"id": "t2", "assignee": "asha"}))
+    assert body(plain) == {"userId": "asha"}
+
+
+@respx.mock
 def test_set_owner_changes_only_the_owner(op: OperatonClient) -> None:
     held = {"id": "t1", "name": "Check", "assignee": "chitra", "owner": "asha", "priority": 50}
     respx.get(f"{BASE}/task/t1").respond(200, json=held)

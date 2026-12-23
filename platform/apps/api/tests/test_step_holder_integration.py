@@ -240,6 +240,19 @@ def test_releasing_with_a_question_open_frees_the_step_for_anyone(world: World) 
     assert engine_task(step)["assignee"] == world.ids["asha"]
 
 
+def test_a_step_reassigned_to_the_colleague_asked_is_theirs(world: World) -> None:
+    """Asha asked Bina; a supervisor then reassigns the step to Bina. It is hers: the question
+    ends, and her submit completes the step instead of answering Asha."""
+    step = world.step(world.start())
+    world.ok("asha", step, "claim")
+    world.ask("asha", step, "bina")
+    world.ok("sup", step, "reassign", user_id=world.ids["bina"], reason="hers now")
+    held = engine_task(step)
+    assert (held["assignee"], held["owner"]) == (world.ids["bina"], None)
+    done = world.ok("bina", step, "submit", values=ANSWER)
+    assert done["status"] == "committed", done
+
+
 def test_who_released_a_step_sees_it_as_the_new_holders(world: World) -> None:
     """AC 4: Asha asked a colleague (so the engine named her owner) and released; Bina took it.
     Asha reads it as Bina's and can't edit it."""

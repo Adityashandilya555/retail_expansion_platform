@@ -347,22 +347,32 @@ class Note:
 class _Done:
     """What the engine took so far, put back if a later call or the commit fails."""
 
-    holder: str | None = None
     latest: Any = None
     """The field's value in the case's rows."""
-    moved: list[str] = dataclass_field(default_factory=list)
+    moved: list[Mapping[str, Any]] = dataclass_field(default_factory=list)
+    """Each task handed on, as it was read before."""
     changed: list[tuple[str, Any]] = dataclass_field(default_factory=list)
     """Each instance set, with its own value before (the root's can be null while a stage's
     names someone)."""
 
 
+def _asked(task: Mapping[str, Any]) -> bool:
+    """Someone else is helping with it for now: a colleague asked, or an away cover."""
+    return task.get("delegationState") == "PENDING"
+
+
+def _holder(task: Mapping[str, Any]) -> str | None:
+    """Whose step it is: its owner while a colleague helps (#553), else its assignee."""
+    return task.get("owner") if _asked(task) else task.get("assignee")
+
+
 async def _undo(ctx: ClientContext, name: str | None, done: _Done) -> None:
     """Put the engine back as the case's rows have it; a call that fails here is logged."""
-    for task_id in done.moved:
+    for task in done.moved:
         try:
-            await ctx.operaton.set_assignee(task_id, done.holder)
+            await ctx.operaton.restore_holder(task)
         except Exception:
-            _log.exception("reassign: couldn't give task %s back", task_id)
+            _log.exception("reassign: couldn't give task %s back", task["id"])
     for instance_id, before in done.changed:
         try:
             await ctx.operaton.set_variables(instance_id, {name or "": before})
@@ -407,8 +417,8 @@ async def _reassign(
     this = next((t for t in open_now if t["id"] == task_id), None)
     if this is None:
         raise Conflict("This step isn't open any more")
-    holder = done.holder = this.get("assignee")
-    if holder == new:
+    holder = _holder(this)
+    if this.get("assignee") == new and not _asked(this):
         held: list[dict[str, Any]] = []
     elif holder is None or not whole:
         held = [this]  # only this one: never every unassigned step, nor another department's
@@ -417,14 +427,14 @@ async def _reassign(
         held = [
             t
             for t in open_now
-            if assigned_from(flow, t["taskDefinitionKey"]) == name and t.get("assignee") == holder
+            if assigned_from(flow, t["taskDefinitionKey"]) == name and _holder(t) == holder
         ]
     sets_field = whole and latest != new
     if not sets_field and not held:
         return  # done already
     for t in held:
         await ctx.operaton.hand(t["id"], new)
-        done.moved.append(t["id"])
+        done.moved.append(t)
     if sets_field:
         # every running instance of the case holds its own copy of the field (`operaton:in
         # variables="all"`), and a stage copies all of its variables back to the root when it
@@ -446,7 +456,7 @@ async def _reassign(
                 {"c": view.case.id, "f": name, "v": new, "r": view.case.release_version},
             )
         # #553: the other steps that moved with it leave their questions behind too
-        await end_questions(conn, view, [t["id"] for t in held if t["id"] != task_id], by)
+        await end_questions(conn, view, [t["id"] for t in held if t["id"] != task_id], by, to)
         # the activity says who did it, from whom and to whom: the step's holder, or, when only
         # the field changed (its holder already the new person), whom the field named before
         if held or sets_field:
@@ -478,11 +488,12 @@ async def _hand(
     this = next((t for t in open_now if t["id"] == task_id), None)
     if this is None:
         raise Conflict("This step isn't open any more")
-    holder = done.holder = this.get("assignee")
-    if holder == new:
+    holder = _holder(this)
+    # handed to the colleague who was only asked, it becomes theirs: the question ends (#553)
+    if this.get("assignee") == new and not _asked(this):
         return  # done already
     await ctx.operaton.hand(task_id, new)
-    done.moved.append(task_id)
+    done.moved.append(this)
     async with conn.begin():
         await record(
             conn,
@@ -535,7 +546,7 @@ async def record(
         },
     )
     if kind != "claim":  # #553: a step that changes hands takes no open question with it
-        await end_questions(conn, view, [task_id], by)
+        await end_questions(conn, view, [task_id], by, to_user)
     # #231; #423: a step the client admin gave someone is news to them too
     if kind in ("reassign", "admin") and to_user is not None and to_user != by:
         await notifications.emit(
@@ -555,12 +566,17 @@ HELP_CANCELLED = "help_cancelled"
 
 
 async def end_questions(
-    conn: AsyncConnection, view: tasks.TaskView, task_ids: Iterable[str], by: UUID
+    conn: AsyncConnection,
+    view: tasks.TaskView,
+    task_ids: Iterable[str],
+    by: UUID,
+    to: UUID | None = None,
 ) -> None:
     """Close the open Ask a colleague and away delegations of `task_ids`, in the caller's
     transaction, once the engine handed the steps on (#553): the new holder may ask again, the
     worker's away sweep never hands them back, and whatever the colleague answered stays in
-    `values`. Each colleague asked is told, unless they did it themselves."""
+    `values`. Each colleague asked is told, unless they did it themselves or the step is now theirs
+    (`to`)."""
     ids = list(task_ids)
     if not ids:
         return
@@ -575,7 +591,7 @@ async def end_questions(
         )
     ).all()
     for row in ended:
-        if row.kind != "ask" or row.delegate == by:
+        if row.kind != "ask" or row.delegate in (by, to):
             continue
         await notifications.emit(
             conn,

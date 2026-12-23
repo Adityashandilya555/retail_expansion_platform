@@ -559,6 +559,18 @@ test("the owner is told a colleague answered", async () => {
   expect(await screen.findByText("Bob Rao answered: their answers are filled in below.")).toBeDefined();
 });
 
+test("a question that ended without an answer doesn't read as answered", async () => {
+  drawPage(tasksPage, {
+    path: open,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => dd({ delegation: { by_name: "Bob Rao", values: null, resolved_at: "2026-12-05T10:00:00Z" } }, { assignee: "u-me" }),
+    },
+  });
+  expect(await screen.findByRole("button", { name: "Ask a colleague" })).toBeDefined();
+  expect(screen.queryByText(/answered/)).toBeNull();
+});
+
 test("reassigning needs the reason the flow asks for, and a group step can go back to its group", async () => {
   const step = { id: "t-g", name: "Check invoice", stage: "legal", assignee: "u-asha", can_act: false, can_reassign: true, can_escalate: false };
   const sent: unknown[] = [];
