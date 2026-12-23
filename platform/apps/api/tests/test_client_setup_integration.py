@@ -461,6 +461,34 @@ def test_a_rehearsal_adds_a_test_user_and_a_failure_leaves_the_proposal(
     assert done.status_code == 201, done.text
     assert done.json()["invite_path"] is None and done.json()["rehearsal"] is True
     assert done.json()["roles"] == ["cfo"]
+    # one that Release somehow left can't use the shared password on the live client
+    [client] = sql("select workspace_code from platform.clients where id = :i", i=shop["id"])
+    who = {**client, "email": asha["email"], "password": box[people.TEST_PASSWORD]}
+    assert session.http.post("/auth/login", json=who).status_code == 200
+    go_live(session, shop)
+    assert session.http.post("/auth/login", json=who).status_code == 401
+
+
+def test_a_release_waits_for_a_confirmation_that_began_first(
+    session: Session, shop: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Else its purge could miss the test user that is being added."""
+    session.call("propose_people", client_id=shop["id"], people=[person("asha")])
+    url = f"/owner/clients/{shop['id']}/people-proposals"
+    [asha] = session.http.get(url).json()
+    release = "update platform.clients set stage = 'releasing' where id = :i"
+
+    async def invite(ctx: Any, body: people.UserIn, **kwargs: Any) -> people.InviteOut:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(platform_sql(release, i=shop["id"]), 1)
+        raise ServiceUnavailable("Enough seen")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(people, "invite", invite)
+        assert session.http.post(f"{url}/{asha['id']}/confirm").status_code == 503
+    sql(release, i=shop["id"])  # over: Release goes on, and nobody is added any more
+    assert session.http.post(f"{url}/{asha['id']}/confirm").status_code in {409, 503}
+    assert accounts() == []
 
 
 def test_an_invite_made_while_confirming_is_left_alone(

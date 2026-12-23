@@ -468,8 +468,11 @@ def visible(
 
 async def load_facts(conn: AsyncConnection) -> Facts:
     """Every stage run and case of the client, by case code, from the versioned warehouse
-    functions. shortcut: all of them (`since` -infinity): a pilot's few hundred cases are a few
-    thousand rows, read once per client per CACHE_SECONDS (`facts`)."""
+    functions, all as of one moment: a case whose deletion begins between two reads would else count
+    twice, here and in `deleted_counts`. `conn` has read nothing yet. shortcut: all of them (`since`
+    -infinity): a pilot's few hundred cases are a few thousand rows, read once per client per
+    CACHE_SECONDS (`facts`)."""
+    await conn.execute(text("set transaction isolation level repeatable read"))
     runs = (
         await conn.execute(
             text(

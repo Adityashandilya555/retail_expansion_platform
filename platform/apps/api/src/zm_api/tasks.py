@@ -304,10 +304,11 @@ def _flow_tasks(flow: Mapping[str, Any]) -> Iterator[dict[str, Any]]:
 
 
 def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str, Any]) -> set[str]:
-    """Every routing variable a step of `flow` passes to Operaton. A case starts with each of
-    them set to null, so a rule reading one that no form has filled yet sees null instead of
-    failing, and a later form that leaves it out doesn't overwrite it."""
-    ids = {t["id"] for t in _flow_tasks(flow)}
+    """Every routing variable the start form or a step of `flow` passes to Operaton. A case starts
+    with each of them set to null, so a rule reading one that no form has filled yet sees null
+    instead of failing, and a later form that leaves it out doesn't overwrite it. Not who started
+    the case: each start sets that, never null."""
+    ids = {f"start:{flow['key']}"} | {t["id"] for t in _flow_tasks(flow)}
     ids |= {
         i["id"]
         for st in flow["stages"]
@@ -325,7 +326,7 @@ def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str,
     for key, found in routing_vars.items():
         if key.split("__appr_", 1)[0] in ids:
             names |= set(found)
-    return names
+    return names - {"initiator", "initiator_groups"}
 
 
 def assignee_fields(flow: Mapping[str, Any]) -> set[str]:

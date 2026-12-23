@@ -32,7 +32,17 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import archives, case_controls, cases, endings, imports, releases, start_rules, tasks
+from zm_api import (
+    archives,
+    case_controls,
+    cases,
+    endings,
+    imports,
+    releases,
+    start_rules,
+    tasks,
+    uniques,
+)
 from zm_api.context import ClientContext, ClientCtx, UserId, client_router
 from zm_api.errors import ApiError, Conflict, Forbidden, NotFound, UnprocessableContent
 
@@ -146,6 +156,7 @@ async def move(ctx: ClientContext, user_id: UUID, code: str, body: JunkIn) -> Ju
             raise Conflict("Only an archived case can be moved to Junk: archive it first")
         if case.junked_at is not None:
             raise Conflict("The case is in Junk already")
+        await archives.allowed(conn, user_id, "junk", case)
         await conn.execute(
             text("update app.cases set junked_at = now() where id = :c"), {"c": case.id}
         )
@@ -160,6 +171,7 @@ async def take_out(ctx: ClientContext, user_id: UUID, code: str, body: TakeOutIn
         case = await endings.locked(conn, code)
         if case.junked_at is None:
             raise Conflict(NOT_IN_JUNK)
+        await archives.allowed(conn, user_id, "junk", case)
         await conn.execute(
             text("update app.cases set junked_at = null where id = :c"), {"c": case.id}
         )
@@ -393,7 +405,8 @@ async def _result(ctx: ClientContext, case: tasks.Case) -> str:
 
 async def _begin(conn: AsyncConnection, case: tasks.Case, agreed_by: UUID, result: str) -> None:
     """The point of no return, in the caller's transaction: how the case ended (`_result`) for a
-    stage that waits for it, the counts reports keep, and last the mark that shuts the case."""
+    stage that waits for it, the counts reports keep, its unique values, and last the mark that
+    shuts the case."""
     await conn.execute(
         text("update app.case_links set result = :r where child_case_id = :c and result is null"),
         {"r": result, "c": case.id},
@@ -417,6 +430,7 @@ async def _begin(conn: AsyncConnection, case: tasks.Case, agreed_by: UUID, resul
         ),
         {"a": agreed_by, "c": case.id},
     )
+    await uniques.keep_counted(conn, case.id)
     await conn.execute(
         text("update app.cases set deleting_at = now() where id = :c"), {"c": case.id}
     )

@@ -735,7 +735,7 @@ def test_a_comment_waits_for_an_archive_and_is_refused(world: World) -> None:
         async with ctx.db.connect() as conn:
             case = (await tasks._cases_by_code(conn, [code]))[code]
         said = await comments._insert(ctx, case, world.users["boss"], "Hi", None, [], [])
-        await archives.archive_case(ctx, code, "x", by=None, running=False)
+        await archives.archive_case(ctx, code, "x", by=None)
         for write in (
             comments._insert(ctx, case, world.users["boss"], "Hi", None, [], []),
             comments._edit(ctx, case.id, said.id, world.users["boss"], "Changed"),
@@ -828,11 +828,35 @@ def test_past_figures_keep_an_archived_case_unless_the_flow_says_not(world: Worl
     assert kpi(world)["done"] == 0
 
 
+def test_an_archive_goes_by_the_case_as_it_is_when_it_happens(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A correction saved after the permission was read, before the archive had the case."""
+    named = {"field": "site_name", "op": "eq", "value": "Twice"}
+    live(world, archive={"open": True, "when": named})
+    code = started(world, "Twice")
+    real = endings.locked
+
+    async def corrected_first(conn: Any, code: str) -> Any:
+        vault_sql(
+            "qsr",
+            "insert into app.case_values (case_id, field, value, release_version)"
+            " select id, 'site_name', '\"Once\"', release_version from app.cases where code = %s",
+            code,
+        )
+        return await real(conn, code)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(endings, "locked", corrected_first)
+        archive(world, code, 403)
+    assert world.names(code) == ["Visit"] and not world.detail(code)["on_hold"]
+
+
 def test_two_archives_at_once_do_it_once(world: World) -> None:
     code = ended(world)
 
     async def both(ctx: Any) -> list[Any]:
-        once = lambda: archives.archive_case(ctx, code, "x", by=None, running=False)  # noqa: E731
+        once = lambda: archives.archive_case(ctx, code, "x", by=None)  # noqa: E731
         return await asyncio.gather(once(), once(), return_exceptions=True)
 
     found = asyncio.run(in_vault(world, both))
