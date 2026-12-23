@@ -1491,8 +1491,9 @@ def may_open(
     assignee = task.get("assignee")
     if assignee == str(me.id):
         return True
-    if task.get("owner") == str(me.id):  # asked a colleague: theirs again once it is resolved
-        return task.get("delegationState") != "PENDING"
+    if task.get("owner") == str(me.id) and task.get("delegationState") == "PENDING":
+        return False  # asked a colleague: theirs to read until the answer hands it back (#553:
+        # once resolved the owner is no one's claim to a step another person holds)
     if candidates & me.groups or str(me.id) in candidate_users:
         return assignee is None
     departments = {g.partition("__L")[0] for g in candidates}
@@ -1522,7 +1523,8 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     editable = may_open(
         me, task, candidates, stage["department"] if stage else None, candidate_users
     )
-    if not editable and task.get("owner") != str(user_id):
+    asking = task.get("owner") == str(user_id) and task.get("delegationState") == "PENDING"
+    if not editable and not asking:
         # one they may submit is theirs; one they may only read needs its case in their scope
         # (#56), here so that every route opening a task (read, files, reassign) checks it
         from zm_api import cases  # cases imports this module
@@ -2203,7 +2205,11 @@ async def check(
 
 
 def _claimed(e: ApiError) -> bool:
-    return isinstance(e, OperatonError) and e.upstream_type == "TaskAlreadyClaimedException"
+    """Someone else took the task first: Operaton's own refusal, or (#553) the optimistic lock
+    that the loser of two claims at the same moment hits instead."""
+    return isinstance(e, OperatonError) and (
+        e.upstream_type == "TaskAlreadyClaimedException" or e.locked
+    )
 
 
 def refused(e: ApiError) -> bool:

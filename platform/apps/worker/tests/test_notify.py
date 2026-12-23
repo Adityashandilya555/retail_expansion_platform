@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
-from zm_api import missing_details, unreachable
+from zm_api import missing_details, reassign, unreachable
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
 from zm_worker import notify
@@ -541,3 +541,13 @@ def test_missing_details_reach_the_people_asked_and_open_the_request() -> None:
     code = db.cases[0]["code"]
     assert {n["title"] for n in db.notifications} == {f"Missing details: Fire NOC number ({code})"}
     assert {n["link"] for n in db.notifications} == {"/app/missing-details/r1"}
+
+
+def test_a_withdrawn_question_reaches_only_the_colleague_in_the_bell() -> None:
+    """#553: the step changed hands while a colleague was asked about it: they hear it in app,
+    whatever the flow's rules, and nobody else does."""
+    db = Db()
+    seed(db, reassign.HELP_CANCELLED, payload={"user": CFO})
+    cycle(db, Engine())
+    assert [(n["user"], n["channel"]) for n in db.notifications] == [(CFO, "in_app")]
+    assert all("No longer needed" in n["title"] for n in db.notifications)

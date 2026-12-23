@@ -97,7 +97,7 @@ async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     group = ",".join(await reassign.groups_of(ctx, task_id)) or None
     if group is None:  # assigned from a field (#171, #217): released, nobody could take it
         raise Conflict(reassign.NO_GROUP)
-    await ctx.operaton.unclaim(task_id)
+    await ctx.operaton.hand(task_id, None)  # #553: no owner or open question stays behind
     async with ctx.db.begin() as conn:
         await reassign.record(
             conn,
@@ -219,6 +219,8 @@ async def delegate(
         raise _cannot(tasks.SELF_APPROVAL)
     if not _could_approve(link, colleague.levels, colleague.regions):
         raise _cannot("This approval goes only to someone who could approve it")
+    if view.task.get("owner") not in (None, str(user_id)):  # #553: an earlier asker's; Operaton
+        await ctx.operaton.set_owner(task_id, str(user_id))  # keeps it, and resolve would go there
     await ctx.operaton.delegate(task_id, str(to))
     try:
         async with ctx.db.begin() as conn:
@@ -551,9 +553,9 @@ async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID)
         group = None
         if to is None:
             group = ",".join(await reassign.groups_of(ctx, item.id)) or None
-            await ctx.operaton.unclaim(item.id)
+            await ctx.operaton.hand(item.id, None)
         else:
-            await ctx.operaton.set_assignee(item.id, str(to))
+            await ctx.operaton.hand(item.id, str(to))
         async with ctx.db.begin() as conn:
             await reassign.record(
                 conn,

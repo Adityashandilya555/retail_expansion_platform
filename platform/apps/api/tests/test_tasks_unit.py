@@ -499,12 +499,17 @@ def test_who_may_open_a_task() -> None:
 
 def test_the_owner_of_a_delegated_step_may_read_it_and_submit_once_resolved() -> None:
     """S3-34: asked a colleague, the owner is not the assignee: read-only while it is pending,
-    theirs again (Operaton's `resolve` gives them the assignee back, but `owner` alone suffices)."""
+    theirs again once Operaton's `resolve` gives them the assignee back. #553: a resolved owner
+    is no claim to a step someone else holds now."""
     owner = tasks.Person(uuid.uuid4(), {"legal": 1})
     asked = {"assignee": "colleague", "owner": str(owner.id), "delegationState": "PENDING"}
     assert tasks.may_open(owner, asked, set(), "bd") is False
-    back = {**asked, "delegationState": "RESOLVED"}
+    back = {**asked, "assignee": str(owner.id), "delegationState": "RESOLVED"}
     assert tasks.may_open(owner, back, set(), "bd") is True
+    taken = {**back, "assignee": "chitra"}  # released, then taken by someone else
+    assert tasks.may_open(owner, taken, {"legal__L1"}, "legal") is False
+    with pytest.raises(NotFound):
+        tasks.may_open(owner, taken, set(), "bd")
 
 
 def test_form_invalid_is_a_422_problem_with_field_errors() -> None:

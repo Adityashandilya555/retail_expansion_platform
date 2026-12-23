@@ -32,7 +32,7 @@ from uuid import UUID
 import httpx
 from sqlalchemy import text
 
-from zm_api import approvals, missing_details, notifications, sandbox, tasks, unreachable
+from zm_api import approvals, missing_details, notifications, reassign, sandbox, tasks, unreachable
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import OperatonError, time_of
@@ -443,6 +443,7 @@ def title(workflow: Mapping[str, Any], case: Mapping[str, Any], event: Mapping[s
         "due_soon": f"{(event['payload'] or {}).get('head', 'Due soon')}: {name} ({code})",
         "escalated": f"Escalated to you: {name} ({code})",
         "mentioned": f"You were mentioned on {code}",
+        reassign.HELP_CANCELLED: f"No longer needed: {name} ({code}) changed hands",
         "follow_up_due": f"Back on your list: {name} ({code})",
         "watch_fired": f"{code}: {_watch_words(workflow, case, event)}",
         unreachable.KIND: _nobody(event["payload"] or {}),
@@ -510,6 +511,8 @@ async def _wanted(
     pairs: list[tuple[Any, str]]
     if kind in ("mentioned", "follow_up_due"):
         pairs = [({"user": payload["user"]}, "in_app"), ({"user": payload["user"]}, "email")]
+    elif kind == reassign.HELP_CANCELLED:  # #553: the colleague whose question was withdrawn
+        pairs = [({"user": payload["user"]}, "in_app")]
     elif kind == unreachable.KIND:  # #423: the client admins, whatever the flow's rules
         pairs = [({"client_admins": True}, "in_app"), ({"client_admins": True}, "email")]
     elif kind == missing_details.OPENED:  # #424: the people it is asked of
