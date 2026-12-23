@@ -500,3 +500,19 @@ def test_a_stage_rule_reads_the_stage_result() -> None:
 def test_access_is_never_given_by_what_cannot_be_read(cond: Any, values: Any, found: Any) -> None:
     types = {"amount": "currency", "limit": "number", "region": "select", "rows": "line_items"}
     assert certain(TypeAdapter(Condition).validate_python(cond), values, types) is found
+
+
+@pytest.mark.parametrize(
+    ("value", "found"),
+    [
+        ({"licensed": "no", "insured": "na"}, True),  # answered, with nothing checked
+        ({"licensed": "yes"}, False),
+        ({}, None),
+        ({"licensed": "perhaps"}, None),
+        (None, None),
+    ],
+)
+def test_a_checklist_answered_no_throughout_is_readable(value: Any, found: Any) -> None:
+    cond = {"not": {"field": "checks", "op": "contains", "value": "licensed"}}
+    read = TypeAdapter(Condition).validate_python(cond)
+    assert certain(read, {"checks": value}, {"checks": "checklist"}) is found
