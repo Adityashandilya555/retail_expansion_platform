@@ -77,6 +77,9 @@ class FakeEngine:
     def connect(self) -> "FakeEngine":
         return self
 
+    def begin(self) -> "FakeEngine":
+        raise OSError("no such table")  # the tidying before the clients: never in their way
+
     async def __aenter__(self) -> "FakeEngine":
         return self
 
@@ -135,6 +138,18 @@ def notified(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 async def _quiet(ctx: SimpleNamespace) -> Counter[str]:
     return Counter()
+
+
+@pytest.fixture(autouse=True)
+def reported(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Each client told which mail settings are missing (#472, `invites.report`; its own tests)."""
+    seen: list[str] = []
+
+    async def fake_report(ctx: SimpleNamespace) -> None:
+        seen.append(ctx.slug)
+
+    monkeypatch.setattr(reconcile.invites, "report", fake_report)
+    return seen
 
 
 @pytest.fixture(autouse=True)
@@ -206,6 +221,7 @@ def test_one_clients_failure_doesnt_stop_the_others(
     settled: list[str],
     notified: list[str],
     tasks_moved: list[str],
+    reported: list[str],
 ) -> None:
     rows = [
         SimpleNamespace(slug="broken"),
@@ -234,6 +250,7 @@ def test_one_clients_failure_doesnt_stop_the_others(
     }
     assert seen == resynced == [("pilot", 0), ("qsr", 0)]
     assert settled == ["pilot", "qsr"]  # a finished move is recorded with the console closed
+    assert reported == ["pilot", "qsr"]  # #472: email set up or not, the console can say so
     assert notified == ["pilot", "qsr"]  # the bell fills even where mail isn't configured
     # steps older releases created since follow the moves (#422), then every plan is applied
     # (#332): a publish's task moves are retried

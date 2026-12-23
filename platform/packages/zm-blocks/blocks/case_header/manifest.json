@@ -7,8 +7,8 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "title_field": { "type": "string" },
-      "fields": { "type": "array", "items": { "type": "string" } }
+      "title_field": { "type": "string", "x-zm-holds": "start_field" },
+      "fields": { "type": "array", "items": { "type": "string", "x-zm-holds": "start_field" } }
     }
   }
 }

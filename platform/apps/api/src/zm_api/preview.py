@@ -55,6 +55,7 @@ from zm_api.errors import FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.registry import Client
 from zm_api.releases import ReleaseRow
 from zm_schema import approvals as policy
+from zm_schema import picks
 from zm_schema.blocks import stage_steps, tasks_in
 
 # --- the draft as a release ------------------------------------------------------------------
@@ -189,9 +190,19 @@ def _role_seats(workflow: Mapping[str, Any], role: Mapping[str, Any]) -> list[Se
 
 
 def _regional(workflow: Mapping[str, Any]) -> list[tuple[str, int]]:
-    """The department levels a region approver (issue 256) names: each is a persona per region."""
+    """The department levels a region approver (issue 256) or a person field limited to the case's
+    region (issue 508) names: each is a persona per region. An entry for any department in the
+    region is met by the first one's first level."""
+    first = workflow["org"]["departments"][0]
+    picked = {
+        (e.get("department", first["key"]), e.get("level", 1))
+        for f in workflow.get("fields", {}).values()
+        for e in picks.entries(f.get("pick_from"))
+        if e.get("region_from")
+    }
     return sorted(
-        {
+        picked
+        | {
             (a["department"], a["level"])
             for flow in tasks.flat_flows(workflow)
             for stage in flow["stages"]

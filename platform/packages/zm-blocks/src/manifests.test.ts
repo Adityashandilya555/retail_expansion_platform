@@ -75,13 +75,36 @@ test("every registered manifest follows the rules", () => {
     for (const { manifest } of Object.values(versions)) expect(problems(manifest), manifest.name).toEqual([]);
 });
 
+test("every prop that names something says what (issue 469), at any depth; so validation checks a new block's names", () => {
+  const named = (properties: Record<string, unknown>): BlockManifest => ({
+    name: "board",
+    version: 1,
+    description: "x",
+    regions: ["main"],
+    props: { type: "object", additionalProperties: false, properties },
+  });
+  const field = { type: "string", "x-zm-holds": "start_field", "x-zm-or": ["code"] };
+  expect(problems(named({ field, all: { type: "array", items: field }, view: { type: "string", enum: ["a"] }, limit: { type: "integer" } }))).toEqual([]);
+  const bare = { type: "string" };
+  for (const props of [
+    { field: bare },
+    { field: { type: ["string", "null"] } },
+    { fields: { type: "array", items: bare } },
+    { tiles: { type: "array", items: { type: "object", properties: { stage: bare } } } },
+    { measure: { oneOf: [{ type: "object", properties: { stage_done: bare } }] } },
+    { field: { ...bare, "x-zm-holds": "colour" } }, // no such kind
+    { field: { minLength: 1 } }, // no type: it could be a name
+  ])
+    expect(problems(named(props)), JSON.stringify(props)).not.toEqual([]);
+});
+
 test("a manifest with a styling prop at any depth, an invalid schema, no version or an unknown region fails", () => {
   const bad: BlockManifest = {
     name: "bad",
     version: 0,
     description: "",
     regions: ["sidebar"],
-    props: { type: "object", properties: { color: { type: "string" }, size: { type: "huge" } } },
+    props: { type: "object", properties: { color: { enum: ["red"] }, size: { type: "huge" } } },
   };
   expect(problems(bad)).toEqual([
     "manifest/version must be >= 1",
@@ -91,6 +114,7 @@ test("a manifest with a styling prop at any depth, an invalid schema, no version
     'no layout has region "sidebar"',
     expect.stringContaining("props is not valid JSON Schema"),
   ]);
+  const text = { type: "string", "x-zm-holds": "text" };
   const deep: BlockManifest = {
     name: "deep",
     version: 1,
@@ -100,9 +124,9 @@ test("a manifest with a styling prop at any depth, an invalid schema, no version
       type: "object",
       additionalProperties: false,
       properties: {
-        textColor: { type: "string" },
-        filter: { type: "object", properties: { className: { type: "string" }, header_style: { type: "string" }, label: { type: "string" } } },
-        rows: { type: "array", items: { anyOf: [{ type: "object", properties: { bg_colour: { type: "string" }, sx: {} } }] } },
+        textColor: text,
+        filter: { type: "object", properties: { className: text, header_style: text, label: text } },
+        rows: { type: "array", items: { anyOf: [{ type: "object", properties: { bg_colour: text, sx: text } }] } },
         darkTheme: { type: "boolean" },
       },
     },

@@ -216,7 +216,8 @@ export default function DevUi({ env }: { env?: "test" } = {}) {
           </Section>
 
           <Section title="Invite link (after an invite, in the console and on People)">
-            <InviteLink url="https://app.example.com/invite/matrix-retail.Zx3kQ9-sample" expiresAt="2026-12-04T10:00:00Z" />
+            <InviteLink url="https://app.example.com/invite/matrix-retail.Zx3kQ9-sample" expiresAt="2026-12-04T10:00:00Z" emailed />
+            <InviteLink url="https://app.example.com/invite/matrix-retail.Zx3kQ9-sample" expiresAt="2026-12-04T10:00:00Z" emailed={false} />
           </Section>
 
           <Section title="Code to copy (assistant setup, in the console and the client app)">

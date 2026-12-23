@@ -54,7 +54,7 @@ test.each(matrix)("/dev/ui draws every component in $preset.key · $scheme (#34)
   expect(screen.getByRole("table", { name: "Sites" })).toBeDefined();
   expect(screen.getByRole("list", { name: "Stages of MX-0001" })).toBeDefined();
   expect(screen.getByRole("textbox", { name: "Site name" })).toBeDefined();
-  expect(screen.getByRole("textbox", { name: "Invite link" })).toBeDefined();
+  expect(screen.getAllByRole("textbox", { name: "Invite link" })).toHaveLength(2); // emailed, and not (issue 472)
   // batch 2's field types (S2-12)
   expect(screen.getByRole("radiogroup", { name: "Power connected" })).toBeDefined();
   expect(screen.getByRole("textbox", { name: "Item 1" })).toBeDefined();

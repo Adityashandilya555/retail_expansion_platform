@@ -1,13 +1,14 @@
 // AI assistants (#181, S3-07): an owner's personal access tokens for `/mcp` (#179) and how to connect
 // an assistant with one. A new token is answered once and shown once; the list has names only.
 // Assistants that signed in with OAuth (claude.ai, ChatGPT; S3-06) are listed and signed out here too.
-import { Button, Group, Modal, Stack, Text, Title } from "@mantine/core";
+import { Button, Group, Modal, Stack, Switch, Text, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { CopyCode, DataTable, notifyError, notifyInfo, PageHeader, timeText, Tokens } from "@zm/ui";
 import { useState } from "react";
 import { api, must } from "./session";
 
+type MayCreate = components["schemas"]["MayCreateIn"];
 type AssistantOut = components["schemas"]["AssistantOut"];
 
 /** `/mcp` on the API, absolute even when VITE_API_BASE_URL is a path (a Vercel `/api` rewrite). */
@@ -16,6 +17,26 @@ export const mcpUrl = () => new URL(`${(import.meta.env.VITE_API_BASE_URL ?? "ht
 /** The API's words, else `fallback`: a lost connection's TypeError ("Failed to fetch") is the browser's, not ours (as the Dock). */
 const reason = (e: unknown, fallback: string) => (e instanceof Error && !(e instanceof TypeError) && e.message !== "Request failed" ? e.message : fallback);
 const when = (at: string | null) => (at ? timeText(at) : "Never");
+
+/** #559: whether this assistant may create a client without an owner confirming it. Off until turned on here; no
+ * tool can change it. */
+function MayCreateClients({ name, on, save, queryKey }: { name: string; on: boolean; save: (body: MayCreate) => Promise<{ error?: { detail?: string | null } }>; queryKey: string }) {
+  const queries = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  async function set(may_create_clients: boolean) {
+    setBusy(true);
+    try {
+      const { error } = await save({ may_create_clients });
+      if (error) throw new Error(error.detail ?? "Request failed");
+      await queries.invalidateQueries({ queryKey: [queryKey] });
+    } catch (error) {
+      notifyError(reason(error, "Couldn't change what the assistant may do."));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <Switch aria-label={`${name} may create clients`} checked={on} disabled={busy} onChange={(e) => void set(e.currentTarget.checked)} />;
+}
 
 function Steps({ token }: { token: string }) {
   const url = mcpUrl();
@@ -39,7 +60,7 @@ function Steps({ token }: { token: string }) {
         claude.ai (Settings, Connectors, Add custom connector) and ChatGPT (a connector in developer mode): give the URL above, without a token. They send you here to
         sign in and allow them; they then show up under Signed-in assistants.
       </Text>
-      <Text size="sm">The assistant edits a client's draft only; a person still previews and publishes here.</Text>
+      <Text size="sm">The assistant edits a client's draft, and proposes clients and people; a person confirms those, previews and publishes here.</Text>
     </Stack>
   );
 }
@@ -75,6 +96,18 @@ function SignedInAssistants() {
           { key: "redirect_hosts", header: "Returns to", render: (a) => a.redirect_hosts.join(", ") },
           { key: "created_at", header: "Allowed", render: (a) => when(a.created_at), sortValue: (a) => a.created_at },
           { key: "last_used_at", header: "Last used", render: (a) => when(a.last_used_at), sortValue: (a) => a.last_used_at ?? "" },
+          {
+            key: "may_create_clients",
+            header: "Creates clients without asking",
+            render: (a) => (
+              <MayCreateClients
+                name={a.name}
+                on={a.may_create_clients}
+                queryKey="owner-assistants"
+                save={(body) => api.PATCH("/owner/assistants/{grant_id}", { params: { path: { grant_id: a.id } }, body })}
+              />
+            ),
+          },
           {
             key: "sign_out",
             header: "Actions",
@@ -134,7 +167,25 @@ export function AssistantsPage() {
           await refresh();
         }}
         onMade={setToken}
+        columns={[
+          {
+            key: "may_create_clients",
+            header: "Creates clients without asking",
+            render: (t) => (
+              <MayCreateClients
+                name={t.name}
+                on={t.may_create_clients}
+                queryKey="owner-tokens"
+                save={(body) => api.PATCH("/owner/tokens/{token_id}", { params: { path: { token_id: t.id } }, body })}
+              />
+            ),
+          },
+        ]}
       />
+      <Text size="sm">
+        A new client costs money, so an assistant only proposes one and you confirm it on Clients. Turn on "Creates clients without asking" to
+        let it create them itself.
+      </Text>
       <SignedInAssistants />
       <Steps token={token ?? "zmpat_…"} />
     </Stack>
