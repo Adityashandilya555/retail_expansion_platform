@@ -14,8 +14,10 @@ now. Operaton is called as the service account. The steps move first (one comple
 fails there, before anything else changed), then the variables, then the rows; a failure after
 the first change puts the engine back as the case's rows still have it, so the two never disagree.
 
-Who may reassign (#232) is the flow's `reassign` policy, by default a member of the stage's
-department above the step's level, with a reason. It covers any open step of the department, not
+Who may reassign (#232) is the flow's `reassign` policy (`zm_api.takeover`: also who may see,
+take and release a step, with exceptions per stage or step, issue 501), by default a member of the
+stage's department above the step's level, with a reason. Whoever a list names may also hand the
+step to themselves, for that step only. It covers any open step of the department, not
 only one assigned from a field: a group's or role's step goes to a person who could do it
 (`set_assignee`), or back to its group (`set_assignee(null)`). Takes, releases and a leaver's
 steps are recorded in the same table (`kind`).
@@ -33,7 +35,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, notifications, tasks
+from zm_api import approvals, notifications, scope, takeover, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, UnprocessableContent
 from zm_schema import approvals as policy
@@ -121,26 +123,68 @@ def may_reassign(
     levels: Mapping[str, int],
     roles: Iterable[str] = (),
     holder_levels: Mapping[str, int] | None = None,
+    facts: takeover.Facts = takeover.NOTHING,
 ) -> bool:
-    """True if a user with `levels` and `roles` may reassign, release or ask a colleague about
-    this open step of any kind (Decision 1 of #232): the flow's policy. `level_above`: a member
-    of the stage's department above the step's level; `same_or_above`: at its level or above; a
-    list: any entry met (a level entry as `repair.may_repair`, a role entry by holding the role).
-    Client admins and owners pass only by being named."""
+    """True if a user with `levels` and `roles` may reassign or release this open step of any
+    kind (Decision 1 of #232): the flow's policy, or its exception for the step (issue 501).
+    `level_above`: a member of the stage's department above the step's level; `same_or_above`: at
+    its level or above; a list: any entry met (a level entry as `repair.may_repair`, a role entry
+    by holding the role) on a case with these `facts`. Client admins and owners pass only by being
+    named."""
     stage = tasks.stage_of(workflow, task_def_key)
     if flow is None or stage is None:
         return False
-    by, _ = policy_of(flow)
+    by = takeover.by_of(flow, stage, task_def_key)
+    if isinstance(by, list):
+        return takeover.named(workflow, by, levels, set(roles), facts)
     mine = levels.get(stage["department"], 0)
     if by == "level_above":
         return mine > step_level(workflow, flow, task_def_key, holder_levels)
     if by == "same_or_above":
         return mine >= step_level(workflow, flow, task_def_key, holder_levels)
-    held = set(roles)
-    return any(
-        e["role"] in held if "role" in e else levels.get(e["department"], 0) >= e["level"]
-        for e in by
-    )
+    return False
+
+
+def standing(
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any] | None,
+    task_def_key: str,
+    levels: Mapping[str, int],
+    roles: Iterable[str] = (),
+    holder_levels: Mapping[str, int] | None = None,
+    facts: takeover.Facts = takeover.NOTHING,
+) -> takeover.Standing | None:
+    """What the policy gives the user on an open step that isn't theirs (issue 501); None: the
+    default, level 2 and above of its department. A step outside every stage (an escalation) has
+    no policy."""
+    stage = tasks.stage_of(workflow, task_def_key)
+    if flow is None or stage is None:
+        return None
+    by = takeover.by_of(flow, stage, task_def_key)
+    if by == "level_above":
+        return None
+    may = may_reassign(workflow, flow, task_def_key, levels, roles, holder_levels, facts)
+    if isinstance(by, list):
+        return "takes" if may else "refused"
+    return "reads" if may else None
+
+
+async def facts(
+    ctx: ClientContext,
+    user_id: UUID,
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any] | None,
+    case_id: UUID,
+) -> takeover.Facts:
+    """What the flow's policy reads of the case and of the person: no query when it reads none."""
+    fields = takeover.reads(workflow, flow)
+    if not fields:
+        return takeover.NOTHING
+    async with ctx.db.connect() as conn:
+        return takeover.Facts(
+            await tasks.latest_values(conn, case_id, sorted(fields)),
+            await scope.holdings(conn, user_id),
+        )
 
 
 async def _memberships(ctx: ClientContext, user_id: UUID) -> dict[str, int]:
@@ -152,17 +196,47 @@ async def _memberships(ctx: ClientContext, user_id: UUID) -> dict[str, int]:
         return {r.department: r.level for r in rows}
 
 
-async def supervises(ctx: ClientContext, view: tasks.TaskView) -> bool:
-    """`may_reassign` for the viewer of an open task, reading the holder's levels only when the
-    step's level depends on them."""
-    workflow = view.release.workflow
-    flow = tasks._flow(workflow, view.case.flow)
-    key = view.task["taskDefinitionKey"]
-    holder = _uuid(view.task.get("assignee"))
-    held = None
+async def _read(
+    ctx: ClientContext,
+    me: tasks.Person,
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any] | None,
+    task: Mapping[str, Any],
+    case_id: UUID,
+) -> tuple[dict[str, int] | None, takeover.Facts]:
+    """The holder's levels, read only when the step's level depends on them, and the facts."""
+    holder, held = _uuid(task.get("assignee")), None
+    key = task["taskDefinitionKey"]
     if flow is not None and holder is not None and _performer(workflow, flow, key) is None:
         held = await _memberships(ctx, holder)
-    return may_reassign(workflow, flow, key, view.me.levels, view.me.roles, held)
+    if not takeover.reads(workflow, flow):
+        return held, takeover.NOTHING
+    return held, await facts(ctx, me.id, workflow, flow, case_id)
+
+
+async def supervises(ctx: ClientContext, view: tasks.TaskView) -> bool:
+    """`may_reassign` for the viewer of an open task."""
+    workflow, me = view.release.workflow, view.me
+    flow = tasks._flow(workflow, view.case.flow)
+    held, known = await _read(ctx, me, workflow, flow, view.task, view.case.id)
+    key = view.task["taskDefinitionKey"]
+    return may_reassign(workflow, flow, key, me.levels, me.roles, held, known)
+
+
+async def standing_on(
+    ctx: ClientContext,
+    me: tasks.Person,
+    workflow: Mapping[str, Any],
+    task: Mapping[str, Any],
+    case: tasks.Case,
+) -> takeover.Standing | None:
+    """`standing` of `me` on an open task of `case`."""
+    flow = tasks._flow(workflow, case.flow)
+    if not (flow or {}).get("reassign"):
+        return None
+    held, known = await _read(ctx, me, workflow, flow, task, case.id)
+    key = task["taskDefinitionKey"]
+    return standing(workflow, flow, key, me.levels, me.roles, held, known)
 
 
 async def groups_of(ctx: ClientContext, task_id: str) -> list[str]:
@@ -224,6 +298,29 @@ class Reassignable:
     field: str | None
     """The person field the step is assigned from; None for a group's, role's or initiator's."""
     pickable: tasks.Pickable
+    taking: str | None = None
+    """The viewer's own id, when they may be picked only because the policy names them (issue
+    501): the step alone becomes theirs, never the field's value."""
+
+
+async def _with_me(
+    ctx: ClientContext, view: tasks.TaskView, able: list[tasks.Candidate], barred: set[str]
+) -> tuple[list[tasks.Candidate], str | None]:
+    """`able` with the viewer first, and their id, when a list of the policy names them and they
+    aren't among them (issue 501): taking the step over is reassigning it to oneself. Never
+    someone barred from the step, or who already decided it for another of its approvers."""
+    workflow, me, key = view.release.workflow, view.me, view.task["taskDefinitionKey"]
+    if not (tasks._flow(workflow, view.case.flow) or {}).get("reassign"):
+        return able, None
+    mine = str(me.id)
+    if mine in barred or view.task.get("assignee") == mine or any(p.id == mine for p in able):
+        return able, None
+    if await standing_on(ctx, me, workflow, view.task, view.case) != "takes":
+        return able, None
+    if me.id in await tasks._deciders(ctx, workflow, key, view.case):
+        return able, None
+    found = (await people(ctx)).get(me.id)
+    return ([found[0], *able], mine) if found else (able, None)
 
 
 async def reassignable(
@@ -247,9 +344,10 @@ async def reassignable(
     if field is None:
         names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
         department = stage.get("department")
-        people = [p for p in await eligible(ctx, task_id, department) if p.id not in barred]
+        able = [p for p in await eligible(ctx, task_id, department) if p.id not in barred]
+        able, taking = await _with_me(ctx, view, able, barred)
         return Reassignable(
-            view, None, tasks.Pickable(names.get(department or "", department), people)
+            view, None, tasks.Pickable(names.get(department or "", department), able), taking
         )
     if (
         field in view.hidden
@@ -258,8 +356,10 @@ async def reassignable(
     form = {"schema": {"properties": {field: {"x-zm-type": "user"}}}}
     found = await tasks.people_for(ctx, flow, form)
     listed = tasks._listed(workflow, flow, field, found, form)
-    listed = replace(listed, people=[p for p in listed.people if p.id not in barred])
-    return Reassignable(view, field, listed)
+    able, taking = await _with_me(
+        ctx, view, [p for p in listed.people if p.id not in barred], barred
+    )
+    return Reassignable(view, field, replace(listed, people=able), taking)
 
 
 @dataclass(frozen=True)
@@ -324,7 +424,8 @@ async def reassign(
             done = _Done()
             try:
                 note = Note((reason or "").strip() or None, group)
-                await _reassign(ctx, held, view, name, to, by, done, note)
+                alone = to is not None and found.taking == str(to)
+                await _reassign(ctx, held, view, name, to, by, done, note, alone=alone)
             except BaseException:
                 await _undo(ctx, name, done)
                 raise
@@ -389,12 +490,13 @@ async def _reassign(
     by: UUID,
     done: _Done,
     note: Note | None = None,
+    alone: bool = False,
 ) -> None:
     """The reassignment, with the case's lock held by the caller on `conn`; `done` records each
     change the engine takes. A short transaction reads the field's value; every Operaton call
     runs with no transaction open (steps first: one completed meanwhile fails there, before
     anything changed; then the field's variables); one short transaction then writes the rows. An
-    engine failure writes nothing."""
+    engine failure writes nothing. `alone`: only this step moves, whatever the caller's levels."""
     note = note or Note()
     task_id, code, new = view.task["id"], view.case.code, str(to)
     if name is None:
@@ -402,7 +504,7 @@ async def _reassign(
     assert to is not None  # a step assigned from a field never goes back to a group
     workflow = view.release.workflow
     flow = tasks._flow(workflow, view.case.flow) or {"stages": []}
-    whole = changes_the_field(workflow, flow, name, view.me.levels)
+    whole = not alone and changes_the_field(workflow, flow, name, view.me.levels)
     latest = done.latest = (
         await conn.execute(
             text(

@@ -66,6 +66,7 @@ from zm_schema.models import (
     Parallel,
     PeopleFromFieldPerformer,
     PriorityRule,
+    ReassignPolicy,
     RegionApprover,
     RejectTo,
     RelativeApprover,
@@ -1536,6 +1537,44 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 if task not in tasks:
                     err(join(rp, "while_pending", pi), f"'{task}' is not a task of the flow")
 
+    def check_step_policy(flow: Flow, policy: ReassignPolicy, at: str) -> None:
+        """Who may see, take, reassign and release a step (issue 501): each entry names a level or
+        a role that exists and may act, its condition reads only fields, and each exception names
+        a stage or a step of the flow, once."""
+
+        def check_by(by: object, path: str) -> None:
+            for ei, entry in enumerate(by if isinstance(by, list) else []):
+                ep = join(path, ei)
+                check_performer(entry, ep)
+                if entry.when is None:
+                    continue
+                if any(not isinstance(x, FieldLeaf) for x in leaves(entry.when)):
+                    err(join(ep, "when"), "a policy reads only fields: no outcome or stage")
+                else:
+                    check_rule(entry.when, join(ep, "when"), set(doc.fields), set())
+
+        check_by(policy.by, join(at, "by"))
+        stages = flat_stage_models(doc, flow)
+        steps = {t.id: t for st in stages for t, _, _ in stage_tasks(st, "")}
+        steps |= {b.step.id: b.step for b in flow.broadcasts}
+        seen: set[tuple[str | None, str | None, str | None]] = set()
+        for xi, x in enumerate(policy.exceptions):
+            xp = join(at, "exceptions", xi)
+            if x.stage is None and x.step is None and x.only is None:
+                err(xp, "an exception names a stage or a step, or `only` approvals or work")
+            if x.stage is not None and x.step is not None:
+                err(join(xp, "stage"), "a step has its stage already: give only one of them")
+            if x.stage is not None and x.stage not in {st.key for st in stages}:
+                err(join(xp, "stage"), f"unknown stage '{x.stage}'")
+            if x.step is not None and x.step not in steps:
+                err(join(xp, "step"), f"'{x.step}' is not a task of the flow")
+            elif x.step is not None and x.only == "approvals" and not steps[x.step].approval:
+                err(join(xp, "only"), f"task '{x.step}' has no approval")
+            if (x.stage, x.step, x.only) in seen:
+                err(xp, "another exception already covers exactly this")
+            seen.add((x.stage, x.step, x.only))
+            check_by(x.by, join(xp, "by"))
+
     def check_broadcasts(flow: Flow, fp: str, own: set[str], start_fields: set[str]) -> None:
         """Issue 248: a broadcast's step opens at any moment its stage runs, in a sequence of its
         own: it reads only the start form's fields, and it can't jump, route, skip or need an
@@ -2101,6 +2140,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
             check_broadcasts(flow, fp, real_keys, start_fields)
             pending = {t.id for _, st in own for t, _, _ in stage_tasks(st, fp)}
             check_start_rules(flow, fp, pending | {b.step.id for b in flow.broadcasts})
+            if rules and flow.reassign is not None:
+                check_step_policy(flow, flow.reassign, join(fp, "reassign"))
         if not isinstance(flow, Flow):
             sub_filled[str(ref)] = set().union(*filled_by_stage.values())
             sub_tasks[str(ref)] = set().union(*tasks_by_stage.values())

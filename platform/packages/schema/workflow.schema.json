@@ -2122,7 +2122,7 @@
             }
           ],
           "default": null,
-          "description": "Who may reassign or delegate this flow's steps (#232). Unset: `level_above`."
+          "description": "Who may see, take, reassign and release this flow's steps besides the people they are for\n(#232, issue 501). Unset: `level_above`, and level 2 and above of the department see them."
         },
         "correct_by": {
           "anyOf": [
@@ -3676,6 +3676,218 @@
       "title": "PickFrom",
       "type": "object"
     },
+    "PolicyException": {
+      "additionalProperties": false,
+      "description": "Who acts on one stage's or one step's work instead of the flow's `by` (issue 501). The\nmost specific one that fits a step decides: a step's, then a stage's, then the rest.",
+      "properties": {
+        "stage": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A stage of the flow, or of a sub-flow it uses. Not with `step`."
+        },
+        "step": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A task of the flow, with its approval steps."
+        },
+        "only": {
+          "anyOf": [
+            {
+              "enum": [
+                "approvals",
+                "work"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`approvals`: only the approval steps; `work`: only the tasks themselves; unset: both. On\nits own, those of the whole flow."
+        },
+        "by": {
+          "anyOf": [
+            {
+              "enum": [
+                "level_above",
+                "same_or_above"
+              ],
+              "type": "string"
+            },
+            {
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/PolicyLevel"
+                  },
+                  {
+                    "$ref": "#/$defs/PolicyRole"
+                  }
+                ]
+              },
+              "type": "array"
+            }
+          ]
+        }
+      },
+      "required": [
+        "by"
+      ],
+      "title": "PolicyException",
+      "type": "object"
+    },
+    "PolicyLevel": {
+      "additionalProperties": false,
+      "description": "A department level (that level and above) in a `reassign` policy, maybe on a condition.",
+      "properties": {
+        "department": {
+          "type": "string"
+        },
+        "level": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "or_above": {
+          "default": false,
+          "description": "Higher levels of the same department may also do the task.",
+          "type": "boolean"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only for cases whose latest field values meet it (issue 501), e.g. a region or an amount.\nIt reads fields only, and one it can't read (not filled yet) admits nobody."
+        }
+      },
+      "required": [
+        "department",
+        "level"
+      ],
+      "title": "PolicyLevel",
+      "type": "object"
+    },
+    "PolicyRole": {
+      "additionalProperties": false,
+      "description": "A role's holders in a `reassign` policy, maybe on a condition. A role that `sees` a region\nor a condition acts only on the cases it reaches.",
+      "properties": {
+        "role": {
+          "description": "A role of org.roles: whoever holds it when the task is created.",
+          "type": "string"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "As a level entry's `when`."
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "PolicyRole",
+      "type": "object"
+    },
     "PriorityRule": {
       "additionalProperties": false,
       "properties": {
@@ -3748,6 +3960,7 @@
     },
     "ReassignPolicy": {
       "additionalProperties": false,
+      "description": "Who may see, take, reassign and release a step that isn't theirs (issues 232 and 501).",
       "properties": {
         "by": {
           "anyOf": [
@@ -3762,10 +3975,10 @@
               "items": {
                 "oneOf": [
                   {
-                    "$ref": "#/$defs/LevelPerformer"
+                    "$ref": "#/$defs/PolicyLevel"
                   },
                   {
-                    "$ref": "#/$defs/RolePerformer"
+                    "$ref": "#/$defs/PolicyRole"
                   }
                 ]
               },
@@ -3777,6 +3990,13 @@
         "reason_required": {
           "default": true,
           "type": "boolean"
+        },
+        "exceptions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PolicyException"
+          },
+          "type": "array"
         }
       },
       "title": "ReassignPolicy",

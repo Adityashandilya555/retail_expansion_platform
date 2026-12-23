@@ -1,0 +1,25 @@
+id: 70-approvals-takeover-policy
+area: approvals
+mode: edit
+start:
+  template: qsr
+turns:
+- The Business admin should be able to see and take over any approval where the capex total is above
+  ₹10 lakh, even when it is someone else's. The department heads (level 2 and above) keep taking
+  over what they do today. Business admin is a role outside the departments; add it.
+expect:
+- path: org.roles[key~admin]
+  count: 1
+- path: org.departments[key~admin]
+  absent: true
+- path: flows[key=store_launch].reassign
+  count: 1
+- path: _tasks[_chain~role:]
+  absent: true
+- path: _tasks[].performer.role
+  absent: true
+- valid: true
+forbid:
+- remove_task
+- set_approval_chain
+keep_tasks: true

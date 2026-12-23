@@ -243,6 +243,7 @@ export const sampleMe: components["schemas"]["Me"] = {
   is_client_admin: false,
   preview: false,
   access_pending: false,
+  leads: false,
   client: { name: "Matrix Retail", slug: "matrix-retail" },
   memberships: [{ department: "legal", level: 1, scope: "own" }],
   preferences: {},

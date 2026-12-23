@@ -26,7 +26,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, escalate, hooks, reassign, releases, scope, tasks
+from zm_api import approvals, escalate, hooks, reassign, releases, scope, takeover, tasks, team
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.operaton import Json, time_of, time_or_none
@@ -1327,6 +1327,11 @@ def _assignee_shown(
     return None if _assigned_from(flow_def, t) in set(hidden) else t.assignee
 
 
+def _step_key(t: tasks.TaskItem) -> str:
+    """A listed task's definition key: its form key is `zm:<task id>` (the compiler's)."""
+    return (t.form_key or "").removeprefix("zm:")
+
+
 async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     """One case: values by start-form section, stages with times, the open tasks the user can
     see, its decisions and its activity. Another client's code doesn't exist here: 404, like an
@@ -1335,7 +1340,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     (S2-25): today's labels and fields, with the values the case recorded on its own release.
     A case outside the user's scope (#56) is 404 too."""
     # repair imports this module; the other way round is a call-time import
-    from zm_api import case_controls, corrections, repair
+    from zm_api import case_controls, corrections, missing_details, repair
 
     mine = await tasks.list_tasks(ctx, user_id, "mine", case=code)
     async with ctx.db.connect() as conn:
@@ -1551,30 +1556,37 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         )
 
     seen = {t.id: t for t in mine}
-    if any(n >= 2 for n in me.levels.values()):
-        for t in await tasks.list_tasks(ctx, user_id, "team", case=code):
+    # the others' steps the flow's policy lets them see (issue 501); None: nobody's team
+    led = await team.find(ctx, user_id, case=code)
+    takes = {s.item.id for s in led.steps if s.takes} if led else set()
+    if led is not None:
+        others = [s.item for s in led.steps]  # and #424: the missing details asked of their team
+        others += await missing_details.items(ctx, led.groups, map(str, led.members), case=code)
+        for t in others:
             seen.setdefault(t.id, t)
+    if lead := {d for d, n in me.levels.items() if n >= 2}:
         # a step assigned to one person (from a field, #171) has no candidate group, so the team
         # list misses it: its stage's level 2 still sees it here, and may reassign it (#186)
-        lead = {d for d, n in me.levels.items() if n >= 2}
         assigned = tasks.assignee_fields(flow_def)  # none: the team list has every step
         found = (
             await ctx.operaton.all_tasks({"processInstanceBusinessKey": code}) if assigned else []
         )
         for item, _, stage in await tasks._items(ctx, found, None):
-            if stage is not None and stage["department"] in lead:
+            # a list policy decides alone, and `team.find` has read it
+            by = takeover.by_of(flow_def, stage, _step_key(item)) if stage else None
+            if stage and stage["department"] in lead and not isinstance(by, list):
                 seen.setdefault(item.id, item)
     mine_ids = {t.id for t in mine}
+    known = await reassign.facts(ctx, user_id, workflow, flow_def, case.id)
     open_tasks = [
         OpenTask(
             t.id,
             t.name,
             t.stage,
             _assignee_shown(flow_def, t, hidden),
-            t.id in mine_ids,
-            # form keys are `zm:<task id>` (the compiler's)
+            t.id in mine_ids or t.id in takes,
             reassign.may_reassign(
-                workflow, flow_def, (t.form_key or "").removeprefix("zm:"), me.levels, me.roles
+                workflow, flow_def, _step_key(t), me.levels, me.roles, facts=known
             )
             and _assigned_from(flow_def, t) not in hidden,
             t.item,

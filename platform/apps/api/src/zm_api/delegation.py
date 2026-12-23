@@ -12,7 +12,7 @@
   active window to their cover, and resolves them back once it ends. The cover also holds the
   absent person's roles meanwhile (`tasks.person`).
 - **Leaving**: deactivating someone sends their open steps back to their group, or to a person.
-- **Team**: the open steps of the departments where the user may reassign.
+- **Team**: the open steps the flows' policies let the user reassign (`team.find`).
 
 The engine is called first and the row recorded after it answered; no transaction spans an engine
 call.
@@ -30,7 +30,7 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, notifications, reassign, releases, tasks
+from zm_api import approvals, notifications, reassign, releases, tasks, team
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -65,7 +65,9 @@ async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     if holder == str(user_id):
         return Held(task_id, holder, view.assignee_name)  # mine already
     tasks.refuse_if_with_another(view, user_id)
-    if not view.editable:  # read-only: level 2+ of its department, or barred (#217)
+    # read-only: level 2+ of its department, or barred (#217); whoever a list of the flow's policy
+    # names takes it like its own people (issue 501)
+    if not view.editable:
         raise Forbidden(view.read_only_reason or "You can't take this step")
     try:
         await ctx.operaton.claim(task_id, str(user_id))
@@ -590,33 +592,20 @@ async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID)
 class TeamTask:
     item: tasks.TaskItem
     age_hours: int
+    can_take: bool = False
+    """Nobody holds it, and the flow's policy names the user to take it (issue 501)."""
 
 
 async def team_tasks(ctx: ClientContext, user_id: UUID) -> list[TeamTask]:
-    """The open steps of the departments where the user is above level 1, those the flow's policy
-    lets them reassign, oldest first, with the holder and how long it has been open."""
-    async with ctx.db.connect() as conn:
-        me = await tasks.person(conn, user_id)
-        release = await releases.active_release(conn)
-    if release is None or not any(n >= 2 for n in me.levels.values()):
-        raise Forbidden("The team's steps are for level 2 and above")
-    found = await tasks.list_tasks(ctx, user_id, "team")
-    holders = {u for t in found if (u := tasks._person_uuid(t.assignee)) is not None}
-    levels = {h: await reassign._memberships(ctx, h) for h in holders}
-    workflow = release.workflow
+    """Exactly the open steps the flows' policies let the user reassign (issue 501), on the
+    cases they see, most urgent first, with the holder and how long each has been open."""
+    found = await team.find(ctx, user_id)
+    if found is None:
+        raise Forbidden(tasks.NO_TEAM)
+    mine = await team.in_scope(ctx, found.me, [s for s in found.steps if s.may])
+    takes = {s.item.id for s in mine if s.takes}
     now = datetime.now().astimezone()
-    out = []
-    for item in found:
-        flow = tasks._flow(workflow, item.flow)
-        key = _key_of(item, workflow)
-        held = levels.get(tasks._person_uuid(item.assignee) or me.id)
-        if key is not None and reassign.may_reassign(
-            workflow, flow, key, me.levels, me.roles, held
-        ):
-            out.append(TeamTask(item, max(0, int((now - item.created).total_seconds() // 3600))))
-    return out
-
-
-def _key_of(item: tasks.TaskItem, workflow: Mapping[str, Any]) -> str | None:
-    """The task definition key of a listed task: its form key is `zm:<key>`."""
-    return (item.form_key or "").removeprefix("zm:") or None
+    return [
+        TeamTask(i, max(0, int((now - i.created).total_seconds() // 3600)), i.id in takes)
+        for i in tasks.by_urgency(s.item for s in mine)
+    ]

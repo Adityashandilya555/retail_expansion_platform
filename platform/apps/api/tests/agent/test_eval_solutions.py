@@ -290,6 +290,42 @@ SOLUTIONS: dict[str, Calls] = {
             {"approver": {"role": "business_admin"}, "when": rule("capex_total", "gt", 1000000)},
         ),
     ],
+    "70-approvals-takeover-policy": [  # issue 501: a list decides alone, so it names the heads too
+        (
+            "add_role",
+            {
+                "key": "business_admin",
+                "name": "Business admin",
+                "department": None,
+                "sees": "all",
+                "may": [],
+                "read_only": False,
+            },
+        ),
+        (
+            "set_flow_policy",
+            {
+                "flow": STORE,
+                "reassign": {
+                    "by": "level_above",
+                    "reason_required": True,
+                    "exceptions": [
+                        {
+                            "only": "approvals",
+                            "by": [
+                                who("legal", 2),
+                                who("budget", 2),
+                                {
+                                    "role": "business_admin",
+                                    "when": rule("capex_total", "gt", 1000000),
+                                },
+                            ],
+                        }
+                    ],
+                },
+            },
+        ),
+    ],
     "44-approvals-one-level-up": [
         ("set_flow_start", {"flow": STORE, "performers": [who("bd", 1)], "form": "start"}),
         approve("qsr_site_brief", {"approver": {"relative": "initiator", "up": 1}}),

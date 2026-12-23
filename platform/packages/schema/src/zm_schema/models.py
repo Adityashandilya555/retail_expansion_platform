@@ -370,11 +370,6 @@ ManualEscalateTo = Annotated[
 department (that level and above), or a role's holders."""
 
 
-class ReassignPolicy(_Model):
-    by: Literal["level_above", "same_or_above"] | list[PolicyPerformer] = "level_above"
-    reason_required: bool = True
-
-
 class InitiatorAtLeastRule(_Model):
     initiator_at_least: DeptLevel
 
@@ -561,6 +556,61 @@ Condition = Annotated[
 ]
 for _m in (AllOf, AnyOf, NotOf):
     _m.model_rebuild()
+
+
+class PolicyLevel(LevelPerformer):
+    """A department level (that level and above) in a `reassign` policy, maybe on a condition."""
+
+    when: Condition | None = None
+    """Only for cases whose latest field values meet it (issue 501), e.g. a region or an amount.
+    It reads fields only, and one it can't read (not filled yet) admits nobody."""
+
+
+class PolicyRole(RolePerformer):
+    """A role's holders in a `reassign` policy, maybe on a condition. A role that `sees` a region
+    or a condition acts only on the cases it reaches."""
+
+    when: Condition | None = None
+    """As a level entry's `when`."""
+
+
+PolicyEntry = Annotated[
+    Annotated[PolicyLevel, Tag("LevelPerformer")] | Annotated[PolicyRole, Tag("RolePerformer")],
+    Discriminator(
+        _performer_tag,
+        custom_error_type="policy_entry",
+        custom_error_message="name {department, level} or {role: <key>}, with an optional `when`",
+    ),
+]
+
+PolicyBy = Literal["level_above", "same_or_above"] | list[PolicyEntry]
+"""`level_above`: a member of the stage's department above the step's level (level 2 and above
+see its steps); `same_or_above`: at its level or above; a list: exactly those it names, who see,
+take, reassign and release the steps (issue 501)."""
+
+
+class PolicyException(_Model):
+    """Who acts on one stage's or one step's work instead of the flow's `by` (issue 501). The
+    most specific one that fits a step decides: a step's, then a stage's, then the rest."""
+
+    stage: str | None = None
+    """A stage of the flow, or of a sub-flow it uses. Not with `step`."""
+    step: str | None = None
+    """A task of the flow, with its approval steps."""
+    only: Literal["approvals", "work"] | None = None
+    """`approvals`: only the approval steps; `work`: only the tasks themselves; unset: both. On
+    its own, those of the whole flow."""
+    by: PolicyBy
+
+
+class ReassignPolicy(_Model):
+    """Who may see, take, reassign and release a step that isn't theirs (issues 232 and 501)."""
+
+    by: PolicyBy = "level_above"
+    reason_required: bool = True
+    exceptions: list[PolicyException] = []
+
+
 for _m in (SeesWhen, Role, Org):
     _m.model_rebuild()
 
@@ -1417,7 +1467,8 @@ class Flow(_Model):
     user in the department of a level entry at its level or above, or a role entry's holders
     (#511). Unset: only platform owners, through the console; no department name is special."""
     reassign: ReassignPolicy | None = None
-    """Who may reassign or delegate this flow's steps (#232). Unset: `level_above`."""
+    """Who may see, take, reassign and release this flow's steps besides the people they are for
+    (#232, issue 501). Unset: `level_above`, and level 2 and above of the department see them."""
     correct_by: list[PolicyPerformer] | None = None
     """Who may correct a submitted value (#260). Unset: client admins only."""
     schedule: Schedule | None = None

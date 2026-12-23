@@ -11,6 +11,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -86,9 +87,11 @@ class World:
     def auth(self, who: str) -> dict[str, str]:
         return bearer(token(client=self.slug, sub=self.ids[who]))
 
-    def start(self) -> str:
+    def start(self, **more: Any) -> str:
         started = self.http.post(
-            "/app/cases", json={"flow": "store_launch", "values": START}, headers=self.auth("sup")
+            "/app/cases",
+            json={"flow": "store_launch", "values": {**START, **more}},
+            headers=self.auth("sup"),
         )
         assert started.status_code == 201, started.text
         code: str = started.json()["code"]
@@ -130,8 +133,13 @@ class World:
         return out
 
 
-@pytest.fixture(scope="module")
-def world() -> Iterator[World]:
+@contextmanager
+def built(
+    doc: dict[str, Any],
+    people: dict[str, list[tuple[str, int]]],
+    roles: dict[str, str] | None = None,
+) -> Iterator[World]:
+    """A client running `doc` with `people` (and who holds which role), gone afterwards."""
     with pytest.MonkeyPatch.context() as mp:
         for k, v in env_vars().items():
             mp.setenv(k, v)
@@ -141,7 +149,7 @@ def world() -> Iterator[World]:
         clear_vault()
         cache_clear()
         ids: dict[str, str] = {}
-        for key, memberships in PEOPLE.items():
+        for key, memberships in people.items():
             ((uid,),) = vault_sql(
                 "pilot",
                 "insert into app.users (email, name, status) values (%s, %s, 'active')"
@@ -159,6 +167,14 @@ def world() -> Iterator[World]:
                     level,
                 )
 
+        for key, role in (roles or {}).items():
+            vault_sql(
+                "pilot",
+                "insert into app.role_holders (user_id, role) values (%s, %s)",
+                ids[key],
+                role,
+            )
+
         async def setup() -> tuple[uuid.UUID, str]:
             client_id, slug = await register("pilot", "pilot")
             try:
@@ -166,7 +182,7 @@ def world() -> Iterator[World]:
                     "pilot",
                     "insert into app.drafts (id, workflow, template_key)"
                     " values (1, %s::jsonb, 'x')",
-                    json.dumps(workflow()),
+                    json.dumps(doc),
                 )
                 async with Stack() as stack:
                     ctx = await stack.ctx(slug)
@@ -192,6 +208,12 @@ def world() -> Iterator[World]:
             with engine_client("pilot") as op:
                 for d in op.get("deployment", params={"name": f"{slug}-release"}).json():
                     op.delete(f"deployment/{d['id']}", params={"cascade": "true"})
+
+
+@pytest.fixture(scope="module")
+def world() -> Iterator[World]:
+    with built(workflow(), PEOPLE) as w:
+        yield w
 
 
 def test_a_second_question_comes_back_to_whoever_asked_it(world: World) -> None:
@@ -246,7 +268,7 @@ def test_a_step_reassigned_to_the_colleague_asked_is_theirs(world: World) -> Non
     step = world.step(world.start())
     world.ok("asha", step, "claim")
     world.ask("asha", step, "bina")
-    world.ok("sup", step, "reassign", user_id=world.ids["bina"], reason="hers now")
+    world.ok("sup", step, "assignee", user_id=world.ids["bina"], reason="hers now")
     held = engine_task(step)
     assert (held["assignee"], held["owner"]) == (world.ids["bina"], None)
     done = world.ok("bina", step, "submit", values=ANSWER)

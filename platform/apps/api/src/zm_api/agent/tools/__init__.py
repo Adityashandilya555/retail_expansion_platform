@@ -456,12 +456,42 @@ class RolePerformer(_Args):
 Performer = LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer
 
 
+class PolicyLevel(LevelPerformer):
+    when: dict[str, Any] | None = None
+    """Only on cases whose fields meet it: a rule over fields (region, amount, category), e.g.
+    `{"field": "amount", "op": "gt", "value": 1000000}`; left out: every case. A case where a
+    field it reads isn't filled yet doesn't count."""
+
+
+class PolicyRole(RolePerformer):
+    when: dict[str, Any] | None = None
+    """As a level's `when`."""
+
+
+PolicyBy = Literal["level_above", "same_or_above"] | list[PolicyLevel | PolicyRole]
+
+
+class PolicyException(_Args):
+    stage: str | None = None
+    """A stage's key. Not with `step`."""
+    step: str | None = None
+    """A task id: the task and its approval steps."""
+    only: Literal["approvals", "work"] | None = None
+    """Only the approval steps, or only the tasks themselves; left out: both. Alone (no stage or
+    step): those of the whole flow."""
+    by: PolicyBy
+    """Who acts there, instead of the flow's `by`."""
+
+
 class ReassignPolicy(_Args):
-    by: Literal["level_above", "same_or_above"] | list[LevelPerformer | RolePerformer]
-    """`level_above`: a member of the stage's department above the step's level;
-    `same_or_above`: at its level or above; a list: anyone it names (a department level and
-    above, or a role's holders)."""
+    by: PolicyBy
+    """`level_above`: a member of the stage's department above the step's level (level 2 and above
+    see its steps); `same_or_above`: at its level or above; a list: exactly those it names (a
+    department level and above, or a role's holders) see, take, reassign and release the steps,
+    and no other head does: name the department heads too if they should."""
     reason_required: bool
+    exceptions: list[PolicyException] = []
+    """Other people for one stage, one step, or every approval; a step's beats its stage's."""
 
 
 class EscalateLevel(_Args):
@@ -478,7 +508,8 @@ class FlowPolicy(_Edit):
     """Who may repair a case (move it to a stage, skip one, reopen it): a user at or above a level
     entry's level, or a role's holders; unset: only platform owners."""
     reassign: ReassignPolicy | None = None
-    """Who may reassign or delegate its steps; unset: `level_above`, with a reason."""
+    """Who may see, take, reassign and release a step that isn't theirs; unset: `level_above`,
+    with a reason. Replaced whole."""
     correct_by: list[LevelPerformer | RolePerformer] | None = None
     """Who may correct a submitted value; unset: client admins only."""
     escalate_to: list[Literal["next_level"] | EscalateLevel | RolePerformer] | None = None
@@ -2424,6 +2455,18 @@ def remove_flow(doc: Doc, a: FlowRef) -> Patch:
     ]
 
 
+def _step_policy(policy: ReassignPolicy) -> Doc:
+    """A `reassign` policy as the draft holds it: no empty members, its rules checked (422)."""
+    value = policy.model_dump(exclude_none=True)
+    if not value["exceptions"]:
+        del value["exceptions"]
+    for by in [value["by"], *(x["by"] for x in value.get("exceptions", []))]:
+        for entry in by if isinstance(by, list) else []:
+            if "when" in entry:
+                entry["when"] = _rule(entry["when"])
+    return value
+
+
 def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
     """Each key given sets the flow's member (null removes it, if there); the others stay."""
     at = _ptr("flows", _flow(doc, a.flow))
@@ -2433,8 +2476,8 @@ def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
         value = getattr(a, key)
         if value is not None:
             dumped = (
-                value.model_dump()
-                if isinstance(value, BaseModel)
+                _step_policy(value)
+                if isinstance(value, ReassignPolicy)
                 else [v if isinstance(v, str) else v.model_dump() for v in value]
             )
             patch.append({"op": "add", "path": f"{at}/{key}", "value": dumped})
@@ -5204,10 +5247,11 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "set_flow_policy": Tool(
-        "Set who may repair a flow's cases (repair_by), reassign or delegate its steps"
-        " (reassign), correct submitted values (correct_by) and receive a step escalated by hand"
-        " (escalate_to). Give only the keys to change; a key given as null is removed (its"
-        " default applies).",
+        "Set who may repair a flow's cases (repair_by), see, take, reassign and release steps"
+        " that aren't theirs (reassign: levels or roles, each maybe on a condition, with"
+        " exceptions per stage or step), correct submitted values (correct_by) and receive a"
+        " step escalated by hand (escalate_to). Give only the keys to change; a key given as null"
+        " is removed (its default applies).",
         FlowPolicy,
         edit=set_flow_policy,
         summary=lambda a: (

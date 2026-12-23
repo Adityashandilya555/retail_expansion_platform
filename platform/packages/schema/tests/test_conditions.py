@@ -10,7 +10,7 @@ import pytest
 from pydantic import TypeAdapter
 
 from zm_schema import migrate, validate
-from zm_schema.conditions import engine_value, evaluate, from_v1
+from zm_schema.conditions import certain, engine_value, evaluate, from_v1
 from zm_schema.models import Condition
 from zm_schema.versioning import upgrade
 
@@ -440,3 +440,63 @@ def test_a_stage_rule_reads_the_stage_result() -> None:
     assert evaluate(rule, {"kyc_result": "completed"}, {})
     assert not evaluate(rule, {"kyc_result": "rejected"}, {})
     assert not evaluate(rule, {}, {})
+
+
+# --- issue 501: a condition that decides who gets access ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("cond", "values", "found"),
+    [
+        ({"field": "amount", "op": "gt", "value": 10}, {"amount": 11}, True),
+        ({"field": "amount", "op": "gt", "value": 10}, {"amount": 9}, False),
+        ({"field": "amount", "op": "gt", "value": 10}, {}, None),
+        ({"not": {"field": "amount", "op": "gt", "value": 10}}, {"amount": 9}, True),
+        # `evaluate` calls these true; nobody gets access from a value that isn't there
+        ({"not": {"field": "amount", "op": "gt", "value": 10}}, {}, None),
+        ({"not": {"field": "gone", "op": "eq", "value": "x"}}, {"gone": "y"}, None),
+        ({"field": "amount", "op": "ne", "value": 10}, {"amount": "ten"}, None),
+        ({"not": {"field": "region", "op": "eq", "value": "west"}}, {"region": ""}, None),
+        ({"field": "region", "op": "is_empty"}, {}, True),  # it asks for exactly that
+        ({"field": "amount", "op": "gt", "value": {"field": "limit"}}, {"amount": 5}, None),
+        ({"not": {"count": "rows", "op": "gt", "value": 2}}, {}, None),
+        ({"not": {"sum": "rows", "op": "gt", "value": 2}}, {"rows": [{"item": "a"}]}, None),
+        ({"not": {"outcome": {"task": "t", "is": "approve"}}}, {}, None),
+        # one part decides on its own, whatever isn't known
+        (
+            {
+                "any": [
+                    {"field": "region", "op": "eq", "value": "west"},
+                    {"field": "amount", "op": "gt", "value": 10},
+                ]
+            },
+            {"region": "west"},
+            True,
+        ),
+        (
+            {
+                "all": [
+                    {"field": "region", "op": "eq", "value": "west"},
+                    {"field": "amount", "op": "gt", "value": 10},
+                ]
+            },
+            {"region": "west"},
+            None,
+        ),
+        (
+            {
+                "not": {
+                    "all": [
+                        {"field": "region", "op": "eq", "value": "west"},
+                        {"field": "amount", "op": "gt", "value": 10},
+                    ]
+                }
+            },
+            {"region": "east"},
+            True,
+        ),
+    ],
+)
+def test_access_is_never_given_by_what_cannot_be_read(cond: Any, values: Any, found: Any) -> None:
+    types = {"amount": "currency", "limit": "number", "region": "select", "rows": "line_items"}
+    assert certain(TypeAdapter(Condition).validate_python(cond), values, types) is found

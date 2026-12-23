@@ -525,7 +525,8 @@ export interface Flow {
    */
   repair_by?: (LevelPerformer | RolePerformer)[] | null;
   /**
-   * Who may reassign or delegate this flow's steps (#232). Unset: `level_above`.
+   * Who may see, take, reassign and release this flow's steps besides the people they are for
+   * (#232, issue 501). Unset: `level_above`, and level 2 and above of the department see them.
    */
   reassign?: ReassignPolicy | null;
   /**
@@ -1334,9 +1335,93 @@ export interface SubflowUse {
    */
   after?: string[];
 }
+/**
+ * Who may see, take, reassign and release a step that isn't theirs (issues 232 and 501).
+ */
 export interface ReassignPolicy {
-  by?: ("level_above" | "same_or_above") | (LevelPerformer | RolePerformer)[];
+  by?: ("level_above" | "same_or_above") | (PolicyLevel | PolicyRole)[];
   reason_required?: boolean;
+  exceptions?: PolicyException[];
+}
+/**
+ * A department level (that level and above) in a `reassign` policy, maybe on a condition.
+ */
+export interface PolicyLevel {
+  department: string;
+  level: number;
+  /**
+   * Higher levels of the same department may also do the task.
+   */
+  or_above?: boolean;
+  /**
+   * Only for cases whose latest field values meet it (issue 501), e.g. a region or an amount.
+   * It reads fields only, and one it can't read (not filled yet) admits nobody.
+   */
+  when?:
+    | (
+        | FieldCondition
+        | SumCondition
+        | CountCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | RuleOutputRule
+        | LegacyRule
+      )
+    | null;
+}
+/**
+ * A role's holders in a `reassign` policy, maybe on a condition. A role that `sees` a region
+ * or a condition acts only on the cases it reaches.
+ */
+export interface PolicyRole {
+  /**
+   * A role of org.roles: whoever holds it when the task is created.
+   */
+  role: string;
+  /**
+   * As a level entry's `when`.
+   */
+  when?:
+    | (
+        | FieldCondition
+        | SumCondition
+        | CountCondition
+        | AllOf
+        | AnyOf
+        | NotOf
+        | InitiatorAtLeastRule
+        | InitiatorInRule
+        | OutcomeRule
+        | StageRule
+        | RuleOutputRule
+        | LegacyRule
+      )
+    | null;
+}
+/**
+ * Who acts on one stage's or one step's work instead of the flow's `by` (issue 501). The
+ * most specific one that fits a step decides: a step's, then a stage's, then the rest.
+ */
+export interface PolicyException {
+  /**
+   * A stage of the flow, or of a sub-flow it uses. Not with `step`.
+   */
+  stage?: string | null;
+  /**
+   * A task of the flow, with its approval steps.
+   */
+  step?: string | null;
+  /**
+   * `approvals`: only the approval steps; `work`: only the tasks themselves; unset: both. On
+   * its own, those of the whole flow.
+   */
+  only?: ("approvals" | "work") | null;
+  by: ("level_above" | "same_or_above") | (PolicyLevel | PolicyRole)[];
 }
 /**
  * Start a case of the flow every period (issue 246), by the system user.

@@ -244,6 +244,29 @@ def test_a_management_department_is_nothing_special() -> None:
     assert [g.rule for g in gaps(doc, "repair_by")] == ["repair_by"]
 
 
+# --- policy_reach ----------------------------------------------------------------------------
+
+
+def test_a_policy_role_that_sees_no_case_is_pointed_out() -> None:
+    """Issue 501: matrix-retail limits who sees which cases, so a role with no `sees` never meets
+    the steps the policy names it for."""
+    doc = template("matrix-retail")
+    assert gaps(doc, "policy_reach") == []  # no policy
+    role = {"key": "business_admin", "name": "Business admin"}
+    doc["org"]["roles"] = [role]
+    by = [{"role": "business_admin"}]
+    doc["flows"][0]["reassign"] = {"exceptions": [{"only": "approvals", "by": by}]}
+    (gap,) = gaps(doc, "policy_reach")
+    assert (gap.severity, gap.path, gap.tool) == ("warning", "flows[0].reassign", "update_role")
+    role["sees"] = "all"
+    assert gaps(doc, "policy_reach") == []
+    del role["sees"]
+    for d in doc["org"]["departments"]:
+        for level in d["levels"]:
+            level.pop("scope", None)
+    assert gaps(doc, "policy_reach") == []  # everyone sees every case
+
+
 # --- flow_statuses ---------------------------------------------------------------------------
 
 

@@ -19,7 +19,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
-from zm_api import errors, missing_details, tasks
+from zm_api import errors, missing_details, scope, tasks, team
 from zm_api.context import Resolver
 from zm_api.errors import FieldError, FormInvalid, NotFound
 from zm_api.main import create_app
@@ -1419,8 +1419,16 @@ def test_a_lead_sees_named_candidate_tasks_under_team(monkeypatch: pytest.Monkey
         assert set(departments) == {"bd"}
         return [ana, raj]
 
+    async def none(*_: Any) -> list:  # no release sets a policy (issue 501)
+        return []
+
+    async def everything(*_: Any) -> scope.Viewer:
+        return scope.Viewer("all")
+
     monkeypatch.setattr(tasks.releases, "active_release", active)
     monkeypatch.setattr(tasks, "team_members", members)
+    monkeypatch.setattr(team, "_policies", none)
+    monkeypatch.setattr(scope, "viewer", everything)
     asyncio.run(tasks.list_tasks(ctx, lead.id, "team"))
     asked = {q.get("candidateUser") for q in engine.queries}
     assert {str(ana), str(raj)} <= asked

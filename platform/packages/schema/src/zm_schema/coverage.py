@@ -45,6 +45,7 @@ RULE_PHASE: dict[str, int] = {
     "list_sources": 3,
     "condition_matrix": 4,
     "repair_by": 4,
+    "policy_reach": 4,
     "flow_list_page": 6,
     "flow_case_page": 6,
     "department_page": 6,
@@ -122,6 +123,7 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         *_home_hero(doc),
         *_flow_statuses(doc),
         *_repair_by(doc),
+        *_policy_reach(doc),
         *_list_sources(doc),
         *_condition_matrix(doc),
         *_brief_open(doc),
@@ -383,6 +385,33 @@ def _repair_by(doc: Doc) -> Iterator[Gap]:
                 " in repair_by if someone should",
                 "set_flow_policy",
             )
+
+
+def _policy_reach(doc: Doc) -> Iterator[Gap]:
+    """`policy_reach` (issue 501): a `reassign` policy names a role for others' steps, but where
+    levels or roles limit who sees which cases, a role that sees none of them never meets one."""
+    org = _dict(doc.get("org"))
+    levels = [lv for d in _list(org.get("departments")) for lv in _list(_dict(d).get("levels"))]
+    roles = {_str(_dict(r).get("key")): _dict(r).get("sees") for r in _list(org.get("roles"))}
+    if all(_dict(lv).get("scope", "all") == "all" for lv in levels) and all(
+        sees in (None, "all") for sees in roles.values()
+    ):
+        return  # everyone sees every case
+    for fi, flow in _flows(doc):
+        policy = _dict(flow.get("reassign"))
+        rules = [policy, *(_dict(x) for x in _list(policy.get("exceptions")))]
+        named = {_str(_dict(e).get("role")) for r in rules for e in _list(r.get("by"))}
+        for role in sorted(r for r in named if r in roles and r is not None):
+            if roles[role] in (None, "own"):
+                yield Gap(
+                    "policy_reach",
+                    "warning",
+                    join("flows", fi, "reassign"),
+                    f"role '{role}' may take over steps of flow '{flow.get('key')}', but sees only"
+                    " its holders' own cases: give it a `sees` that covers those cases, unless"
+                    " their department levels do",
+                    "update_role",
+                )
 
 
 def _list_sources(doc: Doc) -> Iterator[Gap]:

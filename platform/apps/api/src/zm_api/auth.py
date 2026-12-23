@@ -205,6 +205,9 @@ class Me(BaseModel):
     access_pending: bool = False
     """Issue 332: a release is live and none of their memberships or roles is in it (a release
     dropped their department): they can sign in, and the shell says their access is being set up."""
+    leads: bool = False
+    """They have a Team page: level 2 or above somewhere, or a policy of the live release names
+    them for steps that aren't theirs (issue 501)."""
 
 
 def access_pending(workflow: Any, memberships: list[Membership], roles: list[str]) -> bool:
@@ -557,6 +560,14 @@ async def me(ctx: ClientCtx, uid: Viewer) -> Me:
         pending = access_pending(
             release.workflow if release else None, memberships, list(roles.scalars())
         )
+        from zm_api import tasks, team  # a call-time import: they load after this module
+
+        leads = any(m.level >= 2 for m in memberships)
+        if not leads and any(
+            f.get("reassign") for f in (release.workflow if release else {}).get("flows", [])
+        ):
+            # with the roles of whoever they cover today, as the team list reads them
+            leads = team.leads(release.workflow, await tasks.person(conn, uid))
     return Me(
         id=user["id"],
         email=user["email"],
@@ -566,6 +577,7 @@ async def me(ctx: ClientCtx, uid: Viewer) -> Me:
         memberships=memberships,
         preferences=Preferences.model_validate(user["preferences"]),
         access_pending=pending,
+        leads=leads,
     )
 
 

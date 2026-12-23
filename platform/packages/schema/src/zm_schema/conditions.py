@@ -247,6 +247,49 @@ def _leaf(c: FieldLeaf, v: Any, values: Mapping[str, Any], ftype: str) -> bool:
     raise ValueError(f"unknown op {op!r}")  # pragma: no cover - the model's Literal
 
 
+def certain(cond: Condition, values: Mapping[str, Any], types: Mapping[str, str]) -> bool | None:
+    """`cond` over a case's fields for deciding who gets access (issue 501): as `evaluate`, but
+    None when what it reads isn't known, so that `not` or `ne` never turns a missing or odd value
+    into a yes. Unknown: a field `types` hasn't, one with no value (`is_empty` and `is_set` do read
+    that) or a value its type can't hold, and any leaf that isn't about a field. `all` is false
+    once a part is, `any` true once a part is."""
+    if isinstance(cond, AllOf | AnyOf):
+        decides = isinstance(cond, AnyOf)
+        parts = [certain(c, values, types) for c in (cond.any if decides else cond.all)]  # type: ignore[union-attr]
+        if decides in parts:
+            return decides
+        return None if None in parts else not decides
+    if isinstance(cond, NotOf):
+        found = certain(cond.not_, values, types)
+        return None if found is None else not found
+    if not isinstance(cond, FieldLeaf) or any(f not in types for f in fields_of(cond)):
+        return None
+    if cond.op not in ("is_set", "is_empty", "is_uploaded"):
+        if not all(_readable(values.get(f), types[f]) for f in fields_of(cond)):
+            return None
+        if isinstance(cond, SumCondition) and rows_sum(values.get(cond.sum)) is None:
+            return None
+    try:
+        return evaluate(cond, values, types)
+    except (TypeError, ValueError, LookupError):
+        return None
+
+
+def _readable(value: Any, ftype: str) -> bool:
+    """A filled value of the shape a field of type `ftype` holds."""
+    if not _set(value):
+        return False
+    if ftype in NUMBER:
+        return _number(value)
+    if ftype == "date":
+        return _date(value)
+    if ftype == "yes_no":
+        return isinstance(value, bool)
+    if ftype in LIST:
+        return bool(_items(value))
+    return isinstance(value, list) if ftype == "line_items" else isinstance(value, str)
+
+
 # ── shape checks the validator runs ──────────────────────────────────────────
 
 

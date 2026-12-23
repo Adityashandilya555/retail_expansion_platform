@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from zm_api import auth, drafts, preview, preview_mock, publish, scope, tasks, ui
 from zm_api.context import PREVIEW_ROUTES, Preview, Resolver
-from zm_api.errors import NotFound
+from zm_api.errors import Forbidden, NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient
 from zm_api.registry import Client
@@ -257,6 +257,42 @@ def test_tasks_follow_the_live_rules_for_the_persona(
     assert api.get("/app/tasks/bd_send_legal", headers=l2).status_code == 404
     opened = api.get(f"/app/tasks/{team[0]['id']}", headers=l2).json()
     assert opened["editable"] is False and opened["task"]["id"] == team[0]["id"]
+
+
+def test_the_preview_follows_the_flows_step_policy() -> None:
+    """Issue 501, as live: a role sees and may take exactly the steps the policy names it for,
+    and the department's head it leaves out sees none of the others' steps."""
+    draft = matrix_retail()
+    draft["org"]["roles"] = [{"key": "business_admin", "name": "Business admin", "sees": "all"}]
+    admin, lead = Preview((), "", ("business_admin",)), Preview.of("legal", 2)
+
+    def team_of(who: Preview) -> set[str]:
+        view = _view("pilot-local", preview.build("pilot-local", draft), who)
+        found = {t.id for t in preview.list_tasks(view, "team", None, None)}
+        assert found >= {t.id for t in preview.list_tasks(view, "mine", None, None)}
+        return found
+
+    legal = {t for t in team_of(lead) if t.startswith("legal_dd_checklist~")}
+    assert legal
+    with pytest.raises(Forbidden):  # no policy: a role alone leads nobody
+        team_of(admin)
+    draft["flows"][0]["reassign"] = {
+        "by": "level_above",
+        "exceptions": [{"step": "legal_dd_checklist", "by": [{"role": "business_admin"}]}],
+    }
+    assert team_of(admin) >= legal and {t.split("~")[0] for t in team_of(admin)} == {
+        "legal_dd_checklist"
+    }
+    assert not legal & team_of(lead)
+    view = _view("pilot-local", preview.build("pilot-local", draft), admin)
+    shown = {t.id: t for s in preview._seen(view) for _, t in s.tasks}
+    assert all(t.can_act == (t.assignee is None) for t in shown.values())
+    draft["flows"][0]["reassign"]["exceptions"][0]["by"][0]["when"] = {
+        "field": "site_name",
+        "op": "eq",
+        "value": "nowhere",
+    }
+    assert team_of(admin) == set()
 
 
 def test_a_task_assigned_from_a_field_is_in_the_picked_persons_inbox_only() -> None:
