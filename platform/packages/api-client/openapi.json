@@ -1859,6 +1859,35 @@
         "title": "CaseRow",
         "type": "object"
       },
+      "CastMembershipIn": {
+        "properties": {
+          "department": {
+            "title": "Department",
+            "type": "string"
+          },
+          "level": {
+            "title": "Level",
+            "type": "integer"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          }
+        },
+        "required": [
+          "department",
+          "level"
+        ],
+        "title": "CastMembershipIn",
+        "type": "object"
+      },
       "ChangeDescription": {
         "additionalProperties": false,
         "properties": {
@@ -6513,12 +6542,26 @@
             "type": "boolean"
           },
           "department": {
-            "title": "Department",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
           },
           "level": {
-            "title": "Level",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
           },
           "manager": {
             "anyOf": [
@@ -6531,6 +6574,15 @@
               }
             ],
             "title": "Manager"
+          },
+          "memberships": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/CastMembershipIn"
+            },
+            "maxItems": 20,
+            "title": "Memberships",
+            "type": "array"
           },
           "name": {
             "maxLength": 200,
@@ -6559,12 +6611,19 @@
               }
             ],
             "title": "Role"
+          },
+          "roles": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Roles",
+            "type": "array"
           }
         },
         "required": [
-          "name",
-          "department",
-          "level"
+          "name"
         ],
         "title": "MemberIn",
         "type": "object"
@@ -8326,18 +8385,46 @@
       "PreviewAs": {
         "properties": {
           "department": {
-            "title": "Department",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Department"
           },
           "level": {
-            "title": "Level",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Level"
+          },
+          "memberships": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/PreviewMembershipIn"
+            },
+            "maxItems": 20,
+            "title": "Memberships",
+            "type": "array"
+          },
+          "roles": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Roles",
+            "type": "array"
           }
         },
-        "required": [
-          "department",
-          "level"
-        ],
         "title": "PreviewAs",
         "type": "object"
       },
@@ -8351,6 +8438,35 @@
           "as"
         ],
         "title": "PreviewIn",
+        "type": "object"
+      },
+      "PreviewMembershipIn": {
+        "properties": {
+          "department": {
+            "title": "Department",
+            "type": "string"
+          },
+          "level": {
+            "title": "Level",
+            "type": "integer"
+          },
+          "region": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region"
+          }
+        },
+        "required": [
+          "department",
+          "level"
+        ],
+        "title": "PreviewMembershipIn",
         "type": "object"
       },
       "PreviewOut": {
@@ -21756,7 +21872,7 @@
     },
     "/owner/clients/{client_id}/preview-token": {
       "post": {
-        "description": "A 15-minute read-only token for the client app, showing the client's draft as one role\n(the default persona: the studio switches it per read) over mock cases; 422 when the draft\ncan't be published yet or has no such role.",
+        "description": "A 15-minute read-only token for the client app, showing the client's draft as one persona\n(the default: the studio switches it per read), with all its department levels and roles,\nover mock cases; 422 when the draft can't be published yet or has no such persona.",
         "operationId": "preview_token_owner_clients__client_id__preview_token_post",
         "parameters": [
           {
@@ -22214,7 +22330,7 @@
         ]
       },
       "post": {
-        "description": "One more rehearsal member, checked against the draft (422); the email comes from the name\n(409 when someone has it).",
+        "description": "One more rehearsal member, holding any department levels and roles of the draft (422 when\none doesn't fit it); the email comes from the name (409 when someone has it).",
         "operationId": "add_member_owner_clients__client_id__rehearsal_members_post",
         "parameters": [
           {

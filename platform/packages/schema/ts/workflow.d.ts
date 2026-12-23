@@ -2341,6 +2341,46 @@ export interface BriefItem {
    * Paths in this document the answer became, e.g. `flows[0].stages[2]`.
    */
   refs?: string[];
+  /**
+   * People the answer says hold several department levels or roles at once (#528): only those
+   * the owner stated, never guessed.
+   */
+  people?: BriefPerson[];
+}
+/**
+ * One person who holds several positions at once, as the owner said it, e.g. "one person
+ * heads Legal and Design" (#528). The rehearsal cast and the preview studio include them.
+ */
+export interface BriefPerson {
+  /**
+   * What the owner calls them, e.g. "Business admin".
+   */
+  name: string;
+  /**
+   * Their department levels, one per department.
+   */
+  memberships?: BriefSeat[];
+  /**
+   * Keys of `org.roles` they hold.
+   */
+  roles?: string[];
+}
+/**
+ * A department level a person the brief describes holds.
+ */
+export interface BriefSeat {
+  /**
+   * A key of `org.departments`.
+   */
+  department: string;
+  /**
+   * One of that department's levels.
+   */
+  level: number;
+  /**
+   * A key of `org.regions`, when the membership is regional.
+   */
+  region?: string | null;
 }
 /**
  * The build checks' settings (#388): data, never compiled.

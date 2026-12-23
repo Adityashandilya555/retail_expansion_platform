@@ -28,6 +28,7 @@ const ORG = {
     { key: "legal", name: "Legal", levels: [{ n: 1, name: "Legal Executive" }, { n: 2 }] },
     { key: "bd", name: "Business development", levels: [{ n: 1 }] },
   ],
+  roles: [{ key: "cfo", name: "CFO" }],
 };
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -108,7 +109,52 @@ test("the owner adds a member from the draft's departments and levels, with a ma
   await user.selectOptions(dialog.getByLabelText("Manager"), "m2");
   await user.click(dialog.getByRole("checkbox", { name: /Client admin/ }));
   await user.click(dialog.getByRole("button", { name: "Add" }));
-  await vi.waitFor(() => expect(sent.find((s) => s.call === "POST /rehearsal/members")?.body).toEqual({ name: "Asha", department: "legal", level: 2, role: null, region: null, manager: "m2", admin: true }));
+  await vi.waitFor(() =>
+    expect(sent.find((s) => s.call === "POST /rehearsal/members")?.body).toEqual({ name: "Asha", memberships: [{ department: "legal", level: 2, region: null }], roles: [], manager: "m2", admin: true }),
+  );
+});
+
+test("a member may hold several departments and roles, or only a role", async () => {
+  const sent = draw();
+  const user = userEvent.setup();
+  await screen.findByRole("link", { name: "Open the app as Legal L1" });
+  await user.click(screen.getByRole("button", { name: "Add a member" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Add a member" }));
+  await user.type(dialog.getByLabelText(/^Name/), "Head");
+  await dialog.findByRole("option", { name: "Legal" });
+  await user.click(dialog.getByRole("button", { name: "Add department" }));
+  expect(dialog.queryByRole("button", { name: "Add department" })).toBeNull(); // every department is held
+  await user.click(dialog.getByRole("checkbox", { name: "CFO" }));
+  await user.click(dialog.getByRole("button", { name: "Add" }));
+  await vi.waitFor(() =>
+    expect(sent.find((s) => s.call === "POST /rehearsal/members")?.body).toEqual({
+      name: "Head",
+      memberships: [
+        { department: "legal", level: 1, region: null },
+        { department: "bd", level: 1, region: null },
+      ],
+      roles: ["cfo"],
+      manager: null,
+      admin: false,
+    }),
+  );
+});
+
+test("a member holding only a role has no department, and one holding nothing can't be added", async () => {
+  const sent = draw();
+  const user = userEvent.setup();
+  await screen.findByRole("link", { name: "Open the app as Legal L1" });
+  await user.click(screen.getByRole("button", { name: "Add a member" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Add a member" }));
+  await user.type(dialog.getByLabelText(/^Name/), "Auditor");
+  await dialog.findByRole("option", { name: "Legal" });
+  await user.click(dialog.getByRole("button", { name: "Remove Legal" }));
+  expect(dialog.getByRole("button", { name: "Add" }).hasAttribute("disabled")).toBe(true);
+  await user.click(dialog.getByRole("checkbox", { name: "CFO" }));
+  await user.click(dialog.getByRole("button", { name: "Add" }));
+  await vi.waitFor(() =>
+    expect(sent.find((s) => s.call === "POST /rehearsal/members")?.body).toEqual({ name: "Auditor", memberships: [], roles: ["cfo"], manager: null, admin: false }),
+  );
 });
 
 const PREVIEW = {

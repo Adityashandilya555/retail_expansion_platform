@@ -283,11 +283,11 @@ test("Preview opens the client app in a new tab as the picked role, beside the c
   await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith("http://localhost:5173/preview?as=legal%3A1#p1"));
   expect(open).toHaveBeenCalledWith("", "_blank");
   expect(tab.opener).toBeNull();
-  expect(asked).toEqual({ as: { department: "legal", level: 1 } });
+  expect(asked).toEqual({ as: { memberships: [{ department: "legal", level: 1, region: null }], roles: [] } });
   expect(calls).toContain(`POST ${CLIENT}/preview-token`);
 });
 
-test("Preview as a role holder takes the token for their level and shows the role by the URL", async () => {
+test("Preview as a role holder takes a token for their level and role (#528), and shows both by the URL", async () => {
   let asked: unknown;
   dockApi({
     [`POST ${CLIENT}/preview-token`]: async (r) => {
@@ -303,7 +303,7 @@ test("Preview as a role holder takes the token for their level and shows the rol
   await user.selectOptions(screen.getByRole("combobox", { name: "Preview as" }), "CFO (Legal L2)");
   await user.click(screen.getByRole("button", { name: "Preview" }));
   await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith("http://localhost:5173/preview?as=legal%3A2%2Bcfo#p1"));
-  expect(asked).toEqual({ as: { department: "legal", level: 2 } });
+  expect(asked).toEqual({ as: { memberships: [{ department: "legal", level: 2, region: null }], roles: ["cfo"] } });
 });
 
 test("a draft that can't be previewed says why, and closes the tab it opened", async () => {
