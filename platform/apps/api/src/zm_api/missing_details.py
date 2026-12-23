@@ -529,7 +529,6 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
     # the case runs its own release's definitions: its routing names, not the live release's
     case_flow = tasks._flow(mine.workflow, r.flow)
     names = tasks.flow_routing_names(mine.routing_vars, case_flow) if case_flow else set()
-    names |= set(mine.routing_vars.get(f"start:{r.flow}", []))  # a start field a rule reads
     sent = tasks.routing_values(names, merged, counts=tasks.count_names(mine.workflow))
     done = corrections._Done()
     try:

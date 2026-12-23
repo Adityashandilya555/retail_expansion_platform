@@ -18,12 +18,15 @@ is how a retry after half of a close knows what is left to do. A repair can reop
 is safe to run again, and the database row goes last, so a failure half-way leaves a case that can
 be deleted again.
 
-Both hold the case's repair lock (`repair`), so a repair, a close and a delete never overlap.
+Both hold the case's repair lock (`repair`), so a repair, a close and a delete never overlap. A
+step may still finish meanwhile, and its stage with it: a close that would miss that stage's
+clean-up is refused (`MOVED`) and changes nothing.
 """
 
 import logging
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from typing import Any, Literal
 from uuid import UUID
 
@@ -44,6 +47,7 @@ Kind = Literal["client", "owner"]
 CLOSED = "closed"
 ENDED = "The case has already ended"
 CLEANING = "Its clean-up steps are running: skip them to end the case now"
+MOVED = "A stage has just finished: look at what closing does now, and close it again"
 ONLY_REHEARSAL = "Only a client in rehearsal can have cases deleted: close or move them instead"
 SKIPPED = "Without its clean-up steps"
 """Before the reason in the case's activity, when there were steps to skip."""
@@ -152,14 +156,41 @@ def _cleaning(tree: Mapping[str, Any]) -> bool:
     )
 
 
+@asynccontextmanager
+async def paused(ctx: ClientContext, case: tasks.Case) -> AsyncIterator[None]:
+    """No step of the case finishes from here on: the engine refuses even one it is half-way
+    through. For the end of its main instance; after an error the case goes on."""
+    engine, main = ctx.operaton, case.process_instance_id
+    found = await engine.find_instances({"businessKey": case.code})
+    if all(i.get("suspended") for i in found):  # on hold already
+        yield
+        return
+    held = bool(await engine.variable(main, case_controls.ON_HOLD))
+    await case_controls.suspend_case(engine, case.code, main, found)
+    try:
+        yield
+    except BaseException:
+        try:
+            await engine.set_variables(main, {case_controls.ON_HOLD: held})
+            found = await engine.find_instances({"businessKey": case.code})
+            await case_controls.set_suspended(engine, found, False)
+        except ApiError:  # it ended after all, or the engine is down
+            _log.exception("couldn't let %s go on", case.code)
+        raise
+
+
+def _with_cleanup(workflow: Mapping[str, Any], flow: str) -> list[dict[str, Any]]:
+    found = next((f for f in workflow["flows"] if f["key"] == flow), {"stages": []})
+    return [s for s in found["stages"] if s.get("cleanup")]
+
+
 async def _to_clean(
     ctx: ClientContext, case: tasks.Case, workflow: Mapping[str, Any]
 ) -> list[dict[str, Any]]:
     """The finished stages of this run that have clean-up steps, in flow order: what a compiled
     close would undo. One that a repair ran again is there once for each time it finished, as the
     engine's own compensation counts it: what each run did is undone."""
-    flow = next((f for f in workflow["flows"] if f["key"] == case.flow), {"stages": []})
-    stages = [s for s in flow["stages"] if s.get("cleanup")]
+    stages = _with_cleanup(workflow, case.flow)
     if not stages:
         return []
     runs = Counter(
@@ -237,8 +268,8 @@ async def end_case(
         if cleaning and not skip_cleanup and not lost:
             raise Conflict(CLEANING)
         clean: list[dict[str, Any]] = []
+        workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
         if tree is not None and not cleaning:
-            workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
             clean = await _to_clean(ctx, case, workflow)
         if skip_cleanup and (clean or cleaning):  # steps that may undo a payment didn't run
             reason, clean = f"{SKIPPED}: {reason}", []
@@ -246,9 +277,14 @@ async def end_case(
         if tree is None or (cleaning and not skip_cleanup):
             return CloseOut(code=code, status="closing" if cleaning else "closed")
         if clean:
-            await _clean_up(ctx, case, [s["key"] for s in clean])
-        else:
+            await _clean_up(ctx, case, [s["key"] for s in clean], tree)
+        elif skip_cleanup or not _with_cleanup(workflow, case.flow):
             await _stop(ctx, case, status)
+        else:
+            async with paused(ctx, case):
+                if await _to_clean(ctx, case, workflow):
+                    raise Conflict(MOVED)
+                await _stop(ctx, case, status)
     return CloseOut(code=code, status="closing" if clean else "closed")
 
 
@@ -330,15 +366,18 @@ async def _stop(ctx: ClientContext, case: tasks.Case, status: str) -> None:
         raise
 
 
-async def _clean_up(ctx: ClientContext, case: tasks.Case, stages: list[str]) -> None:
+async def _clean_up(
+    ctx: ClientContext, case: tasks.Case, stages: list[str], tree: Mapping[str, Any]
+) -> None:
     """One modification: the finished stages' clean-up starts, all that runs is cancelled. Starts
-    come first, as in a repair (#261): cancelling the last activity first would end the instance."""
+    come first, as in a repair (#261): cancelling the last activity first would end the instance.
+    `tree`: what ran before the finished stages were read. If a stage has finished since, the engine
+    no longer finds it and refuses the whole."""
     main = case.process_instance_id
     instances = await ctx.operaton.find_instances({"businessKey": case.code})
     held = [i for i in instances if i.get("suspended")]
     await case_controls.set_suspended(ctx.operaton, held, False)  # a held instance takes no change
     try:
-        tree = await ctx.operaton.activity_instances(main)
         starts: list[Json] = [
             {
                 "type": "startBeforeActivity",
@@ -347,24 +386,41 @@ async def _clean_up(ctx: ClientContext, case: tasks.Case, stages: list[str]) -> 
             }
             for k in stages
         ]
-        cancels = [
-            {"type": "cancel", key: child["id"]}
-            for kind, key in (
-                ("childActivityInstances", "activityInstanceId"),
-                ("childTransitionInstances", "transitionInstanceId"),
-            )
-            for child in tree.get(kind) or []
-        ]
+        cancels = [{"type": "cancel", key: i} for key, i in _running(tree)]
         await ctx.operaton.modify(main, [*starts, *cancels], "Closed, with clean-up")
     except BaseException as e:
         await case_controls.set_suspended(
             ctx.operaton, [{**i, "suspended": False} for i in held], True
         )
         if isinstance(e, OperatonError):
+            if await _moved(ctx, main, tree):
+                raise Conflict(MOVED) from e
             raise UnprocessableContent(
                 f"The process engine refused: {e.upstream_message or e.upstream_type}"
             ) from e
         raise
+
+
+def _running(tree: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """What runs in the main instance, as a modification names it."""
+    return [
+        (key, child["id"])
+        for kind, key in (
+            ("childActivityInstances", "activityInstanceId"),
+            ("childTransitionInstances", "transitionInstanceId"),
+        )
+        for child in tree.get(kind) or []
+    ]
+
+
+async def _moved(ctx: ClientContext, main: str, tree: Mapping[str, Any]) -> bool:
+    try:
+        now = await ctx.operaton.activity_instances(main)
+    except NotFound:
+        return True
+    except ApiError:
+        return False
+    return set(_running(now)) != set(_running(tree))
 
 
 # --- delete --------------------------------------------------------------------------------------
