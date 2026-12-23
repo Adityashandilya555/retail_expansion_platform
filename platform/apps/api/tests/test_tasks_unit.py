@@ -1086,7 +1086,7 @@ def _rules_view() -> Any:
         form=RULES_FORM,
         release=SimpleNamespace(forms={"vendor": RULES_FORM}, workflow={"flows": []}),
         case=SimpleNamespace(flow="store_launch", id=uuid.uuid4()),
-        task={"taskDefinitionKey": "vendor"},
+        task={"id": "t1", "taskDefinitionKey": "vendor"},
     )
 
 

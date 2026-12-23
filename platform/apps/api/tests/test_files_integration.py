@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -523,6 +523,128 @@ def test_a_second_put_to_the_same_signed_url_is_refused_and_the_first_file_stays
     confirmed = world.http.post(f"/app/files/{file_id}/confirm", headers=world.auth("bd1"))
     assert confirmed.status_code == 200, confirmed.text
     assert confirmed.json()["sha256"] == hashlib.sha256(first).hexdigest()
+
+
+Send = Callable[[str, str, dict[str, Any]], httpx.Response]
+
+
+def asked_a_colleague(world: World) -> tuple[str, str, str, Send]:
+    """A case at Legal's DD, which legal1 holds and asked legal2 to help with: its code, its id,
+    the step and how a user sends something to it."""
+    started = world.http.post(
+        "/app/cases", json={"flow": "store_launch", "values": START}, headers=world.auth("bd1")
+    )
+    assert started.status_code == 201, started.text
+    code = started.json()["code"]
+    for user, task, body in TO_LEGAL_FROM_L1:
+        world.do(user, task, code, **body)
+    tid = task_id(world, "legal1", code)
+
+    def send(user: str, path: str, body: dict[str, Any]) -> httpx.Response:
+        headers = {**world.auth(user), "Idempotency-Key": str(uuid.uuid4())}
+        return world.http.post(f"/app/tasks/{tid}/{path}", json=body, headers=headers)
+
+    assert send("legal1", "claim", {}).status_code == 200
+    asked = send("legal1", "delegate", {"to": str(world.users["legal2"])})
+    assert asked.status_code == 200, asked.text
+    return code, started.json()["id"], tid, send
+
+
+def kept_after_two_days(world: World, *keys: str) -> set[str]:
+    """Which of these uploads the storage cleanup leaves, once they are two days old."""
+    vault_sql(
+        "pilot",
+        "update app.files set created_at = now() - interval '2 days' where key = any(%s)",
+        list(keys),
+    )
+    done = asyncio.run(storage_cleanup.clean_all(world.slug))[world.slug]
+    assert not done["error"], done
+    found = vault_sql("pilot", "select key from app.files where key = any(%s)", list(keys))
+    return {key for (key,) in found}
+
+
+def test_a_colleagues_uploads_go_in_with_the_owners_submit(world: World) -> None:
+    """Asking a colleague (#232): the files of their answer are the owner's to submit, and the
+    storage cleanup keeps them until then; a file they replaced before answering is neither, also
+    when they write its key in a note."""
+    code, _, tid, send = asked_a_colleague(world)
+    slot = {"task_id": tid, "field": "dd_report"}
+    replaced = confirmed_value(world, "legal2", "replaced.pdf", pdf(1024), **slot)
+    answer = confirmed_value(world, "legal2", "answer.pdf", pdf(2048), **slot)
+    note = f"Not this one: {json.dumps(replaced)}"
+    answered = send("legal2", "submit", {"values": {"dd_report": answer, "dd_notes": note}})
+    assert answered.status_code == 200 and answered.json()["status"] == "resolved", answered.text
+    prefill = world.get("legal1", f"/app/tasks/{tid}")["prefill"]
+    assert (prefill["dd_report"], prefill["dd_notes"]) == (answer, note)
+
+    refused = send("legal1", "submit", {"values": {"dd_report": replaced}})
+    assert refused.status_code == 422, refused.text  # never handed over
+    assert kept_after_two_days(world, answer["key"], replaced["key"]) == {answer["key"]}
+
+    sent = send("legal1", "submit", {"values": {"dd_report": answer}})
+    assert sent.status_code == 200, sent.text
+    listed = world.get("legal1", f"/app/cases/{code}/files", field="dd_report")
+    assert [(v["version"], v["name"], v["uploaded_by"]) for v in listed] == [
+        (1, "answer.pdf", str(world.users["legal2"]))
+    ]
+
+
+def test_a_colleagues_uploads_go_once_nobody_can_submit_them(world: World) -> None:
+    """The case ended before the owner's submit: only a submission still being saved, here with a
+    list of files, keeps the upload."""
+    code, case_id, tid, send = asked_a_colleague(world)
+    slot = {"task_id": tid, "field": "dd_report"}
+    answer = confirmed_value(world, "legal2", "answer.pdf", pdf(2048), **slot)
+    assert send("legal2", "submit", {"values": {"dd_report": answer}}).status_code == 200
+    assert kept_after_two_days(world, answer["key"]) == {answer["key"]}
+    with engine_client("pilot") as op:
+        params = {"businessKey": code, "rootProcessInstances": "true"}
+        for i in op.get("process-instance", params=params).json():
+            assert op.delete(f"process-instance/{i['id']}").status_code == 204
+    vault_sql(
+        "pilot",
+        "insert into app.submissions (case_id, task_def_key, operaton_task_id, form_key,"
+        " release_version, values, submitted_by, idempotency_key) select id,"
+        " 'legal_dd_checklist', %s, 'zm:legal_dd_checklist', release_version, %s::jsonb, %s, %s"
+        " from app.cases where id = %s",
+        tid,
+        json.dumps({"dd_report": [{"key": "another"}, answer]}),
+        world.users["legal1"],
+        str(uuid.uuid4()),
+        case_id,
+    )
+    assert kept_after_two_days(world, answer["key"]) == {answer["key"]}
+    vault_sql("pilot", "delete from app.submissions where operaton_task_id = %s", tid)
+    assert kept_after_two_days(world, answer["key"]) == set()
+    gone = storage("GET", f"object/authenticated/files/{answer['key']}")
+    assert gone.status_code in {400, 404}
+
+
+def test_an_answer_whose_upload_the_cleanup_just_removed_is_refused(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cleanup ran after the answer was validated and before it was saved: the colleague
+    uploads again, rather than hand the owner a file that is gone."""
+    _, _, tid, send = asked_a_colleague(world)
+    slot = {"task_id": tid, "field": "dd_report"}
+    lost = confirmed_value(world, "legal2", "lost.pdf", pdf(1024), **slot)
+    real = tasks.check
+
+    async def check(*args: Any) -> Any:
+        found = await real(*args)
+        vault_sql("pilot", "delete from app.files where key = %s", lost["key"])
+        return found
+
+    with monkeypatch.context() as mp:
+        mp.setattr(tasks, "check", check)
+        refused = send("legal2", "submit", {"values": {"dd_report": lost}})
+    assert refused.status_code == 409 and refused.json()["detail"] == tasks.FILE_GONE, refused.text
+    saved = "select values, resolved_at from app.task_delegations where operaton_task_id = %s"
+    assert vault_sql("pilot", saved, tid) == [(None, None)]
+    again = confirmed_value(world, "legal2", "again.pdf", pdf(1024), **slot)
+    for user in ("legal2", "legal1"):  # the answer, then the owner's own submit
+        sent = send(user, "submit", {"values": {"dd_report": again}})
+        assert sent.status_code == 200, sent.text
 
 
 def test_the_storage_cleanup_keeps_committed_versions_and_removes_the_rest(

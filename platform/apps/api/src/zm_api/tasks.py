@@ -1055,10 +1055,20 @@ def event_routing(
     return _routing(workflow, routing_vars, f"event:{key}", values)
 
 
+def file_in(values: str, file: str) -> str:
+    """SQL: the jsonb `values` hold the upload `file` (a row of `app.files`) as the value of its own
+    document field, one file or a list of them. Its key anywhere else is only text."""
+    return (
+        f"jsonb_path_exists({values} -> {file}.field, '$.key ? (@ == $k)',"
+        f" jsonb_build_object('k', {file}.key))"
+    )
+
+
 FILES_LOCK = "zm_files_cleanup"
 """The advisory lock between submits and the storage cleanup (#178). A submit holds it shared
-while it records the submission that holds its uploads. The cleanup holds it exclusively while it
-deletes uncommitted uploads, so it never deletes one that a submission has just taken."""
+while it records the submission, or the colleague's answer, that holds its uploads. The cleanup
+holds it exclusively while it deletes uncommitted uploads, so it never deletes one that either has
+just taken."""
 FILE_GONE = "A file on this form is no longer available; upload it again"
 
 
@@ -2422,9 +2432,17 @@ async def check(
     documents = await _documents(
         ctx,
         uploads,
-        # an upload no submission has committed yet (no version) is only its uploader's to submit
-        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u)",
-        {"c": view.case.id, "t": view.task["taskDefinitionKey"], "u": user_id},
+        # an upload no submission has committed yet (no version) is only its uploader's to submit,
+        # or the owner's of a step whose colleague answered with it (`delegation`)
+        "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u"
+        " or exists (select 1 from app.task_delegations d where d.operaton_task_id = :task"
+        f" and d.owner = :u and {file_in('d.values', 'app.files')}))",
+        {
+            "c": view.case.id,
+            "t": view.task["taskDefinitionKey"],
+            "u": user_id,
+            "task": view.task["id"],
+        },
     )
     _validate(
         view.form,
