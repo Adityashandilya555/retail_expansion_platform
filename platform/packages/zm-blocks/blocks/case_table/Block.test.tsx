@@ -522,3 +522,61 @@ test("issue 462: a field hidden from the user reads Hidden, and can't be sorted,
     expect(table.textContent).toContain("No sites here");
   }
 });
+
+// --- who holds each open step (issue 460) ----------------------------------------------------------
+
+const design = { key: "design", name: "Design" };
+const finance = { key: "finance", name: "Finance" };
+const taken = (id: string, name: string, department: typeof design) => ({ state: "taken" as const, user_id: id, name, departments: [department] });
+const waiting = (group: string, department: typeof design) => ({ state: "not_taken" as const, group, departments: [department] });
+const WHO = [
+  [taken("u-asha", "Asha", design), waiting("Finance · L1", finance)],
+  [waiting("Design · L1", design), taken("u-bina", "Bina", finance)],
+  [{ state: "hidden" as const, departments: [design] }],
+];
+const heldRoutes = { "GET /app/cases": () => sampleCases.map((c, i) => ({ ...c, holders: WHO[i] ?? [] })) };
+const WITH = { ...SITES, columns: ["code", "holders"] };
+const choose = async (label: string, option: string) => {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: label }));
+  await user.click(await screen.findByRole("option", { name: option }));
+};
+
+test("issue 460: the holders column names who has each open step, or the group while nobody has", async () => {
+  drawPage(sitesPage(WITH), { path: "/app/sites", routes: heldRoutes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  expect(await within(table).findByText("Asha")).toBeDefined();
+  expect(within(table).getByText("Finance · L1 (not taken)")).toBeDefined();
+  expect(within(table).getByText("Hidden")).toBeDefined();
+  expect(headers(table)).toEqual(["Code", "Held by"]);
+  await expectNoAxeViolations();
+});
+
+test("issue 460: Design and Not taken lists only the sites with an untaken Design step", async () => {
+  drawPage(sitesPage(WITH), { path: "/app/sites", routes: heldRoutes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Asha");
+  await choose("Department", "Design");
+  expect(codes(table)).toEqual(["MX-0001", "MX-0002", "MX-0003"]);
+  await choose("Held by", "Not taken");
+  // not MX-0001: its Design step is Asha's, though its Finance step waits; not MX-0003: that one is hidden
+  expect(codes(table)).toEqual(["MX-0002"]);
+  expect(location()).toBe("/app/sites?department=design&holder=none");
+});
+
+test("issue 460: by person, from the URL; a hidden holder is no option and matches nobody", async () => {
+  drawPage(sitesPage(WITH), { path: "/app/sites?holder=u-bina", routes: heldRoutes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Bina");
+  expect(codes(table)).toEqual(["MX-0002"]);
+  await userEvent.setup().click(screen.getByRole("combobox", { name: "Held by" }));
+  expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual(["Not taken", "Asha", "Bina"]);
+});
+
+test("issue 460: without the column there are no holder filters, and the URL's are ignored", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites?department=design&holder=none", routes: heldRoutes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  expect(codes(table)).toHaveLength(3);
+  expect(screen.queryByRole("combobox", { name: "Held by" })).toBeNull();
+});

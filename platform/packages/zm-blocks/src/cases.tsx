@@ -14,6 +14,7 @@ import type { AppUi, UiPage } from "./registry";
 export type CaseRow = components["schemas"]["CaseRow"];
 export type CaseDetail = components["schemas"]["CaseDetail"];
 type StageOut = components["schemas"]["StageOut"];
+export type Holder = components["schemas"]["HolderOut"];
 type Flow = AppUi["flows"][number];
 export type FlowOf = Flow | undefined;
 
@@ -87,6 +88,13 @@ export const HiddenValue = () => (
     Hidden
   </Text>
 );
+
+/** Who holds an open step, in words (issue 460): the person, or the group it waits for while nobody has taken it. */
+export function holderText(h: Holder): string {
+  if (h.state === "hidden") return "Hidden";
+  if (h.state === "taken") return h.name ?? "Unknown person";
+  return h.group ? `${h.group} (not taken)` : "Not taken";
+}
 
 /** A field as the flow lists it: its type, options and unit, which every viewer gets (issue 346); the start
  * form itself only comes to those who may start the flow. */

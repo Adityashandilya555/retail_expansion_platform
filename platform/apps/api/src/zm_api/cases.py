@@ -26,9 +26,10 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, escalate, hooks, pauses, reassign, releases, scope, tasks
+from zm_api import approvals, escalate, holders, hooks, pauses, reassign, releases, scope, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
+from zm_api.holders import Holder
 from zm_api.operaton import Json, time_of, time_or_none
 from zm_compiler import ESCALATION_TASK
 from zm_schema import group_id
@@ -268,6 +269,18 @@ def page_fields(ui: Mapping[str, Any], workflow: Mapping[str, Any], flow_key: st
     return [f for f in out if f in workflow.get("fields", {})]  # not a built-in column
 
 
+def unseen_fields(
+    start_form: Mapping[str, Any] | None,
+    workflow: Mapping[str, Any],
+    levels: Mapping[str, int],
+    newly: Collection[str] = (),
+) -> set[str]:
+    """Every field of a case's release the user may not see: the start form hides it from them,
+    every form does (`tasks.hidden_fields`) or the active release does (`newly`)."""
+    hidden = hidden_start_fields(start_form, levels) | tasks.hidden_fields(workflow, levels)
+    return hidden | set(newly)
+
+
 def row_fields(
     start_form: Mapping[str, Any] | None,
     workflow: Mapping[str, Any],
@@ -276,12 +289,10 @@ def row_fields(
     newly: Collection[str] = (),
 ) -> tuple[set[str], list[str]]:
     """(the fields a case's row may carry to this user, those of `paged` hidden from them). The
-    first: the start form's and `paged`, without any the start form hides from the user, every
-    form of the case's release hides (`tasks.hidden_fields`) or the active release does (`newly`):
-    the fields `field_history.hidden_for` refuses. The second is told from the rules alone, never
-    from whether the case has a value."""
-    hidden = hidden_start_fields(start_form, levels) | tasks.hidden_fields(workflow, levels)
-    hidden |= set(newly)
+    first: the start form's and `paged`, without the `unseen_fields`, which
+    `field_history.hidden_for` refuses. The second is told from the rules alone, never from
+    whether the case has a value."""
+    hidden = unseen_fields(start_form, workflow, levels, newly)
     return (start_props(start_form) | set(paged)) - hidden, sorted(hidden & set(paged))
 
 
@@ -339,6 +350,8 @@ class CaseRow:
     """Held (issue 220): set while an open case's main instance has `case_on_hold`."""
     hidden: list[str] = field(default_factory=list)
     """The fields the pages name that the user may not see on this case (`row_fields`)."""
+    holders: list[Holder] = field(default_factory=list)
+    """Who holds its open steps, as the user may know it (issue 460); only a list fills it."""
 
 
 async def _latest_values(
@@ -441,7 +454,9 @@ async def list_cases(
     cap, from the same history requests. `archived`: the archived ones instead (issue 555), last
     archived first; else none of them. `junked`, with `archived`: those in Junk (issue 556), last
     moved there first, else the archived ones that aren't. `among`: only the cases with these
-    codes."""
+    codes. Who holds
+    the open steps (`holders`) takes one engine query and one of ours for every listed case, and
+    their names come with the fields' people."""
     latest = "junked_at desc, " if junked else "archived_at desc, " if archived else ""
     inbox = await tasks.list_tasks(ctx, user_id, "mine", archived=archived)
     async with ctx.db.connect() as conn:
@@ -496,10 +511,12 @@ async def list_cases(
     # the active release's rules too, and its pages, whose lists draw these rows
     newly = tasks.hidden_fields(active.workflow, me.levels) if active is not None else set()
     carried: dict[tuple[int, str], tuple[set[str], list[str]]] = {}
+    unseen: dict[tuple[int, str], set[str]] = {}
     for version, key in {(c.release_version, c.flow) for c in cases}:
         paged = [] if active is None else page_fields(active.ui, active.workflow, key)
         start = start_forms.get((version, key))
         carried[version, key] = row_fields(start, workflows[version], me.levels, paged, newly)
+        unseen[version, key] = unseen_fields(start, workflows[version], me.levels, newly)
     names = {"case_status", ON_HOLD} | {
         f"{prefix}{s['key']}{suffix}"
         for wf in workflows.values()
@@ -527,6 +544,10 @@ async def list_cases(
         picked.append(c)
     truncated = len(picked) > MAX_CASES
     picked = picked[:MAX_CASES]
+    steps: dict[str, list[holders.OpenStep]] = {}
+    # an archived case's steps wait, listed nowhere (issue 555)
+    for s in await holders.open_steps(ctx, [] if archived else [c.code for c in picked]):
+        steps.setdefault(s.case_code, []).append(s)
     async with ctx.db.connect() as conn:
         asked = set().union(*(carried[c.release_version, c.flow][0] for c in picked))
         values = await _latest_values(conn, [c.id for c in picked], asked)
@@ -536,7 +557,8 @@ async def list_cases(
             tasks.person_ids(workflows[c.release_version].get("fields", {}), values.get(c.id, {}))
             for c in picked
         ]
-        names = await tasks.names_of(conn, set().union(*ids))
+        held_by = holders.people(s for found_steps in steps.values() for s in found_steps)
+        names = await tasks.names_of(conn, held_by.union(*ids))
     closed = [c for c in picked if case_status(history.get(c.process_instance_id, {})) == "closed"]
     # shortcut (#243): the list reads the current instance only; a reopened case is open, so its
     # stages come from `m_<stage>`, which the restart carries over. Only the detail merges every
@@ -561,7 +583,6 @@ async def list_cases(
             and uses_of(flow_def)
         )
     )
-    open_counts = await _task_counts(ctx, [c.code for c in picked])
     mine: dict[str, int] = {}
     for t in inbox:
         mine[t.case_code] = mine.get(t.case_code, 0) + 1
@@ -596,7 +617,7 @@ async def list_cases(
                     still.get(c.id, ()),
                 ),
                 fields=shown,
-                open_tasks=open_counts.get(c.code, 0),
+                open_tasks=len(steps.get(c.code, [])),
                 my_tasks=mine.get(c.code, 0),
                 created_at=c.created_at,
                 release_version=c.release_version,
@@ -604,6 +625,13 @@ async def list_cases(
                 status_label=c.status_label,
                 on_hold=_held(variables),
                 hidden=hidden,
+                holders=holders.of_case(
+                    workflow,
+                    flow_def,
+                    steps.get(c.code, []),
+                    unseen[c.release_version, c.flow],
+                    names,
+                ),
             )
         )
     return out, truncated

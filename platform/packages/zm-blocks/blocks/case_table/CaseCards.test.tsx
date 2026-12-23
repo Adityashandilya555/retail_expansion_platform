@@ -127,3 +127,18 @@ test("a field hidden from the user reads Hidden on the card and isn't offered to
   expect(await screen.findByRole("option", { name: "Open tasks" })).toBeDefined();
   expect(screen.queryByRole("option", { name: "CA code" })).toBeNull();
 });
+
+test("issue 460: a card names who holds its open steps", async () => {
+  const design = [{ key: "design", name: "Design" }];
+  const holders = [
+    { state: "taken", user_id: "u-asha", name: "Asha", departments: design },
+    { state: "not_taken", group: "Design · L2", departments: design },
+  ];
+  const held = { "GET /app/cases": () => sampleCases.map((c, i) => ({ ...c, holders: i === 0 ? holders : [] })) };
+  drawPage(cardsPage({ columns: ["code", "holders"] }), { path: "/app/sites", routes: held, ui });
+  await screen.findByRole("article", { name: /^MX-0001 / });
+  expect(within(card("MX-0001")).getByText("Held by")).toBeDefined();
+  expect(within(card("MX-0001")).getByText("Asha")).toBeDefined();
+  expect(within(card("MX-0001")).getByText("Design · L2 (not taken)")).toBeDefined();
+  await expectNoAxeViolations();
+});

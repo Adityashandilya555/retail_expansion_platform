@@ -13,6 +13,7 @@ import {
   flowOf,
   type FlowOf,
   HiddenValue,
+  holderText,
   inTableScope,
   inTile,
   isHidden,
@@ -54,13 +55,17 @@ function filterValue(value: unknown): string | null {
 }
 const filterParam = (key: string) => `f_${key}`;
 
+/** The filters of the `holders` column (issue 460): `?department=<key>` and `?holder=<user id>`, or `none` for a step
+ * nobody has taken. Both read the same step: Design and Not taken lists the cases with an untaken Design step. */
+const NOT_TAKEN = "none";
+
 /** Up to this many stages (after `stages`) the stage filter is chips; past it, a dropdown (S3-36). */
 const MAX_CHIPS = 5;
 
 const NUMBERS = new Set(["number", "currency", "percent", "rating", "computed"]);
 
 /** The columns the block draws itself; any other is a field of the flow (issue 462). */
-const BUILT_IN = new Set(["code", "title", "stage", "status", "status_label", "age", "open_tasks", "my_tasks"]);
+const BUILT_IN = new Set(["code", "title", "stage", "status", "status_label", "age", "open_tasks", "my_tasks", "holders"]);
 /** Those a card draws in its own place, whatever the columns. */
 const ON_EVERY_CARD = new Set(["code", "title", "stage", "status"]);
 
@@ -83,7 +88,8 @@ function sortable(flow: FlowOf, key: string, value: unknown): number | string {
  * and the tile agree; the table's own `stages` still apply. A user who may start the flow gets
  * "New <case>" (S3-02). `view: cards` (v3, S3-40) draws the same rows as cards with a stage strip, the chosen
  * columns and a "Sort by". Columns, subtitle and filters take any field of the flow (issue 462); the search looks in
- * those shown. A field the user may not see reads "Hidden": the API never sent its values, so nothing here can match,
+ * those shown. The `holders` column (issue 460) names who holds each open step and brings the Department and Held by
+ * filters. A field the user may not see reads "Hidden": the API never sent its values, so nothing here can match,
  * order or count by them. */
 export function CaseTable({ props, ui }: BlockProps) {
   const {
@@ -153,6 +159,41 @@ export function CaseTable({ props, ui }: BlockProps) {
       if (value && !options.has(value)) options.set(value, value);
       return { key, label: fieldOf(flow, key)?.label ?? key, chosen: value, options };
     });
+  // issue 460: who the tab's cases are with, by department and by person
+  const withHolders = columns.includes("holders");
+  const department = withHolders ? params.get("department") : null;
+  const holder = withHolders ? params.get("holder") : null;
+  const departments = new Map<string, string>();
+  const people = new Map<string, string>();
+  if (withHolders)
+    for (const h of inTab.flatMap((c) => c.holders ?? [])) {
+      for (const d of h.departments) departments.set(d.key, d.name);
+      if (h.state === "taken" && h.user_id) people.set(h.user_id, holderText(h));
+    }
+  // one picked in the URL that no case of the tab has
+  const holdersOfAll = all.flatMap((c) => c.holders ?? []);
+  if (department && !departments.has(department))
+    departments.set(department, holdersOfAll.flatMap((h) => h.departments).find((d) => d.key === department)?.name ?? department);
+  if (holder && holder !== NOT_TAKEN && !people.has(holder))
+    people.set(holder, holdersOfAll.find((h) => h.user_id === holder)?.name ?? "Unknown person");
+  const heldAsPicked = (c: CaseRow) =>
+    (!department && !holder) ||
+    (c.holders ?? []).some(
+      (h) =>
+        (!department || h.departments.some((d) => d.key === department)) &&
+        (!holder || (holder === NOT_TAKEN ? h.state === "not_taken" : h.user_id === holder)),
+    );
+  const byName = (options: Map<string, string>) =>
+    [...options].sort((a, b) => a[1].localeCompare(b[1])).map(([value, text]) => ({ value, label: text }));
+  const pick = (param: string) => (value: string | null) =>
+    setParams(
+      (p) => {
+        if (value) p.set(param, value);
+        else p.delete(param);
+        return p;
+      },
+      { replace: true },
+    );
   // the fields the search looks in, besides the code and the title: those the page shows. The flow's unique fields
   // (issue 481) join this list, shown or not, once the API sends them with the row
   const searched = [...new Set([...columns.filter((key) => !BUILT_IN.has(key)), ...subtitleFields])];
@@ -165,6 +206,7 @@ export function CaseTable({ props, ui }: BlockProps) {
   const rows = inView.filter(
     (c) =>
       (tile || picked.length === 0 || stagesOf(c.stages).some((key) => picked.includes(key))) &&
+      heldAsPicked(c) &&
       fieldFilters.every((f) => !f.chosen || filterValue(c.fields[f.key]) === f.chosen) &&
       (!term || c.code.toLowerCase().includes(term) || c.title.toLowerCase().includes(term) || searched.some((key) => found(c, key))),
   );
@@ -221,6 +263,19 @@ export function CaseTable({ props, ui }: BlockProps) {
     age: { key: "age", header: "Days in stage", align: "right", render: (c) => <Num value={daysIn(c)} />, sortValue: (c) => daysIn(c) ?? -1 },
     open_tasks: { key: "open_tasks", header: "Open tasks", align: "right", render: (c) => <Num value={c.open_tasks} />, sortValue: (c) => c.open_tasks },
     my_tasks: { key: "my_tasks", header: "My tasks", align: "right", render: (c) => <Num value={c.my_tasks} />, sortValue: (c) => c.my_tasks },
+    holders: {
+      key: "holders",
+      header: "Held by",
+      render: (c) =>
+        c.holders?.length ? (
+          <Stack component="span" gap={2}>
+            {c.holders.map((h, i) => (h.state === "hidden" ? <HiddenValue key={i} /> : <span key={i}>{holderText(h)}</span>))}
+          </Stack>
+        ) : (
+          "—"
+        ),
+      sortValue: (c) => (c.holders ?? []).map(holderText).join(", "),
+    },
   };
   // any other column is a field of the flow
   const shown = columns.map(
@@ -333,23 +388,38 @@ export function CaseTable({ props, ui }: BlockProps) {
                 key={f.key}
                 label={f.label}
                 placeholder={`Any ${f.label.toLowerCase()}`}
-                data={[...f.options].sort((a, b) => a[1].localeCompare(b[1])).map(([value, text]) => ({ value, label: text }))}
+                data={byName(f.options)}
                 value={f.chosen}
                 clearable
                 searchable
-                onChange={(value) =>
-                  setParams(
-                    (p) => {
-                      if (value) p.set(filterParam(f.key), value);
-                      else p.delete(filterParam(f.key));
-                      return p;
-                    },
-                    { replace: true },
-                  )
-                }
+                onChange={pick(filterParam(f.key))}
                 w={180}
               />
             ))}
+            {withHolders && (
+              <>
+                <Select
+                  label="Department"
+                  placeholder="Any department"
+                  data={byName(departments)}
+                  value={department}
+                  clearable
+                  searchable
+                  onChange={pick("department")}
+                  w={180}
+                />
+                <Select
+                  label="Held by"
+                  placeholder="Anyone"
+                  data={[{ value: NOT_TAKEN, label: "Not taken" }, ...byName(people)]}
+                  value={holder}
+                  clearable
+                  searchable
+                  onChange={pick("holder")}
+                  w={180}
+                />
+              </>
+            )}
             {statuses.length > 0 && (
               <Select
                 label="Status"
@@ -358,16 +428,7 @@ export function CaseTable({ props, ui }: BlockProps) {
                 data={statuses}
                 value={business}
                 clearable
-                onChange={(key) =>
-                  setParams(
-                    (p) => {
-                      if (key) p.set("status", key);
-                      else p.delete("status");
-                      return p;
-                    },
-                    { replace: true },
-                  )
-                }
+                onChange={pick("status")}
                 w={180}
               />
             )}

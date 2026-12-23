@@ -5154,6 +5154,13 @@ export interface components {
              */
             history: components["schemas"]["DecisionOut"][];
             /**
+             * Holders
+             * @description Who holds the case's open steps, each different holder once (issue 460): a colleague who
+             *     only helps with a step isn't its holder. Filled in the list, empty on a case's own page.
+             * @default []
+             */
+            holders: components["schemas"]["HolderOut"][];
+            /**
              * Junked
              * @description It is in Junk (issue 556): it has to be taken out before it can be restored.
              * @default false
@@ -5334,6 +5341,13 @@ export interface components {
              * @default []
              */
             hidden: string[];
+            /**
+             * Holders
+             * @description Who holds the case's open steps, each different holder once (issue 460): a colleague who
+             *     only helps with a step isn't its holder. Filled in the list, empty on a case's own page.
+             * @default []
+             */
+            holders: components["schemas"]["HolderOut"][];
             /** My Tasks */
             my_tasks: number;
             /**
@@ -6286,6 +6300,13 @@ export interface components {
             /** Name */
             name: string;
         };
+        /** DepartmentRef */
+        DepartmentRef: {
+            /** Key */
+            key: string;
+            /** Name */
+            name: string;
+        };
         /** DeptLevel */
         DeptLevel: {
             /** Department */
@@ -7068,6 +7089,31 @@ export interface components {
         HoldIn: {
             /** Reason */
             reason?: string | null;
+        };
+        /** HolderOut */
+        HolderOut: {
+            /**
+             * Departments
+             * @description The departments of the levels the step is offered to, else its stage's.
+             */
+            departments: components["schemas"]["DepartmentRef"][];
+            /**
+             * Group
+             * @description In words, e.g. "Design · L1" or "Role: Store manager"; null when it is offered to people
+             *     by name.
+             */
+            group?: string | null;
+            /** Name */
+            name?: string | null;
+            /**
+             * State
+             * @description `taken`: by the person in `name`. `not_taken`: offered to `group`. `hidden`: a field the
+             *     user may not see decides who gets the step, so nothing more is told.
+             * @enum {string}
+             */
+            state: "taken" | "not_taken" | "hidden";
+            /** User Id */
+            user_id?: string | null;
         };
         /** HolidayIn */
         HolidayIn: {

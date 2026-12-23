@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import cases, preview, preview_mock, releases, scope, tasks, ui
+from zm_api import cases, holders, preview, preview_mock, releases, scope, tasks, ui
 from zm_api.context import Preview
 from zm_schema import validate
 
@@ -120,6 +120,8 @@ def listed(
     levels: dict[str, int],
     values: dict[int, dict[str, Any]],
     n: int = 2,
+    asked: list[list[str]] | None = None,
+    **which: bool,
 ) -> tuple[list[cases.CaseRow], Conn]:
     live = release(workflow=doc)
     found = [
@@ -158,11 +160,25 @@ def listed(
     monkeypatch.setattr(cases, "viewer", answer(scope.Viewer("all")))
     monkeypatch.setattr(cases, "_start_forms", answer({(1, FLOW): live.forms[f"start:{FLOW}"]}))
     monkeypatch.setattr(cases, "history_variables", history)
-    monkeypatch.setattr(cases, "_task_counts", answer({}))
+
+    async def open_steps(_: Any, codes: list[str]) -> list[Any]:  # test_holders.py
+        if asked is not None:
+            asked.append(codes)
+        return []
+
+    monkeypatch.setattr(holders, "open_steps", open_steps)
     monkeypatch.setattr(cases, "_cleaning_up", answer(set()))
     monkeypatch.setattr(cases.pauses, "of_cases", answer({}))
     ctx: Any = SimpleNamespace(db=Db(), operaton=None, client=SimpleNamespace(slug="pilot-local"))
-    return asyncio.run(cases.list_cases(ctx, ME))[0], conn
+    return asyncio.run(cases.list_cases(ctx, ME, **which))[0], conn
+
+
+def test_an_archived_case_has_no_open_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 555: they wait until it is restored, and no list shows them."""
+    asked: list[list[str]] = []
+    listed(monkeypatch, with_ca_code(), {"bd": 1}, {}, 1, asked)
+    listed(monkeypatch, with_ca_code(), {"bd": 1}, {}, 1, asked, archived=True)
+    assert asked == [["MX-0000"], []]
 
 
 def test_the_list_carries_the_steps_field_from_one_query_for_every_case(

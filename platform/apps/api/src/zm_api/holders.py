@@ -1,0 +1,195 @@
+"""Who holds each open step of many cases (issue 460): the lists' `holders` column and filters.
+
+`open_steps` reads every open step of the listed cases in one engine query, and what each is
+offered to in one query over the engine's tables (REST lists a task's candidates only one task at
+a time). `holder_of` says who holds one step, to one viewer:
+
+- **taken**: the person it is assigned to; while a colleague only helps with it, still its owner
+  (`reassign._holder`, #553).
+- **not_taken**: the groups it is offered to, in words. The people a step names one by one (#250)
+  are counted as nobody yet, and aren't listed.
+- **hidden**: a field the viewer may not see decides who gets the step (`named_by`), so neither
+  the person, the group nor whether someone has it is told. That the step is open is no secret:
+  the row already counts every open step (`open_tasks`) and names the stages that are open.
+
+Whoever may see a case may see the rest: its activity already tells them who took, was given or
+submitted each step, under the same field rule.
+"""
+
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any, Literal
+from uuid import UUID
+
+from sqlalchemy import text
+
+from zm_api import approvals, escalate, reassign, tasks
+from zm_api.context import ClientContext
+from zm_compiler import ESCALATION_TASK
+from zm_schema import approvals as policy
+from zm_schema.groups import REGION_SEP
+
+HolderState = Literal["taken", "not_taken", "hidden"]
+PAGE = 5000  # open steps per engine request: a whole listing's in one
+
+
+@dataclass(frozen=True)
+class OpenStep:
+    """An open step as the engine has it, whoever asks."""
+
+    case_code: str
+    key: str
+    """Its task definition key."""
+    holder: str | None
+    """The id of whoever holds it (never a colleague only asked to help); None: nobody."""
+    groups: tuple[str, ...] = ()
+    """The groups it is offered to, which it keeps once someone takes it."""
+
+
+@dataclass(frozen=True)
+class Department:
+    key: str
+    name: str
+
+
+@dataclass(frozen=True)
+class Holder:
+    """Who holds an open step, as one viewer may know it."""
+
+    state: HolderState
+    departments: tuple[Department, ...]
+    """Those of the levels it is offered to, else its stage's: what a department filter reads."""
+    user_id: str | None = None
+    """`taken`: who."""
+    name: str | None = None
+    group: str | None = None
+    """`not_taken`: whom it is offered to, e.g. "Design · L1" or "Role: Store manager"; None when
+    it is offered to people by name."""
+
+
+_OFFERED = """
+select t.id_ as task_id, p.business_key_ as code,
+  coalesce(array_agg(distinct l.group_id_) filter (where l.group_id_ is not null), '{}') as groups
+from operaton.act_ru_task t
+join operaton.act_ru_execution p on p.id_ = t.proc_inst_id_
+left join operaton.act_ru_identitylink l on l.task_id_ = t.id_ and l.type_ = 'candidate'
+where t.id_ = any(:ids)
+group by t.id_, p.business_key_
+"""
+"""Each task's case (a stage's process has the case's business key) and candidate groups."""
+
+
+async def open_steps(ctx: ClientContext, codes: Collection[str]) -> list[OpenStep]:
+    """Every open step of the cases `codes`, oldest first: one engine query and one of ours,
+    whatever the count."""
+    if not codes:
+        return []
+    query = {
+        "processInstanceBusinessKeyIn": sorted(codes),
+        "sorting": [{"sortBy": "created", "sortOrder": "asc"}],
+    }
+    found = await ctx.operaton.all_tasks(query, page=PAGE)
+    if not found:
+        return []
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(text(_OFFERED), {"ids": [t["id"] for t in found]})
+        offered = {r.task_id: r for r in rows}
+    return [
+        OpenStep(r.code, t["taskDefinitionKey"], reassign._holder(t), tuple(sorted(r.groups)))
+        for t in found
+        if (r := offered.get(t["id"])) is not None  # None: completed since the first query
+    ]
+
+
+def people(steps: Iterable[OpenStep]) -> set[UUID]:
+    """The people whose names `holder_of` needs, for the caller's one names query."""
+    return {u for s in steps if (u := tasks._person_uuid(s.holder)) is not None}
+
+
+def named_by(workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str) -> set[str] | None:
+    """The fields that decide who gets the step: the person field it is assigned from, an
+    approver's person, region or manager field, the inputs of an approver's rule table. None for
+    a step this release doesn't have: nobody can say what decided it."""
+    step = approvals.step_of(workflow, key)
+    if step is not None:
+        a = policy.approver(step.approval["chain"][step.ids.index(key)])
+        if "rule" in a:
+            return set(workflow["rules"][a["rule"]]["inputs"])
+        named = {a[k] for k in ("from_field", "region_from", "manager_of") if k in a}
+        return named - {"initiator"}
+    if key == ESCALATION_TASK:  # raised to a level or a role, which the activity names
+        return set()
+    if tasks.stage_of(workflow, key) is None or "__appr_" in key:
+        return None
+    performer = (reassign._step_def(flow, key) or {}).get("performer") or {}
+    return {performer[k] for k in ("from_field", "people_from_field") if k in performer}
+
+
+def _levels(groups: Iterable[str]) -> dict[str, set[int]]:
+    """Department → the levels of it among `groups`, whatever their region."""
+    out: dict[str, set[int]] = {}
+    for g in groups:
+        if m := escalate.LEVEL_GROUP.fullmatch(g.partition(REGION_SEP)[0]):
+            out.setdefault(m["department"], set()).add(int(m["level"]))
+    return out
+
+
+def holder_of(
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    step: OpenStep,
+    hidden: Collection[str],
+    names: Mapping[str, str],
+) -> Holder:
+    """Who holds the step, to a viewer who may not see the fields `hidden`. `names`: by id, of
+    `people`."""
+    called = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
+
+    def departments(keys: Iterable[str]) -> tuple[Department, ...]:
+        return tuple(Department(k, called.get(k, k)) for k in keys)
+
+    stage = tasks.stage_of(workflow, step.key)
+    at = departments([stage["department"]] if stage else [])
+    deciding = named_by(workflow, flow, step.key)
+    if deciding is not None and step.holder is not None:
+        # its SLA may have given it to the person a field names, and nothing here says it did not
+        deciding = deciding | _escalation_fields(workflow, flow, step.key)
+    if deciding is None or deciding & set(hidden):
+        return Holder("hidden", at)
+    levels = _levels(step.groups)
+    whose = departments(sorted(levels)) or at
+    if step.holder is not None:
+        name = names.get(step.holder, tasks.UNKNOWN_PERSON)
+        # an assignee that isn't one of our people (set in the engine by hand) has no id to give
+        known = step.holder if tasks._person_uuid(step.holder) else None
+        return Holder("taken", whose, user_id=known, name=name)
+    words = [
+        f"{called.get(d, d)} · " + ", ".join(f"L{n}" for n in sorted(ns))
+        for d, ns in sorted(levels.items())
+    ]
+    words += [escalate.group_label(workflow, g) for g in step.groups if g.startswith("role__")]
+    return Holder("not_taken", whose, group=" or ".join(words) or None)
+
+
+def of_case(
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    steps: Iterable[OpenStep],
+    hidden: Collection[str],
+    names: Mapping[str, str],
+) -> list[Holder]:
+    """The holders of a case's open steps, each different one once."""
+    return list(dict.fromkeys(holder_of(workflow, flow, s, hidden, names) for s in steps))
+
+
+def _sla(workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    """The step's SLA, an approval step's being its approval's; {} without one."""
+    step = approvals.step_of(workflow, key)
+    found = step.approval if step is not None else reassign._step_def(flow, key)
+    return (found or {}).get("sla") or {}
+
+
+def _escalation_fields(workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str) -> set[str]:
+    """The person fields the step's SLA escalates it to."""
+    targets = [e["to"] for e in _sla(workflow, flow, key).get("escalate") or []]
+    return {t["from_field"] for t in targets if isinstance(t, Mapping) and "from_field" in t}

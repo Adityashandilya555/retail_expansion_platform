@@ -35,7 +35,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from zm_api import auth, cases, kpis, preview_mock, publish, releases, scope, tasks
+from zm_api import auth, cases, holders, kpis, preview_mock, publish, releases, scope, tasks
 from zm_api.brand import Brand
 from zm_api.context import MAX_SEATS, ClientContext, OwnerCtx, Preview, Seat, owner_router
 from zm_api.drafts import NO_DRAFT, OwnedClient
@@ -426,6 +426,7 @@ def _seen(view: View) -> list[_Seen]:
         start = view.release.forms.get(f"start:{case.flow}")
         paged = cases.page_fields(view.release.ui, view.workflow, case.flow)
         may_see, hidden = cases.row_fields(start, view.workflow, view.levels, paged)
+        unseen = cases.unseen_fields(start, view.workflow, view.levels)
         may_see -= _not_yet(view, flow, case)
         shown = {k: v for k, v in case.values.items() if k in may_see}
         open_tasks = []
@@ -448,11 +449,29 @@ def _seen(view: View) -> list[_Seen]:
             created_at=case.created_at,
             release_version=view.release.version,
             hidden=hidden,
+            holders=_holders(view, flow, case, unseen),
         )
         seen = _Seen(case, row, open_tasks)
         if _admits(view, seen):
             out.append(seen)
     return out
+
+
+def _holders(
+    view: View, flow: Mapping[str, Any], case: preview_mock.MockCase, unseen: set[str]
+) -> list[holders.Holder]:
+    """Who holds the mock case's open steps, by the live rule (issue 460)."""
+    names = {str(t.assignee.id): t.assignee.name for t in case.open if t.assignee is not None}
+    steps = [
+        holders.OpenStep(
+            case.code,
+            t.step["id"],
+            None if t.assignee is None else str(t.assignee.id),
+            tuple(sorted(t.groups)),
+        )
+        for t in case.open
+    ]
+    return holders.of_case(view.workflow, flow, steps, unseen, names)
 
 
 def _not_yet(view: View, flow: Mapping[str, Any], case: preview_mock.MockCase) -> set[str]:
@@ -482,7 +501,7 @@ def get_case(view: View, code: str) -> cases.CaseDetail:
     of_start = cases.start_props(start)
     filled = {k: v for k, v in found.row.fields.items() if k in of_start}
     return cases.CaseDetail(
-        row=found.row,
+        row=replace(found.row, holders=[]),  # as live: only the list names them
         sections=cases.sections(visible, filled, defs, defs) if visible else [],
         open_tasks=[task for _, task in found.tasks],
         events=found.case.events,

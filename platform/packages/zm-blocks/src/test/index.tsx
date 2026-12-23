@@ -185,6 +185,7 @@ function row(code: string, site: string, city: string, states: StageOut["state"]
     my_tasks: 0,
     on_hold: false,
     hidden: [],
+    holders: [],
     created_at: AT,
     release_version: 1,
     ...over,
