@@ -93,7 +93,7 @@ export class DraftSaver {
     try {
       result = await this.send(changes, this.version);
     } catch {
-      result = { message: "Check your connection and try again." };
+      result = { message: "Try again." };
     }
     if ("version" in result) {
       this.version = result.version;

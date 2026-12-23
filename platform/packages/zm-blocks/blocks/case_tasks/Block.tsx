@@ -151,7 +151,7 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
     setBusy(true);
     try {
       // issue 478: what was typed goes with the step, so it is saved before the step changes hands
-      if (!(await beforeMove())) return notifyError("Your latest answers aren't saved yet. Save them, or reload, first.");
+      if (!(await beforeMove())) return notifyError("Save your answers, or reload, first.");
       const { data, error } = await call();
       if (data === undefined) return notifyError(error?.errors?.[0]?.message ?? error?.detail ?? "Couldn't do that.");
       notifyInfo(done, detail.task.name);

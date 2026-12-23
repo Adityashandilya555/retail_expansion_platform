@@ -56,30 +56,28 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
     document.addEventListener("visibilitychange", hidden);
     return () => {
       document.removeEventListener("visibilitychange", hidden);
-      if (saverRef.current === saver) saverRef.current = null;
+      saverRef.current = null; // a form that takes its place sets its own after this
       void saver.flush();
     };
   }, [saver, saverRef]);
 
   const submit: ZmFormProps["onSubmit"] = async (values, extra) => {
     await saver.pause(true);
-    let done: Awaited<ReturnType<typeof onSubmit>> = false;
-    try {
-      done = await onSubmit(values, extra);
-    } finally {
-      if (done !== undefined) void saver.pause(false); // still open: what they type next is saved again
-    }
-    return done || undefined;
+    const failed = () => void saver.pause(false); // still open: what they type next is saved again
+    const errors = await onSubmit(values, extra).catch((e: unknown) => {
+      failed();
+      throw e;
+    });
+    if (errors !== undefined) failed();
+    return errors || undefined;
   };
 
   return (
     <Stack gap="sm">
       {state === CONFLICT ? (
-        <Alert color="yellow" title="These answers changed elsewhere">
-          <Text size="sm">Reload to see what was saved. What you typed since your last save isn't kept.</Text>
-          <Button mt="xs" size="compact-sm" variant="default" onClick={() => void onReload()}>
-            Reload
-          </Button>
+        <Alert title="These answers changed elsewhere">
+          <Text size="sm">Reload to see them. What you typed since your last save isn't kept.</Text>
+          <Button onClick={() => void onReload()}>Reload</Button>
         </Alert>
       ) : (
         <Group gap="sm">
@@ -111,33 +109,23 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
 }
 
 function saidOf(draft: Draft | null, editable: boolean, holds: boolean): string {
-  if (draft && !draft.visible) return "Answers are saved for this step. Take it to open them.";
-  const last = draft?.saved_at ? `${draft.saved_by_name ?? "someone"}, ${timeText(draft.saved_at)}` : null;
-  if (!editable) return last ? `Saved, not submitted yet: ${last}` : "";
-  if (last) return `Last saved by ${last}`;
-  return holds ? "Your answers are saved as you go." : "Take this step to save your answers as you go.";
+  if (draft && !draft.visible) return "Take this step to open its saved answers";
+  if (draft?.saved_at) return `Last saved by ${draft.saved_by_name}, ${timeText(draft.saved_at)}`;
+  return holds ? "Saved as you go" : editable ? "Take this step to save as you go" : "";
 }
 
 /** The draft's uploads, which nobody has submitted yet, so the case's versions don't list them. */
 function DraftFiles({ draft, schema, files }: { draft: Draft; schema: FormSchema; files: ZmFormProps["files"] }) {
   if (draft.files.length === 0 || !files) return null;
-  const open = (fileId: string) =>
-    files.url(fileId, true).then(
-      (url) => window.location.assign(url), // Storage answers with an attachment, so the page stays
-      (e: Error) => notifyError(e.message),
-    );
+  // Storage answers with an attachment, so the page stays
+  const open = (fileId: string) => files.url(fileId, true).then((url) => location.assign(url), (e: Error) => notifyError(e.message));
   return (
-    <Stack gap={4} role="list" aria-label="Files saved with these answers">
+    <Group gap="xs">
       {draft.files.map((f) => (
-        <Group role="listitem" key={f.id} gap="xs">
-          <Text size="sm">
-            {schema.properties[f.field]?.title ?? f.field}: {f.name} · {f.uploaded_by_name}
-          </Text>
-          <Button variant="subtle" size="compact-xs" aria-label={`Download ${f.name}`} onClick={() => void open(f.id)}>
-            Download
-          </Button>
-        </Group>
+        <Button key={f.id} variant="subtle" size="compact-xs" onClick={() => void open(f.id)}>
+          Download {f.name} ({schema.properties[f.field]?.title ?? f.field}, {f.uploaded_by_name})
+        </Button>
       ))}
-    </Stack>
+    </Group>
   );
 }

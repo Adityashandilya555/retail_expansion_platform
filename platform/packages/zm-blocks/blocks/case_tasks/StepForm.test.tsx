@@ -53,7 +53,7 @@ test("the holder's form opens with the answers and files someone else saved", as
   });
   expect(((await titleClear()).getByRole("radio", { name: "Yes" }) as HTMLInputElement).checked).toBe(true);
   expect(screen.getByText(/Last saved by Bina/)).toBeDefined();
-  expect(screen.getByRole("button", { name: "Download dd.pdf" })).toBeDefined();
+  expect(screen.getByRole("button", { name: /^Download dd\.pdf \(.*, Bina\)$/ })).toBeDefined();
 });
 
 test("a later save is refused with Reload, which opens the form with the other's answers", async () => {
@@ -103,7 +103,7 @@ test("Release saves what was typed first; the step's answers then open again on 
   const user = userEvent.setup();
   await user.click((await titleClear()).getByRole("radio", { name: "Yes" }));
   await user.click(screen.getByRole("button", { name: "Release" }));
-  expect(await screen.findByText("Answers are saved for this step. Take it to open them.")).toBeDefined();
+  expect(await screen.findByText("Take this step to open its saved answers")).toBeDefined();
   expect(order).toEqual(["save", "release"]);
   expect(screen.queryByRole("button", { name: "Submit" })).toBeNull(); // nothing to fill over answers they can't see
   await user.click(screen.getByRole("button", { name: "Take" }));
@@ -117,7 +117,7 @@ test("a step nobody holds saves nothing and says how to", async () => {
     routes: { "GET /app/cases/MX-0001": () => sampleCase(), "GET /app/tasks/t-dd": () => sampleTask },
   });
   await userEvent.setup().click((await titleClear()).getByRole("radio", { name: "Yes" }));
-  expect(screen.getByText("Take this step to save your answers as you go.")).toBeDefined();
+  expect(screen.getByText("Take this step to save as you go")).toBeDefined();
   expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   expect(patches(calls)).toEqual([]);
 });
