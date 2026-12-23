@@ -382,7 +382,7 @@ async def people_to_pick(
     flow: str | None = None,
     missing_details: UUID | None = None,
     case_code: str | None = None,
-    typed: Annotated[list[str] | None, Query(max_length=20)] = None,
+    typed: Annotated[list[str] | None, Query()] = None,
 ) -> PeopleOut:
     """Who may be picked for a `user` field, by name: on an open task the user may submit
     (`task_id`, by the task's own release), on the start form of a flow they may start (`flow`),

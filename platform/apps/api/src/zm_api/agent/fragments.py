@@ -7,9 +7,11 @@ Copied with the pick: every task's form and the fields of those forms; the field
 (`route`, `skip_if`) and performers read; the departments and roles it names, only when the
 draft lacks them (an existing key is reused, never remapped); a sub-flow a pick uses; the rule
 tables (#228) its rule steps, approvers and conditions name, with their input fields and the
-groups they give. An id (stage, task, field, form, sub-flow, rule table) the draft has already
-with a *different* definition is renamed `<prefix>_<id>` everywhere the copy refers to it; a
-field, form, sub-flow or rule table with the same definition is reused.
+groups they give; the source's regions (#508) when it reads one and the draft has none. Regions
+of the draft's own that differ are a 409, as the copied field's options are the source's. An id
+(stage, task, field, form, sub-flow, rule table) the draft has already with a *different*
+definition is renamed `<prefix>_<id>` everywhere the copy refers to it; a field, form, sub-flow or
+rule table with the same definition is reused.
 """
 
 import copy
@@ -129,6 +131,21 @@ def _rule_refs(node: Any) -> list[Doc]:
         elif isinstance(x, dict):
             if isinstance(x.get("rule"), str):
                 out.append(x)
+            stack += x.values()
+    return out
+
+
+def _region_fields(node: Any) -> set[str]:
+    """The fields read as the case's region in `node`: every `region_from`, of an approver, a
+    role's `sees` or a field's `pick_from`."""
+    out, stack = set(), [node]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, list):
+            stack += x
+        elif isinstance(x, dict):
+            if isinstance(x.get("region_from"), str):
+                out.add(x["region_from"])
             stack += x.values()
     return out
 
@@ -389,8 +406,9 @@ def _rename_task(t: Doc, m: _Maps) -> None:
 
 
 def _rename_performer(p: Any, m: _Maps) -> None:
-    if isinstance(p, dict) and "from_field" in p:
-        p["from_field"] = m.fields.get(p["from_field"], p["from_field"])
+    for key in ("from_field", "region_from"):
+        if isinstance(p, dict) and key in p:
+            p[key] = m.fields.get(p[key], p[key])
 
 
 def _rename_form(form: Doc, fields: dict[str, str]) -> Doc:
@@ -685,10 +703,26 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
             {"op": "add", "path": f"/flows/{target}/stages/-", "value": e} for e in new_entries
         ]
 
+    # a region field's options are the regions of its own client (issue 508)
+    regions, mine = src["org"].get("regions") or [], doc["org"].get("regions") or []
+    reads = _region_fields([p["value"] for p in patch])
+    theirs = reads & {maps.fields.get(k, k) for k in needs.fields}
+    new_regions = regions if reads and not mine else []
+    if new_regions:
+        patch.append({"op": "add", "path": "/org/regions", "value": copy.deepcopy(regions)})
+    elif theirs and {r["key"] for r in regions} != {r["key"] for r in mine}:
+        raise Conflict(
+            f"The copy reads the case's region from {', '.join(sorted(theirs))}, whose options are"
+            f" the source's regions ({', '.join(r['key'] for r in regions)}); this draft's are"
+            f" {', '.join(r['key'] for r in mine)}. Give both the same region keys first"
+            " (set_regions), or copy without the region"
+        )
+
     added = (
         [f"field {k}" for k in fields]
         + [f"form {k}" for k in forms]
         + [f"department {d['key']}" for d in new_depts]
+        + [f"region {r['key']}" for r in new_regions]
         + [f"role {r['key']}" for r in new_roles]
         + [f"subflow {k}" for k in subflows]
         + [f"rule table {k}" for k in rules]
