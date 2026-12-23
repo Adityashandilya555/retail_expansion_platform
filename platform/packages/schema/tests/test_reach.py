@@ -285,6 +285,49 @@ def test_the_fields_own_limits_and_the_starters_level_count() -> None:
     assert ids(d, "skip") == ["skip:t:skipped", "skip:t:done"]
 
 
+def test_fields_compared_with_each_other_can_be_equal_or_in_any_order() -> None:
+    """Their limits differ, so neither's own values say what both can hold."""
+
+    def routed(fields: dict[str, Any], *whens: Any) -> list[str]:
+        d = doc(stage("s", task("t", route=[{"when": w, "to": "z", "label": "A"} for w in whens]),
+                      task("u"), task("z")))  # fmt: skip
+        d["fields"] |= {k: {"label": k, "required": True, **f} for k, f in fields.items()}
+        rows = d["forms"]["start"]["sections"][0]["rows"]
+        rows += [[{"field": k}] for k in fields]
+        return ids(d, "route")
+
+    def than(a: str, op: str, b: Any) -> dict[str, Any]:
+        return {"field": a, "op": op, "value": {"field": b} if isinstance(b, str) else b}
+
+    wide = {"type": "number", "validate": {"min": 0, "max": 100}}
+    narrow = {"type": "number", "validate": {"min": 40, "max": 60}}
+    pair = {"na": wide, "nb": narrow}
+    for op in ("eq", "ne", "gt", "lt"):
+        assert routed(pair, than("na", op, "nb")) == ["route:t:0", "route:t:otherwise"], op
+    apart = pair | {"nb": {"type": "number", "validate": {"min": 101}}}
+    assert routed(apart, than("na", "gte", "nb")) == ["route:t:otherwise"]  # still ruled out
+    # each below the next, all of them between two limits
+    four = dict.fromkeys(("na", "nb", "nc", "nd"), narrow)
+    up = {"all": [than("na", "lt", "nb"), than("nb", "lt", "nc"), than("nc", "lt", "nd"),
+                  than("na", "gt", 50)]}  # fmt: skip
+    assert "route:t:0" in routed(four, up)
+    dates = dict.fromkeys(("na", "nb", "nc"), {"type": "date"})
+    before = {"all": [than("na", "before", "nb"), than("nb", "before", "nc"),
+                      {"field": "nc", "op": "before", "value": "2026-06-01"}]}  # fmt: skip
+    assert "route:t:0" in routed(dates, before)
+
+
+def test_a_required_checklist_with_nothing_ticked_is_empty() -> None:
+    d = doc(stage("s", task("t", skip_if={"field": "kit", "op": "is_empty"}), task("u")))
+    options = [{"id": "keys", "label": "Keys"}, {"id": "meter", "label": "Meter"}]
+    kit = {"type": "checklist", "label": "Kit", "required": True, "options": options}
+    d["fields"]["kit"] = kit
+    d["forms"]["start"]["sections"][0]["rows"].append([{"field": "kit"}])
+    assert ids(d, "skip") == ["skip:t:skipped", "skip:t:done"]
+    d["fields"]["kit"] = kit | {"type": "multi_select"}  # a required one has an item
+    assert ids(d, "skip") == ["skip:t:done"]
+
+
 def test_an_outcome_that_closes_the_case_is_never_read_later() -> None:
     buttons = [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No", "to": "@close"}]
     said = {"outcome": {"task": "ask", "is": "yes"}}

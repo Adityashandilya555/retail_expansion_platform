@@ -483,6 +483,13 @@ async def at_publish(
     return found, stops_at(ENGINE, kept, ctx.client.stage) == "publish"
 
 
+async def unchecked(conn: AsyncConnection, ctx: ClientContext, why: str) -> list[Check]:
+    """The engine check Publish went on without, for the release's log: who set it to only warn,
+    if someone did."""
+    gap = Gap(ENGINE, "warning", "", why, "check_publish")
+    return decide([gap], await load(conn), ctx.client.stage)
+
+
 async def forget_fixed(conn: AsyncConnection, found: Sequence[Check]) -> None:
     """Drop the passes of problems this Publish no longer finds: back again, they stop again. It
     doesn't look for what only Release asks, so those stay."""
