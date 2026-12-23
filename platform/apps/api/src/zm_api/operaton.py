@@ -246,10 +246,11 @@ class OperatonClient:
         """`POST /job/{id}/execute`: runs it now, due or not (a timer, an async continuation)."""
         await self._call("execute_job", "POST", f"job/{_id(job_id)}/execute")
 
-    async def recalculate_due(self, job_id: str) -> None:
-        """`POST /job/{id}/duedate/recalculate`: a timer's due date from its expression again, as
-        of now (`creationDateBased=false`): after the variable it reads changed."""
-        params = {"creationDateBased": "false"}
+    async def recalculate_due(self, job_id: str, *, from_creation: bool = False) -> None:
+        """`POST /job/{id}/duedate/recalculate`: a timer's due date from its expression again
+        after the variable it reads changed; a duration counts as of now, or `from_creation`, as
+        of when the timer was made."""
+        params = {"creationDateBased": "true" if from_creation else "false"}
         await self._call(
             "recalculate_due", "POST", f"job/{_id(job_id)}/duedate/recalculate", params=params
         )
@@ -265,8 +266,8 @@ class OperatonClient:
                 return out
 
     async def job_definition(self, definition_id: str) -> Json:
-        """`GET /job-definition/{id}`: its `activityId` and `jobConfiguration` (a task listener
-        timer's is `<task>$taskListener~<listener id>`, TimerEventJobHandler at v2.2.2)."""
+        """`GET /job-definition/{id}`: its `activityId` and `jobConfiguration` (a timer's is
+        its type and text, e.g. `DURATION: P2D`, BpmnParse.java:3630 at v2.2.2)."""
         path = f"job-definition/{_id(definition_id)}"
         return await self._call("job_definition", "GET", path)
 
@@ -275,12 +276,12 @@ class OperatonClient:
         body = {"duedate": at.astimezone(UTC).strftime(_STAMP), "cascade": False}
         await self._call("set_job_due", "PUT", f"job/{_id(job_id)}/duedate", json=body)
 
-    async def set_task_due(self, task_id: str, at: datetime) -> None:
-        """The task's due date, by `PUT /task/{id}` sending the task back with only `due`
-        changed (see `set_follow_up`: there is no partial update)."""
+    async def set_task_due(self, task_id: str, at: datetime | None) -> None:
+        """The task's due date (None clears it), by `PUT /task/{id}` sending the task back with
+        only `due` changed (see `set_follow_up`: there is no partial update)."""
         task = await self.get_task(task_id)
         body = {k: task.get(k) for k in _TASK_FIELDS}
-        body["due"] = at.astimezone(UTC).strftime(_STAMP)
+        body["due"] = at.astimezone(UTC).strftime(_STAMP) if at else None
         await self._call("set_task_due", "PUT", f"task/{_id(task_id)}", json=body)
 
     async def process_definition(self, key: str) -> Json:

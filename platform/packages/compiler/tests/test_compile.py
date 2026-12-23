@@ -9,6 +9,7 @@ import pytest
 
 from zm_compiler import CompileError, compile, process_key
 from zm_compiler.bpmn import ORIGIN_SET, Proc, set_var
+from zm_schema.versioning import upgrade
 
 from .conftest import doc, template
 
@@ -317,7 +318,7 @@ def _timeouts(root: ET.Element, task: str) -> dict[str, tuple[str, str]]:
     (t,) = [x for x in root.iter(f"{BPMN}userTask") if x.get("id") == task]
     return {
         x.get("id"): (
-            x.find(f"{BPMN}timerEventDefinition/{BPMN}timeDuration").text,
+            x.find(f"{BPMN}timerEventDefinition")[0].text,
             x.get("expression"),
         )
         for x in t.iter(OP + "taskListener")
@@ -627,3 +628,71 @@ def test_people_from_field_compiles_candidate_users() -> None:
     assert peers.get(OP + "candidateGroups") is None
     assert peers.get(OP + "assignee") is None
     assert "reviewers" in r.routing_vars["start:every"]
+
+
+# ── issue 514: SLA times from the due date ──
+
+
+def dated_sla(due: Any, **sla: Any) -> dict[str, Any]:
+    """The every-construct flow at v7, `bd_small` due after `due` (or on the `visit` date)."""
+    raw = upgrade(json.loads(EVERY.read_text()))
+    raw["fields"]["visit"] = {"type": "date", "label": "Visit"}
+    raw["forms"]["start"]["sections"][0]["rows"].append([{"field": "visit"}])
+    small = next(t for t in raw["flows"][0]["stages"][0]["tasks"] if t.get("id") == "bd_small")
+    small["sla"] = {
+        "due": due,
+        "escalate": [
+            {"after": "P1D", "to": "next_level"},
+            {"before": "P1D", "to": {"role": "cfo"}},
+            {"after": "P1D", "from": "created", "to": "initiator"},
+        ],
+        "on_breach": {"after": "P2DT4H", "do": "close_case"},
+    } | sla
+    return raw
+
+
+def _when(root: ET.Element) -> dict[str, tuple[str, str]]:
+    """Timer id -> (its tag, its text)."""
+    return {
+        x.get("id", ""): (x[0].tag.removeprefix(BPMN), x[0].text or "")
+        for x in root.iter(f"{BPMN}timerEventDefinition")
+        if x.get("id", "").startswith("bd_small")
+    }
+
+
+def test_due_in_5_days_and_an_escalation_1_day_after_due_is_day_6() -> None:
+    xml = compile(doc(dated_sla("P5D")), "ec").bpmn["zm_ec__every__bd.bpmn"]
+    assert _when(ET.fromstring(xml)) == {
+        "bd_small_esc0_timer": ("timeDuration", "P6D"),
+        "bd_small_esc1_timer": ("timeDuration", "P4D"),
+        "bd_small_esc2_timer": ("timeDuration", "P1D"),
+        "bd_small_breach_timer": ("timeDuration", "P7DT4H"),
+    }
+
+
+def test_escalations_of_a_date_field_deadline_read_the_date() -> None:
+    xml = compile(doc(dated_sla({"field": "visit"})), "ec").bpmn["zm_ec__every__bd.bpmn"]
+    when = _when(ET.fromstring(xml))
+    assert {k: tag for k, (tag, _) in when.items()} == {
+        "bd_small_esc0_timer": "timeDate",
+        "bd_small_esc1_timer": "timeDate",
+        "bd_small_esc2_timer": "timeDuration",
+        "bd_small_breach_timer": "timeDate",
+    }
+    assert "parse(visit).plusSeconds(86400)" in when["bd_small_esc0_timer"][1]
+    assert "parse(visit).plusSeconds(-86400)" in when["bd_small_esc1_timer"][1]
+
+
+def test_a_reassign_drops_what_an_escalation_from_another_start_may_have_added() -> None:
+    """From the opening and from a date: which comes first isn't known, so it is dropped too."""
+    raw = dated_sla(
+        {"field": "visit"},
+        escalate=[
+            {"after": "P9D", "from": "created", "to": {"role": "cfo"}},
+            {"after": "P1D", "to": "next_level", "action": "reassign"},
+        ],
+    )
+    got = _timeouts(
+        ET.fromstring(compile(doc(raw), "ec").bpmn["zm_ec__every__bd.bpmn"]), "bd_small"
+    )
+    assert got["bd_small_esc1_del1"][1] == "${task.deleteCandidateGroup('role__cfo')}"
