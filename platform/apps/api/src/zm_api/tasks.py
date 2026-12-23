@@ -1363,10 +1363,14 @@ LABEL_CALLS = 8
 """How many `loopCounter` reads one task list sends to the engine at once (issue 218)."""
 
 
-def item_key(labels: list[str], value: Any, n: int) -> str:
-    """What a submission inside a for-each records as its item (issue 474): its label, or the row
-    itself where the label is only its place ("Row 2"). Two alike are told apart by their place in
-    this very list: once the list changes, neither is taken for the other."""
+def item_key(field: Mapping[str, Any], value: Any, n: int) -> str:
+    """What a submission inside a for-each records as its item (issue 474): an option's id (two may
+    share a label), a row's label, or the row itself where the label is only its place ("Row 2").
+    Two alike are told apart by their place in this very list: once the list changes, neither is
+    taken for the other."""
+    # labelled by its id, an option reads as it
+    options = [{"id": o["id"], "label": o["id"]} for o in field.get("options") or []]
+    labels = for_each_items({**field, "options": options}, value)
 
     def one(i: int) -> str:
         row = value[i] if isinstance(value, list) else None
@@ -1424,7 +1428,7 @@ async def _for_each_items(
             picked = values.get((case.id, field))
             labels = for_each_items(defs.get(field) or {}, picked)
             if 0 <= n < len(labels):
-                key = item_key(labels, picked, n)
+                key = item_key(defs.get(field) or {}, picked, n)
                 label = labels[n]
                 if item.id in in_order:
                     label = f"Item {n + 1} of {len(labels)}: {label}"
