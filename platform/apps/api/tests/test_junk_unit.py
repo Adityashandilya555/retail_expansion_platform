@@ -92,6 +92,13 @@ def test_reports_count_a_deleted_case_in_the_view_of_every_case_only() -> None:
     assert figure(facts) == 3
     assert figure(facts.only({"x"})) == 1
     assert figure(facts.kept(doc(archive={"in_kpis": False}))) == 1
+    # nor in the own view of someone who sees every case (a cut of None)
+    every = {"mine": None, "department": None}
+    shown = lambda view: kpis.answer(  # noqa: E731
+        doc() | {"kpi_scope": "switchable"}, kpi, facts, every, view, NOW
+    )[0]
+    assert [shown(v).value for v in ("client", "department", "mine")] == [3, 1, 1]
+    assert shown("mine").scope == "mine"
 
 
 def test_a_deleted_case_stays_in_its_month_in_every_time_zone() -> None:
