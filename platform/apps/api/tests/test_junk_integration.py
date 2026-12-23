@@ -110,7 +110,14 @@ def workflow(scope: str = "all", **controls: Any) -> dict[str, Any]:
                 }
             },
             "kpis": [
-                {"key": "done", "label": "Signed", "type": "count", "to": "legal", "flow": "launch"}
+                {
+                    "key": "done",
+                    "label": "Signed",
+                    "type": "count",
+                    "to": "legal",
+                    "flow": "launch",
+                    "scope": "client",
+                }
             ],
         }
     )
@@ -431,7 +438,7 @@ def test_a_deleted_case_leaves_one_line_and_nothing_else(world: World, bucket: B
     world.call("boss", "GET", f"/app/cases/{code}", 404)
     kpis._CACHE.clear()
     [done] = world.call("boss", "GET", "/app/kpis")
-    assert done["value"] == 1  # the report still counts it
+    assert done["value"] == 1  # the client's own view still counts it
     [[at]] = vault_sql("qsr", "select at from app.deleted_counts where stage = 'legal'")
     assert timedelta(0) <= datetime.now(UTC) - at < timedelta(minutes=20)
     world.detail(other)  # the case that picked it still opens
