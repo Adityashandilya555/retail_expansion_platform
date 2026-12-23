@@ -267,8 +267,9 @@ async def handle_connector(ctx: ClientContext, task: Mapping[str, Any]) -> str:
     after a crash only completes. While the client isn't live (#364) a connector that reaches
     another system never runs: `connectors.stand_in` answers in its place. Returns `ran`,
     `stood_in`, `resumed` (an earlier try had saved it), `sent_back` (to the step's `on_error`),
-    `refused` (an incident), `retry`, or `away`: the case moved meanwhile. Nothing is reported then,
-    as the engine has the task paused or gone; should it come back, no try was used up."""
+    `refused` (an incident), `retry`, or `away`: the case moved or was archived meanwhile. Nothing
+    is reported then, as the engine has the task paused or gone; a restore brings it back with every
+    try it had."""
     try:
         step, run = await connectors.load(ctx, task)
         it = step.integration
