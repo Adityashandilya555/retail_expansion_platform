@@ -15,7 +15,8 @@ import asyncio
 import json
 import os
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -472,6 +473,48 @@ def test_a_release_the_log_cant_keep_isnt_live_and_the_retry_is_checked_itself(
     assert live == 0
     assert (done.version, done.created) == (1, True)
     assert logged == [{"version": 1, "engine_check_skipped": "Still down"}]
+
+
+def test_a_retry_after_the_vault_failed_keeps_its_own_check_in_the_log(
+    clients: Clients, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 531: the first attempt's row (checked) is written, then its release isn't."""
+
+    class ThenFails:
+        def __init__(self, engine: Any) -> None:
+            self.engine = engine
+
+        @asynccontextmanager
+        async def begin(self) -> AsyncIterator[Any]:
+            async with self.engine.begin() as conn:
+                yield conn
+            raise OSError("the client's database is down")
+
+    async def skipped() -> str | None:
+        [row] = await platform_sql(
+            "select engine_check_skipped from platform.releases where client_id = :c",
+            c=clients.ids["qsr"],
+        )
+        return row["engine_check_skipped"]
+
+    async def go() -> list[str | None]:
+        async with Stack(clients) as stack:
+            ctx, platform = await stack.ctx("qsr"), stack.platform()
+            await seed_draft(ctx, "qsr")
+            with pytest.raises(ServiceUnavailable, match="publish again"):
+                fails: Any = ThenFails(platform)
+                await publish(ctx, fails, clients.owner)
+            assert vault_sql("qsr", "select count(*) from app.releases") == [(0,)]
+            seen = [await skipped()]
+            with monkeypatch.context() as down:
+                down.delenv("SANDBOX_OPERATON_URL", raising=False)
+                await publish(ctx, platform, clients.owner, without_sandbox="Launch is today")
+            seen.append(await skipped())
+            # live now: publishing it again doesn't rewrite how it went live
+            await publish(ctx, platform, clients.owner)
+            return [*seen, await skipped()]
+
+    assert asyncio.run(go()) == [None, "Launch is today", "Launch is today"]
 
 
 def test_concurrent_publishes_make_one_release(clients: Clients) -> None:
