@@ -640,8 +640,11 @@ PICKS = {
     "submissions": ("values",),
     "value_corrections": ("old", "new"),
     "task_delegations": ("values",),
+    "step_drafts": ("values",),
 }
 """Where another case keeps a picked case: its code, and a label with one of its values."""
+KEYS = {"step_drafts": "operaton_task_id"}
+"""The primary key of each of those tables that isn't `id`."""
 
 
 def _unlabel(value: Any, code: str) -> Any:
@@ -657,21 +660,22 @@ def _unlabel(value: Any, code: str) -> Any:
 
 async def _forget_picks(conn: AsyncConnection, code: str) -> None:
     for table, columns in PICKS.items():
+        key = KEYS.get(table, "id")
         for column in columns:
             rows = await conn.execute(
                 text(
-                    f'select id, "{column}" as v from app.{table} where jsonb_path_exists('
+                    f'select {key} as id, "{column}" as v from app.{table} where jsonb_path_exists('
                     f"\"{column}\", '$.** ? (@.id == $code)',"
                     " jsonb_build_object('code', cast(:code as text)))"
                     # held: an answer saved meanwhile is waited for and read, not overwritten
-                    " order by id for no key update"
+                    f" order by {key} for no key update"
                 ),
                 {"code": code},
             )
             for r in rows.all():
                 if (new := _unlabel(r.v, code)) != r.v:
                     await conn.execute(
-                        text(f'update app.{table} set "{column}" = :v where id = :i').bindparams(
+                        text(f'update app.{table} set "{column}" = :v where {key} = :i').bindparams(
                             bindparam("v", type_=JSONB)
                         ),
                         {"v": new, "i": r.id},
