@@ -151,6 +151,9 @@ def holder_of(
     stage = tasks.stage_of(workflow, step.key)
     at = departments([stage["department"]] if stage else [])
     deciding = named_by(workflow, flow, step.key)
+    if deciding is not None and step.holder is not None:
+        # its SLA may have given it to the person a field names, and nothing here says it did not
+        deciding = deciding | _escalation_fields(workflow, flow, step.key)
     if deciding is None or deciding & set(hidden):
         return Holder("hidden", at)
     levels = _levels(step.groups)
@@ -177,3 +180,16 @@ def of_case(
 ) -> list[Holder]:
     """The holders of a case's open steps, each different one once."""
     return list(dict.fromkeys(holder_of(workflow, flow, s, hidden, names) for s in steps))
+
+
+def _sla(workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str) -> Mapping[str, Any]:
+    """The step's SLA, an approval step's being its approval's; {} without one."""
+    step = approvals.step_of(workflow, key)
+    found = step.approval if step is not None else reassign._step_def(flow, key)
+    return (found or {}).get("sla") or {}
+
+
+def _escalation_fields(workflow: Mapping[str, Any], flow: Mapping[str, Any], key: str) -> set[str]:
+    """The person fields the step's SLA escalates it to."""
+    targets = [e["to"] for e in _sla(workflow, flow, key).get("escalate") or []]
+    return {t["from_field"] for t in targets if isinstance(t, Mapping) and "from_field" in t}
