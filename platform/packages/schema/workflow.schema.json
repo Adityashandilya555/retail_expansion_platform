@@ -5451,7 +5451,7 @@
         },
         "match": {
           "default": "normalised",
-          "description": "`normalised`: upper and lower case, spaces and punctuation don't count.",
+          "description": "`normalised`: upper and lower case, spaces and punctuation don't count, except that two\nnumbers next to each other stay apart (`CA 10-1` isn't `CA 101`).",
           "enum": [
             "exact",
             "normalised"

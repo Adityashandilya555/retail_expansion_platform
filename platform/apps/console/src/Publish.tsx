@@ -300,7 +300,7 @@ export function PublishDialog({
       );
       const people = done.moved?.people ? ` ${count(done.moved.people, "person", "people")} moved with the org changes.` : "";
       if (done.created) notifyInfo("Published", `Release v${done.version} is live.${people}`);
-      else notifyInfo("No new release", `Nothing changed since v${done.version}.`);
+      else notifyInfo("No new release", `v${done.version} stays live.`);
       if (done.warnings?.length) {
         setPublished({ version: done.version, created: done.created });
         setWarnings(done.warnings);
@@ -318,7 +318,7 @@ export function PublishDialog({
     return (
       <Modal opened={opened} onClose={close} title={published?.created === false ? "No new release" : `Published v${published?.version ?? next}`}>
         <Stack>
-          <Notice tone="warning" title={published?.created === false ? `Nothing changed since v${published.version}, but:` : "Published, with warnings"}>
+          <Notice tone="warning" title={published?.created === false ? `v${published.version} stays live` : "Published, with warnings"}>
             <List size="sm" aria-label="Publish warnings">
               {warnings.map((w) => (
                 <List.Item key={w}>{w}</List.Item>

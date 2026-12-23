@@ -38,6 +38,7 @@ def engine(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SANDBOX_OPERATON_URL", BASE)
     monkeypatch.setenv("SANDBOX_OPERATON_USER", "zm-sandbox")
     monkeypatch.setenv("SANDBOX_OPERATON_PASSWORD", "pw")
+    monkeypatch.setattr(sandbox, "_said", None)
 
 
 def release():  # noqa: ANN201
@@ -481,6 +482,7 @@ def test_a_sandbox_that_answers_is_available(engine: None) -> None:
     count = respx.get(f"{BASE}/deployment/count").respond(200, json={"count": 0})
     assert run(sandbox.unavailable()) is None
     assert count.calls.last.request.headers["authorization"]  # /engine answers without signing in
+    assert run(sandbox.unavailable()) is None and count.call_count == 1  # it holds for a while
 
 
 def test_the_publish_path_uses_a_short_timeout(engine: None) -> None:

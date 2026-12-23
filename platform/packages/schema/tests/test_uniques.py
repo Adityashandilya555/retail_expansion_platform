@@ -122,6 +122,11 @@ def test_case_spaces_and_punctuation_are_ignored_unless_exact() -> None:
     assert not same("CA-101", "ca 101", match="exact")
     assert not same("CA-101", "CA-102")
     assert same("कोड 1", "कोड-1") and not same("कि", "की")  # vowel signs are letters here
+    assert same("CA-101", "CA101") and same("CA-१०१", "ca 101")  # one number, in any script
+    # numbers next to each other stay apart, so two real addresses or codes never run together
+    assert not same("Shop 1, 12 MG Road", "Shop 11, 2 MG Road")
+    assert not same("CA-10-1", "CA-101") and same("CA-10-1", "ca 10/1")
+    assert not same("1.5", "15")
     assert same(5, 5.0) and not same(5, -5) and not same(1.5, 15)
     lookup = {"source": "s", "id": "7", "label": "A"}
     assert same(lookup, lookup | {"label": "B"}) and not same(lookup, lookup | {"id": "8"})

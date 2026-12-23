@@ -2,10 +2,16 @@
 the words people read, and the clashes an owner's decision holds for. The rest runs on a real
 database and engine (`test_uniques_integration`)."""
 
+import asyncio
 import uuid
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from zm_api import imports, rehearsal, uniques
+from zm_api.auth import RateLimit
+from zm_api.errors import TooManyRequests
 from zm_schema.uniques import Rule, fingerprint, rules_of
 
 WORKFLOW: dict[str, Any] = {
@@ -100,3 +106,25 @@ def test_only_a_changed_rule_is_checked_again_and_a_decision_is_for_what_was_see
     )
     assert two.seen == found(("MX-1", "x"), ("MX-2", "x")).seen
     assert two.seen != found(("MX-1", "x"), ("MX-2", "x"), ("MX-3", "x")).seen
+
+
+def test_a_person_cannot_probe_values_without_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check tells whether a value exists, in cases the person may not see too."""
+
+    async def nothing(*_: Any, **__: Any) -> list[uniques.UniqueClashOut]:
+        return []
+
+    monkeypatch.setattr(uniques, "check_form", nothing)
+    state = SimpleNamespace(unique_limit=RateLimit(2, 60.0))
+    request: Any = SimpleNamespace(app=SimpleNamespace(state=state))
+    ctx: Any = SimpleNamespace(client=SimpleNamespace(id="c"))
+    body = uniques.UniqueCheckIn(flow="f", values={"ca": "A1"})
+    asha, bob = uuid.uuid4(), uuid.uuid4()
+
+    def ask(uid: uuid.UUID) -> list[uniques.UniqueClashOut]:
+        return asyncio.run(uniques.check_unique(body, ctx, uid, request))
+
+    assert ask(asha) == ask(asha) == []
+    with pytest.raises(TooManyRequests):
+        ask(asha)
+    assert ask(bob) == []
