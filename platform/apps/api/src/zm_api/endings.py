@@ -22,6 +22,7 @@ Both hold the case's repair lock (`repair`), so a repair, a close and a delete n
 """
 
 import logging
+from collections import Counter
 from collections.abc import Mapping
 from typing import Any, Literal
 from uuid import UUID
@@ -70,7 +71,8 @@ class ClosePreviewOut(BaseModel):
     tasks: list[str]
     """The open steps that go."""
     cleanup: list[str]
-    """The finished stages whose clean-up steps would run first."""
+    """The finished stages whose clean-up steps would run first; one that finished more than once
+    says how often (`BD (2 times)`), as its steps run for each."""
     cleaning: bool
     """Clean-up steps run already: only skipping them ends the case now."""
     linked: int
@@ -154,17 +156,18 @@ async def _to_clean(
     ctx: ClientContext, case: tasks.Case, workflow: Mapping[str, Any]
 ) -> list[dict[str, Any]]:
     """The finished stages of this run that have clean-up steps, in flow order: what a compiled
-    close would undo. A stage that finished twice is cleaned up once."""
+    close would undo. One that a repair ran again is there once for each time it finished, as the
+    engine's own compensation counts it: what each run did is undone."""
     flow = next((f for f in workflow["flows"] if f["key"] == case.flow), {"stages": []})
     stages = [s for s in flow["stages"] if s.get("cleanup")]
     if not stages:
         return []
-    done = {
-        str(a.get("activityId", "")).removeprefix("call_")
+    runs = Counter(
+        a.get("activityId")
         for a in await ctx.operaton.history_activities(case.process_instance_id)
         if a.get("endTime") and not a.get("canceled")
-    }
-    return [s for s in stages if s["key"] in done]
+    )
+    return [s for s in stages for _ in range(runs[f"call_{s['key']}"])]
 
 
 # --- close ---------------------------------------------------------------------------------------
@@ -190,9 +193,10 @@ async def preview(ctx: ClientContext, actor: UUID, kind: Kind, code: str) -> Clo
         raise Conflict(ENDED) from None
     cleaning = _cleaning(tree) or (await _status(ctx, case)).startswith("closing")
     found = await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
+    clean = Counter(s["name"] for s in ([] if cleaning else await _to_clean(ctx, case, workflow)))
     return ClosePreviewOut(
         tasks=[t["name"] for t in found],
-        cleanup=[] if cleaning else [s["name"] for s in await _to_clean(ctx, case, workflow)],
+        cleanup=[name if n == 1 else f"{name} ({n} times)" for name, n in clean.items()],
         cleaning=cleaning,
         linked=linked,
     )

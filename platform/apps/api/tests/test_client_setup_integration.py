@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from zm_api import client_setup, people, secrets
+from zm_api.errors import ServiceUnavailable
 from zm_api.main import create_app
 from zm_api.publish import publish
 from zm_api.releases import cache_clear
@@ -484,6 +485,46 @@ def test_an_invite_made_while_confirming_is_left_alone(
     assert (kept, roles) == ("Asha of the client", 0)
     assert link == people._sha(str(links[0]).partition(".")[2])  # their link still works
     assert len(session.http.get(url).json()) == 1  # still there to dismiss
+
+
+@pytest.mark.parametrize("stage", ["live", "accepted", "rehearsal"])
+def test_a_confirmation_that_wasnt_saved_is_finished_by_the_next(
+    session: Session, shop: dict[str, Any], monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    """The person is in the client's database; the platform's commit then failed."""
+    if stage == "rehearsal":
+        [row] = sql("select secrets from platform.clients where id = :i", i=shop["id"])
+        box = {**secrets.unseal(bytes(row["secrets"])), people.TEST_PASSWORD: "a-test-password"}
+        sealed = secrets.seal(box)
+        sql("update platform.clients set secrets = :s where id = :i", s=sealed, i=shop["id"])
+    else:
+        go_live(session, shop)
+    session.call("propose_people", client_id=shop["id"], people=[person("asha", roles=["cfo"])])
+    url = f"/owner/clients/{shop['id']}/people-proposals"
+    [asha] = session.http.get(url).json()
+
+    async def lost(*args: Any, **kwargs: Any) -> Any:
+        await real(*args, **kwargs)
+        raise ServiceUnavailable("The database went away")
+
+    real = people.invite
+    with monkeypatch.context() as mp:
+        mp.setattr(people, "invite", lost)
+        assert session.http.post(f"{url}/{asha['id']}/confirm").status_code == 503
+    assert len(accounts()) == 1 and len(session.http.get(url).json()) == 1
+    if stage == "accepted":  # by the link that was emailed
+        vault_sql("qsr", "update app.users set status = 'active' where email = %s", asha["email"])
+    done = session.http.post(f"{url}/{asha['id']}/confirm")
+    assert done.status_code == 201, done.text
+    said = done.json()
+    assert (said["email"], said["roles"]) == (asha["email"], ["cfo"])
+    assert [m["department"] for m in said["memberships"]] == ["bd"]
+    assert (said["invite_path"] is not None) == (stage == "live")
+    if stage == "live":  # the link it answers is the one that works
+        tokens = vault_sql("qsr", "select token_hash from app.invites")
+        raw = said["invite_path"].removeprefix("/invite/").partition(".")[2]
+        assert (people._sha(raw),) in tokens
+    assert len(accounts()) == 1 and session.http.get(url).json() == []
 
 
 def test_a_full_list_of_people_still_takes_corrections(
