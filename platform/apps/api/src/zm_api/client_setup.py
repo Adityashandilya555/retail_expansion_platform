@@ -890,6 +890,11 @@ async def confirm_person(
     release (422). A failure leaves the proposal waiting, and confirming again finishes it: the
     account has the proposal's id, so one that an earlier try saved is known, with a new link."""
     async with _platform(request).begin() as conn:
+        # Release waits until this is over, so a test user made here is one it removes; or it began
+        # first, and nobody is added
+        await conn.execute(
+            text("select 1 from platform.clients where id = :id for share"), {"id": client_id}
+        )
         payload = await _take(conn, "person", proposal_id, client_id)
         row = await get_client(conn, "id", client_id)
         if row is None:
