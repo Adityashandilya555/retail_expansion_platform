@@ -57,7 +57,7 @@ def workflow() -> dict[str, Any]:
     bd = {"department": "bd", "level": 1}
     zones = [{"id": "west", "label": "West"}, {"id": "east", "label": "East"}]
     doc: dict[str, Any] = {
-        "schema_version": 6,
+        "schema_version": 7,
         "org": {
             "departments": [
                 {"key": "bd", "name": "BD", "levels": levels("Exec", "Head")},

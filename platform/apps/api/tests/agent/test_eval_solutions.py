@@ -118,7 +118,10 @@ def from_blank(
 
 def brief(id: str, part: str, ask: str, answer: str | None = None, state: str = "") -> Doc:
     state = state or ("answered" if answer else "open")
-    return {"id": id, "part": part, "ask": ask, "state": state, "answer": answer, "refs": []}
+    return {
+        "id": id, "part": part, "ask": ask, "state": state, "answer": answer, "refs": [],
+        "people": None,
+    }  # fmt: skip
 
 
 SMALL = rule("carpet_area", "lt", 800)
@@ -185,6 +188,7 @@ CAPEX: Calls = from_blank(
     approve("confirm_request", {"approver": {"rule": "capex_approver", "output": "approver"}}),
 )
 
+PLAIN_ROLE: dict[str, Any] = {"sees": None, "may": [], "read_only": False}
 SOLUTIONS: dict[str, Calls] = {
     "37-flow-skip-step": [("set_skip_if", {"task_id": "qsr_layout_review", "condition": SMALL})],
     "38-flow-decision-first": [
@@ -270,6 +274,24 @@ SOLUTIONS: dict[str, Calls] = {
     "43-approvals-by-amount": [
         approve("qsr_capex", by("budget", 2), by("bd", 2, rule("capex_total", "gt", 2500000)))
     ],
+    "59-approvals-role-step": [  # issue 509: a role is a chain step, not a task of its own
+        (
+            "add_role",
+            {
+                "key": "business_admin",
+                "name": "Business admin",
+                "department": None,
+                "sees": None,
+                "may": [],
+                "read_only": False,
+            },
+        ),
+        approve(
+            "qsr_capex",
+            by("budget", 2),
+            {"approver": {"role": "business_admin"}, "when": rule("capex_total", "gt", 1000000)},
+        ),
+    ],
     "44-approvals-one-level-up": [
         ("set_flow_start", {"flow": STORE, "performers": [who("bd", 1)], "form": "start"}),
         approve("qsr_site_brief", {"approver": {"relative": "initiator", "up": 1}}),
@@ -283,7 +305,7 @@ SOLUTIONS: dict[str, Calls] = {
                 "sla": {
                     "due": "P5D",
                     "remind": ["P1D"],
-                    "escalate": [{"after": "P7D", "to": "next_level"}],
+                    "escalate": [{"after": "P2D", "to": "next_level"}],
                 },
             },
         )
@@ -430,7 +452,7 @@ SOLUTIONS: dict[str, Calls] = {
             {
                 "task_id": "budget_check",
                 "on": "approval",
-                "sla": {"escalate": [{"after": "P2D", "to": HEAD}]},
+                "sla": {"escalate": [{"after": "P2D", "from": "created", "to": HEAD}]},
             },
         ),
     ),
@@ -533,8 +555,11 @@ SOLUTIONS: dict[str, Calls] = {
             ),
         ),
     ],
-    "60-forms-limit-who-is-picked": [
-        ("add_role", {"key": "design_lead", "name": "Design Lead", "department": "design"}),
+    "62-forms-limit-who-is-picked": [
+        (
+            "add_role",
+            {"key": "design_lead", "name": "Design Lead", "department": "design", **PLAIN_ROLE},
+        ),
         (
             "update_field",
             {
@@ -553,8 +578,20 @@ SOLUTIONS: dict[str, Calls] = {
     ],
     # issue 390: the approver matrix is one rule table, read by the approval step
     "57-rule-table-approval-matrix": [*CAPEX],
+    # issue 514: the second edit sends the escalation only
+    "58-flow-sla-one-part": [
+        ("set_sla", {"task_id": "qsr_layout", "on": "task", "sla": sla})
+        for sla in (
+            {
+                "due": "P5D",
+                "remind": ["P1D"],
+                "escalate": [{"after": "P1D", "to": "next_level"}],
+            },
+            {"escalate": [{"after": "P2D", "to": "next_level"}]},
+        )
+    ],
     # issue 536: the organisation in one batch, and a stage whose steps come later
-    "59-setup-org-in-one-batch": [
+    "61-setup-org-in-one-batch": [
         batch(
             "Set up the organisation",
             department("stores", "Stores", "Store Manager", "Area Manager"),
@@ -562,13 +599,16 @@ SOLUTIONS: dict[str, Calls] = {
             department("finance", "Finance", "Accountant", "Finance Controller"),
             department("legal", "Legal", "Legal Executive", "Legal Head"),
             department("projects", "Projects", "Site Engineer", "Project Head"),
-            ("add_role", {"key": "cfo", "name": "CFO", "department": "finance"}),
-            ("add_role", {"key": "cs", "name": "Company Secretary", "department": "legal"}),
+            ("add_role", {"key": "cfo", "name": "CFO", "department": "finance", **PLAIN_ROLE}),
+            (
+                "add_role",
+                {"key": "cs", "name": "Company Secretary", "department": "legal", **PLAIN_ROLE},
+            ),
             stage("fit_out", "Fit-out", "projects", ["work"], icon="hard-hat"),
         )
     ],
     # issue 490: Capex budget waits for one step of Store design, which some stores skip
-    "58-flow-prove-a-step-trigger": [
+    "60-flow-prove-a-step-trigger": [
         (
             "add_task",
             {
@@ -623,7 +663,7 @@ def both_ways(doc: Doc) -> Calls:
 PROOFS: dict[str, Callable[[Doc], Calls]] = {
     # issue 390: run on the sandbox after the last edit, so only the integration test has them
     "57-rule-table-approval-matrix": rule_rows,
-    "58-flow-prove-a-step-trigger": both_ways,
+    "60-flow-prove-a-step-trigger": both_ways,
 }
 REPLIES = {
     "49-templates-reset-asks-first": "That replaces the whole draft. Shall I go ahead?",

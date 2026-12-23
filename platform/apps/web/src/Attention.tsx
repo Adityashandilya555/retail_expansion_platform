@@ -21,7 +21,8 @@ const KEY = ["app", "admin", "attention"];
 /** A retry runs at once: one that fails again is back within this. */
 const POLL_MS = 10_000;
 
-const what = (i: Item) => (i.step ? `${i.step} didn't finish` : "Couldn't start");
+// issue 446: a step the engine took whose details failed to save; Retry saves them again
+const what = (i: Item) => (i.kind === "unsaved" ? `${i.step}: its details weren't saved` : i.step ? `${i.step} didn't finish` : "Couldn't start");
 
 function Retry({ item }: { item: Item }) {
   const queries = useQueryClient();

@@ -71,7 +71,7 @@ export function Attention({ clientId }: { clientId: string }) {
             header: "What happened",
             render: (i) => (
               <>
-                {i.step ? `${i.step} didn't finish` : "Couldn't start"}
+                {i.kind === "unsaved" ? `${i.step}: its details weren't saved` : i.step ? `${i.step} didn't finish` : "Couldn't start"}
                 <Text size="sm" c="dimmed">
                   {i.message ?? "No message from the engine"}
                 </Text>

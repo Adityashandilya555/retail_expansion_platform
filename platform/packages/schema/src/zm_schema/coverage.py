@@ -81,6 +81,7 @@ RULES: dict[str, Rule] = {
     "list_sources": Rule(3, "Lists that don't exist", "publish"),
     "approver_holder": Rule(4, "Approvals that may reach nobody", "publish"),
     "condition_matrix": Rule(4, "Conditions a rule table should hold"),
+    "repair_by": Rule(4, "Flows only platform owners can repair"),
     "deadline_nobody": Rule(5, "Deadlines that escalate to nobody", "release"),
     "flow_list_page": Rule(6, "Flows nobody can list", "publish"),
     "flow_case_page": Rule(6, "Cases nobody can open", "publish"),
@@ -200,6 +201,7 @@ def coverage(doc: WorkflowV1 | Doc, proved: Collection[str] | None = None) -> li
         *_home_hero(doc),
         *_central_objects(doc),
         *_flow_statuses(doc),
+        *_repair_by(doc),
         *_list_sources(doc),
         *_empty_stages(doc),
         *_holders(doc),
@@ -445,6 +447,23 @@ def _flow_statuses(doc: Doc) -> Iterator[Gap]:
                 path,
                 f"flow '{key}' has statuses but nothing sets them",
                 "set_sets_status",
+            )
+
+
+def _repair_by(doc: Doc) -> Iterator[Gap]:
+    """`repair_by` (#511): a flow that names nobody who may repair its cases (move one to a stage,
+    skip a stage, reopen it) leaves that to platform owners, through the console. No department
+    name stands in for it."""
+    for fi, flow in _flows(doc):
+        if flow.get("repair_by") is None:
+            yield Gap(
+                "repair_by",
+                "warning",
+                join("flows", fi),
+                f"nobody in the client may move, skip or reopen a case of flow '{flow.get('key')}':"
+                " only platform owners can, from the console. Name a department level or a role"
+                " in repair_by if someone should",
+                "set_flow_policy",
             )
 
 

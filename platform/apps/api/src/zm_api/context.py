@@ -6,8 +6,9 @@ simply don't exist there (404). Tokens are issued by `zm_api.auth` (#22): HS256 
 `JWT_SECRET`, claims `{sub, kind: "client" | "owner", client, exp}`. A missing or invalid token is
 401; a valid token of the wrong kind (owner on `/app`, client on `/owner`) is 403.
 
-A third kind, `preview` (#42), is an owner looking at a client's draft as one role: `{sub: the
-owner, kind: "preview", client, as: {department, level}, label, exp}`, 15 minutes. It passes
+A third kind, `preview` (#42), is an owner looking at a client's draft as one persona: `{sub: the
+owner, kind: "preview", client, as: {memberships, roles}, label, exp}`, 15 minutes (a token made
+before #528 has `as: {department, level}`, still read as that one membership). It passes
 only on the reads in `PREVIEW_ROUTES` (by route template and method), which answer it from the
 draft and fixtures; every other route is 403, so a new `/app` route is closed to previews until
 it is added there, and a preview never reads a client's real cases or people.
@@ -122,24 +123,56 @@ class ClientContext:
 
 
 @dataclass(frozen=True)
-class Preview:
-    """The role a preview token (#42) looks at the draft as."""
+class Seat:
+    """One department level a preview persona holds, as a person's membership."""
 
     department: str
     level: int
+    region: str | None = None
+    """The membership's region (issue 256): a key of the release's `org.regions`."""
+
+
+@dataclass(frozen=True)
+class Preview:
+    """Who a preview token (#42) looks at the draft as: a set of department levels and roles, as
+    a person can hold (#528). None of either: nobody can be previewed as that."""
+
+    seats: tuple[Seat, ...]
+    """The department levels held, one per department, the first the persona's home."""
     label: str
-    """e.g. "Legal L1": the role's name for the shell's banner."""
+    """e.g. "Legal L1": the persona's name for the shell's banner."""
+    roles: tuple[str, ...] = ()
+    """Keys of the release's `org.roles` the persona holds."""
     seed: int = 0
     """The mock data's seed (S3-42)."""
     live: bool = False
     """Show the active release instead of the draft, over the same mock data (S3-42)."""
     initiator: bool = False
     """"Initiator only" (S3-42): someone who only starts cases and follows the ones they started;
-    `department` and `level` become the first flow's starter group (`zm_api.preview`)."""
-    region: str | None = None
-    """The membership's region (issue 256): a key of the release's `org.regions`."""
-    role: str | None = None
-    """A key of the release's `org.roles` the persona holds; none: they hold no role."""
+    `seats` become the first flow's starter group (`zm_api.preview`)."""
+
+    @classmethod
+    def of(
+        cls,
+        department: str,
+        level: int,
+        label: str = "",
+        *,
+        region: str | None = None,
+        role: str | None = None,
+    ) -> "Preview":
+        """One department level, maybe in a region and holding one role: a persona before #528."""
+        return cls((Seat(department, level, region),), label, (role,) if role else ())
+
+    @property
+    def levels(self) -> dict[str, int]:
+        """Department → the persona's level in it."""
+        return {s.department: s.level for s in self.seats}
+
+    @property
+    def top(self) -> int:
+        """The persona's highest level; 0 with none."""
+        return max((s.level for s in self.seats), default=0)
 
 
 @dataclass(frozen=True)
@@ -352,47 +385,95 @@ def user_id(request: Request) -> UUID:
 
 
 def viewer(request: Request) -> UUID | Preview:
-    """Who a read is for: the signed-in user, or the role a preview token looks as."""
+    """Who a read is for: the signed-in user, or the persona a preview token looks as."""
     claims = _claims(request, "client")
     if claims["kind"] != "preview":
         return user_id(request)
-    role, label = claims.get("as"), claims.get("label")
-    if (
-        not isinstance(role, dict)
-        or not isinstance(role.get("department"), str)
-        or type(role.get("level")) is not int
-        or not isinstance(label, str)
-    ):
+    label = claims.get("label")
+    found = token_persona(claims.get("as"))
+    if found is None or not isinstance(label, str):
         raise Unauthorized()
-    return _studio(request, Preview(role["department"], role["level"], label))
+    return _studio(request, replace(found, label=label))
+
+
+def token_persona(claim: object) -> Preview | None:
+    """A preview token's `as`: `{memberships: [{department, level, region}], roles}` (#528), or
+    one `{department, level}` as tokens made before it; None when malformed."""
+    if not isinstance(claim, dict):
+        return None
+    if "memberships" not in claim:
+        claim = {"memberships": [claim], "roles": []}
+    held, roles = claim.get("memberships"), claim.get("roles", [])
+    if not isinstance(held, list) or not isinstance(roles, list):
+        return None
+    seats = []
+    for m in held:
+        if (
+            not isinstance(m, dict)
+            or not isinstance(m.get("department"), str)
+            or type(m.get("level")) is not int
+            or not isinstance(m.get("region"), str | None)
+        ):
+            return None
+        seats.append(Seat(m["department"], m["level"], m.get("region")))
+    if not all(isinstance(r, str) for r in roles) or not (seats or roles):
+        return None
+    return Preview(tuple(seats), "", tuple(roles))
+
+
+def persona_claim(who: Preview) -> dict[str, Any]:
+    """`who` as a preview token's `as` (`token_persona` reads it back)."""
+    return {
+        "memberships": [
+            {"department": s.department, "level": s.level, "region": s.region} for s in who.seats
+        ],
+        "roles": list(who.roles),
+    }
 
 
 PREVIEW_HEADERS = ("X-Preview-As", "X-Preview-Seed", "X-Preview-Release")
 """What the preview studio (S3-42) switches a preview by, on any read."""
-PREVIEW_AS = re.compile(
-    r"^(?:(initiator)|([a-z][a-z0-9_]{0,39}):([1-9][0-9]?)"
-    r"(?:@([a-z][a-z0-9]{0,29}))?(?:\+([a-z][a-z0-9_]{0,39}))?)$"
+_SEAT = re.compile(r"^([a-z][a-z0-9_]{0,39}):([1-9][0-9]?)(?:@([a-z][a-z0-9]{0,29}))?$")
+_ROLE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+MAX_SEATS = 20
+"""The most department levels or roles one persona key names."""
+PERSONA_FORMAT = (
+    "`initiator`, or department levels and roles: `<department>:<level>[@<region>]`, more after"
+    " `,`, then `+<role>` for each role held, e.g. `legal:3,design:3+bd_admin` or `+cfo`"
 )
-"""`X-Preview-As`: `initiator`, or a department key and a level, then a region (`@west`) and a
-role (`+cfo`) when the persona has them, e.g. `legal:2@west+legal_head`."""
+
+
+def parse_persona(asked: str) -> Preview | None:
+    """An `X-Preview-As` key (`zm_api.preview.key` writes them; #528 added several department
+    levels and roles): `initiator`, `legal:2@west+legal_head`, `legal:3,design:3`, `+cfo`. None
+    when malformed; the label is the bare key, `zm_api.preview.persona` names it."""
+    if asked == "initiator":
+        return Preview((), "Initiator only", initiator=True)
+    held, *roles = asked.split("+")
+    parts = held.split(",") if held else []
+    if not (parts or roles) or len(parts) > MAX_SEATS or len(roles) > MAX_SEATS:
+        return None
+    seats = []
+    for part in parts:
+        match = _SEAT.match(part)
+        if match is None:
+            return None
+        seats.append(Seat(match[1], int(match[2]), match[3]))
+    if not all(_ROLE.match(r) for r in roles):
+        return None
+    return Preview(tuple(seats), asked, tuple(roles))
 
 
 def _studio(request: Request, default: Preview) -> Preview:
-    """The token's role, switched by the preview studio's headers (S3-42); 422 when malformed.
-    The persona is checked against the release by `zm_api.preview`."""
+    """The token's persona, switched by the preview studio's headers (S3-42); 422 when
+    malformed. The persona is checked against the release by `zm_api.preview`."""
     found = default
     asked = request.headers.get("x-preview-as")
     if asked:
-        match = PREVIEW_AS.match(asked)
-        if match is None:
-            raise UnprocessableContent(
-                "X-Preview-As is `initiator` or `<department>:<level>[@<region>][+<role>]`"
-            )
-        if match[1]:
-            found = replace(found, initiator=True)
-        else:
-            label = f"{match[2]} L{match[3]}"
-            found = Preview(match[2], int(match[3]), label, region=match[4], role=match[5])
+        parsed = parse_persona(asked)
+        if parsed is None:
+            raise UnprocessableContent(f"X-Preview-As is {PERSONA_FORMAT}")
+        found = replace(found, initiator=True) if parsed.initiator else parsed
     seed = request.headers.get("x-preview-seed", "0")
     if not seed.isdigit() or len(seed) > 6:
         raise UnprocessableContent("X-Preview-Seed is a number from 0 to 999999")
