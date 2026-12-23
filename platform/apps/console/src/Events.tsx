@@ -122,7 +122,7 @@ export function Events({ clientId }: { clientId: string }) {
   });
   if (events.data?.length === 0) return null; // the live release has no events
   return (
-    <Stack gap="sm">
+    <Stack gap="sm" id="events" tabIndex={-1}>
       <Title order={2} size="h3">
         Events from outside
       </Title>

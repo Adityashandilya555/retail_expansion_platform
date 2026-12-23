@@ -56,3 +56,30 @@ test("no connector steps, no section", async () => {
   await waitFor(() => expect(fetched).toHaveBeenCalled());
   await waitFor(() => expect(screen.queryByText("Connections")).toBeNull());
 });
+
+test("issue 533: the owner tests a connection, and sees what came of the last test", async () => {
+  let test: unknown = null;
+  let answer = json({ at: "2026-12-22T10:00:00Z", ok: false, said: "answered 401: check the secret" });
+  const asked: string[] = [];
+  const fetched = vi.fn(async (r: Request) => {
+    if (r.method !== "POST") return json([{ ...BOOKS, test }, ERP]);
+    asked.push(new URL(r.url).pathname);
+    test = await answer.clone().json();
+    return answer;
+  });
+  vi.stubGlobal("fetch", fetched);
+  renderWithZm(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <Connections clientId={CLIENT} />
+    </QueryClientProvider>,
+  );
+  const user = userEvent.setup();
+  expect(await screen.findByText("Not tested")).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Test erp" })).toBeNull(); // nothing to test yet
+  await user.click(screen.getByRole("button", { name: "Test books" }));
+  expect(await screen.findByText(/^Failed: answered 401: check the secret \(/)).toBeDefined();
+  answer = json({ at: "2026-12-22T10:05:00Z", ok: true, said: "answered 405" });
+  await user.click(screen.getByRole("button", { name: "Test books" }));
+  expect(await screen.findByText(/^Works: answered 405 \(/)).toBeDefined();
+  expect(asked).toEqual(Array(2).fill(`/owner/clients/${CLIENT}/connections/books/test`));
+});

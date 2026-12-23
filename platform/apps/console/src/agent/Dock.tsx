@@ -191,7 +191,7 @@ export function Dock({
   const ids = { invalid: useId(), turning: useId(), unchecked: useId(), assistant: useId() };
 
   const add = (entry: Entry) => setChat((c) => ({ ...c, open: false, entries: [...c.entries, entry] }));
-  const refresh = () => Promise.all(["changes", "validate", "draft", "diff"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
+  const refresh = () => Promise.all(["changes", "validate", "draft", "diff", "checks"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
   const read = async (id: string): Promise<{ chat: Chat; running: boolean }> => {
     const conversation = { params: { path: { client_id: clientId, conversation_id: id } } };
     const { data: stored, error, response } = await api.GET("/owner/clients/{client_id}/agent/conversations/{conversation_id}", conversation);

@@ -1,3 +1,4 @@
+import logging
 import os
 from urllib.parse import urlsplit
 
@@ -79,9 +80,14 @@ def log_level() -> str:
 
 def sandbox_operaton() -> tuple[str, tuple[str, str]] | None:
     """`SANDBOX_OPERATON_URL` (its engine-rest base), `SANDBOX_OPERATON_USER` and
-    `SANDBOX_OPERATON_PASSWORD`: the shared engine drafts are tried on (#226); None while the URL
-    isn't set."""
-    url = os.environ.get("SANDBOX_OPERATON_URL")
-    if not url:
-        return None
-    return url, (_required("SANDBOX_OPERATON_USER"), _required("SANDBOX_OPERATON_PASSWORD"))
+    `SANDBOX_OPERATON_PASSWORD`: the shared engine drafts are tried on (#226); None while any of
+    them isn't set, which `next_steps` and Publish then report (#531). Owners read that it isn't
+    set up; the log names what a half-set one lacks."""
+    found = {n: os.environ.get(f"SANDBOX_OPERATON_{n}") for n in ("URL", "USER", "PASSWORD")}
+    url, user, password = found.values()
+    if url and user and password:
+        return url, (user, password)
+    if any(found.values()):
+        missing = ", ".join(f"SANDBOX_OPERATON_{n}" for n, v in found.items() if not v)
+        logging.getLogger(__name__).warning("sandbox: not used, %s isn't set", missing)
+    return None

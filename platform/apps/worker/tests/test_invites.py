@@ -51,6 +51,7 @@ class FakeDb:
 
     def __init__(self, rows: list[SimpleNamespace]) -> None:
         self.rows = rows
+        self.ran: list[tuple[str, dict]] = []
 
     def connect(self) -> "FakeDb":
         return self
@@ -63,8 +64,54 @@ class FakeDb:
     async def __aexit__(self, *_: object) -> None:
         return None
 
-    async def execute(self, *_: object) -> SimpleNamespace:
+    async def execute(self, sql: object, params: dict | None = None) -> SimpleNamespace:
+        self.ran.append((str(sql), params or {}))
         return SimpleNamespace(all=lambda: self.rows)
+
+    def errors(self) -> dict[object, str]:
+        """Invite id -> why it wasn't sent, as recorded (#472)."""
+        return {p["id"]: p["why"] for sql, p in self.ran if "set send_error" in sql}
+
+
+def test_the_worker_records_which_mail_settings_are_missing(
+    configured: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = FakeDb([])
+    asyncio.run(invites.report(SimpleNamespace(db=db)))
+    monkeypatch.delenv("RESEND_API_KEY")
+    monkeypatch.setenv("EMAIL_FROM", "")
+    asyncio.run(invites.report(SimpleNamespace(db=db)))
+    assert [p for sql, p in db.ran if "app.mail_state" in sql] == [
+        {"missing": []},
+        {"missing": ["RESEND_API_KEY", "EMAIL_FROM"]},
+    ]
+
+
+def test_a_vault_that_cant_be_told_doesnt_stop_the_pass(caplog: pytest.LogCaptureFixture) -> None:
+    """Review of #588: it is a notice, and a client's whole pass ran after it."""
+
+    def begin() -> None:
+        raise OSError("no such table")
+
+    ctx = SimpleNamespace(db=SimpleNamespace(begin=begin), client=SimpleNamespace(slug="pilot"))
+    asyncio.run(invites.report(ctx))
+    assert [r.getMessage() for r in caplog.records] == ["couldn't say whether email is set up"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "why"),
+    [
+        (httpx.Response(401, json={"message": "API key is invalid"}), "401: API key is invalid"),
+        (httpx.Response(502, text="<html>"), "502"),
+        (httpx.Response(422, json=["odd"]), "422"),
+    ],
+)
+def test_why_a_mail_was_not_sent(answer: httpx.Response, why: str) -> None:
+    refused = httpx.HTTPStatusError(
+        "x", request=httpx.Request("POST", "https://r"), response=answer
+    )
+    assert invites.why(refused) == f"The mail service answered {why}"
+    assert invites.why(httpx.ReadTimeout("x")) == "The mail service didn't answer (ReadTimeout)"
 
 
 def test_an_invite_sealed_under_another_key_is_unsent_and_the_others_still_go(
@@ -93,12 +140,15 @@ def test_an_invite_sealed_under_another_key_is_unsent_and_the_others_still_go(
         sent.append(json.loads(request.content))
         return httpx.Response(200, json={"id": "e1"})
 
+    db = FakeDb(rows)
+
     async def go() -> Counter[str]:
         async with httpx.AsyncClient(transport=httpx.MockTransport(resend)) as mail:
-            return await invites.send(SimpleNamespace(db=FakeDb(rows), client=who), mail)
+            return await invites.send(SimpleNamespace(db=db, client=who), mail)
 
     with caplog.at_level(logging.WARNING, logger="zm_worker"):
         assert asyncio.run(go()) == Counter(unsent=1, sent=1)
     assert [m["to"] for m in sent] == [["ben@pilot.test"]]
     assert "pilot.new-secret" in sent[0]["text"]
+    assert db.errors() == {rows[0].id: "The link can't be read any more: invite them again"}
     assert "invite token can't be unsealed" in caplog.text and "secret" not in caplog.text

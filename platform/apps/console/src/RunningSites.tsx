@@ -10,6 +10,7 @@ import type { components } from "@zm/api-client";
 import { Notice, notifyError, notifyInfo, RepairDialog, StatusPill } from "@zm/ui";
 import { useState } from "react";
 import { CHANGED, ReleaseChange } from "./ReleaseChange";
+import { CloseSite } from "./CloseSite";
 import { invalidateSites, RepairSite } from "./RepairSite";
 import { api, must } from "./session";
 import { CASES, cap, useCaseNouns, type CaseNouns } from "./nouns";
@@ -193,6 +194,8 @@ function RepairByCode({ clientId }: { clientId: string }) {
     <Group align="flex-end" gap="xs">
       <TextInput label="Case code" placeholder="MX-0001" value={code} onChange={(e) => setCode(e.currentTarget.value)} />
       <RepairSite key={shown} clientId={clientId} code={shown} label="Repair a case by code" disabled={shown === ""} />
+      {/* issue 526: whatever the flow offers, an owner can end it */}
+      <CloseSite key={`close ${shown}`} clientId={clientId} code={shown} disabled={shown === ""} />
     </Group>
   );
 }

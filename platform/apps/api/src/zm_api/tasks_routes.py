@@ -5,10 +5,21 @@ from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import Header, Response
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import Header, Query, Response
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from zm_api import approvals, delegation, preview, reassign, releases, step_drafts, tasks
+from zm_api import (
+    approvals,
+    corrections,
+    delegation,
+    preview,
+    reassign,
+    releases,
+    step_drafts,
+    tasks,
+    uniques,
+)
+from zm_api import missing_details as missing
 from zm_api import scope as case_scope
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 from zm_api.errors import BadRequest
@@ -104,6 +115,19 @@ class ApprovalOut(_Model):
     send_back_targets: list[SendBackTargetOut]
 
 
+class ClashOut(_Model):
+    """A unique value of this case (issue 481) another case held first, on a rule that warns."""
+
+    label: str
+    """The rule's name, e.g. "CA code"."""
+    message: str
+    """Names the other case only when the user may see it."""
+    accepted_by: str | None = None
+    accepted_reason: str | None = None
+    accepted_at: datetime | None = None
+    """Null: whoever approves this step must accept it, with a reason."""
+
+
 class TaskDetail(_Model):
     task: TaskItem
     case: CaseOut
@@ -127,6 +151,8 @@ class TaskDetail(_Model):
     rows the case recorded for that field, when the user may see it."""
     approval: ApprovalOut | None = None
     """Only on an approval step (#52)."""
+    clashes: list[ClashOut] = []
+    """On an approval step only: approving needs `clash_reason` while one isn't accepted."""
     delegation: "DelegationOut | None" = None
     """The colleague asked about this step and their answers, for whoever asked or was asked
     (S3-34); the form is prefilled from the answers."""
@@ -146,6 +172,10 @@ class SubmitIn(_Model):
     reason: str | None = None
     """A rejection's reason id, when the approval lists reasons (#52): required then, and only
     with `reject`."""
+    clash_reason: Annotated[
+        str | None, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
+    ] = None
+    """Why another case may hold the same value too (issue 481): to approve a case with a clash."""
     draft_version: int | None = None
     """The version of the step's draft the form shows, 0 without one (issue 478): 409
     `draft_changed` when newer answers were saved since. Left out: not compared."""
@@ -235,10 +265,14 @@ class PersonOut(_Model):
 
 class PeopleOut(_Model):
     department: str | None
-    """The name of the department whose active members may be picked; null when anyone active
-    may. With `people` empty, nobody there can be picked yet."""
+    """Whose active members may be picked, by name: a department, or each department and role
+    the field lists ("Design or CFO"); null when anyone active may, or by region alone. With
+    `people` empty, nobody there can be picked yet."""
     people: list[PersonOut]
     """By name."""
+    waits_for: str | None = None
+    """The label of the field that says the case's region, while it is empty and the list needs
+    it: people limited to the case's region are left out until it is filled."""
 
 
 def _task(item: tasks.TaskItem) -> TaskItem:
@@ -317,6 +351,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         view = await tasks.open_task(ctx, uid, task_id)  # 404 outside the user's scope (#56)
     # issue 446: an earlier step's values aren't written yet: the step waits for them
     saving = made_up is None and view.editable and await tasks.unsaved(ctx, view.case.id, task_id)
+    editable = view.editable and not saving
     # the task's release's rules and the active one's (#56), read once with the task
     hidden = (
         view.hidden
@@ -374,18 +409,31 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
             reasons=[ReasonOut(**r) for r in step.reasons],
             send_back_targets=[SendBackTargetOut(**t) for t in step.targets()],
         )
+    clashes = []
+    if step is not None and made_up is None and view.unique and isinstance(uid, UUID):
+        clashes = [
+            ClashOut(
+                label=c.label,
+                message=c.message,
+                accepted_by=c.accepted_by,
+                accepted_reason=c.accepted_reason,
+                accepted_at=c.accepted_at,
+            )
+            for c in await uniques.clashes_for(ctx, uid, view.unique, view.case.id)
+        ]
     return TaskDetail(
         task=_task(view.item),
         case=CaseOut(**view.case.__dict__),
-        editable=view.editable and not saving,
+        editable=editable,
         read_only_reason=tasks.UNSAVED if saving else view.read_only_reason,
-        form=FormOut(**view.form),
+        form=FormOut(**(uniques.marked(view.form, view.unique) if editable else view.form)),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),
         show_types=tasks.field_types(view.release.workflow, fields),
         show_units=tasks.field_units(view.release.workflow, fields),
         prefill=prefill,
         approval=approval,
+        clashes=clashes,
         delegation=_delegation_out(asked, view, prefill) if asked is not None else None,
         draft=_draft_out(draft) if draft is not None else None,
         saving=saving,
@@ -411,21 +459,34 @@ async def people_to_pick(
     uid: UserId,
     task_id: str | None = None,
     flow: str | None = None,
+    missing_details: UUID | None = None,
+    case_code: str | None = None,
+    typed: Annotated[list[str] | None, Query()] = None,
 ) -> PeopleOut:
     """Who may be picked for a `user` field, by name: on an open task the user may submit
-    (`task_id`, by the task's own release) or on the start form of a flow they may start
-    (`flow`); send exactly one. The active members of the department of the earliest stage, in
-    the flow's order, that holds a step the field assigns, or anyone active when it assigns none.
+    (`task_id`, by the task's own release), on the start form of a flow they may start (`flow`),
+    in a request for missing details asked of them (`missing_details`), or as a correction of a
+    case's value they may correct (`case_code`); send exactly one. Those the field's `pick_from`
+    names; without one the active members of the department of the earliest stage, in the flow's
+    order, that holds a step the field assigns, or anyone active when it assigns none.
+    `typed` (`<field>:<value>`, repeated) is what the form holds now of the fields that say the
+    case's region: a region field's option (empty when cleared), or a lookup's pick.
     Any other task, flow or field: 404."""
-    if task_id is not None and flow is None:
-        found = await tasks.people_for_task(ctx, uid, task_id, field)
-    elif flow is not None and task_id is None:
-        found = await tasks.people_for_start(ctx, uid, flow, field)
+    if [task_id, flow, missing_details, case_code].count(None) != 3:
+        raise BadRequest("Send exactly one of task_id, flow, missing_details and case_code")
+    now = {k: v for k, _, v in (x.partition(":") for x in typed or [])}
+    if task_id is not None:
+        found = await tasks.people_for_task(ctx, uid, task_id, field, now)
+    elif flow is not None:
+        found = await tasks.people_for_start(ctx, uid, flow, field, now)
+    elif missing_details is not None:
+        found = await missing.people(ctx, uid, missing_details, field, now)
     else:
-        raise BadRequest("Send exactly one of task_id or flow")
+        found = await corrections.people(ctx, uid, str(case_code), field)
     return PeopleOut(
         department=found.department,
         people=[PersonOut(id=UUID(p.id), name=p.name, email=p.email) for p in found.people],
+        waits_for=found.waits_for,
     )
 
 
@@ -472,6 +533,7 @@ async def submit_task(
         outcome=body.outcome,
         comment=body.comment,
         reason=body.reason,
+        clash_reason=body.clash_reason,
         idempotency_key=idempotency_key,
         draft_version=body.draft_version,
     )
@@ -530,6 +592,7 @@ async def reassign_candidates(task_id: str, ctx: ClientCtx, uid: UserId) -> Cand
         moves_field=found.moves_field,
         reason_required=found.reason_required,
         has_group=found.has_group,
+        waits_for=found.pickable.waits_for,
     )
 
 

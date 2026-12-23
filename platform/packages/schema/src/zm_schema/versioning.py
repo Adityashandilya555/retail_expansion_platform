@@ -172,7 +172,7 @@ def upgrade(doc: dict[str, Any]) -> dict[str, Any]:
     return doc
 
 
-def migrate(doc: dict[str, Any], *, rules: bool = True) -> WorkflowV1:
+def migrate(doc: dict[str, Any], *, rules: bool = True, draft: bool = False) -> WorkflowV1:
     """Upgrade and validate; raises `SchemaVersionError` or pydantic's `ValidationError`.
-    `rules=False`: see `zm_schema.validate`."""
-    return WorkflowV1.model_validate(upgrade(doc), context={"rules": rules})
+    `rules=False`, `draft=True`: see `zm_schema.validate`."""
+    return WorkflowV1.model_validate(upgrade(doc), context={"rules": rules, "draft": draft})
