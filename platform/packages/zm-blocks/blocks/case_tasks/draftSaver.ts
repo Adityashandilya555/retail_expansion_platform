@@ -32,6 +32,11 @@ export class DraftSaver {
     private readonly onState: (state: SaveState) => void,
   ) {}
 
+  /** Someone else saved in between: what this form shows is out of date until it is reloaded. */
+  get conflicted() {
+    return this.conflict;
+  }
+
   /** Only whoever holds the step may save; what was typed before taking it is saved once they do. */
   allow(allowed: boolean) {
     if (this.allowed === allowed) return;

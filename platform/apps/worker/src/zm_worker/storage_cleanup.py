@@ -73,7 +73,10 @@ async def clean(ctx: ClientContext, now: datetime, sweep: bool = True) -> Counte
                     " and not exists (select 1 from app.task_delegations d"
                     " where d.case_id = f.case_id and strpos(cast(d.values as text), f.key) > 0"
                     " and not exists (select 1 from app.submissions s where"
-                    " s.operaton_task_id = d.operaton_task_id and s.status = 'committed'))"
+                    " s.operaton_task_id = d.operaton_task_id and s.status = 'committed')"
+                    # issue 478: nor of a step that ended without one (its case withdrawn)
+                    " and not exists (select 1 from app.step_drafts e where"
+                    " e.operaton_task_id = d.operaton_task_id and e.ended_at is not null))"
                     " and not exists (select 1 from app.step_drafts d"
                     " where d.ended_at is null and f.key = any(d.files))"
                     " returning f.key, f.status"

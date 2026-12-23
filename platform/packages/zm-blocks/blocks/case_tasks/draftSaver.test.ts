@@ -77,6 +77,7 @@ test("a conflict stops saving for good; another failure is tried again", async (
   expect(await s.flush()).toBe(false);
   expect(sent.map((x) => x.version)).toEqual([3, 3]);
   expect(states.at(-1)).toBe(CONFLICT);
+  expect(s.conflicted).toBe(true); // so the form isn't submitted over the answers saved elsewhere
 });
 
 test("a submit waits for the save on its way and starts no other until it failed", async () => {

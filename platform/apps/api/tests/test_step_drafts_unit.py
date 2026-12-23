@@ -220,6 +220,14 @@ def test_the_next_holder_goes_on_from_what_was_saved(world: World) -> None:
     assert not asyncio.run(step_drafts.may_read_file(world.ctx, BINA, "cases/other.pdf"))
 
 
+def test_who_cleared_an_answer_before_any_save_is_known(world: World) -> None:
+    """A list seeded into the form, cleared first thing: the next holder sees who did it."""
+    world.save(ASHA, 0, note=None)
+    saved = world.db.drafts["t1"]["saved"]
+    assert world.db.drafts["t1"]["values"] == {"note": None}
+    assert saved["note"]["by"] == str(ASHA)
+
+
 def test_the_later_of_two_saves_is_refused_and_writes_nothing(world: World) -> None:
     world.save(ASHA, 0, note="first")
     with pytest.raises(Conflict) as late:
