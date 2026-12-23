@@ -113,6 +113,7 @@ export const sampleUi: AppUi = {
         { key: "site_name", label: "Site name", type: "text" },
         { key: "city", label: "City", type: "text" },
       ],
+      step_fields: [],
       start_form: null,
       statuses: [],
       document_fields: [
@@ -183,6 +184,7 @@ function row(code: string, site: string, city: string, states: StageOut["state"]
     open_tasks: 1,
     my_tasks: 0,
     on_hold: false,
+    hidden: [],
     created_at: AT,
     release_version: 1,
     ...over,

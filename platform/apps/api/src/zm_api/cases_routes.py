@@ -76,7 +76,8 @@ class CaseRow(_Model):
     status: Literal["open", "closing", "completed", "closed", "withdrawn"]
     stages: list[StageOut]
     fields: dict[str, Any]
-    """Start-form values, without fields hidden from the user's level."""
+    """The case's latest saved values of its start fields and of the fields the live release's
+    lists, cards and case headers name (issue 462), without fields hidden from the user's level."""
     open_tasks: int
     my_tasks: int
     created_at: datetime
@@ -87,6 +88,9 @@ class CaseRow(_Model):
     """The business status the flow's `sets_status` last set (S3-33); null before any."""
     on_hold: bool = False
     """The case is on hold (issue 220): its tasks can't be submitted until it resumes."""
+    hidden: list[str] = []
+    """The fields those pages name that the user may not see on this case, whether or not it has a
+    value: show them as hidden, and never search, sort or filter by them."""
 
 
 class FieldOut(_Model):

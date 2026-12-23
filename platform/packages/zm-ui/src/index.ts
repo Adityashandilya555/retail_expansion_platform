@@ -5,7 +5,7 @@ export { AppFrame, type NavItem } from "./AppFrame";
 export { AccentSwatches, AppearanceMenu, accentLabel } from "./AppearanceMenu";
 export { AuthCard, SignInForm, notifyError, notifyInfo } from "./SignIn";
 export { dayText, timeText } from "./dates";
-export { DataTable, type Column, type Paging, type Selection } from "./DataTable";
+export { DataTable, sortRows, type Column, type Paging, type Selection, type Sort } from "./DataTable";
 export { CaughtUp } from "./illustrations/CaughtUp";
 export { CopyCode } from "./CopyCode";
 export { InviteLink } from "./InviteLink";

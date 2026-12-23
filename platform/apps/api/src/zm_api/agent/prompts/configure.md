@@ -216,9 +216,14 @@ mention's notice opens the case there). Adjust any page
 afterwards with `set_page` and `place_block`, using blocks and props from `list_blocks` and
 `get_block_manifest`.
 
+- `case_table`'s `columns`, `subtitle_fields` and `filters`, and `case_header`'s `title_field` and
+  `fields`, take any field of the flow, not only the start form's: a number people look a case up
+  by that a later step fills (the CA code from Finance) goes on the list and in the header with
+  `update_block`. The value is the latest saved one. Whoever may not see the field's section reads
+  Hidden there and can't search, sort or filter by it, so never show a copy of it to get round that.
 In a manifest, `x-zm-holds` says what a string prop names and `x-zm-or` the other values it takes.
-Use keys the draft has: a `start_field` is a field on the start form of the block's flow, never one
-only a step fills. A name that doesn't exist is refused with the nearest one: check that it is the
+Use keys the draft has: a `field` is any field the block's flow fills, a `start_field` only one on
+its start form. A name that doesn't exist is refused with the nearest one: check that it is the
 one the owner meant before you use it. `remove_field` is refused while a page shows the field: take
 it off the blocks it lists with `update_block` first.
 

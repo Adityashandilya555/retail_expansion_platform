@@ -68,3 +68,62 @@ test.each(["light", "dark"] as const)("cards pass axe in %s", async (scheme) => 
   await waitFor(() => expect(screen.getAllByRole("article")).toHaveLength(3));
   await expectNoAxeViolations();
 });
+
+// --- issue 462: the page's columns and sorting on cards, any field of the flow --------------------
+
+const withCaCode: AppUi = { ...ui, flows: ui.flows.map((f) => ({ ...f, step_fields: [{ key: "ca_code", label: "CA code", type: "text" }] })) };
+const CA = { columns: ["code", "site_name", "ca_code", "stage", "open_tasks"] };
+const caRoutes = {
+  "GET /app/cases": () => sampleCases.map((c, i) => ({ ...c, fields: { ...c.fields, ca_code: ["CA-20", "CA-31", "CA-07"][i] } })),
+};
+const order = () => screen.getAllByRole("article").map((a) => a.getAttribute("aria-label")?.slice(0, 7));
+
+test("cards show the chosen columns by name, without repeating the title or the stage", async () => {
+  drawPage(cardsPage(CA), { path: "/app/sites", routes: caRoutes, ui: withCaCode });
+  await screen.findByRole("article", { name: /^MX-0001 / });
+  const names = [...card("MX-0001").querySelectorAll("dt")].map((x) => x.textContent);
+  expect(names).toEqual(["CA code", "Open tasks"]);
+  expect(within(card("MX-0001")).getByText("CA code").nextElementSibling?.textContent).toBe("CA-20");
+  await expectNoAxeViolations();
+});
+
+test("a chosen field that reads like the title stays on the card", async () => {
+  const [site] = sampleCases;
+  if (!site) throw new Error("the fixtures have a case");
+  const pune = [{ ...site, title: "Pune", fields: { ...site.fields, site_name: "Pune", city: "Pune" } }];
+  const named = flow.start_fields.find((f) => f.type === "text")?.key;
+  expect(named).toBe("site_name");
+  drawPage(cardsPage({ columns: ["site_name", "city"], subtitle_fields: [] }), { path: "/app/sites", routes: { "GET /app/cases": () => pune }, ui });
+  await screen.findByRole("article", { name: /^MX-0001 / });
+  expect([...card("MX-0001").querySelectorAll("dt")].map((x) => x.textContent)).toEqual(["City"]);
+});
+
+test("without `columns` a card has only its own parts", async () => {
+  drawPage(cardsPage(), { path: "/app/sites", routes, ui });
+  await screen.findByRole("article", { name: /^MX-0001 / });
+  expect(card("MX-0001").querySelector("dl")).toBeNull();
+});
+
+test("cards sort by a column, both ways, and are searched by it", async () => {
+  drawPage(cardsPage(CA), { path: "/app/sites", routes: caRoutes, ui: withCaCode });
+  await screen.findByRole("article", { name: /^MX-0001 / });
+  expect(order()).toEqual(["MX-0001", "MX-0002", "MX-0003"]);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: "Sort by" }));
+  await user.click(await screen.findByRole("option", { name: "CA code" }));
+  expect(order()).toEqual(["MX-0003", "MX-0001", "MX-0002"]);
+  await user.click(screen.getByRole("button", { name: "Ascending" }));
+  expect(order()).toEqual(["MX-0002", "MX-0001", "MX-0003"]);
+  await user.type(screen.getByRole("searchbox", { name: "Search sites" }), "ca-31");
+  expect(order()).toEqual(["MX-0002"]);
+});
+
+test("a field hidden from the user reads Hidden on the card and isn't offered to sort by", async () => {
+  const hidden = { "GET /app/cases": () => sampleCases.map((c) => ({ ...c, hidden: ["ca_code"] })) };
+  drawPage(cardsPage({ ...CA, subtitle_fields: ["city", "ca_code"] }), { path: "/app/sites", routes: hidden, ui: withCaCode });
+  await screen.findByRole("article", { name: /^MX-0001 / });
+  expect(within(card("MX-0001")).getByText("Bengaluru · CA code: Hidden")).toBeDefined();
+  await userEvent.setup().click(screen.getByRole("combobox", { name: "Sort by" }));
+  expect(await screen.findByRole("option", { name: "Open tasks" })).toBeDefined();
+  expect(screen.queryByRole("option", { name: "CA code" })).toBeNull();
+});

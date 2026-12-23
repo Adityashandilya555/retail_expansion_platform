@@ -424,7 +424,10 @@ def _seen(view: View) -> list[_Seen]:
         if flow is None:  # a flow the other side (draft or live) has and this one hasn't
             continue
         start = view.release.forms.get(f"start:{case.flow}")
-        shown = cases.masked_start_values(start, case.values, view.levels)
+        paged = cases.page_fields(view.release.ui, view.workflow, case.flow)
+        may_see, hidden = cases.row_fields(start, view.workflow, view.levels, paged)
+        may_see -= _not_yet(view, flow, case)
+        shown = {k: v for k, v in case.values.items() if k in may_see}
         open_tasks = []
         for t in case.open:
             how = _how(view, t)
@@ -444,11 +447,23 @@ def _seen(view: View) -> list[_Seen]:
             my_tasks=sum(task.can_act for _, task in open_tasks),
             created_at=case.created_at,
             release_version=view.release.version,
+            hidden=hidden,
         )
         seen = _Seen(case, row, open_tasks)
         if _admits(view, seen):
             out.append(seen)
     return out
+
+
+def _not_yet(view: View, flow: Mapping[str, Any], case: preview_mock.MockCase) -> set[str]:
+    """The fields only steps the mock case hasn't submitted fill: a mock case has a value for
+    every field, but a live one has none of these yet (issue 462)."""
+    done = {e.task for e in case.events if e.kind == "submitted"}
+    saved, ahead = set(cases.start_fields(view.workflow, flow)), set()
+    for t in tasks._flow_tasks(flow):
+        fields = cases.form_fields(view.workflow, t.get("form"))
+        (saved if t["id"] in done else ahead).update(fields)
+    return ahead - saved
 
 
 def list_cases(view: View, flow: str | None, status: str | None) -> list[cases.CaseRow]:
@@ -464,9 +479,11 @@ def get_case(view: View, code: str) -> cases.CaseDetail:
     start = view.release.forms.get(f"start:{found.row.flow}")
     defs = view.workflow.get("fields", {})
     visible = tasks.visible_form(start, view.levels) if start else None
+    of_start = cases.start_props(start)
+    filled = {k: v for k, v in found.row.fields.items() if k in of_start}
     return cases.CaseDetail(
         row=found.row,
-        sections=cases.sections(visible, found.row.fields, defs, defs) if visible else [],
+        sections=cases.sections(visible, filled, defs, defs) if visible else [],
         open_tasks=[task for _, task in found.tasks],
         events=found.case.events,
     )

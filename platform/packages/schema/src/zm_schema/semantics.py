@@ -394,9 +394,10 @@ def ancestors(graph: dict[str, set[str]], key: str) -> set[str]:
     return seen
 
 
-def _known_in_flow(doc: WorkflowV1, flow: Flow) -> dict[str, list[str]]:
+def _known_in_flow(doc: WorkflowV1, flow: Flow, fills: Collection[str]) -> dict[str, list[str]]:
     """What a page's blocks may name of `flow`, by kind (`page_names.IN_FLOW`), as the shell gets
-    it (zm_api.ui). An unknown start form is reported on the flow, so its kinds are left out."""
+    it (zm_api.ui). `fills`: every field a case of it can get. An unknown start
+    form is reported on the flow, so its kinds are left out."""
     stages = flat_stage_models(doc, flow)
     known = {"stage": [s.key for s in stages], "status": [s.key for s in flow.statuses]}
     start = doc.forms.get(flow.start.form)
@@ -410,6 +411,7 @@ def _known_in_flow(doc: WorkflowV1, flow: Flow) -> dict[str, list[str]]:
 
     return {
         **known,
+        "field": [f for f in doc.fields if f in fills],
         "start_field": placed(start),
         "start_date": placed(start, "date"),
         "start_section": [s.key for s in start.sections],
@@ -2663,7 +2665,7 @@ def semantic_errors(
     kpis = {k.key: k for k in doc.kpis}
     in_flow: dict[str, dict[str, list[str]]] = {}
     for f in doc.flows:
-        in_flow.setdefault(f.key, _known_in_flow(doc, f))
+        in_flow.setdefault(f.key, _known_in_flow(doc, f, flow_fills(f)))
     in_doc = {
         "flow": list(in_flow),
         "kpi": list(kpis),

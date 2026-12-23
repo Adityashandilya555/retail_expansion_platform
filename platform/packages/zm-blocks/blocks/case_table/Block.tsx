@@ -8,11 +8,14 @@ import {
   currentStage,
   daysSince,
   DEFAULT_TABS,
+  fieldOf,
   FieldValue,
   flowOf,
   type FlowOf,
+  HiddenValue,
   inTableScope,
   inTile,
+  isHidden,
   Loading,
   shortName,
   stagesOf,
@@ -42,7 +45,7 @@ type Props = {
   filters?: string[];
 };
 
-/** What a `filters` dropdown (v4, issue 256) matches a case's start field by: a lookup's pick by its id,
+/** What a `filters` dropdown (v4, issue 256) matches a case's field by: a lookup's pick by its id,
  * anything else by its text; null for no answer. */
 function filterValue(value: unknown): string | null {
   if (value === null || value === undefined || value === "") return null;
@@ -56,10 +59,15 @@ const MAX_CHIPS = 5;
 
 const NUMBERS = new Set(["number", "currency", "percent", "rating", "computed"]);
 
-/** What a start field's column sorts by (S3-55): a number by itself (no answer first), a date range by its start
+/** The columns the block draws itself; any other is a field of the flow (issue 462). */
+const BUILT_IN = new Set(["code", "title", "stage", "status", "status_label", "age", "open_tasks", "my_tasks"]);
+/** Those a card draws in its own place, whatever the columns. */
+const ON_EVERY_CARD = new Set(["code", "title", "stage", "status"]);
+
+/** What a field's column sorts by (S3-55): a number by itself (no answer first), a date range by its start
  * (YYYY-MM-DD sorts as text), the rest by the text shown. One kind per column, so the order is consistent. */
 function sortable(flow: FlowOf, key: string, value: unknown): number | string {
-  const type = flow?.start_fields.find((f) => f.key === key)?.type;
+  const type = fieldOf(flow, key)?.type;
   if (type && NUMBERS.has(type)) return typeof value === "number" ? value : Number.NEGATIVE_INFINITY;
   if (type === "date_range") return value && typeof value === "object" && "from" in value && typeof value.from === "string" ? value.from : "";
   return startFieldText(flow, key, value);
@@ -73,17 +81,21 @@ function sortable(flow: FlowOf, key: string, value: unknown): number | string {
  * and a status Select (`?status=<key>`) show the business status (S3-33). A kpi_strip tile picked in
  * the URL (`?kpi=`, #94) shows the cases it counts instead of the tab and stage filter, so the table
  * and the tile agree; the table's own `stages` still apply. A user who may start the flow gets
- * "New <case>" (S3-02). `view: cards` (v3, S3-40) draws the same rows as cards with a stage strip. */
+ * "New <case>" (S3-02). `view: cards` (v3, S3-40) draws the same rows as cards with a stage strip, the chosen
+ * columns and a "Sort by". Columns, subtitle and filters take any field of the flow (issue 462); the search looks in
+ * those shown. A field the user may not see reads "Hidden": the API never sent its values, so nothing here can match,
+ * order or count by them. */
 export function CaseTable({ props, ui }: BlockProps) {
   const {
     flow: flowKey,
-    columns = ["code", "title", "stage", "status", "open_tasks"],
+    columns: chosen,
     stages: only,
     tabs = DEFAULT_TABS,
     view = "table",
     subtitle_fields: subtitleFields = [],
     filters = [],
   } = props as Props;
+  const columns = chosen ?? ["code", "title", "stage", "status", "open_tasks"];
   const flow = flowOf(ui, flowKey);
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
@@ -117,7 +129,10 @@ export function CaseTable({ props, ui }: BlockProps) {
     return t.label ?? named[t.kind];
   };
   const tab = tabs.find((t) => tileKey(t) === params.get("tab")) ?? tabs[0];
-  const scoped = (cases.data?.rows ?? []).filter((c) => inTableScope(c, only));
+  const all = cases.data?.rows ?? [];
+  const scoped = all.filter((c) => inTableScope(c, only));
+  /** Hidden on every case: nothing to sort or filter by. */
+  const unseen = (key: string) => all.length > 0 && all.every((c) => isHidden(c, key));
   const inTab = scoped.filter((c) => !tab || inTile(tab, c, flow));
   const inView = tile ? scoped.filter((c) => inTile(tile, c, flow)) : inTab;
   // stage counts are the tab's, even under a picked tile: picking a stage clears the tile and shows them.
@@ -125,24 +140,33 @@ export function CaseTable({ props, ui }: BlockProps) {
   const held = new Map<string, number>();
   for (const c of inTab) for (const key of stagesOf(c.stages)) held.set(key, (held.get(key) ?? 0) + 1);
   const counted = (key: string) => `${stageName(key)} (${held.get(key) ?? 0}${plus})`;
-  // issue 256: one dropdown per listed start field, of the values the tab's cases hold
+  // issue 256: one dropdown per listed field, of the values the tab's cases hold
   const fieldFilters = filters
-    .filter((key) => flow.start_fields.some((f) => f.key === key))
+    .filter((key) => fieldOf(flow, key) && !unseen(key))
     .map((key) => {
       const options = new Map<string, string>();
       for (const c of inTab) {
         const v = filterValue(c.fields[key]);
         if (v !== null && !options.has(v)) options.set(v, startFieldText(flow, key, c.fields[key]));
       }
-      const chosen = params.get(filterParam(key));
-      if (chosen && !options.has(chosen)) options.set(chosen, chosen);
-      return { key, label: flow.start_fields.find((f) => f.key === key)?.label ?? key, chosen, options };
+      const value = params.get(filterParam(key));
+      if (value && !options.has(value)) options.set(value, value);
+      return { key, label: fieldOf(flow, key)?.label ?? key, chosen: value, options };
     });
+  // the fields the search looks in, besides the code and the title: those the page shows. The flow's unique fields
+  // (issue 481) join this list, shown or not, once the API sends them with the row
+  const searched = [...new Set([...columns.filter((key) => !BUILT_IN.has(key)), ...subtitleFields])];
+  const found = (c: CaseRow, key: string) => {
+    const value = c.fields[key];
+    if (value === null || value === undefined || value === "") return false; // no answer, or hidden: never sent
+    // a number as people read it (1,20,000) and as they type it (120000)
+    return startFieldText(flow, key, value).toLowerCase().includes(term) || (typeof value === "number" && String(value).includes(term));
+  };
   const rows = inView.filter(
     (c) =>
       (tile || picked.length === 0 || stagesOf(c.stages).some((key) => picked.includes(key))) &&
       fieldFilters.every((f) => !f.chosen || filterValue(c.fields[f.key]) === f.chosen) &&
-      (!term || c.code.toLowerCase().includes(term) || c.title.toLowerCase().includes(term)),
+      (!term || c.code.toLowerCase().includes(term) || c.title.toLowerCase().includes(term) || searched.some((key) => found(c, key))),
   );
   const pickTab = (key: string | null) =>
     setParams(
@@ -198,14 +222,14 @@ export function CaseTable({ props, ui }: BlockProps) {
     open_tasks: { key: "open_tasks", header: "Open tasks", align: "right", render: (c) => <Num value={c.open_tasks} />, sortValue: (c) => c.open_tasks },
     my_tasks: { key: "my_tasks", header: "My tasks", align: "right", render: (c) => <Num value={c.my_tasks} />, sortValue: (c) => c.my_tasks },
   };
-  // any other column is one of the flow's start fields
+  // any other column is a field of the flow
   const shown = columns.map(
     (key): Column<CaseRow> =>
       known[key] ?? {
         key,
-        header: flow.start_fields.find((f) => f.key === key)?.label ?? key,
-        render: (c) => <FieldValue flow={flow} field={key} value={c.fields[key]} />,
-        sortValue: (c) => sortable(flow, key, c.fields[key]),
+        header: fieldOf(flow, key)?.label ?? key,
+        render: (c) => (isHidden(c, key) ? <HiddenValue /> : <FieldValue flow={flow} field={key} value={c.fields[key]} />),
+        sortValue: unseen(key) ? undefined : (c) => sortable(flow, key, c.fields[key]),
       },
   );
 
@@ -216,7 +240,17 @@ export function CaseTable({ props, ui }: BlockProps) {
     <>
       {view === "cards" ? (
         <Suspense fallback={<Loading />}>
-          <CaseCards rows={rows} flow={flow} subtitleFields={subtitleFields} loading={cases.isPending} error={error} onRetry={() => void cases.refetch()} emptyText={emptyText} />
+          <CaseCards
+            rows={rows}
+            flow={flow}
+            subtitleFields={subtitleFields}
+            columns={shown}
+            details={chosen ? shown.filter((x) => !ON_EVERY_CARD.has(x.key) && !subtitleFields.includes(x.key)) : []}
+            loading={cases.isPending}
+            error={error}
+            onRetry={() => void cases.refetch()}
+            emptyText={emptyText}
+          />
         </Suspense>
       ) : (
         <DataTable
@@ -342,7 +376,7 @@ export function CaseTable({ props, ui }: BlockProps) {
             <TextInput
               type="search"
               aria-label={`Search ${plural}`}
-              placeholder="Search by code or name"
+              placeholder={searched.length > 0 ? "Search by code, name or details" : "Search by code or name"}
               value={search}
               onChange={(e) => setSearch(e.currentTarget.value)}
               w={240}

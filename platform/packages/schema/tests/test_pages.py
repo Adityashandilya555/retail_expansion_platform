@@ -356,7 +356,7 @@ def launch(minimal: dict[str, Any]) -> dict[str, Any]:
     return minimal
 
 
-START = "a field on the start form of flow 'site_launch'"
+FIELD = "a field of flow 'site_launch'"
 
 
 def test_a_misspelt_column_is_refused_with_the_block_and_the_nearest_name(
@@ -365,23 +365,39 @@ def test_a_misspelt_column_is_refused_with_the_block_and_the_nearest_name(
     props = {"columns": ["code", "title", "status_label", "ca_code"]}
     assert named(launch, "case_table", props) == []
     assert named(launch, "case_table", {"columns": ["code", "ca_cod"]}) == [
-        f"columns[1]: block 'case_table': 'ca_cod' is not {START}; did you mean 'ca_code'?"
+        f"columns[1]: block 'case_table': 'ca_cod' is not {FIELD}; did you mean 'ca_code'?"
     ]
     # a built-in column is suggested too; nothing near is said when nothing is
     assert named(launch, "case_table", {"columns": ["Statuss", "zzz"]}) == [
-        f"columns[0]: block 'case_table': 'Statuss' is not {START}; did you mean 'status'?",
-        f"columns[1]: block 'case_table': 'zzz' is not {START}",
+        f"columns[0]: block 'case_table': 'Statuss' is not {FIELD}; did you mean 'status'?",
+        f"columns[1]: block 'case_table': 'zzz' is not {FIELD}",
+    ]
+
+
+def test_a_list_and_a_header_take_any_field_the_flow_fills(launch: dict[str, Any]) -> None:
+    """Issue 462: one only a later step fills too, but not one only another flow fills."""
+    launch["fields"]["fit_out"] = {"type": "text", "label": "Fit out"}
+    launch["forms"]["visit_form"] = {
+        "sections": [{"key": "v", "title": "V", "rows": [[{"field": "fit_out"}]]}]
+    }
+    launch["flows"][1]["stages"][0]["tasks"][0]["form"] = "visit_form"
+    table = {"columns": ["fit_out"], "subtitle_fields": ["fit_out"], "filters": ["fit_out"]}
+    assert named(launch, "case_table", {"flow": "visit", **table}) == []
+    header = {"title_field": "fit_out", "fields": ["fit_out"]}
+    assert named(launch, "case_header", header, layout="case", flow="visit") == []
+    assert named(launch, "case_table", {"columns": ["fit_out"]}) == [
+        f"columns[0]: block 'case_table': 'fit_out' is not {FIELD}"
     ]
 
 
 @pytest.mark.parametrize(
     ("block", "props", "page", "said"),
     [
-        ("case_table", {"subtitle_fields": ["code"]}, {}, f"'code' is not {START}"),
-        ("case_table", {"filters": ["ca_cod"]}, {}, f"'ca_cod' is not {START}"),
-        ("case_table", {"flow": "visit", "columns": ["ca_code"]}, {}, "form of flow 'visit'"),
+        ("case_table", {"subtitle_fields": ["code"]}, {}, f"'code' is not {FIELD}"),
+        ("case_table", {"filters": ["ca_cod"]}, {}, f"'ca_cod' is not {FIELD}"),
+        ("case_table", {"flow": "visit", "columns": ["ca_code"]}, {}, "field of flow 'visit'"),
         ("case_header", {"title_field": "ca_cod"}, {"flow": "site_launch"}, "'ca_code'?"),
-        ("case_header", {"fields": ["ca_code"]}, {"flow": "visit"}, "form of flow 'visit'"),
+        ("case_header", {"fields": ["ca_code"]}, {"flow": "visit"}, "field of flow 'visit'"),
         ("case_fields", {"sections": ["nope"]}, {"flow": "visit"}, "is not a section on the start"),
         ("document_checklist", {"fields": ["ca_code"]}, {"flow": "visit"}, "not a document field"),
         (

@@ -455,3 +455,70 @@ test("without filters there is no field dropdown (v1 to v3 pages draw as before)
   await within(await screen.findByRole("table", { name: "Sites" })).findByText("Indiranagar");
   expect(screen.queryByPlaceholderText("Any city")).toBeNull();
 });
+
+// --- any field of the flow (issue 462): the CA code Finance fills in a later step ---------------
+
+const withCaCode = (): AppUi => ({
+  ...sampleUi,
+  flows: sampleUi.flows.map((f) => ({
+    ...f,
+    step_fields: [
+      { key: "ca_code", label: "CA code", type: "text" },
+      { key: "ca_amount", label: "CA amount", type: "currency" },
+    ],
+  })),
+});
+const CA = { ...SITES, columns: ["code", "ca_code", "ca_amount"], filters: ["ca_code"] };
+const filled = [
+  { ca_code: "CA-20", ca_amount: 120000 },
+  {},
+  { ca_code: "CA-07", ca_amount: 90000 },
+];
+const caRoutes = { "GET /app/cases": () => sampleCases.map((c, i) => ({ ...c, fields: { ...c.fields, ...filled[i] } })) };
+/** What the API answers someone below the level that may see the CA code: no value, only that it is hidden. */
+const hiddenRoutes = { "GET /app/cases": () => sampleCases.map((c) => ({ ...c, hidden: ["ca_code"] })) };
+
+test("issue 462: a later step's field is a column with its label, sorts by its value and is searched", async () => {
+  drawPage(sitesPage(CA), { path: "/app/sites", routes: caRoutes, ui: withCaCode() });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("CA-20");
+  expect(headers(table)).toEqual(["Code", "CA code", "CA amount"]);
+  expect(cells(table)[1]).toEqual(["MX-0002", "—", "—"]); // Finance hasn't filled it yet
+  const user = userEvent.setup();
+  await user.click(within(table).getByRole("button", { name: "CA amount" }));
+  expect(codes(table)).toEqual(["MX-0002", "MX-0003", "MX-0001"]); // by number: none, 90,000, 1,20,000
+  const search = screen.getByRole("searchbox", { name: "Search sites" });
+  await user.type(search, "ca-07");
+  expect(codes(table)).toEqual(["MX-0003"]);
+  await user.clear(search);
+  await user.type(search, "120000"); // as typed, though it reads 1,20,000
+  expect(codes(table)).toEqual(["MX-0001"]);
+  await user.clear(search);
+  await user.type(search, "—"); // an empty value matches nothing
+  expect(table.textContent).toContain("No sites here");
+});
+
+test("issue 462: the search doesn't look in a field the page doesn't show", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes: caRoutes, ui: withCaCode() });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  await userEvent.setup().type(screen.getByRole("searchbox", { name: "Search sites" }), "ca-07");
+  expect(table.textContent).toContain("No sites here");
+});
+
+test("issue 462: a field hidden from the user reads Hidden, and can't be sorted, searched or filtered by", async () => {
+  // a link with a filter on it is ignored: an empty list would answer "is it this one?"
+  drawPage(sitesPage(CA), { path: "/app/sites?f_ca_code=CA-20", routes: hiddenRoutes, ui: withCaCode() });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  expect(await within(table).findAllByText("Hidden")).toHaveLength(3);
+  expect(codes(table)).toEqual(["MX-0001", "MX-0002", "MX-0003"]);
+  expect(screen.queryByRole("combobox", { name: "CA code" })).toBeNull();
+  expect(within(table).queryByRole("button", { name: "CA code" })).toBeNull();
+  expect(within(table).getByRole("columnheader", { name: "CA code" })).toBeDefined();
+  for (const term of ["ca-20", "hidden"]) {
+    const search = screen.getByRole("searchbox", { name: "Search sites" });
+    await userEvent.setup().clear(search);
+    await userEvent.setup().type(search, term);
+    expect(table.textContent).toContain("No sites here");
+  }
+});
