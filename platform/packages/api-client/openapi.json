@@ -10405,6 +10405,20 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Needed to make a check that stops by default only warn; kept with each release that goes out\nwith a problem it would have stopped.",
+            "title": "Reason"
           }
         },
         "required": [
@@ -10438,6 +10452,18 @@
           "phase_name": {
             "title": "Phase Name",
             "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it only warns although it stops by default, and who said so.",
+            "title": "Reason"
           },
           "rule": {
             "title": "Rule",
@@ -18507,7 +18533,7 @@
     },
     "/app/unique-check": {
       "post": {
-        "description": "Whether another case already holds a unique value on a form being filled (issue 481).\nReserves nothing: starting or submitting checks again.",
+        "description": "Whether another case already holds a unique value on a form being filled (issue 481).\nReserves nothing: starting or submitting checks again. 429 past 60 checks a minute: it tells\nwhether a value exists, in cases the person may not see too.",
         "operationId": "check_unique_app_unique_check_post",
         "requestBody": {
           "content": {
@@ -20769,7 +20795,7 @@
     },
     "/owner/clients/{client_id}/checks/{rule}/setting": {
       "put": {
-        "description": "Whether the check stops this client or only warns.",
+        "description": "Whether the check stops this client or only warns; turning one down needs a reason.",
         "operationId": "set_check_owner_clients__client_id__checks__rule__setting_put",
         "parameters": [
           {

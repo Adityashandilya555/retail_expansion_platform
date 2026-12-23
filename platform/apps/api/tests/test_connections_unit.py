@@ -273,9 +273,9 @@ def test_a_result_of_what_was_set_before_isnt_kept(monkeypatch: pytest.MonkeyPat
 
 @pytest.mark.parametrize(
     ("status", "ok"),
-    [(200, True), (204, True), (400, True), (404, True), (405, True), (501, True),
-     (301, False), (401, False), (403, False), (408, False), (429, False), (500, False),
-     (503, False)],
+    [(200, True), (204, True), (400, True), (405, True), (501, True),
+     (301, False), (401, False), (403, False), (404, False), (408, False), (410, False),
+     (429, False), (500, False), (503, False)],
 )  # fmt: skip
 def test_what_an_answer_says_of_the_connection(status: int, ok: bool) -> None:
     said = connections.judged(status)

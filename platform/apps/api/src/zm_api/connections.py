@@ -240,8 +240,8 @@ async def put_connection(client_id: UUID, key: str, body: ConnectionIn, ctx: Own
 
 def judged(status: int) -> tuple[bool, str]:
     """Whether a test's answer lets the connection's steps go out, and why (not). A refusal of the
-    HEAD itself (405, 501) is an answer: the endpoint may take only POST. Many such endpoints say
-    404 to it, so that passes too, with a hint."""
+    HEAD itself (405, 501) is an answer: the endpoint may take only POST. A 404 looks the same as a
+    mistyped address, so it fails; an owner who knows better passes the check with a reason."""
     said = f"answered {status}"
     if status in (401, 403):
         return False, f"{said}: check the secret"
@@ -250,7 +250,7 @@ def judged(status: int) -> tuple[bool, str]:
     if status in outbound.TRY_AGAIN or (status >= 500 and status != 501):
         return False, f"{said}: it can't take requests now"
     if status in (404, 410):
-        return True, f"{said}: check the URL's path, unless it takes only POST"
+        return False, f"{said}: check the URL's path (some that take only POST say this too)"
     return True, said
 
 

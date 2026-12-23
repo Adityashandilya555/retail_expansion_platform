@@ -11,9 +11,10 @@ live needs (`Rule.release_only`, found by `zm_api.ready`) stops Release and neve
 
 A person in the owner console may set a check to stop or warn, or pass a stopped one with a reason.
 Both are kept in the client's database, never in the draft, which agents edit; and only `/owner`
-routes write them, which an assistant's token can't reach. A pass names each problem it saw
-(`Gap.id`), so a new or different one stops again. It shows until a Publish no longer finds the
-problem, and stays on each release it let through (`platform.releases.checks_passed`).
+routes write them, which an assistant's token can't reach. Turning a check down needs a reason too,
+and each release that goes out with a problem it would have stopped keeps it. A pass names each
+problem it saw (`Gap.id`), so a new or different one stops again. It shows until a Publish no longer
+finds the problem, and stays on each release it let through (`platform.releases.checks_passed`).
 
 The engine check's own reason (issue 531) goes with each Publish (`PublishIn.without_sandbox`): the
 engine being out says nothing about the next time.
@@ -67,6 +68,8 @@ class Kept:
     modes: Mapping[str, str] = field(default_factory=dict)
     passes: Mapping[str, Pass] = field(default_factory=dict)
     """By problem (`Gap.id`)."""
+    relaxed: Mapping[str, Pass] = field(default_factory=dict)
+    """By check: who made one that stops by default only warn, and why."""
 
 
 @dataclass(frozen=True)
@@ -77,6 +80,15 @@ class Check:
     stops: Step | None
     """The first step it stops, whether or not it is passed; None: it only warns."""
     passed: Pass | None = None
+    relaxed: tuple[Step, Pass] | None = None
+    """The step it would have stopped, had the check not been set to warn."""
+
+    def let(self, step: Step) -> Pass | None:
+        """Whose word let `step` go on with this problem, for the release's log."""
+        if self.relaxed is not None:
+            at, by = self.relaxed
+            return by if at in ("publish", step) else None
+        return self.passed if self.stops in ("publish", step) else None
 
     def stop(self, step: Step) -> bool:
         """What stops Publish stops Release too."""
@@ -129,7 +141,11 @@ def decide(gaps: Sequence[Gap], kept: Kept, stage: str) -> list[Check]:
     found = []
     for gap in gaps:
         passed = kept.passes.get(gap.id) if RULES[gap.rule].passable else None
-        found.append(Check(gap, stops_at(gap.rule, kept, stage), passed))
+        stops, relaxed = stops_at(gap.rule, kept, stage), None
+        at, by = stops_at(gap.rule, Kept(), stage), kept.relaxed.get(gap.rule)
+        if stops is None and at and by:
+            relaxed = (at, by)
+        found.append(Check(gap, stops, passed, relaxed))
     return sorted(found, key=lambda c: (not c.stop("publish"), not c.stop("release")))
 
 
@@ -309,13 +325,27 @@ holds its lock on it."""
 
 
 async def load(conn: AsyncConnection) -> Kept:
-    modes = await conn.execute(text("select rule, mode from app.check_settings"))
+    modes = (
+        await conn.execute(
+            text("select rule, mode, reason, set_by, set_name, set_at from app.check_settings")
+        )
+    ).all()
     passes = await conn.execute(
         text("select problem, reason, passed_by, passed_name, passed_at from app.check_passes")
     )
     return Kept(
         {r.rule: r.mode for r in modes},
         {r.problem: Pass(r.reason, r.passed_by, r.passed_name, r.passed_at) for r in passes},
+        {
+            r.rule: Pass(
+                f"Set to warn: {r.reason or 'no reason was kept'}",
+                r.set_by,
+                r.set_name or "An owner",
+                r.set_at,
+            )
+            for r in modes
+            if r.mode == "warn"
+        },
     )
 
 
@@ -471,13 +501,14 @@ async def forget_fixed(conn: AsyncConnection, found: Sequence[Check]) -> None:
 async def log(
     conn: AsyncConnection, client_id: UUID, version: int, step: Step, found: Sequence[Check]
 ) -> None:
-    """Keep on the release (control plane) each check a person passed to let `step` go on, once."""
+    """Keep on the release (control plane) each check a person passed, or set to only warn, that
+    would have stopped `step`, once."""
     entries = []
     for rule, checks in by_rule(found).items():
         by: dict[Pass, list[Check]] = {}
         for c in checks:
-            if c.passed and c.stops in ("publish", step):
-                by.setdefault(c.passed, []).append(c)
+            if said := c.let(step):
+                by.setdefault(said, []).append(c)
         for passed, let in by.items():
             entries.append(
                 {
@@ -528,7 +559,8 @@ class Gate:
 @asynccontextmanager
 async def release_gate(ctx: ClientContext) -> AsyncIterator[Gate]:
     """Checks the published release, 422 when one stops it, and holds Publish off until the caller
-    has set the client's stage: another release can't slip in between unchecked. Its caller knows
+    has set the client's stage: another release can't slip in between unchecked. It asks the engine
+    while it holds, so a slow one makes a Publish wait, as another Publish does. Its caller knows
     the client is in rehearsal; a `ctx` a moment old must not skip what only going live asks."""
     ctx = replace(ctx, client=replace(ctx.client, stage="rehearsal"))
     async with ctx.db.begin() as conn:
@@ -600,6 +632,8 @@ class SettingOut(BaseModel):
     phase_name: str
     mode: Mode
     default: Mode
+    reason: str | None = None
+    """Why it only warns although it stops by default, and who said so."""
 
 
 class ChecksOut(BaseModel):
@@ -662,6 +696,9 @@ async def listed(ctx: ClientContext, step: Step) -> ChecksOut:
                 phase_name=PHASES[rule.phase - 1],
                 mode=mode_of(key, kept),
                 default=default_mode(key),
+                reason=f"{said.by_name}: {said.reason}"
+                if (said := kept.relaxed.get(key))
+                else None,
             )
             for key, rule in sorted(RULES.items(), key=lambda x: x[1].phase)
             if rule.passable
@@ -684,7 +721,12 @@ class PassIn(BaseModel):
 
 
 class SettingIn(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
     mode: Mode
+    reason: Reason | None = None
+    """Needed to make a check that stops by default only warn; kept with each release that goes out
+    with a problem it would have stopped."""
 
 
 routes = owner_router()
@@ -738,22 +780,38 @@ async def pass_check(
 
 @routes.put(PATH + "/{rule}/setting", status_code=204)
 async def set_check(
-    client_id: UUID, rule: RuleKey, body: SettingIn, ctx: OwnedClient, owner: OwnerCtx
+    client_id: UUID,
+    rule: RuleKey,
+    body: SettingIn,
+    ctx: OwnedClient,
+    owner: OwnerCtx,
+    request: Request,
 ) -> None:
-    """Whether the check stops this client or only warns."""
+    """Whether the check stops this client or only warns; turning one down needs a reason."""
     if rule not in RULES:
         raise NotFound("No such check")
     if not RULES[rule].passable:
         raise UnprocessableContent("This check always stops")
+    down = body.mode == "warn" and default_mode(rule) == "stop"
+    if down and body.reason is None:
+        raise UnprocessableContent("Say why this check may only warn")
+    name = await _owner_name(request, owner.owner_id)
     async with ctx.db.begin() as conn:
         if body.mode == default_mode(rule):  # follow the default, should it change
             await conn.execute(text("delete from app.check_settings where rule = :r"), {"r": rule})
             return
         await conn.execute(
             text(
-                "insert into app.check_settings (rule, mode, set_by) values (:r, :m, :by)"
-                " on conflict (rule) do update set mode = excluded.mode,"
-                " set_by = excluded.set_by, set_at = now()"
+                "insert into app.check_settings (rule, mode, set_by, set_name, reason)"
+                " values (:r, :m, :by, :name, :why) on conflict (rule) do update set"
+                " mode = excluded.mode, set_by = excluded.set_by, set_name = excluded.set_name,"
+                " reason = excluded.reason, set_at = now()"
             ),
-            {"r": rule, "m": body.mode, "by": owner.owner_id},
+            {
+                "r": rule,
+                "m": body.mode,
+                "by": owner.owner_id,
+                "name": name,
+                "why": body.reason if down else None,
+            },
         )

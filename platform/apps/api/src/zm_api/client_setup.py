@@ -4,7 +4,7 @@ Tools (`TOOLS`, owner tokens only; a client admin's `/app/mcp` has none of them)
 - `get_client_setup` reads a client at any point of its setup, its database there or not.
 - `propose_client` leaves a proposal, which the worker never sees: only an owner signed in to the
   console makes the client from it. A token with the owner's right (`may_create_clients`, off until
-  the console turns it on) creates it at once.
+  the console turns it on) creates it at once, `MAX_CLIENTS_A_DAY` at most: the next is proposed.
 - `retry_provisioning` queues a failed setup step again, and nothing else.
 - `propose_people` leaves people for an owner to confirm, one by one; until then there is no
   account and no email.
@@ -13,7 +13,9 @@ No tool takes or answers a secret: a connection is set or not set, with the cons
 person enters it, and an error text goes through `secrets.cleaned`.
 
 The console's side is `/owner/client-proposals` and `/owner/clients/{id}/people-proposals`. A
-decided proposal can't be decided again, and its payload is emptied.
+decided proposal can't be decided again, and its payload is emptied; so is one nobody decides on
+for `KEPT_DAYS` (`expire`, run by the worker). A client made at once leaves a confirmed proposal
+that nobody decided: whose token or assistant made it, and when.
 """
 
 import asyncio
@@ -57,6 +59,10 @@ EMAIL_WAIT_MIN = 10
 MAX_CLIENTS_WAITING = 20
 MAX_PEOPLE_WAITING = 200
 """Proposals waiting at once, in all and per client, so a looping assistant can't bury the owner."""
+MAX_CLIENTS_A_DAY = 5
+"""Clients made without asking in 24 hours, by every token together: each one costs money."""
+KEPT_DAYS = 30
+"""How long a proposal waits: it holds a person's name and email."""
 
 STEP_WORDS = {
     "supabase_project": "creating its database project",
@@ -473,16 +479,44 @@ async def _creatable(conn: AsyncConnection, body: ClientIn) -> None:
         raise Conflict(f"A client with this {what} exists already: check list_clients first")
 
 
+async def _made_at_once(conn: AsyncConnection) -> int:
+    """How many clients were made without asking in the last day, under `_room`'s lock."""
+    made = await conn.execute(
+        text(
+            "select count(*) from platform.setup_proposals where kind = 'client'"
+            " and status = 'confirmed' and decided_by is null"
+            " and created_at > now() - interval '1 day'"
+        )
+    )
+    return made.scalar_one()
+
+
+async def expire(conn: AsyncConnection) -> None:
+    """Drop the proposals nobody decided on in `KEPT_DAYS`, with what they say about a person."""
+    await conn.execute(
+        text(
+            "update platform.setup_proposals set status = 'dismissed', payload = '{}', key = '',"
+            " decided_at = now() where status = 'proposed'"
+            " and created_at < now() - make_interval(days => :days)"
+        ),
+        {"days": KEPT_DAYS},
+    )
+
+
 async def propose_client(request: Request, owner: TokenOwner, a: NewClient) -> dict[str, Any]:
     body = clients.named(ClientIn(**a.model_dump()))
     async with _platform(request).begin() as conn:
         await _creatable(conn, body)
-        if owner.may_create_clients:
+        room = await _room(conn, "client", None, [str(body.slug)], MAX_CLIENTS_WAITING)
+        made = None
+        full = owner.may_create_clients and await _made_at_once(conn) >= MAX_CLIENTS_A_DAY
+        if owner.may_create_clients and not full:
             made = await clients.insert_client(conn, body, owner.owner_id)
+            pid = await _propose(conn, "client", None, str(body.slug), {}, owner)
+            await _decided(conn, pid, "confirmed", None, made.id)
+        elif not room:
+            raise Conflict("Too many proposed clients wait: ask the owner to decide on them")
         else:
-            if not await _room(conn, "client", None, [str(body.slug)], MAX_CLIENTS_WAITING):
-                raise Conflict("Too many proposed clients wait: ask the owner to decide on them")
-            made = None
             pid = await _propose(
                 conn, "client", None, str(body.slug), body.model_dump(mode="json"), owner
             )
@@ -503,10 +537,11 @@ async def propose_client(request: Request, owner: TokenOwner, a: NewClient) -> d
             "url": console_page(f"/clients/{made.id}"),
         }
     page = console_page(f"/clients/new?proposal={pid}")
+    why = f" ({MAX_CLIENTS_A_DAY} were created without asking in the last day)" if full else ""
     return {
         "ok": True,
-        "summary": f"{body.name} is only proposed: nothing is created until an owner confirms it"
-        f" {f'at {page}' if page else 'on the Clients page of the owner console'}. Then"
+        "summary": f"{body.name} is only proposed{why}: nothing is created until an owner confirms"
+        f" it {f'at {page}' if page else 'on the Clients page of the owner console'}. Then"
         " list_clients has it",
         "created": False,
         "slug": body.slug,
@@ -660,8 +695,8 @@ TOOLS: dict[str, SetupTool] = {
         "Propose a new client: name, template and workspace code. Creating one costs money, so an"
         " owner confirms it in the console: give them the link, and don't say it exists before"
         " list_clients has it. When the answer says `created: true` the owner let this token create"
-        " clients and its setup has started. Check list_clients first, and propose only what the"
-        " owner asked for.",
+        " clients and its setup has started; past a few a day it is only proposed again."
+        " Check list_clients first, and propose only what the owner asked for.",
         NewClient,
         propose_client,
         for_client=False,
@@ -796,7 +831,7 @@ async def _take(
 
 
 async def _decided(
-    conn: AsyncConnection, proposal_id: UUID, status: str, by: UUID, made: UUID | None = None
+    conn: AsyncConnection, proposal_id: UUID, status: str, by: UUID | None, made: UUID | None = None
 ) -> None:
     await conn.execute(
         text(
@@ -863,9 +898,11 @@ async def confirm_person(
             if await _known(vault, [payload["email"]]):
                 raise Conflict("Someone here already uses this email: dismiss this proposal")
         body = UserIn(**{k: payload[k] for k in ("name", "email", "memberships")})
+        # before the invite, whose failure takes this back: once the person is there, all that is
+        # left to go wrong is this commit
+        await _decided(conn, proposal_id, "confirmed", owner.owner_id)
         # someone new only: an invite the client admin sends just now stays as they made it
         added = await people.invite(ctx, body, roles=payload["roles"], renew=False)
-        await _decided(conn, proposal_id, "confirmed", owner.owner_id)
     response.headers["Cache-Control"] = "no-store"
     return added
 
