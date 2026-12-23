@@ -40,8 +40,8 @@ Never invent a setting for it.
 ## The parts
 
 **1. Central object** (compulsory: `central_name`, `central_start`, `central_unique`). The thing
-one case is about. No flow can be added to a new client before all three are answered; "none" is an
-answer to the last. Becomes: the blank flow's name, case label, plural, icon and code
+one case is about. No flow of a new client can be added or changed, the blank one included, before
+all three are answered; one batch may hold the answers and what they become. "None" is an answer to the last. Becomes: the blank flow's name, case label, plural, icon and code
 (`update_flow`), the start form (`add_field`, `arrange_form`; keep the blank form's `title` as the
 field that names a case and give it their word for it) and `set_unique`.
 

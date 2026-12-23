@@ -1149,7 +1149,7 @@ READS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "next_steps",
         {},
         lambda r: (r["ok"], {g["rule"] for g in r["gaps"] if g["severity"] == "error"}),
-        (True, {"paths_proved"}),
+        (True, {"paths_proved", "brief_example"}),
     ),
     ("diff_vs_live", {}, lambda r: "site_name" in r["data"]["fields"]["added"], True),
     # #226: the unit tests have no sandbox engine; CI's integration run has one, where both pass
@@ -1548,6 +1548,12 @@ class FakeDb:
             return [(n,) for n in self.levels]
 
         yield SimpleNamespace(execute=execute)
+
+
+def own_brief(held: SimpleNamespace) -> None:
+    """The template's brief, answered by the client's owner."""
+    for item in held.doc["brief"]["items"]:
+        item["state"] = "answered"
 
 
 @pytest.fixture
@@ -3207,6 +3213,17 @@ def test_a_batch_keeps_each_ops_explanation(held: SimpleNamespace) -> None:
     assert "nso_comms" in result["summary"]
 
 
+def test_a_batch_logs_what_it_removes_not_only_the_agents_label(held: SimpleNamespace) -> None:
+    """The owner reads the history: "Set up org" alone would hide a removed field or level."""
+    undoable(held)
+    assert call(held, "apply_batch", batch(add_fields(1, 9)))["ok"]
+    gone = {"tool": "remove_field", "args": {"key": "extra_9"}}
+    result = call(held, "apply_batch", batch([*add_fields(1), gone], "Set up org"))
+    assert result["ok"], result
+    # what only adds stays under the label
+    assert result["summary"] == held.log[1]["summary"] == "Set up org (Hid field: extra_9)"
+
+
 def test_a_batch_of_36_add_fields_is_one_change_and_one_undo_restores_the_draft(
     held: SimpleNamespace,
 ) -> None:
@@ -3638,6 +3655,21 @@ def picking(pick_from: Any) -> Doc:
     rules = dict.fromkeys(("validate", "visible_if", "required_if", "lookup", "options_from"))
     named = {"key": "lead", "type": "user", "label": "Lead", "required": False, "options": []}
     return {**named, **empty, **rules, "pick_from": pick_from}
+
+
+def test_an_older_limit_is_kept_as_get_form_gives_it_and_a_cleared_one_is_said(
+    held: SimpleNamespace,
+) -> None:
+    """A draft from before issue 508 holds one entry, not a list."""
+    entry = {"department": "design", "level": 1}
+    held.doc["fields"]["lead"] = {"type": "user", "label": "Lead", "pick_from": entry}
+    change = {k: v for k, v in picking(entry).items() if k != "type"} | {"label": "Design lead"}
+    result = call(held, "update_field", sent("update_field", change))
+    assert result["ok"] and "anyone" not in result["summary"], result
+    assert held.doc["fields"]["lead"]["pick_from"] == [entry]
+    result = call(held, "update_field", sent("update_field", {**change, "pick_from": None}))
+    assert result["summary"] == "Updated field: lead (anyone may be picked now)"
+    assert "pick_from" not in held.doc["fields"]["lead"]
 
 
 def test_a_person_field_is_limited_and_its_level_role_and_region_stay(
@@ -5318,9 +5350,23 @@ def test_next_steps_on_a_blank_draft_with_open_brief_items_is_phase_1_asking_the
     assert [g["rule"] for g in steps["phases"][0]["gaps"]] == ["brief_open", "brief_open"]
 
 
+def test_a_templates_own_brief_stops_going_live_until_the_owner_answers(
+    held: SimpleNamespace,
+) -> None:
+    """Review of #580: the examples ship a filled brief, so nobody was ever asked."""
+    held.ctx.client.stage = "rehearsal"
+    [gap] = [g for g in call(held, "next_steps", {})["gaps"] if g["rule"] == "brief_example"]
+    assert (gap["severity"], gap["stops"], gap["tool"]) == ("warning", "release", "set_brief")
+    held.ctx.client.stage = "live"
+    assert call(held, "next_steps", {})["phase"] == 1
+    own_brief(held)
+    assert "brief_example" not in [g["rule"] for g in call(held, "next_steps", {})["gaps"]]
+
+
 def test_next_steps_for_a_flow_without_its_pages_is_phase_6_naming_add_object_views(
     held: SimpleNamespace,
 ) -> None:
+    own_brief(held)
     apps = held.doc["apps"]
     apps["pages"] = [p for p in apps["pages"] if p["key"] != "sites"]
     apps["nav"] = [n for n in apps["nav"] if n["page"] != "sites"]
@@ -5430,6 +5476,7 @@ def test_a_sandbox_that_cant_check_is_a_proof_gap_as_publish_takes_it(
 ) -> None:
     """Issue 531: it stops a live client's Proof phase; in rehearsal Publish goes on."""
     monkeypatch.setattr(sandbox, "unavailable", lambda: asyncio.sleep(0, sandbox.DOWN))
+    own_brief(held)
     held.ctx.client.stage = stage
     steps = call(held, "next_steps", {})
     [gap] = [g for g in steps["phases"][6]["gaps"] if g["rule"] == "sandbox_engine"]
@@ -5457,6 +5504,7 @@ def test_unproved_paths_are_phase_7_beside_their_scripts(
 ) -> None:
     """#353 with #354 and issue 539: in rehearsal the proof gaps stop Release only, on a live
     client Publish; `scripts` gives a skeleton for each."""
+    own_brief(held)
     held.ctx.client.stage = stage
     steps = call(held, "next_steps", {})
     proof = steps["phases"][6]

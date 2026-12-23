@@ -470,4 +470,4 @@ async def undo_samples(client_id: UUID, import_id: UUID, ctx: RehearsalClient) -
     async with ctx.db.begin() as lock:
         await imports._hold(lock, import_id, "This batch is busy")
         batch = await imports._batch(lock, import_id)
-        return lists.Count(count=await imports.undo(ctx, batch, admin))
+        return lists.Count(count=await imports.undo(ctx, batch, admin, samples=True))

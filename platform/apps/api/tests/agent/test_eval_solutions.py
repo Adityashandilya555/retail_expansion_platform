@@ -110,8 +110,13 @@ def from_blank(
     ]
     departments = [o for o in ops if o[0] == "add_department"]
     rest = [o for o in ops if o[0] != "add_department"]
+    central = setup_session.answers(
+        central_name=f"{case_label}, coded {code}",
+        central_start=title,
+        central_unique=("default", "None"),
+    )
     return [
-        batch(f"Built {name}", *departments, *setup, *rest),
+        batch(f"Built {name}", central, *departments, *setup, *rest),
         ("remove_stage", {"flow": "main", "stage": "work"}),
         ("remove_department", {"key": "admin"}),
     ]
@@ -565,6 +570,9 @@ SOLUTIONS: dict[str, Calls] = {
     "59-setup-org-in-one-batch": [
         batch(
             "Set up the organisation",
+            setup_session.answers(
+                central_name="A Store opening", central_start="Its name", central_unique="Nothing"
+            ),
             department("stores", "Stores", "Store Manager", "Area Manager"),
             department("procurement", "Procurement", "Buyer", "Procurement Head"),
             department("finance", "Finance", "Accountant", "Finance Controller"),

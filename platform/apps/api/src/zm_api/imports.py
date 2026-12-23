@@ -1325,10 +1325,11 @@ WORK = ("submissions", "comments", "value_corrections", "files", "task_reassignm
 would delete them too)."""
 
 
-async def undo(ctx: ClientContext, batch: Batch, uid: UUID) -> int:
+async def undo(ctx: ClientContext, batch: Batch, uid: UUID, *, samples: bool = False) -> int:
     """Remove a sites import's cases, their values and process instances; a list import's rows are
     deactivated (a case may have picked one). 409 once a case has had work: a step done, a comment,
-    a correction, a file, a reassignment or a link; in rehearsal its cases go all the same."""
+    a correction, a file, a reassignment or a link. `samples`: a rehearsal's sample batch, whose
+    cases go all the same (#526); a sheet the client imported keeps what people did since."""
     if batch.kind == "people":
         raise Conflict("People can't be un-invited in a batch: deactivate them on the People page")
     if batch.status == "undone":
@@ -1363,7 +1364,7 @@ async def undo(ctx: ClientContext, batch: Batch, uid: UUID) -> int:
                 {"c": [c.id for c in cases]},
             )
         ).scalar_one()
-    if ctx.client.stage == "rehearsal":  # #526: nothing in it is real, worked on or not
+    if samples:
         for c in cases:
             try:
                 await endings.delete_case(ctx, c.code)

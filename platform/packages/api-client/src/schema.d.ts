@@ -2104,7 +2104,8 @@ export interface paths {
         /**
          * Check Unique
          * @description Whether another case already holds a unique value on a form being filled (issue 481).
-         *     Reserves nothing: starting or submitting checks again.
+         *     Reserves nothing: starting or submitting checks again. 429 past 60 checks a minute: it tells
+         *     whether a value exists, in cases the person may not see too.
          */
         post: operations["check_unique_app_unique_check_post"];
         delete?: never;
@@ -2993,7 +2994,7 @@ export interface paths {
         get?: never;
         /**
          * Set Check
-         * @description Whether the check stops this client or only warns.
+         * @description Whether the check stops this client or only warns; turning one down needs a reason.
          */
         put: operations["set_check_owner_clients__client_id__checks__rule__setting_put"];
         post?: never;
@@ -8869,6 +8870,12 @@ export interface components {
              * @enum {string}
              */
             mode: "stop" | "warn";
+            /**
+             * Reason
+             * @description Needed to make a check that stops by default only warn; kept with each release that goes out
+             *     with a problem it would have stopped.
+             */
+            reason?: string | null;
         };
         /** SettingOut */
         SettingOut: {
@@ -8886,6 +8893,11 @@ export interface components {
             phase: number;
             /** Phase Name */
             phase_name: string;
+            /**
+             * Reason
+             * @description Why it only warns although it stops by default, and who said so.
+             */
+            reason?: string | null;
             /** Rule */
             rule: string;
             /** Title */

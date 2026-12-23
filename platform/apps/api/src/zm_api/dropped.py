@@ -223,6 +223,17 @@ async def act(ctx: ClientContext, flow: str, body: DroppedCasesIn, by: UUID) -> 
         try:
             await _one(ctx, c, live, body, by)
             done.append(c.code)
+            # a deleted case takes its own records with it, so who did it is kept in the log
+            _log.info(
+                "dropped flow: %s",
+                "leftover removed" if c.leftover else body.action,
+                extra={
+                    "client": ctx.client.slug,
+                    "owner": str(by),
+                    "case": c.code,
+                    "instance": c.instance_id,
+                },
+            )
         except ApiError as e:
             failed.append(DroppedFailure(code=c.code, reason=e.detail))
     return DroppedDoneOut(done=done, failed=failed)
@@ -239,7 +250,13 @@ async def _one(
         raise Conflict("Its delete stopped half-way: delete it to remove the rest")
     elif body.action == "close":
         await endings.end_case(
-            ctx, c.code, body.reason or "", by=by, by_kind="owner", skip_cleanup=body.skip_cleanup
+            ctx,
+            c.code,
+            body.reason or "",
+            by=by,
+            by_kind="owner",
+            skip_cleanup=body.skip_cleanup,
+            archived=True,
         )
     else:
         await change_flow(

@@ -34,7 +34,7 @@ from itertools import permutations
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import Path
+from fastapi import Path, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -49,7 +49,14 @@ from zm_api.context import (
     owner_router,
 )
 from zm_api.drafts import OwnedClient, _draft
-from zm_api.errors import BadRequest, Conflict, FieldError, NotFound, UnprocessableContent
+from zm_api.errors import (
+    BadRequest,
+    Conflict,
+    FieldError,
+    NotFound,
+    TooManyRequests,
+    UnprocessableContent,
+)
 from zm_schema.uniques import Rule, fingerprint, rules_for, rules_of
 
 RULES = "zm_unique_rules"
@@ -913,9 +920,14 @@ app_routes = client_router()
 
 
 @app_routes.post("/unique-check")
-async def check_unique(body: UniqueCheckIn, ctx: ClientCtx, uid: UserId) -> list[UniqueClashOut]:
+async def check_unique(
+    body: UniqueCheckIn, ctx: ClientCtx, uid: UserId, request: Request
+) -> list[UniqueClashOut]:
     """Whether another case already holds a unique value on a form being filled (issue 481).
-    Reserves nothing: starting or submitting checks again."""
+    Reserves nothing: starting or submitting checks again. 429 past 60 checks a minute: it tells
+    whether a value exists, in cases the person may not see too."""
+    if not request.app.state.unique_limit.allow(f"{ctx.client.id}/{uid}"):
+        raise TooManyRequests(retry_after=60)
     if [body.flow, body.task_id, body.missing_details].count(None) != 2:
         raise BadRequest("Send exactly one of flow, task_id and missing_details")
     return await check_form(
