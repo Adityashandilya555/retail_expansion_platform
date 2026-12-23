@@ -20,7 +20,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import delegation, reassign, users
+from zm_api import delegation, reassign, step_drafts, users
 from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.publish import publish
@@ -62,6 +62,8 @@ def workflow() -> dict[str, Any]:
     stage = doc["flows"][0]["stages"][0]
     (lone,) = [lane[0] for lane in stage["tasks"][0]["lanes"] if lane[0]["id"] == "ppl_l1"]
     stage["tasks"] = [lone]  # one step: a parallel block needs two lanes
+    sup = {"department": "legal", "level": 3}
+    doc["flows"][0]["controls"] = {"hold": {"who": [sup]}, "withdraw": {"who": [sup]}}
     return doc
 
 
@@ -275,6 +277,34 @@ def test_a_step_reassigned_to_the_colleague_asked_is_theirs(world: World) -> Non
     assert done["status"] == "committed", done
 
 
+def test_a_colleague_answers_part_of_the_form(world: World) -> None:
+    """Issue 554: Bina fills one of the fields Asha asked for and leaves the required one. Asha
+    sees whose it is and what is missing, is refused on just that, and submits once it is there."""
+    step = world.step(world.start())
+    world.ok("asha", step, "claim")
+    fields = ["licence_valid_until", "fssai_no"]
+    world.ok("asha", step, "delegate", to=world.ids["bina"], fields=fields)
+    asked = world.detail("bina", step)["delegation"]
+    assert asked["fields"] == fields and asked["values"] is None
+    wrong = world.post("bina", step, "submit", values={"licence_valid_until": "soon"})
+    assert wrong.status_code == 422, wrong.text
+    part = {"licence_valid_until": "2027-03-31"}
+    assert world.ok("bina", step, "submit", values=part)["status"] == "resolved"
+    mine = world.detail("asha", step)
+    assert mine["editable"] is True and mine["prefill"] == part
+    told = mine["delegation"]
+    assert (told["by_name"], told["filled"], told["missing"]) == (
+        "Bina",
+        ["Valid until"],
+        ["FSSAI number"],
+    )
+    refused = world.post("asha", step, "submit", values=part)
+    assert refused.status_code == 422, refused.text
+    assert [e["path"] for e in refused.json()["errors"]] == ["/fssai_no"]
+    done = world.ok("asha", step, "submit", values={**part, **ANSWER})
+    assert done["status"] == "committed", done
+
+
 def test_who_released_a_step_sees_it_as_the_new_holders(world: World) -> None:
     """AC 4: Asha asked a colleague (so the engine named her owner) and released; Bina took it.
     Asha reads it as Bina's and can't edit it."""
@@ -313,3 +343,117 @@ def test_eight_people_taking_one_step_at_once_leave_one_holder(world: World) -> 
     assert all(isinstance(o, Conflict) for o in lost), lost  # 409: lost the race, or "With <name>"
     holder = engine_task(step)["assignee"]
     assert holder in {world.ids[r] for r in RACERS}
+
+
+# --- saved answers (issue 478) -------------------------------------------------------------------
+
+
+def save(w: World, who: str, step: str, version: int, **values: Any) -> Any:
+    body = {"values": values, "version": version}
+    return w.http.patch(f"/app/tasks/{step}/draft", json=body, headers=w.auth(who))
+
+
+def saved(w: World, who: str, step: str, version: int, **values: Any) -> dict[str, Any]:
+    response = save(w, who, step, version, **values)
+    assert response.status_code == 200, response.text
+    out: dict[str, Any] = response.json()
+    return out
+
+
+def control(w: World, code: str, action: str) -> None:
+    done = w.http.post(
+        f"/app/cases/{code}/{action}", json={"reason": "checking"}, headers=w.auth("sup")
+    )
+    assert done.status_code == 200, done.text
+
+
+def test_saved_answers_follow_the_step_through_every_hand_over(world: World) -> None:
+    """AC: Take, Release, Reassign, Ask a colleague and a hold; nothing reaches the case until the
+    submit."""
+    code = world.start()
+    step = world.step(code)
+    refused = save(world, "asha", step, 0, fssai_no="1")
+    assert refused.status_code == 409, refused.text  # nobody holds it
+    world.ok("asha", step, "claim")
+    assert saved(world, "asha", step, 0, **ANSWER)["version"] == 1
+    world.ok("asha", step, "unclaim")
+    waiting = world.detail("bina", step)  # she may take it: it says only that there is something
+    assert waiting["draft"]["visible"] is False and waiting["prefill"] == {}
+
+    world.ok("bina", step, "claim")
+    mine = world.detail("bina", step)
+    assert mine["prefill"] == ANSWER and mine["draft"]["fields"]["fssai_no"]["by_name"] == "Asha"
+    assert world.detail("sup", step)["draft"] is None  # `holder` is the default
+
+    world.ok("sup", step, "assignee", user_id=world.ids["chitra"], reason="Bina is on another case")
+    world.ask("chitra", step, "dev")
+    assert world.detail("dev", step)["prefill"] == ANSWER
+    saved(world, "dev", step, 1, licence_valid_until="2027-01-31")
+    world.ok("dev", step, "submit", values={"fssai_no": "2", "licence_valid_until": "2027-01-31"})
+    control(world, code, "hold")
+    control(world, code, "resume")
+    back = world.detail("chitra", step)
+    assert back["prefill"] == {"fssai_no": "2", "licence_valid_until": "2027-01-31"}
+    assert back["draft"]["fields"]["fssai_no"]["by_name"] == "Dev"
+    values = (
+        "select count(*) from app.case_values v join app.cases c on c.id = v.case_id"
+        " where c.code = %s and v.field = 'fssai_no'"
+    )
+    assert vault_sql("pilot", values, code) == [(0,)]
+    done = world.ok("chitra", step, "submit", values=back["prefill"])
+    assert done["status"] == "committed", done
+    assert vault_sql("pilot", values, code) == [(1,)]
+    ended = "select ended_at is not null from app.step_drafts where operaton_task_id = %s"
+    assert vault_sql("pilot", ended, step) == [(True,)]
+
+
+def test_of_two_saves_at_once_the_later_is_refused(world: World) -> None:
+    """AC: 409 `draft_changed`, and the draft keeps the first."""
+    step = world.step(world.start())
+    world.ok("asha", step, "claim")
+
+    async def race(version: int) -> list[Any]:
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slug)
+            who = uuid.UUID(world.ids["asha"])
+            return await asyncio.gather(
+                *(
+                    step_drafts.save(ctx, who, step, {"fssai_no": f"{version}{n}"}, version)
+                    for n in range(4)
+                ),
+                return_exceptions=True,
+            )
+
+    for version in (0, 1):  # the first save inserts the row, the next ones update it
+        outcomes = asyncio.run(race(version))
+        lost = [o for o in outcomes if isinstance(o, BaseException)]
+        assert len(lost) == 3, outcomes
+        assert all(isinstance(o, Conflict) and o.code == "draft_changed" for o in lost), lost
+        (won,) = [o for o in outcomes if not isinstance(o, BaseException)]
+        assert world.detail("asha", step)["prefill"] == won.values
+
+
+def test_a_draft_whose_step_ended_without_a_submit_ends_with_it(world: World) -> None:
+    """A hold keeps it; a withdrawn case's step is gone from the engine."""
+    code = world.start()
+    step = world.step(code)
+    world.ok("asha", step, "claim")
+    saved(world, "asha", step, 0, **ANSWER)
+
+    def open_after_a_pass() -> bool:
+        async def go() -> None:
+            async with Stack() as stack:
+                await step_drafts.end_closed(await stack.ctx(world.slug))
+
+        asyncio.run(go())
+        ((still,),) = vault_sql(
+            "pilot",
+            "select ended_at is null from app.step_drafts where operaton_task_id = %s",
+            step,
+        )
+        return bool(still)
+
+    control(world, code, "hold")
+    assert open_after_a_pass()
+    control(world, code, "withdraw")
+    assert not open_after_a_pass()

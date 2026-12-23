@@ -10,7 +10,10 @@ For each ready client with Storage (qsr-local has none, D11), in its vault and i
    its commit, maybe the reconciler's, versions it. So does one a comment attaches (#250,
    `app.comments.file_ids`): comment files never get a version. And so does one in a colleague's
    answer (`app.task_delegations.values`) while the step is open, for its owner to submit; once
-   the step has gone without it (the case withdrawn, its stage closed) nobody can.
+   the step has gone without it (the case withdrawn, its stage closed) nobody can. And so does
+   one in an open step's saved answers (`app.step_drafts.files`, issue 478) until the step ends:
+   first the drafts whose step the engine has no more are ended (`step_drafts.end_closed`); while
+   the engine doesn't answer they all stay.
 2. objects under `cases/` and `start/` older than GRACE that match no `app.files.key`
    (`orphans`): a deleted case's (its rows go with it, `on delete cascade`), an object whose
    delete above failed, anything written outside the API. Skipped while another ready client
@@ -33,6 +36,7 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import text
 
+from zm_api import step_drafts
 from zm_api.context import ClientContext, PlatformRegistry, open_context
 from zm_api.registry import ready_clients
 from zm_api.storage import Storage
@@ -52,6 +56,10 @@ async def clean(ctx: ClientContext, now: datetime, sweep: bool = True) -> Counte
     without `sweep`, no orphans."""
     assert ctx.storage is not None
     cutoff = now - GRACE
+    try:
+        await step_drafts.end_closed(ctx)
+    except Exception:  # the engine is down: every draft keeps its files until the next pass
+        log.exception("couldn't look for ended steps", extra={"client": ctx.client.slug})
     async with ctx.db.begin() as conn:
         # waits for submits recording their submission; the delete below then sees them
         await conn.execute(text("select pg_advisory_xact_lock(hashtext(:k))"), {"k": FILES_LOCK})
@@ -66,6 +74,8 @@ async def clean(ctx: ClientContext, now: datetime, sweep: bool = True) -> Counte
                     " and not exists (select 1 from app.task_delegations d"
                     " join operaton.act_ru_task t on t.id_ = d.operaton_task_id"
                     f" where d.case_id = f.case_id and {file_in('d.values', 'f')})"
+                    " and not exists (select 1 from app.step_drafts d"
+                    " where d.ended_at is null and f.key = any(d.files))"
                     " returning f.key, f.status"
                 ),
                 {"cutoff": cutoff},
