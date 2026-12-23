@@ -1037,8 +1037,10 @@ class ChainStep(_Args):
     """Someone the case itself names: `{"relative": "initiator", "up": 1}` (that many levels above
     whoever started it), `{"manager_of": "initiator", "up": 1, "fallback": {"department", "level"}}`
     (their reporting manager, or a `user` field's person's), `{"from_field": <user field>}`,
-    `{"rule": <rule table>, "output": <its group output>}` (its rule step runs before) or
-    `{"department", "level", "region_from": <region field>}`. Null = department and level."""
+    `{"rule": <rule table>, "output": <its group output>}` (its rule step runs before),
+    `{"department", "level", "region_from": <region field>}` or `{"role": <org role key>}`
+    (whoever holds the role, e.g. Business admin above an amount). Null = department and
+    level."""
     when: dict[str, Any] | None = None
     """The step is asked only when this rule holds, over fields the task or an earlier step fills,
     e.g. `{"field": "amount", "op": "gt", "value": 1000000}`; null = always."""
@@ -1596,7 +1598,8 @@ def _department(doc: Doc, key: str) -> str:
 
 
 def _role_uses(doc: Doc) -> dict[str, list[str]]:
-    """Role key -> `start of <flow>` / `task <id>`, as `semantics.roles_used`, on the doc dict."""
+    """Role key -> `start of <flow>` / `task <id>` / `approval of <task id>`, as
+    `semantics.roles_used`, on the doc dict."""
     out: dict[str, list[str]] = {}
     for flow in doc["flows"]:
         for p in flow["start"]["performers"]:
@@ -1605,6 +1608,11 @@ def _role_uses(doc: Doc) -> dict[str, list[str]]:
     for _, t in _tasks(doc):
         if "role" in t["performer"]:
             out.setdefault(t["performer"]["role"], []).append(f"task {t['id']}")
+        for link in (t.get("approval") or {}).get("chain", []):  # issue 509
+            if "role" in (a := policy.approver(link)):
+                uses = out.setdefault(a["role"], [])
+                if f"approval of {t['id']}" not in uses:
+                    uses.append(f"approval of {t['id']}")
     return out
 
 

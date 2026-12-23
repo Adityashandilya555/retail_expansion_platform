@@ -269,6 +269,14 @@ SOLUTIONS: dict[str, Calls] = {
     "43-approvals-by-amount": [
         approve("qsr_capex", by("budget", 2), by("bd", 2, rule("capex_total", "gt", 2500000)))
     ],
+    "58-approvals-role-step": [  # issue 509: a role is a chain step, not a task of its own
+        ("add_role", {"key": "business_admin", "name": "Business admin", "department": None}),
+        approve(
+            "qsr_capex",
+            by("budget", 2),
+            {"approver": {"role": "business_admin"}, "when": rule("capex_total", "gt", 1000000)},
+        ),
+    ],
     "44-approvals-one-level-up": [
         ("set_flow_start", {"flow": STORE, "performers": [who("bd", 1)], "form": "start"}),
         approve("qsr_site_brief", {"approver": {"relative": "initiator", "up": 1}}),

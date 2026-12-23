@@ -68,6 +68,7 @@ from zm_schema.models import (
     RegionApprover,
     RejectTo,
     RelativeApprover,
+    RoleApprover,
     RolePerformer,
     RuleApprover,
     RuleOutputRule,
@@ -435,7 +436,8 @@ def _case_table_twin_tabs(block: str, props: dict[str, Any]) -> Iterator[tuple[s
 
 
 def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
-    """Role key -> where flows use it: `start of <flow>` or `task <id>`."""
+    """Role key -> where flows use it: `start of <flow>`, `task <id>` or `approval of <task id>`
+    (issue 509: a chain step `{role}`)."""
     out: dict[str, list[str]] = {}
     stages: list[Stage] = [st for sub in wf.subflows.values() for st in sub.stages]
     for flow in wf.flows:
@@ -447,6 +449,11 @@ def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
         for t, _, _ in stage_tasks(stage, ""):
             if isinstance(t.performer, RolePerformer):
                 out.setdefault(t.performer.role, []).append(f"task {t.id}")
+            for step in t.approval.chain if t.approval else []:
+                if isinstance(step.approver, RoleApprover):
+                    uses = out.setdefault(step.approver.role, [])
+                    if f"approval of {t.id}" not in uses:
+                        uses.append(f"approval of {t.id}")
     return out
 
 
@@ -588,6 +595,8 @@ def semantic_errors(doc: WorkflowV1, *, rules: bool = True) -> list[Error]:
                 err(join(path, "from_field"), msg)
         elif isinstance(a, RelativeApprover) and isinstance(unit, Flow):
             check_relative(a, path, unit)
+        elif isinstance(a, RoleApprover) and a.role not in role_keys:  # issue 509
+            err(join(path, "role"), f"role '{a.role}' is not in org.roles")
         elif isinstance(a, ManagerApprover):  # issue 256
             if a.manager_of != "initiator":
                 f = doc.fields.get(a.manager_of)

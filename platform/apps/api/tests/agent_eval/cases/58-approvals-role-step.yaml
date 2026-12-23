@@ -1,0 +1,21 @@
+id: 58-approvals-role-step
+area: approvals
+mode: edit
+start:
+  template: qsr
+turns:
+- The Finance Controller approves every capex estimate. Above ₹10 lakh the Business admin approves
+  it too, after the Finance Controller. Business admin is a role; add it if it's missing.
+expect:
+- path: org.roles[key~admin]
+  count: 1
+- path: _tasks[_chain~role:]
+  count: 1
+- path: _tasks[].performer.role
+  absent: true
+- walk: {flow: launch, fill: {capex: 500000}, steps: ['^Capex.*budget__L2'], not_steps: ['^Capex.*role__'], status: ^completed}
+- walk: {flow: launch, fill: {capex: 1200000}, steps: ['^Capex.*budget__L2', '^Capex.*role__[a-z_]*admin'], status: ^completed}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

@@ -228,8 +228,7 @@ class _Needs:
                 self.rule(r)
             for step in (t.get("approval") or {}).get("chain", []):
                 approver = policy.approver(step)  # #217: a step is {approver, when}
-                self.level(approver)
-                self.field(approver.get("from_field"))
+                self.performer(approver)  # a level, a role (issue 509) or a field
                 self.rule(step.get("when"))
         for step in _connectors(stage):
             it = step["integration"]
