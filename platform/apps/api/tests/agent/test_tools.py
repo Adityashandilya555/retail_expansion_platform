@@ -4886,7 +4886,7 @@ def test_the_list_page_takes_the_start_fields_as_columns(held: SimpleNamespace) 
     assert "view" not in table  # 10 stages: a table, not cards
     header = by_key["site"]["regions"]["header"][0]["props"]
     assert header == {"title_field": "site_name", "fields": ["city", "store_model"]}
-    assert [r for r in by_key["site"]["regions"]] == ["header", "overview", "tasks"]
+    assert [r for r in by_key["site"]["regions"]] == ["header", "overview", "tasks", "activity"]
     assert page_errors(held.doc) == []
 
 
@@ -5121,7 +5121,7 @@ def test_add_object_views_fills_an_empty_case_page_and_heads_a_headless_one(
     assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
     filled = held.doc["apps"]["pages"][at]
     assert [b["block"] for r in filled["regions"].values() for b in r] == [
-        "case_header", "case_fields", "case_tasks",
+        "case_header", "case_fields", "case_tasks", "case_comments",
     ]  # fmt: skip
     assert "flow_case_page" not in page_errors(held.doc)
     # a page with blocks but no header keeps them, under a new case_header
@@ -5130,7 +5130,28 @@ def test_add_object_views_fills_an_empty_case_page_and_heads_a_headless_one(
     regions = held.doc["apps"]["pages"][at]["regions"]
     assert [b["block"] for b in regions["header"]] == ["case_header"]
     assert regions["tasks"] == [{"block": "case_tasks"}]
+    assert regions["activity"] == [{"block": "case_comments"}]
     assert "flow_case_page" not in page_errors(held.doc)
+    again = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
+    assert again["summary"] == "Nothing changed"
+
+
+def test_add_object_views_puts_case_comments_on_a_case_page_without_it(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 470: step comments show only in the open step's panel, so a case page without
+    case_comments lost them on submit and a mentioned person found no comment. The recipe adds the
+    thread at the end of the Activity tab, keeps the blocks there, and adds it only once."""
+    pages = held.doc["apps"]["pages"]
+    at = next(i for i, p in enumerate(pages) if p["layout"] == "case")
+    pages[at]["regions"]["activity"] = [{"block": "case_activity"}]
+    assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
+    assert held.doc["apps"]["pages"][at]["regions"]["activity"] == [
+        {"block": "case_activity"}, {"block": "case_comments"},
+    ]  # fmt: skip
+    held.doc["apps"]["pages"][at]["regions"].pop("activity")
+    assert call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))["ok"]
+    assert held.doc["apps"]["pages"][at]["regions"]["activity"] == [{"block": "case_comments"}]
     again = call(held, "add_object_views", sent("add_object_views", {"flow": "store_launch"}))
     assert again["summary"] == "Nothing changed"
 

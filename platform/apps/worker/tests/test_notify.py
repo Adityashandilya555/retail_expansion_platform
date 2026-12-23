@@ -513,6 +513,27 @@ def test_a_fired_watch_notifies_whom_it_names_once() -> None:
     assert db.notifications[0]["title"] == "T-001: Budget is more than 5"
 
 
+def test_a_mention_opens_the_case_at_its_comment() -> None:
+    """Issue 470: the notice names the comment, so the case page opens its thread there."""
+    db = Db()
+    seed(db, "mentioned", actor=BEN, payload={"user": CFO, "comment": 42})
+    _, sent = cycle(db, Engine())
+    code = db.cases[0]["code"]
+    assert sorted((n["user"], n["channel"]) for n in db.notifications) == [
+        (CFO, "email"),
+        (CFO, "in_app"),
+    ]
+    assert {n["link"] for n in db.notifications} == {f"/app/cases/{code}?comment=42"}
+    assert f"https://app.x.test/app/cases/{code}?comment=42" in json.loads(sent[0].content)["text"]
+
+
+def test_other_events_open_the_case() -> None:
+    db = Db()
+    seed(db, "approved", actor=BEN, payload={"comment": 42})
+    cycle(db, Engine())
+    assert {n["link"] for n in db.notifications} == {f"/app/cases/{db.cases[0]['code']}"}
+
+
 def test_steps_no_one_can_take_reach_the_client_admins_in_the_bell_and_by_mail() -> None:
     """#423: the client admins, whatever the flow's rules, opening Needs attention."""
     db = Db()
