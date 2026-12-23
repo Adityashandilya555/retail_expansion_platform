@@ -1110,6 +1110,7 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
         others = f", {', '.join(r['across'])} cases included" if r.get("across") else ""
         then = "refused" if r.get("on_clash") != "warn" else "allowed once an approver accepts it"
         lines.append(f"No two cases may have the same {what}{others}: a second one is {then}.")
+    lines += _step_policy(flow, stages, fields, names, steps)
     lines += _start_rules(flow, stages, fields, names, steps)
     for st in stages:
         after = [after_words(a) for a in st.get("after") or []]
@@ -1130,6 +1131,42 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
     for w in flow.get("watch") or []:
         lines += _watch(w, fields, names, "", steps, version)
     return "\n".join(lines)
+
+
+def _step_policy(
+    flow: Mapping[str, Any],
+    stages: Sequence[Json],
+    fields: Mapping[str, Any],
+    names: Mapping[str, str],
+    steps: Mapping[str, str],
+) -> list[str]:
+    """Issue 501: who may see and take over a step that isn't theirs, in words, when it is set."""
+    policy = flow.get("reassign")
+    if not policy:
+        return []
+
+    def who(by: Any) -> str:
+        if not isinstance(by, list):
+            above = "above" if by == "level_above" else "at or above"
+            return f"reassigned by the stage's department {above} the step's level"
+        found = []
+        for p in by:  # a department entry admits that level or above
+            words = who_words({**p, "or_above": True} if "department" in p else p, fields, names)
+            if p.get("when") is not None:
+                words += f" (if {rule_words(p['when'], fields, names)})"
+            found.append(words)
+        return f"seen, taken and reassigned only by {' or '.join(found) or 'nobody'}"
+
+    stage_names = {s["key"]: s["name"] for s in stages}
+    out = [f"A step that isn't one's own is {who(policy.get('by', 'level_above'))}."]
+    for x in policy.get("exceptions") or []:
+        what = {"approvals": "approvals", "work": "work"}.get(x.get("only") or "", "steps")
+        if x.get("step"):
+            what += f" of {steps.get(x['step'], x['step'])}"
+        elif x.get("stage"):
+            what += f" of stage {stage_names.get(x['stage'], x['stage'])}"
+        out.append(f"- Except the {what}: {who(x['by'])}.")
+    return out
 
 
 def _start_rules(

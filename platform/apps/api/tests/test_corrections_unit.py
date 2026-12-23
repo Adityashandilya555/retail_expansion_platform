@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import cases, corrections, field_history, lookups, tasks
+from zm_api import cases, corrections, field_history, lookups, tasks, team
 from zm_api.errors import FieldError, Forbidden, FormInvalid, NotFound, UnprocessableContent
 
 CASE = tasks.Case(
@@ -650,6 +650,11 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         return None, None, []  # started automatically (issue 246): no
 
     monkeypatch.setattr(cases, "auto_links", no_auto)
+
+    async def no_team(*_: Any, **__: Any) -> None:
+        return None  # nobody's lead, and no policy names them (issue 501)
+
+    monkeypatch.setattr(team, "find", no_team)
     ctx: Any = SimpleNamespace(db=Db(), operaton=Engine())
     detail = asyncio.run(cases.get_case(ctx, ASHA, "MX-0001"))
     assert detail.can_correct is True and detail.can_repair is False

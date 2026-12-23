@@ -7837,6 +7837,11 @@
             "title": "Is Client Admin",
             "type": "boolean"
           },
+          "leads": {
+            "default": false,
+            "title": "Leads",
+            "type": "boolean"
+          },
           "memberships": {
             "items": {
               "$ref": "#/components/schemas/Membership"
@@ -13461,7 +13466,7 @@
             "description": "On a step that came back (issue 474): the submission its form opens with. On an approval\nstep: what was submitted the round before, to compare."
           },
           "editable": {
-            "description": "False when the user may only read the task (level 2+ in its department).",
+            "description": "False when the user may only read the task: someone else's the flow's policy shows them.",
             "title": "Editable",
             "type": "boolean"
           },
@@ -13730,6 +13735,12 @@
             ],
             "description": "Who holds it, by name (S3-34).",
             "title": "Assignee Name"
+          },
+          "can_take": {
+            "default": false,
+            "description": "Nobody holds it and the flow's policy lets me take it (issue 501).",
+            "title": "Can Take",
+            "type": "boolean"
           },
           "case_code": {
             "title": "Case Code",
@@ -20695,7 +20706,7 @@
     },
     "/app/tasks": {
       "get": {
-        "description": "`mine`: the user's tasks and their groups' unclaimed ones. `team` (level 2+): every task\nof their departments. `flow` and `case` (a case code) narrow the list. Under a preview token\n(#42): the draft's tasks for the role, on made-up cases.",
+        "description": "`mine`: the user's tasks and their groups' unclaimed ones. `team`: the others' steps each\nflow's policy lets them see on the cases they see, by default every task of the departments\nthey are level 2 or above in; 403 for someone no policy names. `flow` and `case` (a\ncase code) narrow the list. Under a preview token (#42): the draft's tasks for the role, on\nmade-up cases.",
         "operationId": "list_tasks_app_tasks_get",
         "parameters": [
           {
@@ -21420,7 +21431,7 @@
     },
     "/app/team/tasks": {
       "get": {
-        "description": "The open steps of the departments where I am above level 1 and may reassign, with their\nholder, age and stage.",
+        "description": "Exactly the open steps the flows' policies let me reassign, on the cases I see, with their\nholder, age and stage; 403 for someone below level 2 whom no policy names (issue 501).",
         "operationId": "team_tasks_app_team_tasks_get",
         "responses": {
           "200": {

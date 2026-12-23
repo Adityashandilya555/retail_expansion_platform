@@ -31,7 +31,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, lookups, releases, uniques
+from zm_api import approvals, lookups, releases, takeover, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -1560,6 +1560,9 @@ async def team_members(conn: AsyncConnection, departments: Iterable[str]) -> lis
     return sorted(r.user_id for r in rows)
 
 
+NO_TEAM = "Team tasks are for level 2 and above, and for whoever a flow's policy names"
+
+
 async def list_tasks(
     ctx: ClientContext,
     user_id: UUID,
@@ -1569,29 +1572,28 @@ async def list_tasks(
     *,
     archived: bool = False,
 ) -> list[TaskItem]:
-    """`mine`: assigned to the user, or unassigned and offered to one of their groups. `team`
-    (level 2 and above): every task of their departments' groups, assigned or not. `archived`:
-    those of archived cases (issue 555) too, to tell which cases are theirs; no list shows them."""
-    members: list[UUID] = []
+    """`mine`: assigned to the user, or unassigned and offered to one of their groups. `team`:
+    the others' steps the flow's policy lets them see (`team.find`); 403 for someone below level 2
+    whom no policy names. Only what opening it would show (#56): its case in their scope.
+    `archived`, for `mine`: those of archived cases (issue 555) too, to tell which cases are
+    theirs; no list shows them."""
+    from zm_api import missing_details, team  # they read this module
+
+    if scope == "team":
+        led = await team.find(ctx, user_id, flow, case)
+        if led is None:
+            raise Forbidden(NO_TEAM)
+        # #424: the missing details asked of them, beside their steps
+        details = await missing_details.items(ctx, led.groups, map(str, led.members), flow, case)
+        steps = led.steps + [team.of_details(led.active, d) for d in details]
+        return by_urgency(s.item for s in await team.in_scope(ctx, led.me, steps, flow, case))
     async with ctx.db.connect() as conn:
         me = await person(conn, user_id)
-        if scope == "team":
-            if not any(n >= 2 for n in me.levels.values()):
-                raise Forbidden("Team tasks are for level 2 and above")
-            release = await releases.active_release(conn)
-            members = await team_members(conn, {d for d, n in me.levels.items() if n >= 2})
-    queries: list[dict[str, Any]] = []
-    if scope == "team":
-        groups = team_groups(release.workflow if release else None, me)
-        queries.append({"candidateGroups": sorted(groups), "includeAssignedTasks": True})
-        # named candidates (#250) belong to people, not groups: one query per team member
-        queries += [{"candidateUser": str(m), "includeAssignedTasks": True} for m in members]
-    else:
-        queries.append({"assignee": str(user_id)})
-        if me.groups:  # an empty candidateGroups list is an error in Operaton
-            queries.append({"candidateGroups": sorted(me.groups), "unassigned": True})
-        # named candidates (`people_from_field`, #250): offered to the person, not a group
-        queries.append({"candidateUser": str(user_id), "unassigned": True})
+    queries: list[dict[str, Any]] = [{"assignee": str(user_id)}]
+    if me.groups:  # an empty candidateGroups list is an error in Operaton
+        queries.append({"candidateGroups": sorted(me.groups), "unassigned": True})
+    # named candidates (`people_from_field`, #250): offered to the person, not a group
+    queries.append({"candidateUser": str(user_id), "unassigned": True})
     for q in queries:
         if case is not None:
             q["processInstanceBusinessKey"] = case
@@ -1602,14 +1604,13 @@ async def list_tasks(
             found.setdefault(t["id"], t)
     ordered = sorted(found.values(), key=lambda t: (t["created"], t["id"]))
     items = [item for item, _, _ in await _items(ctx, ordered, flow, archived=archived)]
-    from zm_api import missing_details  # it reads this module
+    asked = [str(user_id)]
+    items += await missing_details.items(ctx, me.groups, asked, flow, case, archived=archived)
+    return by_urgency(items)
 
-    # #424: the missing details asked of them, beside their steps
-    if scope == "team":
-        asked: tuple[Iterable[str], Iterable[str]] = (groups, map(str, members))
-    else:
-        asked = (me.groups, [str(user_id)])
-    items += await missing_details.items(ctx, *asked, flow, case, archived=archived)
+
+def by_urgency(items: Iterable[TaskItem]) -> list[TaskItem]:
+    """An inbox's order."""
     # most urgent first, then the earlier due date (none last), then the oldest (#250)
     never = datetime.max.replace(tzinfo=UTC)
     return sorted(items, key=lambda i: (-i.priority, i.due or never, i.created, i.id))
@@ -1643,9 +1644,12 @@ def may_open(
     candidates: set[str],
     stage_department: str | None,
     candidate_users: Container[str] = (),
+    standing: takeover.Standing | None = None,
 ) -> bool:
     """True if the user can submit the task, False if they can only read it; NotFound (never
-    403, so ids don't leak) if they may not see it at all."""
+    403, so ids don't leak) if they may not see it at all. `standing`: what the flow's policy
+    gives them on a step that isn't theirs (issue 501); None: level 2 and above of its department
+    read it."""
     assignee = task.get("assignee")
     if assignee == str(me.id):
         return True
@@ -1654,6 +1658,10 @@ def may_open(
         # once resolved the owner is no one's claim to a step another person holds)
     if candidates & me.groups or str(me.id) in candidate_users:
         return assignee is None
+    if standing == "refused":
+        raise NotFound("No such task")
+    if standing is not None:
+        return standing == "takes" and assignee is None
     departments = {g.partition("__L")[0] for g in candidates}
     if stage_department:
         departments.add(stage_department)
@@ -1674,22 +1682,32 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     item, case, stage = found[0]
     candidates: set[str] = set()
     candidate_users: set[str] = set()
+    asking = task.get("owner") == str(user_id) and task.get("delegationState") == "PENDING"
+    release: ReleaseRow | None = None
+    standing = None
     if task.get("assignee") != str(user_id):
         links = await ctx.operaton.identity_links(task_id)
         candidates = {link["groupId"] for link in links if link.get("groupId")}
         candidate_users = {link["userId"] for link in links if link.get("userId")}
+        theirs = asking or bool(candidates & me.groups) or str(user_id) in candidate_users
+        if not theirs:  # someone else's: the flow's policy says whether they see it (issue 501)
+            from zm_api import reassign  # it reads this module
+
+            release = await releases.release_for_task(ctx, task["processDefinitionId"])
+            standing = await reassign.standing_on(ctx, me, release.workflow, task, case)
     editable = may_open(
-        me, task, candidates, stage["department"] if stage else None, candidate_users
+        me, task, candidates, stage["department"] if stage else None, candidate_users, standing
     )
-    asking = task.get("owner") == str(user_id) and task.get("delegationState") == "PENDING"
-    if not editable and not asking:
-        # one they may submit is theirs; one they may only read needs its case in their scope
-        # (#56), here so that every route opening a task (read, files, reassign) checks it
+    if (not editable or standing is not None) and not asking:
+        # one they may submit is theirs; one they may only read, or only take because the policy
+        # names them, needs its case in their scope (#56), here so that every route opening a task
+        # (read, files, reassign) checks it
         from zm_api import cases  # cases imports this module
 
         if not await cases.visible(ctx, user_id, case, me.levels):
             raise NotFound("No such task")
-    release = await releases.release_for_task(ctx, task["processDefinitionId"])
+    if release is None:
+        release = await releases.release_for_task(ctx, task["processDefinitionId"])
     key = _form_key(task)
     if key not in release.forms:
         raise NotFound("This task has no form in its release")

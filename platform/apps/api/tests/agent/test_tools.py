@@ -3507,6 +3507,7 @@ def test_set_flow_policy_sets_and_clears_keys(held: SimpleNamespace) -> None:
     there changes nothing."""
     flow = lambda: held.doc["flows"][0]  # noqa: E731
     cfo = {"role": "cfo"}
+    held.doc["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
     lead = {"department": "bd", "level": 2, "or_above": True}
     first = call(
         held,
@@ -3539,6 +3540,38 @@ def test_set_flow_policy_sets_and_clears_keys(held: SimpleNamespace) -> None:
         held, "set_flow_policy", sent("set_flow_policy", {"flow": "nope", "repair_by": None})
     )
     assert bad["ok"] is False
+
+
+def test_set_flow_policy_sets_who_may_take_over_a_step(held: SimpleNamespace) -> None:
+    """Issue 501: entries on a condition and exceptions, as given and no more; a rule that isn't
+    one is refused, and a department stays in use while an exception names it."""
+    flow = lambda: held.doc["flows"][0]  # noqa: E731
+    held.doc["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+    big = {"field": "monthly_rent", "op": "gt", "value": 1000000}
+    lead = {"department": "bd", "level": 2, "or_above": False}
+    sales = {"department": "legal", "level": 2, "or_above": False}
+
+    def policy(when: Any) -> Any:
+        given = {
+            "by": [lead, {"role": "cfo", "when": when}],
+            "reason_required": True,
+            "exceptions": [
+                {"only": "approvals", "by": [sales]},
+                {"step": "bd_upload_loi", "by": "level_above"},
+            ],
+        }
+        return call(
+            held,
+            "set_flow_policy",
+            sent("set_flow_policy", {"flow": "store_launch", "reassign": given}),
+        ), given
+
+    result, given = policy(big)
+    assert result["ok"], result
+    assert flow()["reassign"] == given
+    assert "reassign of flow store_launch" in tools._department_uses(held.doc, "legal", 2)
+    result, _ = policy({"field": "monthly_rent", "op": "beats", "value": 1})
+    assert result["ok"] is False and flow()["reassign"] == given
 
 
 def test_set_delegable(held: SimpleNamespace) -> None:

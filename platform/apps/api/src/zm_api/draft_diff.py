@@ -196,6 +196,7 @@ LABELS: dict[str, str] = {
     "event": "event",
     "events": "outside events",
     "every": "repeats every",
+    "exceptions": "except",
     "fallback": "otherwise",
     "field": "field",
     "fields": "fields",
@@ -271,6 +272,7 @@ LABELS: dict[str, str] = {
     "on_reject": "a reject",
     "on_return": "opens with, when it comes back",
     "on_timeout": "when nothing comes",
+    "only": "only",
     "opens": "opens",
     "options": "options",
     "options_from": "options from a list",
@@ -730,6 +732,9 @@ class Words:
             level = who_words({**raw, "level": value.level, "or_above": value.or_above}, {}, {})
             region = raw.get("region_from")
             return level + (f" in the region in {region}" if region else "")
+        if isinstance(value, m.PolicyLevel | m.PolicyRole):  # issue 501: that level or above
+            who = who_words({**raw, "or_above": True} if "department" in raw else raw, {}, {})
+            return who + (f" (if {rule_words(raw['when'], {})})" if value.when else "")
         if isinstance(value, m.StepRef):
             chose = f" ({_plain(value.outcome)})" if value.outcome else ""
             return f"{raw['step']} in {raw['stage']}{chose}"

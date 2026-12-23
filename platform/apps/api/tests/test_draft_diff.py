@@ -244,6 +244,31 @@ def test_setting_what_an_unset_setting_means_is_no_change() -> None:
     assert said(template(), draft) == {}
 
 
+def test_who_takes_over_a_step_reads_with_its_condition() -> None:
+    """Issue 501: a changed amount is a change of who may, so it is told."""
+
+    def policy(limit: int) -> dict[str, Any]:
+        draft = template()
+        draft["org"]["roles"] = [{"key": "cfo", "name": "CFO", "department": "legal"}]
+        draft["fields"]["cost"] = {"type": "currency", "label": "Cost"}
+        above = {"field": "cost", "op": "gt", "value": limit}
+        legal = {"department": "legal", "level": 1}
+        step = draft["flows"][0]["stages"][0]["tasks"][0]["id"]
+        draft["flows"][0]["reassign"] = {
+            "by": [legal, {"role": "cfo", "when": above}],
+            "exceptions": [{"step": step, "only": "work", "by": [legal]}],
+        }
+        return draft
+
+    (line,) = said(policy(5), policy(9))["people"]
+    assert line.endswith(
+        "Legal L1 or above, the CFO role (if Cost is more than 5)"
+        " → Legal L1 or above, the CFO role (if Cost is more than 9)"
+    )
+    new = said(template(), policy(5))["people"]
+    assert any("only work" in x and "Legal L1 or above" in x for x in new), new
+
+
 def test_who_may_be_picked_reads_as_people() -> None:
     draft = template()
     draft["org"]["roles"] = [{"key": "cfo", "name": "CFO", "department": "legal"}]

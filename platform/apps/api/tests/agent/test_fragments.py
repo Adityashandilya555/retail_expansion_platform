@@ -716,3 +716,32 @@ def test_a_copied_role_brings_the_fields_its_reach_reads() -> None:
     doc["org"]["roles"] = copy.deepcopy(src["org"]["roles"])
     again = fragments.plan(doc, src, pick, into, None)
     assert not [a for a in again.added if a.startswith(("field", "role"))]
+
+
+def test_a_copied_flows_step_policy_reads_the_renamed_fields_stages_and_steps() -> None:
+    """Issue 501: whom the policy names and the fields its conditions read come along, and its
+    exceptions point at the copy's own stage and step."""
+    policy = {
+        "by": [{"role": "cfo", "when": {"field": "amount", "op": "gt", "value": 5}}],
+        "exceptions": [
+            {"stage": "legal", "by": [{"department": "legal", "level": 2}]},
+            {"step": "sign", "by": "level_above"},
+        ],
+    }
+    flow = {"key": "f", "reassign": policy}
+    src: Doc = {
+        "org": {
+            "departments": [{"key": "legal", "levels": [{"n": 1}, {"n": 2}]}],
+            "roles": [{"key": "cfo", "name": "CFO"}],
+        },
+        "fields": {"amount": {"type": "currency"}},
+    }
+    needs = fragments._Needs(src)
+    needs.flow_policy(flow)
+    assert (needs.fields, needs.roles, needs.levels) == (["amount"], ["cfo"], [("legal", 2)])
+    maps = SimpleNamespace(
+        fields={"amount": "x_amount"}, stages={"legal": "x_legal"}, tasks={"sign": "x_sign"}
+    )
+    fragments._rename_policy(flow, maps)  # type: ignore[arg-type]
+    assert policy["by"][0]["when"]["field"] == "x_amount"
+    assert [x.get("stage") or x.get("step") for x in policy["exceptions"]] == ["x_legal", "x_sign"]

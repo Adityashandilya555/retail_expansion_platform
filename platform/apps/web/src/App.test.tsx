@@ -1381,7 +1381,7 @@ test("/preview without a token goes to the landing page", async () => {
 
 // --- S3-34: the lead's Team page ------------------------------------------------------------------
 
-const LEAD = { ...ME, memberships: [{ department: "legal", level: 2, scope: "department" }] };
+const LEAD = { ...ME, leads: true, memberships: [{ department: "legal", level: 2, scope: "department" }] };
 const teamRow = (changes: Record<string, unknown>) => ({
   id: "t1",
   name: "Check invoice",
@@ -1447,7 +1447,7 @@ test("S3-34: Team lists open steps with reassign", async () => {
 test("Team: nothing open, and the page is for leads only", async () => {
   signedInApi(sampleUi, { "GET /app/me": () => json(LEAD), "GET /app/team/tasks": () => json([]) });
   renderAt("/app/team");
-  expect(await screen.findByText("No open steps in your departments.")).toBeDefined();
+  expect(await screen.findByText("No open steps to take over or reassign.")).toBeDefined();
 
   cleanup();
   forget();
@@ -1455,6 +1455,25 @@ test("Team: nothing open, and the page is for leads only", async () => {
   renderAt("/app/team");
   expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
   expect(nav().queryByRole("button", { name: "Team" })).toBeNull();
+});
+
+test("#501: someone a policy names has the Team page, and takes a free step there", async () => {
+  let rows = [teamRow({ id: "t2", name: "Approve capex", assignee: null, assignee_name: null, can_take: true }), teamRow({ can_take: false })];
+  signedInApi(sampleUi, {
+    "GET /app/me": () => json({ ...ME, leads: true, memberships: [] }), // a role only, no department
+    "GET /app/team/tasks": () => json(rows),
+    "POST /app/tasks/t2/claim": () => {
+      rows = [teamRow({ id: "t2", name: "Approve capex", assignee: "u-me", assignee_name: "Me Myself" })];
+      return json({ task_id: "t2", assignee: "u-me", assignee_name: "Me Myself" });
+    },
+  });
+  renderAt("/app/team");
+  const user = userEvent.setup();
+  const take = await screen.findByRole("button", { name: "Take Approve capex" });
+  expect(screen.queryByRole("button", { name: "Take Check invoice" })).toBeNull(); // someone holds it
+  await user.click(take);
+  expect(await screen.findByText("Approve capex is yours, under My work.")).toBeDefined();
+  expect(await screen.findByRole("button", { name: "Release Approve capex" })).toBeDefined();
 });
 
 test("Team: a failed load retries, and a refused release says why", async () => {

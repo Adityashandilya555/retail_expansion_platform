@@ -14,14 +14,12 @@ from zm_api import (
     delegation,
     preview,
     reassign,
-    releases,
     returned,
     step_drafts,
     tasks,
     uniques,
 )
 from zm_api import missing_details as missing
-from zm_api import scope as case_scope
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 from zm_api.errors import BadRequest
 
@@ -133,7 +131,7 @@ class TaskDetail(_Model):
     task: TaskItem
     case: CaseOut
     editable: bool
-    """False when the user may only read the task (level 2+ in its department)."""
+    """False when the user may only read the task: someone else's the flow's policy shows them."""
     read_only_reason: str | None = None
     """Why a step the user is a candidate for is read-only to them: separation of duties."""
     form: FormOut
@@ -337,35 +335,15 @@ async def list_tasks(
     flow: str | None = None,
     case: str | None = None,
 ) -> list[TaskItem]:
-    """`mine`: the user's tasks and their groups' unclaimed ones. `team` (level 2+): every task
-    of their departments. `flow` and `case` (a case code) narrow the list. Under a preview token
-    (#42): the draft's tasks for the role, on made-up cases."""
+    """`mine`: the user's tasks and their groups' unclaimed ones. `team`: the others' steps each
+    flow's policy lets them see on the cases they see, by default every task of the departments
+    they are level 2 or above in; 403 for someone no policy names. `flow` and `case` (a
+    case code) narrow the list. Under a preview token (#42): the draft's tasks for the role, on
+    made-up cases."""
     if isinstance(uid, Preview):
         view = await preview.open_view(ctx, uid)
         return [_task(t) for t in preview.list_tasks(view, scope, flow, case)]
-    found = await tasks.list_tasks(ctx, uid, scope, flow, case)
-    if scope == "team":  # only what opening it would show (#56): its case in their scope
-        async with ctx.db.connect() as conn:
-            me = await tasks.person(conn, uid)
-            who = await case_scope.viewer(conn, uid, me.levels, ())
-            active = await releases.active_release(conn)
-        if who.scope != "all":
-            inbox = {t.case_code for t in await tasks.list_tasks(ctx, uid, "mine", flow, case)}
-            # a team task's stage is open, so its department counts as reached: kept where their
-            # level there reaches department-wide (a mixed-level lead: Ops L2 `department` but
-            # Legal L2 `own` sees Ops' team tasks, and only their own cases' in Legal)
-            departments = {
-                st["key"]: st["department"]
-                for fl in (tasks.flat_flows(active.workflow) if active else [])
-                for st in fl["stages"]
-            }
-            found = [
-                t
-                for t in found
-                if t.case_code in who.own | inbox
-                or departments.get(t.stage or "") in who.departments
-            ]
-    return [_task(t) for t in found]
+    return [_task(t) for t in await tasks.list_tasks(ctx, uid, scope, flow, case)]
 
 
 @routes.get("/tasks/{task_id}")
@@ -710,13 +688,15 @@ async def colleagues(task_id: str, ctx: ClientCtx, uid: UserId) -> list[PersonOu
 class TeamTaskOut(TaskItem):
     age_hours: int
     """How long the step has been open."""
+    can_take: bool = False
+    """Nobody holds it and the flow's policy lets me take it (issue 501)."""
 
 
 @routes.get("/team/tasks")
 async def team_tasks(ctx: ClientCtx, uid: UserId) -> list[TeamTaskOut]:
-    """The open steps of the departments where I am above level 1 and may reassign, with their
-    holder, age and stage."""
+    """Exactly the open steps the flows' policies let me reassign, on the cases I see, with their
+    holder, age and stage; 403 for someone below level 2 whom no policy names (issue 501)."""
     return [
-        TeamTaskOut(**t.item.__dict__, age_hours=t.age_hours)
+        TeamTaskOut(**t.item.__dict__, age_hours=t.age_hours, can_take=t.can_take)
         for t in await delegation.team_tasks(ctx, uid)
     ]

@@ -249,7 +249,7 @@ export function Shell({ workspace }: { workspace: Workspace | null }) {
     setCaseNouns(release?.flows);
     const home = release?.nav[0]?.page;
     const admin = me.data.is_client_admin;
-    const lead = !me.data.preview && me.data.memberships.some((m) => m.level >= 2);
+    const lead = !me.data.preview && me.data.leads;
     // a department page's badge: the user's open tasks whose stage is in that department
     const department = (flow: string, stage: string | null) =>
       release?.flows.find((f) => f.key === flow)?.stages.find((s) => s.key === stage)?.department;

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import delegation, reassign, releases, tasks
+from zm_api import delegation, reassign, releases, scope, tasks
 from zm_api.errors import (
     Conflict,
     Forbidden,
@@ -804,9 +804,11 @@ def test_the_team_lists_the_steps_the_policy_lets_me_reassign(
     monkeypatch: pytest.MonkeyPatch, people: dict
 ) -> None:
     now = datetime.now(UTC)
+    case = SimpleNamespace(id=uuid.uuid4(), code="SP-0001", flow="spend", release_version=1)
+    stage = finance()["flows"][0]["stages"][0]
 
-    def item(key: str, holder: uuid.UUID | None, hours: int) -> tasks.TaskItem:
-        return tasks.TaskItem(
+    def found(key: str, holder: uuid.UUID | None, hours: int) -> tuple:
+        item = tasks.TaskItem(
             id=key,
             name=key,
             flow="spend",
@@ -817,8 +819,9 @@ def test_the_team_lists_the_steps_the_policy_lets_me_reassign(
             form_key=f"zm:{key}",
             assignee_name="Bob" if holder else None,
         )
+        return item, case, stage
 
-    found = [item("fin_check", None, 30), item("fin_cfo", BOB, 2), item("fin_pick", CAT, 1)]
+    listed = [found("fin_check", None, 30), found("fin_cfo", BOB, 2), found("fin_pick", CAT, 1)]
     state = SimpleNamespace(me=tasks.Person(ASHA, {"finance": 3}))
 
     async def person(conn: Any, user_id: Any) -> tasks.Person:
@@ -827,24 +830,40 @@ def test_the_team_lists_the_steps_the_policy_lets_me_reassign(
     async def active(conn: Any) -> Any:
         return SimpleNamespace(workflow=finance())
 
-    async def list_tasks(ctx: Any, uid: Any, scope: str) -> list:
-        return found
+    async def items(ctx: Any, raw: Any, flow: Any) -> list:
+        return listed
 
-    async def memberships(ctx: Any, user_id: uuid.UUID) -> dict:
-        return {"finance": 3 if user_id == BOB else 1}
+    async def workflows(conn: Any, versions: Any) -> dict:
+        return {1: finance()}
+
+    async def everything(conn: Any, *_: Any) -> scope.Viewer:
+        return scope.Viewer("all")
 
     monkeypatch.setattr(tasks, "person", person)
     monkeypatch.setattr(releases, "active_release", active)
-    monkeypatch.setattr(tasks, "list_tasks", list_tasks)
-    monkeypatch.setattr(reassign, "_memberships", memberships)
-    ctx = ctx_of(Db(), Engine())
+    monkeypatch.setattr(tasks, "_items", items)
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    monkeypatch.setattr(scope, "viewer", everything)
+    levels = {BOB: 3, CAT: 1}
+    db = Db(
+        {
+            "select user_id, department, level from app.memberships": [
+                SimpleNamespace(user_id=u, department="finance", level=n) for u, n in levels.items()
+            ]
+        }
+    )
+    raw = [
+        {"id": i.id, "taskDefinitionKey": i.id, "created": i.created.isoformat()}
+        for i, _, _ in listed
+    ]
+    ctx = ctx_of(db, Engine(held=raw))
     team = run(delegation.team_tasks(ctx, ASHA))
     # a level-3 viewer is above the level-1 step and a level-1 holder's field step, not a level-3's
     assert [(t.item.id, t.age_hours) for t in team] == [("fin_check", 30), ("fin_pick", 1)]
+    assert not any(t.can_take for t in team)  # without a policy a lead hands steps on, as before
     state.me = tasks.Person(ASHA, {"finance": 1})
     with pytest.raises(Forbidden):
         run(delegation.team_tasks(ctx, ASHA))
-    assert delegation._key_of(item("x", None, 0), {}) == "x"
 
 
 def test_a_holder_may_ask_the_people_who_could_do_the_step(

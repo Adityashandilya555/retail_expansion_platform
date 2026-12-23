@@ -160,8 +160,19 @@ anyone who fits one can be picked. `{department, level, or_above: false}` is exa
 while it is empty, nobody in that entry is listed. Without `pick_from` the list is the department
 of the step the field assigns, else everyone.
 
-Who may repair, reassign, delegate or correct in a flow is its policy (`set_flow_policy`; unset
-keys keep their defaults). Each names department levels or roles. Repair (move a case to a stage,
+Who may see, take over, reassign and release a step that isn't theirs is one policy, the flow's
+`reassign` (`set_flow_policy`, replaced whole). Unset, it is level 2 and above of the step's
+department. A list in `by` decides alone: exactly the levels and roles it names, so name the
+department heads too when they keep it ("Business admin can take over approvals above 10 lakh, the
+heads keep theirs": Finance L2 and `business_admin` with a `when`). An entry's `when` is a rule over
+fields: a region, an amount, a category; a region's head is that region's role with
+`{"field": <region field>, "op": "eq", "value": "west"}`. `exceptions` name other people for one
+`stage`, one `step` (its approvals included), or `only: "approvals"` of the flow. The Team page
+lists exactly the steps the policy lets a person act on, on cases they see: when a level's `scope` or
+a role's `sees` limits who sees what, give the role a `sees` that covers those cases. A read-only
+role can't be named.
+
+Who may repair or correct in a flow is set by the same tool (unset keys keep their defaults). Each names department levels or roles. Repair (move a case to a stage,
 skip one, reopen it) unset means only platform owners, from the console: no department name
 (`management`, `Leadership`) is special, so ask who should and name that level or role in
 `repair_by`. `set_delegable` forbids asking a colleague about one task.

@@ -154,6 +154,24 @@ def _performers(value: Any) -> list[Doc]:
     return [p for p in value if isinstance(p, dict)] if isinstance(value, list) else []
 
 
+def _policy_entries(flow: Doc) -> list[Doc]:
+    """Every entry of a flow's `reassign` policy, its exceptions' included (issue 501)."""
+    policy = flow.get("reassign") or {}
+    rules = [policy.get("by"), *(x.get("by") for x in policy.get("exceptions") or [])]
+    return [p for by in rules for p in _performers(by)]
+
+
+def _rename_policy(flow: Doc, m: "_Maps") -> None:
+    """The fields, stages and tasks a flow's `reassign` policy names, as the draft has them."""
+    for p in _policy_entries(flow):
+        if p.get("when") is not None:
+            p["when"] = _sub(p["when"], m.fields)
+    for x in (flow.get("reassign") or {}).get("exceptions") or []:
+        for key, names in (("stage", m.stages), ("step", m.tasks)):
+            if x.get(key) is not None:
+                x[key] = names.get(x[key], x[key])
+
+
 class _Needs:
     """What a pick refers to in `src`."""
 
@@ -280,9 +298,9 @@ class _Needs:
     def flow_policy(self, flow: Doc) -> None:
         for p in _performers(flow.get("repair_by")) + _performers(flow.get("correct_by")):
             self.performer(p)
-        by = (flow.get("reassign") or {}).get("by")
-        for p in _performers(by):
+        for p in _policy_entries(flow):  # issue 501: with the fields its condition reads
             self.performer(p)
+            self.rule(p.get("when"))
         for w in flow.get("watch", []):
             self.watch(w)
 
@@ -692,6 +710,7 @@ def plan(doc: Doc, src: Doc, pick: Any, into: Any, prefix: str | None) -> Import
         new_flow["stages"] = new_entries
         for w in new_flow.get("watch", []):
             _rename_watch(w, maps)
+        _rename_policy(new_flow, maps)
         for r in new_flow.get("unique", []):  # #481: its own cases only; the others didn't come
             r["fields"] = [maps.fields.get(f, f) for f in r["fields"]]
             r.pop("across", None)

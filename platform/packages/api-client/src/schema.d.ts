@@ -1930,9 +1930,11 @@ export interface paths {
         };
         /**
          * List Tasks
-         * @description `mine`: the user's tasks and their groups' unclaimed ones. `team` (level 2+): every task
-         *     of their departments. `flow` and `case` (a case code) narrow the list. Under a preview token
-         *     (#42): the draft's tasks for the role, on made-up cases.
+         * @description `mine`: the user's tasks and their groups' unclaimed ones. `team`: the others' steps each
+         *     flow's policy lets them see on the cases they see, by default every task of the departments
+         *     they are level 2 or above in; 403 for someone no policy names. `flow` and `case` (a
+         *     case code) narrow the list. Under a preview token (#42): the draft's tasks for the role, on
+         *     made-up cases.
          */
         get: operations["list_tasks_app_tasks_get"];
         put?: never;
@@ -2213,8 +2215,8 @@ export interface paths {
         };
         /**
          * Team Tasks
-         * @description The open steps of the departments where I am above level 1 and may reassign, with their
-         *     holder, age and stage.
+         * @description Exactly the open steps the flows' policies let me reassign, on the cases I see, with their
+         *     holder, age and stage; 403 for someone below level 2 whom no policy names (issue 501).
          */
         get: operations["team_tasks_app_team_tasks_get"];
         put?: never;
@@ -7744,6 +7746,11 @@ export interface components {
             id: string;
             /** Is Client Admin */
             is_client_admin: boolean;
+            /**
+             * Leads
+             * @default false
+             */
+            leads: boolean;
             /** Memberships */
             memberships: components["schemas"]["Membership"][];
             /** Name */
@@ -10090,7 +10097,7 @@ export interface components {
             earlier?: components["schemas"]["EarlierOut"] | null;
             /**
              * Editable
-             * @description False when the user may only read the task (level 2+ in its department).
+             * @description False when the user may only read the task: someone else's the flow's policy shows them.
              */
             editable: boolean;
             form: components["schemas"]["FormOut"];
@@ -10231,6 +10238,12 @@ export interface components {
              * @description Who holds it, by name (S3-34).
              */
             assignee_name?: string | null;
+            /**
+             * Can Take
+             * @description Nobody holds it and the flow's policy lets me take it (issue 501).
+             * @default false
+             */
+            can_take: boolean;
             /** Case Code */
             case_code: string;
             /**
