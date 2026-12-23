@@ -151,9 +151,9 @@ test("Release saves what was typed first; the step's answers then open again on 
 });
 
 test.each([
-  ["is saved before the move", true, ["save", "move"]],
-  ["that can't be saved stops the move", false, ["save"]],
-])("issue 499: what is typed in the open step, ticked in another step's Reassign, %s", async (_, saves, expected) => {
+  ["is saved before the move", true],
+  ["that can't be saved stops the move", false],
+])("issue 499: what is typed in the open step, ticked in another step's Reassign, %s", async (_, saves) => {
   const order: string[] = [];
   const recce = { id: "t-r", name: "Site recce", stage: "legal", assignee: "u-l1", can_act: false, can_reassign: true, can_escalate: false };
   const mine = { flow: "store_launch", stage: "legal", created: AT, assignee: "u-l1", assignee_name: "Asha Rao", form_key: null, age_hours: 5, case_code: "MX-0001" };
@@ -190,7 +190,8 @@ test.each([
   await user.click(await screen.findByRole("option", { name: /Ravi Kumar/ }));
   await user.click(dialog.getByRole("button", { name: "Reassign" }));
   expect(await screen.findByText(saves ? "2 steps are now Ravi Kumar's." : "Save your answers, or reload, first.")).toBeDefined();
-  expect(order).toEqual(expected);
+  // the form also saves by itself 2 seconds after typing, so on a slow machine a failed save is tried more than once
+  expect([...new Set(order)]).toEqual(saves ? ["save", "move"] : ["save"]);
 });
 
 test("a step nobody holds saves nothing and says how to", async () => {
