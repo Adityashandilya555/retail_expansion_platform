@@ -246,10 +246,11 @@ class OperatonClient:
         """`POST /job/{id}/execute`: runs it now, due or not (a timer, an async continuation)."""
         await self._call("execute_job", "POST", f"job/{_id(job_id)}/execute")
 
-    async def recalculate_due(self, job_id: str) -> None:
-        """`POST /job/{id}/duedate/recalculate`: a timer's due date from its expression again, as
-        of now (`creationDateBased=false`): after the variable it reads changed."""
-        params = {"creationDateBased": "false"}
+    async def recalculate_due(self, job_id: str, *, from_creation: bool = False) -> None:
+        """`POST /job/{id}/duedate/recalculate`: a timer's due date from its expression again
+        after the variable it reads changed; a duration counts as of now, or `from_creation`, as
+        of when the timer was made."""
+        params = {"creationDateBased": "true" if from_creation else "false"}
         await self._call(
             "recalculate_due", "POST", f"job/{_id(job_id)}/duedate/recalculate", params=params
         )
@@ -265,8 +266,8 @@ class OperatonClient:
                 return out
 
     async def job_definition(self, definition_id: str) -> Json:
-        """`GET /job-definition/{id}`: its `activityId` and `jobConfiguration` (a task listener
-        timer's is `<task>$taskListener~<listener id>`, TimerEventJobHandler at v2.2.2)."""
+        """`GET /job-definition/{id}`: its `activityId` and `jobConfiguration` (a timer's is
+        its type and text, e.g. `DURATION: P2D`, BpmnParse.java:3630 at v2.2.2)."""
         path = f"job-definition/{_id(definition_id)}"
         return await self._call("job_definition", "GET", path)
 
@@ -275,12 +276,12 @@ class OperatonClient:
         body = {"duedate": at.astimezone(UTC).strftime(_STAMP), "cascade": False}
         await self._call("set_job_due", "PUT", f"job/{_id(job_id)}/duedate", json=body)
 
-    async def set_task_due(self, task_id: str, at: datetime) -> None:
-        """The task's due date, by `PUT /task/{id}` sending the task back with only `due`
-        changed (see `set_follow_up`: there is no partial update)."""
+    async def set_task_due(self, task_id: str, at: datetime | None) -> None:
+        """The task's due date (None clears it), by `PUT /task/{id}` sending the task back with
+        only `due` changed (see `set_follow_up`: there is no partial update)."""
         task = await self.get_task(task_id)
         body = {k: task.get(k) for k in _TASK_FIELDS}
-        body["due"] = at.astimezone(UTC).strftime(_STAMP)
+        body["due"] = at.astimezone(UTC).strftime(_STAMP) if at else None
         await self._call("set_task_due", "PUT", f"task/{_id(task_id)}", json=body)
 
     async def process_definition(self, key: str) -> Json:
@@ -478,6 +479,40 @@ class OperatonClient:
         it with nobody."""
         path = f"task/{_id(task_id)}/assignee"
         await self._call("set_assignee", "POST", path, json={"userId": user_id})
+
+    async def hand(self, task_id: str, user_id: str | None) -> None:
+        """Give the task to `user_id` (None: back to its group) as a new holder: no owner and no
+        delegation left from an earlier Ask a colleague (#553). Operaton's `delegate` sets the
+        owner only when it is empty and `resolve` hands the task to that owner
+        (TaskEntity.java:398-409 at v2.2.2), so an owner kept past a release or a reassign would
+        take a later colleague's answer back to the old holder. A task with neither is handed with
+        `POST /task/{id}/assignee`; one with either with `PUT /task/{id}`, read first and sent back
+        with only the holder, the owner and the delegation changed (not atomic, as
+        `set_follow_up`; the assignee is replaced either way, as `set_assignee` does)."""
+        task = await self.get_task(task_id)
+        if not task.get("owner") and not task.get("delegationState"):
+            return await self.set_assignee(task_id, user_id)
+        body = {k: task.get(k) for k in _TASK_FIELDS} | {"followUp": task.get("followUp")}
+        body |= {"assignee": user_id, "owner": None, "delegationState": None}
+        await self._call("hand", "PUT", f"task/{_id(task_id)}", json=body)
+
+    async def restore_holder(self, task: Mapping[str, Any]) -> None:
+        """Undo a `hand` (#553): the holder, owner and delegation `task` had when it was read, or a
+        colleague's `resolve` would hand it to no one."""
+        if not task.get("owner") and not task.get("delegationState"):
+            return await self.set_assignee(task["id"], task.get("assignee"))
+        now = await self.get_task(task["id"])
+        body = {k: now.get(k) for k in _TASK_FIELDS} | {"followUp": now.get("followUp")}
+        body |= {k: task.get(k) for k in ("assignee", "owner", "delegationState")}
+        await self._call("restore_holder", "PUT", f"task/{_id(task['id'])}", json=body)
+
+    async def set_owner(self, task_id: str, user_id: str) -> None:
+        """Make `user_id` the task's owner (#553), before a `delegate`, so the colleague's
+        `resolve` hands it back to them. `PUT /task/{id}`, read first, as `set_follow_up`."""
+        task = await self.get_task(task_id)
+        body = {k: task.get(k) for k in _TASK_FIELDS} | {"followUp": task.get("followUp")}
+        body["owner"] = user_id
+        await self._call("set_owner", "PUT", f"task/{_id(task_id)}", json=body)
 
     async def set_follow_up(self, task_id: str, at: datetime | None) -> None:
         """Set (or clear, with None) the task's follow-up date. `PUT /task/{id}` replaces every

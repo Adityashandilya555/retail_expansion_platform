@@ -478,7 +478,7 @@ def test_kpis_need_a_client_token(api: TestClient) -> None:  # noqa: F811
 
 # --- preview: the same computation over made-up history ------------------------------------------
 
-BD_L1 = Preview("bd", 1, "BD L1")
+BD_L1 = Preview.of("bd", 1, "BD L1")
 
 
 def _open_cases(draft: dict[str, Any]) -> int:
