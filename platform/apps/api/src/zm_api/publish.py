@@ -23,7 +23,9 @@
    clears the draft's moves. A draft whose only change is its moves, or its brief (#352, which
    the compiler ignores), is refused (409): the deployment would be the existing release's, and
    moves go out with the org change they serve, the brief with the draft's next change.
-5. Index it in `platform.releases` (idempotent, so a retried publish repairs a missing row), and
+5. Index it in `platform.releases`, just before step 4 commits: should the index fail, nothing
+   goes live. Should the client's own commit fail after it, the console lists a version the client
+   doesn't have until the next publish writes that row again. Then
    ship the client's approved change requests whose edits a release carries (S2-24b,
    `cr_review.ship`): `shipped`, with the first release that carried them as
    `shipped_in_version`. A retried publish ships what the failed one didn't.
