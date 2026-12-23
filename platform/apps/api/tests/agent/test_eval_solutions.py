@@ -323,6 +323,7 @@ SOLUTIONS: dict[str, Calls] = {
                 "flow": STORE,
                 "withdraw": {"who": [who("bd", 2)], "reason_required": True},
                 "hold": None,
+                "close": None,
             },
         )
     ],

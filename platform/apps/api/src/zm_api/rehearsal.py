@@ -556,11 +556,11 @@ async def add_samples(client_id: UUID, body: SitesIn, ctx: RehearsalClient) -> i
 @routes.post("/clients/{client_id}/rehearsal/sites/{import_id}/undo")
 async def undo_samples(client_id: UUID, import_id: UUID, ctx: RehearsalClient) -> lists.Count:
     """The batch's cases gone from the app and the engine, its list rows deactivated: the Sites
-    import's Undo, done as the test client admin (409 once a case has had a step done)."""
+    import's Undo, done as the test client admin, whatever was done on them since."""
     if not await sample_batches(ctx, import_id):
         raise NotFound("No such sample batch")
     admin = await test_admin(ctx)
     async with ctx.db.begin() as lock:
         await imports._hold(lock, import_id, "This batch is busy")
         batch = await imports._batch(lock, import_id)
-        return lists.Count(count=await imports.undo(ctx, batch, admin))
+        return lists.Count(count=await imports.undo(ctx, batch, admin, samples=True))

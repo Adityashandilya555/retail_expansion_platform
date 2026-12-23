@@ -90,7 +90,7 @@ The compiler ignores it.
 | **repeats** | work per item of a list | `add_for_each` |
 | **time** | deadlines and escalation, waits, recurring and date-driven starts | `set_sla`, `add_wait`, `set_schedule`, `add_date_rule` |
 | **automation** | other systems: connector steps, events, one case opening another | `add_step` integration, `add_event`, `start_case` |
-| **exits** | reject, withdraw, hold, cleanup after a close | `on_reject`, `set_flow_controls`, `set_cleanup` |
+| **exits** | reject, withdraw, close, hold, cleanup after a close | `on_reject`, `set_flow_controls`, `set_cleanup` |
 | **telling** | business statuses, who is told of what | `set_statuses`, `set_sets_status`, `set_notifications` |
 | **views** | home, department pages, KPIs | pages, nav, `add_kpi` |
 | **data** | sheet of old records expected; how many sample sites to rehearse with | import (Part B), rehearsal (Part C) |

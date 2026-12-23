@@ -80,7 +80,7 @@ the batch that adds the first real one.
 **5. Conditional approvals.** Who approves which step, in which order, from which amount or for
 which kind, and what a no does: `set_approval_chain`; several fields together are one rule table.
 
-**6. Managerial roles.** Positions that act by name (`add_role`), and who may withdraw, hold,
+**6. Managerial roles.** Positions that act by name (`add_role`), and who may withdraw, hold, close,
 reassign or repair (`set_flow_controls`, `set_flow_policy`).
 
 **7. Deadlines.** Reminders, who takes over and when (`set_sla`), and who else is told

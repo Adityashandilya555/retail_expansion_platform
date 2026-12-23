@@ -241,3 +241,14 @@ test("issue 424: missing details read as filled in, or as waived by whom and why
   });
   expect(titles(await items())).toEqual(["Missing details filled in: Fire NOC number", "Trade licence number waived by Asha: Not needed in this state"]);
 });
+
+test("issue 526: a close says why, and a move to another flow where from and to", async () => {
+  const ended = sampleCase({
+    events: [
+      { kind: "flow_changed", at: "2026-10-18T09:00:00Z", by: "o", by_name: "Owner", reason: "Old to Launch, Legal: one process now" },
+      { kind: "closed", at: "2026-10-19T09:00:00Z", by: "o", by_name: "Owner", reason: "Landlord backed out" },
+    ],
+  });
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => ended } });
+  expect(titles(await items())).toEqual(["Moved from Old to Launch, Legal: one process now", "Closed: Landlord backed out"]);
+});

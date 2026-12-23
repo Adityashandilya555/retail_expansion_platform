@@ -115,6 +115,8 @@ def child_result(state: str | None, status: str | None) -> str | None:
         return status
     if status is not None and status.startswith("closed:"):
         return "rejected"
+    if status == "closed":  # a person closed it (#526): its work was given up, not refused
+        return "withdrawn"
     return "withdrawn" if state == "EXTERNALLY_TERMINATED" else None
 
 
@@ -265,7 +267,8 @@ async def handle_connector(ctx: ClientContext, task: Mapping[str, Any]) -> str:
     after a crash only completes. While the client isn't live (#364) a connector that reaches
     another system never runs: `connectors.stand_in` answers in its place. Returns `ran`,
     `stood_in`, `resumed` (an earlier try had saved it), `sent_back` (to the step's `on_error`),
-    `refused` (an incident) or `retry`."""
+    `refused` (an incident), `retry`, or `away`: the case moved meanwhile. Nothing is reported then,
+    as the engine has the task paused or gone; should it come back, no try was used up."""
     try:
         step, run = await connectors.load(ctx, task)
         it = step.integration
@@ -303,6 +306,9 @@ async def handle_connector(ctx: ClientContext, task: Mapping[str, Any]) -> str:
             return "sent_back"
         await ctx.operaton.complete_external(task["id"], WORKER_ID, engine)
         return outcome
+    except connections.Away as e:
+        log.info("step %s: %s", task["activityId"], e, extra={"client": ctx.client.slug})
+        return "away"
     except Exception as e:
         return await _failed(ctx, task, e, CONNECTOR_WAITS_MS)
 

@@ -17,6 +17,7 @@ export { PageHeader } from "./PageHeader";
 export { PresetPicker } from "./PresetPicker";
 export { PRESET_DESCRIPTIONS } from "./presetCopy";
 export { RepairDialog, type RepairPreview } from "./RepairDialog";
+export { CloseCaseDialog, type ClosePreview } from "./CloseCaseDialog";
 export { StageIcon, StageTracker, type Stage, type StageState } from "./StageTracker";
 export { ICONS, STAGE_ICONS, iconFor, stageIcon } from "./stageIcons";
 export { DEFAULT_LOCALE, currencySymbol, dateFormat, getLocale, moneyFormat, numberFormat, setLocale, usesLakh, type Locale } from "./locale";

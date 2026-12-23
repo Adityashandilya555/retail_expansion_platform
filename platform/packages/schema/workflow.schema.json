@@ -965,6 +965,33 @@
       "title": "Checks",
       "type": "object"
     },
+    "CloseControl": {
+      "additionalProperties": false,
+      "properties": {
+        "who": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              },
+              {
+                "$ref": "#/$defs/InitiatorPerformer"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "who"
+      ],
+      "title": "CloseControl",
+      "type": "object"
+    },
     "CountCondition": {
       "additionalProperties": false,
       "description": "How many rows a line_items field has (0 until it is filled): `{count, op, value}`.",
@@ -2271,7 +2298,7 @@
             }
           ],
           "default": null,
-          "description": "Withdraw and hold a running case (issue 220). Unset: neither."
+          "description": "Withdraw, hold and close a running case (issue 220, issue 526). Unset: none of them."
         },
         "notify": {
           "anyOf": [
@@ -2386,6 +2413,18 @@
           ],
           "default": null,
           "description": "Pauses the case (its tasks can't be done and its timers wait) until resumed."
+        },
+        "close": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloseControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who of the client may close a case, always with a reason (issue 526): it ends as `closed`.\nRead from the live release for every running case. Unset: only platform owners, who always\nmay."
         }
       },
       "title": "FlowControls",

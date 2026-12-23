@@ -189,9 +189,10 @@ def test_what_a_removal_leaves_in_use_is_checked_on_the_end_result(
     assert held.doc["org"]["roles"] == []
 
 
-def test_a_flow_with_open_cases_goes_in_a_batch_only_if_it_comes_back(
+def test_a_batch_that_drops_a_flow_tells_of_its_open_cases_unless_it_comes_back(
     held: SimpleNamespace,
 ) -> None:
+    """Publish asks what happens to them (issue 526); a flow that comes back keeps them."""
     second = {
         **{"key": "vendor", "name": "Vendors", "case_label": "Vendor", "icon": "flag"},
         **{"case_label_plural": "Vendors", "case_code": "VN-{seq:4}", "start_form": "vendor"},
@@ -200,9 +201,10 @@ def test_a_flow_with_open_cases_goes_in_a_batch_only_if_it_comes_back(
     assert run(held, op("add_flow", **second))["ok"]
     held.open = {tools.process_key("held", "vendor"): 2}
     gone = op("remove_flow", flow="vendor")
-    said = refused(held, "apply_batch", {"label": "x", "ops": [gone]})
-    assert said.startswith("op 0 (remove_flow): Flow 'vendor' has 2 open cases")
-    assert run(held, gone, op("add_flow", **{**second, "name": "Suppliers"}))["ok"]
+    back = run(held, gone, op("add_flow", **{**second, "name": "Suppliers"}))
+    assert back["ok"] and "open case" not in back["summary"]
+    dropped = run(held, gone)
+    assert dropped["ok"] and "2 open cases of it still run" in dropped["summary"]
 
 
 def test_every_edit_tool_goes_in_a_batch_and_nothing_else() -> None:

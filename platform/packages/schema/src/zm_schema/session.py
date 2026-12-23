@@ -163,8 +163,9 @@ QUESTIONS: tuple[Question, ...] = (
     Question(
         "roles_oversee",
         "roles",
-        "Who may withdraw a case, put it on hold, or give someone's task to another person?",
-        "Nobody withdraws or holds a case; the level above reassigns, with a reason.",
+        "Who may withdraw a case, put it on hold, close it,"
+        " or give someone's task to another person?",
+        "Nobody withdraws, holds or closes a case; the level above reassigns, with a reason.",
     ),
     Question(
         "deadlines_late",

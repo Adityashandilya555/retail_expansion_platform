@@ -152,7 +152,7 @@ ROLES: Op = batch(
     (
         "set_flow_controls",
         {"flow": "main", "withdraw": {"who": [who("legal", 2)], "reason_required": True},
-         "hold": None},
+         "hold": None, "close": None},
     ),
 )  # fmt: skip
 DEADLINES: Op = batch(

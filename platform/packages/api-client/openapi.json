@@ -1425,6 +1425,12 @@
       },
       "CaseDetail": {
         "properties": {
+          "can_close": {
+            "default": false,
+            "description": "The user may close the case: `POST /app/cases/{code}/close` (issue 526).",
+            "title": "Can Close",
+            "type": "boolean"
+          },
           "can_correct": {
             "default": false,
             "description": "The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`.",
@@ -3024,6 +3030,88 @@
         "title": "ClientTokenOut",
         "type": "object"
       },
+      "CloseIn": {
+        "properties": {
+          "reason": {
+            "description": "Shown in the case's activity.",
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "skip_cleanup": {
+            "default": false,
+            "description": "End the case at once, without the finished stages' clean-up steps.",
+            "title": "Skip Cleanup",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "CloseIn",
+        "type": "object"
+      },
+      "CloseOut": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "closed",
+              "closing"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "status"
+        ],
+        "title": "CloseOut",
+        "type": "object"
+      },
+      "ClosePreviewOut": {
+        "properties": {
+          "cleaning": {
+            "description": "Clean-up steps run already: only skipping them ends the case now.",
+            "title": "Cleaning",
+            "type": "boolean"
+          },
+          "cleanup": {
+            "description": "The finished stages whose clean-up steps would run first; one that finished more than once\nsays how often (`BD (2 times)`), as its steps run for each.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Cleanup",
+            "type": "array"
+          },
+          "linked": {
+            "description": "Open cases this one started: they go on.",
+            "title": "Linked",
+            "type": "integer"
+          },
+          "tasks": {
+            "description": "The open steps that go.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Tasks",
+            "type": "array"
+          }
+        },
+        "required": [
+          "tasks",
+          "cleanup",
+          "cleaning",
+          "linked"
+        ],
+        "title": "ClosePreviewOut",
+        "type": "object"
+      },
       "ColumnOut": {
         "properties": {
           "key": {
@@ -4088,6 +4176,226 @@
         "title": "DraftOut",
         "type": "object"
       },
+      "DroppedCaseOut": {
+        "properties": {
+          "closing": {
+            "description": "Closed already: its clean-up steps still run. Closing it without them ends it now.",
+            "title": "Closing",
+            "type": "boolean"
+          },
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "half_deleted": {
+            "description": "Its process is gone and its data isn't, as when a delete stopped half-way: deleting it again\nremoves the rest, and nothing else can be done with it.",
+            "title": "Half Deleted",
+            "type": "boolean"
+          },
+          "instance_id": {
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "leftover": {
+            "description": "A process of the engine that no case points at.",
+            "title": "Leftover",
+            "type": "boolean"
+          },
+          "release_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for a leftover.",
+            "title": "Release Version"
+          }
+        },
+        "required": [
+          "instance_id",
+          "code",
+          "release_version",
+          "leftover",
+          "closing",
+          "half_deleted"
+        ],
+        "title": "DroppedCaseOut",
+        "type": "object"
+      },
+      "DroppedCasesIn": {
+        "properties": {
+          "action": {
+            "enum": [
+              "close",
+              "move",
+              "delete"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "instances": {
+            "description": "The `instance_id`s to act on.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Instances",
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Required to close or move; shown in each case's activity.",
+            "title": "Reason"
+          },
+          "skip_cleanup": {
+            "default": false,
+            "description": "close: without the finished stages' clean-up steps.",
+            "title": "Skip Cleanup",
+            "type": "boolean"
+          },
+          "to_flow": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Flow"
+          },
+          "to_stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Stage"
+          }
+        },
+        "required": [
+          "action",
+          "instances"
+        ],
+        "title": "DroppedCasesIn",
+        "type": "object"
+      },
+      "DroppedDoneOut": {
+        "properties": {
+          "done": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Done",
+            "type": "array"
+          },
+          "failed": {
+            "items": {
+              "$ref": "#/components/schemas/DroppedFailure"
+            },
+            "title": "Failed",
+            "type": "array"
+          }
+        },
+        "required": [
+          "done",
+          "failed"
+        ],
+        "title": "DroppedDoneOut",
+        "type": "object"
+      },
+      "DroppedFailure": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "reason"
+        ],
+        "title": "DroppedFailure",
+        "type": "object"
+      },
+      "DroppedFlowOut": {
+        "properties": {
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/DroppedCaseOut"
+            },
+            "title": "Cases",
+            "type": "array"
+          },
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "flow",
+          "name",
+          "cases"
+        ],
+        "title": "DroppedFlowOut",
+        "type": "object"
+      },
+      "DroppedFlowsOut": {
+        "properties": {
+          "can_delete": {
+            "description": "Only while the client rehearses.",
+            "title": "Can Delete",
+            "type": "boolean"
+          },
+          "flows": {
+            "description": "The flows the draft drops that still have open cases: Publish waits for them.",
+            "items": {
+              "$ref": "#/components/schemas/DroppedFlowOut"
+            },
+            "title": "Flows",
+            "type": "array"
+          },
+          "targets": {
+            "description": "Where their cases can move: the live release's flows the draft keeps.",
+            "items": {
+              "$ref": "#/components/schemas/TargetFlowOut"
+            },
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "flows",
+          "targets",
+          "can_delete"
+        ],
+        "title": "DroppedFlowsOut",
+        "type": "object"
+      },
       "DryRunOut": {
         "properties": {
           "problems": {
@@ -4553,6 +4861,8 @@
               "corrected",
               "sla_breach",
               "withdrawn",
+              "closed",
+              "flow_changed",
               "held",
               "resumed",
               "escalated",
@@ -12035,6 +12345,32 @@
         "title": "SumCondition",
         "type": "object"
       },
+      "TargetFlowOut": {
+        "properties": {
+          "flow": {
+            "title": "Flow",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "stages": {
+            "items": {
+              "$ref": "#/components/schemas/TargetStageOut"
+            },
+            "title": "Stages",
+            "type": "array"
+          }
+        },
+        "required": [
+          "flow",
+          "name",
+          "stages"
+        ],
+        "title": "TargetFlowOut",
+        "type": "object"
+      },
       "TargetForm": {
         "properties": {
           "fields": {
@@ -12090,6 +12426,24 @@
           "label"
         ],
         "title": "TargetOut",
+        "type": "object"
+      },
+      "TargetStageOut": {
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name"
+        ],
+        "title": "TargetStageOut",
         "type": "object"
       },
       "TaskDetail": {
@@ -15499,7 +15853,7 @@
     },
     "/app/admin/imports/{import_id}/undo": {
       "post": {
-        "description": "Remove what the import made, while nothing has been done on it since; who undid it and\nwhen are kept on the import. Refused while a batch of it is importing; the next batch then\nfinds it undone and stops.",
+        "description": "Remove what the import made, while nothing has been done on it since (in rehearsal, whatever\nwas done); who undid it and when are kept on the import. Refused while a batch of it is\nimporting; the next batch then finds it undone and stops.",
         "operationId": "undo_import_app_admin_imports__import_id__undo_post",
         "parameters": [
           {
@@ -16622,6 +16976,102 @@
           }
         },
         "summary": "Get Case",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/close": {
+      "post": {
+        "description": "Close the case with a reason (issue 526): every open task goes and it ends as closed, after\nits finished stages' clean-up steps unless they are skipped. 403 unless the live release's\n`controls.close` admits the user, 409 when the case has already ended.",
+        "operationId": "post_close_app_cases__code__close_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloseIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloseOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Close",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/cases/{code}/close/preview": {
+      "get": {
+        "description": "What closing the case would do: the open steps that go and the clean-up that would run;\nchanges nothing. 403 unless the flow's `controls.close` admits the user, 409 once it ended.",
+        "operationId": "preview_close_app_cases__code__close_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClosePreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Preview Close",
         "tags": [
           "app"
         ]
@@ -21131,6 +21581,122 @@
         ]
       }
     },
+    "/owner/clients/{client_id}/cases/{code}/close": {
+      "post": {
+        "description": "Close one of the client's cases as a platform owner: always allowed, on any flow and\nrelease, with a reason.",
+        "operationId": "post_close_owner_clients__client_id__cases__code__close_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloseIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloseOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Close",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/cases/{code}/close/preview": {
+      "get": {
+        "description": "What closing the case would do; changes nothing.",
+        "operationId": "get_close_preview_owner_clients__client_id__cases__code__close_preview_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "code",
+            "required": true,
+            "schema": {
+              "title": "Code",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClosePreviewOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Close Preview",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
     "/owner/clients/{client_id}/cases/{code}/fields/{field}/correct": {
       "post": {
         "description": "Correct a value of one of the client's cases as a platform owner (always allowed).",
@@ -22457,6 +23023,113 @@
           }
         },
         "summary": "Get Diff",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/dropped-flows": {
+      "get": {
+        "description": "The flows the draft drops that still have open cases, each case listed, and what may be\ndone with them before Publish.",
+        "operationId": "get_dropped_flows_owner_clients__client_id__draft_dropped_flows_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DroppedFlowsOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Get Dropped Flows",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/draft/dropped-flows/{flow}/cases": {
+      "post": {
+        "description": "Close, move or (in rehearsal only) delete up to 20 open cases of a flow the draft drops.\nEach answers for itself: `failed` says why it didn't go.",
+        "operationId": "post_dropped_cases_owner_clients__client_id__draft_dropped_flows__flow__cases_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "flow",
+            "required": true,
+            "schema": {
+              "title": "Flow",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DroppedCasesIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DroppedDoneOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Dropped Cases",
         "tags": [
           "owner"
         ]
@@ -24179,7 +24852,7 @@
     },
     "/owner/clients/{client_id}/rehearsal/sites/{import_id}/undo": {
       "post": {
-        "description": "The batch's cases gone from the app and the engine, its list rows deactivated: the Sites\nimport's Undo, done as the test client admin (409 once a case has had a step done).",
+        "description": "The batch's cases gone from the app and the engine, its list rows deactivated: the Sites\nimport's Undo, done as the test client admin, whatever was done on them since.",
         "operationId": "undo_samples_owner_clients__client_id__rehearsal_sites__import_id__undo_post",
         "parameters": [
           {

@@ -1088,11 +1088,16 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
     steps = {t["id"]: t["name"] for st in stages for t in steps_in(stage_steps(st))}
     starters = ", ".join(who_words(p, fields, names) for p in flow["start"]["performers"])
     lines = [f"{flow['name']}: started by {starters}."]
-    for kind, verb in (("withdraw", "withdrawn"), ("hold", "put on hold and resumed")):
+    for kind, verb in (
+        ("withdraw", "withdrawn"),
+        ("hold", "put on hold and resumed"),
+        ("close", "closed"),
+    ):
         control = (flow.get("controls") or {}).get(kind)
         if control:  # issue 220
             who = ", ".join(who_words(p, fields, names) for p in control["who"])
-            why = " with a reason" if control.get("reason_required") else ""
+            asks = control.get("reason_required") or kind == "close"  # a close always asks
+            why = " with a reason" if asks else ""
             lines.append(f"A case may be {verb} by {who}{why}.")
     for r in flow.get("unique") or []:  # #481
         what = " + ".join((fields.get(f) or {}).get("label") or f for f in r["fields"])

@@ -79,6 +79,7 @@ test("#332: the Publish dialog lists the moves first, and a move with nowhere to
     validate: [],
     diff: { groups: [], fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
     decisions: [],
+    "dropped-flows": { flows: [], targets: [], can_delete: false },
     "unique-clashes": [],
     moves: {
       moves: [{ from: place("legal", 3, "Legal L3"), to: place("legal", 2, "Legal L2"), people: 2, tasks: 1 }],
@@ -108,6 +109,7 @@ function publishing(overview: unknown, checks: unknown[] = []) {
     validate: [],
     diff: { groups: [], fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
     decisions: [],
+    "dropped-flows": { flows: [], targets: [], can_delete: false },
     "unique-clashes": [],
     moves: { moves: [], problems: [] },
     checks: { checks, settings: [] },
@@ -224,6 +226,7 @@ test("issue 481: cases that already share a unique value wait for the owner, who
     validate: decided ? [] : [{ path: "unique.store_launch.ca", message: "CA code: cases already share a value; decide in Publish" }],
     diff: { groups: [], fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
     decisions: [],
+    "dropped-flows": { flows: [], targets: [], can_delete: false },
     moves: { moves: [], problems: [] },
     "unique-clashes": [{ ...found, decided }],
     overview,
@@ -255,6 +258,84 @@ test("issue 481: cases that already share a unique value wait for the owner, who
   expect(kept).toEqual([[`/owner/clients/${CLIENT}/draft/unique-clashes/store_launch.ca`, { groups: found.groups }]]);
 });
 
+const openCases = (n: number) => Array.from({ length: n }, (_, i) => ({ instance_id: `p${i}`, code: `OLD-${i + 1}`, release_version: 1, leftover: false, closing: false, half_deleted: false }));
+
+/** The dialog over a client whose draft drops the flow `old`, which has `n` open cases until they are settled.
+ * `cleanUp`: they close with clean-up steps, so they stay open, and a problem of the draft, until it is `over`. */
+function dropping(n: number, canDelete: boolean, answer: (body: { instances: string[] }) => unknown, first = {}, cleanUp?: { over: boolean }) {
+  let left = openCases(n).map((c, i) => (i === 0 ? { ...c, ...first } : c));
+  const posted: { action: string; instances: string[] }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (r: Request) => {
+      const last = new URL(r.url).pathname.split("/").pop() ?? "";
+      if (r.method === "POST") {
+        const body = (await r.clone().json()) as { action: string; instances: string[] };
+        posted.push(body);
+        const done = answer(body) as { failed: { code: string }[] };
+        left = left.filter((c) => !body.instances.includes(c.instance_id) || done.failed.some((f) => f.code === c.code));
+        return json(done);
+      }
+      if (cleanUp?.over) left = [];
+      const targets = [{ flow: "launch", name: "Launch", stages: [{ key: "legal", name: "Legal" }] }];
+      const answers: Record<string, unknown> = {
+        validate: cleanUp && left.length ? [{ path: "flows", message: "Old launch still has open cases" }] : [],
+        diff: { groups: [], fields: none, stages: none, tasks: none, rules: none, brief: none, blocks: [], theme: null, accent: null },
+        decisions: [],
+        "unique-clashes": [],
+        moves: { moves: [], problems: [] },
+        overview,
+        checks: { checks: [], settings: [] },
+        "dropped-flows": { flows: left.length ? [{ flow: "old", name: "Old launch", cases: left }] : [], targets, can_delete: canDelete },
+      };
+      return json(answers[last] ?? {});
+    }),
+  );
+  renderWithZm(
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <PublishDialog clientId={CLIENT} clientName="Shop" next={3} opened onClose={() => undefined} />
+    </QueryClientProvider>,
+  );
+  return posted;
+}
+const doneAll = (body: { instances: string[] }) => ({ done: body.instances, failed: [] });
+const publishButton = () => screen.getByRole("button", { name: "Publish" }) as HTMLButtonElement;
+
+test("issue 526: in rehearsal the open cases of a dropped flow can be deleted, 20 at a time, and Publish goes on", async () => {
+  const posted = dropping(34, true, doneAll);
+  const user = userEvent.setup();
+  const panel = await screen.findByRole("group", { name: "Flows this draft drops" });
+  expect(await within(panel).findByText("Old launch: 34 sites open")).toBeDefined();
+  expect(within(panel).getByText("and 24 more")).toBeDefined();
+  expect(publishButton().disabled).toBe(true);
+  await user.click(within(panel).getByRole("radio", { name: "Delete them" }));
+  await expectNoAxeViolations();
+  await user.click(within(panel).getByRole("button", { name: "Delete 34 sites" }));
+  await waitFor(() => expect(screen.queryByRole("group", { name: "Flows this draft drops" })).toBeNull());
+  expect(posted.map((p) => [p.action, p.instances.length])).toEqual([["delete", 20], ["delete", 14]]);
+  await waitFor(() => expect(publishButton().disabled).toBe(false));
+});
+
+test("issue 526: a live client's cases can only be closed or moved; one that fails stays listed with its reason", async () => {
+  const posted = dropping(2, false, (body) => ({ done: body.instances.slice(1), failed: [{ code: "OLD-1", reason: "Site name is already used by MX-0001" }] }));
+  const user = userEvent.setup();
+  const panel = await screen.findByRole("group", { name: "Flows this draft drops" });
+  expect(within(panel).queryByRole("radio", { name: "Delete them" })).toBeNull();
+  await user.click(within(panel).getByRole("radio", { name: "Move them to another flow" }));
+  const move = () => within(panel).getByRole("button", { name: /^Move \d/ }) as HTMLButtonElement;
+  await user.type(within(panel).getByLabelText(/Reason/), "One process now");
+  expect(move().disabled).toBe(true); // to which stage?
+  await user.click(within(panel).getByRole("combobox", { name: "Flow" }));
+  await user.click(await screen.findByRole("option", { name: "Launch" }));
+  await user.click(within(panel).getByRole("combobox", { name: "Stage" }));
+  await user.click(await screen.findByRole("option", { name: "Legal" }));
+  await user.click(move());
+  expect(await within(panel).findByText("OLD-1: Site name is already used by MX-0001")).toBeDefined();
+  expect(posted).toEqual([{ action: "move", instances: ["p0", "p1"], skip_cleanup: false, reason: "One process now", to_flow: "launch", to_stage: "legal" }]);
+  expect(await within(panel).findByText("Old launch: 1 site open")).toBeDefined();
+  expect(publishButton().disabled).toBe(true);
+});
+
 const check = { rule: "paths_proved", title: "Paths not proved", phase: 7, phase_name: "Proof", stops: true, passable: true, problems: ["path a isn't simulated"], seen: "s", passed: [] };
 
 test("issue 539: a check that stops Publish blocks it and offers Pass; one that can't be passed has no Pass here", async () => {
@@ -276,4 +357,29 @@ test("issue 539 with 531: an engine that can't check asks for its reason before 
   await user.type(within(dialog).getByRole("textbox", { name: "Why publish without the engine check?" }), "Launch is today");
   await user.click(within(dialog).getByRole("button", { name: "Publish" }));
   await waitFor(() => expect(posted).toEqual([{ move_running: true, without_sandbox: "Launch is today" }]));
+});
+
+test("issue 526: Publish opens by itself once the clean-up steps of the closed cases are over", async () => {
+  const cleanUp = { over: false };
+  dropping(1, false, doneAll, { closing: true }, cleanUp);
+  const panel = await screen.findByRole("group", { name: "Flows this draft drops" });
+  expect(await within(panel).findByText(/clean-up steps running/)).toBeDefined();
+  expect(publishButton().disabled).toBe(true);
+  cleanUp.over = true;
+  await waitFor(() => expect(screen.queryByRole("group", { name: "Flows this draft drops" })).toBeNull(), { timeout: 8000 });
+  await waitFor(() => expect(publishButton().disabled).toBe(false));
+}, 15000);
+
+test("issue 526: a case whose delete stopped half-way stays listed, and only Delete takes it", async () => {
+  const posted = dropping(2, true, doneAll, { half_deleted: true });
+  const user = userEvent.setup();
+  const panel = await screen.findByRole("group", { name: "Flows this draft drops" });
+  expect(within(panel).getAllByText(/its delete stopped half-way/)).toHaveLength(1);
+  await user.type(within(panel).getByLabelText(/Reason/), "Old process");
+  await user.click(within(panel).getByRole("button", { name: "Close 1 site" }));
+  await waitFor(() => expect(posted[0]?.instances).toEqual(["p1"]));
+  await user.click(within(panel).getByRole("radio", { name: "Delete them" }));
+  await user.click(await within(panel).findByRole("button", { name: "Delete 1 site" }));
+  await waitFor(() => expect(publishButton().disabled).toBe(false));
+  expect(posted.map((p) => [p.action, p.instances])).toEqual([["close", ["p1"]], ["delete", ["p0"]]]);
 });

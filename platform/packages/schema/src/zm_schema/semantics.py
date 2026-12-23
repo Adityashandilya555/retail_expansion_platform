@@ -1709,6 +1709,7 @@ def semantic_errors(
             for kind, control in (
                 ("withdraw", flow.controls.withdraw if flow.controls else None),
                 ("hold", flow.controls.hold if flow.controls else None),
+                ("close", flow.controls.close if flow.controls else None),
             ):
                 for wi, perf in enumerate(control.who if control else []):
                     check_performer(perf, join(fp, "controls", kind, "who", wi))

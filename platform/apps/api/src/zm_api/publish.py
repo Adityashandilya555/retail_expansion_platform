@@ -300,7 +300,7 @@ async def _refuse_dropped_flows_with_open_cases(
         if n:
             raise Conflict(
                 f"Flow '{flow['key']}' has {n} open cases on the live release;"
-                " publish once they close"
+                " close them or move them to another flow in Publish first"
             )
 
 

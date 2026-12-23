@@ -539,12 +539,19 @@ class HoldControl(_Args):
     who: list[LevelPerformer | RolePerformer | InitiatorPerformer]
 
 
+class CloseControl(_Args):
+    who: list[LevelPerformer | RolePerformer | InitiatorPerformer]
+
+
 class FlowControlsIn(_Edit):
     flow: str
     withdraw: WithdrawControl | None
     """Who may end a running case as withdrawn (every open task goes); null = nobody."""
     hold: HoldControl | None
     """Who may put a case on hold (its tasks and timers wait) and resume it; null = nobody."""
+    close: CloseControl | None
+    """Who of the client may close a case at any point, always with a reason (it ends as closed);
+    null = only platform owners, who always may."""
 
 
 class StartRuleIn(_Args):
@@ -2629,11 +2636,13 @@ def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
 
 
 def set_flow_controls(doc: Doc, a: FlowControlsIn) -> Patch:
-    """The flow's `controls`, replaced; neither given removes them."""
+    """The flow's `controls`, replaced; none given removes them."""
     fi = _flow(doc, a.flow)
     at = f"{_ptr('flows', fi)}/controls"
     value = {
-        k: v.model_dump() for k, v in (("withdraw", a.withdraw), ("hold", a.hold)) if v is not None
+        k: v.model_dump()
+        for k, v in (("withdraw", a.withdraw), ("hold", a.hold), ("close", a.close))
+        if v is not None
     }
     if any(not c["who"] for c in value.values()):
         raise UnprocessableContent("Name who may: `who` needs an entry")
@@ -4920,14 +4929,13 @@ async def explain_flow(ctx: ClientContext, a: FlowToRead) -> Result:
 # and in the transaction that saves it, so on its connection: `before` and `after` are the draft.
 
 
-async def _no_open_cases(
+async def _left_by_flow(
     ctx: ClientContext, _: AsyncConnection, before: Doc, after: Doc, a: FlowRef
 ) -> str:
+    """What removing the flow leaves behind: its open cases (#526), unused forms and fields."""
     if a.flow in [f["key"] for f in after["flows"]]:  # the batch adds it again
         return ""
     n = await ctx.operaton.count_instances(process_key(ctx.client.slug, a.flow))
-    if n:
-        raise Conflict(f"Flow '{a.flow}' has {n} open cases; remove it once they close")
     gone = next((f for f in before["flows"] if f["key"] == a.flow), None)
     if gone is None:  # added and removed by the same batch
         return ""
@@ -4960,6 +4968,11 @@ async def _no_open_cases(
             f"fields {', '.join(fields)} (not placed on any remaining form or shown by a task)"
         )
     parts = [f"Left unused (not removed): {'; '.join(notes)}"] if unused else []
+    if n:
+        parts.append(
+            f"{n} open case{'s' if n != 1 else ''} of it still run{'' if n != 1 else 's'}: before"
+            " this can be published, the owner closes or moves them in the Publish dialog"
+        )
     if kpis := ", ".join(k["key"] for _, k in _kpis_going(before, a.flow)):
         parts.append(f"Removed KPIs on its stages: {kpis}")
     return ". " + ". ".join(parts) if parts else ""
@@ -5564,13 +5577,13 @@ TOOLS: dict[str, Tool] = {
     ),
     "remove_flow": Tool(
         "Remove a flow, its stages, tasks, every page bound to the flow (case or standard) and"
-        " their menu items, and the KPIs measuring its stages; refused while it has open cases."
-        " Confirm with the owner first.",
+        " their menu items, and the KPIs measuring its stages. Open cases don't stop it: Publish"
+        " then asks the owner what happens to them. Confirm with the owner first.",
         FlowRef,
         edit=remove_flow,
         unused=_flow_unused,
         summary=lambda a: f"Removed flow: {a.flow}",
-        check=_no_open_cases,
+        check=_left_by_flow,
         strict=False,
     ),
     "add_subflow": Tool(
@@ -5675,14 +5688,18 @@ TOOLS: dict[str, Tool] = {
     # `sets_status` and notify rules next to its stages.
     "set_flow_controls": Tool(
         "Set who may withdraw a flow's running cases (they end as withdrawn, every open task"
-        " goes; optionally with a required reason) and who may put one on hold and resume it"
-        " (its tasks can't be done and its timers wait). Both replace what the flow has; null ="
-        " nobody.",
+        " goes; optionally with a required reason), who may put one on hold and resume it (its"
+        " tasks can't be done and its timers wait), and who may close one at any point with a"
+        " reason (it ends as closed; platform owners always may). All three replace what the flow"
+        " has: send the ones to keep too; null = nobody.",
         FlowControlsIn,
         edit=set_flow_controls,
         summary=lambda a: (
             f"Case controls of {a.flow}: "
-            + (", ".join(k for k in ("withdraw", "hold") if getattr(a, k) is not None) or "none")
+            + (
+                ", ".join(k for k in ("withdraw", "hold", "close") if getattr(a, k) is not None)
+                or "none"
+            )
         ),
         strict=False,
     ),

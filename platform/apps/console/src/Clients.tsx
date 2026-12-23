@@ -682,9 +682,9 @@ export function ClientPage() {
 
             {c.status === "ready" && <BuildChecks clientId={id} />}
 
-            {/* an older release can have running sites to move (#66) */}
+            {/* an older release can have running sites to move (#66); on any, one can be repaired or closed (#526) */}
             {/* #362: before go-live they are in the Rehearsal tab, with the rehearsal log */}
-            {c.status === "ready" && c.stage === "live" && c.releases.length > 1 && <RunningSites clientId={id} />}
+            {c.status === "ready" && c.stage === "live" && c.releases.length > 0 && <RunningSites clientId={id} />}
 
             {/* webhooks of the live release's events (issue 244): the owner sets their secrets */}
             {c.status === "ready" && c.releases.length > 0 && <Events clientId={id} />}

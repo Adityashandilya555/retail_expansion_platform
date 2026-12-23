@@ -949,9 +949,13 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "flow": "store_launch",
             "withdraw": {"who": [{"initiator": True}], "reason_required": True},
             "hold": None,
+            "close": {"who": [{"department": "bd", "level": 2, "or_above": True}]},
         },
         lambda d: d["flows"][0]["controls"],
-        {"withdraw": {"who": [{"initiator": True}], "reason_required": True}},
+        {
+            "withdraw": {"who": [{"initiator": True}], "reason_required": True},
+            "close": {"who": [{"department": "bd", "level": 2, "or_above": True}]},
+        },
     ),
     (
         "set_broadcasts",  # issue 248
@@ -2940,18 +2944,18 @@ def with_vendor_flow(held: SimpleNamespace) -> None:
         assert (r := call(held, tool, args))["ok"], r
 
 
-def test_remove_flow_with_open_cases_is_refused_with_the_count_and_the_draft_is_unchanged(
+def test_remove_flow_with_open_cases_says_the_owner_settles_them_at_publish(
     held: SimpleNamespace,
 ) -> None:
     with_vendor_flow(held)
     held.open["zm_held__vendor_onboarding"] = 3
-    before, logged = copy.deepcopy(held.doc), len(held.log)
     result = call(held, "remove_flow", {"flow": "vendor_onboarding", "draft_sha256": READ})
-    assert result["ok"] is False
+    assert result["ok"], result
     assert (
-        result["summary"] == "Flow 'vendor_onboarding' has 3 open cases; remove it once they close"
-    )
-    assert sha(held.doc) == sha(before) and len(held.log) == logged
+        "3 open cases of it still run: before this can be published, the owner closes or moves"
+        " them in the Publish dialog"
+    ) in result["summary"]
+    assert [f["key"] for f in held.doc["flows"]] == ["store_launch"]
 
 
 def test_remove_flow_removes_its_pages_and_nav_and_reports_unused_forms_and_fields(

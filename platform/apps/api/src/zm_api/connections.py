@@ -68,6 +68,21 @@ async def run_of(conn: AsyncConnection, task_id: str) -> Run | None:
     return None if row is None else Run(*row)
 
 
+class Away(Conflict):
+    """The case isn't where it was when the run began: nothing of the run is saved."""
+
+
+async def _hold(conn: AsyncConnection, case: tasks.Case) -> None:
+    """`Away` once the case has moved to another flow (issue 526), else it doesn't until `conn`'s
+    transaction ends: the other service may have had the call for a while."""
+    found = await conn.execute(
+        text("select process_instance_id from app.cases where id = :c for no key update"),
+        {"c": case.id},
+    )
+    if found.scalar_one_or_none() != case.process_instance_id:
+        raise Away("The case has moved to another flow meanwhile")
+
+
 async def save_run(
     ctx: ClientContext,
     case: tasks.Case,
@@ -79,8 +94,9 @@ async def save_run(
 ) -> dict[str, Any]:
     """Save the run (once per external task: an earlier one stays) and return the values the
     engine gets. A person's values take the place of a refusal that never reached the engine;
-    409 when an earlier try left values, as theirs would be dropped."""
+    409 when an earlier try left values, as theirs would be dropped, or the case is `Away`."""
     async with uniques.said(ctx, None, run.values), ctx.db.begin() as conn:
+        await _hold(conn, case)
         if run.outcome == BY_HAND:
             await conn.execute(
                 text("delete from app.submissions where operaton_task_id = :t and outcome = :o"),

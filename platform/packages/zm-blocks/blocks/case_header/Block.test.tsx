@@ -426,3 +426,72 @@ test("issue 394: an open case whose start-rule list is empty shows no Start menu
   await new Promise((r) => setTimeout(r, 0));
   expect(screen.queryByRole("button", { name: "Start" })).toBeNull();
 });
+
+test("issue 526: someone who may close a case does so with a reason; a refusal keeps the dialog open", async () => {
+  const user = userEvent.setup();
+  let refuse = true;
+  const calls = drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ can_close: true }),
+      "GET /app/cases/MX-0001/close/preview": () => ({ tasks: ["Fill DD checklist"], cleanup: [], cleaning: false, linked: 0 }),
+      "POST /app/cases/MX-0001/close": () => (refuse ? problem(409) : { code: "MX-0001", status: "closed" }),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Case" }));
+  expect(screen.queryByRole("menuitem", { name: "Withdraw" })).toBeNull();
+  await user.click(await screen.findByRole("menuitem", { name: "Close case" }));
+  const dialog = await screen.findByRole("dialog", { name: "Close MX-0001" });
+  expect(await within(dialog).findByText("Fill DD checklist")).toBeDefined();
+  expect(within(dialog).queryByRole("checkbox")).toBeNull(); // no clean-up to skip
+  await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Landlord backed out");
+  await user.click(within(dialog).getByRole("button", { name: "Close case" }));
+  expect(await within(dialog).findByText("Can't close it")).toBeDefined();
+  refuse = false;
+  await user.click(within(dialog).getByRole("button", { name: "Close case" }));
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const posts = calls.filter((c) => c.method === "POST");
+  expect(await posts[1]?.clone().json()).toEqual({ reason: "Landlord backed out", skip_cleanup: false });
+});
+
+test("issue 526: a connection that drops while closing is said in the dialog", async () => {
+  const user = userEvent.setup();
+  drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ can_close: true }),
+      "GET /app/cases/MX-0001/close/preview": () => ({ tasks: [], cleanup: [], cleaning: false, linked: 0 }),
+      "POST /app/cases/MX-0001/close": () => {
+        throw new TypeError("Failed to fetch");
+      },
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Case" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Close case" }));
+  const dialog = await screen.findByRole("dialog", { name: "Close MX-0001" });
+  await user.type(await within(dialog).findByRole("textbox", { name: /Reason/ }), "x");
+  const confirm = within(dialog).getByRole("button", { name: "Close case" });
+  await vi.waitFor(() => expect(confirm.hasAttribute("disabled")).toBe(false));
+  await user.click(confirm);
+  expect(await within(dialog).findByText("Couldn't close this case.")).toBeDefined();
+});
+
+test("issue 526: a case whose clean-up runs can only be ended by skipping it; a closed one offers nothing", async () => {
+  const user = userEvent.setup();
+  drawPage(header(), {
+    path: PATH,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ status: "closing", can_close: true, can_hold: true, can_withdraw: true }),
+      "GET /app/cases/MX-0001/close/preview": () => ({ tasks: ["Refund"], cleanup: [], cleaning: true, linked: 0 }),
+    },
+  });
+  await user.click(await screen.findByRole("button", { name: "Case" }));
+  expect((await screen.findAllByRole("menuitem")).map((m) => m.textContent)).toEqual(["Close case"]);
+  await user.click(screen.getByRole("menuitem", { name: "Close case" }));
+  const dialog = await screen.findByRole("dialog", { name: "Close MX-0001" });
+  await user.type(await within(dialog).findByRole("textbox", { name: /Reason/ }), "x");
+  const confirm = within(dialog).getByRole("button", { name: "Close case" });
+  expect(confirm.hasAttribute("disabled")).toBe(true);
+  await user.click(await within(dialog).findByRole("checkbox"));
+  expect(confirm.hasAttribute("disabled")).toBe(false);
+});

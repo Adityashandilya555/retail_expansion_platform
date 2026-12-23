@@ -80,6 +80,16 @@ async def status_of(ctx: ClientContext, case: tasks.Case) -> CaseStatus:
     return case_status(_by_instance(found).get(case.process_instance_id, {}))
 
 
+def _cleaning(status: CaseStatus, activities: list[Json]) -> CaseStatus:
+    """A case closed by a person (#526) reads `closing` while its clean-up steps are open, as one
+    a step closed does: the engine has no end event there to tell the two apart."""
+    running = any(
+        str(a.get("activityId", "")).startswith("cleanup-") and not a.get("endTime")
+        for a in activities
+    )
+    return "closing" if status == "closed" and running else status
+
+
 def _held(variables: Mapping[str, Any]) -> bool:
     return case_status(variables) == "open" and bool(variables.get(ON_HOLD))
 
@@ -158,7 +168,8 @@ def stage_states(
             state = "closed"
         elif k in later:
             state = "queued"
-        if status in ("withdrawn", "closing") and state == "queued":  # issue 220: it won't run now
+        # issue 220, or closed by a person (#526, no stage named): it won't run now
+        if status in ("withdrawn", "closing", "closed") and state == "queued":
             state = "closed"
         since = None if state == "queued" else (started or {}).get(f"m_{k}")
         out.append(
@@ -327,6 +338,13 @@ def _by_instance(found: list[Json], key: str = "value") -> dict[str, dict[str, A
     return out
 
 
+async def _cleaning_up(ctx: ClientContext, history: Mapping[str, dict[str, Any]]) -> set[str]:
+    """Of the cases a person closed (#526: `closed`, with no stage), those whose process still
+    runs, which only their clean-up steps keep going: `_cleaning` for a whole list, in one call."""
+    ids = [i for i, variables in history.items() if variables.get("case_status") == "closed"]
+    return {i["id"] for i in await ctx.operaton.process_instances(ids)}
+
+
 async def _task_counts(ctx: ClientContext, codes: list[str]) -> dict[str, int]:
     """Open tasks per case code: one task query for every case, mapped to cases through their
     process instances (TaskDto has no business key)."""
@@ -391,6 +409,12 @@ async def list_cases(
     }
     found = await history_variables(ctx, [c.process_instance_id for c in cases], sorted(names))
     history, created = _by_instance(found), _by_instance(found, "createTime")
+    cleaning = await _cleaning_up(ctx, history)
+
+    def status_now(c: tasks.Case) -> CaseStatus:
+        now = case_status(history.get(c.process_instance_id, {}))
+        return "closing" if c.process_instance_id in cleaning else now
+
     picked = []
     for c in cases:
         variables = history.get(c.process_instance_id, {})
@@ -398,7 +422,7 @@ async def list_cases(
             _log.warning(
                 "case %s has no history in Operaton", c.code, extra={"client": ctx.client.slug}
             )
-        if status is not None and case_status(variables) != status:
+        if status is not None and status_now(c) != status:
             continue
         picked.append(c)
     truncated = len(picked) > MAX_CASES
@@ -463,7 +487,7 @@ async def list_cases(
                 code=c.code,
                 flow=c.flow,
                 title=title(workflow, flow_def, shown) or c.code,
-                status=case_status(variables),
+                status=status_now(c),
                 stages=stage_states(
                     flow_def["stages"],
                     variables,
@@ -932,6 +956,8 @@ EventKind = Literal[
     "corrected",
     "sla_breach",
     "withdrawn",
+    "closed",
+    "flow_changed",
     "held",
     "resumed",
     "escalated",
@@ -939,6 +965,16 @@ EventKind = Literal[
     "settled",
     "details",
 ]
+
+
+CONTROL_EVENTS: dict[str, EventKind] = {
+    "withdraw": "withdrawn",
+    "hold": "held",
+    "resume": "resumed",
+    "close": "closed",
+    "change_flow": "flow_changed",
+}
+"""What an `app.case_controls` row reads as."""
 
 
 @dataclass
@@ -1176,6 +1212,9 @@ class CaseDetail:
     can_withdraw: bool = False
     """The user may withdraw the open case (issue 220): `case_controls.may`."""
     withdraw_reason_required: bool = False
+    can_close: bool = False
+    """The user may close the case, or end its clean-up (#526): the live release's
+    `controls.close`."""
     can_hold: bool = False
     """The user may hold the open case, or resume it while held."""
     start_rules: bool = False
@@ -1335,7 +1374,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     (S2-25): today's labels and fields, with the values the case recorded on its own release.
     A case outside the user's scope (#56) is 404 too."""
     # repair imports this module; the other way round is a call-time import
-    from zm_api import case_controls, corrections, repair
+    from zm_api import case_controls, corrections, endings, repair
 
     mine = await tasks.list_tasks(ctx, user_id, "mine", case=code)
     async with ctx.db.connect() as conn:
@@ -1429,7 +1468,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         controls = (
             await conn.execute(
                 text(
-                    "select r.action, r.reason, r.by_user, r.at, b.name as by_name"
+                    "select r.action, r.reason, r.by_user, r.by_kind, r.at, b.name as by_name"
                     " from app.case_controls r left join app.users b on b.id = r.by_user"
                     " where r.case_id = :c order by r.at, r.id"
                 ),
@@ -1525,7 +1564,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         code=case.code,
         flow=case.flow,
         title=title(workflow, flow_def, shown) or case.code,
-        status=case_status(variables),
+        status=_cleaning(case_status(variables), activities),
         stages=stage_states(
             flow_def["stages"], variables, activities, repaired=repaired, imported=imported
         ),
@@ -1539,9 +1578,9 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         on_hold=_held(variables),
     )
 
-    def controlled(kind: case_controls.Control) -> bool:
+    def controlled(kind: case_controls.Control, rules: Mapping[str, Any] = workflow) -> bool:
         return case_controls.may(
-            workflow,
+            rules,
             case.flow,
             kind,
             user_id=user_id,
@@ -1550,6 +1589,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             roles=me.roles,
         )
 
+    close_rules = endings.rules_from(active and active.workflow, workflow, case.flow)
     seen = {t.id: t for t in mine}
     if any(n >= 2 for n in me.levels.values()):
         for t in await tasks.list_tasks(ctx, user_id, "team", case=code):
@@ -1599,6 +1639,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         withdraw_reason_required=bool(
             (case_controls.control_of(workflow, case.flow, "withdraw") or {}).get("reason_required")
         ),
+        can_close=row.status in ("open", "closing") and controlled("close", close_rules),
         can_hold=row.status == "open" and controlled("hold"),
         start_rules=row.status == "open" and bool(flow_def.get("start_rules")),
         receivable=hooks.receivable(workflow, case.flow, me.levels, bool(admin))
@@ -1670,10 +1711,10 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             ]
             + [
                 Event(
-                    {"withdraw": "withdrawn", "hold": "held", "resume": "resumed"}[c.action],
+                    CONTROL_EVENTS[c.action],
                     c.at,
                     by=c.by_user,
-                    by_name=c.by_name,
+                    by_name=c.by_name or ("Owner" if c.by_kind == "owner" else None),
                     reason=c.reason,
                 )
                 for c in controls
