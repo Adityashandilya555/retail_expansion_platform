@@ -20,7 +20,7 @@ call.
 
 import logging
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
@@ -97,7 +97,7 @@ async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     group = ",".join(await reassign.groups_of(ctx, task_id)) or None
     if group is None:  # assigned from a field (#171, #217): released, nobody could take it
         raise Conflict(reassign.NO_GROUP)
-    await ctx.operaton.unclaim(task_id)
+    await ctx.operaton.hand(task_id, None)  # #553: no owner or open question stays behind
     async with ctx.db.begin() as conn:
         await reassign.record(
             conn,
@@ -158,15 +158,20 @@ def _task_def(view: tasks.TaskView) -> dict[str, Any]:
 async def _approval_link(ctx: ClientContext, view: tasks.TaskView) -> dict[str, Any] | None:
     """The `{department, level}` an approval step is for: a relative approver's (#217) from the
     group the case resolved it to, as a rule approver's (issue 228); a region approver's (issue
-    256) with its `region` too, from `<dept>__L<n>__r_<region>`. None for any other step, and
-    for a field approver, which any colleague may be asked about like a field step."""
+    256) with its `region` too, from `<dept>__L<n>__r_<region>`; `{role}` for a role approver
+    (issue 509), or a rule's that gave `role__<key>`. None for any other step, and for a field
+    approver, which any colleague may be asked about like a field step."""
     key = view.task["taskDefinitionKey"]
     step = approvals.step_of(view.release.workflow, key)
     if step is None:
         return None
     link = step.approval["chain"][step.ids.index(key)]
+    if "role" in policy.approver(link):  # issue 509
+        return {"role": policy.approver(link)["role"]}
     if {"relative", "rule", "region_from"} & set(policy.approver(link)):  # issue 256: region too
         for g in await reassign.groups_of(ctx, view.task["id"]):
+            if g.startswith("role__"):  # issue 509: a rule table gave a role's group
+                return {"role": g.removeprefix("role__")}
             base, rsep, region = g.partition(REGION_SEP)
             dept, sep, n = base.rpartition("__L")
             if sep and n.isdigit():
@@ -176,12 +181,18 @@ async def _approval_link(ctx: ClientContext, view: tasks.TaskView) -> dict[str, 
 
 
 def _could_approve(
-    link: dict[str, Any] | None, levels: Mapping[str, int], regions: Mapping[str, str]
+    link: dict[str, Any] | None,
+    levels: Mapping[str, int],
+    regions: Mapping[str, str],
+    roles: Iterable[str] = (),
 ) -> bool:
-    """Whether someone with these levels (and regions) could do the approval `link` is for: its
-    level or above in its department, and in its region when it has one (issue 256)."""
+    """Whether someone with these levels (and regions, and roles) could do the approval `link` is
+    for: its level or above in its department, and in its region when it has one (issue 256); a
+    role's only by holding it (issue 509)."""
     if link is None:
         return True
+    if "role" in link:
+        return link["role"] in set(roles)
     if levels.get(link["department"], 0) < link["level"]:
         return False
     return "region" not in link or regions.get(link["department"]) == link["region"]
@@ -217,8 +228,10 @@ async def delegate(
     link = await _approval_link(ctx, view)
     if to in await tasks.barred_approvers(ctx, view):  # separation of duties (#217)
         raise _cannot(tasks.SELF_APPROVAL)
-    if not _could_approve(link, colleague.levels, colleague.regions):
+    if not _could_approve(link, colleague.levels, colleague.regions, colleague.roles):
         raise _cannot("This approval goes only to someone who could approve it")
+    if view.task.get("owner") not in (None, str(user_id)):  # #553: an earlier asker's; Operaton
+        await ctx.operaton.set_owner(task_id, str(user_id))  # keeps it, and resolve would go there
     await ctx.operaton.delegate(task_id, str(to))
     try:
         async with ctx.db.begin() as conn:
@@ -242,8 +255,8 @@ async def colleagues(ctx: ClientContext, user_id: UUID, task_id: str) -> list[ta
     barred = await tasks.barred_approvers(ctx, view) | {user_id}
     return [
         who
-        for uid, (who, levels, _, regions) in (await reassign.people(ctx)).items()
-        if uid not in barred and _could_approve(link, levels, regions)
+        for uid, (who, levels, roles, regions) in (await reassign.people(ctx)).items()
+        if uid not in barred and _could_approve(link, levels, regions, roles)
     ]
 
 
@@ -551,9 +564,9 @@ async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID)
         group = None
         if to is None:
             group = ",".join(await reassign.groups_of(ctx, item.id)) or None
-            await ctx.operaton.unclaim(item.id)
+            await ctx.operaton.hand(item.id, None)
         else:
-            await ctx.operaton.set_assignee(item.id, str(to))
+            await ctx.operaton.hand(item.id, str(to))
         async with ctx.db.begin() as conn:
             await reassign.record(
                 conn,

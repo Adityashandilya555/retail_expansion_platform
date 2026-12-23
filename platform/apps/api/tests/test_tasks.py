@@ -702,17 +702,17 @@ def test_a_crash_after_completing_is_finished_by_the_reconciler(
     monkeypatch.setattr(OperatonClient, "complete", counting)
     values = {"ca_code": "CA-1", "ca_amount": 50000, "kyc_done": True}
 
-    async def crashing_submit() -> None:
+    async def crashing_submit() -> tasks.Submission:
         async with Stack() as stack:
             ctx = await stack.ctx(world.slugs["pilot"])
             with monkeypatch.context() as m:
                 m.setattr(tasks, "commit", crash)
-                with pytest.raises(RuntimeError):
-                    await tasks.submit(
-                        ctx, world.users["bd1"], task["id"], values, idempotency_key="crash-1"
-                    )
+                # issue 446: the engine took it, so it is taken, not an error
+                return await tasks.submit(
+                    ctx, world.users["bd1"], task["id"], values, idempotency_key="crash-1"
+                )
 
-    asyncio.run(crashing_submit())
+    assert asyncio.run(crashing_submit()).status == "completed"
     status = "select status, attempts from app.submissions where idempotency_key = 'crash-1'"
     assert vault_sql("pilot", status) == [("completed", 0)]
     assert completions == [task["id"]]
@@ -1799,3 +1799,148 @@ def test_a_lookup_reads_a_cases_state_from_its_case_status(world: World) -> None
         "closed": {"Closed", "Closing"},
         "withdrawn": {"Withdrawn", "Withdrawing"},
     }
+
+
+def test_a_step_whose_details_keep_failing_to_save_holds_the_case_until_retried(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue 446 with fault injection on two steps in a row: Site details (BD L1), then its
+    approval (BD L2). A constraint refuses one of Site details' values, so its commit fails after
+    the engine took it: 202, the approval waits (409, nothing reaches the engine), the reconciler
+    fails it 3 times with an error log each, and Needs attention lists it for the client admin
+    and the owner. Retry after the constraint is gone saves it, and the case goes on. Last in the
+    file: it starts a store_launch case, whose code other tests count."""
+    code = world.start("bd1", "store_launch", START).json()["code"]
+    world.do("bd2", "bd_review_draft", code, outcome="shortlist")
+    site = world.task("bd1", "zm:bd_site_details", code)
+    values = {
+        "carpet_area": 1200,
+        "frontage_ft": 30,
+        "monthly_rent": 4460,
+        "nearest_competitor_m": 500,
+    }
+    (row,) = asyncio.run(
+        platform_sql("select id from platform.clients where slug = :s", s=world.slugs["pilot"])
+    )
+    client, owner = row["id"], bearer(token("owner", client=None))
+    admin = world.users["bd1"]
+    vault_sql("pilot", "update app.users set is_client_admin = true where id = %s", admin)
+    fault = (
+        "alter table app.case_values add constraint zm_test_unsaved"
+        " check (not (field = 'monthly_rent' and value = '4460'::jsonb)) not valid"
+    )
+    vault_sql("pilot", fault)
+    status = (
+        "select status, commit_failures from app.submissions"
+        " where operaton_task_id = %s and status <> 'failed'"
+    )
+    try:
+        taken = world.submit("bd1", site["id"], values=values)
+        assert taken.status_code == 202, taken.text
+        assert taken.json()["status"] == "completed"
+        assert taken.json()["message"] == "Taken; its details are being saved"
+        assert vault_sql("pilot", status, site["id"]) == [("completed", 0)]
+        with op("pilot") as engine:
+            assert engine.get(f"task/{site['id']}").status_code == 404  # the engine took it
+
+        # the approval opened, empty: it waits, and its submit never reaches the engine
+        approve = world.task("bd2", "zm:bd_approve_details", code)
+        detail = world.http.get(f"/app/tasks/{approve['id']}", headers=world.auth("bd2")).json()
+        assert detail["saving"] is True and detail["editable"] is False
+        assert detail["read_only_reason"] == "The previous step's details are still being saved"
+        held = world.submit("bd2", approve["id"], outcome="approve")
+        assert held.status_code == 409, held.text
+        assert held.json()["detail"] == "The previous step's details are still being saved"
+        assert vault_sql("pilot", status, approve["id"]) == []
+        with op("pilot") as engine:
+            assert engine.get(f"task/{approve['id']}").json()["assignee"] is None
+
+        def attention(who: str) -> list[dict[str, Any]]:
+            if who == "owner":
+                response = world.http.get(f"/owner/clients/{client}/attention", headers=owner)
+            else:
+                response = world.http.get("/app/admin/attention", headers=world.auth(who))
+            assert response.status_code == 200, response.text
+            return [i for i in response.json() if i["case_code"] == code]
+
+        with caplog.at_level("ERROR", logger="zm_api.tasks"):
+            for n in range(1, tasks.STUCK_AFTER + 1):
+                assert attention("bd1") == []  # not yet stuck
+                counts = asyncio.run(reconcile_all(older_than=0))
+                assert counts[world.slugs["pilot"]]["commit_failed"] == 1
+                assert vault_sql("pilot", status, site["id"]) == [("completed", n)]
+        logged = [r.getMessage() for r in caplog.records if r.name == "zm_api.tasks"]
+        # caplog keeps the whole test's records: the submit's own line once, then one per pass
+        assert [m for m in logged if code in m] == [
+            f"couldn't save the details of case {code} after the engine took the step",
+            *(f"couldn't save the details of case {code}, pass {n}" for n in (1, 2, 3)),
+        ]
+
+        (mine,) = attention("bd1")
+        (theirs,) = attention("owner")
+        assert (mine["kind"], mine["step"], mine["stage"]) == (
+            "unsaved",
+            "Submit site details",
+            "BD - Site qualification",
+        )
+        assert mine["message"] == "The step was taken, but its details couldn't be saved"
+        # the owner reads what failed, never the client's values
+        assert theirs["id"] == mine["id"]
+        assert theirs["message"] == "CheckViolationError (zm_test_unsaved)"
+        retry = f"/app/admin/attention/{mine['id']}/retry"
+        again = world.http.post(retry, headers=world.auth("bd1"))  # the cause is still there
+        assert again.status_code == 409, again.text
+        assert vault_sql("pilot", status, site["id"]) == [("completed", 4)]
+    finally:
+        vault_sql("pilot", "alter table app.case_values drop constraint if exists zm_test_unsaved")
+        vault_sql("pilot", "update app.users set is_client_admin = false where id = %s", admin)
+        caplog.clear()
+
+    vault_sql("pilot", "update app.users set is_client_admin = true where id = %s", admin)
+    try:
+        fixed = world.http.post(retry, headers=world.auth("bd1"))
+        assert fixed.status_code == 204, fixed.text
+        assert vault_sql("pilot", status, site["id"]) == [("committed", 4)]
+        assert attention("bd1") == [] and attention("owner") == []
+    finally:
+        vault_sql("pilot", "update app.users set is_client_admin = false where id = %s", admin)
+    detail = world.http.get(f"/app/tasks/{approve['id']}", headers=world.auth("bd2")).json()
+    assert detail["saving"] is False and detail["show"]["monthly_rent"] == 4460
+    world.do("bd2", "bd_approve_details", code, outcome="approve")
+
+
+def test_a_step_without_a_clear_engine_answer_holds_the_next_one_until_settled(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 446: the engine took Site details but its answer was lost, so the submission is
+    `pending` and its values aren't written. The approval that opened waits for the reconciler
+    too, instead of being decided on an empty step."""
+    code = world.start("bd1", "store_launch", START).json()["code"]
+    world.do("bd2", "bd_review_draft", code, outcome="shortlist")
+    site = world.task("bd1", "zm:bd_site_details", code)
+    values = {
+        "carpet_area": 1200,
+        "frontage_ft": 30,
+        "monthly_rent": 250000,
+        "nearest_competitor_m": 500,
+    }
+    real_complete = OperatonClient.complete
+
+    async def answer_lost(self: OperatonClient, task_id: str, sent: dict) -> None:
+        await real_complete(self, task_id, sent)
+        raise OperatonError("complete", None, None)
+
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "complete", answer_lost)
+        assert world.submit("bd1", site["id"], values=values).status_code == 503
+    approve = world.task("bd2", "zm:bd_approve_details", code)
+    detail = world.http.get(f"/app/tasks/{approve['id']}", headers=world.auth("bd2")).json()
+    assert detail["saving"] is True and detail["editable"] is False
+    held = world.submit("bd2", approve["id"], outcome="approve")
+    assert held.status_code == 409, held.text
+    assert held.json()["detail"] == "The previous step's details are still being saved"
+
+    asyncio.run(reconcile_all(older_than=0))
+    detail = world.http.get(f"/app/tasks/{approve['id']}", headers=world.auth("bd2")).json()
+    assert detail["saving"] is False and detail["show"]["monthly_rent"] == 250000
+    world.do("bd2", "bd_approve_details", code, outcome="approve")

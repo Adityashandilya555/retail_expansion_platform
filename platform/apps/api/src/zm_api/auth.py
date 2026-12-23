@@ -41,6 +41,7 @@ from zm_api.context import (
     Viewer,
     client_router,
     owner_router,
+    persona_claim,
 )
 from zm_api.errors import Forbidden, NotFound, TooManyRequests, Unauthorized
 from zm_api.registry import Client
@@ -167,7 +168,8 @@ class PreferencesIn(Preferences):
 
 class PreviewPersonaOut(BaseModel):
     key: str
-    """`<department>:<level>` or `initiator`: what `X-Preview-As` takes (S3-42)."""
+    """What `X-Preview-As` takes (S3-42): `initiator`, or department levels and roles, e.g.
+    `legal:2`, `legal:3,design:3` or `+cfo`."""
     label: str
 
 
@@ -179,7 +181,8 @@ class PreviewStudioOut(BaseModel):
     role: str
     """Its name, e.g. "Legal L1" or "Initiator only"."""
     personas: list[PreviewPersonaOut]
-    """Every department and level of the draft, then "Initiator only"."""
+    """Every department level of the draft, each role holder and each person the brief says
+    holds several, then "Initiator only"."""
     release: Literal["draft", "live"]
     seed: int
     placeholder_brand: bool
@@ -240,12 +243,13 @@ PREVIEW_TTL = 15 * 60
 
 
 def preview_token(owner: UUID, client: str, role: Preview) -> TokenOut:
-    """A read-only look at `client`'s draft as `role` (#42); it can't be refreshed."""
+    """A read-only look at `client`'s draft as `role` (#42), all its department levels and roles;
+    it can't be refreshed."""
     claims = {
         "sub": str(owner),
         "kind": "preview",
         "client": client,
-        "as": {"department": role.department, "level": role.level},
+        "as": persona_claim(role),
         "label": role.label,
         "exp": int(time.time()) + PREVIEW_TTL,
     }
