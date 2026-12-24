@@ -73,8 +73,9 @@ from zm_api.releases import ReleaseRow
 from zm_compiler.compile import milestone_flag
 from zm_schema import approvals as policy
 from zm_schema.blocks import is_block, steps_in, tasks_in
-from zm_schema.groups import group_id
+from zm_schema.groups import level_groups
 from zm_schema.models import StepRef, after_key
+from zm_schema.rules import person_inputs, person_var
 from zm_schema.rules import var as rule_var
 
 log = logging.getLogger("zm_api.migration")
@@ -422,6 +423,9 @@ class Running:
     counts: dict[str, float | str | None] = field(default_factory=dict)
     """`tasks.count_names` of the new release (issue 218, #214), set on the move: only a
     form filling the field sends it, and the case's form may be behind it."""
+    saved: dict[str, set[str]] = field(default_factory=dict)
+    """Process instance id → the names of `counts` it keeps as they are: the groups a person had
+    when their field was filled (issue 498)."""
     skipped: list["Skipped"] = field(default_factory=list)
     """Steps of the new release it will never reach (issue 333, `skipped_steps`)."""
     rechecks: list[recheck.Recheck] = field(default_factory=list)
@@ -477,14 +481,15 @@ def _position(items: list[Any], activity_id: str) -> int | None:
     own (`__remind`, `__ask`), a block's own nodes (`<key>__…`) or a v3 group's gateways. None: no
     item of the stage."""
     node = activity_id.split("#", 1)[0]  # a multi-instance body: `<id>#multiInstanceBody`
-    step = tasks.step_id(node.split("__appr_", 1)[0])
+    task = node.split("__appr_", 1)[0]
+    step = {task, tasks.step_id(task)}
     old = _GATEWAY.fullmatch(node)
     for i, item in enumerate(items):
         if not isinstance(item, dict):
             continue
         if old is not None and int(old.group(1)) == i and "parallel" in item:
             return i
-        if step in {s.get("id") for s in steps_in([item])}:
+        if step & {s.get("id") for s in steps_in([item])}:
             return i
         key = item.get("key")
         if is_block(item) and key and (node == key or node.startswith(f"{key}__")):
@@ -653,7 +658,13 @@ def _rule_approvers(workflow: Mapping[str, Any], flow: Any) -> dict[str, tuple[s
                 group = (row.get("then") or {}).get(node["output"], "")
                 back = f"{group}, the default row"
                 if not row and (ask := table.get("ask")):  # issue 498
-                    back = f"{group_id(ask['department'], ask['level'])}, who it asks"
+                    asked = level_groups(
+                        tasks._org_levels(workflow),
+                        ask["department"],
+                        ask["level"],
+                        ask.get("or_above", False),
+                    )
+                    back = f"{' or '.join(asked)}, who it asks"
                 out[rule_var(node["rule"], node["output"])] = (table.get("name", ""), back)
     return out
 
@@ -704,6 +715,35 @@ async def _skipped(
     return skipped_steps(old.workflow, new.workflow, case.flow, finished, at)
 
 
+async def _keep_groups(
+    operaton: OperatonClient,
+    old: ReleaseRow,
+    new: ReleaseRow,
+    flow_key: str,
+    instances: list[str],
+    counts: Mapping[str, float | str | None],
+) -> tuple[dict[str, float | str | None], dict[str, set[str]]]:
+    """`counts` with the groups the case already holds for a person its rule tables read (issue
+    498), and which of them each of `instances` (the main one first) keeps. A table reads what the
+    person was when their field was filled; only an instance without that gets it on the move: from
+    another instance of the case, or, when none has it, from their memberships now. A release that
+    doesn't read the person doesn't keep the variable up to date, so nothing is kept from one."""
+    counts, saved = dict(counts), {i: set[str]() for i in instances}
+    # a blank field has no groups: none are kept either
+    names = {v for k in person_inputs(new.workflow) if counts.get(v := person_var(k)) is not None}
+    flow = tasks._flow(old.workflow, flow_key) if names else None
+    if flow is None:
+        return counts, saved
+    for name in sorted(names & tasks.flow_routing_names(old.routing_vars, flow)):
+        held = {i: v for i in instances if (v := await operaton.variable(i, name)) is not None}
+        for i in held:
+            saved[i].add(name)
+        if held:  # a running stage's own value, when it differs, is newer than the main one's
+            main = held.get(instances[0])
+            counts[name] = next((v for v in held.values() if v != main), main)
+    return counts, saved
+
+
 async def _assess(
     operaton: OperatonClient,
     plans: Plans,
@@ -713,7 +753,7 @@ async def _assess(
     instance: Json,
     has: set[str],
     gate: asyncio.Semaphore,
-    counts: dict[str, int] | None = None,
+    counts: Mapping[str, float | str | None] | None = None,
     rec: recheck.CaseRecords | None = None,
 ) -> Running:
     """The case as it runs now (`instance`: its main process in Operaton), and whether it can move
@@ -816,6 +856,10 @@ async def _assess(
                     )
             for why in plan.failures.get(a.get("activityId"), []):
                 out.block("later", f"{name}: {why}", f"moves once it is past {name}")
+    async with gate:
+        counts, out.saved = await _keep_groups(
+            operaton, old, new, case.flow, [i for i, _, _ in instances], counts or {}
+        )
     out.skipped = await _skipped(operaton, plans, old, new, case, children, subflows, at)
     changed = recheck.changed_rules(old.workflow, new.workflow, case.flow)
     if changed or out.skipped:  # issue 366: what the changed rules it passed would decide now
@@ -826,7 +870,7 @@ async def _assess(
             facts = recheck.Facts(
                 values={
                     **rec.values,
-                    **(counts or {}),
+                    **counts,
                     "initiator_groups": (
                         await operaton.variable(main, "initiator_groups") if read else None
                     ),
@@ -878,7 +922,7 @@ async def _assess(
                 operaton, old, new, case.flow, case.code, case.process_instance_id, trees[0]
             )
         out.notes += gate_notes(new.workflow, case.flow, opening)
-    out.counts = dict(counts or {})
+    out.counts = dict(counts)
     fields = new.workflow.get("fields", {})
     each = tasks.for_each_names(new.workflow) - tasks.for_each_names(old.workflow)
     for name in sorted(each & set(out.counts)):
@@ -1245,7 +1289,10 @@ async def start(
                 by_key.setdefault(key, []).append(instance)
         for r in running.values():  # before the move: the steps it reaches resolve them
             for instance in r.instances if r.ups or r.counts else ():
-                await ctx.operaton.set_variables(instance, {**r.ups, **r.counts})
+                kept = r.saved.get(instance, set())
+                sets = {k: v for k, v in r.counts.items() if k not in kept}
+                if r.ups or sets:
+                    await ctx.operaton.set_variables(instance, {**r.ups, **sets})
         batches = []
         error: Exception | None = None
         try:

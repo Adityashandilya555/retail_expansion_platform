@@ -629,9 +629,13 @@ def _day(x: Any) -> bool:
 
 def _past(x: Any, step: int) -> Any:
     """A number past `x` (one more or less), even where adding 1 rounds back to `x` (a float
-    beyond 2**53): then the next representable float that way; the day after or before a date."""
+    beyond 2**53): then the next representable float that way; the day after or before a date, or
+    the date itself when there is none (the calendar's first and last day)."""
     if isinstance(x, str):
-        return (date.fromisoformat(x) + timedelta(days=step)).isoformat()
+        try:
+            return (date.fromisoformat(x) + timedelta(days=step)).isoformat()
+        except (OverflowError, ValueError):  # ValueError: no such day, in a draft not valid yet
+            return x
     y = x + step
     return y if y != x else math.nextafter(x, math.inf * step)
 

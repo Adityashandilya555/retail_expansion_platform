@@ -67,8 +67,8 @@ from zm_schema.blocks import (
     tasks_in,
 )
 from zm_schema.conditions import engine_value, rows_value, rows_vars
-from zm_schema.groups import region_group
-from zm_schema.rules import person_inputs, person_var
+from zm_schema.groups import REGION_SEP, region_group
+from zm_schema.rules import INITIATOR, person_inputs, person_var
 from zm_schema.rules import var as rule_var
 from zm_schema.uniques import Rule, rules_for
 
@@ -642,13 +642,20 @@ def hidden_fields(workflow: Mapping[str, Any], levels: Mapping[str, int]) -> set
 
 def field_labels(workflow: Mapping[str, Any], fields: Iterable[str]) -> dict[str, str]:
     """Each field's label in the release (a task's `show` panel, #92), or a rule table output's
-    (issue 498: a person may give one); its key when it has none."""
+    or a person it reads (issue 498: a person may give one, seeing the other); its key when it has
+    none."""
+    fields = list(fields)
     known = workflow.get("fields", {})
     given = {
         rule_var(k, o["key"]): f"{t['name']}: {o['key'].replace('_', ' ')}"
         for k, t in (workflow.get("rules") or {}).items()
         for o in t.get("outputs") or []
     }
+    if people := groups_shown(workflow, fields):
+        given[INITIATOR] = "Started by"
+        for name, key in people.items():
+            whose = known.get(key, {}).get("label") or given[INITIATOR]
+            given[name] = f"{whose}: department and level"
     return {f: known.get(f, {}).get("label") or given.get(f, f) for f in fields}
 
 
@@ -1998,6 +2005,44 @@ def named(
 
     for f, v in values.items():
         out[f] = [one(f, x) for x in v] if isinstance(v, list) else one(f, v)
+    return out
+
+
+def groups_shown(workflow: Mapping[str, Any], fields: Iterable[str]) -> dict[str, str]:
+    """Issue 498: each of `fields` holding a person's groups (`person_var`) → the rule table input
+    it is for."""
+    people = {person_var(k): k for k in (INITIATOR, *person_inputs(workflow))}
+    return {f: people[f] for f in fields if f in people and f not in workflow.get("fields", {})}
+
+
+def group_words(workflow: Mapping[str, Any], held: str) -> str:
+    """The department levels in an engine `,g1,g2,` value, in words: "Finance · L3 · West". A
+    region's group says its level's too."""
+    from zm_api import escalate, org_moves  # they read this module
+
+    levels = {g for g in held.split(",") if org_moves.parse_group(g)}
+    whole = {g for g in levels if not any(x.startswith(f"{g}{REGION_SEP}") for x in levels)}
+    said = ", ".join(escalate.group_label(workflow, g) for g in sorted(whole))
+    return said or "In no department"
+
+
+async def table_people(ctx: ClientContext, view: TaskView, fields: list[str]) -> dict[str, Any]:
+    """What a rule table read of the people in `fields` (issue 498), for whoever answers for it:
+    who started the case, and each person's groups as the engine holds them, which may not be
+    their memberships now."""
+    names = groups_shown(view.release.workflow, fields)
+    if not names:
+        return {}
+    process = view.task["processInstanceId"]
+    out: dict[str, Any] = {}
+    if INITIATOR in fields and INITIATOR in names.values():
+        out[INITIATOR] = await ctx.operaton.variable(process, INITIATOR)
+        defs = {INITIATOR: {"type": "user"}}
+        async with ctx.db.connect() as conn:
+            out = named(defs, out, await names_of(conn, person_ids(defs, out)))
+    for name in names:
+        if (held := await ctx.operaton.variable(process, name)) is not None:
+            out[name] = group_words(view.release.workflow, str(held))
     return out
 
 

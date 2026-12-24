@@ -1764,6 +1764,9 @@ def semantic_errors(
     # ── flows ──
     flow_keys: set[str] = set()
     task_seen: dict[str, str] = {}
+    asking: dict[str, str] = {}
+    """Each node the compiler adds for a rule step whose table asks someone (issue 498) → the
+    step's id: the ask's task and form, and the gateway before it."""
     stage_keys_all: set[str] = set()
     sub_filled: dict[str, set[str]] = {}
     sub_tasks: dict[str, set[str]] = {}  # a sub-flow's task ids: decided once its use is done
@@ -1899,6 +1902,8 @@ def semantic_errors(
                     tasks_by_stage.setdefault(stage.key, set()).add(f"rule:{item.rule}")
                     if item.rule not in doc.rules:
                         err(join(ip, "rule"), f"unknown rule table '{item.rule}'")
+                    elif doc.rules[item.rule].ask is not None:
+                        asking |= {f"{item.id}__ask": item.id, f"{item.id}_gw": item.id}
                 if isinstance(item, WaitStep):  # issue 220: its id names its timer event
                     check_text(item.name, join(ip, "name"))
                     starts.add(item.id)
@@ -2359,6 +2364,10 @@ def semantic_errors(
         if not isinstance(flow, Flow):
             sub_filled[str(ref)] = set().union(*filled_by_stage.values())
             sub_tasks[str(ref)] = set().union(*tasks_by_stage.values())
+
+    for made, step in asking.items():
+        if made in task_seen:
+            err(task_seen[made], f"'{made}' is reserved for rule step '{step}': pick another id")
 
     # ── whoever fills a form sees its required fields (#56) ──
     # A section hidden from the person doing the step drops out of their form, required fields

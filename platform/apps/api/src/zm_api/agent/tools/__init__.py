@@ -5107,7 +5107,8 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
     await _record(ctx, sha, "rule_test", None, script, took, True, release)
     said = f"Row {found['row']} matched" if found["row"] else "No row matched"
     if not found["row"] and (ask := wf.rules[a.key].ask):
-        said += f": the case waits for {ask.department} L{ask.level}"
+        above = " or above" if ask.or_above else ""
+        said += f": the case waits for {ask.department} L{ask.level}{above}"
     return _ok(f"{said} in rule table '{a.key}'", {**found, "uncovered": left, "proved": took})
 
 

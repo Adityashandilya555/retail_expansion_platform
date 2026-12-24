@@ -256,6 +256,7 @@ def _cell_problem(
 # ── overlap, shadowing and gaps ──────────────────────────────────────────────
 
 INF = math.inf
+FIRST_DAY, LAST_DAY = date.min.toordinal(), date.max.toordinal()
 MAX_GAPS = 5
 """At most this many uncovered combinations are named."""
 MAX_PIECES = 2000
@@ -284,10 +285,13 @@ _Shape = _Range | _Set
 
 
 def _range(lo: float, lo_in: bool, hi: float, hi_in: bool, whole: bool) -> _Range | None:
-    """The range, None when nothing is in it; one of whole values ends on them."""
+    """The range, None when nothing is in it; one of whole values ends on them (above 2.5 is
+    from 3)."""
     if whole:
-        lo, lo_in = (lo, False) if lo == -INF else (lo if lo_in else lo + 1, True)
-        hi, hi_in = (hi, False) if hi == INF else (hi if hi_in else hi - 1, True)
+        if lo != -INF:
+            lo, lo_in = math.ceil(lo) if lo_in else math.floor(lo) + 1, True
+        if hi != INF:
+            hi, hi_in = math.floor(hi) if hi_in else math.ceil(hi) - 1, True
     if lo > hi or (lo == hi and not (lo_in and hi_in)):
         return None
     return _Range(lo, lo_in, hi, hi_in, whole)
@@ -336,11 +340,13 @@ def _domain(key: str, ftype: str, fields: Mapping[str, FieldDef], org: Org | Non
         return _Set(frozenset(), True)
     if ftype == "rating":
         return _Range(1, True, 5, True, True)
+    if ftype == "date":
+        return _Range(FIRST_DAY, True, LAST_DAY, True, True)
     checks = f.validate_.model_dump(exclude_none=True) if f.validate_ else {}
     if ftype == "percent":
         checks = percent_checks(checks)
     lo, hi = checks.get("min", -INF), checks.get("max", INF)
-    return _Range(lo, lo > -INF, hi, hi < INF, ftype == "date")
+    return _Range(lo, lo > -INF, hi, hi < INF)
 
 
 def _shape(cell: RuleCell, domain: _Shape) -> _Shape | None:
@@ -457,8 +463,9 @@ def _range_words(r: _Range, *, day: bool) -> str:
 
     if r.lo == r.hi:
         return say(r.lo)
-    low = "" if r.lo == -INF else f"{'from' if r.lo_in else 'above'} {say(r.lo)}"
-    high = "" if r.hi == INF else f"{'up to' if r.hi_in else 'below'} {say(r.hi)}"
+    first, last = (FIRST_DAY, LAST_DAY) if day else (-INF, INF)
+    low = "" if r.lo == first else f"{'from' if r.lo_in else 'above'} {say(r.lo)}"
+    high = "" if r.hi == last else f"{'up to' if r.hi_in else 'below'} {say(r.hi)}"
     return " ".join(filter(None, (low, high)))
 
 

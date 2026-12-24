@@ -67,7 +67,7 @@ from zm_schema.models import (
     Watch,
     after_key,
 )
-from zm_schema.rules import default_row, person_var
+from zm_schema.rules import default_row, input_type, person_var
 from zm_schema.rules import var as rule_var
 from zm_schema.semantics import (
     BROADCAST_PREFIX,
@@ -1083,7 +1083,8 @@ class _Compiler:
         return ",".join(self.groups_for(a.department, a.level, a.or_above))
 
     def ask_form(self, rule: str, table: RuleTable) -> FormSpec:
-        """What they fill in: the table's outputs, beside its inputs (issue 498)."""
+        """What they fill in: the table's outputs, beside its inputs (issue 498). A person comes
+        with the groups the table tested (`person_var`), which the API puts in words."""
         org = self.wf.org
         groups = {
             group_id(d.key, lv.n): f"{d.name} L{lv.n}" for d in org.departments for lv in d.levels
@@ -1103,7 +1104,12 @@ class _Compiler:
         title = f"No row of {table.name} matches this case"
         form = Form(sections=[Section(key="answer", title=title[:200], rows=rows)])
         wf = self.wf.model_copy(update={"fields": {**self.wf.fields, **fields}})
-        return build_form(wf, form, show=[k for k in table.inputs if k in self.wf.fields])
+        show = [
+            x
+            for k in table.inputs
+            for x in ([k, person_var(k)] if input_type(k, self.wf.fields) == "user" else [k])
+        ]
+        return build_form(wf, form, show=show)
 
     def wait(self, p: Proc, step: WaitStep, nxt: str, skips: set[str]) -> None:
         """A timer the stage waits on (issue 220): a date field's value (`timeDate`, an ISO date

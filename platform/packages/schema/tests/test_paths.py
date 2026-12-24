@@ -510,3 +510,23 @@ def test_a_rows_values_name_a_day_or_a_person_that_matches_it() -> None:
     assert found[0] == {"signed": "2026-12-31", "initiator": None}
     # the third row is hidden by the second, so it's no path
     assert found[1:] == [{"signed": None, "initiator": {"department": "ops", "level": 2}}]
+
+
+@pytest.mark.parametrize(
+    ("op", "bound"),
+    [
+        ("on_or_after", "0001-01-01"),
+        ("on_or_before", "9999-12-31"),
+        ("after", "0001-01-01"),
+        ("before", "9999-12-31"),
+    ],
+)
+def test_the_calendars_first_and_last_day_are_bounds_too(op: str, bound: str) -> None:
+    doc = rule_draft()
+    doc["fields"]["signed"] = {"type": "date", "label": "Signed"}
+    doc["rules"]["approver"] |= {
+        "inputs": ["signed"],
+        "rows": [{"when": [{"op": op, "value": bound}], "then": {"who": "a"}}],
+    }
+    [found] = [p.script["values"]["signed"] for p in rows(doc).values()]
+    assert found == {"after": "0001-01-02", "before": "9999-12-30"}.get(op, bound)
