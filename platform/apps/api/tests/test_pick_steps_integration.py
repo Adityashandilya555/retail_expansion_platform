@@ -36,7 +36,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def workflow() -> dict[str, Any]:
     doc = holder_workflow()
-    doc["fields"][FIELD] = {"type": "user", "label": "Who does the licences"}
+    doc["fields"][FIELD] = {"type": "user", "label": "Who does the licences", "required": True}
     flow = doc["flows"][0]
     doc["forms"][flow["start"]["form"]]["sections"][0]["rows"].append([{"field": FIELD}])
     stage = flow["stages"][0]

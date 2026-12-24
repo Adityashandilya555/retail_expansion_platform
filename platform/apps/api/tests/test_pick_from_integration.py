@@ -106,6 +106,7 @@ def workflow() -> dict[str, Any]:
             "designer": {
                 "type": "user",
                 "label": "Designer",
+                "required": True,
                 "pick_from": [EXACTLY_L1],
             },
             "helper": {
