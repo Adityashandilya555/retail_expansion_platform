@@ -424,9 +424,9 @@ def test_a_down_engine_is_red_on_screen_within_60_s() -> None:
 def test_a_client_whose_close_hangs_is_red_alone_and_frees_the_lock(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Its vault stalls on close: the request still answers within CLIENT_LIMIT, only that client
-    is red, and the next request gets through."""
-    monkeypatch.setattr(clients, "CLIENT_LIMIT", 0.2)
+    """Its vault stalls on close: the request still answers, only that client is red, and the next
+    request gets through."""
+    monkeypatch.setattr(clients, "CLOSE_TIMEOUT", 0.05)
     real = context.ClientContext.aclose
 
     async def aclose(self: context.ClientContext) -> None:
@@ -448,6 +448,59 @@ def test_a_client_whose_close_hangs_is_red_alone_and_frees_the_lock(
     monkeypatch.setattr(context.ClientContext, "aclose", real)
     world.now[0] += clients.OVERVIEW_TTL
     assert world.overview()["pilot-local"]["health"]["db"]["up"] is True  # lock released
+
+
+def test_a_client_cut_off_while_probing_doesnt_hold_the_answer_up_with_its_close(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 561: CLIENT_LIMIT runs out while pilot-local's engine is still being probed, and its
+    vault then stalls on close too: the answer waits for neither."""
+    monkeypatch.setattr(clients, "CLIENT_LIMIT", 0.05)
+    world.engines["pilot-local"].hang = True
+
+    async def aclose(self: context.ClientContext) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(context.ClientContext, "aclose", aclose)
+    started = time.perf_counter()
+    found = world.overview()
+    assert time.perf_counter() - started < 5
+    assert found["pilot-local"]["health"] == {
+        "operaton": {"up": False, "ms": None},
+        "db": {"up": False, "ms": None},
+    }
+
+
+@pytest.mark.parametrize("hangs_on", ["select 1", "app.users"])
+def test_a_vault_that_goes_silent_and_wont_close_doesnt_hold_the_answer_up(
+    world: World, monkeypatch: pytest.MonkeyPatch, hangs_on: str
+) -> None:
+    """Issue 561: the vault stops answering, and so does the clean-up of the query cut short, as
+    a real Postgres that goes silent does. Its dot follows `select 1` alone."""
+    monkeypatch.setattr(clients, "PROBE_TIMEOUT", 0.2)
+    monkeypatch.setattr(clients, "QUERY_TIMEOUT", 0.2)
+    pilot = world.vaults["pilot-local"]
+    real = pilot.execute
+
+    @asynccontextmanager
+    async def connect() -> AsyncIterator[Db]:
+        try:
+            yield pilot
+        finally:
+            await asyncio.sleep(30)
+
+    async def execute(statement: Any, params: Any = None) -> Result:
+        if hangs_on in str(statement):
+            await asyncio.sleep(30)
+        return await real(statement, params)
+
+    monkeypatch.setattr(pilot, "connect", connect)
+    monkeypatch.setattr(pilot, "execute", execute)
+    started = time.perf_counter()
+    found = world.overview()["pilot-local"]
+    assert time.perf_counter() - started < 5
+    assert found["health"]["db"]["up"] is (hangs_on != "select 1")
+    assert found["users"] is None and found["cases_in_progress"] is None
 
 
 def test_a_registry_that_doesnt_answer_is_503_and_frees_the_lock(
