@@ -108,6 +108,7 @@ class Db:
         }  # a worker that has run before
         self.events: list[dict[str, Any]] = []
         self.notifications: list[dict[str, Any]] = []
+        self.statuses: list[Any] = []  # app.case_statuses
         self.question: Any = None  # a task's open question to a colleague
 
     def connect(self) -> "Db":
@@ -165,15 +166,18 @@ class Db:
             return R(scalar_one_or_none=lambda: len(self.events))
         if "update app.cases set status_key" in sql:
             case = next(c for c in self.cases if c["id"] == p["c"])
-            newer = case["status_key"] not in p["over"] if p["ranked"] else None
-            ok = case["status_at"] is None or (
-                case["status_at"] <= p["at"] if newer is None else newer
-            )
-            if ok:
-                case.update(status_key=p["k"], status_label=p["l"], status_at=p["at"])
-            return R(rowcount=int(ok))
-        if "insert into app.case_statuses" in sql:
+            case.update(status_key=p["k"], status_label=p["l"], status_at=p["at"])
             return R()
+        if "insert into app.case_statuses" in sql:
+            self.statuses.append(
+                R(id=len(self.statuses), case=p["c"], d=p["d"], key=p["k"], at=p["at"])
+            )
+            return R()
+        if "select id, key, at from app.case_statuses" in sql:
+            mine = [s for s in self.statuses if s.case == p["c"] and s.d is None]
+            return iter(sorted(mine, key=lambda s: s.at))
+        if "from app.case_repairs" in sql or "for no key update" in sql:
+            return iter(())
         if "from app.events where processed_at is null" in sql:
             rows = [e for e in self.events if e["processed_at"] is None]
             return R(mappings=lambda: iter(rows))
@@ -523,6 +527,7 @@ def test_stage_start_sets_status_unless_a_newer_api_status_exists() -> None:
         {**db.cases[0], "id": uuid.uuid4(), "code": "T-002", "process_instance_id": "p2"}
     )
     db.cases[0].update(status_key="x", status_label="Newer", status_at=NOW)  # the API's, just now
+    db.statuses.append(SimpleNamespace(id=0, case=db.case_id, d=None, key="x", at=NOW))
     engine = Engine()
     start = stamp(NOW - timedelta(minutes=10))
     engine.started = [

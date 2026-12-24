@@ -5,7 +5,7 @@ import asyncio
 import copy
 import functools
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -89,12 +89,17 @@ class Db:
 
     def __init__(self) -> None:
         self.case: dict[str, Any] = {"status_key": None, "status_label": None, "status_at": None}
-        self.statuses: list[tuple[str | None, str]] = []
+        self.statuses: list[SimpleNamespace] = []  # app.case_statuses
+        self.repairs: list[datetime] = []
         self.events: dict[str, dict[str, Any]] = {}
         self.committed: set[uuid.UUID] = set()
         self.task_key = "lc_signature"
         self.notifications: list[dict[str, Any]] = []
         self.sql: list[str] = []
+
+    def main(self) -> list[SimpleNamespace]:
+        """The case's main statuses, oldest first."""
+        return sorted((s for s in self.statuses if s.d is None), key=lambda s: (s.at, s.id))
 
     def connect(self) -> "Db":
         return self
@@ -116,19 +121,20 @@ class Db:
             )
             return SimpleNamespace(one_or_none=lambda: row)
         if "update app.cases set status_key" in sql:
-            old = self.case["status_at"]
-            ok = old is None or (
-                self.case["status_key"] not in p["over"] if p["ranked"] else old <= p["at"]
-            )
-            if ok:
-                self.case.update(status_key=p["k"], status_label=p["l"], status_at=p["at"])
-            return SimpleNamespace(rowcount=int(ok))
-        if "set status_at = null" in sql:
-            self.case["status_at"] = None
+            self.case.update(status_key=p["k"], status_label=p["l"], status_at=p["at"])
             return None
         if "insert into app.case_statuses" in sql:
-            main = "from app.cases" in sql
-            self.statuses.append((None, self.case["status_key"]) if main else (p["d"], p["k"]))
+            new_id = max((s.id for s in self.statuses), default=0) + 1
+            self.statuses.append(SimpleNamespace(id=new_id, d=p["d"], key=p["k"], at=p["at"]))
+            return None
+        if "delete from app.case_statuses" in sql:
+            self.statuses = [s for s in self.statuses if s.id not in p["ids"]]
+            return None
+        if "select id, key, at from app.case_statuses" in sql:
+            return iter(self.main())
+        if "from app.case_repairs" in sql:
+            return iter(SimpleNamespace(at=at) for at in self.repairs)
+        if "for no key update" in sql:
             return None
         if "insert into app.events" in sql:
             new = p["dedupe"] not in self.events
@@ -381,13 +387,65 @@ def test_a_lower_status_set_later_shows_only_as_the_last_change(
     commit_with(monkeypatch, db, "lc_signature", "sign")
     later = commit_with(monkeypatch, db, "lc_signature", "changes")
     assert db.case["status_key"] == main
-    assert db.statuses[-1] == ("bd", "vendor_changes")
+    assert (db.statuses[-1].d, db.statuses[-1].key) == ("bd", "vendor_changes")
     # the notice goes when what the case shows changed
     said = f"status_changed:vendor_changes:{later}" in db.events
     assert said is (status_from != "highest_rank")
-    asyncio.run(notifications.rank_again(cast(Any, db), CASE_ID))  # moved back or reopened
+    db.repairs.append(datetime.now(UTC))  # moved back or reopened
     commit_with(monkeypatch, db, "lc_signature", "changes")
     assert db.case["status_key"] == "vendor_changes"
+
+
+DAY = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def given(db: Db, flow: dict[str, Any], *sets: tuple[str, int]) -> list[bool]:
+    """Each status set on its day of 2026, in the order they are read: whether it shows."""
+    doc = copy.deepcopy(WORKFLOW)
+    doc["flows"][0].update(flow)
+
+    async def go() -> list[bool]:
+        return [
+            await notifications.set_case_status(
+                cast(Any, db), CASE_ID, doc, "f", key, key, DAY + timedelta(days=day), "bd"
+            )
+            for key, day in sets
+        ]
+
+    return asyncio.run(go())
+
+
+RANKED: dict[str, Any] = {"status_from": "highest_rank"}
+
+
+def days(db: Db) -> list[tuple[str, int]]:
+    return [(s.key, (s.at - DAY).days) for s in db.main()]
+
+
+def test_a_status_read_late_from_before_a_repair_doesnt_come_back() -> None:
+    db = Db()
+    db.repairs.append(DAY + timedelta(days=10))
+    assert given(db, RANKED, ("vendor_changes", 11), ("approved", 9)) == [True, False]
+    assert db.case["status_key"] == "vendor_changes"
+    assert given(db, RANKED, ("signed", 12)) == [True]  # nor does it hold a later one back
+    assert days(db) == [("approved", 9), ("vendor_changes", 11), ("signed", 12)]
+
+
+def test_a_status_read_late_counts_from_when_it_was_set() -> None:
+    """Approved on day 30 is read after a lower one of day 31, which it outranks: a KPI of day 30
+    counts it, and one of day 31 too."""
+    db = Db()
+    assert given(db, RANKED, ("signed", 31), ("approved", 30)) == [True, True]
+    assert (db.case["status_key"], db.case["status_at"]) == ("approved", DAY + timedelta(days=30))
+    assert days(db) == [("approved", 30)]
+    # a lower one read late was still what the case showed until then
+    assert given(db, RANKED, ("vendor_changes", 20)) == [False]
+    assert db.case["status_key"] == "approved"
+    assert days(db) == [("vendor_changes", 20), ("approved", 30)]
+    last = Db()
+    changed = given(last, {"status_from": "last_change"}, ("signed", 31), ("approved", 30))
+    assert changed == [True, False] and last.case["status_key"] == "signed"
+    assert days(last) == [("approved", 30), ("signed", 31)]
 
 
 def test_a_status_is_the_department_doing_the_work() -> None:
