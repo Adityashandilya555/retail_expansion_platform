@@ -1,0 +1,25 @@
+id: 80-flow-starts-after-two-steps
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- |-
+  Add two stages once the site is approved, no forms on any of their steps. Lease papers, by the
+  Legal Executive, four steps in this order: Title check, Sign LOI, Society NOC, Register the lease.
+  Shopfit, by the Design Executive, five steps in this order: Measure the site, Order equipment,
+  Fit the kitchen, Fit the front, Hand over. Shopfit can start as soon as Title check and Sign LOI
+  are done, while the other two papers go on. A drive-thru needs no Title check, so skip it for one;
+  then we do no Shopfit either.
+expect:
+# issue 549: one stage waiting for two of another stage's four steps, and what if one can't happen
+- path: flows[].stages[name~shopfit].after[]
+  count: 2
+- path: flows[].stages[name~shopfit].if_not_met
+  equals: skip
+- walk: {flow: launch, fill: {drive: false}, together: [^Measure, ^Society NOC], status: ^completed}
+- walk: {flow: launch, fill: {drive: true}, steps: [^Society NOC], not_steps: [^Title check, ^Measure], status: ^completed}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true
