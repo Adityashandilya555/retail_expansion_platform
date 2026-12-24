@@ -1,0 +1,23 @@
+id: 71-flow-route-after-a-button
+area: flow
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- When Legal finalises the DD verdict as Positive and the monthly rent is above ₹5 lakh, the site must
+  go to 'Raise change request?' first. A Positive verdict at a lower rent still goes to 'Save
+  agreement', and a Negative one goes where it goes today.
+expect:
+# issue 496: the button stays, and a rule on it sends some cases elsewhere
+- path: _tasks[id=legal_dd_verdict].route[outcome=positive][to=legal_change_request]
+  count: 1
+- path: _tasks[id=legal_dd_verdict].route[]
+  count: 1
+- path: _tasks[id=legal_dd_verdict].outcomes[id=positive][to=legal_agreement]
+  count: 1
+- path: _tasks[id=legal_dd_verdict].outcomes[id=negative][to=legal_change_request]
+  count: 1
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

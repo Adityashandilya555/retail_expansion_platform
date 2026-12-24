@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeStage, describeStep, diff, elsewhere, layout, period, read, steps, withRemoved, type Level, type Workflow } from "./graph";
+import { describeStage, describeStep, diff, elsewhere, layout, period, read, steps, who, withRemoved, type Level, type Workflow } from "./graph";
 
 const FILES = import.meta.glob<Record<string, unknown>>(["../../../schema/tests/valid/*.json", "../../../templates/*/workflow.json"], { eager: true, import: "default" });
 const SAMPLES = Object.keys(FILES);
@@ -56,6 +56,14 @@ const TASKS = ["flows", 0, "stages", 0, "tasks"];
 const tasks = (every.flows[0]?.stages[0] as { tasks: unknown[] }).tasks;
 const idsOf = (wf: Workflow) => steps(wf.flows[0]?.stages[0]?.tasks ?? []).map((s) => s.id);
 
+describe("who", () => {
+  it("names a step's fallback", () => {
+    const wf = read(edit(["fields", "owner"], { type: "user", label: "Owner" }));
+    expect(who(wf, { from_field: "owner", fallback: { department: "ops", level: 2 } })).toBe("The person in “Owner”, or Head if it is empty");
+    expect(who(wf, { from_field: "owner", fallback: { role: "cfo" } })).toBe("The person in “Owner”, or CFO if it is empty");
+  });
+});
+
 describe("layout", () => {
   it("has the schema's samples and the templates to draw", () => expect(SAMPLES.length).toBeGreaterThanOrEqual(7));
 
@@ -111,6 +119,15 @@ it("describes a step in words", () => {
   expect(said("ok")["Approved by"]).toBe("Head or above\nOne level above whoever started it");
   expect(said("ok")["Can also go"]).toBe("Send back: goes to “Fill”");
   expect(said("rest")).toEqual({ "Done by": "The system", Waits: "For 3 days" });
+});
+
+it("names the button a route follows", () => {
+  const ask = { id: "ask", name: "Ask", performer: by, outcomes: [{ id: "yes", label: "Approved" }, { id: "no", label: "No", to: "@close" }], route: [{ when: { field: "rent", op: "gt", value: 5 }, to: "rest", label: "Over 10 L", outcome: "yes" }] };
+  const wf = read(edit(TASKS, [ask, ...tasks]));
+  const [flow] = wf.flows;
+  const step = steps(flow?.stages[0]?.tasks ?? []).find((s) => s.id === "ask");
+  if (!flow || !step) throw new Error("no step");
+  expect(Object.fromEntries(describeStep(wf, flow, step))["Can also go"]).toBe("Approved, Over 10 L: goes to “Rest”");
 });
 
 describe("diff", () => {

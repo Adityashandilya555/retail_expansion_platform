@@ -102,7 +102,7 @@ def endless(wf: WorkflowV1) -> list[tuple[Task, int]]:
             for u in r.units
             for g in (u.graph, _Graph(u.stage.cleanup, [], r.sets))
             for t in g.steps.values()
-            if isinstance(t, Task) and not t.outcomes  # with buttons, a route is never read
+            if isinstance(t, Task) and not t.outcomes  # with buttons, a person picks the way
             for i in range(len(t.route))
             if r.endless(u, g, t, i)
         ]
@@ -286,16 +286,19 @@ class _Graph:
                 self._edge(here, to, ("skip", t.id, name))
         after = ms if t.approval is None else appr
         self._edge(ms, nxt)
-        for o in t.outcomes:
-            self._edge(do, after if o.to is None else self._to(o.to))
-        if not t.outcomes:  # with buttons, a route is never read
+        # a button's routes are tried once it is chosen (issue 496); one that names no button, on a
+        # step with some, is never read
+        for oid, to in [(o.id, o.to) for o in t.outcomes] or [(None, None)]:
+            failed: list[Holds] = []
             for ri, r in enumerate(t.route):
-                holds = [*((x.when, False) for x in t.route[:ri]), (r.when, True)]
-                self.guards["route", t.id, ri] = holds, _Place(do, given)
-                self._edge(do, self._to(r.to), ("route", t.id, ri))
-            none = [(r.when, False) for r in t.route]
-            self.guards["route", t.id, "otherwise"] = none, _Place(do, given)
-            self._edge(do, after, ("route", t.id, "otherwise"))
+                if r.outcome == oid:
+                    guard = ("route", t.id, ri)
+                    self.guards[guard] = [*failed, (r.when, True)], _Place(do, given)
+                    self._edge(do, self._to(r.to), guard)
+                    failed.append((r.when, False))
+            guard = ("route", t.id, "otherwise" if oid is None else f"{oid}:otherwise")
+            self.guards[guard] = failed, _Place(do, given)
+            self._edge(do, after if to is None else self._to(to), guard)
         if t.sla is not None and t.sla.on_breach is not None:
             self._edge(do, CLOSE)
         if t.approval is None:
@@ -545,6 +548,9 @@ class _Reach:
             if isinstance(s, RuleStep) and not changed & set(self.wf.rules[s.rule].inputs)
         }
 
+        # where a person chooses, even when a route then takes the button (issue 496)
+        pressed = {("do", s.id) for s in inside if isinstance(s, Task) and s.outcomes}
+
         def fixed(rules: Iterable[Condition]) -> bool:
             found = [leaf for c in rules for leaf in leaves(c)]
             reads = {n for x in found for n in _names(x)}
@@ -555,7 +561,9 @@ class _Reach:
             return False
         return fixed(r.when for r in t.route[: route + 1]) and not any(
             END in graph.reach(b, pruned=False)
-            and not (g in graph.guards and fixed(c for c, _ in graph.guards[g][0]))
+            and (
+                n in pressed or g not in graph.guards or not fixed(c for c, _ in graph.guards[g][0])
+            )
             for n in loop - {do}
             for b, g in graph.edges.get(n, [])
             if b not in loop

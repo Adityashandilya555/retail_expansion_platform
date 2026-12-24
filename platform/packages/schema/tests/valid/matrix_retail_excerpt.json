@@ -106,7 +106,7 @@
     "city": {"type": "text", "label": "City", "required": true},
     "store_model": {"type": "select", "label": "Store model", "options": [{"id": "cafe", "label": "Cafe"}, {"id": "kiosk", "label": "Kiosk"}]},
     "monthly_rent": {"type": "currency", "label": "Monthly rent"},
-    "site_owner": {"type": "user", "label": "Site owner"},
+    "site_owner": {"type": "user", "label": "Site owner", "required": true},
     "loi_file": {"type": "document", "label": "Signed LOI", "required": true, "document": {"accept": ["pdf"], "max_mb": 25, "keep_versions": true}},
     "dd_items": {"type": "checklist", "label": "DD items", "options": [{"id": "title", "label": "Title deed"}, {"id": "oc", "label": "OC"}]},
     "fire_noc": {"type": "document", "label": "Fire NOC", "document": {"accept": ["pdf", "jpg"], "max_mb": 25}},

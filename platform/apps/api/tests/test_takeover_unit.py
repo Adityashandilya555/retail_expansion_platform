@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from zm_api import cases, delegation, reassign, releases, sandbox, scope, takeover, tasks, team
-from zm_api.errors import Forbidden, NotFound
+from zm_api.errors import Conflict, Forbidden, NotFound
 from zm_api.takeover import Facts
 
 from .test_delegation_unit import Db, Engine
@@ -485,6 +485,39 @@ def test_a_lead_without_a_policy_is_not_offered_the_step_themselves(
 
     monkeypatch.setattr(reassign, "eligible", eligible)
     assert asyncio.run(reassign.reassignable(w.ctx, ME, "t1")).pickable.people == []
+
+
+@pytest.mark.parametrize("group", ["finance__L2", None, "ops__L2"])
+def test_a_fallbacks_step_is_its_groups_and_goes_back_to_it(
+    monkeypatch: pytest.MonkeyPatch, group: str | None
+) -> None:
+    """Issue 488: with the field empty the fallback's group has the step. Filled, the step is that
+    person's, also when a deadline offered it to another group."""
+    wf = doc()
+    step = next(t for t in tasks._flow_tasks(wf["flows"][0]) if t["id"] == "fin_check")
+    step["performer"] = {"from_field": "payer", "fallback": {"department": "finance", "level": 2}}
+    w = World(monkeypatch, wf, tasks.Person(ME, {"finance": 3}), holder=HOLDER)
+    w.task |= {"taskDefinitionKey": "fin_check", "formKey": "zm:fin_check"}
+    w.engine.links = [{"groupId": group}] if group else []
+    theirs = tasks.Candidate(str(uuid.uuid4()), "Ravi", "r@x")
+
+    async def eligible(*_: Any) -> list:
+        return [theirs]
+
+    async def listed(*_: Any) -> Any:
+        return tasks.Pickable("Finance", [])
+
+    monkeypatch.setattr(reassign, "eligible", eligible)
+    monkeypatch.setattr(tasks, "_people_on", listed)
+    found = asyncio.run(reassign.reassignable(w.ctx, ME, "t1"))
+    back = reassign._check(w.ctx, ME, "t1", None, True, False)
+    if group == "finance__L2":
+        assert (found.field, found.pickable.people) == (None, [theirs])
+        assert asyncio.run(back).group == group
+    else:
+        assert (found.field, found.pickable.people) == ("payer", [])
+        with pytest.raises(Conflict, match="person field"):
+            asyncio.run(back)
 
 
 def test_a_holder_the_viewer_may_not_know_is_not_named(monkeypatch: pytest.MonkeyPatch) -> None:

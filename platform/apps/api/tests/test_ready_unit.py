@@ -218,6 +218,21 @@ def test_a_field_that_assigns_a_step_needs_somebody_of_its_stages_department(how
     ]
 
 
+@pytest.mark.parametrize("how", ["from_field", "people_from_field"])
+def test_a_fallback_needs_somebody_and_its_deadline_a_manager(how: str) -> None:
+    """Issue 488: with the field empty, the step and what is late on it are the fallback's."""
+    late = {"due": "P1D", "escalate": [{"after": "P1D", "to": "holders_manager"}]}
+    wf = doc(task({how: "lawyer", "fallback": level("bd", 2)}, sla=late))
+    wf["fields"]["lawyer"] = {"type": "user", "label": "Lawyer"}
+    boss = person(legal=3)
+    lawyer = person(legal=1, manager=boss.id)
+    assert missing(wf, boss, lawyer) == ["BD L2", "BD L2 with a manager"]
+    assert missing(wf, boss, lawyer, person(bd=2, manager=boss.id)) == []
+    wf = doc(task({how: "lawyer", "fallback": {"role": "cfo"}}))
+    wf["fields"]["lawyer"] = {"type": "user", "label": "Lawyer"}
+    assert missing(wf, lawyer) == ['Role "CFO"']
+
+
 def test_two_teams_of_one_name_are_each_asked_for() -> None:
     wf = doc(task(level("legal", 1)), task(level("law", 1)), task({"role": "cfo"}))
     wf["org"]["departments"] = [*DEPARTMENTS, {**DEPARTMENTS[0], "key": "law"}]

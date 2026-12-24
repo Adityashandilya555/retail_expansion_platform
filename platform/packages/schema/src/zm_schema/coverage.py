@@ -809,7 +809,7 @@ def reaches_nobody(
     """What would go to nobody in a case put into a valid document's flow with the stages `done`
     behind it (#526): each step with the field that says who does or approves it, when the case
     doesn't hold the field (`values`: those it does) and nothing still ahead of the step asks for
-    it."""
+    it. A step with a fallback goes to that instead (issue 488)."""
     left = copy.deepcopy(dict(doc))
     flow = next(f for _, f in _flows(left) if f.get("key") == flow_key)
     left["flows"] = [flow]
@@ -835,7 +835,9 @@ def reaches_nobody(
             out += [
                 (str(step.get("name")), key)
                 for named, by_then in who
-                if (key := _named(named)) in _dict(left.get("fields")) and key not in by_then
+                if (key := _named(named)) in _dict(left.get("fields"))
+                and key not in by_then
+                and not (_dict(named).get("fallback") and "manager_of" not in _dict(named))
             ]
     return list(dict.fromkeys(out))
 
@@ -949,10 +951,13 @@ def _matrix_items(
             yield from _matrix_items(fields, limits, join(at, "steps"), it.get("steps"))
         elif "performer" in it:
             task = f"task '{_str(it.get('id'))}'"
-            routes = [_dict(r).get("when") for r in _list(it.get("route"))]
-            yield from _matrix(
-                fields, limits, join(at, "route"), routes, f"{task}'s route", "routes"
-            )
+            routes: dict[str | None, list[Any]] = {}  # each button's are one lookup (issue 496)
+            for r in map(_dict, _list(it.get("route"))):
+                routes.setdefault(_str(r.get("outcome")), []).append(r.get("when"))
+            for whens in routes.values():
+                yield from _matrix(
+                    fields, limits, join(at, "route"), whens, f"{task}'s route", "routes"
+                )
             chain = _list(_dict(it.get("approval")).get("chain"))
             whens = [w for link in chain if (w := _dict(link).get("when")) is not None]
             yield from _matrix(fields, limits, join(at, "approval.chain"), whens,

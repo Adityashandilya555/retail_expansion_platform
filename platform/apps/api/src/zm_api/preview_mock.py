@@ -518,6 +518,14 @@ class _Cast:
     values: Mapping[str, Any]
     rng: random.Random
     picked: dict[str, Person] = field(default_factory=dict)
+    empty: dict[str, bool] = field(default_factory=dict)
+
+    def unpicked(self, user_field: str) -> bool:
+        """Whether nobody was picked in this case, half the time: asked of a step with a fallback
+        (issue 488)."""
+        if user_field not in self.empty:
+            self.empty[user_field] = self.rng.random() < 0.5
+        return self.empty[user_field]
 
     def chosen(self, user_field: str) -> Person:
         """Whom a `user` field names in this case: someone its picker lists (its `pick_from`'s
@@ -553,6 +561,8 @@ class _Cast:
             return frozenset({role_group(found["role"])}), None
         user_field = found.get("from_field") or found.get("people_from_field")
         if user_field:
+            if found.get("fallback") and self.unpicked(user_field):
+                return self._candidates({"performer": found["fallback"]})
             return frozenset(), self.chosen(user_field)
         if "relative" in found:
             groups = {group_id(self.initiator.department, self.initiator.level)}

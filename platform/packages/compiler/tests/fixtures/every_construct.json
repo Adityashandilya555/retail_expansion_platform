@@ -65,7 +65,7 @@
               "name": "Open a follow-up",
               "start_case": {
                 "flow": "follow_up",
-                "map": {"site_name": "site_name", "area": "area", "site_owner": "site_owner"},
+                "map": {"site_name": "site_name", "area": "area", "site_owner": "site_owner", "reviewers": "reviewers"},
                 "wait": true
               }
             },
@@ -156,7 +156,7 @@
     "site_name": {"type": "text", "label": "Site name", "required": true},
     "area": {"type": "number", "label": "Area", "required": true},
     "site_owner": {"type": "user", "label": "Site owner", "required": true},
-    "reviewers": {"type": "user", "label": "Reviewers", "multiple": true}
+    "reviewers": {"type": "user", "label": "Reviewers", "multiple": true, "required": true}
   },
   "forms": {
     "start": {

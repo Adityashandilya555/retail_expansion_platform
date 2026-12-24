@@ -91,18 +91,42 @@ def test_each_route_and_the_way_on_are_paths_told_apart_by_the_gateway() -> None
     assert taken(d, Run("main", ["t", "u"], ways=["t_gw:2"])) == ["route:t:otherwise"]
 
 
-def test_a_route_on_a_step_with_buttons_is_never_read_so_it_is_no_path() -> None:
+def test_a_buttons_routes_and_its_own_way_are_paths_and_the_step_they_reach_is_too() -> None:
+    """Issue 496: only `yes`'s routes lead to `z`, so its approval is a path as well."""
     d = doc(
         stage(
             "s",
-            task("t", outcomes=[{"id": "ok", "label": "Ok"},
-                                {"id": "no", "label": "No", "to": "@close"}],
-                 route=[{"when": over(9), "to": "z", "label": "A"}]),
-            task("z"),
+            task("t", outcomes=[{"id": "no", "label": "No", "to": "@close"},
+                                {"id": "yes", "label": "Yes", "to": "@end"}],
+                 route=[{"when": over(9), "to": "z", "label": "A", "outcome": "yes"},
+                        {"when": over(20), "to": "z", "label": "B", "outcome": "yes"},
+                        {"when": over(5), "to": "z", "label": "C", "outcome": "yes"}]),
+            task("u", outcomes=[{"id": "stop", "label": "Stop", "to": "@close"}]),
+            task("z", approval=approval()),
         )
     )  # fmt: skip
-    assert ids(d, "route", "outcome") == ["outcome:t:no"]  # `ok` goes on: the normal way
-    assert taken(d, Run("main", [], [("t", "no")])) == ["outcome:t:no"]
+    # B never holds where A failed; nothing leads to `u`, so its button is none
+    assert ids(d, "route", "outcome") == [
+        "outcome:t:no",
+        "route:t:0",
+        "route:t:2",
+        "route:t:yes:otherwise",
+    ]
+    assert ids(d, "send_back", "reject")
+    # the gateway's ways: No, A, B, C, Yes
+    yes = [("t", "yes")]
+    assert taken(d, Run("main", [], yes, ways=["t_gw:1"])) == ["route:t:0"]
+    assert taken(d, Run("main", [], yes, ways=["t_gw:4"])) == ["route:t:yes:otherwise"]
+    script = {p.id: p.script for p in paths(d)}["route:t:0"]
+    assert (script["steps"][0]["task"], script["steps"][0]["outcome"]) == ("t", "yes")
+
+
+def test_a_live_releases_route_that_names_no_button_is_no_path() -> None:
+    d = doc(
+        stage("s", task("t", outcomes=[{"id": "ok", "label": "Ok"}],
+                        route=[{"when": over(9), "to": "z", "label": "A"}]), task("z"))
+    )  # fmt: skip
+    assert not [p.id for p in paths(d) if p.id.startswith(("route:", "outcome:"))]
 
 
 def test_a_skip_rule_and_a_conditional_stage_are_two_paths_each() -> None:
@@ -478,6 +502,10 @@ def test_another_way_out_of_the_loop_is_enough() -> None:
     assert endless(with_button("z")) == []
     assert endless(with_button("@end")) == []
     assert endless(with_button("@close")) == [ROUTE.format(1, 0)]
+    # a button whose own route leads out (issue 496): whoever chooses it may do so the next time
+    leads = [{"label": "Out", "outcome": "x", "when": over(5), "to": "z"}]
+    a = task("a", outcomes=[ok, {"id": "x", "label": "X"}], route=leads)
+    assert endless(doc(stage("s", a, task("t", route=route), task("z")))) == []
     again = {"outcome": {"task": "a", "is": "no"}}
     a = task("a", outcomes=[ok, {"id": "no", "label": "No"}])
     assert endless(doc(stage("s", a, task("t", skip_if=again, route=route), task("z")))) == []

@@ -428,6 +428,11 @@ class MatrixCheckIn(_Edit):
     """False: no `condition_matrix` advice for this client at all."""
 
 
+class MissingValuesIn(_Edit):
+    level: Literal["warning", "error"]
+    """error: Publish refuses the draft while a rule or `show` reads a value that may be empty."""
+
+
 class FlowSchedule(_Edit):
     flow: str
     schedule: dict[str, Any] | None
@@ -485,14 +490,24 @@ class InitiatorPerformer(_Args):
     """The person who started the case."""
 
 
+class RolePerformer(_Args):
+    role: str
+    """A role of the draft's `org.roles`: whoever holds it when the task is created."""
+
+
+class FallbackLevel(_Args):
+    department: str
+    level: int
+
+
 class FieldPerformer(_Args):
     from_field: str
     """A user-type field filled earlier in the case."""
 
 
-class RolePerformer(_Args):
-    role: str
-    """A role of the draft's `org.roles`: whoever holds it when the task is created."""
+class FieldOrFallback(FieldPerformer):
+    fallback: FallbackLevel | RolePerformer
+    """Who gets the step when the field is empty (issue 488)."""
 
 
 Performer = LevelPerformer | InitiatorPerformer | FieldPerformer | RolePerformer
@@ -1208,18 +1223,23 @@ class SkipIf(_Edit):
 
 
 class RouteIn(_Args):
+    model_config = ConfigDict(json_schema_extra=sandbox._all_required)
+
     when: dict[str, Any]
     """The rule, as a task's skip_if; it may also read the fields of the task's own form."""
     to: str
     """A task of the same stage, `@close` (ends the case) or `@end` (ends the stage)."""
     label: str
+    outcome: str | None = None
+    """On a task with decision buttons, the id of the button this route follows: it is tried only
+    once that button is chosen. Null on a task without buttons."""
 
 
 class Routes(_Edit):
     task_id: str
     routes: list[RouteIn]
     """Every route, in order, replacing any it has: the first whose rule holds wins, else the
-    next step. Empty removes them."""
+    next step (or where the chosen button leads). Empty removes them."""
 
 
 class ConditionTry(_Args):
@@ -1680,7 +1700,7 @@ class ShowIn(_Edit):
 
 class PerformerIn(_Edit):
     task_id: str
-    performer: Performer
+    performer: Performer | FieldOrFallback
 
 
 class NavItemAt(_Edit):
@@ -1852,8 +1872,9 @@ def _role_uses(doc: Doc) -> dict[str, list[str]]:
             if "role" in p:
                 out.setdefault(p["role"], []).append(f"start of {flow['key']}")
     for _, t in _tasks(doc):
-        if "role" in t["performer"]:
-            out.setdefault(t["performer"]["role"], []).append(f"task {t['id']}")
+        who = t["performer"].get("fallback") or t["performer"]
+        if "role" in who:
+            out.setdefault(who["role"], []).append(f"task {t['id']}")
         for link in (t.get("approval") or {}).get("chain", []):  # issue 509
             if "role" in (a := policy.approver(link)):
                 uses = out.setdefault(a["role"], [])
@@ -2437,9 +2458,18 @@ def set_matrix_check(doc: Doc, a: MatrixCheckIn) -> Patch:
         for k, v in (("min_conditions", a.min_conditions), ("min_fields", a.min_fields))
         if v is not None
     } | ({} if a.enabled else {"enabled": False})
-    checks = {k: v for k, v in doc.get("checks", {}).items() if k != "condition_matrix"}
+    return _set_check(doc, "condition_matrix", setting)
+
+
+def set_missing_values_check(doc: Doc, a: MissingValuesIn) -> Patch:
+    """Issue 488: whether a value that may be missing stops Publish; the default is left out."""
+    return _set_check(doc, "missing_values", a.level if a.level == "error" else None)
+
+
+def _set_check(doc: Doc, key: str, setting: Any) -> Patch:
+    checks = {k: v for k, v in doc.get("checks", {}).items() if k != key}
     if setting:
-        checks["condition_matrix"] = setting
+        checks[key] = setting
     if checks:
         return [{"op": "add", "path": "/checks", "value": checks}]
     return [{"op": "remove", "path": "/checks"}] if "checks" in doc else []
@@ -3044,7 +3074,12 @@ def add_step(doc: Doc, a: StepIn) -> Patch:
 
 def update_task(doc: Doc, a: TaskChanges) -> Patch:
     at, task = _task(doc, a.task_id, steps=True)
-    return _set(at, task, a.model_dump(exclude={"task_id"}))
+    values = a.model_dump(exclude={"task_id"})
+    was, new = task["performer"], values["performer"]
+    # this tool can't say a fallback, so the same field keeps its own (issue 488)
+    if any(was.get(k) and was[k] == new.get(k) for k in ("from_field", "people_from_field")):
+        values["performer"] = was
+    return _set(at, task, values)
 
 
 def move_task(doc: Doc, a: TaskMove) -> Patch:
@@ -3700,21 +3735,32 @@ def set_skip_if(doc: Doc, a: SkipIf) -> Patch:
 
 def set_routes(doc: Doc, a: Routes) -> Patch:
     at, task = _task(doc, a.task_id)
-    if a.routes and task.get("outcomes"):  # the compiler follows the outcomes, never both
+    buttons = [o["id"] for o in task.get("outcomes", [])]
+    if buttons and any(r.outcome not in buttons for r in a.routes):  # issue 496
         raise UnprocessableContent(
-            f"{a.task_id} has decision buttons, which say where it goes: set each one's `to` with"
-            " set_outcomes, or clear them first"
+            f"{a.task_id} has decision buttons, so each route follows one: set its `outcome` to"
+            f" one of {', '.join(buttons)}. Where a button always leads is its `to` (set_outcomes)"
         )
-    routes = [{"when": _rule(r.when), "to": r.to, "label": r.label} for r in a.routes]
+    if not buttons and any(r.outcome is not None for r in a.routes):
+        raise UnprocessableContent(
+            f"{a.task_id} has no decision buttons: leave `outcome` null, or add them first with"
+            " set_outcomes"
+        )
+    routes = [
+        {"when": _rule(r.when), "to": r.to, "label": r.label}
+        | ({"outcome": r.outcome} if r.outcome is not None else {})
+        for r in a.routes
+    ]
     return _set(at, task, {"route": routes})
 
 
 def set_outcomes(doc: Doc, a: Outcomes) -> Patch:
     at, task = _task(doc, a.task_id)
-    if a.outcomes and task.get("route"):  # they would be ignored from now on (set_routes)
+    kept_ids = {o.id for o in a.outcomes} or {None}  # no buttons: a route that follows none
+    if any(r.get("outcome") not in kept_ids for r in task.get("route", [])):  # issue 496
         raise UnprocessableContent(
-            f"{a.task_id} has routes, which decision buttons would switch off: clear them first"
-            " with set_routes"
+            f"{a.task_id} has routes that would follow none of these buttons: clear them first"
+            " with set_routes, then set them again, each with the `outcome` it follows"
         )
     value = a.model_dump(exclude_none=True)["outcomes"]
     kept = {o["id"]: o["sets_status"] for o in task.get("outcomes", []) if o.get("sets_status")}
@@ -5558,6 +5604,15 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"KPI scope: {a.scope or 'viewer'}",
         strict=False,
     ),
+    "set_missing_values_check": Tool(
+        "Whether a rule or a shown field that may be empty when it is read (issue 488) is a"
+        " warning of validate_draft (the default) or an error that stops Publish. Only when the"
+        " owner asks.",
+        MissingValuesIn,
+        edit=set_missing_values_check,
+        summary=lambda a: f"Values that may be missing: {a.level}",
+        strict=False,
+    ),
     "set_matrix_check": Tool(
         "Tune the condition_matrix advice (#388) to the client's policy: how many conditions"
         " (default 4) over how many fields (default 2) make branches, routes or chain steps a"
@@ -6042,7 +6097,8 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "set_performer": Tool(
-        "Set who does a task, replacing its performer. Nothing else changes.",
+        "Set who does a task, replacing its performer. Nothing else changes. A person field that"
+        " may be empty by then needs a `fallback`: the level or role that gets the task instead.",
         PerformerIn,
         edit=set_performer,
         summary=lambda a: f"Performer of {a.task_id} set",
@@ -6147,8 +6203,9 @@ TOOLS: dict[str, Tool] = {
     "set_routes": Tool(
         "Set where a task leads by rules, after it is submitted: each route jumps to a step that"
         " already exists in the stage, closes the case or ends the stage, past the task's own"
-        " approval steps if it has any; when no rule holds the next step follows. Not for a task"
-        " with decision buttons (set_outcomes says where those lead), and steps that run only in"
+        " approval steps if it has any; when no rule holds the next step follows. On a task with"
+        " decision buttons each route names the button it follows (`outcome`): once that is chosen"
+        " its rules decide, and when none holds the button's own `to`. Steps that run only in"
         " some cases are a decision (add_decision). A route back reads what a step on the way"
         " round fills again, or the case would be sent back every time.",
         Routes,
