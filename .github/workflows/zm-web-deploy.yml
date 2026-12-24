@@ -1,0 +1,90 @@
+# Z-Matrix web deploy (fork-only): puts zm-web and zm-console on Vercel when a person asks for it.
+# Pushes and merges deploy neither (`git.deploymentEnabled: false` in each app's vercel.json): Vercel
+# counts every push, skipped builds included, towards the team's daily limit, once per project.
+# Actions → "Z-Matrix web deploy" → Run workflow. Production deploys `main` only, and only when its last
+# platform CI run passed; a preview deploys any branch. Vercel builds, with the project's own settings
+# and variables. Setup: platform/README.md, "Deploy: Vercel".
+name: Z-Matrix web deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: "What to deploy"
+        type: choice
+        options: [both, zm-web, zm-console]
+        default: both
+      target:
+        description: "Where (production: main only)"
+        type: choice
+        options: [production, preview]
+        default: production
+
+permissions: {}
+
+concurrency:
+  # One at a time per target, so an older production deploy can't finish after a newer one.
+  group: zm-web-deploy-${{ inputs.target == 'production' && 'production' || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: May this be deployed?
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Production is main, and its CI passed
+        if: inputs.target == 'production'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Production deploys main only. Pick main, or the preview target."; exit 1; fi
+          # The newest run is the last commit on main that touched platform/
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/zm-platform.yml/runs?branch=main&event=push&per_page=1" \
+            --jq '.workflow_runs[0] | "\(.conclusion // .status) \(.html_url)"')
+          if [ "${run%% *}" != success ]; then
+            echo "::error::main's last platform CI run hasn't passed: $run"; exit 1; fi
+
+  deploy:
+    name: Deploy ${{ matrix.app }} (${{ inputs.target }})
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON(inputs.app == 'both' && '["zm-web","zm-console"]' || format('["{0}"]', inputs.app)) }}
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ matrix.app == 'zm-web' && vars.VERCEL_PROJECT_ID_WEB || vars.VERCEL_PROJECT_ID_CONSOLE }}
+    steps:
+      - name: Set up?
+        run: |
+          for name in VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is empty: see platform/README.md, \"Deploy: Vercel\""; exit 1; fi
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: platform  # Operaton's own files aren't part of either app
+      - name: Deploy
+        env:
+          TARGET: ${{ inputs.target }}
+          VERCEL_APP: ${{ matrix.app }}
+        run: |
+          set -o pipefail  # a failed deploy must fail the job, not vanish into tee
+          # Without .git, Vercel doesn't ask whether the commit's author has a seat in the team
+          rm -rf .git
+          npx --yes vercel@69.10.0 deploy --yes --logs --environment="$TARGET" \
+            --meta githubDeployment=1 --meta githubCommitRef="$GITHUB_REF_NAME" --meta commit="$GITHUB_SHA" | tee deployed.txt
+          {
+            echo "### $VERCEL_APP → $TARGET (\`${GITHUB_SHA::10}\`)"
+            grep -oE 'https://[a-z0-9.-]+\.vercel\.app' deployed.txt | sort -u || true
+          } >> "$GITHUB_STEP_SUMMARY"

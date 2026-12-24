@@ -103,7 +103,13 @@ pnpm --filter @zm/web dev       # previews: components at http://localhost:5173/
 ## Deploy: Vercel (`zm-web`, `zm-console`)
 There are two projects in the Vercel **Pro** team (D18); Hobby is non-commercial only. They are static Vite builds, so a later move to AWS is S3 + CloudFront. Build settings live in each app's `vercel.json`:
 - **Install and build** run at the pnpm workspace root `platform/` (`cd ../.. && corepack pnpm …`), because the lockfile lives there. `corepack` (bundled with Node 22 and 24, Vercel's build runtimes) runs the pnpm pinned in `platform/package.json` (`packageManager`). Vercel's own Corepack switch only reads `packageManager` from the project root (`apps/<app>`), so it isn't used.
-- **`ignoreCommand`** skips the build unless the app itself, `platform/packages/**` or the workspace files (`package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`) changed, so API-only, docs-only and Operaton-only commits don't spend a deployment.
+- **Nothing deploys on a push or merge** (`git.deploymentEnabled: false`). Vercel counts every push towards the daily limit once per project, builds skipped by an `ignoreCommand` included. A branch cut before this setting still deploys on push until it merges `main`.
+- **To deploy:** GitHub → Actions → **Z-Matrix web deploy** → Run workflow, or
+  ```bash
+  gh workflow run zm-web-deploy.yml --repo Adityashandilya555/retail_expansion_platform -f app=both -f target=production
+  gh workflow run zm-web-deploy.yml --repo Adityashandilya555/retail_expansion_platform --ref <branch> -f app=zm-web -f target=preview
+  ```
+  Production deploys `main` only, once its last platform CI run has passed. The run's summary has the URLs. The API still deploys by itself on a merge, so after a merge that changes the web apps, run this too.
 - **SPA fallback:** every path rewrites to `/index.html`, so deep links like `/app/legal` load the app.
 
 | Project | Root directory | Env vars (Production + Preview) |
@@ -114,8 +120,8 @@ There are two projects in the Vercel **Pro** team (D18); Hobby is non-commercial
 Setup:
 1. HUMAN: create or upgrade the Vercel team to **Pro**: Dashboard → Settings → Billing, starting with the Pro trial. Use one Developer seat; collaborators join as free Viewer seats.
 2. HUMAN: install the Vercel GitHub app on the fork: vercel.com → Add New → Project → Import `retail_expansion_platform`. Then run `vercel login`.
-3. Create both projects from the repo with the root directories above (keep "Include files outside the root directory" on), and set the env vars. Preview deployments on PRs are on by default.
-   - Vercel's "Skip deployments when there are no changes to the root directory or its dependencies" detects workspaces from a lockfile at the repo root. Ours is in `platform/`, so after the first deploys, check that a change in `platform/packages/**` still builds both apps. If it doesn't, turn that setting off; `ignoreCommand` already skips non-`platform/` commits.
+3. Create both projects from the repo with the root directories above (keep "Include files outside the root directory" on), and set the env vars. Pushes don't deploy (above).
+   - HUMAN, for the deploy workflow: vercel.com → Account Settings → Tokens → create one scoped to this team, with an expiry date. In GitHub → Settings → Secrets and variables → Actions, add it as the **secret** `VERCEL_TOKEN`, and three **variables**: `VERCEL_ORG_ID` (Vercel team → Settings → General → Team ID), `VERCEL_PROJECT_ID_WEB` and `VERCEL_PROJECT_ID_CONSOLE` (each project → Settings → General → Project ID).
 4. Add both production domains to `CORS_ALLOWED_ORIGINS` on the Railway `api` (comma-separated; see "Deploy: Railway" in #13).
 5. Check:
    - `curl -X OPTIONS https://<api>/healthz -H "Origin: https://<zm-web domain>" -H "Access-Control-Request-Method: GET"` returns `access-control-allow-origin`;
