@@ -994,13 +994,21 @@ class AfterStage(_Args):
     """`success`: the stage completed. `ended`: also once it was skipped or ended by a reject."""
 
 
+class AfterAnyStage(_Args):
+    """Several stages of which some are enough: any one, or `at_least` so many."""
+
+    any: list[str | AfterStage]
+    at_least: int = 1
+
+
 class SubflowStage(_Args):
     key: str
     name: str
     department: str
-    after: list[str | AfterStage] = []
+    after: list[str | AfterStage | AfterAnyStage] = []
     """Stages of this sub-flow that must finish first, a key or `{stage, needs}` (keep the `needs`
-    of one you send back); empty = it starts with the flow."""
+    of one you send back), or `{any, at_least}` as in `set_after`; empty = it starts with the
+    flow."""
     if_not_met: IfNotMet | None = None
     """What happens when a stage in `after` ends rejected or is skipped (asked for when it can be):
     see `set_after`."""
@@ -1041,9 +1049,9 @@ class SubflowUseIn(_Edit):
     """Sub-flow key, from get_overview."""
     key: str
     """What the flow's other stages put in `after` to run after the sub-flow."""
-    after: list[str | AfterStage] = []
-    """Stages of the flow that must finish before the sub-flow starts, a key or `{stage, needs}`;
-    empty = none."""
+    after: list[str | AfterStage | AfterAnyStage] = []
+    """Stages of the flow that must finish before the sub-flow starts, a key, `{stage, needs}`, or
+    `{any, at_least}` as in `set_after`; empty = none."""
     if_not_met: IfNotMet | None = None
     """What happens when a stage in `after` ends rejected or is skipped (asked for when it can be):
     see `set_after`."""
@@ -1063,12 +1071,24 @@ class AfterStep(_Args):
     stage is over without it (skipped, rejected)."""
 
 
+class AfterAny(_Args):
+    """Several triggers of which some are enough: any one, or `at_least` so many."""
+
+    any: list[str | AfterStep]
+    """2 to 10 of them, each a stage key or a step as in `after`."""
+    at_least: int = 1
+    """How many must happen; 1: any one."""
+
+
 class StageAfter(_Edit):
     flow: str
     """Flow key, from get_overview."""
     stage: str
-    after: list[str | AfterStep]
-    """What must happen first, all of it (several = they run in parallel); empty = none. A stage
+    after: list[str | AfterStep | AfterAny]
+    """What must happen first, all of it (several = they run in parallel); empty = none.
+    `{any: [...], at_least: 2}` takes some of several, e.g. two of four quotes; mixed with others,
+    `["legal", {any: ["design", "finance"]}]` is Legal and one of those two. It starts once, and
+    what it didn't need goes on. A stage
     key: that stage completed. A step: only that step of the stage, e.g. Fit-out once Legal's
     LOI is signed, while the rest of Legal goes on. The stage can read what the steps up to and
     including that one filled; a field a later step fills only with `set_show`'s
@@ -3138,8 +3158,11 @@ def set_after(doc: Doc, a: StageAfter) -> Patch:
     return patch
 
 
-def _after(entry: str | AfterStage | AfterStep) -> Any:
+def _after(entry: str | AfterStage | AfterStep | AfterAny | AfterAnyStage) -> Any:
     """An `after` entry as the draft holds it: what it needs only when it isn't the default."""
+    if isinstance(entry, AfterAny | AfterAnyStage):
+        some = {"any": [_after(x) for x in entry.any]}
+        return some if entry.at_least == 1 else some | {"at_least": entry.at_least}
     if isinstance(entry, str):
         return entry
     if isinstance(entry, AfterStep) and entry.step is None and entry.outcome is not None:
@@ -5959,7 +5982,8 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "set_after": Tool(
-        "Set what must happen before a stage starts: whole stages, or one step of another stage;"
+        "Set what must happen before a stage starts: whole stages, one step of another stage, or"
+        " any (or at least so many) of several;"
         " and what happens to it when that can't happen any more (`if_not_met`).",
         StageAfter,
         edit=set_after,

@@ -15,11 +15,12 @@ does today, so a yes changes nothing."""
 
 import hashlib
 import re
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from zm_schema.models import (
+    AnyTrigger,
     Approval,
     Flow,
     IntegrationStep,
@@ -34,6 +35,7 @@ from zm_schema.models import (
     WaitStep,
     WorkflowV1,
     after_key,
+    after_triggers,
 )
 from zm_schema.reach import CLOSE, END, Guard, Node, _Graph, _Sets, _walk
 from zm_schema.semantics import breaches
@@ -355,6 +357,8 @@ class _Way:
     every: bool
     maybe: bool = False
     """A `mode: all` branch: only when its rule holds."""
+    least: int = 0
+    """Issue 547: this many of `parts` are enough; 0: as `every` says."""
 
     def steps(self) -> Iterator[_Before]:
         for part in self.parts:
@@ -408,15 +412,22 @@ class _Around:
 
     def _opens(self, stage: Stage) -> _Way | None:
         """What starts a stage; None when it starts with the case."""
+        parts = self._triggers(stage.after)
+        return _Way(tuple(parts), every=True) if parts else None
+
+    def _triggers(self, after: Iterable[Any]) -> list[_Before | _Way | None]:
         parts: list[_Before | _Way | None] = []
-        for entry in stage.after:
-            if isinstance(entry, StepRef):
+        for entry in after:
+            if isinstance(entry, AnyTrigger):
+                some = self._triggers(entry.any)
+                parts.append(_Way(tuple(some), every=False, least=entry.at_least))
+            elif isinstance(entry, StepRef):
                 source = self.graphs[entry.stage].steps[entry.step]
                 label = next((o.label for o in _buttons(source) if o.id == entry.outcome), None)
                 parts.append(_Before(source, self.stages[entry.stage], alone=True, outcome=label))
             elif (way := self._way(self.stages[after_key(entry)], END, None, set())) is not None:
                 parts.append(way)
-        return _Way(tuple(parts), every=True) if parts else None
+        return parts
 
     def questions(self) -> Iterator[Question]:
         for stage in self.stages.values():
@@ -523,7 +534,12 @@ class _Around:
         # issue 546: what the waiting stage's `if_not_met` does, once the trigger can't be met
         late = f"{name} waits until '{b.stage.name}' ends"
         fails = starts
-        entry = next((a for a in stage.after if after_key(a) == b.stage.key), None)
+        among, entry = next(
+            ((e, a) for e in stage.after for a in after_triggers([e])
+             if after_key(a) == b.stage.key and isinstance(a, StepRef) == b.alone
+             and (not isinstance(a, StepRef) or a.step == b.step.id)),
+            (None, None),
+        )  # fmt: skip
         if b.stage is not stage and (isinstance(entry, str) or (entry and entry.needs != "ended")):
             match stage.if_not_met:
                 case "skip":
@@ -532,6 +548,8 @@ class _Around:
                     fails = f"{name} doesn't start by itself: someone has to start it"
                 case NotMetReject():
                     fails = f'the case is rejected ("{stage.if_not_met.reason}")'
+            if isinstance(among, AnyTrigger):  # issue 547
+                fails = f"the others can still start {name}, and once too few are left {fails}"
             if fails != starts:
                 late = f"once '{b.stage.name}' ends {fails}"
         if b.alone:  # a step skipped in a stage waited for as a whole is done with
@@ -584,8 +602,11 @@ def _when(way: _Way) -> str:
         else:
             one = _when(part)
             alone = len(way.parts) == 1 or (len(_leaves(part)) == 1 and not part.maybe)
-            words.append(one if alone or part.every == way.every else f"({one})")
+            plain = alone or (part.every == way.every and part.least < 2 and way.least < 2)
+            words.append(one if plain else f"({one})")
     said = (_all if way.every else _any)(words)
+    if way.least > 1:
+        said = f"at least {way.least} of these hold: {', '.join(words)}"
     return f"{said}, if the case needs it" if way.maybe else said
 
 

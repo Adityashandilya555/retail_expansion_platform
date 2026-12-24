@@ -49,7 +49,7 @@ from typing import Any
 
 from zm_schema.approvals import step_ids
 from zm_schema.errors import join
-from zm_schema.models import FieldDef, RuleTable, Stage, WorkflowV1
+from zm_schema.models import FieldDef, RuleTable, Stage, WorkflowV1, after_places
 from zm_schema.reach import dead, trigger_id
 from zm_schema.rules import table_problems
 from zm_schema.semantics import stage_fills, watch_start, watched_fields
@@ -293,7 +293,8 @@ def _triggers(flow: str, at: str, doc: Mapping[str, Any], auto: dict[str, Any]) 
     """Issue 490: each step a stage waits for (#409), both ways the wait can end."""
     out: list[PathDef] = []
     for si, stage in enumerate(map(_dict, _list(doc.get("stages")))):
-        for ai, ref in enumerate(map(_dict, _list(stage.get("after")))):
+        for ai, ref in after_places(_list(stage.get("after"))):
+            ref = _dict(ref)
             key, source, step = (
                 _str(x) for x in (stage.get("key"), ref.get("stage"), ref.get("step"))
             )
@@ -302,9 +303,10 @@ def _triggers(flow: str, at: str, doc: Mapping[str, Any], auto: dict[str, Any]) 
             outcome = _str(ref.get("outcome"))
             tid = trigger_id(flow, key, source, step, outcome)
             chosen = f" ({outcome})" if outcome else ""
+            enough = ", with enough of the others done," if len(ai) > 1 else ""  # issue 547
             for end, hint in (
                 ("open", f"Do '{step}'{chosen}, approvals included, while another step of stage"
-                 f" '{source}' is still open: stage '{key}' starts."),
+                 f" '{source}' is still open:{enough} stage '{key}' starts."),
                 ("not_met", f"End stage '{source}' (or skip it) without '{step}'{chosen} going"
                  " its normal way on: skip it, reject it or take another way."),
             ):  # fmt: skip
@@ -313,7 +315,7 @@ def _triggers(flow: str, at: str, doc: Mapping[str, Any], auto: dict[str, Any]) 
                     PathDef(
                         pid,
                         flow,
-                        join(at, "stages", si, "after", ai),
+                        join(at, "stages", si, "after", *ai),
                         hint,
                         auto,
                         lambda r, pid=pid: (

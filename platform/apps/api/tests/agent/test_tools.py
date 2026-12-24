@@ -400,6 +400,32 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ["nso", {"stage": "project", "step": "prj_accept"}],
     ),
     (
+        "set_after",  # issue 547: any one of two, and two of three
+        {
+            "flow": "store_launch",
+            "stage": "launch",
+            "after": [
+                "nso",
+                {
+                    "any": ["pe_budget", {"stage": "project", "step": "prj_accept"}],
+                    "at_least": 1,
+                },
+            ],
+        },
+        lambda d: stage(d, "launch")["after"],
+        ["nso", {"any": ["pe_budget", {"stage": "project", "step": "prj_accept"}]}],
+    ),
+    (
+        "set_after",
+        {
+            "flow": "store_launch",
+            "stage": "launch",
+            "after": [{"any": ["nso", "project", "pe_budget"], "at_least": 2}],
+        },
+        lambda d: stage(d, "launch")["after"],
+        [{"any": ["nso", "project", "pe_budget"], "at_least": 2}],
+    ),
+    (
         "add_watch",
         {
             "flow": "store_launch",
