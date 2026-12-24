@@ -46,6 +46,7 @@ from zm_api.holders import Holder
 from zm_api.operaton import Json, time_of, time_or_none
 from zm_api.words import deadline_words
 from zm_compiler import ESCALATION_TASK
+from zm_schema import approvals as policy
 from zm_schema import group_id
 from zm_schema.blocks import blocks_in, stage_steps, steps_in, tasks_in
 from zm_schema.models import after_keys
@@ -909,12 +910,11 @@ async def breach_events(
 ) -> "list[Event]":
     """The SLA breaches of a case (#219): each stage run's fired `<x>_breach` timer boundary,
     read only for flows with an `on_breach`. What it did comes from the release's workflow."""
-    slas: dict[str, tuple[Json, Json]] = {}
+    slas: dict[str, Mapping[str, Any]] = {}
     for t in tasks._flow_tasks(flow_def):
-        mine = t.get("sla") or {}
-        appr = (t.get("approval") or {}).get("sla") or {}
-        if mine.get("on_breach") or appr.get("on_breach"):
-            slas[t["id"]] = (mine, appr)
+        for key, i in ((t["id"], None), *((s, n) for n, s in enumerate(approvals.step_ids(t)))):
+            if (sla := policy.task_sla(workflow, t, i)).get("on_breach"):
+                slas[key] = sla
     if not slas:
         return []
     uses = uses_of(flow_def)
@@ -925,10 +925,9 @@ async def breach_events(
             continue
         for b in await ctx.operaton.history_activities(str(run), "boundaryTimer"):
             owner = str(b.get("activityId", "")).removesuffix("_breach")
-            task_id = owner.split("__appr_", 1)[0]
-            if not str(b.get("activityId", "")).endswith("_breach") or task_id not in slas:
+            if not str(b.get("activityId", "")).endswith("_breach") or owner not in slas:
                 continue
-            sla = slas[task_id][1 if "__appr_" in owner else 0]
+            sla = slas[owner]
             if b.get("endTime") and (late := sla.get("on_breach")):
                 outcome, button = late["do"], late.get("outcome")
                 found.append(

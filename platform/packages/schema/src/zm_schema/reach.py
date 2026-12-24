@@ -21,6 +21,7 @@ from zm_schema.conditions import LIST, NUMBER, TEXT, evaluate, fields_of, leaves
 from zm_schema.errors import join
 from zm_schema.groups import group_id
 from zm_schema.models import (
+    AnyTrigger,
     Condition,
     CountCondition,
     Decision,
@@ -42,7 +43,6 @@ from zm_schema.models import (
     RuleOutputRule,
     RuleStep,
     Stage,
-    StageRef,
     StageRule,
     StartCaseStep,
     StepRef,
@@ -50,9 +50,11 @@ from zm_schema.models import (
     SumCondition,
     Task,
     TimeoutTo,
+    Trigger,
     WaitStep,
     WorkflowV1,
     after_key,
+    after_triggers,
 )
 from zm_schema.rules import default_row
 from zm_schema.semantics import breaches, skips_unruled, sure_steps
@@ -95,7 +97,7 @@ def dead(doc: Mapping[str, Any]) -> Dead:
         return Dead()
 
 
-def failing(wf: WorkflowV1) -> Iterator[tuple[str, Stage | SubflowUse, str | StageRef | StepRef]]:
+def failing(wf: WorkflowV1) -> Iterator[tuple[str, Stage | SubflowUse, Trigger | AnyTrigger]]:
     """Issue 546: each trigger that can fail for good on an entry that doesn't say what happens
     then, with the trigger's JSON path. For a document with no other error."""
     units = [(join("flows", i, "stages"), f.stages) for i, f in enumerate(wf.flows)]
@@ -109,6 +111,23 @@ def failing(wf: WorkflowV1) -> Iterator[tuple[str, Stage | SubflowUse, str | Sta
                 for ai, a in enumerate(s.after):
                     if reach.fails(s, a):
                         yield join(at, si, "after", ai), s, a
+
+
+def fallible(wf: WorkflowV1) -> Callable[[Stage | SubflowUse, Trigger], bool]:
+    """Whether a trigger of an entry can fail for good; for a document that may have errors, where
+    one that can't be read may."""
+    try:
+        reach = _Reach(wf)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return lambda _entry, _a: True
+
+    def fails(entry: Stage | SubflowUse, a: Trigger) -> bool:
+        try:
+            return reach.fails(entry, a)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            return True
+
+    return fails
 
 
 # --- a stage's steps as a graph -------------------------------------------------------------------
@@ -323,9 +342,9 @@ class _Graph:
             on = t.approval.on_reject
             to = self._straight(on.to) if isinstance(on, RejectTo) else CLOSE
             self._edge(appr, END if on == "end_stage" else to, ("judged", t.id))
-        breach = t.approval.sla.on_breach if t.approval.sla else None
-        if breach is not None and breach.do in ("end_stage", "reject_case", "close_case"):
-            self._edge(appr, END if breach.do == "end_stage" else CLOSE)
+        for at, breach in breaches(t):
+            if at != "sla.on_breach" and breach.do in ("end_stage", "reject_case", "close_case"):
+                self._edge(appr, END if breach.do == "end_stage" else CLOSE)
 
     def reach(
         self,
@@ -682,9 +701,11 @@ class _Reach:
         """Whether a trigger that fails can skip the entry (issue 546)."""
         return entry.if_not_met == "skip" and any(self.fails(entry, a) for a in entry.after)
 
-    def fails(self, entry: Stage | SubflowUse, a: str | StageRef | StepRef) -> bool:
+    def fails(self, entry: Stage | SubflowUse, a: Trigger | AnyTrigger) -> bool:
         """Whether trigger `a` of `entry` can be out of reach for good (issue 546): its step, or
-        its stage, can be skipped or rejected."""
+        its stage, can be skipped or rejected; of an `any`, so many that too few are left."""
+        if isinstance(a, AnyTrigger):
+            return sum(self.fails(entry, x) for x in a.any) > len(a.any) - a.at_least
         source = self.own[id(entry)].get(after_key(a))
         if source is None or (not isinstance(a, str) and a.needs == "ended"):
             return False
@@ -726,7 +747,7 @@ class _Reach:
         early = _early(flow)
         out: set[str] = set()
         for st in flow.stages:
-            refs = [a for a in st.after if isinstance(a, StepRef)]
+            refs = [a for a in after_triggers(st.after) if isinstance(a, StepRef)]
             ended = ancestors_ended(own, st.key, early)
             for ref in refs:
                 source = own.get(ref.stage)
@@ -950,19 +971,26 @@ def ancestors_ended(
 ) -> set[str]:
     """The stages that have surely ended (or were skipped) once `key`'s wait is over. A stage
     waiting for a step (#409) has that step's stage before it only as far as it started; one a
-    start rule may start early (#394) has none."""
-    out: set[str] = set()
-    todo, seen = [key], set()
-    while todo:
-        k = todo.pop()
-        if k in seen or k not in own or k in early:
-            continue
-        seen.add(k)
-        for a in own[k].after:
-            if not isinstance(a, StepRef) and after_key(a) in own:
-                out.add(after_key(a))
-            todo.append(after_key(a))
-    return out
+    start rule may start early (#394) has none. Of an `any` (issue 547) only what is behind so
+    many of its triggers that no way in (enough of them met, or too few left) goes without it."""
+    known: dict[str, set[str]] = {}
+    seen: set[str] = set()
+
+    def of(k: str) -> set[str]:
+        if k in own and k not in early and k not in seen:
+            seen.add(k)
+            known[k] = set().union(*map(behind, own[k].after))
+        return known.get(k, set())  # none yet: it is being worked out (a cycle in a broken draft)
+
+    def behind(a: Trigger | AnyTrigger) -> set[str]:
+        if isinstance(a, AnyTrigger):
+            each = [behind(x) for x in a.any]
+            need = max(a.at_least, len(each) - a.at_least + 1)
+            return {k for k in set().union(*each) if sum(k in e for e in each) >= need}
+        k = after_key(a)
+        return of(k) if isinstance(a, StepRef) or k not in own else {k, *of(k)}
+
+    return of(key)
 
 
 def _early(flow: Flow) -> set[str]:

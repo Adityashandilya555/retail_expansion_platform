@@ -14422,6 +14422,28 @@
         "title": "Transcript",
         "type": "object"
       },
+      "UiAnyTrigger": {
+        "description": "Several stages or steps, of which some are enough (issue 547).",
+        "properties": {
+          "any": {
+            "items": {
+              "$ref": "#/components/schemas/UiTrigger"
+            },
+            "title": "Any",
+            "type": "array"
+          },
+          "at_least": {
+            "title": "At Least",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "at_least",
+          "any"
+        ],
+        "title": "UiAnyTrigger",
+        "type": "object"
+      },
       "UiClient": {
         "properties": {
           "accent": {
@@ -14677,6 +14699,20 @@
             "title": "After",
             "type": "array"
           },
+          "any_of": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/UiAnyTrigger"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Any Of"
+          },
           "department": {
             "title": "Department",
             "type": "string"
@@ -14783,6 +14819,33 @@
           "label"
         ],
         "title": "UiStatus",
+        "type": "object"
+      },
+      "UiTrigger": {
+        "properties": {
+          "stages": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Stages",
+            "type": "array"
+          },
+          "step": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Step"
+          }
+        },
+        "required": [
+          "stages"
+        ],
+        "title": "UiTrigger",
         "type": "object"
       },
       "UniqueCheckIn": {

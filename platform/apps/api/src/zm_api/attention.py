@@ -44,7 +44,15 @@ from zm_compiler.compile import (
     unruled_node,
 )
 from zm_schema.blocks import blocks_in, stage_steps, steps_in
-from zm_schema.models import after_key, after_needs, after_step, gated
+from zm_schema.models import (
+    after_any,
+    after_key,
+    after_needs,
+    after_step,
+    after_triggers,
+    enough_words,
+    gated,
+)
 
 _log = logging.getLogger("zm_api.attention")
 
@@ -146,7 +154,7 @@ def _gates(workflow: Mapping[str, Any], unit: Mapping[str, Any]) -> dict[str, Ma
         for s in unit.get("stages", [])
         if gated(s)
         and s.get("if_not_met") in (None, "wait")
-        and any(after_needs(a, version) == "success" for a in s["after"])
+        and any(after_needs(a, version) == "success" for a in after_triggers(s["after"]))
     }
 
 
@@ -229,7 +237,10 @@ async def waiting_items(ctx: ClientContext, instance_id: str | None = None) -> l
 
 
 def _failed_words(entry: Any, stages: Mapping[str, Mapping[str, Any]]) -> str:
-    """The trigger as people read it: "Sign LOI in Legal", or "Legal to succeed"."""
+    """The trigger as people read it: "Sign LOI in Legal", or "Legal to succeed"; of an `any`
+    (issue 547), "at least 2 of (Sign LOI in Legal, Finance to succeed, …)"."""
+    if (some := after_any(entry)) is not None:
+        return f"{enough_words(some[1])} ({', '.join(_failed_words(x, stages) for x in some[0])})"
     stage = stages.get(after_key(entry), {})
     name = str(stage.get("name", after_key(entry)))
     if not after_step(entry):

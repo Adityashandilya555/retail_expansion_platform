@@ -45,7 +45,7 @@ from zm_schema.blocks import ASK, asked_field, stage_steps, steps_in, tasks_in
 from zm_schema.conditions import engine_value
 from zm_schema.connectors import input_fields
 from zm_schema.groups import region_group
-from zm_schema.models import after_step, after_words
+from zm_schema.models import after_step, after_triggers, after_words
 from zm_schema.paths import Run
 from zm_schema.reach import trigger_id
 from zm_schema.rules import person_inputs, person_var
@@ -449,7 +449,7 @@ class _Case:
         self.pending = [
             (st["key"], step_ref(a, workflow.get("schema_version")))
             for st in own["stages"]
-            for a in st.get("after") or []
+            for a in after_triggers(st.get("after") or [])
             if after_step(a)
         ]
         """The step triggers (#409) whose stage hasn't started yet."""
