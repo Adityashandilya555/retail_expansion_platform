@@ -109,9 +109,9 @@ There are two projects in the Vercel **Pro** team (D18); Hobby is non-commercial
   gh workflow run zm-web-deploy.yml --repo Adityashandilya555/retail_expansion_platform -f app=both -f target=production
   gh workflow run zm-web-deploy.yml --repo Adityashandilya555/retail_expansion_platform --ref <branch> -f app=zm-web -f target=preview
   ```
-  For a PR, add the `deploy-preview` label: it deploys a preview of both apps once, shown among the PR's checks. Later pushes deploy nothing; remove and re-add the label to deploy again.
+  For a PR, add the `deploy-preview` label: it deploys a preview of both apps once, shown among the PR's checks. Later pushes deploy nothing; remove and re-add the label to deploy again. It doesn't work on a PR from a fork, which GitHub gives no secrets: push the branch to this repo instead.
 
-  Production deploys `main` only, once its last platform CI run has passed. The run's summary has the URLs. The API still deploys by itself on a merge, so after a merge that changes the web apps, run this too.
+  Production deploys `main` only, and only a commit whose platform CI has passed. The run's summary has the URLs. The API still deploys by itself on a merge, so after a merge that changes the web apps, run this too.
 - **SPA fallback:** every path rewrites to `/index.html`, so deep links like `/app/legal` load the app.
 
 | Project | Root directory | Env vars (Production + Preview) |
