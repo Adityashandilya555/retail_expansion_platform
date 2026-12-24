@@ -11,7 +11,7 @@ what it says it fills."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from functools import cached_property, lru_cache
@@ -55,7 +55,7 @@ from zm_schema.models import (
     WorkflowV1,
     after_key,
 )
-from zm_schema.semantics import Place, ancestors, stage_items, stage_tasks
+from zm_schema.semantics import Place, ancestors, stage_items, stage_tasks, taken_from
 
 MAY_BE_EMPTY = ", which may be empty"
 SHOWN = 2
@@ -396,6 +396,17 @@ class _Check:
 
     # ── what fills one ──
 
+    def _read_before(self, key: str, placed: Container[str]) -> list[str]:
+        """What the computed field `key` of a form reads, itself or through another computed field
+        of it, that the form doesn't place: an earlier step filled it (issue 475)."""
+        found, todo = {key}, [key]
+        while todo:
+            for how, read in taken_from(self.doc.fields[todo.pop()]):
+                if how == "computed" and read in self.doc.fields and read not in found:
+                    found.add(read)
+                    todo += [read] if read in placed else []
+        return sorted(k for k in found if k not in placed)
+
     def fill(self, st: State, form_id: str | None, where: str) -> State:
         """The case once `where`'s form is sent."""
         form = self.doc.forms.get(form_id or "")
@@ -410,10 +421,16 @@ class _Check:
         asked = {k for k in placed if not self.doc.fields[k].hidden and self.types[k] != "info"}
         for k in sorted(asked):  # issue 480
             for bound, ref in limits_from(self.doc.fields[k].validate_).items():
-                if ref not in placed and st.ways.get(ref) is not None:  # else already an error
-                    at = join("fields", k, "validate", bound, "field")
-                    fix = "Fill it on every path: while it is empty, nothing limits the answer"
-                    self.who(st, ref, at, f"the limit of '{k}' on {where} reads", fix)
+                at = join("fields", k, "validate", bound, "field")
+                fix = "Fill it on every path: while it is empty, nothing limits the answer"
+                reader = f"the limit of '{k}' on {where} reads"
+                reads = [ref]
+                if ref in placed:  # a computed one is empty too when what it reads is
+                    reader += f" '{ref}', computed from"
+                    reads = self._read_before(ref, placed) if ref in self.doc.fields else []
+                for read in reads:
+                    if st.ways.get(read) is not None:  # else already an error
+                        self.who(st, read, at, reader, fix)
         st = st.forget(asked)
         ways = dict(st.ways)
         for k in asked:

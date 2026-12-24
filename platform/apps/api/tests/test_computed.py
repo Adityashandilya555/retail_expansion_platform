@@ -1,6 +1,7 @@
 """#53: computed fields are computed by the API from the form's values, whatever was sent."""
 
 import asyncio
+import uuid
 from types import SimpleNamespace
 from typing import Any
 
@@ -234,6 +235,114 @@ def test_a_field_left_blank_that_only_another_step_answered_keeps_its_value() ->
     case = {"budget": 100, "budget_gst": 118.0, "actual": 130, "variance": 12.0, "double": 24.0}
     # this step's own formula is blank, as its form showed it; the case's `actual` stands
     assert follow(case, set(), "t2") == {"variance": None, "double": None}
+
+
+class Case:
+    """A case's saved values, for `tasks._followed`; `levels`: the submitter's memberships."""
+
+    def __init__(self, forms: Any, workflow: Any, values: dict[str, Any]) -> None:
+        self.release = SimpleNamespace(workflow=workflow, forms=forms)
+        self.values, self.levels = values, {"bd": 1}
+        self.locked = False
+
+    async def execute(self, query: Any, params: dict[str, Any]) -> Any:
+        sql = str(query)
+        if "from app.releases" in sql:
+            return SimpleNamespace(one=lambda: self.release)
+        if "from app.cases" in sql:
+            assert "for no key update" in sql
+            self.locked = True
+            named = dict.fromkeys(("id", "code", "flow", "release_version", "created_at"), 1)
+            row = {**named, "process_instance_id": "p"}
+            return SimpleNamespace(mappings=lambda: SimpleNamespace(one=lambda: row))
+        if "from app.memberships" in sql:
+            return [SimpleNamespace(department=d, level=n) for d, n in self.levels.items()]
+        assert self.locked and "from app.case_values" in sql, sql
+        if "app.submissions" in sql:
+            return []
+        return [SimpleNamespace(field=f, value=self.values[f]) for f in params["f"]
+                if f in self.values]  # fmt: skip
+
+    def sent(self, key: str, hidden: frozenset[str] = frozenset(), **answers: Any) -> Any:
+        """A step's submission as `submit` records it, worked out from what the case has now."""
+        form, r = self.release.forms[key], self.release
+        shown = form["schema"]["properties"].keys() - hidden
+        own = tasks.with_computed(form, answers, shown)
+        blank = shown - own.keys()
+        more = tasks.recomputed(r.workflow, r.forms, key, own, self.values, blank)
+        return SimpleNamespace(release_version=1, case_id=1, submitted_by=1, form_key=key,
+                               values=own | more)  # fmt: skip
+
+    def save(self, sub: Any) -> dict[str, Any]:
+        self.locked = False
+        saved = asyncio.run(tasks._followed(self, sub))  # type: ignore[arg-type]
+        self.values = self.values | saved
+        return saved
+
+
+def shown_forms(**each: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    workflow, forms = case_forms(**each)
+    return workflow, {k: {**f, "layout": []} for k, f in forms.items()}
+
+
+def test_steps_submitted_at_once_leave_the_formulas_right_whichever_is_saved_last() -> None:
+    """Codex on #622: each was worked out before the other was saved."""
+    workflow, forms = shown_forms()
+    for order in ((0, 1), (1, 0)):
+        case = Case(forms, workflow, {})
+        for sub in (case.sent("t1", budget=100), case.sent("t2", actual=130)):
+            case.save(sub)
+        assert case.values["variance"] == 12
+        both = case.sent("t1", budget=50), case.sent("t2", actual=80)
+        assert both[0].values["variance"] == 71 and both[1].values["variance"] == -38
+        for i in order:
+            case.save(both[i])
+        assert (case.values["variance"], case.values["double"]) == (21, 42)
+
+
+def test_a_submission_saved_alone_is_saved_as_it_was_sent() -> None:
+    workflow, forms = shown_forms()
+    case = Case(forms, workflow, {"budget": 100, "budget_gst": 118.0, "actual": 130, "rate": 2})
+    for key, answers in (("t2", {"actual": 130}), ("t2", {}), ("t1", {"budget": 50})):
+        sub, before = case.sent(key, **answers), dict(case.values)
+        assert before | case.save(sub) == before | sub.values
+    # a field hidden from the sender is read from the case, not as an answer left blank
+    section = {"rows": [[{"field": "actual"}]], "visible_to": ["legal"]}
+    forms["t2"] |= {"layout": [section]}
+    sub = case.sent("t2", hidden=frozenset({"actual"}))
+    assert sub.values["variance"] == 71
+    assert case.save(sub)["variance"] == 71
+    # one its form's rule hides stays empty
+    forms["t2"] |= {"layout": []}
+    rule = {"field": "actual", "op": "gt", "value": 1000}
+    forms["t2"]["schema"]["properties"]["variance"]["x-zm-visible-if"] = rule
+    sub = case.sent("t2", actual=80)
+    sub.values |= {"variance": None, "double": None}  # as `check` clears them
+    assert case.save(sub)["variance"] is None
+
+
+def test_without_a_formula_the_case_is_not_held() -> None:
+    workflow, forms = shown_forms()
+    for f in forms.values():
+        for p in f["schema"]["properties"].values():
+            p.pop("x-zm-formula", None)
+    case = Case(forms, workflow, {})
+    assert case.save(case.sent("t1", budget=1)) == {"budget": 1} and not case.locked
+
+
+def test_a_submissions_values_are_as_new_as_their_writing() -> None:
+    """One that waited for the case's lock is newer than what it waited for; a start's have the
+    case's own time."""
+    said: list[str] = []
+
+    class Conn:
+        async def execute(self, query: Any, rows: Any) -> None:
+            said.append(str(query))
+
+    conn: Any = Conn()
+    for submission in (uuid.UUID(int=2), None):
+        asyncio.run(tasks._insert_values(conn, uuid.UUID(int=1), {"a": 1}, 1, submission))
+    assert ["clock_timestamp()" in s for s in said] == [True, False]
 
 
 START = {

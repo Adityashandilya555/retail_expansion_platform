@@ -626,6 +626,40 @@ def test_a_person_fields_limit_brings_what_it_names_and_follows_the_rename() -> 
     assert src["fields"]["lead"]["pick_from"][0]["region_from"] == "zone"
 
 
+def test_a_fields_limits_bring_the_fields_they_read_and_follow_the_rename() -> None:
+    """Greptile on #622: a number's or a date's limit another field gives (issue 480)."""
+    cost = {"type": "currency", "label": "Cost"}
+    ends = {"type": "date", "label": "Ends"}
+    src: Doc = {
+        "org": {"departments": []},
+        "fields": {
+            "floor": {"type": "currency", "label": "Floor"},
+            "budget": {"type": "currency", "label": "Budget"},
+            "starts": {"type": "date", "label": "Starts"},
+            "until": {"type": "date", "label": "Until"},
+            "cost": cost | {"validate": {"min": {"field": "floor"}, "max": {"field": "budget"}}},
+            "ends": ends
+            | {"validate": {"min_date": {"field": "starts"}, "max_date": {"field": "until"}}},
+            "fixed": cost | {"validate": {"min": 1, "max": {"field": "budget"}}},
+        },
+    }
+    needs = fragments._Needs(src)
+    for key in ("cost", "ends"):
+        needs.field(key)
+    needs.close_fields()
+    read = ["floor", "budget", "starts", "until"]
+    assert needs.fields == ["cost", "ends", *read]
+    maps = fragments._Maps({k: f"copy_{k}" for k in read}, {}, {}, {}, {}, {}, {})
+    now = {k: fragments._rename_field(src["fields"][k], maps)["validate"] for k in src["fields"]
+           if k in ("cost", "ends", "fixed")}  # fmt: skip
+    assert now == {
+        "cost": {"min": {"field": "copy_floor"}, "max": {"field": "copy_budget"}},
+        "ends": {"min_date": {"field": "copy_starts"}, "max_date": {"field": "copy_until"}},
+        "fixed": {"min": 1, "max": {"field": "copy_budget"}},
+    }
+    assert src["fields"]["cost"]["validate"]["max"] == {"field": "budget"}
+
+
 def test_a_flow_that_reads_a_region_brings_the_regions(held: SimpleNamespace) -> None:  # noqa: F811
     """Issue 508: with none here they come along; other ones here are named, not guessed at."""
     src = copy.deepcopy(held.doc)

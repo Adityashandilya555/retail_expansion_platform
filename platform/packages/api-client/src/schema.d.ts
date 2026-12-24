@@ -7919,6 +7919,15 @@ export interface components {
              */
             form: components["schemas"]["MissingForm"];
             /**
+             * Given
+             * @description The case's values of the fields the form's limits read (issue 480) that it doesn't have, as
+             *     a task's `given`; none the person may not see. Empty in the client admin's list.
+             * @default {}
+             */
+            given: {
+                [key: string]: unknown;
+            };
+            /**
              * Id
              * Format: uuid
              */

@@ -783,9 +783,11 @@ async def follow(
     fields of the form as the sender saw it. One left out of `values` was blank; when this step
     had answered it before and a formula reads it, that answer is cleared (null), so that no
     formula, here or on a later submit, reads what the form no longer shows.
-    ponytail: read before the submission is saved, with no lock: two steps of one case submitted
-    in the same instant each miss the other's value, until either is submitted or corrected again.
-    Compute under a lock on the case at commit if that is ever seen."""
+    What is saved is worked out under the case's row lock: two steps of one case submitted in the
+    same instant would each miss the other's value (`_followed` does it again at commit).
+    ponytail: the engine gets a submission's routing values before its commit, so a computed one
+    may still miss a step submitted in the same instant. To close that, hold one lock on the case
+    from here until the commit."""
     if release is None:
         release = (
             await conn.execute(
@@ -1190,10 +1192,13 @@ async def _insert_values(
 ) -> None:
     if not values:
         return
+    # `now()` is when the transaction began: one that waited for the case's lock would write its
+    # values as older than those it waited for. A start's are the case's first, made with it.
+    at = "now()" if submission_id is None else "clock_timestamp()"
     await conn.execute(
         text(
-            "insert into app.case_values (case_id, field, value, release_version, submission_id)"
-            " values (:c, :f, :v, :r, :s) on conflict (submission_id, field) do nothing"
+            "insert into app.case_values (case_id, field, value, release_version, submission_id,"
+            f" at) values (:c, :f, :v, :r, :s, {at}) on conflict (submission_id, field) do nothing"
         ).bindparams(bindparam("v", type_=JSONB)),
         [
             {"c": case_id, "f": f, "v": v, "r": release_version, "s": submission_id}
@@ -2294,6 +2299,38 @@ async def _decided(conn: AsyncConnection, sub: Submission) -> None:
     )
 
 
+async def _followed(conn: AsyncConnection, sub: Submission) -> dict[str, Any]:
+    """The submission's values, with the computed fields that follow them (`follow`) worked out
+    again from what the case has now, under its row lock: another step may have been saved since
+    `submit` read it, and the last one saved leaves the case's values right."""
+    release = (
+        await conn.execute(
+            text("select workflow, forms from app.releases where version = :v"),
+            {"v": sub.release_version},
+        )
+    ).one()
+    every = as_one_form(release.forms.values())["schema"]["properties"]
+    computed = {k for k, p in every.items() if p.get("x-zm-type") == "computed"}
+    if not any(_reads(every[k]) for k in computed):
+        return sub.values
+    row = await conn.execute(
+        text(f"select {_CASE_COLUMNS} from app.cases where id = :c for no key update"),
+        {"c": sub.case_id},
+    )
+    case = Case(**row.mappings().one())
+    member = await conn.execute(  # not `person`: they may have been deactivated since
+        text("select department, level from app.memberships where user_id = :u"),
+        {"u": sub.submitted_by},
+    )
+    form = release.forms[sub.form_key]
+    shown = visible_form(form, {m.department: m.level for m in member})["schema"]
+    asked = shown.get("properties", {})
+    # as `check` left them: those worked out from the sender's answers alone, or that a rule hides
+    settled = with_computed(form, {}, asked).keys() | form_rules.hidden_fields(shown, sub.values)
+    sent = {k: v for k, v in sub.values.items() if k not in computed or k in settled}
+    return await follow(conn, case, sub.form_key, sent, release, asked)
+
+
 async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
     """Write a completed submission's values to the case and mark it committed. Safe to repeat:
     values are unique per (submission, field)."""
@@ -2301,7 +2338,8 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
         sub = await _submission(conn, "id = :v for update", submission_id)
         assert sub is not None
         if sub.status != "committed":
-            await _insert_values(conn, sub.case_id, sub.values, sub.release_version, sub.id)
+            values = await _followed(conn, sub) if sub.values else {}
+            await _insert_values(conn, sub.case_id, values, sub.release_version, sub.id)
             await _version_files(conn, sub.case_id, sub.values)
             await conn.execute(
                 text(

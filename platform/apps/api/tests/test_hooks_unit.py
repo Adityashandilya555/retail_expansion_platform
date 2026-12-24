@@ -92,6 +92,7 @@ class FakeDb:
         self.ids = 0
         self.admin = False
         self.control: str | None = None  # the case's last hold or resume
+        self.locked = False
 
     @asynccontextmanager
     async def connect(self) -> Any:
@@ -122,6 +123,9 @@ class FakeDb:
                 if "delete from app.events_inbox" in sql:
                     db.inbox = {k: r for k, r in db.inbox.items() if r["id"] != params["id"]}
                     return Res()
+                if sql == "select 1 from app.cases where id = :c for no key update":
+                    db.locked = True
+                    return Res(1)
                 if "from app.case_controls" in sql:
                     return Res(db.control)
                 if "from app.events_inbox" in sql:
@@ -252,6 +256,19 @@ def test_a_signed_delivery_saves_the_values_as_the_system_user_then_moves_the_ca
         ("zm_vendor_signed", "MX-0001", {"vendor_signed_on": "2026-12-01"})
     ]
     assert ctx.db.inbox["vendor_signed", "d1"]["status"] == "matched"
+
+
+def test_the_case_is_held_before_its_values_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex on #622: a step saved meanwhile would leave a computed value of the old ones."""
+    ctx, held = context(HMAC), []
+
+    async def follow(conn: Any, case: Any, key: str, values: Any, *_: Any) -> Any:
+        held.append(ctx.db.locked)
+        return values
+
+    monkeypatch.setattr(hooks.tasks, "follow", follow)
+    assert post(ctx, SIGNED).status_code == 202
+    assert held == [True]
 
 
 def test_the_same_delivery_twice_is_ignored() -> None:

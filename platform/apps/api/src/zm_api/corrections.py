@@ -353,15 +353,10 @@ async def correct(
         raise UnprocessableContent(
             "No change", errors=[FieldError(path="/value", message="No change")]
         )
-    computed = _recomputed(found, name, value)
-    written = {name: value, **computed}
-    sent = tasks.routing_values(
-        _routing_names(found), written, counts=tasks.count_names(found.workflow)
-    )
     done = _Done()
     who = actor if kind == "client" else None
     try:
-        async with uniques.said(ctx, who, written, "/value"), ctx.db.begin() as conn:
+        async with uniques.said(ctx, who, {name}, "/value"), ctx.db.begin() as conn:
             # two corrections of one field queue here; the second sees the first's value. Checked
             # before the engine is touched: once a write fires an exit watch (#392) the case has
             # ended and can't be put back, so after that the correction is always recorded
@@ -371,17 +366,14 @@ async def correct(
             )
             if archived.scalar_one() is not None:
                 raise Conflict(tasks.ARCHIVED)
-            latest = (
-                await conn.execute(
-                    text(
-                        "select value from app.case_values where case_id = :c and field = :f"
-                        " order by at desc, id desc limit 1"
-                    ),
-                    {"c": found.case.id, "f": name},
-                )
-            ).scalar_one_or_none()
-            if latest != old:
+            # the formulas read the case as it is now: a step may have been saved meanwhile
+            found.current = await uniques._current(conn, found.case.id)
+            if found.current.get(name) != old:
                 raise Conflict("The value changed meanwhile; reload")
+            written = {name: value, **_recomputed(found, name, value)}
+            sent = tasks.routing_values(
+                _routing_names(found), written, counts=tasks.count_names(found.workflow)
+            )
             await uniques.claim(conn, found.case.id, written)
             if sent:
                 await _send(ctx, code, sent, done)
@@ -406,7 +398,7 @@ async def correct(
                 await conn.execute(
                     text(
                         "insert into app.case_values (case_id, field, value, release_version,"
-                        " correction_id) values (:c, :f, :v, :r, :x)"
+                        " correction_id, at) values (:c, :f, :v, :r, :x, clock_timestamp())"
                     ).bindparams(bindparam("v", type_=JSONB)),
                     {
                         "c": found.case.id,

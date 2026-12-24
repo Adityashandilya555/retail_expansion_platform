@@ -255,6 +255,7 @@ async def deliver(
     another case holds a unique value (#481); `who`: the person told, None for the system."""
     key = f"event:{event_key}"
     async with uniques.said(ctx, who, values), ctx.db.begin() as conn:
+        await uniques._hold_case(conn, case.id)  # what the case has stays as `follow` reads it
         values = await tasks.follow(conn, case, key, values)
         submission = await tasks.save_step(
             conn, case, key=key, source=source, form_key=key, values=values, by=by

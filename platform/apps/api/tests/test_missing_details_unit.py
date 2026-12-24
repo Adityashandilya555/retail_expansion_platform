@@ -3,6 +3,7 @@
 import asyncio
 import copy
 import uuid
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -575,6 +576,50 @@ def test_a_missing_detail_is_held_to_the_cases_limits(monkeypatch: pytest.Monkey
     assert [(x.path, x.message) for x in e.value.errors] == [("/fire_noc", "At most 10")]
     asyncio.run(md.submit(f.ctx, ASHA, row.id, {"fire_noc": 10}))
     assert f.sent == [{"fire_noc": 10}]
+
+
+def test_the_case_is_held_before_its_values_are_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex on #622: a step saved meanwhile would leave a computed value of the old ones."""
+    row = request()
+    f = filling(monkeypatch, row)
+
+    async def follow(conn: Any, case: Any, key: str, values: Any, *_: Any) -> Any:
+        assert f.db.ran("from app.cases where id = :c for no key update")
+        return {**values, "due": 5}
+
+    monkeypatch.setattr(md.tasks, "follow", follow)
+    asyncio.run(md.submit(f.ctx, ASHA, row.id, {"fire_noc": "N-1"}))
+    saved = {v["f"]: v["v"] for v in f.db.ran("insert into app.case_values")}
+    assert saved == {"fire_noc": "N-1", "due": 5}
+
+
+def test_the_form_is_given_what_its_limits_read_but_nothing_hidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Greptile and Codex on #622: the page says a limit before it is sent, as a task's form."""
+    props = FORMS["legal_check"]["schema"]["properties"]
+    limits = {"min": {"field": "site_name"}, "max": {"field": "rent"}}
+    limited = {"type": "number", "x-zm-type": "number", "x-zm-validate": limits}
+    monkeypatch.setitem(props, "fire_noc", limited)
+    row = request()
+    row.reason, row.created_at, row.release_version = None, T0, 2
+    f = filling(monkeypatch, row)
+
+    async def names(conn: Any, ids: Any) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(md, "_names", names)
+    load = md._load
+
+    def given(**case: Any) -> dict[str, Any]:
+        async def found(*a: Any, **k: Any) -> Any:
+            return replace(await load(*a, **k), values=case, unsure=frozenset({"site_name"}))
+
+        monkeypatch.setattr(md, "_load", found)
+        return asyncio.run(md.view(f.ctx, ASHA, row.id)).given
+
+    assert given(rent=10, site_name="Hidden", city="Not read") == {"rent": 10}
+    assert given(city="Not read") == {}
 
 
 def test_a_locked_field_takes_the_other_fields_value_whatever_was_sent(

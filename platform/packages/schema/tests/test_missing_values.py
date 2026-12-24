@@ -258,6 +258,36 @@ def test_a_limit_reads_only_what_is_surely_filled_before() -> None:
     assert "no earlier step fills" in never
 
 
+def test_a_computed_limit_is_as_sure_as_what_an_earlier_step_gives_it() -> None:
+    """Greptile on #622: the form that places the limit places the computed field too."""
+
+    def told(required: bool, formula: str = "size * amount", *first: Doc) -> list[str]:
+        due = {"type": "computed", "formula": formula}
+        cost = {"type": "currency", "validate": {"max": {"field": "due"}}}
+        more = (
+            {"twice": {"type": "computed", "formula": "amount * 2"}} if "twice" in formula else {}
+        )
+        doc = build(
+            [*(first or [step("a", "amount")]), step("b", "cost")],
+            cost=cost,
+            due=due,
+            amount={"required": required},
+            **more,
+        )
+        rows = doc["forms"]["cost"]["sections"][0]["rows"]
+        rows += [[{"field": k}] for k in ("due", *more)]
+        return errors(doc)
+
+    assert told(True) == told(True, "twice + size") == []
+    [said] = told(False)
+    assert "limit of 'cost' on step 'b' reads 'due', computed from 'amount', which may be" in said
+    assert "it is optional in step 'a'" in said
+    [through] = told(False, "twice + size")
+    assert "reads 'due', computed from 'amount'" in through
+    [skipped] = told(True, "size * amount", step("a", "amount", skip_if=SKIP))
+    assert "step 'a' is skipped" in skipped
+
+
 def test_a_locked_field_is_filled_when_the_one_it_starts_from_is() -> None:
     """Issue 475: nobody can clear it; an editable one, somebody can."""
     read = step("b", show=["agreed"])

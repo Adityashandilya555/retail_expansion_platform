@@ -151,12 +151,11 @@ class FakeConn:
                 ]
             )
         if "distinct on" in sql:
-            return Result([SimpleNamespace(field=k, value=v) for k, v in self.db.values.items()])
+            now = self.db.values | (self.db.fresh if self.db.locked else {})
+            return Result([SimpleNamespace(field=k, value=v) for k, v in now.items()])
         if "for update" in sql:
             self.db.locked = True
             return Result([None])  # not archived (#555)
-        if "limit 1" in sql:
-            return _Rows([self.db.fresh.get(params["f"], self.db.values.get(params["f"]))])
         if "insert into app.case_values" in sql:
             if self.db.fail_write:
                 raise RuntimeError("write failed")
@@ -175,7 +174,7 @@ class FakeDb:
         self.fail_write = False
         self.locked = False
         self.fresh: dict[str, Any] = {}
-        """What another correction wrote since this one read (field → value)."""
+        """What was saved between this one's first read and its lock (field → value)."""
 
     @asynccontextmanager
     async def connect(self) -> Any:
@@ -728,6 +727,18 @@ def test_the_case_row_is_locked_and_a_value_changed_meanwhile_is_409(
     assert ctx.db.writes == []
     assert engine.vars[("pi-1", "rent")] == engine.vars[("pi-2", "rent")] == 120000
     assert engine.vars[("pi-1", "double")] == 240000
+
+
+def test_a_formula_reads_what_a_step_saved_meanwhile(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Codex on #622: the last one saved leaves the computed values right."""
+    double = FORMS["start:f"]["schema"]["properties"]["double"]
+    monkeypatch.setitem(double, "x-zm-formula", "rent * times")
+    ctx = world(monkeypatch)
+    ctx.db.values |= {"times": 2}
+    ctx.db.fresh["times"] = 3
+    run(ctx, "rent", 12000)
+    assert {p["f"]: p["v"] for k, p in ctx.db.writes if k == "value"}["double"] == 36000
+    assert ctx.operaton.vars[("pi-1", "double")] == 36000
 
 
 def test_a_corrected_date_moves_the_wait_timers_that_read_it() -> None:
