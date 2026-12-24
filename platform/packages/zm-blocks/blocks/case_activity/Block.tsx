@@ -9,7 +9,15 @@ import { timeText } from "@zm/ui";
 type CaseEvent = CaseDetail["events"][number];
 const ENDS = { stage_started: "started", stage_done: "done", stage_closed: "closed" } as const;
 
-const BREACHES = { approve: "Auto-approved", reject: "Auto-rejected", send_back: "Auto-sent back" } as const;
+const BREACHES = {
+  approve: "Auto-approved",
+  reject: "Auto-rejected",
+  send_back: "Auto-sent back",
+  outcome: "Answered",
+  end_stage: "Stage ended",
+  reject_case: "Case rejected",
+  close_case: "Closed",
+} as const;
 
 // `keep` is only a settled choice (issue 367), never a repair; listed so every action has its words
 const REPAIRS = { move: "Moved to", skip: "Skipped", reopen: "Reopened at", keep: "Kept at" } as const;
@@ -64,9 +72,11 @@ export function CaseActivity({ ui, page }: BlockProps) {
       return `${e.label ?? key} corrected${values}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
     }
     if (e.kind === "sla_breach") {
-      const what = e.task_name ?? e.task;
-      return e.outcome && e.outcome !== "close_case" ? `${BREACHES[e.outcome]} after SLA: ${what}` : `Closed after SLA: ${what}`;
+      const did = BREACHES[e.outcome ?? "close_case"] + (e.outcome === "outcome" && e.label ? ` “${e.label}”` : "");
+      return `${did} after SLA: ${e.task_name ?? e.task}${e.reason ? `. ${e.reason}` : ""}`;
     }
+    // issue 516: a deadline that only told someone
+    if (e.kind === "deadline_notice") return `${e.task_name ?? e.task} still open: ${e.to_name ?? "someone"} told`;
     if (e.kind === "rejected") return rejectedText(e, c.stages);
     // issue 220: withdraw, hold and resume, with the reason when one was given
     if (e.kind === "flow_changed") return `${CONTROLS[e.kind]} ${e.reason ?? "another flow"}`; // issue 526: "Old to New, Legal: why"
@@ -111,6 +121,7 @@ export function CaseActivity({ ui, page }: BlockProps) {
                 <Timeline.Item key={i} role="listitem" title={title(e, label, c)}>
                   <Text size="sm" c="dimmed">
                     {e.by_name && `${e.by_name} · `}
+                    {e.deadline && `By the system, deadline ${e.deadline} · `}
                     <time dateTime={e.at}>{timeText(e.at)}</time>
                   </Text>
                 </Timeline.Item>

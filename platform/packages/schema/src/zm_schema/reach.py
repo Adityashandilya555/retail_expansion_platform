@@ -55,6 +55,7 @@ from zm_schema.models import (
     after_key,
 )
 from zm_schema.rules import default_row
+from zm_schema.semantics import breaches
 
 TRIES = 4000
 """At most this many sets of sample values are tried for a rule; past it, it may hold."""
@@ -303,8 +304,10 @@ class _Graph:
             guard = ("route", t.id, "otherwise" if oid is None else f"{oid}:otherwise")
             self.guards[guard] = failed, _Place(do, given)
             self._edge(do, after if to is None else self._to(to), guard)
-        if t.sla is not None and t.sla.on_breach is not None:
-            self._edge(do, CLOSE)
+        late = t.sla.on_breach if t.sla else None
+        if late is not None and late.do != "outcome":  # that one's way is its button's
+            to = self._straight(late.to) if late.to else END if late.do == "end_stage" else CLOSE
+            self._edge(do, to)
         if t.approval is None:
             return
         self._edge(appr, ms)
@@ -321,8 +324,8 @@ class _Graph:
             to = self._straight(on.to) if isinstance(on, RejectTo) else CLOSE
             self._edge(appr, END if on == "end_stage" else to, ("judged", t.id))
         breach = t.approval.sla.on_breach if t.approval.sla else None
-        if breach is not None and breach.do == "close_case":
-            self._edge(appr, CLOSE)
+        if breach is not None and breach.do in ("end_stage", "reject_case", "close_case"):
+            self._edge(appr, END if breach.do == "end_stage" else CLOSE)
 
     def reach(
         self,
@@ -665,6 +668,10 @@ class _Reach:
             and ("appr", t.id) in seen
             and ("judged", t.id) not in (u.graph.never or ())
             for t in u.graph.steps.values()
+        ) or any(  # issue 516
+            b.do == "end_stage" and ("appr" if at.startswith("approval") else "do", t.id) in seen
+            for t in u.graph.steps.values()
+            for at, b in breaches(t)
         )
 
     def left_out(self, entry: Stage | SubflowUse) -> bool:
@@ -834,9 +841,12 @@ class _Reach:
             return False
         if all(key in self.sets.form(f.start.form) for f in u.users):
             return True
-        return self._did(
-            u, graph, node, lambda s: isinstance(s, Task) and key in self.sets.form(s.form)
-        )
+
+        def fills(s: Any) -> bool:  # not a step its deadline may answer without its form (516)
+            answered = isinstance(s, Task) and any(b.do == "outcome" for _, b in breaches(s))
+            return isinstance(s, Task) and key in self.sets.form(s.form) and not answered
+
+        return self._did(u, graph, node, fills)
 
     def _outcomes(self, u: _Unit, graph: _Graph | None, task: str, node: Node) -> list[Any]:
         """What `task`'s outcome can be at `node`: the buttons that lead there; None: not done."""

@@ -161,6 +161,7 @@ def _v8_to_v9(doc: dict[str, Any]) -> dict[str, Any]:
         if isinstance(node, dict):
             return (
                 node.get("on_reject") == "end_stage"
+                or node.get("do") == "end_stage"  # a deadline's (issue 516)
                 or bool(node.get("end_stage"))
                 or any(map(ends_early, node.values()))
             )

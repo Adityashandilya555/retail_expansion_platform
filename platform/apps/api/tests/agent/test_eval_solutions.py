@@ -399,6 +399,17 @@ SOLUTIONS: dict[str, Calls] = {
             },
         )
     ],
+    "70-flow-hold-clock": [
+        (
+            "set_flow_controls",
+            {
+                "flow": STORE,
+                "withdraw": None,
+                "hold": {"who": [who("bd", 2)], "clock": "keep_running"},
+                "close": None,
+            },
+        )
+    ],
     "47-forms-conditional-document": [
         batch(
             "Excise licence",
@@ -804,6 +815,28 @@ SOLUTIONS: dict[str, Calls] = {
                         ],
                     },
                 ],
+            },
+        ),
+    ],
+    # issue 516: a deadline tells two people, then rejects the store
+    "75-flow-deadline-actions": [
+        (
+            "set_sla",
+            {
+                "task_id": "qsr_layout",
+                "on": "task",
+                "sla": {
+                    "due": "P5D",
+                    "escalate": [
+                        {"after": "PT0S", "to": "performer", "action": "notify"},
+                        {"after": "PT0S", "to": "holders_manager", "action": "notify"},
+                    ],
+                    "on_breach": {
+                        "after": "P30D",
+                        "do": "reject_case",
+                        "reason": "No layout in time",
+                    },
+                },
             },
         ),
     ],

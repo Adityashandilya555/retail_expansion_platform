@@ -228,7 +228,7 @@ export function useCases(flow: string | undefined, status?: string | null, enabl
   });
 }
 
-/** Whole days since `at`, without the seconds the case stood still (archived while it ran, issue 555). */
+/** Whole days since `at`, without the seconds the case stood still (archived while it ran, issue 555, or on hold, issue 521). */
 export const daysSince = (at: string, paused = 0) => Math.floor((Date.now() - Date.parse(at) - paused * 1000) / 86_400_000);
 
 /** The open stage the case has run longer than its `sla_days` (S2-29), checking every open stage

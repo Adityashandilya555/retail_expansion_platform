@@ -76,6 +76,7 @@ from zm_schema.semantics import (
     FIELD_KEY,
     GROUP_ID,
     Place,
+    breaches,
     broadcast_message,
     duration_seconds,
     sla_offset,
@@ -112,6 +113,7 @@ BREACH_COMMENTS = {
     "approve": "Auto-approved after SLA",
     "reject": "Auto-rejected after SLA",
     "send_back": "Auto-sent back after SLA",
+    "outcome": "Auto-answered after SLA",
 }
 
 APPROVAL_OUTCOMES = {
@@ -504,8 +506,8 @@ class _Compiler:
                 raise CompileError(f"escalation group {group!r} of {tid} is not allowed")
             return "group", group
 
-        # issue 256: the worker adds the holder's manager; nothing for the engine to time
-        escalate = [e for e in sla.escalate if e.to != "holders_manager"]
+        # the worker adds the holder's manager and tells people; nothing for the engine to time
+        escalate = [e for e in sla.escalate if not e.by_worker]
         targets = [target(e.to) for e in escalate]
         for i, e in enumerate(escalate):
             eid, (kind, who) = f"{tid}_esc{i}", targets[i]
@@ -514,7 +516,7 @@ class _Compiler:
             if e.action == "reassign":
                 # the task is the target's alone: no assignee, and none of the links it has by
                 # then (its own groups, and what escalations before this one added) can claim it
-                timeouts.append((eid, when, "${task.setAssignee(null)}"))
+                timeouts.append((eid, when, UNASSIGN))
                 dated, mine = sla_offset(sla, e)
                 gone = [("group", g) for g in groups] + [
                     targets[j]
@@ -799,6 +801,7 @@ class _Compiler:
         rejects = any(
             any(o.to == "@reject" for o in t.outcomes)
             or (t.approval and t.approval.allow_reject and t.approval.on_reject == "reject_case")
+            or any(b.do == "reject_case" for _, b in breaches(t))  # issue 516
             for t in _tasks(stage)
         )
         return ["closed", "rejected"] if rejects else ["closed"]
@@ -1352,15 +1355,22 @@ class _Compiler:
             **self.sla_args(t.sla, tid, next_group, own),
             **self.priority_args(t),
         )
-        if t.sla is not None and t.sla.on_breach is not None:  # close_case, checked by the schema
-            p.node(
-                f"{tid}_breach",
-                "boundary",
-                "SLA breached",
-                host=tid,
-                timer=sla_timer(t.sla, t.sla.on_breach),
-            )
-            p.flow(f"{tid}_breach", CLOSED)
+        if t.sla is not None and (late := t.sla.on_breach) is not None:
+            timer = sla_timer(t.sla, late)
+            p.node(f"{tid}_breach", "boundary", "SLA breached", host=tid, timer=timer)
+            if late.do == "outcome":  # issue 516: as if the button was pressed, its routes too
+                gated = len(t.outcomes) > 1 or bool(t.route)
+                chosen = next(o for o in t.outcomes if o.id == late.outcome)
+                p.flow(
+                    f"{tid}_breach",
+                    f"{tid}_gw" if gated else target(chosen.to),
+                    listeners=[
+                        ("take", set_var(f"{tid}_outcome", chosen.id)),
+                        ("take", set_var(f"{tid}_comment", BREACH_COMMENTS["outcome"])),
+                    ],
+                )
+            else:  # a send-back goes past the step's skip rule, as an approval's
+                p.flow(f"{tid}_breach", late.to or self.rejected(late.do))
 
         outcome_var = f"{tid}_outcome" if t.outcomes else None
         form = self.wf.forms.get(t.form) if t.form else None
@@ -1625,8 +1635,8 @@ class _Compiler:
                 assert t.approval.sla is not None  # it holds the breach
                 timer = sla_timer(t.approval.sla, breach)
                 p.node(f"{aid}_breach", "boundary", "SLA breached", host=aid, timer=timer)
-                if breach.do == "close_case":
-                    p.flow(f"{aid}_breach", CLOSED)
+                if breach.do in ("end_stage", "reject_case", "close_case"):
+                    p.flow(f"{aid}_breach", self.rejected(breach.do))
                 else:
                     oid = breach.do
                     if oid == "send_back" and backs is not None:
@@ -1687,6 +1697,12 @@ class _Compiler:
                 ]
 
 
+UNASSIGN = (
+    "${task.getProcessEngineServices().getTaskService()"
+    ".deleteUserIdentityLink(task.getId(), task.getAssignee(), 'assignee')}"
+)
+"""Leaves a step with no holder. `task.setAssignee(null)` doesn't: an expression passes null as
+an empty string, and a step held by "" is in nobody's list (#516)."""
 DORMANT = "P3650D"
 """Issue 257: a working-day SLA timer's duration until the worker sets its real due date
 (`zm_worker.working_days`): it never fires early, even with the worker down."""

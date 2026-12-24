@@ -45,8 +45,8 @@ class StageOut(_Model):
     via_name: str | None = None
     """That sub-flow's name: shown as a group label over its stages."""
     paused_seconds: int = 0
-    """How long the case stood still since the stage started (issue 555): leave it out of the days
-    in the stage."""
+    """How long the case stood still since the stage started, archived (issue 555) or on a hold that
+    pauses its clock (issue 521): leave it out of the days in the stage."""
 
 
 class FieldOption(_Model):
@@ -194,7 +194,8 @@ class EventOut(_Model):
     kind: cases.EventKind
     """`stage_closed`: the case was closed in the stage, or the close cut it short. `rejected`
     (issue 552): `task_name` rejected the case; `label` the reason picked, `reason` the comment.
-    With no task (issue 546), what `stage` waits for could no longer happen: `reason` says why."""
+    With no task (issue 546), what `stage` waits for could no longer happen: `reason` says why.
+    `deadline_notice` (issue 516): a deadline told `to_name` that `task_name` is still open."""
     at: datetime
     stage: str | None = None
     task: str | None = None
@@ -226,8 +227,17 @@ class EventOut(_Model):
     label: str | None = None
     old: JsonValue | None = None
     new: JsonValue | None = None
-    outcome: Literal["approve", "reject", "send_back", "close_case"] | None = None
-    """`sla_breach`: what the breach did."""
+    outcome: (
+        Literal[
+            "approve", "reject", "send_back", "outcome", "end_stage", "reject_case", "close_case"
+        ]
+        | None
+    ) = None
+    """`sla_breach`: what the breach did. `outcome`: it pressed the button in `label`. `reason`: the
+    one its rule gives."""
+    deadline: str | None = None
+    """What the system did by itself (`sla_breach`, `deadline_notice`, an `escalated` with nobody in
+    `by`): the deadline that caused it, e.g. "30 days after it was due" (issue 516)."""
     connector: Literal["done", "refused", "by_hand"] | None = None
     """`submitted` by a connector's step (issue 245), not a person's form: how it ended."""
 

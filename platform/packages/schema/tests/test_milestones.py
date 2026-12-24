@@ -198,11 +198,17 @@ def test_every_way_a_trigger_fails_needs_an_answer() -> None:
     def reject(how: Any) -> Any:
         return lambda s: s["tasks"][0].update(approval=ends | {"on_reject": how}, outcomes=[])
 
+    def late(do: str, **more: Any) -> Any:
+        sla = {"due": "P1D", "on_breach": {"after": "P1D", "do": do, **more}}
+        return lambda s: s["tasks"][0].update(sla=sla)
+
     def skip_last(stage: dict[str, Any]) -> None:
         stage["tasks"][1]["skip_if"] = SKIP
 
     assert says(lambda s: None) == []
     assert says(reject("end_stage")) == [at] == says(reject("end_stage"), "legal")
+    assert says(late("end_stage")) == [at] == says(late("end_stage"), "legal")  # issue 516
+    assert says(late("outcome", outcome="signed")) == []  # as if someone pressed it
     assert says(reject("reject_case")) == []  # the case is over: nothing waits
     assert says(reject({"to": "sign_loi"})) == []  # redone until it is approved
     assert says(lambda s: s.update(run_if=SKIP)) == [at]

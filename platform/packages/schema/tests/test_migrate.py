@@ -200,3 +200,7 @@ def test_v8_triggers_keep_what_they_waited_for(minimal: dict[str, Any]) -> None:
     assert ruled["after"] == [first["key"]]  # it always completes
     assert both["after"] == [{"stage": "ruled", "needs": "ended"}, {**ref, "needs": "ended"}]
     assert ref == {"stage": first["key"], "step": step}  # the stored document is never changed
+    late = {"due": "P1D", "on_breach": {"after": "P1D", "do": "end_stage"}}  # issue 516
+    first["tasks"][0]["sla"] = late
+    ruled = migrate_module.upgrade(minimal)["flows"][0]["stages"][1]
+    assert ruled["after"] == [{"stage": first["key"], "needs": "ended"}]

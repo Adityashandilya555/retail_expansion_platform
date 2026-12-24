@@ -356,15 +356,16 @@ async def _record(
         ),
         {"c": case.id, "u": person},
     )
-    await notifications.emit(
-        conn,
-        "case_withdrawn",
-        case.id,
-        # the worker's key for an instance that ended from outside: one event, whoever is first
-        f"case_withdrawn:{case.id}:{case.process_instance_id}",
-        actor=person,
-        payload={"reason": reason, "closed": True},
-    )
+    for kind in ("case_withdrawn", "case_closed"):  # issue 516: a rule may name either
+        await notifications.emit(
+            conn,
+            kind,
+            case.id,
+            # the worker's key for an instance that ended from outside: one event, whoever is first
+            f"{kind}:{case.id}:{case.process_instance_id}",
+            actor=person,
+            payload={"reason": reason, "closed": True},
+        )
 
 
 async def record_control(
