@@ -503,6 +503,38 @@ def test_a_vault_that_goes_silent_and_wont_close_doesnt_hold_the_answer_up(
     assert found["users"] is None and found["cases_in_progress"] is None
 
 
+def test_a_request_cut_short_at_any_point_closes_its_connection() -> None:
+    """Issue 561: also between the probe's end and the first read, when neither holds it."""
+    held: set[object] = set()
+
+    class Connection(Db):
+        async def __aenter__(self) -> "Connection":
+            held.add(id(self))
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            held.discard(id(self))
+
+    async def cut_after(steps: int) -> bool:
+        db = SimpleNamespace(connect=lambda: Connection(users=(1, 0, 0)))
+        ctx: Any = SimpleNamespace(db=db, client=SimpleNamespace(slug="pilot-local"))
+        task = asyncio.create_task(clients._vault(ctx))
+        for _ in range(steps):
+            await asyncio.sleep(0)
+        done = task.done()
+        task.cancel()
+        await asyncio.wait({task})
+        while clients._left:
+            await asyncio.wait({*clients._left})
+        return done
+
+    steps = 0
+    while not asyncio.run(cut_after(steps)):
+        assert not held, steps
+        steps += 1
+    assert steps > 3 and not held
+
+
 def test_a_registry_that_doesnt_answer_is_503_and_frees_the_lock(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

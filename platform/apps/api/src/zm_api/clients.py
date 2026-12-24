@@ -402,7 +402,7 @@ def _ms(start: float) -> float:
 
 
 _left: set[asyncio.Task[Any]] = set()
-"""Work `_within` gave up on that is still cleaning up, held so it isn't garbage-collected."""
+"""Work that runs on behind the answer (`_behind`), held so it isn't garbage-collected."""
 
 
 def _cleaned_up(task: asyncio.Task[Any]) -> None:
@@ -411,14 +411,20 @@ def _cleaned_up(task: asyncio.Task[Any]) -> None:
         task.exception()  # read, or asyncio logs it as never retrieved
 
 
+def _behind[T](work: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
+    """`work` as a task of its own, which nobody has to wait for."""
+    task = asyncio.create_task(work)
+    _left.add(task)
+    task.add_done_callback(_cleaned_up)
+    return task
+
+
 async def _within[T](seconds: float, work: Coroutine[Any, Any, T]) -> T:
     """`work`'s result, or TimeoutError after `seconds`. `asyncio.timeout` fires once and then
     waits, without a limit, for what it cancelled to clean up: closing the connection of a vault
     that went silent held the whole list up (issue 561). Here the clean-up runs on behind the
     answer."""
-    task = asyncio.create_task(work)
-    _left.add(task)
-    task.add_done_callback(_cleaned_up)
+    task = _behind(work)
     try:
         await asyncio.wait({task}, timeout=seconds)
         if not task.done():
@@ -443,17 +449,22 @@ async def _vault(ctx: ClientContext) -> _Vault:
     """`select 1` within PROBE_TIMEOUT, then the user counts and the active release within
     QUERY_TIMEOUT: when only those fail, the vault is still up."""
     out, start, stack = _Vault(), time.perf_counter(), AsyncExitStack()
+    between = False  # the probe is done and the reads haven't begun: neither closes `stack`
 
     async def probe() -> AsyncConnection:
+        nonlocal between
         try:
             conn = await stack.enter_async_context(ctx.db.connect())
             await conn.execute(text("select 1"))
         except BaseException:
             await stack.aclose()
             raise
+        between = True
         return conn
 
     async def reads(conn: AsyncConnection) -> _Vault:
+        nonlocal between
+        between = False
         async with stack:
             users = UserCounts(**(await conn.execute(_USERS)).mappings().one())
             active = await releases.active_release(conn)
@@ -470,6 +481,9 @@ async def _vault(ctx: ClientContext) -> _Vault:
         _log.warning(
             f"dashboard: vault {what} failed", extra={"client": ctx.client.slug}, exc_info=True
         )
+    finally:
+        if between:  # cancelled just then
+            _behind(stack.aclose())
     return out
 
 
