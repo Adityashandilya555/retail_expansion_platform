@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from zm_schema import WorkflowV1, validate
-from zm_schema.missing import missing_values
+from zm_schema.missing import Placed, missing_values
 from zm_schema.semantics import roles_used
 
 Doc = dict[str, Any]
@@ -512,3 +512,65 @@ def test_a_step_sent_back_late_is_asked_again() -> None:
     assert errors(build([first, pick, step("visit", performer=OWNER)])) == []
     [message] = errors(build([first, step("visit", performer=OWNER), pick]))
     assert "no earlier step fills it" in message
+
+
+# ── a case placed past an allocation (issue 530) ──
+
+
+def placed(doc: Doc, done: set[str], **values: Any) -> dict[str, list[str]]:
+    assert validate(doc) == []
+    return Placed(WorkflowV1.model_validate(doc), "site").without_holder(done, values)
+
+
+def test_a_case_past_its_allocation_names_each_step_nobody_would_have() -> None:
+    doc = build(
+        [step("allot", "owner")],
+        [step("visit", performer=OWNER)],
+        [step("audit", performer=OWNER), step("file")],
+    )
+    assert placed(doc, {"s0"}) == {"owner": ["Visit", "Audit"]}
+    assert placed(doc, {"s0", "s1"}, owner="") == {"owner": ["Audit"]}
+    assert placed(doc, {"s0"}, owner="u-1") == {}
+    assert placed(doc, set()) == {}  # its own allocation is still to come
+    assert placed(doc, {"s0", "s1", "s2"}) == {}
+
+
+def test_a_fallback_or_a_later_allocation_holds_the_step() -> None:
+    fallback = {**OWNER, "fallback": {"role": "cfo"}}
+    doc = build(
+        [step("allot", "owner")],
+        [step("visit", performer=fallback)],
+        [step("again", "owner"), step("audit", performer=OWNER)],
+    )
+    assert placed(doc, {"s0"}) == {}
+
+
+def test_a_later_step_that_asks_again_after_the_reader_is_too_late() -> None:
+    doc = build(
+        [step("allot", "owner")], [step("visit", performer=OWNER)], [step("again", "owner")]
+    )
+    assert placed(doc, {"s0"}) == {"owner": ["Visit"]}
+
+
+def test_the_values_a_case_came_with_decide_what_it_skips() -> None:
+    doc = build([step("allot", "owner")], [step("visit", performer=OWNER, skip_if=SKIP)])
+    assert placed(doc, {"s0"}, size=9) == {}
+    assert placed(doc, {"s0"}, size=2) == {"owner": ["Visit"]}
+    assert placed(doc, {"s0"}) == {"owner": ["Visit"]}  # an empty size skips nothing
+
+
+def test_rows_alike_to_every_rule_are_looked_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    doc = build([step("allot", "owner")], [step("visit", performer=OWNER, skip_if=SKIP)])
+    many = Placed(WorkflowV1.model_validate(doc), "site")
+    looked, look = [], many._look
+    monkeypatch.setattr(many, "_look", lambda *a: looked.append(a) or look(*a))
+    found = [many.without_holder({"s0"}, {"size": n / 100}) for n in range(1, 1001)]
+    assert len(looked) == 2 and [bool(f) for f in found] == [n <= 500 for n in range(1, 1001)]
+
+
+def test_an_approver_named_by_a_field_counts_as_a_holder() -> None:
+    chain = [{"approver": OWNER, "when": {"field": "owner", "op": "is_set"}}]
+    sure = [{"approver": OWNER}]
+    for links, found in ((chain, {}), (sure, {"owner": ["Visit"]})):
+        doc = build([step("allot", "owner")], [step("visit", "note", approval={"chain": links})])
+        assert placed(doc, {"s0"}) == found

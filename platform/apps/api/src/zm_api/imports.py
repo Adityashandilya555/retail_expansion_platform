@@ -47,9 +47,12 @@ from zm_api.auth import Membership
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
 from zm_api.errors import ApiError, Conflict, FormInvalid, NotFound, UnprocessableContent
 from zm_api.releases import ReleaseRow
+from zm_schema import picks
 from zm_schema.conditions import rows_vars
-from zm_schema.models import after_keys
+from zm_schema.missing import Placed
+from zm_schema.models import WorkflowV1, after_keys
 from zm_schema.uniques import Rule, fingerprint, rules_for
+from zm_schema.versioning import upgrade
 
 _log = logging.getLogger(__name__)
 
@@ -58,7 +61,10 @@ BATCH = 20
 MAX_ERRORS = 200
 """Failed rows' messages an import keeps."""
 FIELD_TYPES = {"text", "textarea", "number", "currency", "percent", "date", "select", "yes_no"}
-"""The field types a sheet column can fill; others (people, documents, lists) are left out."""
+"""The field types a sheet column can fill; others (documents, lists) are left out."""
+PERSON = "user"
+"""A sheet column can fill it too, with names or emails (issue 530), but no start form requires it
+of a row: only a step still to come that it would leave with nobody does (`refuse_unheld`)."""
 PEOPLE_FIELDS = {
     "name": "Name",
     "email": "Email",
@@ -316,7 +322,7 @@ def case_fields(workflow: Mapping[str, Any], required: Iterable[str] = ()) -> li
     return [
         ImportField(key=k, label=f.get("label", k), type=f["type"], required=k in must)
         for k, f in workflow.get("fields", {}).items()
-        if f.get("type") in FIELD_TYPES
+        if f.get("type") in FIELD_TYPES | {PERSON}
     ]
 
 
@@ -442,6 +448,28 @@ def _value(
     return sheets.convert("number" if kind == "percent" else kind, cell)
 
 
+def _people(
+    f: Mapping[str, Any], cell: sheets.Cell, listed: Mapping[str, tasks.Candidate]
+) -> tuple[Any, str | None]:
+    """A cell's email or name (several, split by commas, when the field takes several) as the ids
+    of people the field may pick (`listed`), or the problem."""
+    said = sheets.as_text(cell)
+    ids = []
+    for one in re.split(r"[,;\n]", said) if f.get("multiple") else [said]:
+        if not (who := one.strip().lower()):
+            continue
+        found = [c.id for c in listed.values() if who == c.email.lower()]
+        found = found or [c.id for c in listed.values() if who == c.name.strip().lower()]
+        if len(found) > 1:
+            return None, f"{len(found)} people are named {one.strip()!r}: write their email"
+        if not found:
+            return None, f"{one.strip()!r} isn't someone {f.get('label')} may name"
+        ids += found
+    if not ids:
+        return None, None
+    return list(dict.fromkeys(ids)) if f.get("multiple") else ids[0], None
+
+
 def ref_of(row: Mapping[str, Any], id_column: str | None) -> str | None:
     """The row's ID in the sheet."""
     return sheets.as_text(row.get(id_column or "")) or None
@@ -493,15 +521,31 @@ def plan_cases(
     rows: list[Mapping[str, sheets.Cell]],
     existing: set[str],
     required: Iterable[str] = (),
+    people: Sequence[tasks.Active] = (),
 ) -> list[Planned]:
     """What each row becomes; nothing is written. `existing`: the flow's imported refs;
-    `required`: the fields a row can't come in without (`start_required`)."""
+    `required`: the fields a row can't come in without (`start_required`); `people`: whom a
+    person column may name, each field by its own limits."""
     stages = flow_stages(workflow, flow_key)
     keys = [s["key"] for s in stages]
     flow = next(f for f in workflow["flows"] if f["key"] == flow_key)
     if errors := _mapping_errors(mapping, headers, stages, flow["case_label"].lower()):
         raise UnprocessableContent(errors[0])
     defs = workflow.get("fields", {})
+    whole = tasks.flat_flow(workflow, flow)
+    lists: dict[tuple[Any, ...], dict[str, tasks.Candidate]] = {}
+
+    def listed(key: str, values: Mapping[str, Any]) -> dict[str, tasks.Candidate]:
+        rule = defs[key].get("pick_from")
+        at = (key, *(values.get(r) for r in picks.region_fields(rule)))
+        if at not in lists:
+            lists[at] = tasks.pickable(whole, [key], people, {key: rule}, values)[key]
+        return lists[at]
+
+    # people last: whom a field may name can depend on the row's region
+    columns = sorted(
+        mapping.columns.items(), key=lambda c: defs.get(c[1], {}).get("type") == PERSON
+    )
     seen: dict[str, int] = {}
     out = []
     for i, row in enumerate(rows):
@@ -516,9 +560,17 @@ def plan_cases(
         else:
             seen[ref] = n
         bad = set()
-        for header, key in mapping.columns.items():
+        for header, key in columns:
             if key not in defs:
                 p.refuse("unknown_field", f"{header}: no field {key}")
+                continue
+            if defs[key].get("type") == PERSON:
+                value, problem = _people(defs[key], row.get(header), listed(key, p.values))
+                if problem:
+                    message = f"{header}: people it can't name"
+                    p.refuse("not_a_person", f"{header}: {problem}", message)
+                elif value is not None:
+                    p.values[key] = value
                 continue
             if defs[key].get("type") not in FIELD_TYPES:
                 p.refuse("unsupported_field", f"{header}: {key} can't be imported from a sheet")
@@ -592,6 +644,25 @@ def with_formulas(forms: Mapping[str, Mapping[str, Any]], planned: list[Planned]
         for form in computing:
             got = tasks.with_computed(form, p.values)
             p.values |= {k: v for k, v in got.items() if k not in p.values and v is not None}
+
+
+def placed_in(workflow: Mapping[str, Any], flow_key: str) -> Placed:
+    """Who would be missing from a case of the flow that starts part of the way (issue 530)."""
+    doc = upgrade(dict(workflow))  # a release before the current schema is stored as it was
+    return Placed(WorkflowV1.model_validate(doc, context={"structural_only": True}), flow_key)
+
+
+def refuse_unheld(workflow: Mapping[str, Any], placed: Placed, planned: Iterable[Planned]) -> None:
+    """Refuse each open row that is past the step filling a field (#530) which says who does or
+    approves a later step, and lacks it: that step would open for nobody."""
+    defs = workflow.get("fields", {})
+    for p in planned:
+        if p.plan.action != "import" or p.plan.outcome != "open":
+            continue
+        for key, steps in placed.without_holder(p.done, p.values).items():
+            label = defs.get(key, {}).get("label", key)
+            p.refuse("no_holder", f"No {label}: nobody would have {', '.join(steps)}")
+            p.plan.action = "refuse"
 
 
 def shared_values(
@@ -915,9 +986,9 @@ def _xlsx(book: Workbook) -> bytes:
 
 def template_sheet(release: ReleaseRow, flow: str | None, list_key: str | None) -> bytes:
     """An empty sheet that maps itself (issue 355). A flow's: ID, its start fields a sheet can
-    fill (by label), Status, and "<stage> done" per stage; a list's: its columns. A field with
-    options gets a drop-down of their labels, kept on a hidden Options sheet (an inline list
-    is limited to 255 characters)."""
+    fill and those that say who does a later step (by label), Status, and "<stage> done" per
+    stage; a list's: its columns. A field with options gets a drop-down of their labels, kept on
+    a hidden Options sheet (an inline list is limited to 255 characters)."""
     wf = release.workflow
     book = Workbook()
     sheet = book.active
@@ -928,7 +999,10 @@ def template_sheet(release: ReleaseRow, flow: str | None, list_key: str | None) 
             raise NotFound("No such flow")
         form = wf["forms"][found["start"]["form"]]
         keys = [c["field"] for s in form["sections"] for r in s["rows"] for c in r]
-        fields = [(k, wf["fields"][k]) for k in keys if wf["fields"][k]["type"] in FIELD_TYPES]
+        # and those a row past their step needs, so nobody's step is left without a person (#530)
+        keys += sorted(tasks.assignee_fields(found) - set(keys))
+        usable = FIELD_TYPES | {PERSON}
+        fields = [(k, wf["fields"][k]) for k in keys if wf["fields"][k]["type"] in usable]
         stages = list(done_headers(flow_stages(wf, flow)).values())
         taken = Counter(f.get("label", k).lower() for k, f in fields)
         taken.update(h.lower() for h in ["ID", "Status", *stages])
@@ -1075,8 +1149,11 @@ async def plan(
     if batch.kind == "cases":
         flow = str(batch.target)
         required = start_required(release, flow)
-        planned = plan_cases(wf, flow, mapping, batch.headers, batch.rows, existing, required)
+        named = any(wf["fields"].get(k, {}).get("type") == PERSON for k in mapping.columns.values())
+        who = await tasks.active_people(conn) if named else []
+        planned = plan_cases(wf, flow, mapping, batch.headers, batch.rows, existing, required, who)
         with_formulas(release.forms, planned[rows])
+        refuse_unheld(wf, placed_in(wf, flow), planned[rows])
         rule = {n for names in release.routing_vars.values() for n in names if n in wf["fields"]}
         rule |= {n.rpartition("_")[0] for n in rows_vars(tasks._flow(wf, str(batch.target)))}
         labels = {k: f.get("label", k) for k, f in wf["fields"].items()}
@@ -1134,6 +1211,9 @@ async def start_imported(
     if p.plan.outcome == "open":
         engine_values["case_status"] = "open"
         engine_values["stage"] = ", ".join(stage_names[k] for k in p.plan.stages)
+        ahead = [s for s in flow["stages"] if (s.get("via") or s["key"]) not in p.done]
+        # issue 256: as the submit of the person's field would set them; 422 with no manager
+        engine_values |= await tasks.field_managers(ctx, {**flow, "stages": ahead}, p.values)
     async with uniques.guard(ctx, flow_key, p.values, importer.id):  # #481
         pattern = flow["case_code"]["pattern"]
         code = tasks.case_code(pattern, await tasks._next_seq(ctx, tasks.counter_key(pattern)))
