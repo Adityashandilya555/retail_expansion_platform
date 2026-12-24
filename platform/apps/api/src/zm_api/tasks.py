@@ -710,7 +710,7 @@ def as_one_form(forms: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     with those a formula reads that no form has, which only a connector or an event fills."""
     props = {k: p for f in forms for k, p in f["schema"].get("properties", {}).items()}
     read = {x for p in props.values() for x in _reads(p)}
-    return {"schema": {"properties": dict.fromkeys(read, {}) | props}}
+    return {"schema": {"properties": {x: {} for x in read} | props}}
 
 
 def recomputed(
