@@ -212,3 +212,15 @@ def test_two_early_starts_that_open_a_later_stage_together_are_both_warned() -> 
     """Each alone leaves d closed: the other of its two stages still waits for a."""
     found = after(["b", "c"], a=[], b=["a"], c=["a"], d=["b", "c"])
     assert ["stage 'b' lets 'd'" in found[0], "stage 'c' lets 'd'" in found[1]] == [True, True]
+
+
+def test_the_advice_counts_on_no_stage_that_may_start_early_itself() -> None:
+    """b and c may both start early: a wait added to c alone holds nothing back from d, which c
+    opens however early it started."""
+    found = after(["b", "c"], a=[], b=["a"], c=["b"], d=["c"])
+    assert "stage 'b' lets 'c', 'd' open without waiting for 'a'" in found[0]
+    assert found[0].endswith("add 'a' to the `after` of 'c', 'd'")
+    # a may be done before x is: waiting for a is no wait for x
+    found = after(["a", "b"], x=[], a=["x"], b=["a"], c=["b"])
+    assert "stage 'b' lets 'c' open without waiting for 'x', 'a'" in found[1]
+    assert found[1].endswith("add 'x', 'a' to the `after` of 'c'")

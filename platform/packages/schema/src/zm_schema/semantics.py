@@ -3073,12 +3073,13 @@ def start_rule_warnings(doc: WorkflowV1) -> list[Error]:
                 if st.key not in before(k, set()):
                     continue
                 missed = held - before(k, early)
-                # waiting for the last of them is waiting for those before it too
-                last = missed.difference(*(before(m, early) for m in missed))
+                # waiting for the last of them is waiting for those before it too, unless it may
+                # start early itself
+                last = missed.difference(*(before(m, early) for m in missed - early))
                 if last:
                     too_soon.setdefault(tuple(x for x in after if x in last), []).append(k)
             for work, later in too_soon.items():
-                first = [k for k in later if not before(k, set()) & set(later)]
+                first = [k for k in later if not (before(k, early) - early) & set(later)]
                 msg = (
                     f"started early, stage '{st.key}' lets {_quoted(later)} open without waiting"
                     f" for {_quoted(work)}: if that is too soon, add {_quoted(work)} to the"
