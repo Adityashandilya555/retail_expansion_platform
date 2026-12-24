@@ -210,3 +210,27 @@ def test_a_step_is_not_overdue_on_its_due_day(monkeypatch: pytest.MonkeyPatch) -
         await op.aclose()
 
     asyncio.run(_case(workflow, f"{today:%Y-%m-%d}", check))
+
+
+def test_a_breach_at_a_date_kept_on_a_sunday_fires_on_that_sunday(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 515, `date_on_day_off: keep`: the breach and the due date are one moment."""
+    workflow = from_due("working", {"field": "inspection_date"})
+    workflow["org"]["calendar"] = {"weekly_off": ["sun"], "date_on_day_off": "keep"}
+    sla = workflow["flows"][0]["stages"][0]["tasks"][0]["sla"]
+    sla |= {"escalate": [], "on_breach": {"after": "PT0S", "do": "close_case"}}
+    _lookup(monkeypatch, workflow)
+    sunday = datetime(2028, 1, 9, 23, 59, tzinfo=IST)
+
+    async def check(rest: httpx.AsyncClient, task: dict[str, Any]) -> None:
+        op = OperatonClient(REST, auth=AUTH, client="test")
+        mine = {"processInstanceId": task["processInstanceId"], "timers": "true"}
+        ctx = SimpleNamespace(db=Db(), operaton=Mine(op, mine), client=SimpleNamespace(slug="p"))
+        assert await wd.follow_dates(ctx) == {}
+        await wd.adjust(ctx)
+        (breach,) = await op.all_jobs({**mine, "activityId": "check_breach"})
+        assert _at(task["due"]) == _at(breach["dueDate"]) == sunday
+        await op.aclose()
+
+    asyncio.run(_case(workflow, f"{sunday:%Y-%m-%d}", check))

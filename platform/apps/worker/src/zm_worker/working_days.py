@@ -187,6 +187,8 @@ def moment(
     start = opened if x.from_ == "created" else due
     if start is None:
         return None
+    if not duration_seconds(x.after or x.before or ""):  # right then, on a day off too
+        return start
     if sla.count == "working":
         if x.before is not None:
             return subtract(start, x.before, cal)

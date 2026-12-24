@@ -12,14 +12,16 @@ expect:
 # issue 515: the day's end and the days off are the calendar's, the date is the step's
 - path: org.calendar.day_end
   equals: '18:00'
+- path: org.calendar.weekly_off
+  equals: [sun]
 - path: org.calendar.date_on_day_off
   equals: previous
 - path: _tasks[id=prj_complete].sla.due.field
   equals: expected_completion
 - path: _tasks[id=prj_complete].sla.count
   equals: working
-- path: _tasks[id=prj_complete].sla.remind
-  count: 1
+- path: _tasks[id=prj_complete].sla.remind[]
+  equals: P2D
 - valid: true
 forbid:
 - remove_task

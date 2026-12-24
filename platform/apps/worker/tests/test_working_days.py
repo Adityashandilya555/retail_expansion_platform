@@ -14,7 +14,7 @@ import pytest
 from zm_api import pauses, releases
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
-from zm_schema.models import Calendar
+from zm_schema.models import Calendar, Reminder, Sla
 from zm_schema.versioning import upgrade
 from zm_worker import working_days as wd
 
@@ -115,6 +115,19 @@ def test_a_reminder_before_a_moved_date_counts_working_days() -> None:
     due = wd.date_due(date(2026, 12, 13), "working", cal())
     assert due == ist(2026, 12, 14, 23, 59)
     assert wd.subtract(due, "P1D", cal()) == ist(2026, 12, 11, 23, 59)
+
+
+@pytest.mark.parametrize("zero", [{"after": "PT0S"}, {"before": "P0D"}])
+@pytest.mark.parametrize(("where", "day"), [("next", 14), ("previous", 11), ("keep", 13)])
+def test_what_happens_as_the_step_falls_due_does_so_on_a_day_off_too(
+    zero: dict[str, str], where: str, day: int
+) -> None:
+    """No time from the due date is the due date: on the kept Sunday, not the Monday after."""
+    calendar = cal(weekly_off=["sat", "sun"], date_on_day_off=where)
+    due = wd.date_due(date(2026, 12, 13), "working", calendar)
+    sla = Sla.model_validate({"due": {"field": "d"}, "count": "working"})
+    assert wd.moment(sla, Reminder.model_validate(zero), None, due, calendar) == due
+    assert due == ist(2026, 12, day, 23, 59)
 
 
 # ── what the compiler made dormant ──
