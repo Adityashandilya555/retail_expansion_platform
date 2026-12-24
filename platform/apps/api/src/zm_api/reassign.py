@@ -29,8 +29,9 @@ take and release a step, with exceptions per stage or step, issue 501), by defau
 stage's department above the step's level, with a reason. Whoever a list names may also hand the
 step to themselves, for that step only. It covers any open step of the department, not
 only one assigned from a field: a group's or role's step goes to a person who could do it
-(`set_assignee`), or back to its group (`set_assignee(null)`). Takes, releases and a leaver's
-steps are recorded in the same table (`kind`).
+(`set_assignee`), or back to its group (`set_assignee(null)`). So does a field's step with a
+`fallback` when the field was empty: the fallback's group has it (issue 488). Takes, releases and
+a leaver's steps are recorded in the same table (`kind`).
 """
 
 import logging
@@ -57,6 +58,7 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_schema import approvals as policy
+from zm_schema import group_id, role_group
 
 _log = logging.getLogger(__name__)
 NO_GROUP = "This step is assigned from a person field, so it has no group"
@@ -72,6 +74,11 @@ def assigned_from(flow: Mapping[str, Any], task_def_key: str) -> str | None:
         if t["id"] == task_def_key:
             return t["performer"].get("from_field")
     return None
+
+
+def _group(to: Mapping[str, Any]) -> str:
+    """The candidate group of a `fallback`, as the compiler names it."""
+    return role_group(to["role"]) if "role" in to else group_id(to["department"], to["level"])
 
 
 def field_departments(
@@ -399,6 +406,14 @@ async def reassignable(
     stage = tasks.stage_of(workflow, key) or {}
     # separation of duties (#217): whoever may not approve the step is not offered it
     barred = {str(u) for u in await tasks.barred_approvers(ctx, view)}
+    if (
+        field is not None and field in view.hidden
+    ):  # who holds it is that field's value (this release's rules or the active one's)
+        raise Forbidden("You can't see who this step is for, so you can't reassign it")
+    if field is not None and (back := step_settings(flow, key)["performer"].get("fallback")):
+        # the field was empty, so its fallback's group has the step (issue 488)
+        if _group(back) in await groups_of(ctx, task_id):
+            field = None
     if field is None:
         names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
         department = stage.get("department")
@@ -407,10 +422,6 @@ async def reassignable(
         return Reassignable(
             view, None, tasks.Pickable(names.get(department or "", department), able), taking
         )
-    if (
-        field in view.hidden
-    ):  # who holds it is that field's value (this release's rules or the active one's)
-        raise Forbidden("You can't see who this step is for, so you can't reassign it")
     # by the field's own limit (issue 508): the step goes to whom the field could have named
     limit = workflow.get("fields", {}).get(field, {}).get("pick_from")
     rule = {"x-zm-pick-from": limit} if limit else {}

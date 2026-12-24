@@ -86,6 +86,7 @@ def test_terminal_outcomes_and_routes_in_stage(minimal: dict[str, Any]) -> None:
             "when": {"field": "monthly_rent", "op": "gt", "value": 0},
             "to": "bd_qualify",
             "label": "Again",
+            "outcome": "end",
         }
     ]
     assert validate(minimal) == []
@@ -610,8 +611,9 @@ def _levelled(minimal: dict[str, Any]) -> dict[str, Any]:
     """bd_qualify done by bd L1; bd has levels 1 and 2; one date and one user field."""
     minimal["org"]["departments"][0]["levels"].append({"n": 2, "name": "BD Manager"})
     minimal["fields"]["visit"] = {"type": "date", "label": "Visit"}
-    minimal["fields"]["owner"] = {"type": "user", "label": "Owner"}
-    minimal["forms"]["site_start"]["sections"][0]["rows"].append([{"field": "visit"}])
+    minimal["fields"]["owner"] = {"type": "user", "label": "Owner", "required": True}
+    rows = minimal["forms"]["site_start"]["sections"][0]["rows"]
+    rows += [[{"field": "owner"}], [{"field": "visit"}]]
     _task(minimal)["performer"] = {"department": "bd", "level": 1}
     return minimal
 
@@ -887,6 +889,46 @@ def test_working_day_sla_and_the_calendar(minimal: dict[str, Any]) -> None:
     }
     minimal["org"]["calendar"] = {"region_field": "state"}
     assert validate(minimal) == []
+
+
+# --- issue 496: a route after a decision button -------------------------------------------------
+
+
+def _decision(doc: dict[str, Any], *routes: dict[str, Any]) -> list[tuple[str, str]]:
+    """The errors of a task with buttons Approve and Reject and these routes."""
+    t = doc["flows"][0]["stages"][0]["tasks"][0]
+    t["outcomes"] = [
+        {"id": "approve", "label": "Approve"},
+        {"id": "reject", "label": "Reject", "to": "@close"},
+    ]
+    big = {"field": "monthly_rent", "op": "gt", "value": 1000000}
+    t["route"] = [{"when": big, "to": "bd_qualify", "label": "Big", **r} for r in routes]
+    return [(e.path, e.message) for e in validate(doc)]
+
+
+def test_a_route_beside_decision_buttons_names_the_button_it_follows(
+    minimal: dict[str, Any],
+) -> None:
+    assert _decision(minimal, {"outcome": "approve"}, {"outcome": "reject"}) == []
+    [(path, message)] = _decision(minimal, {"outcome": "approve"}, {})
+    assert path == "flows[0].stages[0].tasks[0].route[1]"
+    assert "decision buttons" in message and "`outcome`" in message
+    assert "approve, reject" in message  # what to put there
+
+
+def test_a_route_naming_a_button_the_task_lacks_is_refused(minimal: dict[str, Any]) -> None:
+    at = "flows[0].stages[0].tasks[0].route[0].outcome"
+    assert _decision(minimal, {"outcome": "maybe"}) == [
+        (at, "'maybe' is not an outcome of this task")
+    ]
+    del minimal["flows"][0]["stages"][0]["tasks"][0]["outcomes"]
+    assert [e.path for e in validate(minimal)] == [at]
+
+
+def test_a_live_release_with_an_unscoped_route_still_loads(minimal: dict[str, Any]) -> None:
+    """It ran with that route ignored: the deploy gate (`rules=False`) doesn't stop it now."""
+    _decision(minimal, {})
+    assert validate(minimal, rules=False) == []
 
 
 # ── issue 514: SLA times count from the due date ──

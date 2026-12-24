@@ -570,6 +570,17 @@ def test_a_rule_on_a_lists_total_and_an_outcome_follows_the_renames() -> None:
     assert step["route"] == [{"when": want, "to": "p_a", "label": "x"}]
 
 
+def test_a_steps_fallback_brings_its_role_along() -> None:
+    """Issue 488."""
+    source = _capex()
+    source["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+    first = source["flows"][0]["stages"][0]
+    first["tasks"][1]["performer"] = {"from_field": "owner", "fallback": {"role": "cfo"}}
+    need = fragments._Needs(source)
+    need.stage(first)
+    assert "cfo" in need.roles
+
+
 def test_an_imported_flow_keeps_its_unique_rules_on_its_renamed_fields(
     held: SimpleNamespace,  # noqa: F811
 ) -> None:

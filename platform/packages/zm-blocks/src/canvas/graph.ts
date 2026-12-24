@@ -1,6 +1,6 @@
 // workflow.json → what the canvas draws, and what differs between two versions. No React here.
 
-export type Performer = { department?: string; level?: number; or_above?: boolean; initiator?: boolean; role?: string; from_field?: string; people_from_field?: string };
+export type Performer = { department?: string; level?: number; or_above?: boolean; initiator?: boolean; role?: string; from_field?: string; people_from_field?: string; fallback?: { department?: string; level?: number; role?: string } | null };
 type Approver = { department?: string; level?: number; or_above?: boolean; region_from?: string; relative?: string; up?: number; from_field?: string; manager_of?: string; rule?: string; role?: string };
 type Outcome = { id: string; label: string; to?: string; comment_required?: boolean };
 type Jump = { to: string };
@@ -11,7 +11,7 @@ export type Step = {
   form?: string;
   show?: string[];
   outcomes?: Outcome[];
-  route?: { to: string; label: string }[];
+  route?: { to: string; label: string; outcome?: string | null }[];
   approval?: { chain: { approver: Approver }[]; send_back_to?: string | string[] | null; on_reject?: string | Jump };
   sla?: { due?: string | { field: string } };
   skip_if?: unknown;
@@ -104,6 +104,7 @@ export function who(wf: Workflow, p?: Performer): string {
   if (!p) return "The system";
   if (p.initiator) return "Whoever started it";
   if (p.role) return roleName(wf, p.role);
+  if (p.fallback) return `${who(wf, { ...p, fallback: null })}, or ${who(wf, p.fallback)} if it is empty`;
   if (p.from_field) return `The person in “${fieldName(wf, p.from_field)}”`;
   if (p.people_from_field) return `Everyone in “${fieldName(wf, p.people_from_field)}”`;
   return levelName(wf, p) + (p.or_above ? " or above" : "");
@@ -140,7 +141,10 @@ function jumps(s: Step): { to: string; label: string }[] {
   const back = s.approval?.send_back_to;
   return [
     ...(s.outcomes ?? []).flatMap((o) => (o.to ? [{ to: o.to, label: o.label }] : [])),
-    ...(s.route ?? []),
+    ...(s.route ?? []).map((r) => {
+      const button = s.outcomes?.find((o) => o.id === r.outcome); // it is tried once this button is chosen
+      return { to: r.to, label: button ? `${button.label}, ${r.label}` : r.label };
+    }),
     ...(back ? [back].flat() : []).map((id) => ({ to: id, label: "Send back" })),
     ...to(s.approval?.on_reject, "Reject"),
     ...to(s.wait?.on_timeout, "No answer in time"),

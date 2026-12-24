@@ -1133,6 +1133,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ],
     ),
     ("load_template", {"template": "qsr"}, lambda d: d == qsr(), True),  # the draft is untouched
+    (
+        "set_missing_values_check",  # issue 488; last: later edits would add errors
+        {"level": "error"},
+        lambda d: d["checks"]["missing_values"],
+        "error",
+    ),
 ]
 
 # where list_blocks places some blocks (#94's two): by layout, as `allowed_blocks` does
@@ -4672,6 +4678,92 @@ def test_validate_draft_warns_of_a_watch_no_stage_can_set_off(held: SimpleNamesp
     assert warning["path"].endswith("watch[0].when")
 
 
+def _named(performer: Doc) -> Doc:
+    return {"task_id": "design_recce", "performer": performer}
+
+
+def test_a_person_field_that_may_be_empty_needs_a_fallback(held: SimpleNamespace) -> None:
+    """Issue 488: refused without one, whichever edit empties the field; with one, kept by the
+    tool that can't say it."""
+    field = held.doc["fields"]["design_exec"]
+    assert field["required"]
+    field["required"] = False  # an old draft: its own problem doesn't block another edit
+    found = call(held, "validate_draft", {})
+    messages = [e["message"] for e in found["errors"]]
+    assert found["ok"] is False and len(messages) >= 2
+    assert all("'design_exec', which may be empty: it is optional in" in m for m in messages)
+    assert call(held, "set_show", sent("set_show", {"task_id": "design_recce", "show": []}))["ok"]
+
+    steps = [
+        t["id"]
+        for s in held.doc["flows"][0]["stages"]
+        for t in s["tasks"]
+        if t.get("performer", {}).get("from_field") == "design_exec"
+    ]
+    fallback = {"from_field": "design_exec", "fallback": {"department": "design", "level": 2}}
+    for sid in steps:
+        args = {"task_id": sid, "performer": fallback}
+        assert call(held, "set_performer", sent("set_performer", args))["ok"], sid
+    assert task(held.doc, "design_recce")["performer"] == fallback
+    assert call(held, "validate_draft", {})["ok"]
+
+    bare = {"from_field": "design_exec"}
+    refused = call(held, "set_performer", sent("set_performer", _named(bare)))
+    assert refused["ok"] is False and "fallback" in refused["errors"][0]["message"]
+    was = task(held.doc, "design_recce")
+    again = {k: was.get(k) for k in ("name", "form")} | {"show": [], **_named(bare)}
+    assert call(held, "update_task", sent("update_task", again))["ok"]
+    assert task(held.doc, "design_recce")["performer"] == fallback
+
+
+@pytest.mark.parametrize(
+    "to",
+    [
+        {"department": "design", "level": 2, "or_above": False},
+        {"initiator": True},
+        {"role": "cfo"},
+        {"from_field": "pe_exec"},
+    ],
+)
+@pytest.mark.parametrize("was", ["from_field", "people_from_field"])
+def test_a_new_performer_replaces_one_with_a_fallback(
+    held: SimpleNamespace, was: str, to: Doc
+) -> None:
+    held.doc["org"].setdefault("roles", []).append({"key": "cfo", "name": "CFO"})
+    held.doc["fields"]["pe_exec"]["required"] = True
+    t = task(held.doc, "design_recce")
+    t["performer"] = {was: "design_exec", "fallback": {"department": "design", "level": 2}}
+    changes = {"task_id": "design_recce", "name": t["name"], "form": None, "show": []}
+    a = tools.TaskChanges.model_validate(sent("update_task", changes | {"performer": to}))
+    after = jsonpatch.apply_patch(held.doc, tools.update_task(held.doc, a))
+    assert task(after, "design_recce")["performer"] == to
+
+
+def test_validate_draft_names_a_value_that_may_be_missing_and_its_path(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 488: a rule reads what a skipped step fills; the setting makes it an error."""
+
+    def missing(found: list[Doc]) -> list[str]:
+        return [w["message"] for w in found if ", which may be empty" in w["message"]]
+
+    before = missing(call(held, "validate_draft", {})["warnings"])
+    big = {"field": "carpet_area", "op": "gt", "value": 5000}
+    held.doc["fields"]["bud_civil"]["required"] = True
+    task(held.doc, "pe_fill")["skip_if"] = big
+    task(held.doc, "prj_expected_review")["skip_if"] = CIVIL_HIGH
+    new = [m for m in missing(call(held, "validate_draft", {})["warnings"]) if m not in before]
+    want = "the skip rule of step 'prj_expected_review' reads 'bud_civil'"
+    assert any(m.startswith(want) and "step 'pe_fill' is skipped" in m for m in new), new
+
+    # the owner may turn it on before every one is settled: Publish then refuses the draft
+    level = sent("set_missing_values_check", {"level": "error"})
+    assert call(held, "set_missing_values_check", level)["ok"]
+    found = call(held, "validate_draft", {})
+    assert found["ok"] is False and missing(found["errors"])
+    assert set(new) <= {e.message for e in drafts.validate(held.doc)}
+
+
 def test_remove_stage_takes_its_own_watch_step_along(held: SimpleNamespace) -> None:
     """Issue 249: a stage's watch step is one of its tasks, not one elsewhere."""
     _watching(held.doc)
@@ -4945,11 +5037,30 @@ def test_set_skip_if_takes_a_total_is_checked_and_clears(held: SimpleNamespace) 
     assert "skip_if" not in task(held.doc, "nso_comms")
 
 
-def test_routes_and_decision_buttons_never_share_a_task(held: SimpleNamespace) -> None:
-    """The compiler follows a task's outcomes and ignores its routes: neither tool sets both."""
-    route = {"when": BIG, "to": "legal_agreement", "label": "x"}
-    said = refused(held, "set_routes", {"task_id": "legal_dd_verdict", "routes": [route]})
-    assert "decision buttons" in said and "set_outcomes" in said
+def test_a_route_on_a_task_with_decision_buttons_names_its_button(held: SimpleNamespace) -> None:
+    """Issue 496: a route follows one button; neither tool leaves one that follows none."""
+    route = {"when": BIG, "to": "legal_change_request", "label": "x"}
+    verdict = {"task_id": "legal_dd_verdict"}
+    for bad in (route, {**route, "outcome": None}, {**route, "outcome": "maybe"}):
+        said = refused(held, "set_routes", {**verdict, "routes": [bad]})
+        assert "decision buttons" in said and "`outcome`" in said and "positive, negative" in said
+    scoped = {**route, "outcome": "positive"}
+    done = call(held, "set_routes", sent("set_routes", {**verdict, "routes": [scoped]}))
+    assert done["ok"], done
+    assert task(held.doc, "legal_dd_verdict")["route"] == [scoped]
+    said = tools.sandbox.explain(held.doc, "store_launch")
+    assert "[Positive] if " in said and "[Positive] otherwise goes to Save agreement" in said
+    assert "[Negative] goes to" in said
+    # a button a route follows can't go, another can
+    keep = {"label": "V", "to": None, "comment_required": False}
+    gone = {**verdict, "outcomes": [{"id": "negative", **keep}]}
+    assert "none of these buttons" in refused(held, "set_outcomes", gone)
+    assert "none of these buttons" in refused(held, "set_outcomes", {**verdict, "outcomes": []})
+    left = {**verdict, "outcomes": [{"id": "positive", **keep}]}
+    assert call(held, "set_outcomes", sent("set_outcomes", left))["ok"]
+
+    said = refused(held, "set_routes", {"task_id": "legal_licensing", "routes": [scoped]})
+    assert "no decision buttons" in said and "set_outcomes" in said
     button = {"id": "ok", "label": "OK", "to": None, "comment_required": False}
     said = refused(held, "set_outcomes", {"task_id": "legal_licensing", "outcomes": [button]})
     assert "has routes" in said and "set_routes" in said
@@ -5676,6 +5787,7 @@ def test_a_passed_check_is_shown_with_its_reason_and_no_tool_passes_one(
     assert {name for name in tools.TOOLS if "check" in name} == {
         "check_publish",
         "set_matrix_check",  # tunes the draft's matrix advice; a client's `stop` ignores it
+        "set_missing_values_check",  # whether a value that may be missing stops Publish (#488)
     }
 
 

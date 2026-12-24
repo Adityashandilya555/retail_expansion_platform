@@ -385,3 +385,34 @@ def test_a_watch_or_cleanup_step_never_reached_is_not_rechecked() -> None:
     cleaned = facts(marks={"finance": "done"}, done={"c_one": [AT]})
     found = recheck.recheck(rules["c_two"], cleaned)
     assert found == recheck.Recheck("skip_if", "c_two", "finance", "Skipped", "Runs")
+
+
+def test_only_the_chosen_buttons_routes_are_rechecked() -> None:
+    """Issue 496: Positive goes to Save agreement, or by rule to the change request."""
+
+    def doc(amount: int) -> dict[str, Any]:
+        out = v1()
+        [verdict] = [t for t in stage(out, "legal")["tasks"] if t.get("id") == "legal_dd_verdict"]
+        verdict["route"] = [
+            {
+                "when": above(amount),
+                "to": "legal_change_request",
+                "label": "Costly",
+                "outcome": "positive",
+            }
+        ]
+        return out
+
+    def said(outcome: str | None, went_to: str, was: int, now: int) -> recheck.Recheck | None:
+        [rule] = recheck.changed_rules(doc(was), doc(now), FLOW)
+        picked = {} if outcome is None else {"legal_dd_verdict_outcome": outcome}
+        done = {"legal_dd_verdict": [T0], went_to: [T1]}
+        return recheck.recheck(rule, facts(values={"ca_amount": 1_200_000, **picked}, done=done))
+
+    high, low = 1_500_000, 1_000_000
+    found = said("positive", "legal_agreement", high, low)
+    assert found is not None and (found.was, found.now) == ("Positive", "Costly")
+    found = said("positive", "legal_change_request", low, high)
+    assert found is not None and (found.was, found.now) == ("Costly", "Positive")
+    assert said("negative", "legal_change_request", low, high) is None
+    assert said(None, "legal_agreement", high, low) is None

@@ -598,8 +598,8 @@ export interface Start {
    * @minItems 1
    */
   performers: [
-    LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer,
-    ...(LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer)[]
+    LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer,
+    ...(LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer)[]
   ];
   form: string;
 }
@@ -617,23 +617,35 @@ export interface InitiatorPerformer {
    */
   initiator: true;
 }
-export interface FieldPerformer {
+/**
+ * A step's `{from_field}`, with who does it when the field is empty (issue 488).
+ */
+export interface FieldAssignee {
   /**
    * A `user`-type field filled earlier in the case.
    */
   from_field: string;
-}
-export interface PeopleFromFieldPerformer {
   /**
-   * A `user` field with `multiple: true`: each person named in it may take the task (#250).
+   * Needed where some way to the step leaves the field empty; null: the field is always
+   * filled by then.
    */
-  people_from_field: string;
+  fallback?: DeptLevel | RolePerformer | null;
 }
 export interface RolePerformer {
   /**
    * A role of org.roles: whoever holds it when the task is created.
    */
   role: string;
+}
+export interface PeopleFromFieldPerformer {
+  /**
+   * A `user` field with `multiple: true`: each person named in it may take the task (#250).
+   */
+  people_from_field: string;
+  /**
+   * Who gets the step when the field is empty (issue 488), as `FieldAssignee.fallback`.
+   */
+  fallback?: DeptLevel | RolePerformer | null;
 }
 export interface Stage {
   key: string;
@@ -768,7 +780,7 @@ export interface StepRef {
 export interface Task {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer;
+  performer: LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.
@@ -1037,6 +1049,12 @@ export interface Escalation {
    */
   action?: "add" | "reassign";
 }
+export interface FieldPerformer {
+  /**
+   * A `user`-type field filled earlier in the case.
+   */
+  from_field: string;
+}
 export interface Breach {
   /**
    * How long after `from`; `PT0S`: right then.
@@ -1082,6 +1100,12 @@ export interface Route {
     | LegacyRule;
   to: string;
   label: string;
+  /**
+   * The decision button this route follows (issue 496): once it is chosen, its routes are tried
+   * in order, and when none holds the case goes where the button leads. Required on a task with
+   * `outcomes`, not allowed on one without.
+   */
+  outcome?: string | null;
 }
 export interface PriorityRule {
   when:
@@ -1716,7 +1740,7 @@ export interface Broadcast {
 export interface Task1 {
   id: string;
   name: string;
-  performer: LevelPerformer | InitiatorPerformer | FieldPerformer | PeopleFromFieldPerformer | RolePerformer;
+  performer: LevelPerformer | InitiatorPerformer | FieldAssignee | PeopleFromFieldPerformer | RolePerformer;
   form?: string | null;
   /**
    * Read-only fields from earlier steps shown on this task.
@@ -2717,6 +2741,11 @@ export interface BriefSeat {
  */
 export interface Checks {
   condition_matrix?: MatrixCheck;
+  /**
+   * Issue 488: a rule or `show` that reads a field some way to it leaves empty. `error`: the
+   * draft can't be published until it is settled. Who does or approves a step always is one.
+   */
+  missing_values?: "warning" | "error";
 }
 /**
  * When a group of conditions counts as a matrix a rule table should hold (#388).
