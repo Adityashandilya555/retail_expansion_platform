@@ -8,7 +8,7 @@ import pytest
 from zm_schema import WorkflowV1, validate
 
 DRAFT: dict[str, Any] = {
-    "schema_version": 8,
+    "schema_version": 9,
     "org": {
         "departments": [
             {"key": "bd", "name": "BD", "levels": [{"n": 1, "name": "Exec"}]},
@@ -155,3 +155,82 @@ def test_a_sub_flows_stage_waits_for_whole_stages() -> None:
     doc["subflows"]["ops"]["stages"][0]["after"] = []
     doc["flows"][0]["stages"] = [stages[0], {"use": "ops", "key": "ops_use", "after": ["bd"]}]
     assert any("a sub-flow's stages wait for whole stages" in e for e in errors(doc))
+
+
+# --- #546: what a trigger needs, and what happens when it can't have it --------------------------
+
+SKIP = {"field": "site_name", "op": "is_set"}
+STEP = {"stage": "legal", "step": "sign_loi"}
+
+
+def unanswered(doc: dict[str, Any]) -> list[str]:
+    found = errors(doc)
+    assert all("set `if_not_met` on stage" in e for e in found), found
+    return [e.split(":")[0] for e in found]
+
+
+def test_a_trigger_that_can_be_skipped_needs_an_answer_that_names_both_steps() -> None:
+    doc = draft()
+    legal = doc["flows"][0]["stages"][1]
+    legal["tasks"][0]["skip_if"] = SKIP
+    [said] = errors(doc)
+    assert said.startswith("flows[0].stages[2].after[0]: 'Build' (stage 'fitout')")
+    assert "step 'Sign LOI' of stage 'legal'" in said and "if_not_met" in said
+    for answer in ("skip", "start", "wait", {"reason": "No LOI"}):
+        fitout(doc)["if_not_met"] = answer
+        assert errors(doc) == [], answer
+    del fitout(doc)["if_not_met"]
+    fitout(doc)["after"] = [STEP | {"needs": "ended"}]
+    assert errors(doc) == []
+
+
+def test_every_way_a_trigger_fails_needs_an_answer() -> None:
+    at = "flows[0].stages[2].after[0]"
+    ends = {"chain": [{"approver": {"department": "legal", "level": 1}}], "allow_self": True}
+
+    def says(change: Any, after: Any = STEP) -> list[str]:
+        doc = draft()
+        stages = doc["flows"][0]["stages"]
+        change(stages[1])
+        fitout(doc)["after"] = [after]
+        return unanswered(doc)
+
+    def reject(how: Any) -> Any:
+        return lambda s: s["tasks"][0].update(approval=ends | {"on_reject": how}, outcomes=[])
+
+    def skip_last(stage: dict[str, Any]) -> None:
+        stage["tasks"][1]["skip_if"] = SKIP
+
+    assert says(lambda s: None) == []
+    assert says(reject("end_stage")) == [at] == says(reject("end_stage"), "legal")
+    assert says(reject("reject_case")) == []  # the case is over: nothing waits
+    assert says(reject({"to": "sign_loi"})) == []  # redone until it is approved
+    assert says(lambda s: s.update(run_if=SKIP)) == [at]
+    assert says(lambda s: s.update(run_if=SKIP), "legal") == [at]
+    assert says(skip_last) == [] == says(skip_last, "legal")  # a skipped step ends no stage
+    assert says(lambda s: None, STEP | {"outcome": "signed"}) == []  # Redo comes back to it
+
+
+def test_a_stage_that_is_skipped_for_its_trigger_can_fail_the_next_one() -> None:
+    doc = draft()
+    stages = doc["flows"][0]["stages"]
+    stages[1]["tasks"][0]["skip_if"] = SKIP
+    fitout(doc)["if_not_met"] = "skip"
+    last = {"id": "open", "name": "Open", "performer": {"department": "proj", "level": 1}}
+    stages.append({"key": "launch_day", "name": "Launch", "department": "proj",
+                   "after": ["fitout"], "tasks": [last]})  # fmt: skip
+    assert unanswered(doc) == ["flows[0].stages[3].after[0]"]
+    fitout(doc)["if_not_met"] = "start"
+    assert errors(doc) == []
+
+
+def test_the_status_a_failed_trigger_sets_is_one_of_the_flows() -> None:
+    doc = draft()
+    doc["flows"][0]["stages"][1]["tasks"][0]["skip_if"] = SKIP
+    fitout(doc)["if_not_met"] = {"reason": "No LOI", "sets_status": "dropped"}
+    assert any("if_not_met.sets_status" in e for e in errors(doc))
+    doc["flows"][0]["statuses"] = [
+        {"key": "open", "label": "Open", "tone": "neutral", "initial": True},
+        {"key": "dropped", "label": "Dropped", "tone": "danger"},
+    ]
+    assert not any("sets_status" in e for e in errors(doc)), errors(doc)

@@ -25,7 +25,7 @@ def step(task_id: str, **more: Any) -> dict[str, Any]:
 def legal(*items: dict[str, Any]) -> ET.Element:
     """The legal stage's process, its tasks being `items`."""
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 8
+    data["schema_version"] = 9
     data["flows"][0]["stages"][1]["tasks"] = list(items)
     xml = compile(doc(data), "t").bpmn["zm_t__store_launch__legal.bpmn"]
     return ET.fromstring(xml)

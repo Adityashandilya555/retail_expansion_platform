@@ -23,6 +23,7 @@ from zm_schema.models import (
     Approval,
     Flow,
     IntegrationStep,
+    NotMetReject,
     RejectTo,
     RuleStep,
     Stage,
@@ -32,6 +33,7 @@ from zm_schema.models import (
     TimeoutTo,
     WaitStep,
     WorkflowV1,
+    after_key,
 )
 from zm_schema.reach import CLOSE, END, Guard, Node, _Graph, _Sets, _walk
 from zm_schema.subflows import flat_stage_models
@@ -411,7 +413,7 @@ class _Around:
                 source = self.graphs[entry.stage].steps[entry.step]
                 label = next((o.label for o in _buttons(source) if o.id == entry.outcome), None)
                 parts.append(_Before(source, self.stages[entry.stage], alone=True, outcome=label))
-            elif (way := self._way(self.stages[entry], END, None, set())) is not None:
+            elif (way := self._way(self.stages[after_key(entry)], END, None, set())) is not None:
                 parts.append(way)
         return _Way(tuple(parts), every=True) if parts else None
 
@@ -517,21 +519,36 @@ class _Around:
             starts += f" once '{b.stage.name}' ends"
         if b.stage is not stage and stage.run_if is not None:
             starts += f", if the rule of '{stage.name}' holds"
+        # issue 546: what the waiting stage's `if_not_met` does, once the trigger can't be met
+        late = f"{name} waits until '{b.stage.name}' ends"
+        fails = starts
+        entry = next((a for a in stage.after if after_key(a) == b.stage.key), None)
+        if b.stage is not stage and (isinstance(entry, str) or (entry and entry.needs != "ended")):
+            match stage.if_not_met:
+                case "skip":
+                    fails = f"'{stage.name}' is skipped"
+                case "wait" | None:
+                    fails = f"{name} doesn't start by itself: someone has to start it"
+                case NotMetReject():
+                    fails = f'the case is rejected ("{stage.if_not_met.reason}")'
+            if fails != starts:
+                late = f"once '{b.stage.name}' ends {fails}"
+        if b.alone:  # a step skipped in a stage waited for as a whole is done with
+            starts = fails if fails == starts else late
         if not isinstance(b.step, Task):
             return f"skipped, {starts}; {self._by_itself(b.stage, b.step)[1]}"
         approval = b.step.approval
         more = "".join(f"; {c} and {name} never starts" for c in _closing(b.step))
         leaving = [] if b.outcome else self._leaving(b.stage, b.step)
         if b.alone and leaving:
-            more += f"; answered {_any([w for w, _ in leaving])}, {name} waits until"
-            more += f" '{b.stage.name}' ends"
+            more += f"; answered {_any([w for w, _ in leaving])}, {late}"
         elif b.stage is stage:
             for button, node in leaving:
                 lands = self._lands(stage, node)
                 if lands != f"goes to {name}":  # that starts it
                     more += f"; {button} {lands}" + (f" without {name}" if node == END else "")
         if b.outcome:
-            more = f"; answered otherwise, {name} waits until '{b.stage.name}' ends{more}"
+            more = f"; answered otherwise, {late}{more}"
         if approval is None or not approval.allow_reject:
             return f"skipped, {starts}{more or '; nobody can reject it'}"
         if approval.on_reject in ("reject_case", "close_case"):
@@ -542,7 +559,7 @@ class _Around:
         elif b.stage is stage:
             said = f"the stage ends without {name}"
         else:
-            said = starts
+            said = starts if b.alone else fails
         return f"skipped, {starts}; if it is rejected, {said}{more}"
 
 

@@ -3560,6 +3560,36 @@
       "title": "NavItem",
       "type": "object"
     },
+    "NotMetReject": {
+      "additionalProperties": false,
+      "description": "Reject the case when a trigger can no longer be met (issue 546).",
+      "properties": {
+        "reason": {
+          "description": "Why, as the case's people read it, e.g. \"Legal didn't clear the title\".",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sets_status": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A key of the flow's `statuses` the case then shows."
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "NotMetReject",
+      "type": "object"
+    },
     "NotOf": {
       "additionalProperties": false,
       "properties": {
@@ -5531,11 +5561,14 @@
         },
         "after": {
           "default": [],
-          "description": "Stage keys of the same flow that must finish first; several = parallel join. A `StepRef`\n(#409) waits only for one step of that stage.",
+          "description": "What must happen first, all of it. A stage key: that stage of the same flow completed\n(`{stage, needs: ended}`: it is over, however it went). A `StepRef` (#409) waits only for one\nstep of that stage.",
           "items": {
             "anyOf": [
               {
                 "type": "string"
+              },
+              {
+                "$ref": "#/$defs/StageRef"
               },
               {
                 "$ref": "#/$defs/StepRef"
@@ -5543,6 +5576,26 @@
             ]
           },
           "type": "array"
+        },
+        "if_not_met": {
+          "anyOf": [
+            {
+              "enum": [
+                "skip",
+                "start",
+                "wait"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/NotMetReject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was\nskipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is\nover or its trigger met; the stages after it follow their own triggers. `start`: it starts\nanyway. `wait`: it waits, on Needs attention, until someone starts it or the trigger is met\nafter all. `{reason, sets_status}`: the case is rejected. Required when a trigger can fail."
         },
         "tasks": {
           "description": "Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none.",
@@ -5673,6 +5726,30 @@
         "tasks"
       ],
       "title": "Stage",
+      "type": "object"
+    },
+    "StageRef": {
+      "additionalProperties": false,
+      "description": "A whole stage in another's `after`, saying what it needs (issue 546); its bare key is the\nsame as `needs: success`.",
+      "properties": {
+        "stage": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "needs": {
+          "default": "success",
+          "description": "`success`: the stage completed. `ended`: it is over, however it went (completed, rejected\nor skipped).",
+          "enum": [
+            "success",
+            "ended"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage"
+      ],
+      "title": "StageRef",
       "type": "object"
     },
     "StageRule": {
@@ -5985,7 +6062,7 @@
     },
     "StepRef": {
       "additionalProperties": false,
-      "description": "A milestone (#409): a step of another stage of the flow, in a stage's `after`. The stage\nstarts once the step has gone its normal way on (its approval chain passed); with `outcome`,\nonly when that outcome was chosen. Or once the step's stage has ended or was skipped: a\nskipped, rejected or closed step doesn't hold the stage up for good.",
+      "description": "A milestone (#409): a step of another stage of the flow, in a stage's `after`. The stage\nstarts once the step has gone its normal way on (its approval chain passed); with `outcome`,\nonly when that outcome was chosen. A step in a for-each: once every item's has. When that can\nno longer happen, the waiting stage's `if_not_met` says what does (issue 546).",
       "properties": {
         "stage": {
           "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
@@ -6006,6 +6083,15 @@
             }
           ],
           "default": null
+        },
+        "needs": {
+          "default": "success",
+          "description": "`ended`: the stage also starts once the step's stage is over without it: a skipped or\nrejected step holds nothing up.",
+          "enum": [
+            "success",
+            "ended"
+          ],
+          "type": "string"
         }
       },
       "required": [
@@ -6054,11 +6140,38 @@
         },
         "after": {
           "default": [],
-          "description": "Stage keys of the flow that must finish before the sub-flow starts.",
+          "description": "The stages of the flow that must complete before the sub-flow starts; as a stage's.",
           "items": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/StageRef"
+              }
+            ]
           },
           "type": "array"
+        },
+        "if_not_met": {
+          "anyOf": [
+            {
+              "enum": [
+                "skip",
+                "start",
+                "wait"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/NotMetReject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "As a stage's."
         }
       },
       "required": [
@@ -6729,10 +6842,10 @@
     }
   },
   "additionalProperties": false,
-  "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v7).",
+  "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v9).",
   "properties": {
     "schema_version": {
-      "const": 8,
+      "const": 9,
       "type": "integer"
     },
     "org": {

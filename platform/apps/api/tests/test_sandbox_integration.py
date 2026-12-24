@@ -147,7 +147,7 @@ def in_order() -> dict:
     legal = {"department": "legal", "level": 1, "or_above": True}
     visit = {"id": "visit", "name": "Visit", "performer": legal, "form": "visit"}
     return {
-        "schema_version": 8,
+        "schema_version": 9,
         "org": {
             "departments": [
                 {"key": d, "name": d.upper(), "levels": [{"n": 1, "name": "Exec"}]}

@@ -926,7 +926,7 @@ def test_a_live_release_with_an_unscoped_route_still_loads(minimal: dict[str, An
 
 
 def test_sla_times_count_from_due_unless_they_say_created(minimal: dict[str, Any]) -> None:
-    minimal["schema_version"] = 8
+    minimal["schema_version"] = 9
     base = "flows[0].stages[0].tasks[0].sla"
     sla = _task(minimal)["sla"] = {
         "due": "P5D",
@@ -954,7 +954,7 @@ def test_sla_times_count_from_due_unless_they_say_created(minimal: dict[str, Any
 
 
 def test_counting_from_due_needs_a_due(minimal: dict[str, Any]) -> None:
-    minimal["schema_version"] = 8
+    minimal["schema_version"] = 9
     base = "flows[0].stages[0].tasks[0].sla"
     sla = _task(minimal)["sla"] = {
         "remind": ["P1D"],

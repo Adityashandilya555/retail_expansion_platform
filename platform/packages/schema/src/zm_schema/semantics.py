@@ -65,6 +65,7 @@ from zm_schema.models import (
     LevelPerformer,
     ListSource,
     ManagerApprover,
+    NotMetReject,
     NotOf,
     OpensStep,
     Option,
@@ -90,6 +91,7 @@ from zm_schema.models import (
     SeesWhen,
     Sla,
     Stage,
+    StageRef,
     StageRule,
     StartCaseStep,
     StepRef,
@@ -103,6 +105,7 @@ from zm_schema.models import (
     WorkflowV1,
     after_key,
 )
+from zm_schema.reach import failing
 from zm_schema.subflows import flat_stage_models
 from zm_schema.uniques import UNIQUE_TYPES
 
@@ -1575,7 +1578,7 @@ def semantic_errors(
             err(join(at, "stage"), "a stage can't wait for a step of its own")
         elif target is None:
             err(join(at, "stage"), f"'{a.stage}' is not one of the flow's own stages")
-        elif a.stage in stage.after:
+        elif a.stage in {after_key(x) for x in stage.after if not isinstance(x, StepRef)}:
             err(at, f"stage '{a.stage}' is in `after` already: it waits for all of it")
         else:
             root = Place(())
@@ -1599,6 +1602,17 @@ def semantic_errors(
                         f"outcome '{a.outcome}' goes to '{out.to}', not on its normal way: wait"
                         " for the step it goes to, or for the stage",
                     )
+
+    def check_after(
+        entry: Stage | SubflowUse, sp: str, keys: list[str], label: str, statuses: set[str] | None
+    ) -> None:
+        """The whole stages an entry waits for, and the status its `if_not_met` sets."""
+        for ai, a in enumerate(entry.after):
+            if not isinstance(a, StepRef) and after_key(a) not in keys:
+                err(join(sp, "after", ai), f"unknown stage '{after_key(a)}' in {label}")
+        if isinstance(entry.if_not_met, NotMetReject):
+            check_text(entry.if_not_met.reason, join(sp, "if_not_met.reason"))
+            check_status(entry.if_not_met.sets_status, statuses, join(sp, "if_not_met.sets_status"))
 
     def check_start_rules(flow: Flow, fp: str, tasks: set[str]) -> None:
         """#394: a rule opens a broadcast's step, or a stage of the flow's own with an `after`
@@ -1630,7 +1644,9 @@ def semantic_errors(
                 elif [a for a in st.after if isinstance(a, StepRef)]:
                     err(at, f"stage '{st.key}' waits for a step (a milestone): it has a gate of"
                             " its own and can't start early")  # fmt: skip
-                elif bad := [a for a in st.after if not isinstance(stages.get(a), Stage)]:
+                elif bad := [
+                    k for k in map(after_key, st.after) if not isinstance(stages.get(k), Stage)
+                ]:
                     err(at, f"stage '{st.key}' runs after sub-flow {bad[0]!r}: it can't start"
                             " early")  # fmt: skip
                 elif [x for x in flow.start_rules[:ri] if x.opens == r.opens]:
@@ -1852,9 +1868,7 @@ def semantic_errors(
                             f"key in {label}",
                         )
                     seen_keys.add(inner.key)
-            for ai, a in enumerate(u.after):
-                if a not in keys:
-                    err(join(sp, "after", ai), f"unknown stage '{a}' in {label}")
+            check_after(u, sp, keys, label, status_keys)
         filled_by_stage: dict[str, set[str]] = {
             u.key: sub_filled.get(u.use, set()) for _, u in uses
         }
@@ -1866,9 +1880,7 @@ def semantic_errors(
             for ai, a in enumerate(stage.after):
                 if isinstance(a, StepRef):
                     check_step_ref(stage, a, join(sp, "after", ai), dict(own), flow)
-                elif a not in keys:
-                    err(join(sp, "after", ai), f"unknown stage '{a}' in {label}")
-
+            check_after(stage, sp, keys, label, status_keys)
             if stage.sets_status is not None:
                 check_status(stage.sets_status.start, status_keys, join(sp, "sets_status.start"))
                 check_status(stage.sets_status.end, status_keys, join(sp, "sets_status.end"))
@@ -2076,7 +2088,7 @@ def semantic_errors(
             for s in flow.stages
             if isinstance(s, Stage)
         }
-        order |= {u.key: set(u.after) & set(keys) for _, u in uses}
+        order |= {u.key: {after_key(a) for a in u.after} & set(keys) for _, u in uses}
         graph = fill_graph(flow.stages, order)
         pending = {k: set(v) for k, v in order.items()}
         while pending:
@@ -2972,6 +2984,10 @@ def semantic_errors(
                     f"a {types[fill.from_]} value can't fill the {target.type} field '{fill.to}'",
                 )
 
+    if known is None and not errs:  # the ways through a stage are read from a sound document
+        for path, entry, a in failing(doc):
+            err(path, _unanswered(doc, entry, a))
+
     for at, before in (known or {}).items():
         for use, outer in outside.items():
             if at.startswith(f"subflows.{use}."):
@@ -2991,6 +3007,26 @@ FILL_TARGETS: dict[str, set[str]] = {
     "user": {"user"},
 }
 """What a lookup's source value (a list column's type or a flow field's) may fill (S3-56)."""
+
+
+def _unanswered(doc: WorkflowV1, entry: Stage | SubflowUse, a: str | StageRef | StepRef) -> str:
+    """Issue 546: a trigger that can fail, on a stage that doesn't say what happens then."""
+    units = [*(f.stages for f in doc.flows), *(s.stages for s in doc.subflows.values())]
+    unit = next(u for u in units if any(e is entry for e in u))
+    source = next(e for e in unit if e.key == after_key(a))
+    waits = f"stage '{entry.key}'"
+    if isinstance(entry, Stage):
+        first = next((t.name for t, _, _ in stage_tasks(entry, "")), None)
+        waits = f"'{first}' (stage '{entry.key}')" if first else waits
+    what = f"stage '{source.key}'"
+    if isinstance(a, StepRef) and isinstance(source, Stage):
+        step = next(t for t, _, _ in stage_tasks(source, "") if t.id == a.step)
+        what = f"step '{step.name}' of {what}" + (f" ({a.outcome})" if a.outcome else "")
+    return (
+        f"{waits} waits for {what}, which can end without success (skipped, rejected or ended"
+        f" another way): set `if_not_met` on stage '{entry.key}' to say what happens then: skip,"
+        " start, wait, or reject the case (or wait only for its end: `needs: ended`)"
+    )
 
 
 def _condition_fields(cond: Condition) -> set[str]:
