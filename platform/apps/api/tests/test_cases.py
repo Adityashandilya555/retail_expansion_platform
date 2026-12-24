@@ -97,6 +97,18 @@ def test_closed_in_legal_from_variables() -> None:
     assert cases.case_status(variables) == "closed"
 
 
+@pytest.mark.parametrize("status", ["rejected:legal", "rejecting:legal"])
+def test_a_rejected_case_reads_rejected_in_the_stage_that_did_it(status: str) -> None:
+    """Issue 552: as a close, but the case and that stage say rejected; closing while its cleanup
+    runs."""
+    done = {"m_bd_qualification": "done", "m_bd_loi": "done", "m_legal": "done"}
+    variables = {"case_status": status, **done}
+    found = states(cases.stage_states(STAGES, variables))
+    assert found["bd_loi"] == "done" and found["legal"] == "rejected"
+    assert found["design"] == found["closure"] == "queued"
+    assert cases.case_status(variables) == ("closing" if "ing:" in status else "rejected")
+
+
 def test_a_withdrawn_case_closes_the_stages_it_never_reached() -> None:
     """Issue 220: the stages after a withdraw won't run, so they read closed, not queued."""
     variables = {"case_status": "withdrawn", "m_bd_qualification": "done", "m_bd_loi": "done"}
@@ -1330,9 +1342,71 @@ def test_a_breach_shows_in_the_activity() -> None:
     assert (
         found[1].task_name == "Cash accounting entry: Management L1 approval" or found[1].task_name
     )
+    # issue 552: it rejected the case only if that cut its stage short there and then; else,
+    # whatever the release says now, it ended the stage alone or sent it back
+    chain = [{"approver": {"department": "management", "level": 1}}]
+    fin["approval"] |= {"chain": chain, "on_reject": "reject_case"}
+    assert [e.kind for e in asyncio.run(cases.breach_events(ctx, doc, flow, activities))] == [
+        "sla_breach"
+    ] * 2
+
+    def cut(at: str) -> list[cases.Event]:
+        gone = {"canceled": True, "endTime": f"2026-12-05T{at}+0000"}
+        return asyncio.run(cases.breach_events(ctx, doc, flow, [activities[1] | gone]))
+
+    assert [e.kind for e in cut("15:00:00.000")] == ["sla_breach"]  # another lane did, later
+    last = cut("11:00:00.040")[-1]
+    assert (last.kind, last.task, last.stage) == (
+        "rejected", "fin_ca_entry__appr_management_L1", "finance",
+    )  # fmt: skip
+    # issue 516: a task's own deadline rejects it, with its reason and the deadline
+    late = {"after": "P30D", "do": "reject_case", "reason": "No reply in 30 days"}
+    legal["sla"] = {"due": "P1D", "on_breach": late}
+    gone = {"canceled": True, "endTime": "2026-12-05T10:00:00.040+0000"}
+    first, second = asyncio.run(cases.breach_events(ctx, doc, flow, [activities[0] | gone]))
+    since = "it was due" if doc["schema_version"] >= 7 else "it opened"
+    assert (first.outcome, first.deadline) == ("reject_case", f"30 days after {since}")
+    assert (second.kind, second.reason, second.by) == ("rejected", "No reply in 30 days", None)
+    # a button it pressed is named; a button that goes on rejects nothing
+    legal["outcomes"] = [{"id": "ok", "label": "All clear"}]
+    legal["sla"]["on_breach"] = {"after": "P1D", "do": "outcome", "outcome": "ok"}
+    (only,) = asyncio.run(cases.breach_events(ctx, doc, flow, [activities[0] | gone]))
+    assert (only.outcome, only.label) == ("outcome", "All clear")
     # no on_breach anywhere: no history is read
     asked.clear()
     plain = matrix_retail()
     plain_flow = tasks._flow(plain, plain["flows"][0]["key"])
     assert asyncio.run(cases.breach_events(ctx, plain, plain_flow, activities)) == []  # type: ignore[arg-type]
     assert asked == []
+
+
+def test_a_case_its_failed_trigger_rejected_says_why() -> None:
+    """Issue 546: the reject event has no step and nobody behind it; a stage that ran and was
+    rejected by a person isn't one."""
+    how = {"reason": "Title not cleared"}
+    inner = [{"key": "kyc", "name": "KYC"}]
+    workflow = {
+        "subflows": {"checks": {"name": "Checks", "stages": inner}},
+        "flows": [
+            {
+                "key": "f",
+                "stages": [
+                    {"key": "legal"},
+                    {"key": "design", "after": ["legal"], "if_not_met": how},
+                    {"key": "checked", "use": "checks", "after": ["legal"], "if_not_met": how},
+                ],
+            }
+        ],
+    }
+    ran = {"activityId": "call_legal", "startTime": "2026-12-20T09:00:00.000+0000"}
+    ran["endTime"] = "2026-12-20T10:00:00.000+0000"
+
+    def told(status: str, *more: str) -> list[tuple[Any, ...]]:
+        acts = [ran, *(ran | {"activityId": f"call_{k}"} for k in more)]
+        found = cases.trigger_rejection(workflow, "f", {"case_status": status}, acts)
+        return [(e.kind, e.stage, e.task, e.reason) for e in found]
+
+    assert told("rejected:design") == [("rejected", "design", None, "Title not cleared")]
+    assert told("rejected:kyc") == [("rejected", "kyc", None, "Title not cleared")]
+    assert told("rejected:design", "design") == []
+    assert told("rejected:legal") == told("open") == []

@@ -3,6 +3,7 @@
 with `visible_to`, the 5-minute cache and the preview's made-up history, and the default pack."""
 
 import copy
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 from zm_api import kpis, preview, scope, tasks, ui
 from zm_api.context import Preview
 from zm_api.kpis import CaseSpan, Facts, Run
+from zm_api.pauses import Pause
 from zm_api.templates import load_templates
 from zm_schema import migrate
 
@@ -23,6 +25,7 @@ from .test_preview import state as preview_state  # noqa: F401
 from .test_ui import api, matrix_retail, release, vault  # noqa: F401
 
 NOW = datetime(2026, 12, 7, 12, tzinfo=UTC)
+DAY = timedelta(days=1)
 
 
 def at(y: int, m: int, d: int) -> datetime:
@@ -149,6 +152,26 @@ def test_overdue_counts_cases_longer_in_an_open_stage_than_its_sla() -> None:
     out = compute("overdue_sites", workflow=wf)
     assert (out.value, out.previous) == (1, 0)  # h: open in bd_loi since Oct 1
     assert compute("overdue_sites").value == 0  # no stage has an SLA in the template
+
+
+def test_days_per_stage_and_overdue_leave_out_the_time_on_hold() -> None:
+    """Issue 521: h, open in bd_loi since Oct 1, was on hold for 40 of its 67 days."""
+    wf = matrix_retail()
+    for s in wf["flows"][0]["stages"]:
+        if s["key"] == "bd_loi":
+            s["sla_days"] = 30
+    paused = {
+        "h": [Pause(at(2026, 10, 10), at(2026, 11, 19))],
+        **{
+            c: [Pause(at(2020, 1, 1), at(2020, 1, 2)), Pause(LAUNCHED[c] - DAY, LAUNCHED[c])]
+            for c in "bcdef"
+        },
+    }
+    keys = ("overdue_sites", "stage_days")
+    late, days = kpis.compute(wf, [kpi(k, wf) for k in keys], replace(facts(), pauses=paused), NOW)
+    assert late.value == 0
+    by_stage = {s.stage: s.value for s in days.stages}
+    assert (by_stage["bd_loi"], by_stage["launch"]) == (4, 1)  # held for the last day of launch
 
 
 def test_stage_duration_overall_and_per_stage_in_flow_order() -> None:

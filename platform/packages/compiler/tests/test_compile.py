@@ -9,6 +9,7 @@ import pytest
 
 from zm_compiler import CompileError, compile, process_key
 from zm_compiler.bpmn import ORIGIN_SET, Proc, set_var
+from zm_compiler.compile import UNASSIGN
 from zm_schema import WorkflowV1, migrate
 from zm_schema.versioning import upgrade
 
@@ -356,7 +357,7 @@ def test_reassign_unassigns_drops_the_original_candidates_then_adds() -> None:
     got = _timeouts(root, "bd_small")
     first = ["bd_small_esc0", "bd_small_esc0_del0", "bd_small_esc0_add"]
     assert list(got)[:3] == first
-    assert got["bd_small_esc0"] == ("P1D", "${task.setAssignee(null)}")
+    assert got["bd_small_esc0"] == ("P1D", UNASSIGN)
     assert got["bd_small_esc0_del0"] == ("P1D", "${task.deleteCandidateGroup('bd__L1')}")
     assert got["bd_small_esc0_add"] == ("P1D", "${task.addCandidateGroup('bd__L2')}")
 

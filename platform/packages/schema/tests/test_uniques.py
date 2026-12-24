@@ -7,9 +7,10 @@ import pytest
 
 from zm_schema import WorkflowV1, validate
 from zm_schema.uniques import fingerprint, rules_for, rules_of
+from zm_schema.versioning import upgrade
 
 DRAFT: dict[str, Any] = {
-    "schema_version": 7,
+    "schema_version": 9,
     "org": {
         "departments": [
             {"key": "bd", "name": "BD",
@@ -71,8 +72,21 @@ def test_one_field_or_several_together_are_valid() -> None:
 def test_the_defaults_count_every_case_and_refuse() -> None:
     [rule] = rules_of(draft(RULE))
     assert (rule.id, rule.label, rule.on_clash) == ("launch.ca", "CA code", "refuse")
-    assert rule.counts == {"open", "completed", "closed", "withdrawn", "archived"}
+    assert rule.counts == {"open", "completed", "rejected", "closed", "withdrawn", "archived"}
     WorkflowV1.model_validate(draft(RULE))
+
+
+def test_a_rule_from_before_v8_that_counts_closed_cases_counts_rejected_ones() -> None:
+    """Issue 552: they were closed then. A release is read as it is, a draft is upgraded; from v8 on
+    a rule means what it says."""
+    said = ["open", "closed"]
+    doc = draft(RULE | {"counts": said}, {"key": "b", "fields": ["city"], "counts": ["open"]})
+    counts = lambda d: {r.id: r.counts for r in rules_of(d)}  # noqa: E731
+    now = {"launch.ca": {"open", "closed"}, "launch.b": {"open"}}
+    old = now | {"launch.ca": {"open", "rejected", "closed"}}
+    assert counts(doc | {"schema_version": 9}) == now
+    assert counts(doc | {"schema_version": 7}) == old
+    assert counts(upgrade(doc | {"schema_version": 7})) == old
 
 
 @pytest.mark.parametrize(
