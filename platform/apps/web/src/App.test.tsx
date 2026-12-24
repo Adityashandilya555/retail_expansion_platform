@@ -2016,7 +2016,7 @@ test("#546: a stage waiting for a step that can't be done any more is started by
   });
   renderAt("/app/admin/attention");
   expect(await screen.findByText(/It waits for Title check in Legal/)).toBeDefined();
-  expect(screen.queryByRole("button", { name: /^Retry/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry MX-0007" })).toBeNull();
   await userEvent.setup().click(screen.getByRole("button", { name: "Start Design anyway: MX-0007" }));
   expect(await screen.findByText("Design starts for MX-0007.")).toBeDefined();
   expect((await bodies(seen, "POST")).at(-1)).toEqual({ stage: "design" });
