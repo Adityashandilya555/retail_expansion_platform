@@ -30,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
-from zm_api import notifications, reassign, tasks
+from zm_api import handovers, notifications, reassign, tasks
 from zm_api.context import ClientContext, ClientCtx, UserId, client_router
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_compiler import ESCALATE_MESSAGE, ESCALATION_TASK
@@ -330,7 +330,7 @@ async def _hand_on(
         none = f"Nobody at {label} can do this step now"
         raise UnprocessableContent(none, errors=[FieldError(path="/target", message=none)])
     eid, engine = uuid4(), ctx.operaton
-    async with reassign.moving(ctx, view.case.id) as conn:
+    async with handovers.handing(ctx, view.case.id, [task_id]) as conn:
         now = await engine.get_task(task_id)
         if any(now.get(k) != task.get(k) for k in ("assignee", "owner", "delegationState")):
             raise Conflict("This step changed hands just now. Look at it again")
@@ -346,6 +346,7 @@ async def _hand_on(
             await conn.rollback()  # nothing stays open from the engine calls
             async with conn.begin():
                 await reassign.end_questions(conn, view.case.id, [task_id], me)
+                await handovers.cancel(conn, [task_id])
                 if holder is not None:
                     await reassign._tell_moved(
                         conn, view, key, task_id, me, tasks._person_uuid(holder), None

@@ -69,7 +69,8 @@ class Db:
     """Answers a statement by a fragment of its text, and keeps every one with its parameters."""
 
     def __init__(self, answers: dict[str, list[Any]] | None = None) -> None:
-        self.answers = dict(answers or {})
+        # the case's lock is free, and nobody submitted anything (issue 506)
+        self.answers = {"pg_try_advisory_lock": [True], **(answers or {})}
         self.log: list[tuple[str, Any]] = []
 
     def answer(self, fragment: str, rows: list[Any]) -> None:
@@ -337,7 +338,7 @@ def test_a_claim_of_a_step_handed_over_meanwhile_is_409(
     opens(monkeypatch, view(me=BOB))
     with pytest.raises(Conflict, match="changed hands"):
         run(delegation.claim(ctx_of(db, engine), BOB, "t1"))
-    assert engine.calls == [] and db.ran("pg_advisory_lock") and not db.ran("insert into")
+    assert engine.calls == [] and db.ran("pg_try_advisory_lock") and not db.ran("insert into")
 
 
 def test_a_claim_lost_to_someone_else_is_409(monkeypatch: pytest.MonkeyPatch, people: dict) -> None:
@@ -618,20 +619,18 @@ def test_delegating_needs_the_holder_and_no_chains(
 def test_a_row_that_cannot_be_written_takes_the_task_back(
     monkeypatch: pytest.MonkeyPatch, people: dict
 ) -> None:
-    class Failing(Db):
-        @asynccontextmanager
-        async def begin(self) -> Any:
-            raise RuntimeError("db down")
-            yield  # pragma: no cover
+    async def down(*_: Any) -> None:
+        raise RuntimeError("db down")
 
+    monkeypatch.setattr(delegation, "_insert", down)
     engine = Engine()
     opens(monkeypatch, view(assignee=ASHA))
     with pytest.raises(RuntimeError):
-        run(delegation.delegate(ctx_of(Failing(), engine), ASHA, "t1", BOB))
+        run(delegation.delegate(ctx_of(Db(), engine), ASHA, "t1", BOB))
     assert engine.calls == [("delegate", "t1", str(BOB)), ("resolve", "t1")]
     stuck = Engine(fail={"resolve": RuntimeError("engine down")})  # the undo failing is logged
     with pytest.raises(RuntimeError, match="db down"):
-        run(delegation.delegate(ctx_of(Failing(), stuck), ASHA, "t1", BOB))
+        run(delegation.delegate(ctx_of(Db(), stuck), ASHA, "t1", BOB))
 
 
 def test_the_task_shows_its_delegation_to_the_two_people_in_it() -> None:

@@ -15,6 +15,7 @@ from zm_api import (
     cases,
     delegation,
     escalate,
+    handovers,
     missing_details,
     notifications,
     reassign,
@@ -340,6 +341,9 @@ def hand_world(
     async def moving(ctx: Any, case_id: Any) -> Any:
         yield SimpleNamespace(rollback=lambda: value(None), begin=ctx.db.begin)
 
+    async def cancel(conn: Any, ids: Any, only: Any = None) -> None:
+        told.append(("submissions cancelled", list(ids)))
+
     async def people(ctx: Any) -> Any:
         return {u: (None, {}, {"cfo"} if u in holds_cfo else set(), {}) for u in (ASHA, BINA)}
 
@@ -355,6 +359,8 @@ def hand_world(
         return x
 
     monkeypatch.setattr(reassign, "moving", moving)
+    monkeypatch.setattr(handovers, "_live", lambda conn, ids: value([]))
+    monkeypatch.setattr(handovers, "cancel", cancel)
     monkeypatch.setattr(reassign, "people", people)
     monkeypatch.setattr(reassign, "end_questions", end_questions)
     monkeypatch.setattr(reassign, "supervises", lambda ctx, view: value(supervises))
@@ -379,6 +385,7 @@ def test_handing_over_makes_the_step_the_targets_alone(monkeypatch: pytest.Monke
     raised = {"groups": ["role__cfo"], "label": "CFO", "reason": "Too big for me"}
     assert ("escalated", ASHA, raised | {"action": "handover"}) in told
     assert ("questions end", ["t-1"]) in told
+    assert ("submissions cancelled", ["t-1"]) in told
     # "Taken by <name>" (issue 500) finds who held it before by this event
     assert ("step_released", ASHA, {"user": str(ASHA), "to": None}) in told
 
@@ -453,7 +460,7 @@ def test_nobody_takes_a_step_in_the_middle_of_a_hand_over(
     """Carl has the step open, which nobody holds, when Asha hands it over. Taking it, or
     submitting it, which takes it too, waits until the hand-over is through (409: it isn't his any
     more) or all put back (it still is)."""
-    ctx, engine, _ = hand_world(monkeypatch, "reassign", fails=fails, assignee=None)
+    ctx, engine, told = hand_world(monkeypatch, "reassign", fails=fails, assignee=None)
     ashas = asyncio.run(tasks.open_task(ctx, ASHA, "t-1"))
     offered = tasks.offered_to(asyncio.run(engine.identity_links("t-1")))
     carls = SimpleNamespace(
@@ -478,6 +485,9 @@ def test_nobody_takes_a_step_in_the_middle_of_a_hand_over(
     async def set_status(ctx: Any, sid: Any, status: str, error: str | None = None) -> None:
         statuses.append(status)
 
+    async def pending(conn: Any, sid: Any) -> bool:
+        return True
+
     async def claim(task_id: str, user: str) -> None:
         engine._call("claim")
         engine.task["assignee"] = user
@@ -497,6 +507,7 @@ def test_nobody_takes_a_step_in_the_middle_of_a_hand_over(
     monkeypatch.setattr(tasks, "open_task", open_task)
     monkeypatch.setattr(tasks, "check", checked)
     monkeypatch.setattr(tasks, "_set_status", set_status)
+    monkeypatch.setattr(tasks, "_still_pending", pending)
     monkeypatch.setattr(tasks, "_complete", complete)
     for module, name in (
         (tasks, "_submission"),
@@ -551,10 +562,14 @@ def test_nobody_takes_a_step_in_the_middle_of_a_hand_over(
         assert (engine.groups, engine.task["assignee"]) == ({"legal__L1"}, str(CARL))
     else:
         assert asha.action == "reassign"
-        assert isinstance(carl, Conflict) and "changed hands" in str(carl)
+        assert isinstance(carl, Conflict)
+        said = {"claim": "changed hands", "submit": "saved as a draft"}[by]
+        assert said in str(carl)
         assert (engine.groups, engine.task["assignee"]) == ({"role__cfo"}, None)
         assert ("complete",) not in engine.calls
-        assert statuses == (["failed"] if by == "submit" else [])  # he may send another
+        # by the hand-over, and by the submit in case it was recorded only after that
+        assert told.count(("submissions cancelled", ["t-1"])) == (2 if by == "submit" else 1)
+        assert statuses == []
 
 
 def test_the_targets_say_what_escalating_does(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -34,6 +34,7 @@ only one assigned from a field: a group's or role's step goes to a person who co
 a leaver's steps are recorded in the same table (`kind`).
 """
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -639,7 +640,10 @@ async def _move_case(
     ctx: ClientContext, moves: list[_Move], to: UUID | None, by: UUID, reason: str | None
 ) -> None:
     """Move the picked steps of one case, all of them or, undone, none."""
-    async with moving(ctx, moves[0].view.case.id) as held:
+    from zm_api import handovers  # it reads this module
+
+    ids = [m.view.task["id"] for m in moves]
+    async with handovers.handing(ctx, moves[0].view.case.id, ids) as held:
         done = _Done()
         try:
             await _reassign(ctx, held, moves, to, by, done, reason)
@@ -650,28 +654,40 @@ async def _move_case(
 
 @asynccontextmanager
 async def moving(ctx: ClientContext, case_id: UUID) -> AsyncIterator[AsyncConnection]:
-    """One reassignment of a case at a time: two at once would split its steps between people. A
-    session-level lock on a connection of its own, which also reads and writes the rows (a second
+    """One change of who holds a case's steps, or submission of one, at a time: two at once would
+    split its steps between people, or submit one just handed on (issue 506). Whoever waits holds no
+    connection meanwhile, or a few on one slow case would starve the client's pool. A session-level
+    lock on a connection of its own, which also reads and writes the rows (a second
     pooled connection could starve the pool), so no transaction is open while the engine is called
     (a transaction-scoped lock would hold one across every HTTP call)."""
     lock = f"zm_reassign:{case_id}"
-    async with ctx.db.connect() as held:
-        await held.execute(text("select pg_advisory_lock(hashtext(:k))"), {"k": lock})
-        await held.commit()  # the lock outlives the transaction that took it
-        try:
-            yield held
-        finally:
-            await held.rollback()  # whatever a failed statement left open, before the unlock
-            await held.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": lock})
-            await held.commit()
+    wait = 0.02
+    while True:
+        async with ctx.db.connect() as held:
+            got = (
+                await held.execute(text("select pg_try_advisory_lock(hashtext(:k))"), {"k": lock})
+            ).scalar_one()
+            await held.commit()  # the lock outlives the transaction that took it
+            if got:
+                try:
+                    yield held
+                finally:
+                    await held.rollback()  # whatever a failed statement left open first
+                    await held.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": lock})
+                    await held.commit()
+                return
+        await asyncio.sleep(wait)
+        wait = min(wait * 2, 0.25)
 
 
 async def take(ctx: ClientContext, view: tasks.TaskView, user_id: UUID) -> None:
     """Claim the step nobody held when `view` was read, within `moving`: 409 when it was handed on
     since (issue 506), so it is offered to others now."""
+    from zm_api import handovers  # it reads this module
+
     task_id = view.task["id"]
     if tasks.offered_to(await ctx.operaton.identity_links(task_id)) != view.offered:
-        raise Conflict("This step changed hands just now. Look at it again")
+        raise handovers.HandedOn("This step changed hands just now. Look at it again")
     await ctx.operaton.claim(task_id, str(user_id))
 
 
@@ -856,6 +872,10 @@ async def record(
     )
     if kind != "claim":  # #553: a step that changes hands takes no open question with it
         await end_questions(conn, view.case.id, [task_id], by, to_user)
+    if moved and kind != "claim":  # issue 506: nor does a submission nobody settled yet
+        from zm_api import handovers  # it reads this module
+
+        await handovers.cancel(conn, [task_id])
     if moved:  # issue 500: a leaver has no one to tell
         await _tell_moved(
             conn, view, task_def_key, task_id, by, None if kind == "leave" else from_user, to_user

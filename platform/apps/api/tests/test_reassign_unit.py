@@ -125,7 +125,10 @@ class FakeConn:
         self.open = True
         text_ = str(sql)
         self.db.log.append(("sql", text_.split("(")[0].split(" from ")[0][:40], params))
-        return SimpleNamespace(scalar_one_or_none=lambda: ASHA, all=lambda: [])
+        # `scalar_one`: the case's lock, free
+        return SimpleNamespace(
+            scalar_one_or_none=lambda: ASHA, scalar_one=lambda: True, all=lambda: []
+        )
 
     async def commit(self) -> None:
         self.open = False
@@ -268,7 +271,7 @@ def test_no_transaction_is_open_during_engine_calls(monkeypatch: pytest.MonkeyPa
     assert [c[0] for c in engine.calls].count("variables") == 2  # the engine was called
     assert len(db.conns) == 1  # one pooled connection for the lock, the read and the write
     kinds = [e[1] if e[0] == "sql" else e[0] for e in db.log]
-    assert kinds[0].startswith("select pg_advisory_lock")
+    assert kinds[0].startswith("select pg_try_advisory_lock")
     assert kinds[-1].startswith("select pg_advisory_unlock")
     assert kinds.index("begin") > 0 and kinds.count("begin") == 1  # one write transaction
     assert not db.transaction_open()

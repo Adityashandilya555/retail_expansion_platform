@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import (
     approvals,
+    handovers,
     notifications,
     reassign,
     releases,
@@ -116,18 +117,19 @@ async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     group = ",".join(await reassign.groups_of(ctx, task_id)) or None
     if group is None:  # assigned from a field (#171, #217): released, nobody could take it
         raise Conflict(reassign.NO_GROUP)
-    await ctx.operaton.hand(task_id, None)  # #553: no owner or open question stays behind
-    async with ctx.db.begin() as conn:
-        await reassign.record(
-            conn,
-            view,
-            view.task["taskDefinitionKey"],
-            task_id,
-            user_id,
-            from_user=tasks._person_uuid(reassign._holder(view.task)),  # the owner while asked
-            kind="unclaim",
-            to_group=group,
-        )
+    async with handovers.handing(ctx, view.case.id, [task_id]) as conn:
+        await ctx.operaton.hand(task_id, None)  # #553: no owner or open question stays behind
+        async with conn.begin():
+            await reassign.record(
+                conn,
+                view,
+                view.task["taskDefinitionKey"],
+                task_id,
+                user_id,
+                from_user=tasks._person_uuid(reassign._holder(view.task)),  # the owner while asked
+                kind="unclaim",
+                to_group=group,
+            )
     return Held(task_id, None, None)
 
 
@@ -270,19 +272,20 @@ async def delegate(
         raise _cannot(tasks.SELF_APPROVAL)
     if not _could_approve(link, colleague.levels, colleague.regions, colleague.roles):
         raise _cannot("This approval goes only to someone who could approve it")
-    if view.task.get("owner") not in (None, str(user_id)):  # #553: an earlier asker's; Operaton
-        await ctx.operaton.set_owner(task_id, str(user_id))  # keeps it, and resolve would go there
-    await ctx.operaton.delegate(task_id, str(to))
-    try:
-        async with ctx.db.begin() as conn:
-            why = (reason or "").strip() or None
-            await _insert(conn, view, user_id, to, user_id, "ask", why, asked or None)
-    except Exception:
-        try:  # the engine must not hold what the rows don't know
-            await ctx.operaton.resolve(task_id)
+    async with handovers.handing(ctx, view.case.id, [task_id]) as conn:
+        if view.task.get("owner") not in (None, str(user_id)):  # #553: an earlier asker's, which
+            await ctx.operaton.set_owner(task_id, str(user_id))  # resolve would hand it back to
+        await ctx.operaton.delegate(task_id, str(to))
+        try:
+            async with conn.begin():
+                why = (reason or "").strip() or None
+                await _insert(conn, view, user_id, to, user_id, "ask", why, asked or None)
         except Exception:
-            _log.exception("delegate: couldn't take a task of case %s back", view.case.id)
-        raise
+            try:  # the engine must not hold what the rows don't know
+                await ctx.operaton.resolve(task_id)
+            except Exception:
+                _log.exception("delegate: couldn't take a task of case %s back", view.case.id)
+            raise
     return Delegated(task_id, str(to), (await _name(ctx, to)))
 
 
@@ -318,6 +321,9 @@ async def _insert(
     reason: str | None,
     fields: list[str] | None = None,
 ) -> None:
+    """The question's row, once the engine gave the step to `delegate_`: what its owner sent and
+    nobody settled yet is theirs to send again (issue 506)."""
+    await handovers.cancel(conn, [view.task["id"]])
     await conn.execute(
         text(
             "insert into app.task_delegations (case_id, operaton_task_id, task_def_key, owner,"
@@ -646,11 +652,14 @@ async def _hand_to_cover(
             if cover in await tasks._barred(ctx, release.workflow, task["taskDefinitionKey"], case):
                 out["skipped"] += 1
                 continue
-            await ctx.operaton.delegate(item.id, str(cover))
             view = _Row(case, task)
-            async with ctx.db.begin() as conn:
-                await _insert(conn, view, user_id, cover, by, "away", None)  # type: ignore[arg-type]
+            async with handovers.handing(ctx, case.id, [item.id]) as conn:
+                await ctx.operaton.delegate(item.id, str(cover))
+                async with conn.begin():
+                    await _insert(conn, view, user_id, cover, by, "away", None)  # type: ignore[arg-type]
             out["delegated"] += 1
+        except Conflict:  # they submitted it: nothing left to cover
+            out["skipped"] += 1
         except Exception:
             _log.exception("away: couldn't delegate task %s", item.id)
             out["failed"] += 1
@@ -677,21 +686,23 @@ async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID)
         group = None
         if to is None:
             group = ",".join(await reassign.groups_of(ctx, item.id)) or None
-            await ctx.operaton.hand(item.id, None)
-        else:
-            await ctx.operaton.hand(item.id, str(to))
-        async with ctx.db.begin() as conn:
-            await reassign.record(
-                conn,
-                _Row(case, task),  # type: ignore[arg-type]
-                task["taskDefinitionKey"],
-                item.id,
-                by,
-                from_user=leaver,
-                to_user=to,
-                kind="leave",
-                to_group=group,
-            )
+        try:
+            async with handovers.handing(ctx, case.id, [item.id]) as conn:
+                await ctx.operaton.hand(item.id, str(to) if to else None)
+                async with conn.begin():
+                    await reassign.record(
+                        conn,
+                        _Row(case, task),  # type: ignore[arg-type]
+                        task["taskDefinitionKey"],
+                        item.id,
+                        by,
+                        from_user=leaver,
+                        to_user=to,
+                        kind="leave",
+                        to_group=group,
+                    )
+        except Conflict:  # they submitted it before leaving: it stays done
+            continue
         moved += 1
     return moved
 
