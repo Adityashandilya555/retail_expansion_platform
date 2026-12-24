@@ -34,7 +34,8 @@ steps are recorded in the same table (`kind`).
 """
 
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
@@ -627,21 +628,27 @@ async def _move_case(
     ctx: ClientContext, moves: list[_Move], to: UUID | None, by: UUID, reason: str | None
 ) -> None:
     """Move the picked steps of one case, all of them or, undone, none."""
-    # one reassignment of a case at a time: two at once would split its steps between people. A
-    # session-level lock on a connection of its own, which also reads and writes the rows (a
-    # second pooled connection could starve the pool), so no transaction is open while the engine
-    # is called (a transaction-scoped lock would hold one across every HTTP call)
-    lock = f"zm_reassign:{moves[0].view.case.id}"
+    async with moving(ctx, moves[0].view.case.id) as held:
+        done = _Done()
+        try:
+            await _reassign(ctx, held, moves, to, by, done, reason)
+        except BaseException:
+            await _undo(ctx, done)
+            raise
+
+
+@asynccontextmanager
+async def moving(ctx: ClientContext, case_id: UUID) -> AsyncIterator[AsyncConnection]:
+    """One reassignment of a case at a time: two at once would split its steps between people. A
+    session-level lock on a connection of its own, which also reads and writes the rows (a second
+    pooled connection could starve the pool), so no transaction is open while the engine is called
+    (a transaction-scoped lock would hold one across every HTTP call)."""
+    lock = f"zm_reassign:{case_id}"
     async with ctx.db.connect() as held:
         await held.execute(text("select pg_advisory_lock(hashtext(:k))"), {"k": lock})
         await held.commit()  # the lock outlives the transaction that took it
         try:
-            done = _Done()
-            try:
-                await _reassign(ctx, held, moves, to, by, done, reason)
-            except BaseException:
-                await _undo(ctx, done)
-                raise
+            yield held
         finally:
             await held.rollback()  # whatever a failed statement left open, before the unlock
             await held.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": lock})

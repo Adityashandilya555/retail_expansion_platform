@@ -470,6 +470,12 @@ class OperatonClient:
         body = {"groupId": group_id, "type": "candidate"}
         await self._call("delete_candidate_group", "POST", path, json=body)
 
+    async def delete_candidate_user(self, task_id: str, user_id: str) -> None:
+        """As `delete_candidate_group`, for a person's candidate links."""
+        path = f"task/{_id(task_id)}/identity-links/delete"
+        body = {"userId": user_id, "type": "candidate"}
+        await self._call("delete_candidate_user", "POST", path, json=body)
+
     async def claim(self, task_id: str, user_id: str) -> None:
         await self._call("claim", "POST", f"task/{_id(task_id)}/claim", json={"userId": user_id})
 

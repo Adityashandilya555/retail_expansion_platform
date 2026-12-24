@@ -74,7 +74,8 @@ export function CaseActivity({ ui, page }: BlockProps) {
     // issue 463: one its SLA made has nobody behind it; the person is left out for whoever may not know them
     if (e.kind === "escalated" && !e.by)
       return `${e.task_name ?? e.task} ${e.action === "handover" ? "handed over" : "escalated"} automatically${e.to_name ? ` to ${e.to_name}` : ""}`;
-    if (e.kind === "escalated") return `${e.task_name ?? e.task} escalated to ${e.to_name ?? "the next level"}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
+    // issue 506: by hand, a flow may hand the step over instead of asking for a note
+    if (e.kind === "escalated") return `${e.task_name ?? e.task} ${e.action === "handover" ? "handed over" : "escalated"} to ${e.to_name ?? "the next level"}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
     // issue 500: a question to a colleague; who asked and who answered is the line under it. No question or answer text
     if (e.kind === "help_asked") return `${e.task_name ?? e.task}: ${e.to_name ?? "a colleague"} asked to help`;
     if (e.kind === "help_answered") return `${e.task_name ?? e.task}: ${e.to_name ? `${e.to_name}'s ` : ""}question answered`;

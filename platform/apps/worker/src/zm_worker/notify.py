@@ -647,8 +647,10 @@ async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple
     if event["kind"] == "escalated":
         if payload.get("user"):
             await add({"user": payload["user"]})
-        elif payload.get("group") and (target := reminders.group_target(payload["group"])):
-            await add(target)
+        # by hand (issue 506), to a level and those above it: `groups`
+        for group in payload.get("groups") or [payload.get("group")]:
+            if group and (target := reminders.group_target(group)):
+                await add(target)
     elif named := payload.get("users") or [payload.get("user") or payload.get("assignee")]:
         for user in filter(None, named):
             await add({"user": user})

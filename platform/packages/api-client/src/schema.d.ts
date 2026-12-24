@@ -2136,9 +2136,11 @@ export interface paths {
         /**
          * Post Escalate
          * @description Escalate the open step with a reason: the target gets an "Escalation" task, and the step
-         *     stays open with its assignee. 403 when the flow allows no escalation, 422 at `target` for a
-         *     target the flow doesn't list (or `next_level` with no level above), 409 when the case is on
-         *     hold or the step's stage takes no escalation.
+         *     stays open with its assignee; or, as the target's `action` says, they may do the step itself
+         *     (issue 506), which only who holds it, may take it or may reassign it may decide (403). 403 when
+         *     the flow allows no escalation, 422 at `target` for a target the flow doesn't list, that nobody
+         *     who can do the step holds, or `next_level` with no level above, 409 when the case is on hold,
+         *     the step changed hands meanwhile or its stage takes no escalation.
          */
         post: operations["post_escalate_app_tasks__task_id__escalate_post"];
         delete?: never;
@@ -6669,6 +6671,11 @@ export interface components {
         /** EscalateOut */
         EscalateOut: {
             /**
+             * Action
+             * @enum {string}
+             */
+            action: "note" | "add" | "reassign";
+            /**
              * Id
              * Format: uuid
              */
@@ -6677,7 +6684,8 @@ export interface components {
             target_label: string;
             /**
              * Task Id
-             * @description The escalation task the target got; null if the engine didn't list it yet.
+             * @description The escalation task the target got; null if the engine didn't list it yet. The step itself
+             *     when they may do it (`add`, `reassign`).
              */
             task_id: string | null;
         };
@@ -6718,7 +6726,7 @@ export interface components {
              *     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
              *     missing details `filled` in or `waived` (with its `reason`), `label` their fields.
              *     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
-             *     when the SLA gave the step to `to_name` alone.
+             *     when the SLA, or a person by hand (issue 506), gave the step to `to_name` alone.
              */
             action?: ("move" | "skip" | "reopen" | "keep" | "filled" | "waived" | "later_steps" | "handover") | null;
             /**
@@ -10185,6 +10193,13 @@ export interface components {
         };
         /** TargetOut */
         TargetOut: {
+            /**
+             * Action
+             * @description What escalating does to the step (issue 506): `note`, nothing, and the target answers with a
+             *     note; `add`, the target may do it too; `reassign`, only the target may.
+             * @enum {string}
+             */
+            action: "note" | "add" | "reassign";
             /**
              * Label
              * @description What the person picks from, e.g. "Next level up (Legal L2)", "Legal L3", "CFO".

@@ -1627,6 +1627,10 @@ class Flow(_Model):
     """Who a person may escalate an open step of this flow to, by hand (issue 248): the step
     stays open and the target gets an "Escalation" task with the reason. Unset: steps can't be
     escalated by hand (and the flow's stage processes compile without the escalation event)."""
+    escalate_action: Literal["note", "add", "reassign"] = "note"
+    """What that does to the step (issue 506). `note`: nothing, the target answers its task with a
+    note. `add`: the target may do the step too, and `reassign`: only the target may (both as an
+    SLA's escalation); whoever held it lets go of it, and no task is opened."""
     broadcasts: list[Broadcast] = []
     """Steps the console or a client admin may send to many running cases at once (issue 248)."""
     start_rules: list[StartRule] = []
