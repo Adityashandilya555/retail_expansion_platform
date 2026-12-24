@@ -108,6 +108,40 @@
       "title": "AnyOf",
       "type": "object"
     },
+    "AnyTrigger": {
+      "additionalProperties": false,
+      "description": "Several triggers in an `after`, of which some are enough (issue 547): `{any: [a, b]}`, any\none of them; `{any: [a, b, c], at_least: 2}`, two of them, whichever.",
+      "properties": {
+        "any": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/StageRef"
+              },
+              {
+                "$ref": "#/$defs/StepRef"
+              }
+            ]
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "type": "array"
+        },
+        "at_least": {
+          "default": 1,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "any"
+      ],
+      "title": "AnyTrigger",
+      "type": "object"
+    },
     "Approval": {
       "additionalProperties": false,
       "properties": {
@@ -181,7 +215,7 @@
             }
           ],
           "default": null,
-          "description": "Applies to every approval step of the chain (#219)."
+          "description": "Applies to every approval step of the chain (#219) without an `sla` of its own."
         },
         "sets_status": {
           "anyOf": [
@@ -360,6 +394,18 @@
           ],
           "default": null,
           "description": "`at_least`: how many approvals are enough, at most `of`."
+        },
+        "sla": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sla"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This step's own deadline settings (issue 519), instead of all of the approval's `sla`; unset:\nthe approval's. An empty one: no deadline."
         }
       },
       "required": [
@@ -1588,6 +1634,29 @@
               "$ref": "#/$defs/FieldPerformer"
             }
           ]
+        },
+        "top_level_to": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "const": "holders_manager",
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/DeptLevel"
+                },
+                {
+                  "$ref": "#/$defs/RolePerformer"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `next_level` (issue 519): who it goes to from a step at its department's top level,\nwhich has no level above: a role, a level, or the holder's manager. Needed there."
         },
         "action": {
           "default": "add",
@@ -5811,7 +5880,7 @@
         },
         "after": {
           "default": [],
-          "description": "What must happen first, all of it. A stage key: that stage of the same flow completed\n(`{stage, needs: ended}`: it is over, however it went). A `StepRef` (#409) waits only for one\nstep of that stage.",
+          "description": "What must happen first, all of it. A stage key: that stage of the same flow completed\n(`{stage, needs: ended}`: it is over, however it went). A `StepRef` (#409) waits only for one\nstep of that stage. An `AnyTrigger` (issue 547) takes some of several: the stage starts once\nenough of them are met, and only once; the others go on.",
           "items": {
             "anyOf": [
               {
@@ -5822,6 +5891,9 @@
               },
               {
                 "$ref": "#/$defs/StepRef"
+              },
+              {
+                "$ref": "#/$defs/AnyTrigger"
               }
             ]
           },
@@ -5845,7 +5917,7 @@
             }
           ],
           "default": null,
-          "description": "What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was\nskipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is\nover or its trigger met; the stages after it follow their own triggers. `start`: it starts\nanyway. `wait`: it waits, on Needs attention, until someone starts it or the trigger is met\nafter all. `{reason, sets_status}`: the case is rejected. Required when a trigger can fail.\nA `run_if` that doesn't hold once the triggers are met counts as not met too (issue 483); only\nwith `start` it skips the stage, as without an `if_not_met`."
+          "description": "What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was\nskipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is\nover or its trigger met (an `any`: as soon as it is met, or too few of it are left); the stages\nafter it follow their own triggers. `start`: it starts anyway. `wait`: it waits, on Needs\nattention, until someone starts it or the trigger is met after all. `{reason, sets_status}`: the\ncase is rejected. Required when a trigger can fail.\nA `run_if` that doesn't hold once the triggers are met counts as not met too (issue 483); only\nwith `start` it skips the stage, as without an `if_not_met`."
         },
         "tasks": {
           "description": "Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none.",
@@ -6390,7 +6462,7 @@
         },
         "after": {
           "default": [],
-          "description": "The stages of the flow that must complete before the sub-flow starts; as a stage's.",
+          "description": "The stages of the flow that must complete before the sub-flow starts; as a stage's, but\nwhole stages only.",
           "items": {
             "anyOf": [
               {
@@ -6398,6 +6470,9 @@
               },
               {
                 "$ref": "#/$defs/StageRef"
+              },
+              {
+                "$ref": "#/$defs/AnyTrigger"
               }
             ]
           },

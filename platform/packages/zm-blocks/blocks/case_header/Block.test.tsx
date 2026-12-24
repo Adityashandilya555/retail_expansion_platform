@@ -17,7 +17,7 @@ test("MX-0001 with BD done and Legal open: the tracker says so, with a text labe
   expect(within(tracker).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
     "BD qualification: done",
     "Legal: open",
-    "Design: queued",
+    "Design: queuedWaits for DD checklist in Legal", // issue 549: Sign LOI, the other step it waits for, is approved
   ]);
   expect(screen.getByRole("heading", { level: 1, name: "Indiranagar" })).toBeDefined();
   expect(screen.getByText("MX-0001")).toBeDefined();

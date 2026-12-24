@@ -47,7 +47,7 @@ from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, Unprocessab
 from zm_api.operaton import Json, OperatonError, variables
 from zm_compiler import process_key
 from zm_compiler.compile import subflow_process_key
-from zm_schema.models import after_keys, after_step, gated
+from zm_schema.models import after_keys, after_step, after_triggers, gated
 
 _log = logging.getLogger(__name__)
 
@@ -250,7 +250,9 @@ def _milestone_notes(stages: list[Mapping[str, Any]], stage: str, started: set[s
         f"{s['name']} has already started; moving {names[ms]} back won't stop it"
         for s in stages
         if s["key"] in started
-        for ms in dict.fromkeys(a["stage"] for a in s.get("after", []) if after_step(a))
+        for ms in dict.fromkeys(
+            a["stage"] for a in after_triggers(s.get("after", [])) if after_step(a)
+        )
         if stage == ms or stage in _before(stages, ms)
     ]
 
@@ -440,7 +442,7 @@ async def _plan_restart(
     notes = ["The other running stages keep running"] if on - {stage} else []
     # issue 410: as a move back to a milestone's stage says it
     stages = _entries(workflow, case.flow)
-    if any(after_step(a) for s in stages for a in s.get("after", [])):
+    if any(after_step(a) for s in stages for a in after_triggers(s.get("after", []))):
         notes += _milestone_notes(stages, stage, (on - {stage}) | await _done(ctx, case))
     return Plan(
         "move",

@@ -87,6 +87,8 @@ def test_a_started_case_holds_the_marks_of_the_steps_behind_it() -> None:
         "zm_ok_sign_loi": "true",
         "zm_gate": 0,
     }
+    stages[2]["after"] = [{"any": stages[2]["after"]}]  # issue 547
+    assert imports.done_marks(workflow, "f", done)["zm_ok_sign_loi"] == "true"
 
 
 STATUSES = {

@@ -5,7 +5,9 @@ import pytest
 from pydantic import ValidationError
 
 from zm_schema import WorkflowV1, group_id, validate
-from zm_schema.semantics import roles_used
+from zm_schema.approvals import task_sla
+from zm_schema.models import Sla, Task
+from zm_schema.semantics import breaches, roles_used, sla_at
 
 
 def test_two_flows_are_valid(two_flows: dict[str, Any]) -> None:
@@ -1132,3 +1134,95 @@ def test_counting_from_due_needs_a_due(minimal: dict[str, Any]) -> None:
     sla["remind"] = [{"after": "PT4H", "from": "created"}]
     sla["escalate"][0]["from"] = sla["on_breach"]["from"] = "created"
     assert validate(minimal) == []
+
+
+# ── issue 519: each approval step its own deadline ──
+
+CHAIN = "flows[0].stages[0].tasks[0].approval.chain"
+
+
+def _chained(minimal: dict[str, Any], *own: dict[str, Any] | None) -> dict[str, Any]:
+    """bd_qualify, approved by the role CFO, then by BD L2, its top level; `own`: their SLAs."""
+    _with_role(_levelled(minimal))
+    approvers = [{"role": "cfo"}, {"department": "bd", "level": 2}]
+    chain = [
+        {"approver": a} | ({} if s is None else {"sla": s})
+        for a, s in zip(approvers, own, strict=True)
+    ]
+    _task(minimal)["approval"] = {"chain": chain}
+    return minimal
+
+
+def _up(**more: Any) -> dict[str, Any]:
+    return {"due": "P1D", "escalate": [{"after": "P1D", "to": "next_level", **more}]}
+
+
+def test_next_level_at_the_top_says_which_step_needs_top_level_to(minimal: dict[str, Any]) -> None:
+    _chained(minimal, None, None)
+    approval = _task(minimal)["approval"]
+    approval["sla"] = _up()
+    (e,) = validate(minimal)
+    assert e.path == "flows[0].stages[0].tasks[0].approval.sla.escalate[0].to"
+    assert "no level 3 above approval 2 of step 'bd_qualify'" in e.message
+    assert "top_level_to" in e.message
+    # the step's own deadline takes it out of the chain's; then nothing of the chain's has a level
+    approval["chain"][1]["sla"] = _up()
+    assert [e.path for e in validate(minimal)] == [
+        f"{CHAIN}[1].sla.escalate[0].to",
+        "flows[0].stages[0].tasks[0].approval.sla.escalate[0].to",
+    ]
+    approval["chain"][1]["sla"] = _up(top_level_to={"role": "cfo"})
+    approval["sla"] = {"due": "P2D"}
+    assert validate(minimal) == []
+    _task(minimal)["performer"] = {"department": "bd", "level": 2}  # a task's own, too
+    _task(minimal)["sla"] = _up()
+    assert ["step 'bd_qualify'" in e.message for e in validate(minimal)] == [True]
+    for to in ({"role": "cfo"}, {"department": "bd", "level": 1}, "holders_manager"):
+        _task(minimal)["sla"] = _up(top_level_to=to)
+        assert validate(minimal) == []
+
+
+def test_top_level_to_must_exist_and_goes_with_next_level(minimal: dict[str, Any]) -> None:
+    _chained(minimal, None, _up(top_level_to={"department": "bd", "level": 9}))
+    at = f"{CHAIN}[1].sla.escalate[0].top_level_to"
+    assert [e.path for e in validate(minimal)] == [f"{at}.level"]
+    link = _task(minimal)["approval"]["chain"][1]
+    link["sla"] = _up(top_level_to={"role": "nobody"})
+    assert [e.path for e in validate(minimal)] == [at]
+    link["sla"] = _up(top_level_to="holders_manager", action="reassign")
+    assert [e.path for e in validate(minimal)] == [at]
+    link["sla"] = _up(top_level_to={"role": "cfo"})
+    link["sla"]["escalate"][0]["to"] = "initiator"
+    assert [e.path for e in validate(minimal)] == [at]
+    link["sla"] = _up(top_level_to="initiator")
+    assert "top_level_to is" in validate(minimal)[0].message
+
+
+def test_an_approval_steps_own_deadline_is_checked_as_the_chains(minimal: dict[str, Any]) -> None:
+    late = {"after": "P1D", "do": "end_stage"}
+    _chained(minimal, {"due": "P1D", "on_breach": late}, {})
+    t = Task.model_validate(_task(minimal))
+    assert [at for at, _ in breaches(t)] == ["approval.chain[0].sla.on_breach"]
+    link = _task(minimal)["approval"]["chain"][0]
+    link["sla"]["on_breach"] = {"after": "P1D", "do": "outcome", "outcome": "x"}
+    assert [e.path for e in validate(minimal)] == [f"{CHAIN}[0].sla.on_breach.do"]
+    link["sla"]["on_breach"] = {"after": "P1D", "do": "approve", "sets_status": "nope"}
+    assert [e.path for e in validate(minimal)] == [f"{CHAIN}[0].sla.on_breach.sets_status"]
+
+
+def test_the_two_readings_of_a_steps_deadline_agree(minimal: dict[str, Any]) -> None:
+    """`approvals.task_sla` on a raw document, `sla_at` and `Approval.sla_of` on a model."""
+    top = _up(top_level_to={"role": "cfo"})
+    before = copy.deepcopy(minimal)
+    for own in ((None, None), ({}, top), ({}, None), ({"due": "P9D"}, None)):
+        minimal = _chained(copy.deepcopy(before), *own)
+        _task(minimal)["approval"]["sla"] = _up(top_level_to={"department": "bd", "level": 1})
+        _task(minimal)["sla"] = top
+        wf = WorkflowV1.model_validate(minimal, context={"rules": False, "draft": True})
+        t = wf.flows[0].stages[0].tasks[0]
+        assert isinstance(t, Task) and t.approval is not None
+        raw = _task(minimal)
+        assert Sla.model_validate(task_sla(minimal, raw)) == sla_at(wf, t.sla, t.performer)
+        for i, link in enumerate(t.approval.chain):
+            got = sla_at(wf, t.approval.sla_of(link), link.approver)
+            assert Sla.model_validate(task_sla(minimal, raw, i)) == got

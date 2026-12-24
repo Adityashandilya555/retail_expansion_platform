@@ -13029,6 +13029,21 @@
             "title": "State",
             "type": "string"
           },
+          "triggers": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/TriggerOut"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the stage waits for, each `met`, `open` or `failed` (issue 549): only on the page of an\nopen case; null in a list.",
+            "title": "Triggers"
+          },
           "via": {
             "anyOf": [
               {
@@ -14440,6 +14455,62 @@
         "title": "Transcript",
         "type": "object"
       },
+      "TriggerOut": {
+        "description": "One thing a stage waits for before it starts.",
+        "properties": {
+          "any": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/TriggerOut"
+            },
+            "title": "Any",
+            "type": "array"
+          },
+          "full": {
+            "title": "Full",
+            "type": "string"
+          },
+          "needs": {
+            "title": "Needs",
+            "type": "string"
+          },
+          "stages": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Stages",
+            "type": "array"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "met",
+                  "open",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "waits_for": {
+            "title": "Waits For",
+            "type": "string"
+          }
+        },
+        "required": [
+          "needs",
+          "waits_for",
+          "full"
+        ],
+        "title": "TriggerOut",
+        "type": "object"
+      },
       "UiClient": {
         "properties": {
           "accent": {
@@ -14714,20 +14785,6 @@
             "title": "Key",
             "type": "string"
           },
-          "milestones": {
-            "anyOf": [
-              {
-                "additionalProperties": {
-                  "type": "string"
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Milestones"
-          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -14753,6 +14810,20 @@
               }
             ],
             "title": "Sla Days"
+          },
+          "triggers": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/TriggerOut"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triggers"
           },
           "via": {
             "anyOf": [

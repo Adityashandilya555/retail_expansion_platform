@@ -1262,3 +1262,24 @@ def test_a_handover_tells_the_first_holder(sees_the_case: dict[str, bool]) -> No
             (BEN, "Reassigned after its SLA: Check (T-001)"),
         ]
     )
+
+
+def test_a_late_approval_step_is_read_with_its_own_deadline() -> None:
+    """Issue 519: the step's own, with `next_level` at the top going to `top_level_to`."""
+    raw = copy.deepcopy(RAW)
+    task = raw["flows"][0]["stages"][0]["tasks"][0]
+    top = max(lv["n"] for lv in raw["org"]["departments"][0]["levels"])
+    up = {"after": "P1D", "to": "next_level", "top_level_to": {"role": "cfo"}}
+    bd = {"department": "bd", "level": top}
+    task["approval"] = {
+        "chain": [{"approver": {"role": "cfo"}}, {"approver": bd, "sla": {"escalate": [up]}}],
+        "sla": {"due": "P9D"},
+    }
+    flow = raw["flows"][0]["key"]
+    _, chains, i = notify._sla(raw, flow, f"{task['id']}__appr_role_cfo")
+    assert (chains, i) == ({"due": "P9D"}, 0)
+    task_def, own, i = notify._sla(raw, flow, f"{task['id']}__appr_bd_L{top}")
+    assert i == 1 and [e["to"] for e in own["escalate"]] == [{"role": "cfo"}]
+    case = {"id": uuid.uuid4(), "created_by": ANA, "workflow": raw}
+    to = asyncio.run(notify._target_users(None, case, own["escalate"][0]["to"], task_def, i))  # type: ignore[arg-type]
+    assert to == ({"role__cfo"}, set())
