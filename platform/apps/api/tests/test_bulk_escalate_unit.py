@@ -9,7 +9,18 @@ from typing import Any
 
 import pytest
 
-from zm_api import bulk, case_controls, cases, escalate, notifications, reassign, tasks
+from zm_api import (
+    bulk,
+    case_controls,
+    cases,
+    delegation,
+    escalate,
+    missing_details,
+    notifications,
+    reassign,
+    tasks,
+    uniques,
+)
 from zm_api.errors import ApiError, Conflict, Forbidden, UnprocessableContent
 from zm_compiler import ESCALATE_MESSAGE, ESCALATION_TASK, broadcast_message
 
@@ -432,6 +443,118 @@ def test_a_step_that_moved_meanwhile_is_409(monkeypatch: pytest.MonkeyPatch) -> 
     with pytest.raises(Conflict, match="changed hands"):
         asyncio.run(escalate.escalate(ctx, ASHA, "t-1", TO_CFO))
     assert engine.calls == []
+
+
+@pytest.mark.parametrize("by", ["claim", "submit"])
+@pytest.mark.parametrize("fails", ["", "hand"])
+def test_nobody_takes_a_step_in_the_middle_of_a_hand_over(
+    monkeypatch: pytest.MonkeyPatch, by: str, fails: str
+) -> None:
+    """Carl has the step open, which nobody holds, when Asha hands it over. Taking it, or
+    submitting it, which takes it too, waits until the hand-over is through (409: it isn't his any
+    more) or all put back (it still is)."""
+    ctx, engine, _ = hand_world(monkeypatch, "reassign", fails=fails, assignee=None)
+    ashas = asyncio.run(tasks.open_task(ctx, ASHA, "t-1"))
+    offered = tasks.offered_to(asyncio.run(engine.identity_links("t-1")))
+    carls = SimpleNamespace(
+        **vars(ashas) | {"task": dict(ashas.task), "offered": offered, "assignee_name": None},
+        read_only_reason=None,
+    )
+    carls.item.item_key = None
+    carls.release.version, carls.release.routing_vars = 1, {}
+    row = {k: None for k in tasks.Submission.__dataclass_fields__}
+    row |= {"id": uuid.uuid4(), "submitted_by": CARL, "values": {}}
+    statuses: list[str] = []
+
+    async def open_task(ctx: Any, uid: Any, task_id: str) -> Any:
+        return carls if uid == CARL else ashas
+
+    async def nothing(*_: Any, **__: Any) -> Any:
+        return None
+
+    async def checked(*_: Any) -> Any:
+        return {}, None, None, []
+
+    async def set_status(ctx: Any, sid: Any, status: str, error: str | None = None) -> None:
+        statuses.append(status)
+
+    async def claim(task_id: str, user: str) -> None:
+        engine._call("claim")
+        engine.task["assignee"] = user
+
+    async def complete(*_: Any) -> None:
+        engine._call("complete")
+
+    @asynccontextmanager
+    async def begin() -> Any:
+        rows = SimpleNamespace(mappings=lambda: SimpleNamespace(one=lambda: row))
+
+        async def execute(*_: Any) -> Any:
+            return rows
+
+        yield SimpleNamespace(execute=execute)
+
+    monkeypatch.setattr(tasks, "open_task", open_task)
+    monkeypatch.setattr(tasks, "check", checked)
+    monkeypatch.setattr(tasks, "_set_status", set_status)
+    monkeypatch.setattr(tasks, "_complete", complete)
+    for module, name in (
+        (tasks, "_submission"),
+        (tasks, "refuse_if_unsaved"),
+        (tasks, "refuse_self_approval"),
+        (tasks, "commit"),
+        (uniques, "claim"),
+        (missing_details, "refuse_if_missing"),
+        (reassign, "record"),
+        (delegation, "_name"),
+    ):
+        monkeypatch.setattr(module, name, nothing)
+    engine.claim = claim  # type: ignore[attr-defined]
+    ctx.db = SimpleNamespace(connect=begin, begin=begin)
+
+    async def race() -> Any:
+        lock, middle, go, waits = asyncio.Lock(), asyncio.Event(), asyncio.Event(), asyncio.Event()
+        withdraw = engine.delete_candidate_group
+
+        async def paused(task_id: str, group: str) -> None:
+            if group == "legal__L1":
+                middle.set()
+                await go.wait()
+            await withdraw(task_id, group)
+
+        @asynccontextmanager
+        async def moving(ctx: Any, case_id: Any) -> Any:
+            if lock.locked():
+                waits.set()
+            async with lock:
+                yield SimpleNamespace(rollback=nothing, begin=begin)
+
+        monkeypatch.setattr(engine, "delete_candidate_group", paused)
+        monkeypatch.setattr(reassign, "moving", moving)
+        asha = asyncio.create_task(escalate.escalate(ctx, ASHA, "t-1", TO_CFO))
+        await middle.wait()
+        carl = asyncio.create_task(
+            delegation.claim(ctx, CARL, "t-1")
+            if by == "claim"
+            else tasks.submit(ctx, CARL, "t-1", {}, idempotency_key="k")
+        )
+        waiting = asyncio.create_task(waits.wait())
+        await asyncio.wait({carl, waiting}, return_when=asyncio.FIRST_COMPLETED)
+        waiting.cancel()
+        assert ("claim",) not in engine.calls  # not in between
+        go.set()
+        return await asyncio.gather(asha, carl, return_exceptions=True)
+
+    asha, carl = asyncio.run(race())
+    if fails:
+        assert isinstance(asha, RuntimeError) and not isinstance(carl, BaseException), carl
+        assert (engine.groups, engine.task["assignee"]) == ({"legal__L1"}, str(CARL))
+    else:
+        assert asha.action == "reassign"
+        assert isinstance(carl, Conflict) and "changed hands" in str(carl)
+        assert (engine.groups, engine.task["assignee"]) == ({"role__cfo"}, None)
+        assert ("complete",) not in engine.calls
+        assert statuses == (["failed"] if by == "submit" else [])  # he may send another
 
 
 def test_the_targets_say_what_escalating_does(monkeypatch: pytest.MonkeyPatch) -> None:

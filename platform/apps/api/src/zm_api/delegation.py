@@ -86,10 +86,8 @@ async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     if not view.editable:
         raise Forbidden(view.read_only_reason or "You can't take this step")
     async with reassign.moving(ctx, view.case.id) as conn:
-        if tasks.offered_to(await ctx.operaton.identity_links(task_id)) != view.offered:
-            raise Conflict("This step changed hands just now. Look at it again")
         try:
-            await ctx.operaton.claim(task_id, str(user_id))
+            await reassign.take(ctx, view, user_id)
         except ApiError as e:
             if tasks._claimed(e):
                 raise Conflict("Someone else has taken this step") from e

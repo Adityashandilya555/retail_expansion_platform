@@ -666,6 +666,15 @@ async def moving(ctx: ClientContext, case_id: UUID) -> AsyncIterator[AsyncConnec
             await held.commit()
 
 
+async def take(ctx: ClientContext, view: tasks.TaskView, user_id: UUID) -> None:
+    """Claim the step nobody held when `view` was read, within `moving`: 409 when it was handed on
+    since (issue 506), so it is offered to others now."""
+    task_id = view.task["id"]
+    if tasks.offered_to(await ctx.operaton.identity_links(task_id)) != view.offered:
+        raise Conflict("This step changed hands just now. Look at it again")
+    await ctx.operaton.claim(task_id, str(user_id))
+
+
 @dataclass
 class _Done:
     """What the engine took so far, put back if a later call or the commit fails."""

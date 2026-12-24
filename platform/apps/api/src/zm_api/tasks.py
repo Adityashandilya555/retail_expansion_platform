@@ -2287,7 +2287,7 @@ async def submit(
         raise Forbidden(view.read_only_reason)
     if not view.editable:
         raise NotFound("No such task")
-    from zm_api import missing_details, step_drafts  # they read this module
+    from zm_api import missing_details, reassign, step_drafts  # they read this module
 
     await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow)  # #424
     await refuse_if_unsaved(ctx, view.case.id, task_id)  # issue 446
@@ -2359,8 +2359,9 @@ async def submit(
         if bosses:  # on the task's instance, before the step that reads them is created
             await ctx.operaton.set_variables(view.task["processInstanceId"], bosses)
         if view.task.get("assignee") is None:
-            await ctx.operaton.claim(task_id, str(user_id))
-            claimed = True
+            async with reassign.moving(ctx, view.case.id):  # never in the middle of a hand-over
+                await reassign.take(ctx, view, user_id)
+                claimed = True
         if deciders:  # an N-of-M step: its decision, on the task itself for the audit
             await ctx.operaton.set_task_local(
                 task_id, {"zm_decided_by": str(user_id), "zm_outcome": outcome}
