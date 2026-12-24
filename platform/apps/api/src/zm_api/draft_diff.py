@@ -580,7 +580,7 @@ PEOPLE = (
 APPROVERS = (m.RelativeApprover, m.RuleApprover, m.ManagerApprover, m.RegionApprover)
 PICKS = (m.PickFrom, m.PickRole, m.PickRegion)
 SPOKEN = (*CONDITIONS, *PEOPLE, *APPROVERS, *PICKS, m.OrgPlace)
-SPOKEN += (m.StageRef, m.StepRef, m.NotMetReject)
+SPOKEN += (m.StageRef, m.StepRef, m.AnyTrigger, m.NotMetReject)
 """Read as one phrase: a change in one is told as a whole, before and after."""
 
 
@@ -750,6 +750,9 @@ class Words:
         return self.text(prop, raw) if points and isinstance(raw, str) else raw
 
     def spoken(self, value: BaseModel) -> str:
+        if isinstance(value, m.AnyTrigger):  # issue 547
+            each = ", ".join(self.say("after", x) for x in value.any)
+            return f"{m.enough_words(value.at_least)} ({each})"
         raw = self._named("", value.model_dump(mode="json", by_alias=True, exclude_none=True))
         if isinstance(value, CONDITIONS):
             return rule_words(raw, {})

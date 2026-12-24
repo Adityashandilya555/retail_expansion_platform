@@ -71,10 +71,10 @@ Model it this way:
 - A rule is a typed condition on fields filled earlier, e.g. `{"field": "amount", "op": "gt",
   "value": 1000000}`, never an expression in text.
 - Teams working at once are lanes (`add_parallel`) in a stage, or stages with the same `after`.
-- A stage starts once everything in its `after` succeeded. When a step or stage it waits for can be
-  skipped or rejected, say what happens then in the same batch: `set_after` with `if_not_met` (skip,
-  start, wait, or reject the case). If the owner didn't say, ask; `needs: ended` only when they say
-  it may start however that goes.
+- A stage starts once everything in its `after` succeeded, or enough of it: `{any: [...],
+  at_least: 2}` (`set_after`). When a step or stage it waits for can be skipped or rejected, say
+  what happens then in the same batch: `if_not_met` (skip, start, wait, or reject the case). If the
+  owner didn't say, ask; `needs: ended` only when they say it may start however that goes.
 - A stage started by one step can show and test what the steps up to it filled. A field a step still
   open fills goes in `show_unfilled` too (`set_show`).
 - Build with `apply_batch`: related edits in one call, removals too, all or nothing and one undo.

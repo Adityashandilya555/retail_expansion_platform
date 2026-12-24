@@ -10583,6 +10583,16 @@ export interface components {
             /** @description The conversation's sums, as `done {usage}` gives a turn's. */
             usage: components["schemas"]["Usage"];
         };
+        /**
+         * UiAnyTrigger
+         * @description Several stages or steps, of which some are enough (issue 547).
+         */
+        UiAnyTrigger: {
+            /** Any */
+            any: components["schemas"]["UiTrigger"][];
+            /** At Least */
+            at_least: number;
+        };
         /** UiClient */
         UiClient: {
             /** Accent */
@@ -10680,6 +10690,8 @@ export interface components {
              * @default []
              */
             after: string[];
+            /** Any Of */
+            any_of?: components["schemas"]["UiAnyTrigger"][] | null;
             /** Department */
             department: string;
             /** Icon */
@@ -10707,6 +10719,13 @@ export interface components {
             key: string;
             /** Label */
             label: string;
+        };
+        /** UiTrigger */
+        UiTrigger: {
+            /** Stages */
+            stages: string[];
+            /** Step */
+            step?: string | null;
         };
         /** UniqueCheckIn */
         UniqueCheckIn: {
