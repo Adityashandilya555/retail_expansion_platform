@@ -5,7 +5,7 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 """
 
 import re
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 
 from zm_compiler.bpmn import CompileError, End, Proc, set_var
@@ -21,6 +21,7 @@ from zm_schema.models import (
     PRIORITY_VALUES,
     Breach,
     Broadcast,
+    Cell,
     Condition,
     Decision,
     DeptLevel,
@@ -28,15 +29,18 @@ from zm_schema.models import (
     Escalation,
     FieldApprover,
     FieldAssignee,
+    FieldDef,
     FieldPerformer,
     Flow,
     ForEachBlock,
+    Form,
     InitiatorPerformer,
     IntegrationStep,
     LegacyRule,
     LevelPerformer,
     ManagerApprover,
     OpensStage,
+    Option,
     Outcome,
     Parallel,
     PeopleFromFieldPerformer,
@@ -48,6 +52,8 @@ from zm_schema.models import (
     RolePerformer,
     RuleApprover,
     RuleStep,
+    RuleTable,
+    Section,
     Sla,
     Stage,
     StageItem,
@@ -60,7 +66,7 @@ from zm_schema.models import (
     Watch,
     after_key,
 )
-from zm_schema.rules import default_row
+from zm_schema.rules import default_row, person_var
 from zm_schema.rules import var as rule_var
 from zm_schema.semantics import (
     BROADCAST_PREFIX,
@@ -88,6 +94,12 @@ IDENT = re.compile(r"\b[a-z][a-z0-9_]*\b")
 CLOSED = End("Closed", error="CLOSED")
 CLOSING = [("stage", "Closing (cleanup)")]
 """Issue 247: what the case shows while its finished stages' cleanup runs."""
+
+
+def _read(filled: Iterable[str], rule_fields: Collection[str]) -> list[str]:
+    """What the engine needs of the fields a step or an event fills: a value, or a person's groups
+    (issue 498), a rule reads."""
+    return [n for f in filled for n in (f, person_var(f)) if n in rule_fields]
 
 
 def send_back_outcome(task_id: str) -> str:
@@ -234,14 +246,17 @@ class _Compiler:
                         self.each_filled.setdefault(x.id, set()).update(filled)
 
     def counts(self, form_id: str | None, rule_fields: list[str]) -> list[str]:
-        """The item counts a form's for-each fields send (issue 218), and the counts and totals
-        rules read of its line_items fields (#214)."""
+        """The item counts a form's for-each fields send (issue 218), the counts and totals
+        rules read of its line_items fields (#214), and the groups of the people rule tables read
+        (issue 498)."""
         out = []
         for f in self.form_fields(form_id):
             if f in self.for_each_fields or count_var(f) in rule_fields:
                 out.append(count_var(f))
             if sum_var(f) in rule_fields:
                 out.append(sum_var(f))
+            if person_var(f) in rule_fields:
+                out.append(person_var(f))
         return out
 
     # ── helpers ──
@@ -269,11 +284,14 @@ class _Compiler:
         return juel(rule, types, self.levels, steps)
 
     def rule_fields(self, flow: Flow) -> list[str]:
-        """Fields any rule or assignee of the flow reads, and the `<field>_sum` and
-        `<field>_count` of line_items ones: they must reach Operaton (D5)."""
+        """Fields any rule or assignee of the flow reads, the `<field>_sum` and `<field>_count`
+        of line_items ones, and the `<field>_groups` of the people a rule table reads: they must
+        reach Operaton (D5)."""
         found: list[str] = []
         lists = [k for k, f in self.wf.fields.items() if f.type == "line_items"]
+        people = {k for k, f in self.wf.fields.items() if f.type == "user"}
         known = {*self.wf.fields, *map(sum_var, lists), *map(count_var, lists)}
+        known |= set(map(person_var, people))
 
         def add(key: str) -> None:
             if key in known and key not in found:
@@ -291,7 +309,7 @@ class _Compiler:
                         add(name)
                 if isinstance(item, RuleStep):  # #228: the decision reads its inputs
                     for name in self.wf.rules[item.rule].inputs:
-                        add(name)
+                        add(person_var(name) if name in people else name)
                 if isinstance(item, WaitStep) and item.wait.until is not None:  # issue 220
                     add(item.wait.until)
                 if isinstance(item, ForEachBlock) and item.until is not None:  # issue 262
@@ -995,7 +1013,7 @@ class _Compiler:
         as a failure that is out of tries is."""
         sid, it = step.id, step.integration
         p.node(sid, "external", step.name, topic=connector_topic(it.connector))
-        self.routing[sid] = [f for f in it.outputs.values() if f in rule_fields]
+        self.routing[sid] = _read(it.outputs.values(), rule_fields)
         p.flow(sid, nxt)
         if it.on_error is not None:
             error = connector_error(it.connector)
@@ -1005,7 +1023,8 @@ class _Compiler:
 
     def rule_step(self, p: Proc, step: RuleStep, nxt: str) -> None:
         """A business rule task (#228): the release's decision for the table, each output into
-        `<rule>__<output>` for routing and approvers."""
+        `<rule>__<output>` for routing and approvers. With `ask` (issue 498), a case no row
+        matches waits for a person, who gives the outputs instead."""
         table = self.wf.rules[step.rule]
         outputs = [(rule_var(step.rule, o.key), o.key) for o in table.outputs]
         p.node(
@@ -1018,7 +1037,49 @@ class _Compiler:
             # an incident on this step), never a rollback of the submit before it
             async_before=True,
         )
-        p.flow(step.id, nxt)
+        if table.ask is None:
+            p.flow(step.id, nxt)
+            return
+        gw = p.node(f"{step.id}_gw", "xor", "A row matches?")
+        aid = f"{step.id}__ask"
+        # every row gives every output: the first is null only when none matched
+        none = f"${{execution.getVariable('{outputs[0][0]}') == null}}"
+        p.flow(step.id, gw)
+        p.flow(gw, aid, none, "No")
+        p.flow(gw, nxt, name="Yes", default=True)
+        p.node(aid, "task", step.name, form=form_key(aid), groups=self.asked(table))
+        self.forms[aid] = self.ask_form(step.rule, table)
+        self.routing[aid] = [var for var, _ in outputs]
+        p.flow(aid, nxt)
+
+    def asked(self, table: RuleTable) -> str:
+        """The candidate groups of who a rule table asks, comma-joined."""
+        assert table.ask is not None
+        a = table.ask
+        return ",".join(self.groups_for(a.department, a.level, a.or_above))
+
+    def ask_form(self, rule: str, table: RuleTable) -> FormSpec:
+        """What they fill in: the table's outputs, beside its inputs (issue 498)."""
+        org = self.wf.org
+        groups = {
+            group_id(d.key, lv.n): f"{d.name} L{lv.n}" for d in org.departments for lv in d.levels
+        } | {role_group(r.key): r.name for r in org.roles}
+        fields = {
+            rule_var(rule, o.key): FieldDef(
+                type="select" if o.type == "group" else o.type,
+                label=o.key.replace("_", " ").capitalize(),
+                required=True,
+                options=[Option(id=k, label=n) for k, n in groups.items()]
+                if o.type == "group"
+                else o.options,
+            )
+            for o in table.outputs
+        }
+        rows = [[Cell(field=k)] for k in fields]
+        title = f"No row of {table.name} matches this case"
+        form = Form(sections=[Section(key="answer", title=title[:200], rows=rows)])
+        wf = self.wf.model_copy(update={"fields": {**self.wf.fields, **fields}})
+        return build_form(wf, form, show=[k for k in table.inputs if k in self.wf.fields])
 
     def wait(self, p: Proc, step: WaitStep, nxt: str, skips: set[str]) -> None:
         """A timer the stage waits on (issue 220): a date field's value (`timeDate`, an ISO date
@@ -1278,11 +1339,12 @@ class _Compiler:
                 raise CompileError(f"region field {a.region_from!r} of {t.id} is not a field key")
             return {"groups": region_group(a.department, a.level, f"${{{a.region_from}}}")}
         if isinstance(a, RuleApprover):  # #228: the group the table gave, set by its rule step
-            row = default_row(self.wf.rules[a.rule])
-            assert row is not None  # the validator's rule
+            table = self.wf.rules[a.rule]
+            row = default_row(table)  # none: who the table asks, the validator's rule
+            back = row.then[a.output] if row is not None else self.asked(table)
             # unset (the step was skipped, or the case moved here past it) or null: the default
             got = f"execution.getVariable('{rule_var(a.rule, a.output)}')"
-            return {"groups": f"${{{got} != null ? {got} : '{row.then[a.output]}'}}"}
+            return {"groups": f"${{{got} != null ? {got} : '{back}'}}"}
         if isinstance(a, RoleApprover):  # issue 509: whoever holds the role when it opens
             return {"groups": role_group(a.role)}
         raise CompileError(f"an approver of {t.id} is not one the compiler knows")
@@ -1657,7 +1719,7 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
                     add(c.cleanup(flow, stage))
     read = {f for fl in wf.flows for f in c.rule_fields(fl)}
     for ev in wf.events:  # issue 244: a delivery's routing values, as a form's (D5)
-        c.routing[f"event:{ev.key}"] = [s.field for s in ev.sets if s.field in read]
+        c.routing[f"event:{ev.key}"] = _read((s.field for s in ev.sets), read)
     used = {u.use for f in wf.flows for u in f.stages if isinstance(u, SubflowUse)}
     for sub_key, sub in wf.subflows.items():
         if sub_key not in used:
@@ -1673,7 +1735,7 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
     types = dict(wf.fields)
     for key, table in wf.rules.items():  # #228: one decision each, in the same deployment
         name = decision_key(client_slug, key)
-        bpmn[f"{name}.dmn"] = dmn(name, table, types)
+        bpmn[f"{name}.dmn"] = dmn(name, table, types, wf.org)
     groups = [
         Group(group_id(d.key, lv.n), f"{d.name} L{lv.n} · {lv.name}")
         for d in wf.org.departments

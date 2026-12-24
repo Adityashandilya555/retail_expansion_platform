@@ -18,6 +18,11 @@ def region_group(department: str, level: int, region: str) -> str:
     return f"{group_id(department, level)}{REGION_SEP}{region}"
 
 
+def role_group(key: str) -> str:
+    """Operaton candidate group for a role, e.g. `role__cfo`."""
+    return f"role__{key}"
+
+
 def level_groups(
     levels: Mapping[str, Iterable[int]], department: str, level: int, or_above: bool
 ) -> list[str]:

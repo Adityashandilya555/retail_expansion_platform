@@ -73,6 +73,7 @@ from zm_api.releases import ReleaseRow
 from zm_compiler.compile import milestone_flag
 from zm_schema import approvals as policy
 from zm_schema.blocks import is_block, steps_in, tasks_in
+from zm_schema.groups import group_id
 from zm_schema.models import StepRef, after_key
 from zm_schema.rules import var as rule_var
 
@@ -418,7 +419,7 @@ class Running:
     """Process instance id → its process key: the main process first, then each running stage."""
     ups: dict[str, str] = field(default_factory=dict)
     """`initiator_up_<n>` the new release's relative approvers need (#217), set on the move."""
-    counts: dict[str, float | None] = field(default_factory=dict)
+    counts: dict[str, float | str | None] = field(default_factory=dict)
     """`tasks.count_names` of the new release (issue 218, #214), set on the move: only a
     form filling the field sends it, and the case's form may be behind it."""
     skipped: list["Skipped"] = field(default_factory=list)
@@ -472,10 +473,11 @@ _GATEWAY = re.compile(r"(?:split|join|enter)(\d+)")
 
 def _position(items: list[Any], activity_id: str) -> int | None:
     """The position in a stage's `items` (a block counts as one) of the item an activity of its
-    process belongs to: a step, its approval steps (`<task>__appr_…`) or follow-up (`__remind`),
-    a block's own nodes (`<key>__…`) or a v3 group's gateways. None: no item of the stage."""
+    process belongs to: a step, its approval steps (`<task>__appr_…`) or a task of its
+    own (`__remind`, `__ask`), a block's own nodes (`<key>__…`) or a v3 group's gateways. None: no
+    item of the stage."""
     node = activity_id.split("#", 1)[0]  # a multi-instance body: `<id>#multiInstanceBody`
-    step = node.split("__appr_", 1)[0].removesuffix("__remind")
+    step = tasks.step_id(node.split("__appr_", 1)[0])
     old = _GATEWAY.fullmatch(node)
     for i, item in enumerate(items):
         if not isinstance(item, dict):
@@ -631,8 +633,8 @@ def _required_notes(
 
 
 def _rule_approvers(workflow: Mapping[str, Any], flow: Any) -> dict[str, tuple[str, str]]:
-    """#228: each variable a rule approver of `flow` reads, with its table's name and default
-    row's group: what the approval falls back to when the variable is unset."""
+    """#228: each variable a rule approver of `flow` reads, with its table's name and what the
+    approval falls back to when the variable is unset: its default row's group, or who it asks."""
     out: dict[str, tuple[str, str]] = {}
     tables = workflow.get("rules") or {}
     stack = [flow]
@@ -649,7 +651,10 @@ def _rule_approvers(workflow: Mapping[str, Any], flow: Any) -> dict[str, tuple[s
                     (r for r in rows if all(c.get("op", "any") == "any" for c in r["when"])), {}
                 )
                 group = (row.get("then") or {}).get(node["output"], "")
-                out[rule_var(node["rule"], node["output"])] = (table.get("name", ""), group)
+                back = f"{group}, the default row"
+                if not row and (ask := table.get("ask")):  # issue 498
+                    back = f"{group_id(ask['department'], ask['level'])}, who it asks"
+                out[rule_var(node["rule"], node["output"])] = (table.get("name", ""), back)
     return out
 
 
@@ -821,6 +826,7 @@ async def _assess(
             facts = recheck.Facts(
                 values={
                     **rec.values,
+                    **(counts or {}),
                     "initiator_groups": (
                         await operaton.variable(main, "initiator_groups") if read else None
                     ),
@@ -833,9 +839,9 @@ async def _assess(
                 marks={
                     k: await operaton.variable(main, f"m_{k}") for k in {r.stage for r in changed}
                 },
-                tables=await recheck.tables(
-                    operaton, new, case.flow, case.code, changed, rec.values
-                ),
+            )
+            facts.tables = await recheck.tables(
+                operaton, new, case.flow, case.code, changed, facts.values
             )
         out.rechecks = [x for r in changed if (x := recheck.recheck(r, facts))]
         out.reopen_why = reopen_target(new.workflow, case.flow, out.rechecks)[1]
@@ -912,8 +918,8 @@ async def _assess(
     for name, (table, group) in _rule_approvers(new.workflow, new_flow).items():
         if all([await operaton.variable(i, name) is None for i in holders]):
             out.notes.append(
-                f"No step looked up {table} for it: approvals it picks go to {group}, the "
-                "default row, unless a step ahead looks it up"
+                f"No step looked up {table} for it: approvals it picks go to {group}, "
+                "unless a step ahead looks it up"
             )
     return out
 

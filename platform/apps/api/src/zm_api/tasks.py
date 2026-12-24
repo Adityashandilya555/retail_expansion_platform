@@ -68,6 +68,8 @@ from zm_schema.blocks import (
 )
 from zm_schema.conditions import engine_value, rows_value, rows_vars
 from zm_schema.groups import region_group
+from zm_schema.rules import person_inputs, person_var
+from zm_schema.rules import var as rule_var
 from zm_schema.uniques import Rule, rules_for
 
 _log = logging.getLogger("zm_api.tasks")
@@ -322,6 +324,10 @@ def flow_routing_names(routing_vars: Mapping[str, list[str]], flow: Mapping[str,
         for i in steps_in(st["tasks"])
         if (e := (i.get("wait") or {}).get("event"))
     }
+    # issue 498: who a rule step asks gives its table's outputs
+    ids |= {
+        f"{i['id']}__ask" for st in flow["stages"] for i in steps_in(st["tasks"]) if "rule" in i
+    }
     names: set[str] = set()
     for key, found in routing_vars.items():
         if key.split("__appr_", 1)[0] in ids:
@@ -503,10 +509,16 @@ async def people_for(
     return pickable(flow, fields, people, rules, regions)
 
 
+def step_id(task_def_key: str) -> str:
+    """The step a task the compiler adds belongs to: a wait's follow-up (issue 244) or who a rule
+    step asks (issue 498); any other key as it is."""
+    return task_def_key.removesuffix("__remind").removesuffix("__ask")
+
+
 def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
     """The stage holding a task (or one of its approval steps, `<task>__appr_<dept>_L<n>`)."""
     task_id = task_def_key.split("__appr_", 1)[0]
-    wait = task_def_key.removesuffix("__remind")  # issue 244: a wait's follow-up task
+    wait = step_id(task_def_key)
     for flow in flat_flows(workflow):
         for stage in flow["stages"]:
             if any(t["id"] == task_id for t in tasks_in(stage_steps(stage))):
@@ -629,9 +641,15 @@ def hidden_fields(workflow: Mapping[str, Any], levels: Mapping[str, int]) -> set
 
 
 def field_labels(workflow: Mapping[str, Any], fields: Iterable[str]) -> dict[str, str]:
-    """Each field's label in the release (a task's `show` panel, #92); its key when it has none."""
+    """Each field's label in the release (a task's `show` panel, #92), or a rule table output's
+    (issue 498: a person may give one); its key when it has none."""
     known = workflow.get("fields", {})
-    return {f: known.get(f, {}).get("label") or f for f in fields}
+    given = {
+        rule_var(k, o["key"]): f"{t['name']}: {o['key'].replace('_', ' ')}"
+        for k, t in (workflow.get("rules") or {}).items()
+        for o in t.get("outputs") or []
+    }
+    return {f: known.get(f, {}).get("label") or given.get(f, f) for f in fields}
 
 
 def field_types(workflow: Mapping[str, Any], fields: Iterable[str]) -> dict[str, str]:
@@ -855,27 +873,67 @@ def for_each_names(workflow: Mapping[str, Any]) -> set[str]:
     }
 
 
+async def with_groups(
+    conn: AsyncConnection, workflow: Mapping[str, Any], values: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    """`values` with `<field>_groups` for each user field in it that a rule table reads (issue
+    498): the department groups of the person it names, now."""
+    read = sorted(person_inputs(workflow) & values.keys())
+    if not read:
+        return values
+    rows = await conn.execute(
+        text(
+            "select user_id::text as id, department, level, region from app.memberships"
+            " where user_id::text = any(:ids)"
+        ),
+        {"ids": [str(values[k]) for k in read if values[k]]},
+    )
+    held: dict[str, set[str]] = {}
+    for r in rows:
+        held.setdefault(r.id, set()).add(group_id(r.department, r.level))
+        if r.region:
+            held[r.id].add(region_group(r.department, r.level, r.region))
+    return {
+        **values,
+        **{
+            person_var(k): initiator_groups(held.get(str(values[k]), ())) if values[k] else None
+            for k in read
+        },
+    }
+
+
+async def groups_too(
+    ctx: ClientContext, workflow: Mapping[str, Any], values: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    """`with_groups` on a connection of its own, when there is anything to read."""
+    if not person_inputs(workflow) & values.keys():
+        return values
+    async with ctx.db.connect() as conn:
+        return await with_groups(conn, workflow, values)
+
+
 async def case_counts(
     conn: AsyncConnection, case_ids: list[UUID], workflow: Mapping[str, Any]
-) -> dict[UUID, dict[str, float | None]]:
+) -> dict[UUID, dict[str, float | str | None]]:
     """Each case's value of every `count_names` of `workflow`, from its field's latest value (a
-    field never filled counts 0 and has no sum). A form sends it as it fills the field; a case
-    that got the field before the for-each or the rule (a move to a newer release, a reopen) gets
-    it from here instead."""
-    names = sorted(count_names(workflow))
-    none = {n: rows_value(n, None) for n in names}
-    out: dict[UUID, dict[str, float | None]] = {c: dict(none) for c in case_ids}
-    if not names or not case_ids:
+    field never filled counts 0 and has no sum), and the `with_groups` of its people. A form sends
+    it as it fills the field; a case that got the field before the for-each or the rule (a move to
+    a newer release, a reopen) gets it from here instead."""
+    names, people = sorted(count_names(workflow)), sorted(person_inputs(workflow))
+    none = {n: rows_value(n, None) for n in names} | {person_var(k): None for k in people}
+    out: dict[UUID, dict[str, float | str | None]] = {c: dict(none) for c in case_ids}
+    if not none or not case_ids:
         return out
     rows = await conn.execute(
         text(
             "select distinct on (case_id, field) case_id, field, value from app.case_values"
             " where case_id = any(:c) and field = any(:f) order by case_id, field, at desc, id desc"
         ),
-        {"c": case_ids, "f": [n.rpartition("_")[0] for n in names]},
+        {"c": case_ids, "f": [n.rpartition("_")[0] for n in names] + people},
     )
-    for r in rows:
-        out[r.case_id] |= routing_values(names, {r.field: r.value}, counts=names)
+    for r in list(rows):
+        value = await with_groups(conn, workflow, {r.field: r.value})
+        out[r.case_id] |= routing_values([*names, *map(person_var, people)], value, counts=names)
     return out
 
 
@@ -1066,6 +1124,7 @@ async def step_routing(
             {"v": case.release_version},
         )
     ).one()
+    values = await with_groups(conn, row.workflow, values)
     if key.startswith("event:"):
         return event_routing(row.workflow, row.routing_vars, key[6:], values)
     return _routing(row.workflow, row.routing_vars, key, values)
@@ -1263,7 +1322,7 @@ async def _start_case(
             **dict.fromkeys(flow_routing_names(release.routing_vars, flow)),
             **routing_values(
                 release.routing_vars.get(key, []),
-                values,
+                await groups_too(ctx, release.workflow, values),
                 encode=encodes_lists(release.workflow),
                 counts=count_names(release.workflow),
             ),
@@ -2339,6 +2398,7 @@ async def submit(
     except FileTaken:
         raise Conflict(FILE_GONE) from None
     sub = Submission(**row)
+    sent = dict(await groups_too(ctx, view.release.workflow, sub.values))  # issue 498
     tdk = view.task["taskDefinitionKey"]
     deciders = await _deciders(ctx, view.release.workflow, tdk, view.case)
     if deciders.get(user_id, 0) > 1:  # issue 218: two instances at once by one person
@@ -2359,7 +2419,7 @@ async def submit(
         await _complete(
             ctx,
             task_id,
-            sub.engine_values(
+            replace(sub, values=sent).engine_values(
                 view.release.routing_vars.get(key, []),
                 encode=encodes_lists(view.release.workflow),
                 counts=count_names(view.release.workflow),
@@ -2623,7 +2683,8 @@ async def _engine_values(ctx: ClientContext, sub: Submission) -> dict[str, Any]:
                 {"k": sub.form_key, "v": sub.release_version},
             )
         ).one_or_none()
-    names, workflow = (row.names, row.workflow) if row else (None, {})
+        names, workflow = (row.names, row.workflow) if row else (None, {})
+        sub = replace(sub, values=dict(await with_groups(conn, workflow, sub.values)))
     return sub.engine_values(
         list(names or []), encode=encodes_lists(workflow), counts=count_names(workflow)
     )

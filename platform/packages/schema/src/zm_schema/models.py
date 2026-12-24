@@ -1120,18 +1120,45 @@ class IntegrationStep(_Model):
 # ── rule tables (#228) ──────────────────────────────────────────────────────
 
 RuleCellOp = Literal[
-    "any", "eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "not_in", "is_true", "is_false"
+    "any",
+    "eq",
+    "ne",
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "between",
+    "in",
+    "not_in",
+    "is_true",
+    "is_false",
+    "before",
+    "after",
+    "on_or_before",
+    "on_or_after",
+    "is",
 ]
 RuleValue = StrictBool | Number | StrictStr
 
 
+class PersonIs(_Model):
+    """What a rule table asks of a person (issue 498). It holds when one of their departments
+    fits all of it, so someone in Finance L1 and Legal L3 isn't "Finance L3"."""
+
+    department: str | None = None
+    level: LevelNo | None = None
+    or_above: bool = False
+    """Higher levels fit too."""
+    region: str | None = None
+
+
 class RuleCell(_Model):
     """A test of one input: a #214 op (which ones suit which field type:
-    `zm_schema.rules.CELL_OPS`) or `any`; never free FEEL."""
+    `zm_schema.rules.CELL_OPS`), `is` for a person, or `any`; never free FEEL."""
 
     op: RuleCellOp = "any"
-    value: Number | StrictStr | list[Number] | list[StrictStr] | None = None
-    """As a condition's: absent for `any` and the `is_*` ops."""
+    value: PersonIs | Number | StrictStr | list[Number] | list[StrictStr] | None = None
+    """As a condition's: absent for `any` and the `is_*` ops. Two dates may bound `between`."""
 
 
 class RuleOutput(_Model):
@@ -1155,11 +1182,15 @@ class RuleTable(_Model):
 
     name: Text
     inputs: list[str] = Field(min_length=1)
-    """Field keys, filled before every `rule` step of the table."""
+    """Field keys, filled before every `rule` step of the table, or `initiator`: whoever started
+    the case."""
     outputs: list[RuleOutput] = Field(min_length=1)
     hit: Literal["first", "unique"] = "first"
     """`first`: the first row that matches wins. `unique`: rows may not overlap."""
     rows: list[RuleRow] = Field(min_length=1)
+    ask: LevelPerformer | None = None
+    """Who is asked when no row matches (issue 498): the case stops at the rule step until one of
+    them gives the outputs. Null: it goes on with none, and every condition on them is false."""
 
 
 class RuleStep(_Model):

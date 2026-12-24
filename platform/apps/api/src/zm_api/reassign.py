@@ -758,11 +758,13 @@ async def _reassign(
         # every running instance of the case holds its own copy of a field (`operaton:in
         # variables="all"`), and a stage copies all of its variables back to the root when it
         # ends: each one gets the new value, or a parallel stage ending later would bring the
-        # old person back
+        # old person back; so do their groups, for the rule tables that read them (issue 498)
+        workflow = moves[0].view.release.workflow
+        sent = await tasks.groups_too(ctx, workflow, dict.fromkeys(fields, new))
         for instance in await ctx.operaton.find_instances({"businessKey": case.code}):
-            for name in fields:
+            for name, value in sent.items():
                 before = await ctx.operaton.variable(instance["id"], name)
-                await ctx.operaton.set_variables(instance["id"], {name: new})
+                await ctx.operaton.set_variables(instance["id"], {name: value})
                 done.changed.append((instance["id"], name, before))
     # the rows, in one short transaction once the engine has everything
     async with conn.begin():

@@ -64,6 +64,7 @@ from zm_schema.semantics import (
     stage_items,
     stage_tasks,
     start_rule_warnings,
+    table_warnings,
     watch_warnings,
 )
 from zm_schema.versioning import upgrade
@@ -662,9 +663,10 @@ async def validate_draft(ctx: ClientContext) -> list[FieldError]:
 
 
 async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
-    """Advice (issue 249: a watch no stage can set off; S3-43: a page that doesn't look finished;
-    #350: what the draft is missing; issue 488: a value a rule or `show` reads that may be empty);
-    none for a draft that isn't valid."""
+    """Advice (issue 249: a watch no stage can set off; issue 498: combinations no row of a rule
+    table covers; S3-43: a page that doesn't look finished; #350: what the draft is missing;
+    issue 488: a value a rule or `show` reads that may be empty); none for a draft that isn't
+    valid."""
     async with ctx.db.connect() as conn:
         doc = await _draft(conn)
     try:
@@ -674,6 +676,7 @@ async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
     return _errors(
         watch_warnings(wf)
         + start_rule_warnings(wf)
+        + table_warnings(wf)
         + page_warnings(wf)
         + missing_values(wf)
         + gap_errors(wf)

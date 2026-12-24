@@ -36,7 +36,7 @@ from zm_api.errors import ApiError
 from zm_api.operaton import OperatonError
 from zm_schema import Gap, flat_stages, picks
 from zm_schema import approvals as policy
-from zm_schema.blocks import stage_steps, tasks_in
+from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.groups import REGION_SEP
 
 Doc = Mapping[str, Any]
@@ -472,6 +472,11 @@ class _Needs:
             if "next_level" in by_hand:
                 for at in ranks:
                     self.escalation("next_level", at, f"escalating {use}", above=True)
+        for s in flat_stages(self.doc, flow):  # issue 498: a case no row matches waits for one
+            for i in steps_in(s["tasks"]):
+                table = self.doc["rules"][i["rule"]] if "rule" in i else {}
+                if ask := table.get("ask"):
+                    self.performer(ask, f"answering when no row of {table['name']} matches")
         for to in by_hand:
             if to != "next_level":
                 self.escalation(to, None, f"escalations in {flow['name']}", above=True)

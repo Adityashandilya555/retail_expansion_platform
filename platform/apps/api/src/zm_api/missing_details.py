@@ -52,9 +52,8 @@ from zm_api.people import client_admin
 from zm_api.releases import ReleaseRow
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.forms import hidden_fields
-from zm_schema.groups import level_groups
+from zm_schema.groups import level_groups, role_group
 from zm_schema.models import Calendar, Weekday
-from zm_schema.semantics import role_group
 from zm_schema.uniques import rules_for
 
 START = "start"
@@ -538,7 +537,11 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
     # the case runs its own release's definitions: its routing names, not the live release's
     case_flow = tasks._flow(mine.workflow, r.flow)
     names = tasks.flow_routing_names(mine.routing_vars, case_flow) if case_flow else set()
-    sent = tasks.routing_values(names, merged, counts=tasks.count_names(mine.workflow))
+    sent = tasks.routing_values(
+        names,
+        await tasks.groups_too(ctx, mine.workflow, merged),
+        counts=tasks.count_names(mine.workflow),
+    )
     done = corrections._Done()
     try:
         async with uniques.said(ctx, user_id, merged), ctx.db.begin() as conn:

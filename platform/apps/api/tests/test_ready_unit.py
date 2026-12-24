@@ -117,6 +117,15 @@ def test_every_kind_of_approver_is_followed_to_its_people(
     assert missing(wf, *holders) == []
 
 
+def test_who_a_rule_table_asks_must_be_there() -> None:
+    """Issue 498: a case no row matches waits for them."""
+    wf = doc(task(level("bd", 1)))
+    wf["flows"][0]["stages"][0]["tasks"].append({"id": "pick", "name": "Pick", "rule": "who"})
+    wf["rules"] = {"who": {"name": "Who", "rows": [], "ask": level("legal", 3)}}
+    [found] = needs(wf, [STARTER])
+    assert found.message == "Legal L3 has no real person: answering when no row of Who matches"
+
+
 def test_an_approval_by_several_needs_as_many_people() -> None:
     link = {"approver": level("legal", 2), "mode": "at_least", "k": 2, "of": 3}
     wf = doc(task(level("bd", 1), link))

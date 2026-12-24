@@ -369,9 +369,9 @@ def value_problem(c: FieldLeaf, ftype: str, options: list[str] | None) -> str | 
     if any(isinstance(w, int) and abs(w) > MAX_LONG for w in (x if isinstance(x, list) else [x])):
         return f"a rule number must fit in 64 bits (±{MAX_LONG})"
     if op == "between":
-        ok = isinstance(x, list) and len(x) == 2 and all(_number(n) for n in x)
-        if not ok:
-            return "'between' needs [low, high], two numbers"
+        fits, what = (_date, "dates as YYYY-MM-DD") if ftype == "date" else (_number, "numbers")
+        if not (isinstance(x, list) and len(x) == 2 and all(fits(n) for n in x)):
+            return f"'between' needs [low, high], two {what}"
         return None if x[0] <= x[1] else "'between' needs low <= high"
     if ftype in NUMBER:
         return None if _number(x) else f"'{op}' on a number field needs a number"

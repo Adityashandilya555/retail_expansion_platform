@@ -4,24 +4,35 @@ and shadow checks of its rows.
 A cell is a #214 op on its input (`CELL_OPS`), or `any`; the compiler turns each into a FEEL
 unary test (`zm_compiler.dmn`), so a cell never holds FEEL an author wrote. A `unique` table
 whose rows overlap is an error naming both; in a `first` table, a row an earlier row covers in
-every input is never reached: a warning (`table_problems`).
+every input is never reached: a warning (`table_problems`), as are the values no row covers
+(`gaps`, issue 498).
+
+A person is an input too: `initiator`, or a user field. The engine holds their groups (`person_var`,
+`,finance__L3,legal__L1,`), and an `is` cell tests them.
 """
 
 import math
-from collections.abc import Mapping, Set
+from collections.abc import Iterable, Mapping, Sequence, Set
 from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 from zm_schema.conditions import CONTROL, NUMBER, TEXT, value_problem
-from zm_schema.models import FieldCondition, FieldDef, RuleCell, RuleRow, RuleTable
+from zm_schema.forms import percent_checks
+from zm_schema.groups import group_id, region_group, role_group
+from zm_schema.models import FieldCondition, FieldDef, Org, PersonIs, RuleCell, RuleRow, RuleTable
 
 CELL_OPS: dict[str, tuple[str, ...]] = {
     **{t: ("any", "eq", "gt", "gte", "lt", "lte", "between") for t in NUMBER},
     **{t: ("any", "eq", "ne") for t in TEXT},
     "select": ("any", "eq", "ne", "in", "not_in"),
     "yes_no": ("any", "is_true", "is_false"),
+    "date": ("any", "before", "after", "on_or_before", "on_or_after", "between"),
+    "user": ("any", "is"),
 }
 """The ops a cell takes, by its input field's type; other types can't be an input."""
+INITIATOR = "initiator"
+"""The input that is whoever started the case (issue 498); its type is `user`."""
 FEEL_UNSAFE = ('"', "\\")
 """Refused in a table's text: a FEEL string literal would need them escaped."""
 FEEL_WORDS = frozenset(
@@ -36,6 +47,57 @@ ROW = "zm_row"
 def var(rule: str, output: str) -> str:
     """The case variable a `rule` step sets for one output of its table."""
     return f"{rule}__{output}"
+
+
+def person_var(key: str) -> str:
+    """The case variable holding the groups of the person an input names (issue 498)."""
+    return f"{key}_groups"
+
+
+def person_inputs(doc: Any) -> set[str]:
+    """The user fields a workflow's (plain JSON) rule tables read."""
+    fields = doc.get("fields") or {}
+    read = {k for t in (doc.get("rules") or {}).values() for k in t.get("inputs") or []}
+    return {k for k in read if (fields.get(k) or {}).get("type") == "user"}
+
+
+def input_type(key: str, fields: Mapping[str, FieldDef]) -> str | None:
+    """The type of a table's input; None for a field the draft doesn't have."""
+    if key == INITIATOR:
+        return "user"
+    return fields[key].type if key in fields else None
+
+
+Place = tuple[str, int, str | None]
+"""One membership: a department, the level in it and its region, if any."""
+
+
+def places(org: Org) -> list[Place]:
+    """Every membership a person can have."""
+    regions = [None, *(r.key for r in org.regions)]
+    return [(d.key, lv.n, r) for d in org.departments for lv in d.levels for r in regions]
+
+
+def fits(who: PersonIs, place: Place) -> bool:
+    department, level, region = place
+    return (
+        who.department in (None, department)
+        and (who.level is None or level == who.level or (who.or_above and level > who.level))
+        and who.region in (None, region)
+    )
+
+
+def person_groups(who: PersonIs, org: Org) -> list[str]:
+    """The groups of which a person `who` describes holds one."""
+    found = [p for p in places(org) if fits(who, p)]
+    if who.region is None:
+        return list(dict.fromkeys(group_id(d, n) for d, n, _ in found))
+    return [region_group(d, n, who.region) for d, n, _ in found]
+
+
+def org_groups(org: Org) -> set[str]:
+    """The candidate groups the org makes, region-wise ones aside: what a `group` output gives."""
+    return {group_id(d, n) for d, n, _ in places(org)} | {role_group(r.key) for r in org.roles}
 
 
 def uses(doc: Any, key: str) -> list[str]:
@@ -97,24 +159,29 @@ def output_problem(out_type: str, options: list[str], groups: Set[str], x: Any) 
 
 
 def table_problems(
-    table: RuleTable, fields: Mapping[str, FieldDef], groups: Set[str]
+    table: RuleTable, fields: Mapping[str, FieldDef], org: Org | None = None
 ) -> list[Problem]:
-    """Everything wrong with `table` on its own (paths under it); `groups`: the candidate
-    groups the org makes. Rows are checked for overlap and shadowing only when every cell is
-    sound."""
+    """Everything wrong with `table` on its own (paths under it), in the client's `org`. Rows are
+    checked for overlap, shadowing and what they leave uncovered only when every cell is sound."""
     out: list[Problem] = []
     types: list[str] = []
+    groups = org_groups(org) if org is not None else set()
     for i, key in enumerate(table.inputs):
-        f = fields.get(key)
-        if f is None:
+        ftype = input_type(key, fields)
+        if ftype is None:
             out.append(Problem(f"inputs[{i}]", f"unknown field '{key}'"))
-        elif f.type not in CELL_OPS:
-            out.append(Problem(f"inputs[{i}]", f"a rule table can't test a {f.type} field"))
+        elif ftype not in CELL_OPS:
+            out.append(Problem(f"inputs[{i}]", f"a rule table can't test a {ftype} field"))
+        elif key in fields and fields[key].multiple:
+            out.append(Problem(f"inputs[{i}]", f"'{key}' can hold several: a cell tests one"))
         elif key in FEEL_WORDS:
             out.append(Problem(f"inputs[{i}]", f"'{key}' is a FEEL word: rename the field"))
         elif key in table.inputs[:i]:
             out.append(Problem(f"inputs[{i}]", f"'{key}' is an input twice"))
-        types.append(f.type if f is not None and f.type in CELL_OPS else "")
+        types.append(ftype if ftype in CELL_OPS else "")
+    if table.hit == "unique" and "user" in types:
+        msg = "someone in two departments can match two rows: use hit first"
+        out.append(Problem("hit", msg))
     keys = [o.key for o in table.outputs]
     for i, o in enumerate(table.outputs):
         if o.key in keys[:i]:
@@ -136,7 +203,7 @@ def table_problems(
             out.append(Problem(f"{rp}.when", f"needs {len(table.inputs)} cells, one per input"))
             sound = False
         for ci, (cell, ftype) in enumerate(zip(row.when, types, strict=False)):
-            if bad := _cell_problem(cell, table.inputs[ci], ftype, fields):
+            if bad := _cell_problem(cell, table.inputs[ci], ftype, fields, org):
                 out.append(Problem(f"{rp}.when[{ci}]", bad))
                 sound = False
         if set(row.then) != set(keys):
@@ -147,12 +214,20 @@ def table_problems(
                 if bad := output_problem(o.type, options, groups, row.then[o.key]):
                     out.append(Problem(f"{rp}.then.{o.key}", bad))
     if sound:
-        out += _row_problems(table, types, fields)
+        out += _row_problems(table, types, fields, org)
+        if table.ask is None:  # else a person answers for what no row covers
+            fix = "add a row, a default row (every cell 'any') or who to ask (`ask`)"
+            for gap in gaps(table, fields, org):
+                out.append(Problem("rows", f"no row covers {gap}: {fix}", warning=True))
     return out
 
 
 def _cell_problem(
-    cell: RuleCell, key: str, ftype: str, fields: Mapping[str, FieldDef]
+    cell: RuleCell,
+    key: str,
+    ftype: str,
+    fields: Mapping[str, FieldDef],
+    org: Org | None = None,
 ) -> str | None:
     if not ftype:
         return None  # the input is reported
@@ -160,6 +235,15 @@ def _cell_problem(
         return f"'{cell.op}' doesn't suit a {ftype} field: use {', '.join(CELL_OPS[ftype])}"
     if cell.op == "any":
         return None if cell.value is None else "'any' takes no value"
+    if cell.op == "is":
+        who = cell.value
+        if not isinstance(who, PersonIs) or who == PersonIs(or_above=who.or_above):
+            return "'is' needs a department, a level or a region"
+        if org is not None and not person_groups(who, org):
+            return "nobody can be that: no such department, level or region"
+        return None
+    if isinstance(cell.value, PersonIs):
+        return f"'{cell.op}' doesn't take a person"
     f = fields[key]
     options = None if f.options_from is not None else [o.id for o in f.options or []]
     c = FieldCondition(field=key, op=cell.op, value=cell.value)
@@ -169,17 +253,23 @@ def _cell_problem(
     return next((f"a value {bad}" for v in values if (bad := _text_problem(v))), None)
 
 
-# ── overlap and shadowing ────────────────────────────────────────────────────
+# ── overlap, shadowing and gaps ──────────────────────────────────────────────
 
 INF = math.inf
+MAX_GAPS = 5
+"""At most this many uncovered combinations are named."""
+MAX_PIECES = 2000
 
 
 @dataclass(frozen=True)
 class _Range:
+    """Numbers, or days by their ordinal; `whole`: only whole ones count (days, ratings)."""
+
     lo: float
     lo_in: bool
     hi: float
     hi_in: bool
+    whole: bool = False
 
 
 @dataclass(frozen=True)
@@ -190,82 +280,204 @@ class _Set:
     out: bool
 
 
-def _shape(cell: RuleCell, ftype: str, options: list[str]) -> _Range | _Set:
-    """The values a cell matches. A select's are its options; text's are endless."""
-    op, x = cell.op, cell.value
-    if ftype in NUMBER:
-        return {
-            "any": _Range(-INF, False, INF, False),
-            "eq": _Range(x, True, x, True),  # type: ignore[arg-type]
-            "gt": _Range(x, False, INF, False),  # type: ignore[arg-type]
-            "gte": _Range(x, True, INF, False),  # type: ignore[arg-type]
-            "lt": _Range(-INF, False, x, False),  # type: ignore[arg-type]
-            "lte": _Range(-INF, False, x, True),  # type: ignore[arg-type]
-        }.get(op) or _Range(x[0], True, x[1], True)  # type: ignore[index]
-    if op in ("is_true", "is_false"):
-        found = _Set(frozenset({op == "is_true"}), False)
-    elif op == "any":
-        found = _Set(frozenset(), True)
-    else:
-        many = frozenset(x if isinstance(x, list) else [x])
-        found = _Set(many, op in ("ne", "not_in"))
-    if ftype == "select" and found.out:  # a finite domain: name what's left
-        return _Set(frozenset(options) - found.values, False)
-    return found
+_Shape = _Range | _Set
 
 
-def _meet(a: _Range | _Set, b: _Range | _Set) -> bool:
-    """Some value matches both."""
+def _range(lo: float, lo_in: bool, hi: float, hi_in: bool, whole: bool) -> _Range | None:
+    """The range, None when nothing is in it; one of whole values ends on them."""
+    if whole:
+        lo, lo_in = (lo, False) if lo == -INF else (lo if lo_in else lo + 1, True)
+        hi, hi_in = (hi, False) if hi == INF else (hi if hi_in else hi - 1, True)
+    if lo > hi or (lo == hi and not (lo_in and hi_in)):
+        return None
+    return _Range(lo, lo_in, hi, hi_in, whole)
+
+
+def _and(a: _Shape, b: _Shape) -> _Shape | None:
+    """What both match; None for nothing."""
     if isinstance(a, _Range) and isinstance(b, _Range):
         lo, hi = max(a.lo, b.lo), min(a.hi, b.hi)
-        if lo != hi:
-            return lo < hi
-        return (
-            (a.lo < lo or a.lo_in)
-            and (b.lo < lo or b.lo_in)
-            and (a.hi > hi or a.hi_in)
-            and (b.hi > hi or b.hi_in)
-        )
+        lo_in = (a.lo < lo or a.lo_in) and (b.lo < lo or b.lo_in)
+        hi_in = (a.hi > hi or a.hi_in) and (b.hi > hi or b.hi_in)
+        return _range(lo, lo_in, hi, hi_in, a.whole)
     assert isinstance(a, _Set) and isinstance(b, _Set)
     if a.out and b.out:
-        return True  # endless text: something is in neither list
-    if a.out:
-        return bool(b.values - a.values)
-    if b.out:
-        return bool(a.values - b.values)
-    return bool(a.values & b.values)
+        return _Set(a.values | b.values, True)  # endless text: something is in neither list
+    if a.out or b.out:
+        inside, outside = (b, a) if a.out else (a, b)
+        both = inside.values - outside.values
+    else:
+        both = a.values & b.values
+    return _Set(both, False) if both else None
 
 
-def _covers(big: _Range | _Set, small: _Range | _Set) -> bool:
-    """Every value `small` matches, `big` matches too."""
-    if isinstance(big, _Range) and isinstance(small, _Range):
-        lo_ok = big.lo < small.lo or (big.lo == small.lo and (big.lo_in or not small.lo_in))
-        hi_ok = big.hi > small.hi or (big.hi == small.hi and (big.hi_in or not small.hi_in))
-        return lo_ok and hi_ok
-    assert isinstance(big, _Set) and isinstance(small, _Set)
-    if small.out:
-        return big.out and big.values <= small.values
-    return not (small.values & big.values) if big.out else small.values <= big.values
+def _minus(a: _Shape, b: _Shape) -> list[_Shape]:
+    """What `a` matches and `b` doesn't."""
+    if isinstance(b, _Set):
+        rest = [_and(a, _Set(b.values, not b.out))]
+    else:
+        below = _Range(-INF, False, b.lo, not b.lo_in, b.whole)
+        above = _Range(b.hi, not b.hi_in, INF, False, b.whole)
+        rest = [_and(a, below), _and(a, above)]
+    return [x for x in rest if x is not None]
+
+
+def _domain(key: str, ftype: str, fields: Mapping[str, FieldDef], org: Org | None) -> _Shape:
+    """Every value an input can hold, a blank one aside. A select's are its options, and a person's
+    their membership; text, and a select whose options are a list's rows, are endless."""
+    if ftype == "user":
+        return _Set(frozenset(places(org) if org is not None else ()), org is None)
+    f = fields[key]
+    if ftype == "yes_no":
+        return _Set(frozenset({True, False}), False)
+    if ftype == "select" and f.options_from is None:
+        return _Set(frozenset(o.id for o in f.options or []), False)
+    if ftype not in NUMBER and ftype != "date":
+        return _Set(frozenset(), True)
+    if ftype == "rating":
+        return _Range(1, True, 5, True, True)
+    checks = f.validate_.model_dump(exclude_none=True) if f.validate_ else {}
+    if ftype == "percent":
+        checks = percent_checks(checks)
+    lo, hi = checks.get("min", -INF), checks.get("max", INF)
+    return _Range(lo, lo > -INF, hi, hi < INF, ftype == "date")
+
+
+def _shape(cell: RuleCell, domain: _Shape) -> _Shape | None:
+    """The values of `domain` a cell matches; None when it matches none of them."""
+    op, x = cell.op, cell.value
+    if op == "any":
+        return domain
+    if isinstance(domain, _Range):
+        low, high = x if isinstance(x, list) else (x, x)
+        if isinstance(low, str) and isinstance(high, str):
+            low, high = date.fromisoformat(low).toordinal(), date.fromisoformat(high).toordinal()
+        from_ = op in ("eq", "gt", "gte", "after", "on_or_after", "between")
+        until = op in ("eq", "lt", "lte", "before", "on_or_before", "between")
+        found: _Shape = _Range(
+            low if from_ else -INF,  # type: ignore[arg-type]
+            from_ and op not in ("gt", "after"),
+            high if until else INF,  # type: ignore[arg-type]
+            until and op not in ("lt", "before"),
+            domain.whole,
+        )
+    elif isinstance(x, PersonIs):
+        found = _Set(frozenset(p for p in domain.values if fits(x, p)), False)
+    elif op in ("is_true", "is_false"):
+        found = _Set(frozenset({op == "is_true"}), False)
+    else:
+        found = _Set(frozenset(x if isinstance(x, list) else [x]), op in ("ne", "not_in"))
+    return _and(domain, found)
+
+
+def _row_shapes(
+    table: RuleTable, types: Sequence[str], fields: Mapping[str, FieldDef], org: Org | None
+) -> tuple[list[_Shape], list[list[_Shape] | None]]:
+    """What each input can hold, and what each row matches of it (None: nothing at all)."""
+    domains = [_domain(k, t, fields, org) for k, t in zip(table.inputs, types, strict=True)]
+    rows = [[_shape(c, d) for c, d in zip(r.when, domains, strict=True)] for r in table.rows]
+    return domains, [None if None in row else row for row in rows]  # type: ignore[misc]
 
 
 def _row_problems(
-    table: RuleTable, types: list[str], fields: Mapping[str, FieldDef]
+    table: RuleTable, types: list[str], fields: Mapping[str, FieldDef], org: Org | None
 ) -> list[Problem]:
-    options = [[o.id for o in fields[k].options or []] for k in table.inputs]
-    shapes = [
-        [_shape(c, t, opts) for c, t, opts in zip(row.when, types, options, strict=True)]
-        for row in table.rows
-    ]
+    shapes = _row_shapes(table, types, fields, org)[1]
     out: list[Problem] = []
     for j, mine in enumerate(shapes):
         for i, earlier in enumerate(shapes[:j]):
-            if table.hit == "unique" and all(map(_meet, earlier, mine)):
+            if mine is None or earlier is None:
+                continue
+            if table.hit == "unique" and None not in map(_and, earlier, mine):
                 msg = f"rows {i + 1} and {j + 1} overlap: a case can match both (hit unique)"
                 out.append(Problem(f"rows[{j}]", msg))
             # shortcut: only one earlier row covering this one is found, not several together;
             # check the union of earlier rows if authors trip over the gap
-            elif table.hit == "first" and all(map(_covers, earlier, mine)):
+            elif table.hit == "first" and not any(map(_minus, mine, earlier)):
                 msg = f"row {j + 1} is never reached: row {i + 1} matches every case it does"
                 out.append(Problem(f"rows[{j}]", msg, warning=True))
                 break
     return out
+
+
+def gaps(table: RuleTable, fields: Mapping[str, FieldDef], org: Org | None = None) -> list[str]:
+    """The combinations of inputs no row of a sound `table` covers, in words (issue 498), e.g.
+    "Region North, Amount above 5,000,000". An input left blank isn't listed: only `any`
+    matches one."""
+    if default_row(table) is not None:
+        return []
+    types = [input_type(k, fields) or "" for k in table.inputs]
+    domains, rows = _row_shapes(table, types, fields, org)
+    left = [domains]
+    for row in rows:
+        if row is None:
+            continue
+        rest: list[list[_Shape]] = []
+        for box in left:
+            both = [_and(a, b) for a, b in zip(box, row, strict=True)]
+            if None in both:  # the row takes nothing from it
+                rest.append(box)
+                continue
+            for i, cell in enumerate(row):  # what the row takes up to here, less this cell
+                rest += [[*both[:i], part, *box[i + 1 :]] for part in _minus(box[i], cell)]  # type: ignore[list-item]
+        left = rest
+        if len(left) > MAX_PIECES:
+            return ["some combinations (too many to list)"]
+    found = [_words(box, domains, table.inputs, fields, org) for box in left]
+    more = len(found) - MAX_GAPS
+    return found[:MAX_GAPS] + ([f"{more} more combinations"] if more > 0 else [])
+
+
+def _words(
+    box: Sequence[_Shape],
+    domains: Sequence[_Shape],
+    keys: Sequence[str],
+    fields: Mapping[str, FieldDef],
+    org: Org | None,
+) -> str:
+    said = []
+    for shape, domain, key in zip(box, domains, keys, strict=True):
+        if shape == domain:
+            continue
+        label = "whoever started it" if key == INITIATOR else fields[key].label
+        if isinstance(shape, _Range):
+            said.append(f"{label} {_range_words(shape, day=fields[key].type == 'date')}")
+        elif key == INITIATOR or fields[key].type == "user":
+            said.append(f"{label} in {_people_words(shape.values, org)}")
+        else:
+            names = {o.id: o.label for o in fields[key].options or []} | {True: "yes", False: "no"}
+            values = " or ".join(sorted(str(names.get(v, v)) for v in shape.values))
+            said.append(f"{label} {'other than ' if shape.out else ''}{values}")
+    return ", ".join(said) or "anything"
+
+
+def _range_words(r: _Range, *, day: bool) -> str:
+    def say(x: float) -> str:
+        return date.fromordinal(int(x)).isoformat() if day else f"{x:,}"
+
+    if r.lo == r.hi:
+        return say(r.lo)
+    low = "" if r.lo == -INF else f"{'from' if r.lo_in else 'above'} {say(r.lo)}"
+    high = "" if r.hi == INF else f"{'up to' if r.hi_in else 'below'} {say(r.hi)}"
+    return " ".join(filter(None, (low, high)))
+
+
+def _people_words(found: Iterable[Place], org: Org | None) -> str:
+    """e.g. "Finance L1 or L2 or Legal": a department alone is all of its levels."""
+    assert org is not None
+    held, said = set(found), []
+    for d in org.departments:
+        every = [p for p in places(org) if p[0] == d.key]
+        mine = [p for p in every if p in held]
+        if mine == every:
+            said.append(d.name)
+        elif mine:
+            regions = {r.key: r.name for r in org.regions}
+            whole = {n for n in {p[1] for p in mine} if all(p in held for p in every if p[1] == n)}
+            said += [f"{d.name} L{n}" for n in sorted(whole)]
+            said += [
+                f"{d.name} L{n} ({regions.get(r or '', 'no region')})"
+                for _, n, r in mine
+                if n not in whole
+            ]
+    return " or ".join(said)

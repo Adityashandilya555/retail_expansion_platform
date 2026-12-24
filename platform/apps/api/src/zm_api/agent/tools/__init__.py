@@ -109,6 +109,7 @@ from zm_schema.models import (
     Icon,
     Id,
     NotifyRule,
+    Org,
     RuleTable,
     StatusDef,
     Unit,
@@ -451,7 +452,12 @@ class RuleTableIn(_Edit):
     `finance__L3`, for an approver). `hit`: `first` (the first matching row wins) or `unique`
     (rows may not overlap). `when`: one cell per input, `{op: "any"}` or a condition op with its
     value (`eq`, `ne`, `in`, `not_in`, `gt`, `gte`, `lt`, `lte`, `between` [low, high],
-    `is_true`, `is_false`); `then`: every output's value. null removes the table."""
+    `is_true`, `is_false`; on a date `before`, `after`, `on_or_before`, `on_or_after` or
+    `between`, with `2027-03-31`); `then`: every output's value. An input may also be a person,
+    `initiator` (whoever started the case) or a user field: its cells take `{op: "is", value:
+    {department, level, or_above, region}}` with what matters of it, and only `hit: first` works.
+    `ask` ({department, level, or_above}): who gives the outputs when no row matches; without it
+    or a default row (every cell `any`) such a case goes on with none. null removes the table."""
 
 
 class RuleTableRef(_Args):
@@ -461,7 +467,8 @@ class RuleTableRef(_Args):
 class RuleTableTry(_Args):
     key: str
     values: dict[str, Any]
-    """The table's inputs by field key, as a form fills them."""
+    """The table's inputs by field key, as a form fills them; a person (`initiator` or a user
+    field) as their place in the org, `{"department": "finance", "level": 3, "region": null}`."""
 
 
 class LevelIn(_Args):
@@ -2216,6 +2223,10 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
                 rules += [b.get("until"), *(br.get("when") for br in b.get("branches", []))]
             if named(rules):
                 uses.append(f"a rule, notice or cleanup step of stage '{st['key']}'")
+    for rk, table in doc.get("rules", {}).items():  # issue 498
+        cells = [c["value"] for r in table["rows"] for c in r["when"] if c.get("op") == "is"]
+        if named([table.get("ask"), [{"department": None, "level": None, **c} for c in cells]]):
+            uses.append(f"rule table '{rk}' (a person it tests or asks)")
     for fk, f in doc["fields"].items():
         if named(_picked_levels(f)):
             uses.append(f"field {fk} (who it may pick)")
@@ -2417,15 +2428,15 @@ def set_rule_table(doc: Doc, a: RuleTableIn) -> Patch:
 
 
 def explain_rule_table(doc: Doc, a: RuleTableIn) -> str:
-    """Rows a `first` table never reaches: a warning, not an error (issue 228)."""
+    """Rows a `first` table never reaches (issue 228) and combinations no row covers (issue
+    498): a warning, not an error."""
     try:
         table = RuleTable.model_validate(a.table)
+        org = Org.model_validate(doc["org"])
         fields = {k: FieldDef.model_validate(f) for k, f in doc.get("fields", {}).items()}
     except (ValidationError, TypeError):
         return ""  # the draft's validation says what is wrong
-    return "; ".join(
-        p.message for p in rule_tables.table_problems(table, fields, set()) if p.warning
-    )
+    return "; ".join(p.message for p in rule_tables.table_problems(table, fields, org) if p.warning)
 
 
 def add_kpi(doc: Doc, a: NewKpi) -> Patch:
@@ -5069,14 +5080,19 @@ async def test_rule_table(ctx: ClientContext, a: RuleTableTry) -> Result:
     if engine is None:
         return {"ok": False, "summary": NO_SANDBOX}
     try:
-        found = await sandbox.test_rule(engine, ctx.client.slug, release, a.key, a.values)
+        people = {rule_tables.INITIATOR, *rule_tables.person_inputs(doc)}
+        found = await sandbox.test_rule(engine, ctx.client.slug, release, a.key, a.values, people)
     finally:
         await engine.aclose()
+    wf = migrate(doc, draft=True)
+    left = rule_tables.gaps(wf.rules[a.key], wf.fields, wf.org)
     took = [f"rule:{a.key}:{found['row']}"] if found["row"] else []
     script = {"key": a.key, "values": a.values}
     await _record(ctx, sha, "rule_test", None, script, took, True, release)
     said = f"Row {found['row']} matched" if found["row"] else "No row matched"
-    return _ok(f"{said} in rule table '{a.key}'", {**found, "proved": took})
+    if not found["row"] and (ask := wf.rules[a.key].ask):
+        said += f": the case waits for {ask.department} L{ask.level}"
+    return _ok(f"{said} in rule table '{a.key}'", {**found, "uncovered": left, "proved": took})
 
 
 async def test_condition(ctx: ClientContext, a: ConditionTry) -> Result:

@@ -4099,6 +4099,53 @@
       "title": "PeopleFromFieldPerformer",
       "type": "object"
     },
+    "PersonIs": {
+      "additionalProperties": false,
+      "description": "What a rule table asks of a person (issue 498). It holds when one of their departments\nfits all of it, so someone in Finance L1 and Legal L3 isn't \"Finance L3\".",
+      "properties": {
+        "department": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "level": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "or_above": {
+          "default": false,
+          "description": "Higher levels fit too.",
+          "type": "boolean"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "PersonIs",
+      "type": "object"
+    },
     "PickFrom": {
       "additionalProperties": false,
       "description": "Members of `department` at `level` (or above), #221.",
@@ -4884,7 +4931,7 @@
     },
     "RuleCell": {
       "additionalProperties": false,
-      "description": "A test of one input: a #214 op (which ones suit which field type:\n`zm_schema.rules.CELL_OPS`) or `any`; never free FEEL.",
+      "description": "A test of one input: a #214 op (which ones suit which field type:\n`zm_schema.rules.CELL_OPS`), `is` for a person, or `any`; never free FEEL.",
       "properties": {
         "op": {
           "default": "any",
@@ -4900,12 +4947,20 @@
             "in",
             "not_in",
             "is_true",
-            "is_false"
+            "is_false",
+            "before",
+            "after",
+            "on_or_before",
+            "on_or_after",
+            "is"
           ],
           "type": "string"
         },
         "value": {
           "anyOf": [
+            {
+              "$ref": "#/$defs/PersonIs"
+            },
             {
               "type": "integer"
             },
@@ -4939,7 +4994,7 @@
             }
           ],
           "default": null,
-          "description": "As a condition's: absent for `any` and the `is_*` ops."
+          "description": "As a condition's: absent for `any` and the `is_*` ops. Two dates may bound `between`."
         }
       },
       "title": "RuleCell",
@@ -5096,7 +5151,7 @@
           "type": "string"
         },
         "inputs": {
-          "description": "Field keys, filled before every `rule` step of the table.",
+          "description": "Field keys, filled before every `rule` step of the table, or `initiator`: whoever started\nthe case.",
           "items": {
             "type": "string"
           },
@@ -5125,6 +5180,18 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "ask": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LevelPerformer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who is asked when no row matches (issue 498): the case stops at the rule step until one of\nthem gives the outputs. Null: it goes on with none, and every condition on them is false."
         }
       },
       "required": [

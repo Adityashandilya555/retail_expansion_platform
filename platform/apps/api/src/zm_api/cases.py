@@ -343,7 +343,7 @@ def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
                 return str(b["step"]["name"])
         for stage in flow["stages"]:
             for i in steps_in(stage["tasks"]):  # #245: a connector's step
-                if i.get("id") == task_def_key:
+                if i.get("id") == tasks.step_id(task_def_key):
                     return str(i["name"])
     for e in workflow.get("events") or []:  # issue 244
         if task_def_key == f"event:{e['key']}":

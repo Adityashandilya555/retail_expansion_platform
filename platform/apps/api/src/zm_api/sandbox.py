@@ -20,7 +20,7 @@ import re
 import time
 import uuid
 import xml.etree.ElementTree as ET
-from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
@@ -39,13 +39,15 @@ from zm_compiler.compile import (
     milestone_flag,
 )
 from zm_schema import approvals as policy
-from zm_schema import flat_stages
+from zm_schema import flat_stages, group_id
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.conditions import engine_value
 from zm_schema.connectors import input_fields
+from zm_schema.groups import region_group
 from zm_schema.models import StepRef, after_words
 from zm_schema.paths import Run
 from zm_schema.reach import trigger_id
+from zm_schema.rules import person_inputs, person_var
 from zm_schema.semantics import BROADCAST_PREFIX, broadcast_message
 
 _log = logging.getLogger(__name__)
@@ -316,7 +318,8 @@ class Script(BaseModel):
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True)
 
     start: dict[str, Any]
-    """The start form's values."""
+    """The start form's values. A person a rule table reads is a place in the org:
+    `{"department": "finance", "level": 3, "region": null}`."""
     initiator_groups: list[str]
     """The initiator's level groups, e.g. `["bd__L1"]`; empty = the flow's first starter's."""
     steps: list[ScriptStep] = Field(max_length=MAX_STEPS)
@@ -550,7 +553,7 @@ class _Case:
     async def complete(self, task: Json, values: Mapping[str, Any], outcome: str | None) -> None:
         key = task["taskDefinitionKey"]
         outcome = outcome or _first_outcome(self.workflow, key)
-        sent = dict(values)
+        sent = with_places(self.workflow, values)
         if key in self.connectors:
             return await self.answer(task, sent, outcome)
         if outcome is not None:
@@ -703,6 +706,30 @@ class _Case:
                 self.timers.append(job.get("activityId") or job["id"])
 
 
+def place_groups(who: Any) -> str:
+    """The groups of a person at a place in the org, `{department, level, region}` (issue 498)."""
+    match who:
+        case {"department": str(d), "level": int(n), **rest} if rest.keys() <= {"region"}:
+            region = rest.get("region")
+            return tasks.initiator_groups(
+                [group_id(d, n), *([region_group(d, n, region)] if region else [])]
+            )
+    raise BadRequest(
+        'A person a rule table reads is a place in the org: {"department": "finance", "level": 3},'
+        ' with a "region" if they have one'
+    )
+
+
+def with_places(workflow: Mapping[str, Any], values: Mapping[str, Any]) -> dict[str, Any]:
+    """A script's values, each person a rule table reads as their groups (issue 498): the sandbox
+    has no accounts, so the script names their place and the field holds a stand-in."""
+    out = dict(values)
+    for k in person_inputs(workflow) & values.keys():
+        if values[k] is not None:
+            out |= {k: f"sim-{k}", person_var(k): place_groups(values[k])}
+    return out
+
+
 async def simulate(
     engine: OperatonClient,
     slug: str,
@@ -725,7 +752,7 @@ async def simulate(
             **dict.fromkeys(tasks.flow_routing_names(release.routing_vars, flow)),
             **tasks.routing_values(
                 release.routing_vars.get(start_key, []),
-                script.start,
+                with_places(workflow, script.start),
                 encode=tasks.encodes_lists(workflow),
                 counts=tasks.count_names(workflow),
             ),
@@ -912,14 +939,25 @@ async def _path(
 
 
 async def test_rule(
-    engine: OperatonClient, slug: str, release: Release, rule: str, values: Mapping[str, Any]
+    engine: OperatonClient,
+    slug: str,
+    release: Release,
+    rule: str,
+    values: Mapping[str, Any],
+    people: Collection[str] = (),
 ) -> Json:
     """Rule table `rule` of `release`, deployed to the sandbox and evaluated over REST on
-    `values` (its inputs by field key, as forms hold them): `{row, outputs}`, `row` counting from 1
-    and null when no row matched (`outputs` is then empty)."""
+    `values` (its inputs by field key, as forms hold them; those in `people` as places in the org):
+    `{row, outputs}`, `row` counting from 1 and null when no row matched (`outputs` is then
+    empty)."""
     from zm_compiler.dmn import ROW, decision_key  # only this call needs the compiler's names
 
-    plain = {k: engine_value(v) for k, v in values.items()}
+    plain = {
+        person_var(k) if k in people else k: place_groups(v)
+        if k in people and v is not None
+        else engine_value(v)
+        for k, v in values.items()
+    }
     async with deployed(engine, slug, release) as deployment:
         found = await engine.evaluate_decision(
             await engine.decision_id(deployment["id"], decision_key(slug, rule)), plain
@@ -1131,6 +1169,11 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
             head += f", only if {rule_words(st['run_if'], fields, names)} (else skipped)"
         lines.append(head + ":")
         lines += _items(st["tasks"], fields, names, "  ", steps, version)
+        for i in steps_in(st["tasks"]):  # issue 498
+            table = workflow.get("rules", {}).get(i.get("rule")) or {}
+            if ask := table.get("ask"):
+                who = who_words(ask, fields, names)
+                lines.append(f"  When no row of {i['rule']} matches, {who} gives its outputs.")
         for w in st.get("watch") or []:
             lines += _watch(w, fields, names, "  ", steps, version)
         if st.get("cleanup"):  # issue 247

@@ -489,3 +489,24 @@ def test_a_subflows_decision_is_listed_once_under_the_subflow() -> None:
         "decision:subflows.vetting:checks:route:0",
         "decision:subflows.vetting:checks:route:otherwise",
     ]
+
+
+def test_a_rows_values_name_a_day_or_a_person_that_matches_it() -> None:
+    """Issue 498: what `next_steps` offers for a table over a date and whoever started the case."""
+    doc = rule_draft()
+    levels = [{"n": 1, "name": "Junior"}, {"n": 2, "name": "Lead"}]
+    doc["org"] = {"departments": [{"key": "ops", "name": "Ops", "levels": levels}]}
+    doc["fields"]["signed"] = {"type": "date", "label": "Signed"}
+    lead, early = {"op": "is", "value": {"level": 2}}, {"op": "before", "value": "2027-01-01"}
+    doc["rules"]["approver"] |= {
+        "inputs": ["signed", "initiator"],
+        "rows": [
+            {"when": [early, {"op": "any"}], "then": {"who": "a"}},
+            {"when": [{"op": "any"}, lead], "then": {"who": "b"}},
+            {"when": [{"op": "on_or_after", "value": "2026-06-01"}, lead], "then": {"who": "c"}},
+        ],
+    }
+    found = [p.script["values"] for p in rows(doc).values()]
+    assert found[0] == {"signed": "2026-12-31", "initiator": None}
+    # the third row is hidden by the second, so it's no path
+    assert found[1:] == [{"signed": None, "initiator": {"department": "ops", "level": 2}}]

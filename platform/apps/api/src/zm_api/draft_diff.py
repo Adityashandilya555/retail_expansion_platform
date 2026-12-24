@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from zm_api.words import approver_words, rule_words, who_words
 from zm_schema import models as m
-from zm_schema.semantics import group_id, role_group
+from zm_schema.groups import group_id, role_group
 
 GroupKey = Literal["people", "flow", "forms", "deadlines", "pages"]
 GROUPS: dict[GroupKey, str] = {
@@ -377,6 +377,7 @@ LABELS: dict[str, str] = {
     "y": "down",
 }
 OWN_LABELS: dict[tuple[type[BaseModel], str], str] = {
+    (m.RuleTable, "ask"): "who is asked when no row matches",
     (m.CaseCode, "pattern"): "case code",
     (m.Page, "regions"): "blocks",
     (m.WithdrawControl, "who"): "allowed to",
