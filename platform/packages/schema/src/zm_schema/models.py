@@ -351,6 +351,11 @@ class WithdrawControl(_Model):
 
 class HoldControl(_Model):
     who: list[ControlPerformer] = Field(min_length=1)
+    clock: Literal["pause", "keep_running"] = "pause"
+    """The case's deadlines while it is held (issue 521). `pause`: on resume its open due dates
+    and timers move by the time held, and days in stage leave it out; a due date read from a date
+    field is a real date, so it stays. `keep_running`: nothing moves, and whatever fell due
+    meanwhile happens on resume."""
 
 
 class CloseControl(_Model):

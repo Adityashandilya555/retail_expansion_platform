@@ -1637,6 +1637,13 @@ export interface HoldControl {
     LevelPerformer | RolePerformer | InitiatorPerformer,
     ...(LevelPerformer | RolePerformer | InitiatorPerformer)[]
   ];
+  /**
+   * The case's deadlines while it is held (issue 521). `pause`: on resume its open due dates
+   * and timers move by the time held, and days in stage leave it out; a due date read from a date
+   * field is a real date, so it stays. `keep_running`: nothing moves, and whatever fell due
+   * meanwhile happens on resume.
+   */
+  clock?: "pause" | "keep_running";
 }
 export interface CloseControl {
   /**

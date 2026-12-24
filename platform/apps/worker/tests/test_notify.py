@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
-from zm_api import cases, missing_details, reassign, releases, tasks, unreachable
+from zm_api import cases, missing_details, pauses, reassign, releases, tasks, unreachable
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
 from zm_worker import notify
@@ -192,7 +192,7 @@ class Db:
                 all=lambda: [(p["a"], self.users[p["a"]]["email"])] if p["a"] in self.users else []
             )
         if "select case_id, started_at, ended_at from app.case_pauses" in sql:
-            return iter([])
+            return R(all=lambda: [])
         if "from app.holidays" in sql:
             return R(all=lambda: [])
         if "select id, name from app.users" in sql:
@@ -1110,6 +1110,32 @@ def test_a_step_done_in_that_moment_or_ended_before_the_notice_tells_nobody() ->
         engine.tasks[0] |= change
         cycle(db, engine)
         assert not any("Deadline" in n["title"] for n in db.notifications)
+
+
+@pytest.mark.parametrize(("held", "told"), [(None, 1), (timedelta(hours=10), 0)])
+def test_a_notice_counted_from_the_opening_leaves_out_the_time_held(
+    monkeypatch: pytest.MonkeyPatch, held: timedelta | None, told: int
+) -> None:
+    """Issues 516 and 521: open for 25 hours, 10 of them on hold; a later hold changes nothing."""
+    raw = late_flow({"do": "end_stage"})
+    raw["flows"][0]["stages"][0]["tasks"][0]["sla"]["escalate"] = [
+        {"after": "P1D", "from": "created", "to": "performer", "action": "notify"}
+    ]
+    flow = WorkflowV1.model_validate(raw).model_dump(mode="json", by_alias=True)
+    db, engine = Db(flow), Engine()
+    breached(engine)
+    opened = NOW - timedelta(hours=25)
+    engine.tasks[0]["startTime"] = stamp(opened)
+    spans = [pauses.Pause(NOW + timedelta(hours=1), NOW + timedelta(days=3))]
+    if held:
+        spans.insert(0, pauses.Pause(opened, opened + held))
+
+    async def of_cases(_: Any, ids: list[Any]) -> dict[Any, list[pauses.Pause]]:
+        return {i: spans for i in ids}
+
+    monkeypatch.setattr(pauses, "of_cases", of_cases)
+    cycle(db, engine)
+    assert sum("Deadline" in n["title"] for n in db.notifications) == told
 
 
 def test_a_missed_notice_of_an_unheld_step_reaches_its_group() -> None:

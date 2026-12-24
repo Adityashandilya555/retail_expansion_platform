@@ -3019,6 +3019,15 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "clock": {
+          "default": "pause",
+          "description": "The case's deadlines while it is held (issue 521). `pause`: on resume its open due dates\nand timers move by the time held, and days in stage leave it out; a due date read from a date\nfield is a real date, so it stays. `keep_running`: nothing moves, and whatever fell due\nmeanwhile happens on resume.",
+          "enum": [
+            "pause",
+            "keep_running"
+          ],
+          "type": "string"
         }
       },
       "required": [

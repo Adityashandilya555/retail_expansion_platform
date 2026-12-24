@@ -15,7 +15,7 @@ import psycopg
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import outbox, releases
+from zm_api import outbox, pauses, releases
 from zm_schema.versioning import upgrade
 from zm_worker import reminders
 
@@ -354,6 +354,65 @@ def test_a_reminder_from_the_opening_needs_no_due(monkeypatch: pytest.MonkeyPatc
     assert run(Db(), [{**opened, "created": due_in(hours=-23)}])[0] == Counter()
 
 
+# ── issue 521: a hold that paused the clock ──
+
+OF_INSTANCES = pauses.of_instances  # as it is, before `conftest` replaces it
+
+
+def on_hold(
+    monkeypatch: pytest.MonkeyPatch, code: str, *spans: tuple[datetime, datetime | None]
+) -> None:
+    async def of_client(*_: Any) -> dict[str, list[pauses.Pause]]:
+        return {code: [pauses.Pause(*s) for s in spans]} if spans else {}
+
+    monkeypatch.setattr(pauses, "of_client", of_client)
+    monkeypatch.setattr(pauses, "of_instances", OF_INSTANCES)
+
+
+def test_a_reminder_from_the_opening_waits_for_the_time_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wf = reminding({"after": "P1D", "from": "created"}, due=None)
+    monkeypatch.setattr(releases, "release_for_task", release_of({"d": (2, wf)}))
+    opened = task(created=due_in(hours=-25), processDefinitionId="d")
+    db = Db()
+    on_hold(monkeypatch, "T-001", (NOW - timedelta(hours=20), NOW - timedelta(hours=10)))
+    assert run(db, [opened])[0] == Counter()  # open for 15 hours of its own time
+    assert run(db, [{**opened, "created": due_in(hours=-35)}])[0] == Counter(reminded=1)
+
+
+def test_a_case_still_resuming_is_not_reminded_and_a_sent_reminder_not_repeated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = Db()
+    soon = [task(due=due_in(hours=3))]
+    # active, its due date not moved yet
+    on_hold(monkeypatch, "T-001", (NOW - timedelta(days=2), None))
+    assert run(db, soon) == (Counter(), [])
+    on_hold(monkeypatch, "T-001")
+    assert run(db, soon)[0] == Counter(reminded=1)
+    on_hold(monkeypatch, "T-001", (NOW - timedelta(days=2), NOW))  # resumed since: already sent
+    assert run(db, soon) == (Counter(), [])
+
+
+def test_the_cases_of_all_open_steps_are_read_in_one_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    async def process_instances(self: Any, ids: list[str]) -> list[dict[str, Any]]:
+        calls.append(ids)
+        return [{"id": i, "businessKey": f"T-{i}"} for i in ids]
+
+    monkeypatch.setattr(Engine, "process_instances", process_instances)
+    db = Db()
+    on_hold(monkeypatch, "T-old")
+    steps = [task(id=f"t{i}", processInstanceId=f"p{i}", due=due_in(hours=9)) for i in range(9)]
+    run(db, steps)
+    assert calls == []  # no case was ever on hold
+    on_hold(monkeypatch, "T-old", (NOW - timedelta(days=9), NOW - timedelta(days=8)))
+    run(db, steps)
+    assert calls == [[f"p{i}" for i in range(9)]]
+
+
 @pytest.mark.integration
 def test_an_unsent_reminder_is_in_the_owners_list_until_it_goes() -> None:
     """The statements themselves (#472), as the worker's own role on the isolation client's vault,
@@ -432,3 +491,15 @@ def test_a_step_past_its_due_date_is_overdue_once(
     if listens:
         payload = db.events["overdue:t1"]["payload"]
         assert payload == {"users": ["u1"], "name": "Check", "holder": "u1"}
+
+
+def test_a_case_still_resuming_is_not_overdue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issues 516 and 521: its due date is not moved yet."""
+    wf = copy.deepcopy(WORKFLOW)
+    wf["flows"][0]["notify"] = [{"on": "overdue", "to": "performer", "channel": "in_app"}]
+    monkeypatch.setattr(releases, "release_for_task", release_of({"d": (1, wf)}))
+    db, late = Db(), [task(due=due_in(hours=-1), assignee="u1", processDefinitionId="d")]
+    on_hold(monkeypatch, "T-001", (NOW - timedelta(days=2), None))
+    assert run(db, late)[0]["overdue"] == 0 and db.events == {}
+    on_hold(monkeypatch, "T-001", (NOW - timedelta(days=2), NOW))
+    assert run(db, late)[0]["overdue"] == 1

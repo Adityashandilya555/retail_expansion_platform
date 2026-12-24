@@ -165,6 +165,7 @@ LABELS: dict[str, str] = {
     "channel": "sent by",
     "checks": "build checks",
     "cleanup": "clean-up steps",
+    "clock": "deadlines during a hold",
     "close": "close",
     "close_case": "closes the case",
     "columns": "columns",

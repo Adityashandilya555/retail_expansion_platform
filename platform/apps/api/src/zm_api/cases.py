@@ -78,7 +78,7 @@ class Stage:
     via_name: str | None = None
     """That sub-flow's name, the group label over its stages."""
     paused_seconds: int = 0
-    """How long the case stood still since the stage started (issue 555): not days in stage."""
+    """How long the case stood still since the stage started (`pauses`): not days in stage."""
 
 
 # --- derivation (pure) -----------------------------------------------------------------------
@@ -195,14 +195,16 @@ def stage_states(
         if status in ("withdrawn", "closing", "closed") and state == "queued":
             state = "closed"
         since = None if state == "queued" else (started or {}).get(f"m_{k}")
+        began = mine[0] if mine else time_or_none(a.get("startTime") if a else since)
+        ended = mine[1] if mine else time_or_none(a.get("endTime") if a else None)
         out.append(
             Stage(
                 key=k,
                 name=s["name"],
                 department=s["department"],
                 state=state,
-                started_at=mine[0] if mine else time_or_none(a.get("startTime") if a else since),
-                ended_at=mine[1] if mine else time_or_none(a.get("endTime") if a else None),
+                started_at=began,
+                ended_at=ended,
                 via=s.get("via"),
                 via_name=s.get("via_name"),
             )

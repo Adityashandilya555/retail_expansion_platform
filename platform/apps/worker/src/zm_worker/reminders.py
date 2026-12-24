@@ -189,13 +189,15 @@ async def missed(
     due = _time(task["due"]) if task.get("due") else None
     # shortcut: once its process ended, the case's region holidays are not known; that matters only
     # to a `notify` counted from the opening beside an `on_breach` counted from a date field
-    cal = await cals.of(plan, task["processInstanceId"])
+    instance = task["processInstanceId"]
+    cal = await cals.of(plan, instance)
     stood = (await pauses.of_cases(conn, [case_id])).get(case_id, [])
+    cals.stood[instance] = [p for p in stood if p.start < ended]
     late: list[int] = []
     for i, e in enumerate(sla.escalate):
         at = working_days.moment(sla, e, opened, due, cal) if e.action == "notify" else None
         if at is not None and e.from_ == "created":
-            at += pauses.paused(stood, opened, ended)
+            at = cals.later(at, opened, instance, sla, cal)
         if at is not None and at <= ended:
             late.append(i)
     overdue = key in plan.overdue and due is not None and due <= ended
@@ -267,10 +269,10 @@ async def send(
         tz = ZoneInfo(calendar.timezone if calendar else DEFAULT_TIMEZONE)
         return f"{due.astimezone(tz):%d %b %Y %H:%M %Z}"
 
-    away = await pauses.of_client(ctx)
+    await cals.read_pauses()
     # not a held case's (issue 220): its tasks are suspended and can't be submitted
     found = await ctx.operaton.all_tasks({"active": "true"})
-    still = await pauses.of_instances(ctx, away, found)  # issue 555
+    await cals.read_cases(found)
     base = os.environ.get("CLIENT_APP_BASE_URL", "").rstrip("/")
     cases: dict[str, Any] | None = None  # task id -> case: read once, when a reminder is claimed
     late: list[dict[str, Any]] = []
@@ -280,8 +282,8 @@ async def send(
         tells = plan is not None and task["taskDefinitionKey"] in plan.overdue
         if plan is None or sla is None or not (sla.remind or tells):
             continue
-        stood = still.get(task.get("processInstanceId") or "", ())
-        if any(p.end is None for p in stood):  # a restore is moving its dates
+        instance = task.get("processInstanceId") or ""
+        if cals.is_paused(instance):  # a resume or a restore is moving its dates
             continue
         due = _time(task["due"]) if task.get("due") else None
         if tells and due is not None and due <= now:
@@ -289,11 +291,11 @@ async def send(
         if not sla.remind:
             continue
         opened = _time(task["created"]) if task.get("created") else None
-        cal = await cals.of(plan, task.get("processInstanceId") or "")
+        cal = await cals.of(plan, instance)
         for r in sla.reminders:
             opens = working_days.moment(sla, r, opened, due, cal)
             if opens is not None and opened is not None and r.from_ == "created":
-                opens += pauses.paused(stood, opened, now)
+                opens = cals.later(opens, opened, instance, sla, cal)
             if opens is None or now < opens:
                 continue
             if due is not None and opens < due <= now:
@@ -398,15 +400,12 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
     now = now or datetime.now(UTC)
     out: Counter[str] = Counter()
     cals = working_days.Calendars(ctx)
-    away = await pauses.of_client(ctx)
+    await cals.read_pauses()
     found = await ctx.operaton.all_tasks({"active": "true"})
+    await cals.read_cases(found)
     cases: dict[str, Any] | None = None
-    still = await pauses.of_instances(ctx, away, found)  # issue 555
     for task in found:
         if not task.get("created"):
-            continue
-        stood = still.get(task.get("processInstanceId") or "", ())
-        if any(p.end is None for p in stood):  # a restore is moving its dates
             continue
         plan = await cals.plan(task.get("processDefinitionId") or "")
         sla = plan.slas.get(task["taskDefinitionKey"]) if plan else None
@@ -416,10 +415,13 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
             if e.to == "holders_manager" and not task.get("assignee"):
                 continue
             opened, due = _time(task["created"]), _time(task["due"]) if task.get("due") else None
-            cal = await cals.of(plan, task.get("processInstanceId") or "")
+            instance = task.get("processInstanceId") or ""
+            if cals.is_paused(instance):
+                break
+            cal = await cals.of(plan, instance)
             at = working_days.moment(sla, e, opened, due, cal)
-            if at is not None and e.from_ == "created":  # a due date has moved by itself
-                at += pauses.paused(stood, opened, now)
+            if at is not None and e.from_ == "created":
+                at = cals.later(at, opened, instance, sla, cal)
             if at is None or at > now:
                 continue
             kind = f"escalate_manager:{i}"
