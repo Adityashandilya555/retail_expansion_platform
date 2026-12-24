@@ -180,6 +180,9 @@ async def _values(ctx: ClientContext, parent: Parent, mapping: Mapping[str, str]
 async def _in_chain(ctx: ClientContext, parent: Parent, flow: str) -> int:
     """How many cases of `flow` are in the chain that opened the parent, itself included (issue
     487): by steps, date rules and schedules. A case deleted for good ends the chain."""
+    # ponytail: a crash between opening a case and `_record` lets the ring go one case past its
+    # limit; the retry writes the link, and the next one counts it. Link in `start_case` if one
+    # case too many ever matters
     async with ctx.db.connect() as conn:
         return (
             await conn.execute(

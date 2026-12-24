@@ -564,6 +564,41 @@ def test_a_date_rule_that_copies_its_date_to_the_next_case_is_a_loop(
     assert validate(doc) == []
 
 
+def test_a_date_that_comes_back_another_way_is_a_loop(two_flows: dict[str, Any]) -> None:
+    """Greptile and Codex on #612: the date rule opens a closure with its date; a schedule, or a
+    step that gives it another name, brings the date back to a site."""
+    doc = _with_date_rule(copy.deepcopy(two_flows), copy_fields=["contract_end"])
+    for s in doc["flows"][0]["stages"]:  # a schedule opens it: it has no initiator
+        for t in s["tasks"]:
+            t["performer"] = {"department": "bd", "level": 1}
+    doc["fields"]["old_end"] = {"type": "date", "label": "Old end"}
+    for name in ("site_start", "closure_start"):
+        rows = [[{"field": f}] for f in ("site_name", "contract_end", "old_end")]
+        doc["forms"][name] = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+    for flow, form in zip(doc["flows"], ("site_start", "closure_start"), strict=True):
+        flow["start"]["form"] = form
+    at = "date_rules[0].start_flow"
+    assert validate(doc) == []
+
+    by_schedule = copy.deepcopy(doc)
+    sched = {"every": "P1M", "for_each": {"flow": "store_closure", "status": "any"}}
+    by_schedule["flows"][0]["schedule"] = {**sched, "copy_fields": ["contract_end"]}
+    assert at in [e.path for e in validate(by_schedule)]
+    by_schedule["flows"][0]["schedule"]["copy_fields"] = ["old_end"]
+    assert validate(by_schedule) == []  # a site without the date: someone fills in a new one
+
+    spec = {"flow": "site_launch", "map": {"old_end": "contract_end"}}
+    step = {"id": "open_site", "name": "Open a site", "start_case": spec}
+    doc["flows"][1]["stages"][0]["tasks"].append(step)
+    assert validate(doc) == []  # no rule watches the name it comes back under
+    both = {**doc["date_rules"][0], "key": "again", "field": "old_end"}
+    doc["date_rules"].append({**both, "copy_fields": ["old_end"]})
+    assert validate(doc) == []  # `old_end` opens a closure without the `contract_end` it maps
+    spec["map"] = {"old_end": "contract_end", "contract_end": "old_end"}
+    paths = [e.path for e in validate(doc)]
+    assert paths == [at, "date_rules[1].start_flow"]  # the two rules take turns
+
+
 def _with_date_rule(doc: dict[str, Any], **rule: Any) -> dict[str, Any]:
     """`contract_end` (a date) is filled by site_launch's qualify form; a renewal opens one"""
     doc["fields"]["contract_end"] = {"type": "date", "label": "Contract end"}

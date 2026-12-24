@@ -493,7 +493,7 @@ def test_another_way_out_of_the_loop_is_enough() -> None:
 
 def test_what_runs_beside_the_loop_may_end_it() -> None:
     """Another stage at the same time, or another lane, fills what the rule waits for."""
-    wait = {"field": "later", "op": "is_empty"}
+    wait = {"field": "later", "op": "gt", "value": 9}
     loop = [task("a"), task("t", route=back(wait))]
     other = stage("o", task("f", form="more"), after=["b"])
     d = doc(stage("s", *loop, after=["b"]), other, stage("b", task("g", form="more")))
@@ -502,6 +502,27 @@ def test_what_runs_beside_the_loop_may_end_it() -> None:
     assert endless(d) == [ROUTE.format(1, 0)]
     lanes = {"key": "p", "lanes": [loop, [task("f", form="more")]]}
     assert endless(doc(stage("s", task("g", form="more"), lanes, task("z")))) == []
+
+
+def test_a_route_no_case_takes_is_no_loop() -> None:
+    """Greptile on #612: the start form asks for 0 or more, so nothing is ever sent back."""
+    d = doc(stage("s", task("a"), task("t", route=back(over(0, "lt"))), task("z")))
+    assert endless(d) == []
+    d["fields"]["amount"] = {"type": "number", "label": "Amount", "required": True}
+    assert endless(d) == [ROUTE.format(1, 0)]
+
+
+def test_a_watch_that_ends_the_stage_is_a_way_out() -> None:
+    """Greptile on #612: when it reads what the loop fills. To close the case never gets on."""
+    later = {"field": "later", "op": "gt", "value": 9}
+
+    def watched(when: Any, **then: Any) -> dict[str, Any]:
+        steps = [task("a", form="more"), task("t", route=back(over(9))), task("z")]
+        return doc(stage("s", *steps, watch=[{"key": "w", "when": when, "then": then}]))
+
+    assert endless(watched(later, end_stage=True)) == []
+    assert endless(watched(later, close_case=True)) == [ROUTE.format(1, 0)]
+    assert endless(watched(over(99), end_stage=True)) == [ROUTE.format(1, 0)]
 
 
 def test_a_rule_table_answers_anew_only_when_an_input_does() -> None:

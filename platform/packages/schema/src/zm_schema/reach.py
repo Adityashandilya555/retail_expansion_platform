@@ -520,12 +520,17 @@ class _Reach:
     def endless(self, u: _Unit, graph: _Graph, t: Task, route: int) -> bool:
         """Whether a case this route sends back comes round again for good: nothing on the way
         round, or beside it, changes what the rule reads (or the rules tried before it), and there
-        is no other way out. A button is one; a rule only when what it reads can change. Closing
-        the case is none."""
+        is no other way out. A button is one; a rule, or a watch that ends the stage, only when
+        what it reads can change. Closing the case is none. A route no case takes sends none back.
+        """
         at, do = _entry(t), ("do", t.id)
         to = ("in", t.route[route].to)
         order = list(graph.steps)
         if to[1] not in graph.steps or order.index(to[1]) > order.index(t.id):
+            return False
+        self._prune(u, graph)
+        gone = ("route", t.id, route) in (graph.never or ()) or do not in graph.reach()
+        if gone or not self._run(u)[0]:
             return False
         # what a case passes on its way back to `t`
         ahead = graph.reach(to, {do}, pruned=False)
@@ -546,6 +551,8 @@ class _Reach:
             unknown = {n for n in reads if ":" not in n and n not in self.wf.fields}
             return not (unknown or reads & changed or any(isinstance(x, LegacyRule) for x in found))
 
+        if any(w.then.end_stage and not fixed([w.when]) for w in u.stage.watch):
+            return False
         return fixed(r.when for r in t.route[: route + 1]) and not any(
             END in graph.reach(b, pruned=False)
             and not (g in graph.guards and fixed(c for c, _ in graph.guards[g][0]))

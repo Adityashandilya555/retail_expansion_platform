@@ -6,7 +6,15 @@
 
 import calendar
 import re
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Collection,
+    Hashable,
+    Iterable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any
@@ -3050,11 +3058,11 @@ def case_loops(doc: WorkflowV1) -> list[str]:
                 if isinstance(item, StartCaseStep) and item.start_case.limit is None:
                     yield join(path, "start_case.flow"), item.start_case
 
-    def ring(edges: list[tuple[str, str, str]]) -> list[str]:
+    def ring(edges: Sequence[tuple[Hashable, Hashable, str]]) -> list[str]:
         """The paths of the (from, to, path) that lie on a ring."""
 
-        def reach(at: str) -> set[str]:
-            seen, todo = set[str](), [at]
+        def reach(at: Hashable) -> set[Hashable]:
+            seen, todo = set[Hashable](), [at]
             while todo:
                 if (k := todo.pop()) not in seen:
                     seen.add(k)
@@ -3070,27 +3078,45 @@ def case_loops(doc: WorkflowV1) -> list[str]:
         # its own flow, from its own stages: refused already, `limit` or not
         if s.flow != f.key or path.startswith("subflows.")
     ]
+    schedules = [
+        (f.schedule.for_each.flow, f.key, f.schedule, join("flows", fi, "schedule.for_each.flow"))
+        for fi, f in enumerate(doc.flows)
+        if f.schedule is not None and f.schedule.for_each is not None
+    ]
     found = ring(
-        [(a, s.flow, path) for a, path, s in steps]
-        + [
-            (f.schedule.for_each.flow, f.key, join("flows", fi, "schedule.for_each.flow"))
-            for fi, f in enumerate(doc.flows)
-            if f.schedule is not None and f.schedule.for_each is not None
-        ]
+        [(a, s.flow, path) for a, path, s in steps] + [(a, b, path) for a, b, _, path in schedules]
     )
-    for key in dict.fromkeys(d.field for d in doc.date_rules):
-        found += [
-            path
-            for path in ring(
-                [(a, s.flow, path) for a, path, s in steps if s.map.get(key) == key]
-                + [
-                    (d.flow, d.start_flow, join("date_rules", i, "start_flow"))
-                    for i, d in enumerate(doc.date_rules)
-                    if d.field == key and key in d.copy_fields
-                ]
+    # each way a case opens another: from, to, what each field is copied from, path, and the date
+    # that must be there (a date rule's)
+    copies: list[tuple[str, str, dict[str, str], str, str | None]] = [
+        *((a, s.flow, s.map, path, None) for a, path, s in steps),
+        *((a, b, {k: k for k in s.copy_fields}, path, None) for a, b, s, path in schedules),
+        *(
+            (
+                d.flow,
+                d.start_flow,
+                {k: k for k in d.copy_fields},
+                join("date_rules", i, "start_flow"),
+                d.field,
             )
-            if path.startswith("date_rules")
-        ]
+            for i, d in enumerate(doc.date_rules)
+        ),
+    ]
+    # followed with the fields the first case's dates are still in, whatever their name by then: a
+    # flow reached again with the same ones goes round for good
+    links: list[tuple[Hashable, Hashable, str]] = []
+    todo = [(d.flow, frozenset(doc.fields)) for d in doc.date_rules]
+    seen = set[tuple[str, frozenset[str]]]()
+    while todo:
+        if (at := todo.pop()) in seen:
+            continue
+        seen.add(at)
+        for flow, opens, mapping, path, due in copies:
+            if flow == at[0] and (due is None or due in at[1]):
+                to = opens, frozenset(k for k, src in mapping.items() if src in at[1])
+                links.append((at, to, path))
+                todo.append(to)
+    found += [path for path in ring(links) if path.startswith("date_rules")]
     return list(dict.fromkeys(found))
 
 
