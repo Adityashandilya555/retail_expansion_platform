@@ -1307,7 +1307,10 @@ def test_a_breach_shows_in_the_activity() -> None:
     legal = next(t for t in tasks._flow_tasks(flow) if t["id"] == "legal_dd_checklist")
     legal["sla"] = {"on_breach": {"after": "P3D", "do": "close_case"}}
     fin = next(t for t in tasks._flow_tasks(flow) if t["id"] == "fin_ca_entry")
-    fin.setdefault("approval", {})["sla"] = {"on_breach": {"after": "P2D", "do": "reject"}}
+    chain = [{"approver": {"department": "management", "level": 1}}]
+    chain[0]["sla"] = {"on_breach": {"after": "P2D", "do": "reject"}}  # the step's own (519)
+    chains = {"on_breach": {"after": "P9D", "do": "approve"}}
+    fin.setdefault("approval", {}).update({"chain": chain, "sla": chains})
     rows = {
         "run1": [
             {"activityId": "legal_dd_checklist_breach", "endTime": "2026-12-05T10:00:00.000+0000"},
@@ -1344,8 +1347,7 @@ def test_a_breach_shows_in_the_activity() -> None:
     )
     # issue 552: it rejected the case only if that cut its stage short there and then; else,
     # whatever the release says now, it ended the stage alone or sent it back
-    chain = [{"approver": {"department": "management", "level": 1}}]
-    fin["approval"] |= {"chain": chain, "on_reject": "reject_case"}
+    fin["approval"]["on_reject"] = "reject_case"
     assert [e.kind for e in asyncio.run(cases.breach_events(ctx, doc, flow, activities))] == [
         "sla_breach"
     ] * 2

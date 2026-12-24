@@ -3,11 +3,13 @@ submit replaces what the first one saved, or is asked first (`FieldDef.on_confli
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from zm_schema.errors import Error, join
 from zm_schema.models import (
+    AnyTrigger,
     Broadcast,
     Decision,
     Flow,
@@ -18,6 +20,7 @@ from zm_schema.models import (
     StepRef,
     SubflowUse,
     Task,
+    Trigger,
     WaitStep,
     WorkflowV1,
     after_key,
@@ -34,6 +37,8 @@ class _Pairs:
         self.sets = {e.key: {s.field for s in e.sets} for e in doc.events}
         self.found: dict[tuple[str, str], str] = {}
         """(where, field) → the warning."""
+        self.ended: dict[int, set[tuple[str, str]]] = {}
+        """What `over` found for each stage, by its `id()`."""
 
     def fills(self, step: Any) -> set[str]:
         """The fields a step saves an answer of that someone else's may differ from."""
@@ -111,7 +116,7 @@ class _Pairs:
                 steps[s.key] = (
                     self.stages(sub.stages, join("subflows", s.use), set()) if sub else []
                 )
-        over = {k: set(self.over(own, steps, k, early)) for k in own}
+        over = {k: self.over(own, steps, k, early) for k in own}
         for i, one in enumerate(own):
             for two in list(own)[i + 1 :]:
                 for a in steps[one]:
@@ -126,29 +131,47 @@ class _Pairs:
         steps: Mapping[str, list[Step]],
         key: str,
         early: set[str],
-    ) -> Iterator[tuple[str, str]]:
+    ) -> set[tuple[str, str]]:
         """What is surely over, as (stage, path), once stage `key` runs: the stages it comes after,
-        of a milestone's (#409) only what its step comes after. A stage a start rule may open
-        (#394) waits for none."""
-        todo, seen = [key], set()
-        while todo:
-            if (k := todo.pop()) in seen or k not in own or k in early:
+        of a milestone's (#409) only what its step comes after; of an `any` (issue 547) only what
+        enough of its triggers share. A stage a start rule may open (#394) waits for none."""
+        if key not in own or key in early:
+            return set()
+        entry, found = own[key], set[tuple[str, str]]()
+        if id(entry) in self.ended:
+            return self.ended[id(entry)]
+        for a in entry.after:
+            if not isinstance(a, AnyTrigger):
+                found |= self.past(own, steps, a, early)
                 continue
-            seen.add(k)
-            for a in own[k].after:
-                before = after_key(a)
-                todo.append(before)
-                there = steps.get(before, [])
-                if not isinstance(a, StepRef):
-                    yield from ((before, path) for _, path, _ in there)
-                    continue
-                for ref in (s for s in there if getattr(s[0], "id", None) == a.step):
-                    yield (before, ref[1])
-                    yield from (
-                        (before, path)
-                        for _, path, place in there
-                        if comes_after(ref[1], ref[2], path, place)
-                    )
+            each = Counter(x for t in a.any for x in self.past(own, steps, t, early))
+            spare = len(a.any) - a.at_least  # over in more than these: in one that was met
+            if entry.if_not_met in ("start", "wait"):  # or it runs once too many have failed
+                spare = max(spare, a.at_least - 1)
+            found |= {x for x, n in each.items() if n > spare}
+        self.ended[id(entry)] = found
+        return found
+
+    def past(
+        self,
+        own: Mapping[str, Stage | SubflowUse],
+        steps: Mapping[str, list[Step]],
+        trigger: Trigger,
+        early: set[str],
+    ) -> set[tuple[str, str]]:
+        """What is surely over once `trigger` is met."""
+        before = after_key(trigger)
+        there = steps.get(before, [])
+        found = set(self.over(own, steps, before, early))
+        if not isinstance(trigger, StepRef):
+            return found | {(before, path) for _, path, _ in there}
+        for ref in (s for s in there if getattr(s[0], "id", None) == trigger.step):
+            found |= {(before, ref[1])} | {
+                (before, path)
+                for _, path, place in there
+                if comes_after(ref[1], ref[2], path, place)
+            }
+        return found
 
 
 def shared_fields(doc: WorkflowV1) -> list[Error]:

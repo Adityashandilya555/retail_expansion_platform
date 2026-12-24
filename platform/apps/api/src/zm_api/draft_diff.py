@@ -359,6 +359,7 @@ LABELS: dict[str, str] = {
     "timeout": "waits at most",
     "timezone": "time zone",
     "title": "title",
+    "top_level_to": "at the top level to",
     "to": "to",
     "type": "type",
     "unique": "unique rules",
@@ -581,7 +582,7 @@ PEOPLE = (
 APPROVERS = (m.RelativeApprover, m.RuleApprover, m.ManagerApprover, m.RegionApprover)
 PICKS = (m.PickFrom, m.PickRole, m.PickRegion)
 SPOKEN = (*CONDITIONS, *PEOPLE, *APPROVERS, *PICKS, m.OrgPlace)
-SPOKEN += (m.StageRef, m.StepRef, m.NotMetReject)
+SPOKEN += (m.StageRef, m.StepRef, m.AnyTrigger, m.NotMetReject)
 """Read as one phrase: a change in one is told as a whole, before and after."""
 
 
@@ -751,6 +752,9 @@ class Words:
         return self.text(prop, raw) if points and isinstance(raw, str) else raw
 
     def spoken(self, value: BaseModel) -> str:
+        if isinstance(value, m.AnyTrigger):  # issue 547
+            each = ", ".join(self.say("after", x) for x in value.any)
+            return f"{m.enough_words(value.at_least)} ({each})"
         raw = self._named("", value.model_dump(mode="json", by_alias=True, exclude_none=True))
         if isinstance(value, CONDITIONS):
             return rule_words(raw, {})
@@ -793,7 +797,11 @@ class Words:
         if isinstance(value, m.ApprovalStep):
             many = {"all": f", all {value.of}", "at_least": f", {value.k} of {value.of}"}
             when = f", if {self.say('when', value.when)}" if value.when else ""
-            return self.say("approver", value.approver) + many.get(value.mode, "") + when
+            sla = ""
+            if value.sla is not None:  # issue 519
+                own = self.say("sla", value.sla) if value.sla != m.Sla() else "none"
+                sla = f", its own deadline: {own}"
+            return self.say("approver", value.approver) + many.get(value.mode, "") + when + sla
         if isinstance(value, m.Branch):
             return f"{value.label}, if {self.say('when', value.when)}"
         if isinstance(value, m.Cell):

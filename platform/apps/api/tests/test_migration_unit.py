@@ -815,3 +815,20 @@ def test_the_preview_tells_of_a_gate_the_case_waits_at_already() -> None:
     assert migration.gate_notes(new, "f", failed) == [
         "Legal's Sign LOI (signed) can't succeed any more: the move rejects the case"
     ]
+
+
+def test_a_gate_waiting_for_some_of_several_is_told_and_compared_as_one() -> None:
+    """Issue 547: another number of the same triggers is another condition; their order isn't."""
+    two = {"any": [MS, "design"], "at_least": 2}
+    new = flow([two])
+    new["flows"][0]["stages"][2]["if_not_met"] = "skip"
+    failed = migration.Gates(["fitout"], {}, {"fitout": []}, {"fitout": [two]})
+    assert migration.gate_notes(new, "f", failed) == [
+        "at least 2 of (Legal's Sign LOI (signed), Design) can't succeed any more:"
+        " Fit-out will be skipped"
+    ]
+    row = lambda *a: SimpleNamespace(workflow=flow([*a]))  # noqa: E731
+    changed = lambda x, y: bool(migration.new_triggers(x, y, "f"))  # noqa: E731
+    assert not changed(row(two), row({"any": ["design", MS], "at_least": 2}))
+    assert changed(row(two), row({"any": [MS, "design"]}))
+    assert changed(row(MS, "design"), row({"any": [MS, "design"]}))

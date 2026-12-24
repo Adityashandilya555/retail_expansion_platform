@@ -845,6 +845,40 @@ SOLUTIONS: dict[str, Calls] = {
         ),
     ],
     # issue 516: a deadline tells two people, then rejects the store
+    # issue 547: Launch plan starts after any two of the three
+    "77-flow-any-two-of-three": [
+        (
+            "apply_batch",
+            {
+                "label": "Added Launch plan",
+                "ops": [
+                    {
+                        "tool": "add_stage",
+                        "args": {
+                            "flow": STORE,
+                            "key": "launch_plan",
+                            "name": "Launch plan",
+                            "department": "bd",
+                            "icon": "flag",
+                            "after": [],
+                            "tasks": [step("plan_launch", "Plan the launch day", who("bd", 1))],
+                        },
+                    },
+                    {
+                        "tool": "set_after",
+                        "args": {
+                            "flow": STORE,
+                            "stage": "launch_plan",
+                            "after": [
+                                {"any": ["statutory", "store_design", "capex"], "at_least": 2}
+                            ],
+                            "if_not_met": "skip",
+                        },
+                    },
+                ],
+            },
+        ),
+    ],
     "75-flow-deadline-actions": [
         (
             "set_sla",
@@ -865,6 +899,22 @@ SOLUTIONS: dict[str, Calls] = {
                 },
             },
         ),
+    ],
+    # issue 519: each approval step its own deadline; Legal L3 has no level above
+    "81-approvals-own-deadline": [
+        (
+            "set_sla",
+            {
+                "task_id": "qsr_licences",
+                "on": "approval",
+                "approval_step": n,
+                "sla": {"due": due, "escalate": [{"after": "P1D", **to}]},
+            },
+        )
+        for n, due, to in (
+            (1, "P2D", {"to": "next_level"}),
+            (2, "P5D", {"to": "next_level", "top_level_to": "holders_manager"}),
+        )
     ],
 }
 
