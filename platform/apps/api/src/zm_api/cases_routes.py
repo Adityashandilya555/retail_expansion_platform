@@ -22,6 +22,7 @@ from zm_api import (
     start_rules,
 )
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
+from zm_api.triggers import TriggerOut
 
 routes = client_router()
 
@@ -47,6 +48,9 @@ class StageOut(_Model):
     paused_seconds: int = 0
     """How long the case stood still since the stage started, archived (issue 555) or on a hold that
     pauses its clock (issue 521): leave it out of the days in the stage."""
+    triggers: list[TriggerOut] | None = None
+    """What the stage waits for, each `met`, `open` or `failed` (issue 549): only on the page of an
+    open case; null in a list."""
 
 
 class FieldOption(_Model):
