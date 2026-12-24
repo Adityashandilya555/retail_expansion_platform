@@ -19,7 +19,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import case_controls, connections, dropped, endings, tasks
+from zm_api import case_controls, connections, dropped, endings, kpis, tasks
 from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, OperatonError
@@ -306,6 +306,59 @@ def test_a_closed_case_reopens_and_closes_again(world: World) -> None:
     assert world.detail(code)["status"] == "open"
     world.close(code)
     assert world.detail(code)["status"] == "closed"
+
+
+def test_a_kpi_counts_the_cases_rejected_for_a_reason_and_names_them(world: World) -> None:
+    """Issue 458: 2 sites rejected for Legal this month are 2, and the tile's list has them. One
+    reopened and closed by a person isn't rejected for it any more."""
+    doc = workflow()
+    doc["flows"][0]["stages"][0]["tasks"][0]["outcomes"] = [
+        {"id": "ok", "label": "Go on"},
+        {
+            "id": "no",
+            "label": "Reject",
+            "to": "@reject",
+            "reject_reasons": [{"id": "legal", "label": "Legal"}, {"id": "cost", "label": "Cost"}],
+        },
+    ]
+    base = {"flow": "launch", "range": "1m"}
+    doc["kpis"] = [
+        {**base, "key": "for_legal", "label": "For Legal", "type": "rejected", "reason": "legal"},
+        {**base, "key": "dropped", "label": "Rejected", "type": "rejected", "by": "reason"},
+        {**base, "key": "shut", "label": "Closed", "type": "closed", "by": "reason"},
+    ]
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+    world.call("owner", "POST", "/publish", json={})
+
+    def reject(reason: str) -> str:
+        code = world.start()
+        [task] = eventually(lambda: world.call("asha", "GET", f"/app/tasks?scope=mine&case={code}"))
+        body = {"values": {}, "outcome": "no", "comment": "No", "reason": reason}
+        key = {"Idempotency-Key": str(uuid.uuid4())}
+        world.call("asha", "POST", f"/app/tasks/{task['id']}/submit", json=body, headers=key)
+        assert eventually(lambda: world.detail(code)["status"] == "rejected")
+        return code
+
+    def figures() -> dict[str, Any]:
+        kpis._CACHE.clear()
+        return {k["key"]: k for k in world.call("asha", "GET", "/app/kpis?cases=true")}
+
+    first, second, third = reject("legal"), reject("legal"), reject("cost")
+    found = figures()
+    assert (found["for_legal"]["value"], found["for_legal"]["cases"]) == (2, [first, second])
+    assert [(g["label"], g["value"]) for g in found["dropped"]["groups"]] == [
+        ("Legal", 2),
+        ("Cost", 1),
+    ]
+    assert found["dropped"]["cases"] == [first, second, third] and found["shut"]["value"] == 0
+
+    body = {"action": "reopen", "stage": "bd", "reason": "The landlord agreed"}
+    world.call("owner", "POST", f"/cases/{first}/repair", json=body)
+    assert eventually(lambda: world.names(first)) == ["Visit"]
+    world.close(first)
+    found = figures()
+    assert found["for_legal"]["cases"] == [second]
+    assert [(g["label"], g["value"]) for g in found["shut"]["groups"]] == [("No reason", 1)]
 
 
 def test_a_close_runs_the_finished_stages_cleanup_then_ends(world: World) -> None:

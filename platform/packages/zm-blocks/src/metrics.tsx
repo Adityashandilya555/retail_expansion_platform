@@ -6,7 +6,7 @@ import { unitWord } from "@zm/forms";
 import { formatNum, Num, stageIcon, TONE_COLORS } from "@zm/ui";
 import { ArrowDownRight, ArrowUpRight } from "lucide-react";
 import { lazy, Suspense } from "react";
-import { flowOf, inTableScope, inTile, shortName, tableStages, useCases, useKpis, type KpiTile, type KpiValue, type KpiView, type Tile } from "./cases";
+import { flowOf, inTableScope, inTile, shortName, tableOf, tableStages, useCases, useKpis, type KpiTile, type KpiValue, type KpiView, type Tile } from "./cases";
 import type { AppUi, UiPage } from "./registry";
 
 type Flow = AppUi["flows"][number];
@@ -73,6 +73,8 @@ export type Metric = {
   icon: string;
   /** The tile it draws. */
   tile: Tile | KpiTile;
+  /** A KPI over cases, not days, with a case_table on the page to list them (issue 458). */
+  lists?: boolean;
 };
 
 // in_stage draws its stage's own icon when the client gave it one; open_cases the flow's, picked for what its cases are
@@ -111,6 +113,7 @@ export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined,
         delta: k && change(k),
         series: k?.series.map((p) => p.value),
         icon: "flag",
+        lists: !!k && k.unit !== "days" && !!tableOf(page, ui, k.flow ?? flow.key),
       };
     });
   const failed = cases.isError ? cases : kpis.isError ? kpis : null;

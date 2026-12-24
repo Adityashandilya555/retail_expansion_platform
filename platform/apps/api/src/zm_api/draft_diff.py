@@ -398,6 +398,9 @@ OWN_LABELS: dict[tuple[type[BaseModel], str], str] = {
     (m.Breach, "reason"): "reason shown",
     (m.Kpi, "scope"): "whose cases it counts",
     (m.Kpi, "by"): "split by",
+    (m.Kpi, "where"): "only cases where",
+    (m.Kpi, "reason"): "only those rejected for",
+    (m.Kpi, "range"): "period",
     (m.FieldDef, "allow_self"): "may pick a case of its own flow",
     (m.FieldDef, "show"): "columns shown",
     (m.StageStatuses, "start"): "at the start",
@@ -802,6 +805,8 @@ class Words:
             return _plain(value.block)
         if isinstance(value, m.FieldRef | m.ByField):
             return self.text("field", value.field)
+        if isinstance(value, m.KpiWhere):
+            return f"{self.text('field', value.field)} is {value.value}"
         if isinstance(value, m.RuleOutput):
             return _plain(value.key)
         if isinstance(value, BaseModel):

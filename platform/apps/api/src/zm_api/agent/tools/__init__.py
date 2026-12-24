@@ -111,6 +111,7 @@ from zm_schema.models import (
     Icon,
     Id,
     IfNotMet,
+    KpiWhere,
     NotifyRule,
     RuleTable,
     StatusDef,
@@ -365,10 +366,21 @@ class NewKpi(_Edit):
     """Short id, e.g. `loi_to_launch`; it never changes."""
     label: str
     """What the tile says, e.g. "LOI to launch (days)"."""
-    type: Literal["count", "duration", "open", "overdue", "stage_duration", "sum", "average"]
+    type: Literal[
+        "count",
+        "duration",
+        "open",
+        "overdue",
+        "rejected",
+        "closed",
+        "stage_duration",
+        "sum",
+        "average",
+    ]
     """count: cases reaching `to` (its first completed run) per period. duration: days from
     `from` starting to `to` completing, per case reaching `to`. open: cases running at the
-    period's end. overdue: of those, cases longer in an open stage than its sla_days.
+    period's end. overdue: of those, cases longer in an open stage than its sla_days. rejected:
+    cases rejected in the period. closed: cases closed early or withdrawn in it.
     stage_duration: days a stage run takes, overall and per stage. sum, average: `field` added up
     or averaged, e.g. "Token outstanding", over the open cases, or with `to` over those reaching
     it per period."""
@@ -380,9 +392,19 @@ class NewKpi(_Edit):
     field: str | None = None
     """sum and average: the number, currency, percent (average only) or computed field they read;
     null for the other types. Whoever can't see the field on any form doesn't get the KPI."""
-    by: Literal["department", "status"] | ByField | None = None
-    """sum and average: also a figure per department the case is in now, per business status, or
-    per option of a select field (`{"field": "city"}`); null: the total only."""
+    by: Literal["department", "status", "reason"] | ByField | None = None
+    """Not for durations: also a figure per department the case is in now (rejected and closed:
+    whose decision it was), per business status, per option of a select field
+    (`{"field": "city"}`), or, rejected and closed only, per reason picked; null: the total only."""
+    where: KpiWhere | None = None
+    """Not for durations: only the cases holding this option of a select field, e.g.
+    `{"field": "city", "value": "pune"}`; null: all of them."""
+    reason: str | None = None
+    """rejected and closed: only those with this reason, an id of an approval's or a button's
+    `reject_reasons`, e.g. "Rejected for Legal"; null: any reason."""
+    range: str | None = None
+    """The period of the number: `1m` this month, `3m` this month and the 2 before, `4w` this week
+    and the 3 before; null: the last 12 months. Say it in the label ("… this month")."""
     flow: str | None = None
     """Only this flow's cases; null: every flow's."""
     per: Literal["month", "week"] | None = None
@@ -405,10 +427,11 @@ class NewKpi(_Edit):
         takes, may = {
             "duration": (("from", "to"), ()),
             "count": (("to",), ()),
-            "sum": (("field",), ("to", "by")),
-            "average": (("field",), ("to", "by")),
+            "sum": (("field",), ("to",)),
+            "average": (("field",), ("to",)),
         }.get(self.type, ((), ()))
-        given_ = {"from": self.from_, "to": self.to, "field": self.field, "by": self.by}
+        # `by`, `where` and `reason` are the draft's own check to refuse, with the value's
+        given_ = {"from": self.from_, "to": self.to, "field": self.field}
         for name, given in given_.items():
             if name not in may and (given is None) == (name in takes):
                 need = "needs" if name in takes else "takes no"

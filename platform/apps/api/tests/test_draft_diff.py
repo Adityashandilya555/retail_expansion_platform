@@ -434,3 +434,8 @@ def test_a_kpis_split_reads_as_a_split() -> None:
     draft["kpis"][-1]["by"] = {"field": "city"}
     [line] = said(live, draft)["pages"]
     assert line == "KPI “Rent”: split by: City (was not set)"
+    live = copy.deepcopy(draft)
+    draft["kpis"][-1] |= {"where": {"field": "city", "value": "pune"}, "range": "1m"}
+    lines = said(live, draft)["pages"]
+    assert any("only cases where: City is pune" in x for x in lines), lines
+    assert any("period: 1m" in x for x in lines), lines

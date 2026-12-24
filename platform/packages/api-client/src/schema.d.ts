@@ -1693,8 +1693,8 @@ export interface paths {
          * Get Kpis
          * @description The active release's KPIs the user may see (each KPI's `visible_to`; without one, every
          *     user; one that reads a field, only who sees the field), those named in `keys` only when given,
-         *     over `range`: `12m` is this month and the 11
-         *     before, `8w` this week and the 7 before, months and weeks in `tz`, else the client's
+         *     over `range`: `12m` is this month and the 11 before, `8w` this week and the 7 before (a KPI's
+         *     own `range` wins, but for its series), months and weeks in `tz`, else the client's
          *     (`org.calendar.timezone`, DEFAULT_TIMEZONE unset). Over whose cases (`scope`) is what the
          *     client's `kpi_scope` allows, 403 otherwise: `viewer` (the default), `mine` only, the cases the
          *     user's scope admits (S3-D4), as their case list; `client`, every case only; `switchable`, any of
@@ -7618,6 +7618,12 @@ export interface components {
         /** KpiValue */
         KpiValue: {
             /**
+             * Cases
+             * @description With `?cases=true`: the codes of the cases it counts that the user may see, for a list of
+             *     them; null for a duration.
+             */
+            cases?: string[] | null;
+            /**
              * Departments
              * @description `department` view: the names of the user's departments it is counted over.
              * @default []
@@ -7629,9 +7635,14 @@ export interface components {
              */
             field_unit?: string | null;
             /**
+             * Flow
+             * @description The only flow it counts; null: every flow.
+             */
+            flow?: string | null;
+            /**
              * Groups
-             * @description A KPI split by department, status or a select field (`by`): the value per group as the cases
-             *     stand now, the largest first. A case in two departments is in both.
+             * @description A KPI split by department, status, a select field or the reason picked (`by`): the value per
+             *     group as the cases stand now, the largest first. A case in two departments is in both.
              * @default []
              */
             groups: components["schemas"]["KpiGroupValue"][];
@@ -7639,6 +7650,12 @@ export interface components {
             key: string;
             /** Label */
             label: string;
+            /**
+             * Others
+             * @description With `?cases=true`: how many more it counts (a wider `scope`'s, or deleted for good).
+             * @default 0
+             */
+            others: number;
             /**
              * Previous
              * @description The same over the period before, of the same length: the months (or weeks) before the
@@ -7681,7 +7698,7 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "duration" | "count" | "open" | "overdue" | "stage_duration" | "sum" | "average";
+            type: "duration" | "count" | "open" | "overdue" | "rejected" | "closed" | "stage_duration" | "sum" | "average";
             /**
              * Unit
              * @description `sum` and `average`: what their field holds.
@@ -7690,8 +7707,9 @@ export interface components {
             unit: "count" | "days" | "number" | "currency" | "percent";
             /**
              * Value
-             * @description Over the range: cases (`count`), or days (`duration`, `stage_duration`, rounded to 0.1);
-             *     for `open` and `overdue`, how many are now; `sum` and `average`, of the field over the open
+             * @description Over the range (the KPI's own `range` if it has one): cases (`count`; `rejected` and
+             *     `closed`, those that ended so), or days (`duration`, `stage_duration`, rounded to 0.1); for
+             *     `open` and `overdue`, how many are now; `sum` and `average`, of the field over the open
              *     cases, or over those that reached the KPI's `to` in the range.
              */
             value: number;
@@ -14136,6 +14154,8 @@ export interface operations {
                 tz?: string | null;
                 /** @description mine, department or client; none: the client's default. */
                 scope?: ("mine" | "department" | "client") | null;
+                /** @description Also the cases each counts, to list them. */
+                cases?: boolean;
             };
             header?: never;
             path?: never;

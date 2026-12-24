@@ -1335,6 +1335,9 @@ KPI = {
     "scope": None,
     "field": None,
     "by": None,
+    "where": None,
+    "reason": None,
+    "range": None,
 }
 ARGS |= {  # S3-41: test_kpi_tools_add_update_and_remove runs them
     "add_kpi": sent("add_kpi", KPI),
@@ -4195,6 +4198,25 @@ def test_a_kpi_adds_up_a_field_which_then_cant_be_removed(held: SimpleNamespace)
     for key in ("monthly_rent", "store_model"):
         gone = call(held, "remove_field", sent("remove_field", {"key": key}))
         assert gone["ok"] is False and "KPI legal_days" in json.dumps(gone), gone
+
+
+def test_a_kpi_counts_the_cases_rejected_for_a_reason(held: SimpleNamespace) -> None:
+    """Issue 458: "Rejected for Legal this month"; the reason and the option must exist."""
+    task(held.doc, "fc_send")["approval"] = {
+        "chain": [{"approver": {"department": "legal", "level": 1}}],
+        "reject_reasons": [{"id": "legal", "label": "Legal"}],
+    }
+    kiosks = {"field": "store_model", "value": "kiosk"}
+    wanted = {**KPI, "type": "rejected", "from": None, "to": None, "stat": "median"}
+    wanted |= {"range": "1m", "where": kiosks}
+    refused_ = call(held, "add_kpi", sent("add_kpi", {**wanted, "reason": "cost"}))
+    assert refused_["ok"] is False and "not a reason a rejection gives" in json.dumps(refused_)
+    result = call(held, "add_kpi", sent("add_kpi", {**wanted, "reason": "legal", "by": "status"}))
+    assert result["ok"] is False and "no flow here has business statuses" in json.dumps(result)
+    result = call(held, "add_kpi", sent("add_kpi", {**wanted, "reason": "legal"}))
+    assert result["ok"] is True, result
+    kpi = next(k for k in held.doc["kpis"] if k["key"] == "legal_days")
+    assert (kpi["reason"], kpi["range"], kpi["where"]) == ("legal", "1m", kiosks)
 
 
 def test_remove_kpi_is_refused_while_a_tile_shows_it(held: SimpleNamespace) -> None:

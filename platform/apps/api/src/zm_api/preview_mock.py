@@ -736,7 +736,8 @@ def _facts(found: list[MockCase]) -> kpis.Facts:
     for c in found:
         ends = [s.ended_at for s in c.stages if s.ended_at]
         ended = None if c.status == "open" or not ends else max(ends)
-        spans.append(kpis.CaseSpan(c.code, c.flow, c.created_at, ended))
+        how = None if c.status == "open" else c.status
+        spans.append(kpis.CaseSpan(c.code, c.flow, c.created_at, ended, end_state=how))
         for s in c.stages:
             if s.started_at is not None:
                 end_state = {"done": "completed", "closed": "closed"}.get(s.state)
