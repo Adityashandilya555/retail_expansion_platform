@@ -2,11 +2,15 @@
 # Pushes and merges deploy neither (`git.deploymentEnabled: false` in each app's vercel.json): Vercel
 # counts every push, skipped builds included, towards the team's daily limit, once per project.
 # Actions → "Z-Matrix web deploy" → Run workflow. Production deploys `main` only, and only when its last
-# platform CI run passed; a preview deploys any branch. Vercel builds, with the project's own settings
-# and variables. Setup: platform/README.md, "Deploy: Vercel".
+# platform CI run passed; a preview deploys any branch. Adding the `deploy-preview` label to a PR deploys
+# a preview of both apps once (remove and re-add it to deploy again). Vercel builds, with the project's
+# own settings and variables. Setup: platform/README.md, "Deploy: Vercel".
 name: Z-Matrix web deploy
 
 on:
+  # only the label being added: later pushes to the PR deploy nothing
+  pull_request:
+    types: [labeled]
   workflow_dispatch:
     inputs:
       app:
@@ -24,12 +28,14 @@ permissions: {}
 
 concurrency:
   # One at a time per target, so an older production deploy can't finish after a newer one.
-  group: zm-web-deploy-${{ inputs.target == 'production' && 'production' || github.ref }}
+  # The label is in the name so that adding another one can't replace a waiting deploy.
+  group: zm-web-deploy-${{ inputs.target == 'production' && 'production' || github.ref }}-${{ github.event.label.name }}
   cancel-in-progress: false
 
 jobs:
   check:
     name: May this be deployed?
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'deploy-preview'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -49,7 +55,7 @@ jobs:
             echo "::error::main's last platform CI run hasn't passed: $run"; exit 1; fi
 
   deploy:
-    name: Deploy ${{ matrix.app }} (${{ inputs.target }})
+    name: Deploy ${{ matrix.app }} (${{ inputs.target || 'preview' }})
     needs: check
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -58,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ fromJSON(inputs.app == 'both' && '["zm-web","zm-console"]' || format('["{0}"]', inputs.app)) }}
+        app: ${{ fromJSON((inputs.app || 'both') == 'both' && '["zm-web","zm-console"]' || format('["{0}"]', inputs.app)) }}
     env:
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
@@ -73,18 +79,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}  # the PR's own commit, not its merge
           sparse-checkout: platform  # Operaton's own files aren't part of either app
       - name: Deploy
         env:
-          TARGET: ${{ inputs.target }}
+          TARGET: ${{ inputs.target || 'preview' }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           VERCEL_APP: ${{ matrix.app }}
         run: |
           set -o pipefail  # a failed deploy must fail the job, not vanish into tee
           # Without .git, Vercel doesn't ask whether the commit's author has a seat in the team
           rm -rf .git
           npx --yes vercel@69.10.0 deploy --yes --logs --environment="$TARGET" \
-            --meta githubDeployment=1 --meta githubCommitRef="$GITHUB_REF_NAME" --meta commit="$GITHUB_SHA" | tee deployed.txt
+            --meta githubDeployment=1 --meta githubCommitRef="$BRANCH" --meta commit="$COMMIT" | tee deployed.txt
           {
-            echo "### $VERCEL_APP → $TARGET (\`${GITHUB_SHA::10}\`)"
+            echo "### $VERCEL_APP → $TARGET (\`${COMMIT::10}\`)"
             grep -oE 'https://[a-z0-9.-]+\.vercel\.app' deployed.txt | sort -u || true
           } >> "$GITHUB_STEP_SUMMARY"
