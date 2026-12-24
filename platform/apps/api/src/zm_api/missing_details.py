@@ -295,7 +295,7 @@ async def open_requests(conn: AsyncConnection, release: ReleaseRow, found: Seque
 
 _OPEN = (
     "select d.id, d.case_id, d.flow, d.step, d.fields, d.release_version, d.status, d.assignee,"
-    " d.reason, d.created_at, d.done_by, c.code, c.created_by, c.archived_at, c.priority"
+    " d.reason, d.created_at, d.done_by, c.code, c.created_by, c.archived_at"
     " from app.missing_details d"
     " join app.cases c on c.id = d.case_id"
 )
@@ -347,6 +347,10 @@ async def items(
             return []
         live = await releases.active_release(conn)
         recs = await recheck.records(conn, list({r.case_id for r in rows}))
+        # issue 558: its case's level, by the case's own release as everywhere else
+        found = (await tasks._cases_by_code(conn, {r.code for r in rows})).values()
+        workflows = await tasks._workflows(conn, {c.release_version for c in found})
+        levels = await case_priority.levels(conn, found, workflows)
     if live is None:
         return []
     groups, users = set(groups), set(users)
@@ -356,9 +360,8 @@ async def items(
             continue
         who = asked(live.workflow, r.flow, r.step, recs[r.case_id].values, r.created_by, r.assignee)
         if who.groups & groups or who.users & users:
-            rule = case_priority.rating(live.workflow, r.flow)  # issue 558: its case's
-            level = rule and (r.priority or rule.by_rule(recs[r.case_id].values))
-            out.append(_item(live.workflow, r, case_priority.for_step(level, 50, sets_own=False)))
+            rated = case_priority.for_step(levels.get(r.case_id), 50, sets_own=False)
+            out.append(_item(live.workflow, r, rated))
     return out
 
 

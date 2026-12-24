@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import corrections, migration, notifications, recheck, releases, unreachable
+from zm_api import corrections, migration, notifications, recheck, releases, tasks, unreachable
 from zm_api import missing_details as md
 from zm_api.errors import Conflict, FormInvalid
 
@@ -294,6 +294,20 @@ def blocked(monkeypatch: pytest.MonkeyPatch, finished: set[str], fields: list[st
     return asyncio.run(md.refuse_if_missing(SimpleNamespace(db=Db()), case, WF))  # type: ignore[arg-type]
 
 
+def rated(monkeypatch: pytest.MonkeyPatch, case_id: uuid.UUID, workflow: Any) -> None:
+    """The case MX-1 on release 1, whose workflow this is."""
+    case = tasks.Case(case_id, "MX-1", "site", 1, "pi-1", T0)
+
+    async def by_code(conn: Any, codes: Any) -> dict[str, Any]:
+        return {"MX-1": case}
+
+    async def workflows(conn: Any, versions: Any) -> dict[int, Any]:
+        return {1: workflow}
+
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+
+
 def test_only_the_people_asked_see_the_request_in_their_inbox(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -325,7 +339,12 @@ def test_only_the_people_asked_see_the_request_in_their_inbox(
     monkeypatch.setattr(md, "_rows", rows)
     monkeypatch.setattr(releases, "active_release", active)
     monkeypatch.setattr(recheck, "records", records())
+    # issue 558: urgent by its own release; the live one has no priority
+    own = {**WF, "flows": [{**f, "priority": {"level": "urgent"}} for f in WF["flows"]]}
+    rated(monkeypatch, case_id, own)
     ctx: Any = SimpleNamespace(db=Db())
+    [item] = asyncio.run(md.items(ctx, ["legal__L1"], []))
+    assert item.priority == 100
 
     def inbox(groups: list[str], users: list[str]) -> list[str]:
         found = asyncio.run(md.items(ctx, groups, users))

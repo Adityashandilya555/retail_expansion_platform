@@ -585,6 +585,7 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         "case_stage_imports": [],
         "case_controls": [],
         "case_escalations": [],
+        "e.kind = :k": [],  # issue 558: priorities set by hand
         "from app.events": [  # issue 463: what the SLA escalated by itself
             SimpleNamespace(
                 task_key="gone", at=at, to_group="legal__L2", action="handover", to_name=None

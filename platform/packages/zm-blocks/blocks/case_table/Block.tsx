@@ -37,7 +37,7 @@ import { StartCase } from "../../src/StartCase";
 // the cards view (S3-40) loads only when a page asks for it
 const CaseCards = lazy(() => import("./CaseCards").then((m) => ({ default: m.CaseCards })));
 
-/** `props` as manifest.v4.json allows them (v1 has no `tabs`, v2 no `view` or `subtitle_fields`, v3 no
+/** `props` as manifest.v5.json allows them (v1 has no `tabs`, v2 no `view` or `subtitle_fields`, v3 no
  * `filters`; the renderer has already validated them). */
 type Props = {
   flow?: string;
@@ -254,6 +254,8 @@ export function CaseTable({ props, ui }: BlockProps) {
     return stage?.started_at ? daysSince(stage.started_at, stage.paused_seconds) : null;
   };
   const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c)?.key);
+  // issue 558: a case is marked whatever the columns: in its own, else beside the status, the code, the title or the first
+  const marked = ["case_priority", "status", "code", "title"].find((key) => columns.includes(key)) ?? columns[0];
   const known: Record<string, Column<CaseRow>> = {
     code: { key: "code", header: "Code", render: (c) => <Code style={{ whiteSpace: "nowrap" }}>{c.code}</Code>, sortValue: (c) => c.code },
     title: { key: "title", header: label, render: (c) => c.title, sortValue: (c) => c.title },
@@ -271,12 +273,7 @@ export function CaseTable({ props, ui }: BlockProps) {
     status: {
       key: "status",
       header: "Status",
-      render: (c) => (
-        <Group gap={4}>
-          <CaseStatus c={c} flow={flow} />
-          {!columns.includes("case_priority") && <PriorityMark level={c.priority} />}
-        </Group>
-      ),
+      render: (c) => <CaseStatus c={c} flow={flow} />,
       sortValue: (c) => c.status,
     },
     case_priority: {
@@ -313,6 +310,20 @@ export function CaseTable({ props, ui }: BlockProps) {
         sortValue: unseen(key) ? undefined : (c) => sortable(flow, key, c.fields[key]),
       },
   );
+  const withMark = shown.map(
+    (col): Column<CaseRow> =>
+      col.key !== marked || col.key === "case_priority"
+        ? col
+        : {
+            ...col,
+            render: (c) => (
+              <Group gap={4}>
+                {col.render?.(c)}
+                <PriorityMark level={c.priority} />
+              </Group>
+            ),
+          },
+  );
 
   const tabKey = tile ? null : tab ? tileKey(tab) : null;
   const emptyText = scoped.length === 0 ? `No ${plural} yet` : `No ${plural} here`;
@@ -336,7 +347,7 @@ export function CaseTable({ props, ui }: BlockProps) {
       ) : (
         <DataTable
           caption={<VisuallyHidden>{flow.case_label_plural}</VisuallyHidden>}
-          columns={shown}
+          columns={withMark}
           rows={rows}
           rowKey={(c) => c.code}
           onRowClick={(c) => navigate(`/app/cases/${encodeURIComponent(c.code)}`)}

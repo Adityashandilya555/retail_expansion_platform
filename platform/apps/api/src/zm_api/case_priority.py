@@ -133,10 +133,9 @@ async def history(
     conn: AsyncConnection, case: tasks.Case, workflow: Mapping[str, Any]
 ) -> list[cases.Event]:
     """Every change of the case's level: those by hand as they were recorded, and those its table
-    made, told from the values it read as they were saved."""
+    made, told from the values it read as they were saved. Those by hand stay when the case's
+    release has no `priority` any more."""
     rated = rating(workflow, case.flow)
-    if rated is None:
-        return []
     by_hand = (
         await conn.execute(
             text(
@@ -148,7 +147,7 @@ async def history(
         )
     ).all()
     saved: Iterable[Any] = ()
-    if rated.reads:
+    if rated is not None and rated.reads:
         saved = (
             await conn.execute(
                 text(
@@ -160,8 +159,6 @@ async def history(
         ).all()
     # ponytail: read with the table of the case's release now, so after a move to a release with
     # another table the past reads by that one; record the table's changes too if it matters
-    values: dict[str, Any] = {}
-    was = rated.level
     out = [
         cases.Event(
             "priority",
@@ -175,6 +172,10 @@ async def history(
         )
         for e in by_hand
     ]
+    if rated is None:
+        return out
+    values: dict[str, Any] = {}
+    was = rated.level
     for at, rows in groupby(saved, key=lambda r: r.at):  # one save writes its fields at once
         values |= {r.field: r.value for r in rows}
         now = rated.by_rule(values)
@@ -206,25 +207,30 @@ async def set_level(ctx: ClientContext, user_id: UUID, code: str, body: Priority
                 text("select created_by from app.cases where id = :c"), {"c": case.id}
             )
         ).scalar_one()
-    if not may_set(
-        workflows[case.release_version],
-        case.flow,
-        user_id=user_id,
-        initiator=initiator,
-        memberships=me.levels,
-        roles=me.roles,
-    ):
-        raise Forbidden("You can't set this case's priority")
+
+    def refuse(workflow: Mapping[str, Any], flow_key: str) -> None:
+        if not may_set(
+            workflow,
+            flow_key,
+            user_id=user_id,
+            initiator=initiator,
+            memberships=me.levels,
+            roles=me.roles,
+        ):
+            raise Forbidden("You can't set this case's priority")
+
+    refuse(workflows[case.release_version], case.flow)
     if await cases.status_of(ctx, case) != "open":
         raise Conflict("The case has already ended")
     async with ctx.db.begin() as conn:
         await tasks.hold_unarchived(conn, case.id)  # two people setting it queue here
         case = (await tasks._cases_by_code(conn, [code]))[code]
+        workflows = await tasks._workflows(conn, [case.release_version])
+        refuse(workflows[case.release_version], case.flow)  # it may have moved to another release
         if body.level == case.priority:
             raise UnprocessableContent(
                 "No change", errors=[FieldError(path="/level", message="No change")]
             )
-        workflows = await tasks._workflows(conn, [case.release_version])
         was = (await levels(conn, [case], workflows))[case.id]
         await conn.execute(
             text("update app.cases set priority = :p where id = :c"),

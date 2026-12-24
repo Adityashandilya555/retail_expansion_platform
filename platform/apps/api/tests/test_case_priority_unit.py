@@ -233,6 +233,36 @@ def test_who_may_set_it(world: Any) -> None:
         asyncio.run(case_priority.set_level(world(starter), ASHA, "MX-0001", body))
 
 
+def test_a_release_that_got_stricter_meanwhile_decides_who_may_set_it(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The case moves to a release with other `set_by` rules before its lock is held."""
+    db = Db(workflow())
+    ctx = world(db, levels={"bd": 2})
+    stricter = workflow({**PRIORITY, "set_by": [{"department": "bd", "level": 3}]})
+
+    async def moved(conn: Any, case_id: Any) -> None:
+        db.case, db.workflow = replace(db.case, release_version=2), stricter
+
+    async def workflows(conn: Any, versions: Any) -> dict[int, Any]:
+        return dict.fromkeys(versions, db.workflow)
+
+    monkeypatch.setattr(tasks, "hold_unarchived", moved)
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    body = case_priority.PriorityIn(level="high", reason="why")
+    with pytest.raises(Forbidden):
+        asyncio.run(case_priority.set_level(ctx, RAVI, "MX-0001", body))
+    assert db.case.priority is None and db.events == []
+
+
+def test_changes_by_hand_stay_in_history_once_the_flow_has_no_priority(world: Any) -> None:
+    db = Db(workflow(), MATCHES)
+    body = case_priority.PriorityIn(level="normal", reason="Landlord agreed")
+    asyncio.run(case_priority.set_level(world(db, levels={"bd": 2}), RAVI, "MX-0001", body))
+    [told] = asyncio.run(case_priority.history(db, db.case, workflow(None)))  # type: ignore[arg-type]
+    assert (told.old, told.new, told.by, told.reason) == ("urgent", "normal", RAVI, body.reason)
+
+
 @pytest.mark.parametrize("body", [{"level": "asap", "reason": "x"}, {"level": "high"},
                                   {"level": "high", "reason": "  "}])  # fmt: skip
 def test_it_takes_one_of_the_levels_and_a_reason(body: dict[str, Any]) -> None:

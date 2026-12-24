@@ -648,6 +648,17 @@ test("issue 558: an urgent site is marked beside its status, whatever the column
   expect(location()).toBe("/app/sites?priority=urgent");
 });
 
+test.each([
+  [["code", "title"], 0],
+  [["stage", "title"], 1],
+  [["stage", "open_tasks"], 0],
+])("issue 558: of the columns %s, number %i carries the mark", async (columns, at) => {
+  drawPage(sitesPage({ columns }), { path: "/app/sites", routes: ratedRoutes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  const mark = await within(table).findByText("Urgent");
+  expect(mark.closest("td")?.cellIndex).toBe(at);
+});
+
 test("issue 558: the priority column sorts the most urgent first; by default it shows once a site isn't normal", async () => {
   drawPage(sitesPage({}), { path: "/app/sites", routes: ratedRoutes });
   const table = await screen.findByRole("table", { name: "Sites" });
