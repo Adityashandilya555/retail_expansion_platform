@@ -420,13 +420,20 @@ def test_by_hand_says_so_when_an_earlier_try_left_values(monkeypatch: pytest.Mon
 # --- issue 546: a stage waiting for a trigger that failed ---------------------------------------
 
 
-def waiting(monkeypatch: pytest.MonkeyPatch, *, marks: dict[str, str], version: int = 9) -> Any:
+def waiting(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    marks: dict[str, str],
+    version: int = 9,
+    run_if: dict[str, Any] | None = None,
+) -> Any:
     """A case of stages a, b (after a's step `sign`) and c (after a), at both gates."""
     sign = {"id": "sign", "name": "Sign LOI"}
     stages = [
         {"key": "a", "name": "Legal", "tasks": [sign]},
         {"key": "b", "name": "Fit-out", "tasks": [], "after": [{"stage": "a", "step": "sign"}]}
-        | {"if_not_met": "wait"},
+        | {"if_not_met": "wait"}
+        | ({"run_if": run_if} if run_if else {}),
         {"key": "c", "name": "Design", "tasks": [], "after": ["a"], "if_not_met": "skip"},
     ]
     workflow = {"schema_version": version, "flows": [{"key": "launch", "stages": stages}]}
@@ -446,7 +453,8 @@ def waiting(monkeypatch: pytest.MonkeyPatch, *, marks: dict[str, str], version: 
             self.set: list[Any] = []
 
         async def find_instances(self, query: dict[str, Any]) -> list[dict[str, Any]]:
-            assert query["activityIdIn"] == ["after_b"]  # c is skipped by itself
+            at = ["after_b", "unruled_b"] if run_if else ["after_b"]  # c is skipped by itself
+            assert query["activityIdIn"] == at
             return [INSTANCES[0]]
 
         async def history_variables(self, ids: list[str], names: list[str]) -> list[Any]:
@@ -489,6 +497,26 @@ def test_a_stage_whose_trigger_failed_is_listed_and_started_by_hand(
     with pytest.raises(Conflict):
         asyncio.run(attention.start_waiting(c, "main-1", "b", "an admin"))
     assert len(c.operaton.set) == 1
+
+
+@pytest.mark.parametrize(
+    ("marks", "message"),
+    [
+        ({"m_a": "in progress", "zm_ok_sign": "true"}, "The condition it runs on isn't met"),
+        ({"m_a": "done"}, "It waits for Sign LOI in Legal, which can't happen any more"),
+        ({"m_a": "in progress"}, None),
+        ({"m_a": "done", "zm_ok_sign": "true", "m_b": "in progress"}, None),  # it runs
+    ],
+)
+def test_a_stage_whose_rule_does_not_hold_is_listed_once_and_started_by_hand(
+    monkeypatch: pytest.MonkeyPatch, marks: dict[str, str], message: str | None
+) -> None:
+    c = waiting(monkeypatch, marks=marks, run_if={"field": "score", "op": "gt", "value": 50})
+    found = asyncio.run(attention.waiting_items(c))
+    assert [i.message for i in found] == ([message] if message else [])
+    if found:
+        asyncio.run(attention.start_waiting(c, "main-1", "b", "an admin"))
+        assert c.operaton.set == [("main-1", {"zm_go_b": "true"})]
 
 
 @pytest.mark.parametrize(

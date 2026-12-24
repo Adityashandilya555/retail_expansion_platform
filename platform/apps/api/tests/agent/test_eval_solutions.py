@@ -818,6 +818,25 @@ SOLUTIONS: dict[str, Calls] = {
             },
         ),
     ],
+    # issue 483: Capex budget reads what its trigger filled, and Legal's number when it comes
+    "76-flow-read-the-triggers-values": [
+        (
+            "set_show",
+            {
+                "task_id": "qsr_capex",
+                "show": ["fssai_no", "monthly_rent", "layout_file"],
+                "show_unfilled": ["fssai_no"],
+            },
+        ),
+        (
+            "set_after",
+            {
+                "flow": STORE,
+                "stage": "capex",
+                "after": [{"stage": "store_design", "step": "qsr_layout"}],
+            },
+        ),
+    ],
     # issue 516: a deadline tells two people, then rejects the store
     "75-flow-deadline-actions": [
         (

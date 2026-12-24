@@ -1064,13 +1064,15 @@ class StageAfter(_Edit):
     after: list[str | AfterStep]
     """What must happen first, all of it (several = they run in parallel); empty = none. A stage
     key: that stage completed. A step: only that step of the stage, e.g. Fit-out once Legal's
-    LOI is signed, while the rest of Legal goes on. The stage then can't read what that stage
-    fills."""
+    LOI is signed, while the rest of Legal goes on. The stage can read what the steps up to and
+    including that one filled; a field a later step fills only with `set_show`'s
+    `show_unfilled`."""
     if_not_met: IfNotMet | None = None
     """What happens when one of them can't be any more (the step skipped or rejected, the stage
     skipped or ended by a reject): `skip` this stage, `start` it anyway, `wait` until someone starts
     it (Needs attention), or `{reason, sets_status}`: reject the case, with why and a business
-    status. Asked for when that can happen: the client decides it, so ask. Null keeps what the
+    status. Asked for when that can happen: the client decides it, so ask. The stage's `run_if`
+    not holding counts too ("only if Legal's score is above 50, else reject"). Null keeps what the
     stage has."""
 
 
@@ -1660,9 +1662,10 @@ class StageChanges(_Edit):
     keeps it, "" removes it."""
     run_if: dict[str, Any] | None = None
     """The stage runs only when this rule holds, else it is skipped and the stages after it go
-    on: a rule as a task's skip_if, or a result of a stage it runs after, e.g. `{"stage":
-    "compliance_kyc", "is": "completed"}` (`is`: completed, rejected or skipped). `{}` removes
-    it; null keeps it."""
+    on (or it waits or the case is rejected, as its `if_not_met` in `set_after` says): a rule as a
+    task's skip_if, also on what the step it waits for filled or decided, or a result of a stage
+    it runs after, e.g. `{"stage": "compliance_kyc", "is": "completed"}` (`is`: completed,
+    rejected or skipped). `{}` removes it; null keeps it."""
 
 
 class NewWatch(_Edit):
@@ -1742,7 +1745,10 @@ class DepartmentRef(_Edit):
 class ShowIn(_Edit):
     task_id: str
     show: list[str]
-    """Fields shown read-only on the task; empty = none."""
+    """Fields shown read-only on the task, each filled before it opens; empty = none."""
+    show_unfilled: list[str] = []
+    """Those of `show` that a step still open elsewhere may fill later: each reads "Not filled yet"
+    until then. Only when the owner wants to see it before it is there."""
 
 
 class PerformerIn(_Edit):
@@ -3148,6 +3154,7 @@ def update_task(doc: Doc, a: TaskChanges) -> Patch:
     # this tool can't say a fallback, so the same field keeps its own (issue 488)
     if any(was.get(k) and was[k] == new.get(k) for k in ("from_field", "people_from_field")):
         values["performer"] = was
+    values["show_unfilled"] = [k for k in task.get("show_unfilled", []) if k in a.show]
     return _set(at, task, values)
 
 
@@ -3594,7 +3601,7 @@ def _department_unused(_: Doc, after: Doc, a: DepartmentRef) -> None:
 
 def set_show(doc: Doc, a: ShowIn) -> Patch:
     at, task = _task(doc, a.task_id)
-    return _set(at, task, {"show": a.show})
+    return _set(at, task, {"show": a.show, "show_unfilled": a.show_unfilled})
 
 
 def set_performer(doc: Doc, a: PerformerIn) -> Patch:
@@ -5974,8 +5981,8 @@ TOOLS: dict[str, Tool] = {
         summary=lambda a: f"Updated task: {a.task_id}",
     ),
     "set_show": Tool(
-        "Set the fields a task shows read-only, replacing them; empty clears. Nothing else"
-        " changes.",
+        "Set the fields a task shows read-only, replacing them; empty clears. A field a step still"
+        " open elsewhere fills later goes in `show_unfilled` too. Nothing else changes.",
         ShowIn,
         edit=set_show,
         summary=lambda a: f"Shown on {a.task_id}: {', '.join(a.show) or 'none'}",
