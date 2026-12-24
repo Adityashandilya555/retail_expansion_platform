@@ -2632,9 +2632,7 @@ async def check(
     outcome = merged.pop(f"{key}_outcome", None)
     comment = merged.pop(f"{key}_comment", None)
     # a rejection with reasons needs one of them (#52); nothing else takes one
-    approvals.check_reason(
-        approvals.step_of(view.release.workflow, view.task["taskDefinitionKey"]), outcome, reason
-    )
+    approvals.check_reason(view.release.workflow, view.task["taskDefinitionKey"], outcome, reason)
     refuse_naming_self(view.release.workflow, view.task["taskDefinitionKey"], merged, user_id)
     # validated first, as on start; only what this sender could fill is theirs to compute
     merged = with_computed(

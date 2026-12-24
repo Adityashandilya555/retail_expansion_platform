@@ -901,7 +901,7 @@ async def _assess(
     if any(s.get("cleanup") for s in flow.get("stages", [])):  # issue 247
         status = str(await operaton.variable(case.process_instance_id, "case_status") or "")
         # its compensation is under way: nothing to map it to (`closed`: a person closed it, #526)
-        if status.startswith("clos"):
+        if status.startswith(("clos", "rejecting")):
             out.block(
                 "finishes",
                 "It is closing; it ends once its cleanup is done",

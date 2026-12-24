@@ -72,6 +72,26 @@ test("a rejection with a reason but no comment is refused by the form, the comme
   expect(onSubmit).not.toHaveBeenCalled();
 });
 
+test("issue 552: a task's button that rejects the case asks for its reason; its other buttons send at once", async () => {
+  const options = [
+    { id: "clear", label: "Clear" },
+    { id: "failed", label: "Failed", reasons: REASONS },
+  ];
+  const schema = { ...APPR, properties: { ...APPR.properties, [OUTCOME]: { ...APPR.properties[OUTCOME], enum: ["clear", "failed"], "x-zm-options": options } } } as FormSchema;
+  const { user, onSubmit, container } = render({ schema, approval: undefined });
+  await user.type(screen.getByLabelText(/Comment/), "Two owners");
+  await user.click(screen.getByRole("button", { name: "Failed ▾" }));
+  const reasons = await screen.findByRole("radiogroup", { name: "Why reject it?" });
+  await expectNoAxeViolations(container);
+  await user.click(screen.getByRole("button", { name: "Failed" }));
+  expect(await screen.findByText("Pick a reason")).toBeDefined();
+  await user.click(within(reasons).getByRole("radio", { name: "Title not clear" }));
+  await user.click(screen.getByRole("button", { name: "Failed" }));
+  await waitFor(() => expect(onSubmit).toHaveBeenCalledWith({ [OUTCOME]: "failed", [COMMENT]: "Two owners" }, { reason: "title" }));
+  await user.click(screen.getByRole("button", { name: "Clear" }));
+  await waitFor(() => expect(onSubmit).toHaveBeenLastCalledWith(expect.objectContaining({ [OUTCOME]: "clear" })));
+});
+
 test("several send-back targets: Send back ▾ lists each, and the one picked is the outcome", async () => {
   const { user, onSubmit } = render({ schema: withTargets() });
   await user.type(screen.getByLabelText(/Comment/), "Wrong survey number");

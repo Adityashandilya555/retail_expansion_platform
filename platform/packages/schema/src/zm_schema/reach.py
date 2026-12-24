@@ -131,7 +131,7 @@ class _Graph:
         self.edges.setdefault(a, []).append((b, guard))
 
     def _to(self, to: str) -> Node:
-        return {"@end": END, "@close": CLOSE}.get(to, ("in", to))
+        return {"@end": END, "@close": CLOSE, "@reject": CLOSE}.get(to, ("in", to))
 
     def _straight(self, to: str) -> Node:
         """A send-back's target: past its skip rule."""

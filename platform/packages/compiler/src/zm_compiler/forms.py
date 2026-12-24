@@ -243,11 +243,20 @@ def build_form(
             "enum": [o.id for o in outcomes],
             "title": "Decision",
             "x-zm-type": "outcome",
-            "x-zm-options": [{"id": o.id, "label": o.label} for o in outcomes],
+            "x-zm-options": [
+                {"id": o.id, "label": o.label}
+                # issue 552: marks a button that rejects the case, with the reasons it offers
+                | (
+                    {"reasons": [r.model_dump() for r in o.reject_reasons]}
+                    if o.to == "@reject"
+                    else {}
+                )
+                for o in outcomes
+            ],
         }
         props[comment_var] = {"type": "string", "title": "Comment", "x-zm-type": "textarea"}
         required.append(outcome_var)
-        needs_comment = [o.id for o in outcomes if o.comment_required]
+        needs_comment = [o.id for o in outcomes if o.needs_comment]
         if needs_comment:
             schema["if"] = {
                 "properties": {outcome_var: {"enum": needs_comment}},

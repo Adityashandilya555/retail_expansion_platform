@@ -129,7 +129,29 @@ def dated_slas(doc: dict[str, Any]) -> dict[str, Any]:
     return doc
 
 
-CURRENT_VERSION = 7
+def _v7_to_v8(doc: dict[str, Any]) -> dict[str, Any]:
+    """Issue 552: an approval's reject left out rejects the case; it closed it before, and an
+    older document's still does. A unique rule that counts closed cases counts the rejected ones,
+    which were closed before."""
+    doc = copy.deepcopy(doc)
+
+    def walk(node: Any) -> None:
+        for v in node.values() if isinstance(node, dict) else node:
+            if isinstance(v, dict | list):
+                walk(v)
+        approval = node.get("approval") if isinstance(node, dict) else None
+        if isinstance(approval, dict) and approval.get("allow_reject", True):
+            approval.setdefault("on_reject", "close_case")
+        for rule in (node.get("unique") if isinstance(node, dict) else None) or []:
+            counts = rule.get("counts") if isinstance(rule, dict) else None
+            if isinstance(counts, list) and "closed" in counts and "rejected" not in counts:
+                counts.insert(counts.index("closed"), "rejected")
+
+    walk([doc.get("flows") or [], doc.get("subflows") or {}])
+    return doc
+
+
+CURRENT_VERSION = 8
 MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
     1: _v1_to_v2,
     2: _v2_to_v3,
@@ -137,6 +159,7 @@ MIGRATIONS: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {
     4: _v4_to_v5,
     5: _v5_to_v6,
     6: dated_slas,
+    7: _v7_to_v8,
 }
 
 
