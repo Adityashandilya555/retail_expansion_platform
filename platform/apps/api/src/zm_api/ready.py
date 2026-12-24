@@ -329,14 +329,20 @@ class _Needs:
     # what
 
     def performer(self, p: Doc, use: str) -> None:
-        """A step done by the case's starter or by a picked person needs what those need."""
+        """A step done by the case's starter or by a picked person needs what those need, and
+        whoever gets it when nobody was picked (issue 488)."""
+        p = p.get("fallback") or p
         if "department" in p:
             self.want(self.level(p["department"], p["level"], p.get("or_above", False)), use)
         elif "role" in p:
             self.want(self.role(p["role"]), use)
 
+    def doers(self, p: Doc, flow: Doc) -> list[Who]:
+        """Who may hold a step with this performer, each of them in some case."""
+        back = p.get("fallback")  # when its person field is empty (issue 488)
+        return [self.doer(p, flow), *([self.doer(back, flow)] if back else [])]
+
     def doer(self, p: Doc, flow: Doc) -> Who:
-        """Who may hold a step with this performer."""
         if "department" in p:
             return self.level(p["department"], p["level"], p.get("or_above", False))
         if "role" in p:
@@ -455,7 +461,7 @@ class _Needs:
             if key := p.get("from_field") or p.get("people_from_field"):
                 self.picking(key, flow)
             own = (p["department"], p["level"]) if "department" in p else None
-            self.deadlines(t.get("sla"), own, use, [self.doer(p, flow)])
+            self.deadlines(t.get("sla"), own, use, self.doers(p, flow))
             ranks = [own]
             approval = t.get("approval") or {}
             for link in approval.get("chain") or []:

@@ -9,9 +9,10 @@ import pytest
 
 from zm_compiler import CompileError, compile, process_key
 from zm_compiler.bpmn import ORIGIN_SET, Proc, set_var
+from zm_schema import migrate
 from zm_schema.versioning import upgrade
 
-from .conftest import doc, template
+from .conftest import BIG, NO, YES, decided, doc, template
 
 NS = {"bpmn": "http://www.omg.org/spec/BPMN/20100524/MODEL"}
 OP = "{http://operaton.org/schema/1.0/bpmn}"
@@ -487,7 +488,7 @@ def _with_policy(two_stage: dict[str, Any]) -> dict[str, Any]:
     by the person picked in `checker` (#217)."""
     two_stage["fields"] |= {
         "total": {"type": "number", "label": "Total"},
-        "checker": {"type": "user", "label": "Checker"},
+        "checker": {"type": "user", "label": "Checker", "required": True},
     }
     two_stage["forms"]["start"]["sections"][0]["rows"] += [
         [{"field": "total"}],
@@ -617,6 +618,38 @@ def test_priority_level_and_rule_compile() -> None:
         compile(doc(raw), "ec")
 
 
+@pytest.mark.parametrize("fallback", [{"department": "bd", "level": 2}, {"role": "cfo"}])
+def test_a_fallback_gets_the_step_when_its_field_is_empty(fallback: dict[str, Any]) -> None:
+    """Issue 488: the engine reads the field as the task is created."""
+    group = "role__cfo" if "role" in fallback else "bd__L2"
+    give = "${empty %s ? task.addCandidateGroup('" + group + "') : null}"
+    wf = every_construct().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    wf["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+    one, several = wf["flows"][0]["stages"][0]["tasks"][0], wf["flows"][0]["stages"][0]["tasks"][-1]
+    one["performer"] = {"from_field": "site_owner", "fallback": fallback}
+    one["sla"] = {
+        "escalate": [{"after": "P2D", "from": "created", "action": "reassign",
+                      "to": {"department": "legal", "level": 1}}]
+    }  # fmt: skip
+    several["performer"]["fallback"] = fallback
+    r = compile(doc(wf), "ec")
+    ts = {
+        x.get("id"): x
+        for x in ET.fromstring(r.bpmn["zm_ec__every__bd.bpmn"]).iter(f"{BPMN}userTask")
+    }
+
+    def created(t: ET.Element) -> list[str | None]:
+        return [x.get("expression") for x in t.iter(OP + "taskListener")]
+
+    task = ts[one["id"]]
+    assert task.get(OP + "assignee") == "${empty site_owner ? null : site_owner}"
+    assert give % "site_owner" in created(task)
+    assert f"${{task.deleteCandidateGroup('{group}')}}" in created(task)  # a reassign drops it
+    peers = ts["bd_peers"]
+    assert peers.get(OP + "candidateUsers") == "${empty reviewers ? ',' : reviewers}"
+    assert give % "reviewers" in created(peers)
+
+
 def test_people_from_field_compiles_candidate_users() -> None:
     r = compile(every_construct(), "ec")
     ts = {
@@ -628,6 +661,87 @@ def test_people_from_field_compiles_candidate_users() -> None:
     assert peers.get(OP + "candidateGroups") is None
     assert peers.get(OP + "assignee") is None
     assert "reviewers" in r.routing_vars["start:every"]
+
+
+# --- issue 496: a route after a decision button -------------------------------------------------
+
+LEGAL = "zm_t__store_launch__legal.bpmn"
+
+
+def ways(
+    draft: dict[str, Any], rules: bool = True
+) -> list[tuple[str | None, str | None, str | None]]:
+    """(label, target, condition) of each way out of the legal review's gateway, in order."""
+    root = ET.fromstring(
+        compile(migrate(copy.deepcopy(draft), rules=rules), "t", rules=rules).bpmn[LEGAL]
+    )
+    return [
+        (f.get("name"), f.get("targetRef"), f.findtext("bpmn:conditionExpression", None, NS))
+        for f in root.iter(f"{{{NS['bpmn']}}}sequenceFlow")
+        if f.get("sourceRef") == "legal_review_gw"
+    ]
+
+
+def test_a_buttons_routes_come_before_its_own_way_in_order() -> None:
+    huge = {"field": "amount", "op": "gt", "value": 5000000}
+    routes = [
+        {"when": huge, "to": "legal_review", "label": "Huge", "outcome": "approve"},
+        {"when": BIG, "to": "finance_check", "label": "Big", "outcome": "approve"},
+        {"when": BIG, "to": "sign", "label": "Big no", "outcome": "reject"},
+    ]
+    found = ways(decided([YES, NO], routes))
+    assert [(name, to) for name, to, _ in found] == [
+        ("Huge", "legal_review"),
+        ("Big", "finance_check"),
+        ("Approve", "sign"),
+        ("Big no", "sign"),
+        ("Reject", "legal_review_reject_end"),
+    ]
+    conds = [c or "" for _, _, c in found]
+    assert conds[2] == "${legal_review_outcome == 'approve'}"
+    assert all(c.startswith("${legal_review_outcome == 'approve' && (") for c in conds[:2])
+    assert conds[3].startswith("${legal_review_outcome == 'reject' && (")
+
+
+def test_one_button_with_a_route_gets_a_gateway_with_two_ways() -> None:
+    route = {"when": BIG, "to": "finance_check", "label": "Big", "outcome": "approve"}
+    found = ways(decided([YES], [route]))
+    assert [(name, to) for name, to, _ in found] == [("Big", "finance_check"), ("Approve", "sign")]
+
+
+@pytest.mark.parametrize(
+    ("approver", "step"),
+    [({"department": "legal", "level": 2}, "legal_L2"), ({"role": "cfo"}, "role_cfo")],
+)
+def test_a_buttons_route_jumps_past_the_approval_steps(approver: Any, step: str) -> None:
+    route = {"when": BIG, "to": "finance_check", "label": "Big", "outcome": "approve"}
+    draft = decided([YES, NO], [route], approval={"chain": [{"approver": approver}]})
+    draft["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+    assert [(name, to) for name, to, _ in ways(draft)][:2] == [
+        ("Big", "finance_check"),
+        ("Approve", f"legal_review__appr_{step}"),
+    ]
+
+
+def test_a_buttons_route_stays_in_its_lane() -> None:
+    draft = decided(
+        [YES], [{"when": BIG, "to": "finance_check", "label": "Big", "outcome": "approve"}]
+    )
+    stage = draft["flows"][0]["stages"][1]
+    side = {"id": "side", "name": "Side", "performer": {"department": "legal", "level": 1}}
+    stage["tasks"] = [{"key": "both", "lanes": [stage["tasks"], [side]]}]
+    assert [to for _, to, _ in ways(draft)] == ["finance_check", "sign"]
+    stage["tasks"][0]["lanes"][1].append(stage["tasks"][0]["lanes"][0].pop())
+    with pytest.raises(ValueError, match="another lane"):
+        ways(draft)
+
+
+def test_a_route_with_no_button_named_still_compiles_as_before() -> None:
+    """A live release that had one ran without it."""
+    route = {"when": BIG, "to": "finance_check", "label": "Big"}
+    plain = decided([YES, NO], [])
+    assert ways(decided([YES, NO], [route]), rules=False) == ways(plain)
+    assert ways(decided([YES], [route]), rules=False) == []
 
 
 # ── issue 514: SLA times from the due date ──

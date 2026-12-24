@@ -638,6 +638,42 @@ SOLUTIONS: dict[str, Calls] = {
     ],
     # issue 390: the approver matrix is one rule table, read by the approval step
     "57-rule-table-approval-matrix": [*CAPEX],
+    "71-flow-route-after-a-button": [
+        (
+            "set_routes",
+            {
+                "task_id": "legal_dd_verdict",
+                "routes": [
+                    {
+                        "when": rule("monthly_rent", "gt", 500000),
+                        "to": "legal_change_request",
+                        "label": "High rent",
+                        "outcome": "positive",
+                    }
+                ],
+            },
+        )
+    ],
+    "72-flow-named-person-or-fallback": [
+        batch(
+            "A named designer, else a lead",
+            (
+                "add_field",
+                {**field("layout_designer", "user", "Layout designer")[1], "required": False},
+            ),
+            form("qsr_site_brief", "monthly_rent", "carpet_area", "layout_designer"),
+            (
+                "set_performer",
+                {
+                    "task_id": "qsr_layout",
+                    "performer": {
+                        "from_field": "layout_designer",
+                        "fallback": {"department": "design", "level": 2},
+                    },
+                },
+            ),
+        )
+    ],
     # issue 514: the second edit sends the escalation only
     "58-flow-sla-one-part": [
         ("set_sla", {"task_id": "qsr_layout", "on": "task", "sla": sla})

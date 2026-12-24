@@ -308,6 +308,18 @@ def test_a_task_assigned_from_a_field_is_in_the_picked_persons_inbox_only() -> N
     assert not {t.id for t in recces if t.assignee != view.me} & mine
 
 
+def test_a_steps_fallback_has_it_in_the_cases_where_nobody_was_picked() -> None:
+    """Issue 488: a preview shows both."""
+    doc = matrix_retail()
+    steps = [t for s in doc["flows"][0]["stages"] for t in tasks_in(stage_steps(s))]
+    boq = next(t for t in steps if t["id"] == "design_boq")
+    boq["performer"]["fallback"] = {"department": "design", "level": 2}
+    view = _view("pilot-local", preview.build("pilot-local", doc), Preview.of("design", 2, ""))
+    recces = [t for c in view.data.cases for t in c.open if t.step["id"] == "design_boq"]
+    assert {t.groups for t in recces} == {frozenset(), frozenset({"design__L2"})}
+    assert all(t.assignee for t in recces if not t.groups)
+
+
 def test_me_is_the_personas_mock_person(api: TestClient, state: dict[str, Any]) -> None:
     me = api.get("/app/me", headers=bearer(preview_token())).json()
     view = preview.view_of("pilot-local", preview.build("pilot-local", state["draft"]), LEGAL_L1)
@@ -760,7 +772,12 @@ def qsr_extended() -> dict[str, Any]:
     doc["org"]["regions"] = [{"key": "west", "name": "West"}, {"key": "south", "name": "South"}]
     doc["org"]["roles"] = [{"key": "cfo", "name": "CFO", "department": "budget"}]
     options = [{"id": "west", "label": "West"}, {"id": "south", "label": "South"}]
-    doc["fields"]["zone"] = {"type": "select", "label": "Zone", "options": options}
+    doc["fields"]["zone"] = {
+        "type": "select",
+        "label": "Zone",
+        "options": options,
+        "required": True,
+    }
     doc["forms"]["start"]["sections"][0]["rows"].append([{"field": "zone"}])
     steps = _steps(doc)
     steps["qsr_licences"]["approval"]["chain"][0]["approver"]["region_from"] = "zone"

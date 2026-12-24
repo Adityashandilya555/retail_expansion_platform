@@ -267,14 +267,24 @@ class FieldPerformer(_Model):
     """A `user`-type field filled earlier in the case."""
 
 
-class PeopleFromFieldPerformer(_Model):
-    people_from_field: str
-    """A `user` field with `multiple: true`: each person named in it may take the task (#250)."""
-
-
 class RolePerformer(_Model):
     role: str
     """A role of org.roles: whoever holds it when the task is created."""
+
+
+class PeopleFromFieldPerformer(_Model):
+    people_from_field: str
+    """A `user` field with `multiple: true`: each person named in it may take the task (#250)."""
+    fallback: DeptLevel | RolePerformer | None = None
+    """Who gets the step when the field is empty (issue 488), as `FieldAssignee.fallback`."""
+
+
+class FieldAssignee(FieldPerformer):
+    """A step's `{from_field}`, with who does it when the field is empty (issue 488)."""
+
+    fallback: DeptLevel | RolePerformer | None = None
+    """Needed where some way to the step leaves the field empty; null: the field is always
+    filled by then."""
 
 
 def _performer_tag(v: Any) -> str | None:
@@ -301,7 +311,7 @@ def _performer_tag(v: Any) -> str | None:
 Performer = Annotated[
     Annotated[LevelPerformer, Tag("LevelPerformer")]
     | Annotated[InitiatorPerformer, Tag("InitiatorPerformer")]
-    | Annotated[FieldPerformer, Tag("FieldPerformer")]
+    | Annotated[FieldAssignee, Tag("FieldPerformer")]
     | Annotated[PeopleFromFieldPerformer, Tag("PeopleFromFieldPerformer")]
     | Annotated[RolePerformer, Tag("RolePerformer")],
     Discriminator(
@@ -309,7 +319,8 @@ Performer = Annotated[
         custom_error_type="performer",
         custom_error_message=(
             "performer must be {department, level[, or_above]}, {initiator: true} "
-            "{from_field: <user field>}, {people_from_field: <user field>} or {role: <key>}"
+            "{from_field: <user field>[, fallback]}, {people_from_field: <user field>[, fallback]} "
+            "or {role: <key>}"
         ),
     ),
 ]
@@ -995,6 +1006,10 @@ class Route(_Model):
     when: Rule
     to: str
     label: Text
+    outcome: Id | None = None
+    """The decision button this route follows (issue 496): once it is chosen, its routes are tried
+    in order, and when none holds the case goes where the button leads. Required on a task with
+    `outcomes`, not allowed on one without."""
 
 
 class Task(_Model):
@@ -2155,6 +2170,9 @@ class Checks(_Model):
     tuned to the client's own policy. Data, never compiled."""
 
     condition_matrix: MatrixCheck = MatrixCheck()
+    missing_values: Literal["warning", "error"] = "warning"
+    """Issue 488: a rule or `show` that reads a field some way to it leaves empty. `error`: the
+    draft can't be published until it is settled. Who does or approves a step always is one."""
 
 
 class WorkflowV1(_Model):

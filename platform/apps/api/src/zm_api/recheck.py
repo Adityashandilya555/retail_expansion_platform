@@ -291,10 +291,17 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
         if rule.id not in f.done:
             return None
         after = max(f.done[rule.id])  # the latest pass decided where it went
+        routes, otherwise = rule.item["route"], NEXT
+        if outcomes := rule.item.get("outcomes"):  # issue 496: only the chosen button's routes
+            picked = f.values.get(f"{rule.id}_outcome")
+            otherwise = next((o["label"] for o in outcomes if o["id"] == picked), None)
+            if otherwise is None:
+                return None
+            routes = [r for r in routes if r.get("outcome") == picked]
         seq = list(rule.seq)
         at = seq.index(rule.id) if rule.id in seq else len(seq)
         taken = None
-        for r in rule.item["route"]:
+        for r in routes:
             if not f.since({r["to"]}, k, after):
                 continue
             if r["to"] in seq and seq.index(r["to"]) > at:
@@ -307,11 +314,11 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
         if taken is None:
             if not (f.since(set(seq[at + 1 :]), k, after) or passed):
                 return None  # it hasn't moved on yet
-            taken = NEXT
-        holds = [f.holds(r["when"]) for r in rule.item["route"]]
+            taken = otherwise
+        holds = [f.holds(r["when"]) for r in routes]
         if None in holds:
             return None
-        now = next((r["label"] for r, h in zip(rule.item["route"], holds, strict=True) if h), NEXT)
+        now = next((r["label"] for r, h in zip(routes, holds, strict=True) if h), otherwise)
         return out(taken, now)
     if rule.kind == "rule_table" and rule.id in f.tables:
         return out(*f.tables[rule.id])
