@@ -1,5 +1,5 @@
 import { Box, Text, VisuallyHidden, useComputedColorScheme } from "@mantine/core";
-import { Background, MarkerType, Position, ReactFlow, type Edge, type Node } from "@xyflow/react";
+import { Background, BaseEdge, EdgeLabelRenderer, MarkerType, Position, ReactFlow, type Edge, type EdgeProps, type Node } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import "./Block.css";
 import { useMemo } from "react";
@@ -12,7 +12,8 @@ type Flow = NonNullable<ReturnType<typeof flowOf>>;
 type State = StageState;
 
 const WIDTH = 190;
-const GAP_X = 70;
+const GAP_X = 90; // room for an arrow's "completed"
+const GAP_WORDS = 150; // and for "Sign LOI approved", on two lines
 const GAP_Y = 30;
 const HEIGHT = 64;
 // the smallest zoom fitView may use: labels (14 and 12 px) stay readable at about 11 and 10 px
@@ -20,7 +21,7 @@ const READABLE = 0.8;
 
 /** Columns by the longest chain of `after` before each stage (a stage waits for every one it names), rows in flow
  * order within a column: parallel stages share a column. */
-export function layout(flow: Flow): Map<string, { x: number; y: number }> {
+export function layout(flow: Flow, gap = GAP_X): Map<string, { x: number; y: number }> {
   const depth = new Map<string, number>();
   const known = new Set(flow.stages.map((s) => s.key));
   const of = (key: string, seen: Set<string> = new Set()): number => {
@@ -40,25 +41,59 @@ export function layout(flow: Flow): Map<string, { x: number; y: number }> {
     const d = of(s.key);
     const row = rows.get(d) ?? 0;
     rows.set(d, row + 1);
-    out.set(s.key, { x: d * (WIDTH + GAP_X), y: row * (HEIGHT + GAP_Y) });
+    out.set(s.key, { x: d * (WIDTH + gap), y: row * (HEIGHT + GAP_Y) });
   }
   return out;
 }
 
-/** Some of several are enough (issue 547): "any of", "at least 2 of". */
-const enough = (n: number) => (n === 1 ? "any of" : `at least ${n} of`);
-/** What the arrow from stage `a` says: the steps of it that are waited for, or that not all of these are needed. */
-const arrow = (s: Flow["stages"][number], a: string) =>
-  [
-    s.milestones?.[a],
-    ...(s.any_of ?? []).flatMap((g) => {
-      const mine = g.any.filter((t) => t.stages.includes(a));
-      const steps = mine.flatMap((t) => (t.step ? [t.step] : []));
-      return mine.length ? [`${enough(g.at_least)} ${g.any.length}${steps.length ? `: ${steps.join(", ")}` : ""}`] : [];
-    }),
-  ]
-    .filter(Boolean)
-    .join("; ") || undefined;
+type Arrow = { from: string; to: string; label: string; state?: "met" | "open" | "failed" | null; shift: number };
+/** On a running case, before an arrow's words: "DD checklist done" alone could read as if it were. */
+const SO_FAR = { met: "✓ ", open: "Waiting: ", failed: "Can't happen: " };
+
+/** An arrow per trigger (issue 549), saying what it needs; `shift`: its place among those into the same stage, the
+ * ones from higher up first. */
+export function arrows(flow: Flow): Arrow[] {
+  const at = layout(flow);
+  return flow.stages.flatMap((s) =>
+    (s.triggers ?? [])
+      .flatMap((t) => (t.any?.length ? t.any.map((x) => ({ ...x, needs: `${t.needs}: ${x.needs}` })) : [t]))
+      .flatMap((t) => (t.stages ?? []).filter((a) => at.has(a)).map((from) => ({ from, to: s.key, label: t.needs, state: t.state })))
+      .sort((a, b) => (at.get(a.from)?.y ?? 0) - (at.get(b.from)?.y ?? 0))
+      .map((a, i, all) => ({ ...a, shift: (i - (all.length - 1) / 2) * 36 })),
+  );
+}
+
+const MET = `var(--mantine-color-${TONE_COLORS.success}-text)`;
+type ArrowEdge = Edge<Arrow & { gap: number }>;
+/** A curve to its own place before the stage, where its words are, then into the stage. */
+function ArrowLine({ id, sourceX: sx, sourceY: sy, targetX: tx, targetY: ty, markerEnd, data, style }: EdgeProps<ArrowEdge>) {
+  if (!data) return null;
+  const [x, y] = [tx - data.gap / 2, ty + data.shift];
+  const [a, b] = [(sx + x) / 2, (x + tx) / 2];
+  return (
+    <>
+      <BaseEdge id={id} path={`M${sx},${sy} C${a},${sy} ${a},${y} ${x},${y} C${b},${y} ${b},${ty} ${tx},${ty}`} markerEnd={markerEnd} style={style} />
+      <EdgeLabelRenderer>
+        <Text
+          component="span"
+          size="xs"
+          lh={1.2}
+          ta="center"
+          pos="absolute"
+          maw={data.gap - 16}
+          px={2}
+          bg="var(--mantine-color-body)"
+          c={data.state === "met" ? MET : "dimmed"}
+          style={{ transform: `translate(-50%, -50%) translate(${x}px, ${y}px)` }}
+        >
+          {data.state && SO_FAR[data.state]}
+          {data.label}
+        </Text>
+      </EdgeLabelRenderer>
+    </>
+  );
+}
+const edgeTypes = { arrow: ArrowLine };
 
 const WORDS: Record<State, string> = { done: "Done", open: "In progress", queued: "Not started", closed: "Closed", skipped: "Skipped", rejected: "Rejected" };
 // Mantine's own tokens: no colour of ours outside theme.ts; the word carries the meaning, the colour only repeats it
@@ -100,11 +135,16 @@ function CaseFlowMap({ props, ui, page }: BlockProps) {
   if (found.isError) return <Failed message="Couldn't load this case." onRetry={() => void found.refetch()} />;
   const states = new Map((found.data as CaseDetail | undefined)?.stages.map((s) => [s.key, s.state as State]) ?? []);
   const state = (key: string) => states.get(key);
-  return <StageMap flow={flow} note={(key) => (state(key) ? WORDS[state(key) as State] : "")} tint={(key) => (state(key) ? TINT[state(key) as State] : undefined)} />;
+  // what the case's own release makes each stage wait for, and what of it is met (issue 549)
+  const waits = new Map((found.data as CaseDetail | undefined)?.stages.map((s) => [s.key, s.triggers]) ?? []);
+  const own = { ...flow, stages: flow.stages.map((s) => ({ ...s, triggers: waits.get(s.key) ?? s.triggers })) };
+  return <StageMap flow={own} note={(key) => (state(key) ? WORDS[state(key) as State] : "")} tint={(key) => (state(key) ? TINT[state(key) as State] : undefined)} />;
 }
 
 function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => string; tint?: (key: string) => string | undefined }) {
-  const positions = useMemo(() => layout(flow), [flow]);
+  const lines = arrows(flow);
+  const gap = lines.some((a) => a.state || a.label !== "completed") ? GAP_WORDS : GAP_X;
+  const positions = useMemo(() => layout(flow, gap), [flow, gap]);
   // React Flow's own parts (edges, background, attribution) in the page's scheme (design QA, S2-19)
   const scheme = useComputedColorScheme("light");
   const nodes: Node[] = flow.stages.map((s) => ({
@@ -138,14 +178,19 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
     type: s.after.length ? (flow.stages.some((x) => x.after.includes(s.key)) ? "default" : "output") : "input",
   }));
   // an arrowhead on each: which stage waits for which
-  const edges: Edge[] = flow.stages.flatMap((s) =>
-    // a milestone (issue 409): the arrow names the one step this stage waits for
-    s.after.map((a) => ({ id: `${a}->${s.key}`, source: a, target: s.key, markerEnd: { type: MarkerType.ArrowClosed }, label: arrow(s, a) })),
-  );
-  const columns = Math.max(...[...positions.values()].map((p) => p.x)) / (WIDTH + GAP_X) + 1;
+  const edges: ArrowEdge[] = lines.map((a, i) => ({
+    id: `${a.from}->${a.to}#${i}`,
+    type: "arrow",
+    source: a.from,
+    target: a.to,
+    data: { ...a, gap },
+    ...(a.state === "met" && { style: { stroke: MET } }),
+    markerEnd: { type: MarkerType.ArrowClosed, ...(a.state === "met" && { color: MET }) },
+  }));
+  const columns = Math.max(...[...positions.values()].map((p) => p.x)) / (WIDTH + gap) + 1;
   const height = Math.max(...[...positions.values()].map((p) => p.y)) + HEIGHT + 40;
   // fitView's zoom is width / (1.1 × the flow's width) (padding 0.1): at least this wide, it never goes below READABLE
-  const minWidth = Math.ceil((columns * (WIDTH + GAP_X) - GAP_X) * 1.1 * READABLE) + 4;
+  const minWidth = Math.ceil((columns * (WIDTH + gap) - gap) * 1.1 * READABLE) + 4;
   return (
     <Box>
       {/* a flow too wide for the screen at a readable size (a phone) scrolls sideways instead of shrinking; focusable
@@ -157,6 +202,7 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
             colorMode={scheme}
             nodes={nodes}
             edges={edges}
+            edgeTypes={edgeTypes}
             fitView
             nodesDraggable={false}
             nodesConnectable={false}
@@ -174,15 +220,7 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
       <VisuallyHidden>
         <ol aria-label={`${flow.name} stages`}>
           {flow.stages.map((s) => {
-            const named = (a: string, step?: string | null) => {
-              const name = flow.stages.find((x) => x.key === a)?.name ?? a;
-              return step ? `${name}'s ${step}` : name;
-            };
-            const some = s.any_of ?? [];
-            const before = [
-              ...s.after.filter((a) => s.milestones?.[a] || !some.some((g) => g.any.some((t) => t.stages.includes(a)))).map((a) => named(a, s.milestones?.[a])),
-              ...some.map((g) => `${enough(g.at_least)} (${g.any.map((t) => t.stages.map((k) => named(k, t.step)).join(" and ")).join(", ")})`),
-            ];
+            const before = (s.triggers ?? []).map((t) => `${t.waits_for}${t.state === "met" ? " (done)" : t.state === "failed" ? " (can't happen any more)" : ""}`);
             return (
               <li key={s.key}>
                 {s.via_name && `${s.via_name}: `}

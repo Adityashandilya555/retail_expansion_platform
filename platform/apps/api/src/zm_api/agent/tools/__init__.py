@@ -862,15 +862,41 @@ class BroadcastsIn(_Edit):
     """Every broadcast of the flow; empty removes them."""
 
 
+class AfterStep(_Args):
+    """A milestone (#409): one step of another stage of the flow; or that whole stage."""
+
+    stage: str
+    step: str | None = None
+    """A task of that stage: this stage starts once it has gone its normal way on (approved).
+    Null: the whole stage."""
+    outcome: str | None = None
+    """Only when this outcome of the step was chosen; null: any way on."""
+    needs: TriggerNeeds = "success"
+    """`success`: the step was done and approved, the whole stage completed. `ended`: also once the
+    stage is over without it (skipped, rejected)."""
+
+
+class AfterAny(_Args):
+    """Several triggers of which some are enough: any one, or `at_least` so many."""
+
+    any: list[str | AfterStep]
+    """2 to 10 of them, each a stage key or a step as in `after`."""
+    at_least: int = 1
+    """How many must happen; 1: any one."""
+
+
 class NewStage(_Edit):
     flow: str
     """Flow key, from get_overview."""
     key: str
     name: str
     department: str
-    after: list[str] = []
-    """Stage keys that must finish first; empty = it starts with the case. When one can be skipped
-    or end rejected, say what happens then: `set_after` in the same batch."""
+    after: list[str | AfterStep | AfterAny] = []
+    """What must happen first, all of it, as in `set_after`: a stage key, `{stage, step}` for one
+    step of a stage, or `{any: [...], at_least}`; empty = it starts with the case."""
+    if_not_met: IfNotMet | None = None
+    """What happens when one of `after` is skipped or rejected (asked for when it can be): see
+    `set_after`."""
     tasks: list[NewTask] = []
     """In order. Empty = none yet: a draft may hold it, Publish needs at least one step."""
     icon: Icon
@@ -1049,29 +1075,6 @@ class SubflowUseIn(_Edit):
     if_not_met: IfNotMet | None = None
     """What happens when a stage in `after` ends rejected or is skipped (asked for when it can be):
     see `set_after`."""
-
-
-class AfterStep(_Args):
-    """A milestone (#409): one step of another stage of the flow; or that whole stage."""
-
-    stage: str
-    step: str | None = None
-    """A task of that stage: this stage starts once it has gone its normal way on (approved).
-    Null: the whole stage."""
-    outcome: str | None = None
-    """Only when this outcome of the step was chosen; null: any way on."""
-    needs: TriggerNeeds = "success"
-    """`success`: the step was done and approved, the whole stage completed. `ended`: also once the
-    stage is over without it (skipped, rejected)."""
-
-
-class AfterAny(_Args):
-    """Several triggers of which some are enough: any one, or `at_least` so many."""
-
-    any: list[str | AfterStep]
-    """2 to 10 of them, each a stage key or a step as in `after`."""
-    at_least: int = 1
-    """How many must happen; 1: any one."""
 
 
 class StageAfter(_Edit):
@@ -1683,6 +1686,10 @@ class StageChanges(_Edit):
     on: a rule as a task's skip_if, or a result of a stage it runs after, e.g. `{"stage":
     "compliance_kyc", "is": "completed"}` (`is`: completed, rejected or skipped). `{}` removes
     it; null keeps it."""
+    after: list[str | AfterStep | AfterAny] | None = None
+    """What must happen first, as in `set_after`; [] = it starts with the case; null keeps it."""
+    if_not_met: IfNotMet | None = None
+    """What happens when one of `after` can't be any more, as in `set_after`; null keeps it."""
 
 
 class NewWatch(_Edit):
@@ -2610,6 +2617,7 @@ def _levels_unused(before: Doc, after: Doc, a: Levels) -> None:
 
 def add_stage(doc: Doc, a: NewStage) -> Patch:
     value = a.model_dump(exclude={"flow"}, exclude_none=True)
+    value["after"] = [_after(x) for x in a.after]
     return [{"op": "add", "path": _ptr("flows", _flow(doc, a.flow), "stages", "-"), "value": value}]
 
 
@@ -3131,13 +3139,16 @@ def _use_unused(_: Doc, after: Doc, a: SubflowUseRef) -> None:
     _must_be_unused(_runs_after(after, a.flow, a.key) or [], f"Sub-flow use '{a.key}'")
 
 
-def set_after(doc: Doc, a: StageAfter) -> Patch:
+def set_after(doc: Doc, a: StageAfter | StageChanges) -> Patch:
     at = _stage(doc, a.flow, a.stage)
-    patch: Patch = [{"op": "add", "path": f"{at}/after", "value": [_after(x) for x in a.after]}]
+    patch: Patch = []
+    if a.after is not None:
+        value = [_after(x) for x in a.after]
+        patch.append({"op": "add", "path": f"{at}/after", "value": value})
     how = a.model_dump(exclude_none=True).get("if_not_met")
     if how is not None:
         patch.append({"op": "add", "path": f"{at}/if_not_met", "value": how})
-    elif not a.after and "if_not_met" in JsonPointer(at).resolve(doc):  # nothing to fail
+    elif a.after == [] and "if_not_met" in JsonPointer(at).resolve(doc):  # nothing to fail
         patch.append({"op": "remove", "path": f"{at}/if_not_met"})
     return patch
 
@@ -3502,7 +3513,7 @@ def update_stage(doc: Doc, a: StageChanges) -> Patch:
     patch += [
         {"op": "remove", "path": f"{at}/{k}"} for k, on in cleared.items() if on and k in stage
     ]
-    return patch
+    return patch + set_after(doc, a)
 
 
 def _watches(doc: Doc, flow: str, stage: str | None) -> str:
@@ -5781,13 +5792,15 @@ TOOLS: dict[str, Tool] = {
     "add_stage": Tool(
         "Add a stage to a flow, with its first tasks and the icon that fits what it does. It may"
         " have no task yet (never add a placeholder): next_steps asks for its steps, and Publish"
-        " needs one.",
+        " needs one. `after` takes any trigger `set_after` does.",
         NewStage,
         edit=add_stage,
         summary=lambda a: f"Added stage: {a.name}",
+        strict=False,
     ),
     "update_stage": Tool(
-        "Change a stage's name, department, SLA days or run_if (the rule it runs only when); null"
+        "Change a stage's name, department, SLA days, run_if (the rule it runs only when) or what"
+        " starts it (`after`, `if_not_met`); null"
         " keeps a value. Its tasks keep their performers (the summary lists any that name another"
         " department).",
         StageChanges,

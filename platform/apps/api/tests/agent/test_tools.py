@@ -2469,6 +2469,30 @@ def test_update_stage_sets_and_removes_run_if(held: SimpleNamespace) -> None:
     assert "run_if" not in held.doc["flows"][0]["stages"][1]
 
 
+def test_a_stage_takes_its_full_trigger_as_it_is_added_and_changed(held: SimpleNamespace) -> None:
+    """Issue 549: no `set_after` needed to put a step, an `any` or `if_not_met` right."""
+    two = [{"stage": "project", "step": "prj_accept"}, {"stage": "nso", "needs": "success"}]
+    added = {**ARGS["add_stage"], "after": two, "if_not_met": "skip"}
+    result = call(held, "add_stage", sent("add_stage", added))
+    assert result["ok"], result
+    new = stage(held.doc, "handover")
+    assert new["after"] == [{"stage": "project", "step": "prj_accept"}, "nso"]
+    assert new["if_not_met"] == "skip"
+
+    def change(**args: Any) -> Doc:
+        given = {"flow": "store_launch", "stage": "handover", **args}
+        result = call(held, "update_stage", sent("update_stage", given))
+        assert result["ok"], result
+        return stage(held.doc, "handover")
+
+    some = [{"any": ["nso", {"stage": "project", "step": "prj_accept"}], "at_least": 1}]
+    assert change(after=some)["after"] == [{"any": [two[0], "nso"][::-1]}]
+    now = change(name="Hand-over", if_not_met="wait")  # null `after` keeps it
+    assert (now["name"], len(now["after"]), now["if_not_met"]) == ("Hand-over", 1, "wait")
+    now = change(after=[])
+    assert now["after"] == [] and "if_not_met" not in now
+
+
 def test_update_stage_sets_and_removes_short_and_icon(held: SimpleNamespace) -> None:
     """S3-40: the case cards' stage strip shows a stage's `short` and `icon`; "" removes them."""
     args = {

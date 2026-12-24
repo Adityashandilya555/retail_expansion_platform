@@ -39,11 +39,13 @@ from zm_api import (
     takeover,
     tasks,
     team,
+    triggers,
 )
 from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.holders import Holder
 from zm_api.operaton import Json, time_of, time_or_none
+from zm_api.triggers import TriggerOut
 from zm_api.words import deadline_words
 from zm_compiler import ESCALATION_TASK
 from zm_schema import group_id
@@ -79,6 +81,8 @@ class Stage:
     """That sub-flow's name, the group label over its stages."""
     paused_seconds: int = 0
     """How long the case stood still since the stage started (`pauses`): not days in stage."""
+    triggers: list[TriggerOut] | None = None
+    """What it waits for and what of that is met (issue 549); only an open case's own page."""
 
 
 # --- derivation (pure) -----------------------------------------------------------------------
@@ -211,6 +215,24 @@ def stage_states(
             )
         )
     return out
+
+
+def with_triggers(
+    stages: list[Stage],
+    variables: Mapping[str, Any],
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+) -> list[Stage]:
+    """Each stage with its triggers as the case stands (issue 549). `flow`: as the release stores
+    it, sub-flow uses not expanded. A sub-flow's marks are its own instance's: read from its
+    stages' states."""
+    inner: dict[str, str] = {}
+    for s in stages:
+        if s.via and s.state in ("done", "rejected", "skipped"):
+            inner[f"m_{s.key}"] = "skipped" if s.state == "skipped" else "done"
+            inner[f"{s.key}_result"] = s.state
+    found = triggers.of_flow(workflow, flow, {**variables, **inner})
+    return [replace(s, triggers=found[s.key]) for s in stages]
 
 
 def with_pauses(stages: list[Stage], still: Collection[pauses.Pause]) -> list[Stage]:
@@ -1889,6 +1911,8 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     if flow_def is None:
         raise NotFound("No such case")
     marks = [f"{p}{s['key']}{x}" for s in flow_def["stages"] for p, x in STAGE_MARKS]
+    stored = next(f for f in workflow["flows"] if f["key"] == case.flow)
+    marks = sorted({*marks, *triggers.marks(workflow, stored)})
     variables = _by_instance(
         await ctx.operaton.history_variables(
             [case.process_instance_id], ["case_status", ON_HOLD, *marks]
@@ -1925,6 +1949,8 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         on_hold=_held(variables) and was_held,  # not the pause of its archive
         hidden=unseen,
     )
+    if row.status == "open":
+        row.stages = with_triggers(row.stages, variables, workflow, stored)
 
     def controlled(kind: case_controls.Control, rules: Mapping[str, Any] = workflow) -> bool:
         return case_controls.may(

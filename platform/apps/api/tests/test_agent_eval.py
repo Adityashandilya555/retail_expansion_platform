@@ -24,11 +24,11 @@ def case(cid: str) -> ev.Case:
 
 
 def test_the_cases_cover_the_areas_the_issue_names() -> None:
-    assert [int(c.id[:2]) for c in CASES] == [*range(1, 76), 77]  # 76: issue 483
+    assert [int(c.id[:2]) for c in CASES] == [*range(1, 76), 77, 80]  # 76: issue 483
     counts = {a: sum(c.area == a for c in CASES) for a in ev.AREAS}
     assert counts == {
         "org": 6,
-        "flow": 35,
+        "flow": 36,
         "approvals": 12,
         "forms": 8,
         "ui": 6,
