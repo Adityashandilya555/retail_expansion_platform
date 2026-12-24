@@ -56,6 +56,7 @@ from zm_schema import (
     validate,
 )
 from zm_schema.errors import join
+from zm_schema.missing import MAY_BE_EMPTY, missing_values
 from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleStep
 from zm_schema.semantics import (
     Place,
@@ -267,7 +268,12 @@ def patched(
     if errors:
         # problems are matched without list positions, counted: a change that moves stages or
         # tasks moves the old problems' paths too (stages[1] → stages[2]), and still adds none
-        old = Counter(_problem(e) for e in problems(doc, published))
+        # and as strict about missing values: raising them to errors adds no problem (issue 488)
+        level = _checks(after).get("missing_values")
+        same = doc
+        if level is not None and isinstance(doc, dict):
+            same = {**doc, "checks": {**_checks(doc), "missing_values": level}}
+        old = Counter(_problem(e) for e in problems(same, published))
         new = []
         for e in errors:
             if old[_problem(e)] > 0:
@@ -279,6 +285,12 @@ def patched(
     return after, inverse(doc, after)
 
 
+def _checks(doc: Any) -> dict[str, Any]:
+    """The draft's `checks`; empty for a draft too malformed to have them."""
+    checks = doc.get("checks") if isinstance(doc, dict) else None
+    return checks if isinstance(checks, dict) else {}
+
+
 _POSITION = re.compile(r"\[\d+\]")
 _HINT = re.compile(r"; did you mean '[^']*'\?$")
 
@@ -286,8 +298,9 @@ _HINT = re.compile(r"; did you mean '[^']*'\?$")
 def _problem(error: Any) -> tuple[str, str]:
     """An error as a problem of the draft, independent of where lists put it right now: in its
     path and in its message (e.g. "task id 'x' already used at flows[0].stages[0].tasks[1].id").
-    Nor of the nearest name it suggests, which any new field can change (issue 469)."""
-    message = _HINT.sub("", error.message)
+    Which ways leave a value empty (issue 488) isn't part of it: closing one of two adds none. Nor
+    is the nearest name it suggests, which any new field can change (issue 469)."""
+    message = _HINT.sub("", error.message.partition(MAY_BE_EMPTY)[0])
     return _POSITION.sub("[]", error.path), _POSITION.sub("[]", message)
 
 
@@ -650,8 +663,8 @@ async def validate_draft(ctx: ClientContext) -> list[FieldError]:
 
 async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
     """Advice (issue 249: a watch no stage can set off; S3-43: a page that doesn't look finished;
-    #350: what the draft is missing); none for a draft that isn't
-    valid."""
+    #350: what the draft is missing; issue 488: a value a rule or `show` reads that may be empty);
+    none for a draft that isn't valid."""
     async with ctx.db.connect() as conn:
         doc = await _draft(conn)
     try:
@@ -659,7 +672,11 @@ async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
     except (SchemaVersionError, ValueError):
         return []
     return _errors(
-        watch_warnings(wf) + start_rule_warnings(wf) + page_warnings(wf) + gap_errors(wf)
+        watch_warnings(wf)
+        + start_rule_warnings(wf)
+        + page_warnings(wf)
+        + missing_values(wf)
+        + gap_errors(wf)
     )
 
 

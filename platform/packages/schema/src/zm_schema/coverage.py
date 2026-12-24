@@ -809,7 +809,7 @@ def reaches_nobody(
     """What would go to nobody in a case put into a valid document's flow with the stages `done`
     behind it (#526): each step with the field that says who does or approves it, when the case
     doesn't hold the field (`values`: those it does) and nothing still ahead of the step asks for
-    it."""
+    it. A step with a fallback goes to that instead (issue 488)."""
     left = copy.deepcopy(dict(doc))
     flow = next(f for _, f in _flows(left) if f.get("key") == flow_key)
     left["flows"] = [flow]
@@ -835,7 +835,9 @@ def reaches_nobody(
             out += [
                 (str(step.get("name")), key)
                 for named, by_then in who
-                if (key := _named(named)) in _dict(left.get("fields")) and key not in by_then
+                if (key := _named(named)) in _dict(left.get("fields"))
+                and key not in by_then
+                and not (_dict(named).get("fallback") and "manager_of" not in _dict(named))
             ]
     return list(dict.fromkeys(out))
 

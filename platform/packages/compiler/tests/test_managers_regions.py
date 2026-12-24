@@ -54,7 +54,9 @@ def test_manager_of_the_initiator_up_one_then_two() -> None:
 
 
 def test_manager_of_a_user_field() -> None:
-    data = capex(by_manager(manager_of="owner"), owner={"type": "user", "label": "Owner"})
+    data = capex(
+        by_manager(manager_of="owner"), owner={"type": "user", "label": "Owner", "required": True}
+    )
     r = compile(doc(data), "t")
     task = _tasks(r.bpmn["zm_t__store_launch__bd.bpmn"])["bd_task__appr_mgr_owner_1"]
     assert task.get(OP + "candidateUsers") == "${owner_manager_1}"
@@ -132,6 +134,7 @@ def regional(options: list[str], regions: list[dict[str, str]] = REGIONS) -> dic
         "type": "select",
         "label": "Site region",
         "options": [{"id": o, "label": o.title()} for o in options],
+        "required": True,
     }
     data = capex(
         {"approver": {"department": "legal", "level": 2, "region_from": "site_region"}},

@@ -216,6 +216,8 @@ class _Needs:
         self.level(p)
         self.role(p.get("role"))
         self.field(p.get("from_field"))
+        if p.get("fallback"):  # issue 488
+            self.performer(p["fallback"])
 
     def audience(self, entries: Any) -> None:
         for a in entries or []:
