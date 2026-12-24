@@ -33,7 +33,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from zm_api import cases, kpis, tasks
 from zm_compiler.forms import percent_checks
 from zm_schema import approvals as policy
-from zm_schema import group_id, role_group
+from zm_schema import group_id, picks, role_group
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import RuleTable, after_keys
@@ -491,11 +491,20 @@ def _manager(group: dict[Group, list[Person]], person: Person, up: int) -> Perso
 def _approval_steps(workflow: Mapping[str, Any], task: Mapping[str, Any]) -> list[dict[str, Any]]:
     """The steps of `task`'s approval chain, as the compiler makes them: id, name and approver."""
     chain = (task.get("approval") or {}).get("chain") or []
-    return [
-        {"id": aid, "name": policy.step_name(workflow, task["name"], link), "approver": a}
-        for aid, link in zip(policy.step_ids(task["id"], chain), chain, strict=True)
-        for a in [dict(policy.approver(link))]
-    ]
+    levels = _levels(workflow)
+    out = []
+    for i, (aid, link) in enumerate(zip(policy.step_ids(task["id"], chain), chain, strict=True)):
+        a = dict(policy.approver(link))
+        if policy.dept_level(link) is not None:  # issue 502: maybe the levels above too
+            a["levels"] = policy.approver_levels(chain, i, levels.get(a["department"], []))
+        out.append(
+            {"id": aid, "name": policy.step_name(workflow, task["name"], link), "approver": a}
+        )
+    return out
+
+
+def _levels(workflow: Mapping[str, Any]) -> dict[str, list[int]]:
+    return {d["key"]: [lv["n"] for lv in d["levels"]] for d in workflow["org"]["departments"]}
 
 
 @dataclass(frozen=True)
@@ -511,16 +520,25 @@ class _Cast:
     picked: dict[str, Person] = field(default_factory=dict)
 
     def chosen(self, user_field: str) -> Person:
-        """Whom a `user` field names in this case: someone of the department its picker lists
-        (`tasks.pickable_department`), half the time the first of its first level."""
+        """Whom a `user` field names in this case: someone its picker lists (its `pick_from`'s
+        department levels, else `tasks.pickable_department`), half the time the first of its
+        first level. Mock people hold no role or region: a limit by those alone takes anyone."""
         if user_field not in self.picked:
             department = tasks.pickable_department(self.flow, user_field)
-            pool = [
-                p
-                for (d, _), ps in sorted(self.group.items())
-                if department in (None, d)
-                for p in ps
+            rule = self.workflow.get("fields", {}).get(user_field, {}).get("pick_from")
+            levels = [
+                {k: v for k, v in e.items() if k != "region_from"}
+                for e in picks.entries(rule)
+                if "department" in e
             ]
+
+            def listed(d: str, n: int) -> bool:
+                if rule:
+                    at = [[d, str(n)]]
+                    return not levels or any(picks.matches(e, at, frozenset(), {}) for e in levels)
+                return department in (None, d)
+
+            pool = [p for (d, n), ps in sorted(self.group.items()) if listed(d, n) for p in ps]
             first = self.rng.random() < 0.5
             self.picked[user_field] = pool[0] if first else self.rng.choice(pool)
         return self.picked[user_field]
@@ -567,11 +585,13 @@ class _Cast:
             # stands in. Evaluate it in Python if a preview has to route by rule
             row = default_row(RuleTable.model_validate(self.workflow["rules"][found["rule"]]))
             return frozenset({str(row.then[found["output"]])} if row else ()), None
-        levels = {
-            d["key"]: [lv["n"] for lv in d["levels"]] for d in self.workflow["org"]["departments"]
-        }
+        if "levels" in found:  # an approval step's (issue 502)
+            return frozenset(group_id(found["department"], n) for n in found["levels"]), None
         groups = level_groups(
-            levels, found["department"], found["level"], found.get("or_above", False)
+            _levels(self.workflow),
+            found["department"],
+            found["level"],
+            found.get("or_above", False),
         )
         return frozenset(groups), None
 

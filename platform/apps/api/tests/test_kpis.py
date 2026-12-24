@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from zm_api import kpis, preview, scope, tasks, ui
 from zm_api.context import Preview
 from zm_api.kpis import CaseSpan, Facts, Run
+from zm_api.pauses import Pause
 from zm_api.templates import load_templates
 from zm_schema import migrate
 
@@ -160,13 +161,14 @@ def test_days_per_stage_and_overdue_leave_out_the_time_on_hold() -> None:
         if s["key"] == "bd_loi":
             s["sla_days"] = 30
     paused = {
-        "h": [(at(2026, 10, 10), at(2026, 11, 19))],
+        "h": [Pause(at(2026, 10, 10), at(2026, 11, 19))],
         **{
-            c: [(at(2020, 1, 1), at(2020, 1, 2)), (LAUNCHED[c] - DAY, LAUNCHED[c])] for c in "bcdef"
+            c: [Pause(at(2020, 1, 1), at(2020, 1, 2)), Pause(LAUNCHED[c] - DAY, LAUNCHED[c])]
+            for c in "bcdef"
         },
     }
     keys = ("overdue_sites", "stage_days")
-    late, days = kpis.compute(wf, [kpi(k, wf) for k in keys], replace(facts(), paused=paused), NOW)
+    late, days = kpis.compute(wf, [kpi(k, wf) for k in keys], replace(facts(), pauses=paused), NOW)
     assert late.value == 0
     by_stage = {s.stage: s.value for s in days.stages}
     assert (by_stage["bd_loi"], by_stage["launch"]) == (4, 1)  # held for the last day of launch

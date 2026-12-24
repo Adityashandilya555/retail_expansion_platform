@@ -27,6 +27,8 @@ export type FormSchema = {
   additionalProperties?: boolean;
   "x-zm-layout"?: FormSection[];
   "x-zm-show"?: string[];
+  /** Fields no two cases may share (issue 481): checked as the person leaves them. */
+  "x-zm-unique"?: string[];
   /** `info` fields (S3-55): guidance the form shows where the layout places them, with no value. */
   "x-zm-info"?: Record<string, { title: string; description?: string; visible_if?: Condition }>;
   [keyword: string]: unknown;
@@ -42,7 +44,7 @@ export const ajv = new Ajv2020({
   verbose: true,
 }); // verbose: an error's schema, for `x-zm-message`
 addFormats(ajv);
-ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit", "x-zm-message", "x-zm-numeric"]);
+ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-unique", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit", "x-zm-message", "x-zm-numeric", "x-zm-holds", "x-zm-or"]);
 
 const escape = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
 
@@ -71,7 +73,7 @@ function toFieldError(e: ErrorObject): FieldError | null {
 
 /** Errors sorted by path (code points, like Python's `sorted`), one per path: the schema's, then the form rules' (issue 221), none
  * at a field its rule hides. `today`: the local date, for a date bound of `today` or an offset. */
-export function formErrors(schema: FormSchema, values: Record<string, unknown>, today: Date = new Date()): FieldError[] {
+export function formErrors(schema: FormSchema, values: Record<string, unknown>, today: Date = new Date(), partial = false): FieldError[] {
   const validate = ajv.compile(schema); // cached per schema object
   const hidden = hiddenFields(schema, values);
   const filled = fillTargets(schema);
@@ -86,7 +88,9 @@ export function formErrors(schema: FormSchema, values: Record<string, unknown>, 
     const path = `/${escape(field)}`;
     if (!byPath.has(path) && !serverFills({ path, message })) byPath.set(path, { path, message });
   }
-  return [...byPath.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  // a partial answer (issue 554): a field left empty is for whoever submits the step
+  const left = (f: FieldError) => partial && empty(values[unescape(f.path.split("/")[1] ?? "")]);
+  return [...byPath.values()].filter((f) => !left(f)).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
 /** The fields a lookup on this form fills from its pick (`x-zm-lookup.fills`, S3-56): the API copies the picked record's
@@ -98,6 +102,22 @@ export function fillTargets(schema: FormSchema): Set<string> {
     if (Array.isArray(fills)) for (const f of fills) if (typeof f === "string" && f in schema.properties) out.add(f);
   }
   return out;
+}
+
+/** What the form holds now of the fields that say the case's region, for a person field limited to it (`x-zm-pick-from`,
+ * issue 508), as `<field>:<value>`: a region field's option (empty when it has none or is hidden: the API keeps it empty,
+ * as the submit does), or the pick of a lookup that fills one. That lookup's pick alone says a field it fills while the
+ * field shows. None for a field without such a limit. */
+export function regionsTyped(schema: FormSchema, name: string, values: Record<string, unknown>, hidden: ReadonlySet<string>): string[] {
+  const rule = schema.properties[name]?.["x-zm-pick-from"];
+  const regions = new Set((Array.isArray(rule) ? rule : [rule]).flatMap((e) => (e as { region_from?: string } | undefined)?.region_from ?? []));
+  const now = (k: string) => (hidden.has(k) ? undefined : values[k]);
+  const text = (v: unknown) => (typeof v === "string" ? v : typeof v === "object" && v !== null && "id" in v && typeof v.id === "string" ? v.id : "");
+  const fills = (p: FieldSchema) => (p["x-zm-lookup"] as { fills?: string[] } | undefined)?.fills ?? [];
+  const picked = new Set(Object.entries(schema.properties).flatMap(([k, p]) => (text(now(k)) ? fills(p).filter((f) => !hidden.has(f)) : [])));
+  return Object.entries(schema.properties).flatMap(([k, p]) =>
+    (regions.has(k) && !picked.has(k)) || fills(p).some((f) => regions.has(f)) ? [`${k}:${text(now(k))}`] : [],
+  );
 }
 
 const unescape = (part: string) => part.replaceAll("~1", "/").replaceAll("~0", "~");

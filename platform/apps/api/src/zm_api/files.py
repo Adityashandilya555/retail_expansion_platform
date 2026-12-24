@@ -37,7 +37,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import text
 
-from zm_api import cases, tasks
+from zm_api import cases, step_drafts, tasks
 from zm_api.context import ClientContext, ClientCtx, UserId, client_router
 from zm_api.errors import (
     BadRequest,
@@ -222,7 +222,7 @@ async def missing_slot(ctx: ClientContext, user_id: UUID, md_id: UUID, field: st
 
     found = await missing_details._load(ctx, user_id, md_id)
     r = found.row
-    if r.status != "open":
+    if r.status != "open" or r.archived_at is not None:
         raise NotFound("No such request")
     rule = _rule(found.form, field)
     return Slot(r.flow, r.step, field, rule, r.case_id, f"cases/{r.code}/{r.step}/{field}")
@@ -235,7 +235,7 @@ async def comment_slot(ctx: ClientContext, user_id: UUID, code: str) -> Slot:
     """An attachment of a comment on a case the user may see; 404 for any other case."""
     from zm_api import comments  # comments imports cases, which imports this module's peers
 
-    _, case = await comments._open_case(ctx, user_id, code)
+    _, case = await comments._open_case(ctx, user_id, code, write=True)
     rule = {"accept": sorted(STORED_TYPES), "max_mb": 25}
     return Slot(case.flow, COMMENT, COMMENT, rule, case.id, f"cases/{code}/{COMMENT}/{COMMENT}")
 
@@ -370,8 +370,10 @@ async def confirm(ctx: ClientContext, user_id: UUID, file_id: UUID) -> dict[str,
                 {"id": file_id, "sha": found.sha256, "type": stored.content_type or None},
             )
         ).one_or_none()
-    if done is None:  # a confirm running alongside settled it first
-        return await confirm(ctx, user_id, file_id)
+    if done is None:
+        if (await _own(ctx, user_id, file_id)).status == "pending":  # 0058's guard
+            raise Conflict("Its case is being deleted for good")
+        return await confirm(ctx, user_id, file_id)  # one running alongside settled it first
     return _value(done)
 
 
@@ -380,8 +382,8 @@ async def download(
 ) -> tuple[str, datetime]:
     """A signed URL for a confirmed file, if the user may see its case (its scope, #56) and its
     field: a field every section of which is hidden from the user is 404. A file nothing has
-    committed yet (no version) is only its uploader's. Only a pdf / png / jpg is served inline;
-    anything else always downloads."""
+    committed yet (no version) is its uploader's, and theirs who see the draft it is saved in.
+    Only a pdf / png / jpg is served inline; anything else always downloads."""
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, user_id)
         row = (
@@ -402,6 +404,10 @@ async def download(
         hidden = await tasks.hidden_now(conn, row.workflow if row else None, me.levels)
     # a comment's attachment is the case's once a comment lists it; before that, its uploader's
     shared = row is not None and row.task_def_key == COMMENT and row.attached
+    loose = row is not None and row.version is None and row.task_def_key != COMMENT
+    if loose and row.case_id is not None and row.uploaded_by != user_id:
+        # issue 478: saved in an open step's draft, it is also whoever's sees that draft
+        shared = await step_drafts.may_read_file(ctx, user_id, row.key)
     if (
         row is None
         or (row.version is None and not shared and row.uploaded_by != user_id)

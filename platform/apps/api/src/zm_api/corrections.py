@@ -29,7 +29,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
-from zm_api import cases, field_history, lookups, tasks
+from zm_api import cases, field_history, lookups, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -203,7 +203,7 @@ async def _validated(ctx: ClientContext, found: _Load, name: str, value: Any) ->
             form,
             tasks.without_computed(form, {name: value}),
             tasks.assignee_fields(flow),
-            people=await tasks.people_for(ctx, flow, form),
+            people=await tasks.people_for(ctx, flow, form, found.current),
         )
     except FormInvalid as e:
         raise UnprocessableContent(
@@ -211,6 +211,14 @@ async def _validated(ctx: ClientContext, found: _Load, name: str, value: Any) ->
             errors=[FieldError(path="/value", message=x.message) for x in e.errors],
         ) from e
     return value
+
+
+async def people(ctx: ClientContext, actor: UUID, code: str, name: str) -> tasks.Pickable:
+    """Who a correction may name for the `user` field `name`; 404/403/422 as `correct`."""
+    found = await _load(ctx, actor, "client", code, name)
+    flow = tasks._flow(found.workflow, found.case.flow) or {"stages": []}
+    form = {"schema": _schema_of(found, name)}
+    return await tasks._people_on(ctx, found.workflow, flow, form, name, {}, found.case.id)
 
 
 def _recomputed(found: _Load, name: str, value: Any) -> dict[str, Any]:
@@ -347,14 +355,18 @@ async def correct(
         _routing_names(found), written, counts=tasks.count_names(found.workflow)
     )
     done = _Done()
+    who = actor if kind == "client" else None
     try:
-        async with ctx.db.begin() as conn:
+        async with uniques.said(ctx, who, written, "/value"), ctx.db.begin() as conn:
             # two corrections of one field queue here; the second sees the first's value. Checked
             # before the engine is touched: once a write fires an exit watch (#392) the case has
             # ended and can't be put back, so after that the correction is always recorded
-            await conn.execute(
-                text("select id from app.cases where id = :c for update"), {"c": found.case.id}
+            archived = await conn.execute(
+                text("select archived_at from app.cases where id = :c for update"),
+                {"c": found.case.id},
             )
+            if archived.scalar_one() is not None:
+                raise Conflict(tasks.ARCHIVED)
             latest = (
                 await conn.execute(
                     text(
@@ -366,6 +378,7 @@ async def correct(
             ).scalar_one_or_none()
             if latest != old:
                 raise Conflict("The value changed meanwhile; reload")
+            await uniques.claim(conn, found.case.id, written)
             if sent:
                 await _send(ctx, code, sent, done)
             row = (
@@ -399,6 +412,7 @@ async def correct(
                         "x": row,
                     },
                 )
+            await uniques.settle(conn, found.case.id)
     except BaseException:
         await _undo(ctx, done)
         raise

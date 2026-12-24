@@ -32,7 +32,7 @@ const every = {
             { key: "each", for_each: "items", steps: [{ id: "item", name: "Item", performer: by }] },
             { id: "rest", name: "Rest", wait: { after: "P3D" } },
             { id: "mail", name: "Mail", integration: { connector: "email", inputs: { to: "a" }, on_error: { to: "fill" } } },
-            { id: "ok", name: "Approve", performer: by, approval: { chain: [{ approver: { department: "ops", level: 2 } }, { approver: { relative: "initiator", up: 1 } }], send_back_to: "fill" } },
+            { id: "ok", name: "Approve", performer: by, approval: { chain: [{ approver: { department: "ops", level: 2, or_above: true } }, { approver: { relative: "initiator", up: 1 } }], send_back_to: "fill" } },
           ],
         },
         { use: "checks", key: "checked", after: ["one"] },
@@ -73,6 +73,19 @@ describe("layout", () => {
     if (level === "steps") expect(boxes.filter((b) => b.kind === "step")).toHaveLength(drawn.length);
   });
 
+  it.each(LEVELS)("draws a stage with no step and a flow with no stage, as a draft may hold (%s)", (level) => {
+    const wf = read(edit(TASKS, []));
+    const bare = read(edit(["flows", 1, "stages"], []));
+    for (const doc of [wf, bare]) {
+      const { boxes, links } = layout(doc, level, new Set(), new Map());
+      const ids = new Set(boxes.map((b) => b.id));
+      expect(boxes.filter((b) => ![b.x, b.y, b.w, b.h].every(Number.isFinite) || b.w <= 0 || b.h <= 0)).toEqual([]);
+      expect(links.filter((l) => !ids.has(l.from) || !ids.has(l.to))).toEqual([]);
+    }
+    // the empty stage still stands between the start and the stage after it
+    if (level !== "flows") expect(layout(wf, level, new Set(), new Map()).links.map((l) => `${l.from}>${l.to}`)).toEqual(expect.arrayContaining(["start:site>site/one", expect.stringMatching(/^site\/one>site\/kyc/)]));
+  });
+
   it("puts a shared sub-flow's stages where it is used", () => {
     const [flow] = read(every).flows;
     expect(flow?.stages.map((s) => [s.key, s.after])).toEqual([["one", []], ["kyc", ["one"]], ["kyb", ["kyc"]], ["last", ["kyb"]]]);
@@ -95,7 +108,7 @@ it("describes a step in words", () => {
   const wf = read(every);
   const said = (id: string) => Object.fromEntries(wf.flows.flatMap((f) => f.stages.flatMap((s) => steps(s.tasks).filter((t) => t.id === id).flatMap((t) => describeStep(wf, f, t)))));
   expect(said("fill")).toEqual({ "Done by": "CFO", "Fills in": "Rent", Uploads: "Deed" });
-  expect(said("ok")["Approved by"]).toBe("Head\nOne level above whoever started it");
+  expect(said("ok")["Approved by"]).toBe("Head or above\nOne level above whoever started it");
   expect(said("ok")["Can also go"]).toBe("Send back: goes to “Fill”");
   expect(said("rest")).toEqual({ "Done by": "The system", Waits: "For 3 days" });
 });

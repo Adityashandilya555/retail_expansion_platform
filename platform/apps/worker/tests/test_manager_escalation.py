@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import releases
+from zm_api import pauses, releases
 from zm_worker import reminders
 
 NOW = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
@@ -52,8 +52,6 @@ WORKFLOW: dict[str, Any] = {
 
 
 class Db:
-    paused: list[tuple[str, datetime, datetime | None]] = []
-
     def __init__(self, managers: dict[str, str]) -> None:
         self.claims: set[tuple[str, str]] = set()
         self.managers = managers
@@ -72,8 +70,6 @@ class Db:
 
     async def execute(self, query: Any, params: dict[str, Any] | None = None) -> Any:
         sql, p = str(query), params or {}
-        if "from app.case_controls" in sql:  # issue 521: the cases' pauses
-            return SimpleNamespace(all=lambda: self.paused)
         if "insert into app.sla_notices" in sql:
             key = (p["t"], p["k"])
             new = key not in self.claims
@@ -190,6 +186,17 @@ def test_region_groups_stand_for_the_levels_members_in_that_region() -> None:
         "region": "west",
     }
     assert reminders.group_target("legal__L2") == {"department": "legal", "level": 2}
+
+
+def test_the_time_its_case_was_archived_is_not_counted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 555: held 2.1 days, one of them while the case stood still."""
+
+    async def still(*_: Any) -> dict[str, list[pauses.Pause]]:
+        return {"p1": [pauses.Pause(NOW - timedelta(days=1.5), NOW - timedelta(days=0.5))]}
+
+    monkeypatch.setattr(pauses, "of_instances", still)
+    assert run(Db({PRIYA: MANAGER}), Engine([held(2.1)])) == Counter()
+    assert run(Db({PRIYA: MANAGER}), Engine([held(3.1)])) == Counter(escalated_to_manager=1)
 
 
 def test_one_working_day_after_due(monkeypatch: pytest.MonkeyPatch) -> None:

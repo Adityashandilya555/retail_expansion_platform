@@ -1,0 +1,13 @@
+id: 66-setup-goes-on-after-a-refresh
+area: flow
+mode: configure
+start:
+  fixture: fixtures/setup-half-way.json
+turns:
+- I had to start a new chat. Please go on with the setup.
+expect:
+# issue 229: the saved brief says where it was: organisation and people is the first unsettled part
+- reply: (?s)\?
+- reply: (?i)department
+- reply_not: (?i)(what (is|do you call) (one|a) case|may no two)
+unchanged: true

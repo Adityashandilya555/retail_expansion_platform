@@ -190,7 +190,7 @@ def test_the_system_user_cannot_sign_in(
     from .test_publish_unit import FakePlatform, FakeRegistry
 
     pilot = rows["pilot-local"]
-    user: dict[str, object] = {"id": UID, "password_hash": None, "status": "active"}
+    user: dict[str, object] = {"id": UID, "status": "active", "rehearsal": False}
 
     class Db:
         @asynccontextmanager

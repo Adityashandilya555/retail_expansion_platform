@@ -35,7 +35,21 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from zm_api import auth, cases, kpis, preview_mock, publish, releases, scope, tasks
+from zm_api import (
+    auth,
+    cases,
+    holders,
+    kpis,
+    preview_mock,
+    publish,
+    reassign,
+    releases,
+    scope,
+    taken,
+    takeover,
+    tasks,
+    team,
+)
 from zm_api.brand import Brand
 from zm_api.context import MAX_SEATS, ClientContext, OwnerCtx, Preview, Seat, owner_router
 from zm_api.drafts import NO_DRAFT, OwnedClient
@@ -43,6 +57,7 @@ from zm_api.errors import FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.registry import Client
 from zm_api.releases import ReleaseRow
 from zm_schema import approvals as policy
+from zm_schema import picks
 from zm_schema.blocks import stage_steps, tasks_in
 
 # --- the draft as a release ------------------------------------------------------------------
@@ -177,9 +192,19 @@ def _role_seats(workflow: Mapping[str, Any], role: Mapping[str, Any]) -> list[Se
 
 
 def _regional(workflow: Mapping[str, Any]) -> list[tuple[str, int]]:
-    """The department levels a region approver (issue 256) names: each is a persona per region."""
+    """The department levels a region approver (issue 256) or a person field limited to the case's
+    region (issue 508) names: each is a persona per region. An entry for any department in the
+    region is met by the first one's first level."""
+    first = workflow["org"]["departments"][0]
+    picked = {
+        (e.get("department", first["key"]), e.get("level", 1))
+        for f in workflow.get("fields", {}).values()
+        for e in picks.entries(f.get("pick_from"))
+        if e.get("region_from")
+    }
     return sorted(
-        {
+        picked
+        | {
             (a["department"], a["level"])
             for flow in tasks.flat_flows(workflow)
             for stage in flow["stages"]
@@ -348,14 +373,18 @@ def me(client: Client, view: View) -> auth.Me:
 
 # --- who sees what (pure) ----------------------------------------------------------------------
 
-How = Literal["mine", "team"]
+How = Literal["mine", "take", "team"]
 
 
-def _how(view: View, task: preview_mock.MockTask) -> How | None:
+def _how(
+    view: View, flow: Mapping[str, Any], case: preview_mock.MockCase, task: preview_mock.MockTask
+) -> How | None:
     """How the persona meets an open step, as live: `mine` when it is named for them, or nobody
-    holds it yet and one of its candidate groups is theirs; at level 2+, `team` when its group is
-    one of their department's levels or someone of their department holds it (#250); else not
-    at all. "Initiator only" has the steps that go back to them in the cases they started."""
+    holds it yet and one of its candidate groups is theirs; else as the flow's policy says (issue
+    501): `take` when it names them and nobody holds it, `team` when it only shows it to them.
+    With no policy, at level 2+, `team` when its group is one of their department's levels or
+    someone of their department holds it (#250); else not at all. "Initiator only" has the
+    steps that go back to them in the cases they started."""
     me, holder = view.me, task.assignee
     if view.who.initiator:
         theirs = task.step.get("performer", {}).get("initiator") and holder == me
@@ -363,6 +392,21 @@ def _how(view: View, task: preview_mock.MockTask) -> How | None:
     person = view.person
     if holder == me or (holder is None and task.groups & person.groups):
         return "mine"
+    standing = None
+    if flow.get("reassign"):
+        standing = reassign.standing(
+            view.workflow,
+            flow,
+            task.step["id"],
+            person.levels,
+            person.roles,
+            None if holder is None else {holder.department: holder.level},
+            takeover.Facts(case.values, holdings(view)),
+        )
+    if standing == "refused":
+        return None
+    if standing is not None:
+        return "take" if standing == "takes" and holder is None else "team"
     if view.who.top < 2:
         return None
     if task.groups & tasks.team_groups(view.workflow, person):
@@ -376,6 +420,8 @@ class _Seen:
     case: preview_mock.MockCase
     row: cases.CaseRow
     tasks: list[tuple[preview_mock.MockTask, cases.OpenTask]]
+    mine: frozenset[str] = frozenset()
+    """The ids of those in the persona's own inbox."""
 
 
 def _flows(view: View) -> dict[str, dict[str, Any]]:
@@ -390,7 +436,7 @@ def _admits(view: View, seen: _Seen) -> bool:
         return case.initiator.id == view.me.id
     held = holdings(view)
     sc = scope.scope_of(view.workflow, view.levels, False, held)
-    if sc == "all" or view.me.id in case.involved or any(t.can_act for _, t in seen.tasks):
+    if sc == "all" or view.me.id in case.involved or seen.mine:
         return True
     if scope.role_admits(view.workflow, held, case.values):  # #510
         return True
@@ -413,14 +459,24 @@ def _seen(view: View) -> list[_Seen]:
         if flow is None:  # a flow the other side (draft or live) has and this one hasn't
             continue
         start = view.release.forms.get(f"start:{case.flow}")
-        shown = cases.masked_start_values(start, case.values, view.levels)
+        paged = cases.page_fields(view.release.ui, view.workflow, case.flow)
+        searched = cases.unique_fields(view.workflow, case.flow)
+        may_see, hidden = cases.row_fields(
+            start, view.workflow, view.levels, paged, searched=searched
+        )
+        unseen = cases.unseen_fields(start, view.workflow, view.levels)
+        may_see -= _not_yet(view, flow, case)
+        shown = {k: v for k, v in case.values.items() if k in may_see}
         open_tasks = []
+        mine = set()
         for t in case.open:
-            how = _how(view, t)
+            how = _how(view, flow, case, t)
+            if how == "mine":
+                mine.add(t.id)
             if how is not None:
                 holder = None if t.assignee is None else str(t.assignee.id)
                 name = t.step.get("name", t.step["id"])
-                task = cases.OpenTask(t.id, name, t.stage, holder, how == "mine")
+                task = cases.OpenTask(t.id, name, t.stage, holder, how != "team")
                 open_tasks.append((t, task))
         row = cases.CaseRow(
             code=case.code,
@@ -430,14 +486,44 @@ def _seen(view: View) -> list[_Seen]:
             stages=case.stages,
             fields=shown,
             open_tasks=len(case.open),
-            my_tasks=sum(task.can_act for _, task in open_tasks),
+            my_tasks=len(mine),
             created_at=case.created_at,
             release_version=view.release.version,
+            hidden=hidden,
+            holders=_holders(view, flow, case, unseen),
         )
-        seen = _Seen(case, row, open_tasks)
+        seen = _Seen(case, row, open_tasks, frozenset(mine))
         if _admits(view, seen):
             out.append(seen)
     return out
+
+
+def _holders(
+    view: View, flow: Mapping[str, Any], case: preview_mock.MockCase, unseen: set[str]
+) -> list[holders.Holder]:
+    """Who holds the mock case's open steps, by the live rule (issue 460)."""
+    steps = [_open_step(case, t) for t in case.open]
+    return holders.of_case(view.workflow, flow, steps, unseen, _names(case))
+
+
+def _names(case: preview_mock.MockCase) -> dict[str, str]:
+    return {str(t.assignee.id): t.assignee.name for t in case.open if t.assignee is not None}
+
+
+def _open_step(case: preview_mock.MockCase, t: preview_mock.MockTask) -> holders.OpenStep:
+    holder = None if t.assignee is None else str(t.assignee.id)
+    return holders.OpenStep(case.code, t.step["id"], holder, tuple(sorted(t.groups)))
+
+
+def _not_yet(view: View, flow: Mapping[str, Any], case: preview_mock.MockCase) -> set[str]:
+    """The fields only steps the mock case hasn't submitted fill: a mock case has a value for
+    every field, but a live one has none of these yet (issue 462)."""
+    done = {e.task for e in case.events if e.kind == "submitted"}
+    saved, ahead = set(cases.start_fields(view.workflow, flow)), set()
+    for t in tasks._flow_tasks(flow):
+        fields = cases.form_fields(view.workflow, t.get("form"))
+        (saved if t["id"] in done else ahead).update(fields)
+    return ahead - saved
 
 
 def list_cases(view: View, flow: str | None, status: str | None) -> list[cases.CaseRow]:
@@ -453,10 +539,24 @@ def get_case(view: View, code: str) -> cases.CaseDetail:
     start = view.release.forms.get(f"start:{found.row.flow}")
     defs = view.workflow.get("fields", {})
     visible = tasks.visible_form(start, view.levels) if start else None
+    of_start = cases.start_props(start)
+    filled = {k: v for k, v in found.row.fields.items() if k in of_start}
+    flow = _flows(view)[found.row.flow]
+    unseen = cases.unseen_fields(start, view.workflow, view.levels)
+    names = _names(found.case)
+    lines = [
+        holders.line_of(
+            view.workflow, flow, _open_step(found.case, t), _item(found.row, t), unseen, names,
+            view.levels,
+        )
+        for t in found.case.open
+    ]  # fmt: skip
+    held_by = {s.id: s.holder.user_id for s in lines}
     return cases.CaseDetail(
         row=found.row,
-        sections=cases.sections(visible, found.row.fields, defs, defs) if visible else [],
-        open_tasks=[task for _, task in found.tasks],
+        sections=cases.sections(visible, filled, defs, defs) if visible else [],
+        open_tasks=[replace(task, assignee=held_by[task.id]) for _, task in found.tasks],
+        open_steps=lines,
         events=found.case.events,
     )
 
@@ -479,22 +579,45 @@ def _item(row: cases.CaseRow, mock: preview_mock.MockTask) -> tasks.TaskItem:
 def list_tasks(
     view: View, scope: Literal["mine", "team"], flow: str | None, case: str | None
 ) -> list[tasks.TaskItem]:
-    if scope == "team" and view.who.top < 2:
-        raise Forbidden("Team tasks are for level 2 and above")
+    if scope == "team" and not team.leads(view.workflow, view.person):
+        raise Forbidden(tasks.NO_TEAM)
     return [
         _item(s.row, mock)
         for s in _seen(view)
         if s.row.status == "open" and flow in (None, s.row.flow) and case in (None, s.row.code)
         for mock, task in s.tasks
-        if scope == "team" or task.can_act
+        if scope == "team" or task.id in s.mine
     ]
+
+
+def taken_steps(view: View, case: str | None) -> list[taken.Taken]:
+    """As `taken.find` on one made-up case (issue 500): a step of the persona's
+    groups that someone else holds. Nothing changed hands on it, so nobody is a previous holder."""
+    flows = _flows(view)
+    hidden = tasks.hidden_fields(view.workflow, view.levels)
+    out = []
+    for s in _seen(view):
+        flow = flows[s.row.flow]
+        if s.row.code != case or "group" not in taken.visible_to(flow):
+            continue
+        for t in s.case.open:
+            if t.assignee is None or t.assignee == view.me or not t.groups & view.person.groups:
+                continue
+            i = _item(s.row, t)
+            secret = holders.is_secret(view.workflow, flow, t.step["id"], hidden)
+            who = None if secret else i.assignee_name
+            out.append(taken.Taken(i.id, i.name, None, i.case_code, i.flow, i.stage, who))
+    return out
 
 
 def open_task(view: View, task_id: str) -> tuple[tasks.TaskView, dict]:
     """A mock task as `tasks.open_task` gives a real one, and the values it shows (those of its
     own case). Never editable: a preview can't submit. A bare step id opens the newest case's."""
     for s in _seen(view):
-        found = next((m for m, _ in s.tasks if task_id in (m.id, m.step["id"])), None)
+        # as live, a step someone holds can still be read by its own group: no list has it
+        theirs = [t for t in s.case.open if t.groups & view.person.groups]
+        known = [*(m for m, _ in s.tasks), *theirs]
+        found = next((m for m in known if task_id in (m.id, m.step["id"])), None)
         if found is None:
             continue
         step = found.step["id"]

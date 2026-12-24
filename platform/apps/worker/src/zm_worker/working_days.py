@@ -257,40 +257,33 @@ class Calendars:
         self.release_of: dict[str, int | None] = {}
         self.values: dict[tuple[str, str], str | None] = {}
         self.paused: dict[str, list[pauses.Pause]] = {}
-        self.codes: dict[str, str] = {}
+        self.stood: dict[str, list[pauses.Pause]] = {}
+        """Process instance -> its case's pauses."""
 
     async def read_pauses(self) -> None:
-        """Before the pass lists its tasks or jobs: a resume records itself once it has moved
-        every deadline, so one listed with its old due date is of a case that reads as paused."""
-        async with self.ctx.db.connect() as conn:
-            self.paused = await pauses.load(conn)
+        """Before the pass lists its tasks or jobs (`pauses.of_client`)."""
+        self.paused = await pauses.of_client(self.ctx)
 
     async def read_cases(self, listed: list[dict[str, Any]]) -> None:
-        """Whose case each listed task or job is, in one call; none while no case was ever paused.
-        A stage's instance has its case's business key."""
-        ids = sorted({i for x in listed if (i := x.get("processInstanceId"))})
-        if self.paused and ids:
-            found = await self.ctx.operaton.process_instances(ids)
-            self.codes = {i["id"]: i.get("businessKey") or "" for i in found}
-
-    def _pauses(self, instance: str) -> list[pauses.Pause]:
-        return self.paused.get(self.codes.get(instance, ""), [])
+        """Whose case each listed task or job is, in one call; none while no case was ever
+        paused."""
+        self.stood = await pauses.of_instances(self.ctx, self.paused, listed)
 
     def is_paused(self, instance: str) -> bool:
-        return any(until is None for _, until in self._pauses(instance))
+        return any(p.end is None for p in self.stood.get(instance, ()))
 
     def later(
         self, at: datetime, opened: datetime, instance: str, sla: Sla, cal: WorkCalendar
     ) -> datetime:
         """`at`, counted from the step's opening, moved on by the case's pauses since then."""
-        for since, until in self._pauses(instance):
-            if until is None or until <= opened:
+        for p in self.stood.get(instance, ()):
+            if p.end is None or p.end <= opened:
                 continue
-            start = max(since, opened)
+            start = max(p.start, opened)
             if sla.count == "working":
-                at = forward(at, working_time(start, until, cal), cal)
+                at = forward(at, working_time(start, p.end, cal), cal)
             else:
-                at += until - start
+                at += p.end - start
         return at
 
     async def plan(self, definition: str) -> Plan | None:
@@ -450,7 +443,7 @@ async def adjust(ctx: ClientContext, now: datetime | None = None) -> Counter[str
             sla, instance = found.slas[task_key], job.get("processInstanceId") or ""
             if sla.count != "working":  # the engine's own, dormant while its date is empty
                 continue
-            if cals.is_paused(instance):  # the resume moves it, then it is set here
+            if cals.is_paused(instance):  # the resume or restore moves it, then it is set here
                 continue
             cal, opened = await cals.of(found, instance), _time(job["createTime"])
             if isinstance(sla.due, DueField):

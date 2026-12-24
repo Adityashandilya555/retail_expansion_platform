@@ -2,11 +2,11 @@
 // a role holder or a person holding several of them, as the API lists them), in a new tab, beside what the draft changes against
 // the live release, and the compare grid (S3-42, PreviewGrid). The API hands out a 15-minute
 // read-only token; it goes to the client app in the URL fragment, which no server sees.
-import { Button, Group, List, NativeSelect, Stack, Text } from "@mantine/core";
+import { Button, Group, NativeSelect, Stack, Text } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { CompareGrid } from "./PreviewGrid";
-import { summary } from "./Publish";
+import { Changes } from "./Publish";
 import { api, must } from "./session";
 
 const WEB = import.meta.env.VITE_WEB_URL ?? "http://localhost:5173";
@@ -40,7 +40,6 @@ export function PreviewPanel({ clientId, disabled }: { clientId: string; disable
 
   const personas = (listed.data ?? []).map((p) => ({ value: p.key, label: p.label }));
   const persona = picked || personas[0]?.value;
-  const lines = diff.data ? summary(diff.data) : [];
 
   async function open() {
     if (!persona) return;
@@ -87,12 +86,8 @@ export function PreviewPanel({ clientId, disabled }: { clientId: string; disable
         </Text>
       )}
       {diff.data &&
-        (lines.length ? (
-          <List size="sm" aria-label="Changes against the live release">
-            {lines.map((line) => (
-              <List.Item key={line}>{line}</List.Item>
-            ))}
-          </List>
+        (diff.data.groups.length ? (
+          <Changes diff={diff.data} label="Changes against the live release" />
         ) : (
           <Text size="sm">The draft matches the live release.</Text>
         ))}

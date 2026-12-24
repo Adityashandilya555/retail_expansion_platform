@@ -83,12 +83,15 @@ test("5 sample sites: one opens from its step's member's inbox, then Undo takes 
     const codes = new Set(samples.map((s) => s.code));
 
     // one sample's open step, from the inbox of the member it waits on
+    // (a stage starts as a job (#261), a moment after its site is added: ask everyone again until one is there)
     let found: { who: string; task: TaskRow } | null = null;
-    for (const m of members) {
-      const task = (await myWork(await people.as(m.email))).find((t) => codes.has(t.case_code));
-      if (task) {
-        found = { who: m.email, task };
-        break;
+    for (let round = 0; round < 3 && !found; round++) {
+      for (const m of members) {
+        const task = (await myWork(await people.as(m.email))).find((t) => codes.has(t.case_code));
+        if (task) {
+          found = { who: m.email, task };
+          break;
+        }
       }
     }
     if (!found) throw new Error("no member's inbox has a sample site's step");

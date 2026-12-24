@@ -75,17 +75,10 @@ class FakeDb:
         db = self
 
         class Conn:
-            async def commit(self) -> None:
-                return None
-
-            rollback = commit
-
             async def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> Any:
                 sql = str(stmt)
                 if sql.startswith("insert"):
                     db.writes.append((sql, params or {}))
-                    return None
-                if "pg_advisory_" in sql:
                     return None
                 if "select workflow from app.releases" in sql:
                     return SimpleNamespace(scalar_one=workflow)
@@ -539,3 +532,14 @@ def test_a_number_filter_refuses_infinity() -> None:
     for bad in ("inf", "-Infinity"):
         with pytest.raises(UnprocessableContent):
             bulk.typed("number", bad, "/filter/fields/x")
+
+
+@pytest.fixture(autouse=True)
+def unlocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The case's lock, on a fake database; no case is archived (#555)."""
+    from zm_api import endings
+
+    async def locked(_conn: Any, code: str) -> Any:
+        return SimpleNamespace(code=code, archived_at=None)
+
+    monkeypatch.setattr(endings, "locked", locked)

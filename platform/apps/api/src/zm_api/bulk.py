@@ -176,8 +176,10 @@ def typed(kind: str | None, value: Value, path: str) -> Value:
 
 async def select(conn: AsyncConnection, f: CaseFilter) -> list[tasks.Case]:
     """The flow's cases whose latest value of each filter field equals the filter's, newest
-    first. Every value is a bound parameter: the field keys are checked against the start form."""
-    where, params = ["c.flow_key = :flow"], {"flow": f.flow, "max": MAX_CASES}
+    first; none that is archived. Every value is a bound parameter: the field keys are checked
+    against the start form."""
+    where = ["c.flow_key = :flow", "c.archived_at is null"]
+    params: dict[str, Any] = {"flow": f.flow, "max": MAX_CASES}
     for i, (key, value) in enumerate(sorted(f.fields.items())):
         where.append(
             f"(select v.value from app.case_values v where v.case_id = c.id and v.field = :f{i}"

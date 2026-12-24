@@ -1,5 +1,6 @@
 """`GET /app/cases` and `GET /app/cases/{code}` (#91): the HTTP side of `zm_api.cases`."""
 
+from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
@@ -12,7 +13,9 @@ from zm_api import (
     cases,
     comments,
     corrections,
+    endings,
     field_history,
+    holders,
     hooks,
     preview,
     repair,
@@ -41,9 +44,9 @@ class StageOut(_Model):
     """The sub-flow use holding the stage, or None (S3-54)."""
     via_name: str | None = None
     """That sub-flow's name: shown as a group label over its stages."""
-    held_seconds: int | None = None
-    """How long of it the case was on hold with its clock paused (issue 521): days in stage and
-    overdue leave it out. Null when the stage hasn't started, or (in the list) has ended."""
+    paused_seconds: int = 0
+    """How long the case stood still since the stage started, archived (issue 555) or on a hold that
+    pauses its clock (issue 521): leave it out of the days in the stage."""
 
 
 class FieldOption(_Model):
@@ -67,6 +70,24 @@ class ReceivableOut(_Model):
     """The values the event fills, all optional."""
 
 
+class DepartmentRef(_Model):
+    key: str
+    name: str
+
+
+class HolderOut(_Model):
+    state: holders.HolderState
+    """`taken`: by the person in `name`. `not_taken`: offered to `group`. `hidden`: a field the
+    user may not see decides who gets the step, so nothing more is told."""
+    departments: list[DepartmentRef]
+    """The departments of the levels the step is offered to, else its stage's."""
+    user_id: UUID | None = None
+    name: str | None = None
+    group: str | None = None
+    """In words, e.g. "Design · L1" or "Role: Store manager"; null when it is offered to people
+    by name."""
+
+
 class CaseRow(_Model):
     code: str
     flow: str
@@ -75,7 +96,8 @@ class CaseRow(_Model):
     status: Literal["open", "closing", "completed", "closed", "withdrawn"]
     stages: list[StageOut]
     fields: dict[str, Any]
-    """Start-form values, without fields hidden from the user's level."""
+    """The case's latest saved values of its start fields and of the fields the live release's
+    lists, cards and case headers name (issue 462), without fields hidden from the user's level."""
     open_tasks: int
     my_tasks: int
     created_at: datetime
@@ -86,6 +108,12 @@ class CaseRow(_Model):
     """The business status the flow's `sets_status` last set (S3-33); null before any."""
     on_hold: bool = False
     """The case is on hold (issue 220): its tasks can't be submitted until it resumes."""
+    hidden: list[str] = []
+    """The fields those pages name that the user may not see on this case, whether or not it has a
+    value: show them as hidden, and never search, sort or filter by them."""
+    holders: list[HolderOut] = []
+    """Who holds the case's open steps, each different holder once (issue 460): a colleague who
+    only helps with a step isn't its holder."""
 
 
 class FieldOut(_Model):
@@ -116,6 +144,8 @@ class OpenTaskOut(_Model):
     name: str
     stage: str | None
     assignee: str | None
+    """Who holds it, never a colleague who only helps with it; null too when a field the user may
+    not see decides who gets the step."""
     can_act: bool
     """The user may submit it (else they see it as their department's lead)."""
     can_reassign: bool = False
@@ -125,6 +155,24 @@ class OpenTaskOut(_Model):
     """The item the task is for inside a for-each block (a store, a vendor); null outside one."""
     can_escalate: bool = False
     """The user may escalate it by hand (issue 248): `POST /app/tasks/{id}/escalate`."""
+
+
+class OpenStepOut(_Model):
+    """An open step of the case, whoever may act on it (issue 463). Reading its line gives nobody
+    the step's form."""
+
+    task: str | None = None
+    """Its id in `tasks` when the user has it there; null for anyone else's step."""
+    name: str
+    item: str | None = None
+    """Inside a for-each block, the item it is for; null when the user may not see the list."""
+    holder: HolderOut
+    own_department: bool
+    """It is with a department the user belongs to (one of `holder.departments`)."""
+    due: datetime | None = None
+    """Its deadline; null without one, or when `due_hidden`."""
+    due_hidden: bool = False
+    """The deadline is a date field the user may not see."""
 
 
 class DecisionOut(_Model):
@@ -156,11 +204,18 @@ class EventOut(_Model):
     from_name: str | None = None
     """`reassigned` (S3-12): who held the step before; null if nobody did."""
     to_name: str | None = None
-    """`reassigned`: who holds it now."""
-    action: Literal["move", "skip", "reopen", "keep", "filled", "waived"] | None = None
+    """`reassigned`: who holds it now. `help_asked`: the colleague asked; `help_answered`: who had
+    asked (issue 500). `escalated`: whom it went to, by hand or, with nobody in `by`, by its SLA
+    (issue 463); null when a field the user may not see names that person."""
+    action: (
+        Literal["move", "skip", "reopen", "keep", "filled", "waived", "later_steps", "handover"]
+        | None
+    ) = None
     """`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
-    missing details `filled` in or `waived` (with its `reason`), `label` their fields."""
+    missing details `filled` in or `waived` (with its `reason`), `label` their fields.
+    `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
+    when the SLA gave the step to `to_name` alone."""
     reason: str | None = None
     """`repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
     `label` is the release it moved to."""
@@ -192,6 +247,15 @@ class LinkedCase(_Model):
     """The parent's step that opened the child."""
     result: Literal["completed", "rejected", "withdrawn"] | None = None
     """How the child ended; null while it runs."""
+    archived: bool = False
+    """It is archived (issue 555): in no list, its page still opens."""
+
+
+class ArchivedState(_Model):
+    at: datetime
+    by_name: str | None
+    """Null: archived by itself, some days after the case ended."""
+    reason: str | None
 
 
 class AutoStart(_Model):
@@ -217,6 +281,17 @@ class CaseDetail(CaseRow):
     can_withdraw: bool = False
     """The user may withdraw the open case: `POST /app/cases/{code}/withdraw` (issue 220)."""
     withdraw_reason_required: bool = False
+    can_close: bool = False
+    """The user may close the case: `POST /app/cases/{code}/close` (issue 526)."""
+    archived: ArchivedState | None = None
+    """Set while the case is archived (issue 555): it is in no list, and nothing of it can be done
+    until it is restored."""
+    junked: bool = False
+    """It is in Junk (issue 556): it has to be taken out before it can be restored."""
+    can_archive: bool = False
+    """The user may archive the case as it is now: `POST /app/cases/{code}/archive`."""
+    can_restore: bool = False
+    """The user may bring the archived case back: `POST /app/cases/{code}/restore`."""
     can_hold: bool = False
     start_rules: bool = False
     """The flow has start rules (issue 394): `GET /app/cases/{code}/start-rules` lists the ones the
@@ -231,6 +306,9 @@ class CaseDetail(CaseRow):
     it, filled with the case's values; a removed field shows while the case has a value for it.
     A value whose field that form no longer places comes last, in the section `_other`."""
     tasks: list[OpenTaskOut]
+    open_steps: list[OpenStepOut] = []
+    """Every open step of the case, oldest first, with who holds it and its deadline: for anyone
+    who may see the case, under the same field rule as `holders`."""
     history: list[DecisionOut]
     """Committed submissions, oldest first."""
     events: list[EventOut]
@@ -242,7 +320,22 @@ class CaseDetail(CaseRow):
 
 
 def _row(row: cases.CaseRow) -> dict[str, Any]:
-    return {**row.__dict__, "stages": [s.__dict__ for s in row.stages]}
+    return {
+        **row.__dict__,
+        "stages": [s.__dict__ for s in row.stages],
+        "holders": [asdict(h) for h in row.holders],
+    }
+
+
+def _steps(detail: cases.CaseDetail) -> list[dict[str, Any]]:
+    """The open steps' lines, each with its task id only where the user already has the task."""
+    listed = {t.id for t in detail.open_tasks}
+    out = []
+    for s in detail.open_steps:
+        line = asdict(s)
+        task = line.pop("id")
+        out.append({**line, "task": task if task in listed else None})
+    return out
 
 
 @routes.get(
@@ -289,11 +382,17 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         can_correct=detail.can_correct,
         can_withdraw=detail.can_withdraw,
         withdraw_reason_required=detail.withdraw_reason_required,
+        can_close=detail.can_close,
+        archived=None if detail.archived is None else detail.archived.__dict__,
+        junked=detail.junked,
+        can_archive=detail.can_archive,
+        can_restore=detail.can_restore,
         can_hold=detail.can_hold,
         start_rules=detail.start_rules,
         receivable=detail.receivable,
         sections=[s.__dict__ for s in detail.sections],
         tasks=[t.__dict__ for t in detail.open_tasks],
+        open_steps=_steps(detail),
         history=[d.__dict__ for d in detail.history],
         events=[e.__dict__ for e in detail.events],
         starting=[s.__dict__ for s in detail.starting],
@@ -333,6 +432,23 @@ async def post_withdraw(
     `controls.withdraw` admits the user, 422 at `reason` when it needs one, 409 when the case has
     already ended."""
     return await case_controls.withdraw(ctx, uid, code, body)
+
+
+@routes.get("/cases/{code}/close/preview")
+async def preview_close(code: str, ctx: ClientCtx, uid: UserId) -> endings.ClosePreviewOut:
+    """What closing the case would do: the open steps that go and the clean-up that would run;
+    changes nothing. 403 unless the flow's `controls.close` admits the user, 409 once it ended."""
+    return await endings.preview(ctx, uid, "client", code)
+
+
+@routes.post("/cases/{code}/close")
+async def post_close(
+    code: str, body: endings.CloseIn, ctx: ClientCtx, uid: UserId
+) -> endings.CloseOut:
+    """Close the case with a reason (issue 526): every open task goes and it ends as closed, after
+    its finished stages' clean-up steps unless they are skipped. 403 unless the live release's
+    `controls.close` admits the user, 409 when the case has already ended."""
+    return await endings.close(ctx, uid, "client", code, body)
 
 
 @routes.get("/cases/{code}/start-rules")

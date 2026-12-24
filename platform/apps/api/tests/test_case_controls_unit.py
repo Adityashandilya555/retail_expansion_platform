@@ -50,7 +50,7 @@ class FakeDb:
         self.workflow = wf
         self.writes: list[dict[str, Any]] = []
         self.holds: list[Any] = []
-        """The case's last control, as `_paused` reads it; none: held before 0029 recorded it."""
+        """The case's last control, for `pauses.holds`; none: held before 0029 recorded it."""
         self.log: list[tuple[Any, ...]] = []
 
     @asynccontextmanager
@@ -58,19 +58,12 @@ class FakeDb:
         db = self
 
         class Conn:
-            async def commit(self) -> None:
-                return None
-
-            rollback = commit
-
             async def execute(self, stmt: Any, params: dict[str, Any]) -> Result:
                 sql = str(stmt)
                 if "from app.releases" in sql:
                     return Result(db.workflow)
                 if "from app.cases" in sql:
                     return Result(ASHA)  # the initiator
-                if "pg_advisory_" in sql:
-                    return Result(None)
                 if "update app.case_controls set dues" in sql:
                     db.log.append(("dues kept",))
                     db.holds = [
@@ -335,8 +328,9 @@ def test_a_reason_is_at_most_1000_characters() -> None:
 
 
 def test_a_closing_case_cant_be_withdrawn_or_held(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Issue 247: a withdraw would cancel the running cleanup, and a hold would strand it."""
-    for status in ("closing:legal", "closing"):
+    """Issue 247: a withdraw would cancel the running cleanup, and a hold would strand it. #526:
+    `closed`, with the cleanup still running, once a person closed it."""
+    for status in ("closing:legal", "closing", "closed"):
         ctx = world(monkeypatch, engine=Engine(status=status))
         with pytest.raises(Conflict, match="cleanup"):
             asyncio.run(
@@ -426,3 +420,14 @@ def test_hold_case_and_the_sandbox_both_hold_through_suspend_case(
         "withdrawn_by": "u",
         "case_on_hold": False,
     }
+
+
+@pytest.fixture(autouse=True)
+def unlocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The case's lock, on a fake database; no case is archived (#555)."""
+    from zm_api import endings
+
+    async def locked(_conn: Any, code: str) -> Any:
+        return SimpleNamespace(code=code, archived_at=None)
+
+    monkeypatch.setattr(endings, "locked", locked)

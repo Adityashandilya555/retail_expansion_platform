@@ -125,7 +125,7 @@ class Db:
         if "update app.submissions" in sql:
             self.committed.add(p["id"])
             return SimpleNamespace()
-        if "from app.notifications n" in sql:
+        if "from app.notifications n" in sql and "count(*)" not in sql:
             rows = [
                 n
                 for n in self.notifications
@@ -135,6 +135,8 @@ class Db:
         if "select count(*) from app.notifications" in sql:
             n = sum(1 for x in self.notifications if x["user"] == p["u"] and not x["read"])
             return SimpleNamespace(scalar_one=lambda: n)
+        if "update app.step_drafts set ended_at" in sql:  # issue 478: nothing was saved
+            return SimpleNamespace()
         if "update app.notifications set read_at" in sql:
             for n in self.notifications:
                 if n["user"] == p["u"] and (p["ids"] is None or n["id"] in p["ids"]):
@@ -268,6 +270,8 @@ def test_mention_creates_an_event() -> None:
             if "insert into app.comments" in str(query):
                 row = (7, CASE_ID, None, None, RAJ, "hi", [ANA, TAL], [], datetime.now(UTC), None)
                 return SimpleNamespace(one=lambda: row)
+            if "for no key update" in str(query):  # `tasks.hold_unarchived`
+                return SimpleNamespace(one_or_none=lambda: SimpleNamespace(archived_at=None))
             return await super().execute(query, params)
 
     db = Conn()

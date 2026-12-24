@@ -79,8 +79,19 @@ def test_a_live_v1_rule_outside_the_typed_subset_warns_but_doesnt_block_the_depl
     assert doc["schema_version"] == 1
     doc["flows"][0]["stages"][0]["tasks"][0]["skip_if"] = "not empty vendor_code"
     assert compat_live.check([client("pilot")], load=lambda dsn: (3, doc)) == []
-    assert "rule refused on republish" in caplog.text
+    assert "refused on republish" in caplog.text
     assert "flows[0].stages[0].tasks[0].skip_if" in caplog.text
+
+
+def test_a_wrong_name_on_a_live_page_warns_but_doesnt_block_the_deploy(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Issue 469: the page draws, with an empty column; the client's next release must fix it."""
+    doc = template()
+    page = next(p for p in doc["apps"]["pages"] if p["key"] == "sites")
+    page["regions"]["main"][0]["props"]["columns"] = ["ca_cod"]
+    assert compat_live.check([client("pilot")], load=lambda dsn: (3, doc)) == []
+    assert "'ca_cod' is not a field of flow" in caplog.text
 
 
 def test_a_live_v1_rule_reading_a_field_filled_later_still_deploys(

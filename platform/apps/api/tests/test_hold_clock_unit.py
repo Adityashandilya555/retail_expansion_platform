@@ -10,11 +10,11 @@ from typing import Any
 
 import pytest
 
-from zm_api import case_controls, cases, pauses, tasks
+from zm_api import case_controls, pauses, tasks
 from zm_api.errors import Conflict
 from zm_api.operaton import time_of
 
-from .test_case_controls_unit import CASE, Engine, FakeDb, workflow
+from .test_case_controls_unit import CASE, Engine, FakeDb, unlocked, workflow  # noqa: F401
 
 DAY = timedelta(days=1)
 T0 = datetime(2026, 12, 1, 9, tzinfo=UTC)
@@ -79,7 +79,9 @@ class Clock(Engine):
         return any(i["suspended"] for i in self.instances)
 
 
-def world(clock: str | None = None, held: timedelta = 10 * DAY, **kw: Any) -> Any:
+def world(
+    clock: str | None = None, held: timedelta = 10 * DAY, moved: timedelta = 0 * DAY, **kw: Any
+) -> Any:
     wf = workflow({"hold": WHO | ({"clock": clock} if clock else {})})
     slas = {
         "plain": {"due": "P2D"},
@@ -89,7 +91,11 @@ def world(clock: str | None = None, held: timedelta = 10 * DAY, **kw: Any) -> An
     steps = [{"id": k, "name": k, "sla": s} for k, s in slas.items()]
     wf["flows"][0]["stages"] = [{"key": "s", "tasks": steps}]
     db = FakeDb(wf)
-    db.holds = [SimpleNamespace(id=7, action="hold", clock=clock, dues=None, held=held)]
+    db.holds = [
+        SimpleNamespace(
+            code=CASE.code, id=7, action="hold", clock=clock, dues=None, held=held, moved=moved
+        )
+    ]
     return SimpleNamespace(db=db, operaton=Clock(**kw), client=SimpleNamespace(slug="acme"))
 
 
@@ -146,7 +152,7 @@ def test_a_resume_that_fails_is_held_again_and_the_next_moves_nothing_twice(fail
 def test_a_second_resume_is_refused_and_moves_nothing() -> None:
     ctx = world()
     resume(ctx)
-    ctx.db.holds = [SimpleNamespace(action="resume")]
+    ctx.db.holds = [SimpleNamespace(code=CASE.code, action="resume")]
     was = json.dumps([ctx.operaton.jobs, ctx.operaton.tasks])
     with pytest.raises(Conflict):
         resume(ctx)
@@ -220,21 +226,34 @@ def test_a_withdraw_of_a_held_case_moves_its_timers_before_it_wakes(
 # --- what leaves the time on hold out ---------------------------------------------------------
 
 
-def test_held_is_the_part_of_each_pause_inside_the_span() -> None:
-    found = [(T0, T0 + 2 * DAY), (T0 + 5 * DAY, T0 + 6 * DAY), (T0 + 9 * DAY, None)]
-    assert pauses.held(found, T0 + DAY, T0 + 10 * DAY) == 3 * DAY  # 1 + 1 + 1, the last still open
-    assert pauses.held(found, T0 + 2 * DAY, T0 + 5 * DAY) == timedelta()
-    assert pauses.held([], T0, T0 + DAY) == timedelta()
+def test_a_hold_and_an_archive_that_overlap_count_once() -> None:
+    """Held on day 2, archived from day 3 to 5, resumed on day 6; archived again from day 9."""
+    found = pauses._joined(
+        [
+            pauses.Pause(T0 + 9 * DAY, None),
+            pauses.Pause(T0 + 3 * DAY, T0 + 5 * DAY),
+            pauses.Pause(T0 + 2 * DAY, T0 + 6 * DAY),
+        ]
+    )
+    assert found == [pauses.Pause(T0 + 2 * DAY, T0 + 6 * DAY), pauses.Pause(T0 + 9 * DAY, None)]
+    assert pauses.paused(found, T0, T0 + 10 * DAY) == 5 * DAY
+    away = [pauses.Pause(T0, None), pauses.Pause(T0 + DAY, T0 + 2 * DAY)]
+    assert pauses._joined(away) == away[:1]
 
 
-def test_a_stage_says_how_long_of_it_was_on_hold() -> None:
-    stages = [{"key": k, "name": k, "department": "bd", "tasks": []} for k in ("one", "two")]
-    ran = [
-        {"activityId": "call_one", "startTime": stamp(T0), "endTime": stamp(T0 + 4 * DAY)},
-        {"activityId": "call_two", "startTime": stamp(T0 + 4 * DAY)},
-    ]
-    paused = [(T0 + 3 * DAY, T0 + 5 * DAY)]  # across the two
-    found = cases.stage_states(stages, {"case_status": "open"}, ran, paused=paused)
-    assert [s.held_seconds for s in found] == [86_400, 86_400]
-    untouched = cases.stage_states(stages, {"case_status": "open"}, ran[:1])
-    assert [s.held_seconds for s in untouched] == [0, None]  # `two` hasn't started
+def test_a_held_case_that_was_archived_moves_only_by_what_its_restore_left() -> None:
+    """Held for ten days, away for four of them: the restore moved the dates on by those four."""
+    ctx = world(moved=4 * DAY)
+    resume(ctx)
+    op = ctx.operaton
+    assert due(op.jobs["esc"], "dueDate") == due(op.tasks["plain"]) == T0 + 8 * DAY
+
+
+def test_a_resume_that_failed_before_an_archive_still_counts_from_the_first_dates() -> None:
+    """The dates were kept before the archive; what the restore did to them since is no matter."""
+    ctx = world(moved=4 * DAY)
+    kept = stamp(T0 + 2 * DAY)
+    ctx.db.holds[0].dues = {"esc": kept, "plain": kept}
+    resume(ctx)
+    op = ctx.operaton
+    assert due(op.jobs["esc"], "dueDate") == due(op.tasks["plain"]) == T0 + 12 * DAY

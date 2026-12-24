@@ -17,7 +17,7 @@ import psycopg
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import case_controls, cases, tasks
+from zm_api import archives, case_controls, cases, pauses, tasks
 from zm_api.errors import Conflict
 from zm_api.operaton import OperatonClient
 from zm_compiler import compile
@@ -154,6 +154,8 @@ async def _with_case(raw: dict[str, Any], check: Callable[[World], Awaitable[Non
                         return await op.all_tasks({**query, "processInstanceBusinessKey": code})
 
                     async def all_jobs(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+                        if "processInstanceId" in query:
+                            return await op.all_jobs(query)
                         found = await op.find_instances({"businessKey": code})
                         ids = ",".join(i["id"] for i in found)
                         return await op.all_jobs({"processInstanceIds": ids, **query})
@@ -232,3 +234,41 @@ def test_keep_running_fires_what_fell_due_meanwhile() -> None:
         raise AssertionError("the overdue breach never fired")
 
     asyncio.run(_with_case(workflow("keep_running"), check))
+
+
+def test_a_held_case_archived_for_four_of_the_ten_days_counts_them_once() -> None:
+    """Issue 555 with this one: the restore moves the dates by its four days, the resume by the
+    other six."""
+
+    async def check(w: World) -> None:
+        before = await w.dues()
+        await w.ten_days_on_hold()
+        code, away = w.case.code, "interval '4 days'"
+        with pytest.MonkeyPatch.context() as patch:
+
+            async def may(*_: Any, **__: Any) -> dict[str, Any]:
+                return {"open": True}
+
+            patch.setattr(archives, "allowed", may)
+            await archives.archive_case(w.ctx, code, "lease on ice", by=uuid.uuid4())
+            w.vault.execute(
+                f"update app.cases set archived_at = archived_at - {away} where code = %s", [code]
+            )
+            await archives.restore_case(w.ctx, code, None, by=None)
+        shown = {t.name: t.due for t in await w.inbox()}
+        assert all(abs(shown[k] - before[k]) < timedelta(minutes=2) for k in ("plain", "dated"))
+        async with w.ctx.db.connect() as conn:
+            [pause] = (await pauses.of_cases(conn, [w.case.id]))[w.case.id]
+            assert pause.end is None  # one, still on: the archive was inside the hold
+        await case_controls.resume_case(w.ctx, w.case, None, None)
+        await wd.adjust(w.ctx)
+        after = await w.dues()
+        assert after.keys() == before.keys()  # nothing fired
+        for name, was in before.items():
+            slack = DAY * 5 if name.startswith("worked") else timedelta(minutes=2)
+            assert abs(after[name] - was) < slack, (name, was, after[name])
+        async with w.ctx.db.connect() as conn:
+            [pause] = (await pauses.by_code(conn))[code]
+        assert pause.end is not None and abs(pause.end - pause.start - HELD) < timedelta(minutes=2)
+
+    asyncio.run(_with_case(workflow(None), check))

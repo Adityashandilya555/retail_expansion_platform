@@ -1375,9 +1375,10 @@ def test_a_matrix_case_through_design_pe_and_project_with_people_picked(
 
 def test_reassign_a_picked_step_to_another_designer(world: World, design3_left: None) -> None:
     """#186: Asha (design1) is picked for design_exec; Design L2 hands her recce to Design2. It
-    leaves her inbox and enters theirs, the case's activity says who did it, and the next step
-    design_exec assigns (design_2d) follows. Asha herself, another department, someone the field
-    can't pick and a step not assigned from a field are refused."""
+    leaves her inbox and enters theirs, the case's activity says who did it, and, asked for with
+    `later_steps` (issue 499), the next step design_exec assigns (design_2d) follows. Asha
+    herself, another department, someone the field can't pick and a step not assigned from a
+    field are refused."""
     code = world.start("bd1", "store_launch", START).json()["code"]
     drive(world, code, until="design")
     act(world, "design2", "design_allocate", code)  # picks Asha (PICKS)
@@ -1385,7 +1386,7 @@ def test_reassign_a_picked_step_to_another_designer(world: World, design3_left: 
     path = f"/app/tasks/{recce['id']}/assignee"
 
     def move(user: str, to: str) -> httpx.Response:
-        body = {"user_id": str(world.users[to]), "reason": "wrong person"}
+        body = {"user_id": str(world.users[to]), "reason": "wrong person", "later_steps": True}
         return world.http.post(path, json=body, headers=world.auth(user))
 
     # who may: the stage's level 2 only; the list is the field's own
@@ -1442,7 +1443,7 @@ def test_a_reassignment_cut_short_by_the_engine_is_finished_by_trying_again(
     act(world, "design2", "design_allocate", code)  # Asha
     recce = world.task("design1", "zm:design_recce", code)
     path = f"/app/tasks/{recce['id']}/assignee"
-    body = {"user_id": str(world.users["design2"]), "reason": "wrong person"}
+    body = {"user_id": str(world.users["design2"]), "reason": "wrong person", "later_steps": True}
 
     async def down(self: OperatonClient, task_id: str, user_id: str) -> None:
         raise OperatonError("set_assignee", 503, "unavailable")
@@ -1480,7 +1481,7 @@ def test_a_reassignment_that_fails_after_the_step_moved_puts_the_engine_back(
     drive(world, code, until="design")
     act(world, "design2", "design_allocate", code)  # Asha
     recce = world.task("design1", "zm:design_recce", code)
-    body = {"user_id": str(world.users["design2"]), "reason": "wrong person"}
+    body = {"user_id": str(world.users["design2"]), "reason": "wrong person", "later_steps": True}
 
     def fields() -> dict[str, Any]:
         with op("pilot") as client:

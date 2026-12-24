@@ -11,8 +11,14 @@ import { api, must } from "./session";
 type Connection = components["schemas"]["ConnectionOut"];
 type Kind = "hmac" | "bearer";
 
-function SetUp({ clientId, connection }: { clientId: string; connection: Connection }) {
+/** The connections, and the build checks that read them (issue 533). */
+function useReload(clientId: string) {
   const queries = useQueryClient();
+  return () => Promise.all(["connections", "checks"].map((key) => queries.invalidateQueries({ queryKey: [key, clientId] })));
+}
+
+function SetUp({ clientId, connection }: { clientId: string; connection: Connection }) {
+  const reload = useReload(clientId);
   const [open, setOpen] = useState(false);
   const [url, setUrl] = useState("");
   const [kind, setKind] = useState<Kind>(connection.secret_kind ?? "hmac");
@@ -39,9 +45,9 @@ function SetUp({ clientId, connection }: { clientId: string; connection: Connect
         notifyError(message);
         return;
       }
-      notifyInfo("Connection saved", `${connection.key}: its steps use it from now on. Retry the ones that wait.`);
+      notifyInfo("Connection saved", `${connection.key}: its steps use it from now on. Test it, then retry the steps that wait.`);
       close();
-      await queries.invalidateQueries({ queryKey: ["connections", clientId] });
+      await reload();
     } finally {
       setSending(false);
     }
@@ -90,6 +96,36 @@ function SetUp({ clientId, connection }: { clientId: string; connection: Connect
   );
 }
 
+/** One call that sends no data, so it changes nothing on the other side. Its result stays with the connection. */
+function TryOut({ clientId, connection }: { clientId: string; connection: Connection }) {
+  const reload = useReload(clientId);
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    try {
+      const done = await must(api.POST("/owner/clients/{client_id}/connections/{key}/test", { params: { path: { client_id: clientId, key: connection.key } } }));
+      if (done.ok) notifyInfo("The connection works", `${connection.key} ${done.said}`);
+      else notifyError(`${connection.key} ${done.said}`);
+    } catch (e) {
+      notifyError(e instanceof Error && e.message !== "Request failed" ? e.message : "Couldn't test the connection.");
+    } finally {
+      await reload();
+      setBusy(false);
+    }
+  };
+  return (
+    <Button variant="default" size="compact-sm" loading={busy} onClick={() => void run()} aria-label={`Test ${connection.key}`}>
+      Test
+    </Button>
+  );
+}
+
+function lastTest({ host, test }: Connection): string {
+  if (!host) return "";
+  if (!test) return "Not tested";
+  return `${test.ok ? "Works" : "Failed"}: ${test.said} (${new Date(test.at).toLocaleString()})`;
+}
+
 export function Connections({ clientId }: { clientId: string }) {
   const found = useQuery({
     queryKey: ["connections", clientId],
@@ -97,10 +133,13 @@ export function Connections({ clientId }: { clientId: string }) {
   });
   if (found.data?.length === 0) return null; // no step of the draft or the live release names one
   return (
-    <Stack gap="sm">
+    <Stack gap="sm" id="connections" tabIndex={-1}>
       <Title order={2} size="h3">
         Connections
       </Title>
+      <Text size="sm" c="dimmed">
+        Test each one before Release to client: the test sends no data, so it changes nothing on the other side.
+      </Text>
       <DataTable
         caption="Connections"
         rows={found.data ?? []}
@@ -114,7 +153,17 @@ export function Connections({ clientId }: { clientId: string }) {
           { key: "used_by", header: "Steps", render: (c) => c.used_by.join(", ") },
           { key: "host", header: "Sends to", render: (c) => c.host ?? "Not set up: its steps wait under Needs attention" },
           { key: "secret", header: "Secret", render: (c) => (c.secret_kind ? `${c.secret_kind === "hmac" ? "Signature" : "Bearer"}, set` : "") },
-          { key: "set", header: "Action", render: (c) => <SetUp clientId={clientId} connection={c} /> },
+          { key: "test", header: "Last test", render: lastTest },
+          {
+            key: "set",
+            header: "Action",
+            render: (c) => (
+              <Group gap="xs" wrap="nowrap">
+                {c.host && <TryOut clientId={clientId} connection={c} />}
+                <SetUp clientId={clientId} connection={c} />
+              </Group>
+            ),
+          },
         ]}
       />
     </Stack>
