@@ -471,6 +471,23 @@ async def case_regions(
     return out
 
 
+async def active_people(conn: AsyncConnection, *, rehearsal: bool = False) -> list[Active]:
+    """Who a `user` field may pick from, by name. `rehearsal`: only the test people."""
+    rows = await conn.execute(
+        text(
+            "select u.id, u.name, u.email,"
+            " array_remove(array_agg(m.department || ':' || m.level"
+            " || coalesce(':' || m.region, '')), null) as departments,"
+            " array(select h.role from app.role_holders h where h.user_id = u.id) as roles"
+            " from app.users u left join app.memberships m on m.user_id = u.id"
+            " where u.status = 'active' and not u.is_system and (u.rehearsal or not :rehearsal)"
+            " group by u.id order by u.name, u.email"
+        ),
+        {"rehearsal": rehearsal},
+    )
+    return [Active(r.id, r.name, str(r.email), r.departments, r.roles) for r in rows]
+
+
 async def people_for(
     ctx: ClientContext,
     flow: Mapping[str, Any],
@@ -486,18 +503,7 @@ async def people_for(
         return {}
     regions = await case_regions(ctx, form, values, case_id)
     async with ctx.db.connect() as conn:
-        rows = await conn.execute(
-            text(
-                "select u.id, u.name, u.email,"
-                " array_remove(array_agg(m.department || ':' || m.level"
-                " || coalesce(':' || m.region, '')), null) as departments,"
-                " array(select h.role from app.role_holders h where h.user_id = u.id) as roles"
-                " from app.users u left join app.memberships m on m.user_id = u.id"
-                " where u.status = 'active' and not u.is_system"
-                " group by u.id order by u.name, u.email"
-            )
-        )
-        people = [Active(r.id, r.name, str(r.email), r.departments, r.roles) for r in rows]
+        people = await active_people(conn)
     props = form["schema"].get("properties", {})
     rules = {k: props[k]["x-zm-pick-from"] for k in fields if "x-zm-pick-from" in props[k]}
     return pickable(flow, fields, people, rules, regions)

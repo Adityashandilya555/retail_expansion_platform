@@ -185,6 +185,9 @@ def test_explain_reads_run_if_and_on_reject() -> None:
     text = sandbox.explain(wf, "f")
     assert "then approved by: BD L1; a reject ends only this stage" in text
     assert "Stage Finance (BD), after kyc, only if stage kyc was completed (else skipped):" in text
+    late = copy.deepcopy(wf)  # issue 483: a rule that doesn't hold follows if_not_met
+    late["flows"][0]["stages"][1]["if_not_met"] = "wait"
+    assert "was completed (else skipped)" not in sandbox.explain(late, "f")
     approval["on_reject"] = {"to": "k"}
     assert "; a reject sends it back to Check" in sandbox.explain(wf, "f")  # named
     # issue 218: an N-of-M step; a stored draft may lack its count (no KeyError)

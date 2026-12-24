@@ -10,7 +10,7 @@ import pytest
 from zm_compiler import compile
 from zm_compiler.compile import trigger_marks, trigger_state
 
-from .conftest import TWO_STAGE, doc, milestones, some_of, triggers
+from .conftest import TWO_STAGE, doc, handed_over, milestones, some_of, triggers
 
 MAIN = "zm_t__store_launch.bpmn"
 TITLE = {"reason": "No title"}
@@ -206,3 +206,47 @@ def test_a_stored_trigger_of_several_is_read_from_the_case() -> None:
     assert trigger_state(entry, {"m_a": "done", "zm_ok_s": "true"}, 9) == "met"
     assert trigger_state(entry, {"m_a": "skipped", "m_c": "done"}, 9) == "failed"
     assert trigger_state(entry, {"m_a": "skipped", "zm_ok_s": "true"}, 9) == "open"
+
+
+# --- issue 483: what a trigger's step filled ------------------------------------------------------
+
+A = "zm_t__store_launch__a.bpmn"
+
+
+def test_a_trigger_hands_over_its_values_before_its_mark() -> None:
+    xml = unescape(compile(doc(handed_over()), "t").bpmn[A].decode())
+    ms = xml[xml.index('id="a1__ms"') :].split("</bpmn:intermediateThrowEvent>")[0]
+    given = [n for n in ("score", "owner", "a1_outcome") if f"'{n}', execution.getVariable" in ms]
+    assert given == ["score", "owner", "a1_outcome"]
+    assert max(ms.index(f"'{n}', exec") for n in given) < ms.index("'zm_ok_a1', 'true'")
+
+
+def test_a_trigger_doesnt_hand_over_what_a_step_beside_or_a_for_each_fills() -> None:
+    data = handed_over()
+    lanes = data["flows"][0]["stages"][0]["tasks"][0]["lanes"]
+    lanes[0][0] |= {"form": None}
+    lanes[2][0] |= {"form": "a1"}  # A3 fills them, beside A1
+    b = data["flows"][0]["stages"][1]
+    del b["run_if"]
+    b["tasks"] = b["tasks"][1:]
+    data["flows"][0]["stages"][2] |= {
+        "after": ["a"],
+        "run_if": {"field": "score", "op": "gt", "value": 50},
+        "if_not_met": "skip",
+    }
+    xml = unescape(compile(doc(data), "t").bpmn[A].decode())
+    assert "'a1_outcome', execution.getVariable" in xml
+    assert "'score', execution.getVariable" not in xml
+
+
+def test_a_step_says_which_of_its_shown_fields_may_not_be_filled_yet() -> None:
+    data = handed_over()
+    data["fields"]["note"] = {"type": "text", "label": "Note"}
+    rows = [[{"field": "note"}]]
+    data["forms"]["a3"] = {"sections": [{"key": "s", "title": "A3", "rows": rows}]}
+    data["flows"][0]["stages"][0]["tasks"][0]["lanes"][2][0] |= {"form": "a3"}
+    b1 = data["flows"][0]["stages"][1]["tasks"][0]
+    b1 |= {"show": ["score", "note"], "show_unfilled": ["note"]}
+    schema = compile(doc(data), "t").forms["b1"].schema
+    assert schema["x-zm-show"] == ["score", "note"]
+    assert schema["x-zm-show-unfilled"] == ["note"]

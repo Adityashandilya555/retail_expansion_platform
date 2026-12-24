@@ -1,0 +1,26 @@
+id: 76-flow-read-the-triggers-values
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- |-
+  Capex budget should start as soon as the store layout is drawn, without waiting for the licences
+  or for the layout's review. Whoever prepares the capex estimate must see that layout next to the
+  monthly rent. Keep the FSSAI number there too: Legal may not have entered it by then, and that is
+  fine, it can just say so until they do.
+expect:
+# issue 483: a stage reads what its trigger filled; a step still open fills the rest later
+- path: _tasks[id=qsr_capex].show[]
+  contains: layout_file
+- path: _tasks[id=qsr_capex].show[]
+  contains: monthly_rent
+- path: _tasks[id=qsr_capex].show[]
+  contains: fssai_no
+- path: _tasks[id=qsr_capex].show_unfilled
+  equals: [fssai_no]
+- walk: {flow: launch, together: [^Capex estimate, ^Review layout], status: ^completed}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

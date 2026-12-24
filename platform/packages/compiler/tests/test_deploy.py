@@ -30,6 +30,7 @@ from .conftest import (
     cleaned,
     decided,
     doc,
+    handed_over,
     milestones,
     some_of,
     template,
@@ -2685,6 +2686,78 @@ def test_a_stage_its_deadline_ended_is_a_failed_trigger(rest, deploy) -> None:
     run_timers(rest, "a1", business_key, "timer-transition")
     _status(rest, main_id, "rejected:b")
     _keys(rest, business_key, [])
+
+
+def _score_case(
+    rest: httpx.Client, deploy: Any, how: Any, score: int, answer: str = "yes"
+) -> tuple[str, str]:
+    """A case of `handed_over` with A1 approved at `score`, Asha its owner; A2 to A4 are open."""
+    data = handed_over(how)
+    if how == "wait":  # started by hand, nobody may have filled the owner
+        b1, b2 = data["flows"][0]["stages"][1]["tasks"]
+        b1 |= {"performer": b2["performer"], "show_unfilled": ["score"]}
+        del b2["skip_if"]
+    empty = {"score": None, "owner": None}  # as the API starts a case
+    business_key, main_id = _tr_case(rest, deploy, data, **empty)
+    [a1] = _open(rest, business_key, "a1", 1)
+    values = _engine_variables({"score": score, "owner": "asha", "a1_outcome": answer})
+    done = rest.post(f"/task/{a1['id']}/complete", json={"variables": values})
+    assert done.status_code == 204, done.text
+    appr = "a1__appr_legal_L2"
+    complete(rest, business_key, appr, **{f"{appr}_outcome": "approve"})
+    return business_key, main_id
+
+
+@pytest.mark.parametrize(("answer", "after"), [("yes", []), ("maybe", ["b2"])])
+def test_a_stage_reads_what_its_trigger_filled_while_the_other_stage_is_open(
+    rest, deploy, answer, after
+) -> None:
+    """Issue 483: B's rule reads A1's score, B1 goes to A1's owner, B2's skip rule reads A1's
+    button, and what B holds of A doesn't come back over it when B ends."""
+    business_key, main_id = _score_case(rest, deploy, "skip", 80, answer)
+    _keys(rest, business_key, ["a2", "a3", "a4", "b1"])
+    [b1] = _open(rest, business_key, "b1", 1)
+    assert b1["assignee"] == "asha"
+    complete(rest, business_key, "b1")
+    if after:
+        _keys(rest, business_key, ["a2", "a3", "a4", *after])
+        complete(rest, business_key, "b2")
+    _keys(rest, business_key, ["a2", "a3", "a4", "c1"])
+    _approve(rest, business_key, "a2")
+    for step in ("a3", "a4", "c1"):
+        complete(rest, business_key, step)
+    _status(rest, main_id, "completed")
+    assert main_variable(rest, main_id, "score") == [80]
+    assert main_variable(rest, main_id, "a1_outcome") == [answer]
+
+
+def test_a_score_too_low_skips_the_stage(rest, deploy) -> None:
+    business_key, main_id = _score_case(rest, deploy, "skip", 40)
+    _keys(rest, business_key, ["a2", "a3", "a4", "c1"])
+    assert main_variable(rest, main_id, "m_b") == ["skipped"]
+
+
+def test_a_score_too_low_rejects_the_case(rest, deploy) -> None:
+    business_key, main_id = _score_case(rest, deploy, TITLE, 40)
+    _status(rest, main_id, "rejected:b")
+    _keys(rest, business_key, [])
+    query = {"processInstanceId": main_id, "activityId": "unmet_b", "finished": True}
+    assert len(rest.get("/history/activity-instance", params=query).json()) == 1
+
+
+@pytest.mark.parametrize("by_hand", [True, False])
+def test_a_score_too_low_waits_until_it_is_met_or_someone_starts_it(rest, deploy, by_hand) -> None:
+    business_key, main_id = _score_case(rest, deploy, "wait", 40)
+    query = {"activityIdIn": "unruled_b"}
+    waits = lambda: [i["id"] for i in rest.get("/process-instance", params=query).json()]  # noqa: E731
+    assert main_id in eventually(waits, lambda ids: main_id in ids)
+    _keys(rest, business_key, ["a2", "a3", "a4"])
+    name, value = (go_flag("b"), "true") if by_hand else ("score", 60)
+    put = rest.put(
+        f"/process-instance/{main_id}/variables/{name}", json=_engine_variables({name: value})[name]
+    )
+    assert put.status_code == 204, put.text
+    _keys(rest, business_key, ["a2", "a3", "a4", "b1"])
 
 
 def test_a_trigger_in_a_for_each_waits_for_every_item(rest, deploy) -> None:

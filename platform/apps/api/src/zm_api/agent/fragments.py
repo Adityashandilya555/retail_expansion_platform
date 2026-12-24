@@ -405,6 +405,8 @@ def _rename_task(t: Doc, m: _Maps) -> None:
     t["show"] = [m.fields.get(k, k) for k in t.get("show", [])]
     if not t["show"]:
         t.pop("show")
+    if t.get("show_unfilled"):
+        t["show_unfilled"] = [m.fields.get(k, k) for k in t["show_unfilled"]]
     _rename_performer(t["performer"], m)
     if t.get("skip_if") is not None:
         t["skip_if"] = _sub(t["skip_if"], m.fields, m.tasks)
@@ -521,6 +523,8 @@ def _drop_show(doc: Doc, src: Doc, target: Doc, entry: Doc, after: list[str]) ->
                     item["show"] = keep
                 else:
                     item.pop("show", None)
+                if late := [k for k in item.pop("show_unfilled", []) if k in keep]:
+                    item["show_unfilled"] = late
                 before |= _cells(src, item.get("form"))
         return before
 

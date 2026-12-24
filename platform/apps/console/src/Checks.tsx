@@ -28,6 +28,7 @@ const FIX: Record<string, { label: string; to: Place }> = {
   not_published: { label: "Open Releases", to: { tab: "overview", id: "releases" } },
   draft_unpublished: { label: "Open Releases", to: { tab: "overview", id: "releases" } },
   rehearsal_case: { label: "Open the members, to use the app as one", to: { tab: "rehearsal", id: "members" } },
+  step_nobody: { label: "Open the members", to: { tab: "rehearsal", id: "members" } },
   role_holder: { label: "Open the members", to: { tab: "rehearsal", id: "members" } },
   connection_unset: { label: "Open Connections", to: { tab: "overview", id: "connections" } },
   connection_test: { label: "Open Connections", to: { tab: "overview", id: "connections" } },
