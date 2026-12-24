@@ -954,6 +954,7 @@ def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
     async def open_task(*_: Any) -> Any:
         return SimpleNamespace(
             editable=True,
+            own_work=False,
             read_only_reason=None,
             form_key="legal_dd_checklist",
             form=dd_form(),
@@ -1026,6 +1027,7 @@ def test_a_submit_whose_upload_the_cleanup_removed_after_validation_is_409(
     async def open_task(*_: Any) -> Any:
         return SimpleNamespace(
             editable=True,
+            own_work=False,
             read_only_reason=None,
             form_key="legal_dd_checklist",
             form=dd_form(),
