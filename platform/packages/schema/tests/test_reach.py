@@ -305,6 +305,23 @@ def test_an_answer_a_field_doesnt_accept_is_no_way_through() -> None:
         assert ids(d, "skip") == ["skip:t:done"], field
 
 
+def test_a_checklist_nobody_may_tick_never_holds_an_item() -> None:
+    """Issue 479: only a `yes` ticks an item, so with `no` and `na` alone none ever is, and the
+    checklist reads as empty."""
+    boxes = {"type": "checklist", "label": "C", "required": True}
+    boxes["options"] = [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]
+    has_a = {"field": "ok", "op": "contains", "value": "a"}
+    for when, must, found in (
+        (has_a, ["no", "na"], ["skip:t:done"]),
+        (has_a, ["yes", "no"], ["skip:t:skipped", "skip:t:done"]),
+        ({"field": "ok", "op": "is_empty"}, ["no"], ["skip:t:skipped"]),
+    ):
+        d = doc(stage("s", task("t", skip_if=when), task("z")))
+        d["fields"]["ok"] = {**boxes, "validate": {"must_be": must}}
+        d["forms"]["start"]["sections"][0]["rows"].append([{"field": "ok"}])
+        assert ids(d, "skip") == found, must
+
+
 def test_fields_compared_with_each_other_can_be_equal_or_in_any_order() -> None:
     """Their limits differ, so neither's own values say what both can hold."""
 

@@ -961,6 +961,8 @@ def _samples(
         return [o.id for o in f.options or [] if not must or o.id in must]
     if f.type in LIST:
         if f.type == "checklist":  # its `must` says answers, not items
+            if must and "yes" not in must:
+                return []  # nobody may tick one: it reads as empty, which the caller tries
             must = [o.id for o in f.options or []] if _all_ticked(f) else []
         if len(named) > 6:
             raise ValueError("too many options")
