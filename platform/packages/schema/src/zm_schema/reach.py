@@ -34,6 +34,7 @@ from zm_schema.models import (
     IntegrationStep,
     LegacyRule,
     LevelPerformer,
+    NotMetReject,
     OpensStage,
     OutcomeRule,
     Parallel,
@@ -41,6 +42,7 @@ from zm_schema.models import (
     RuleOutputRule,
     RuleStep,
     Stage,
+    StageRef,
     StageRule,
     StartCaseStep,
     StepRef,
@@ -53,6 +55,7 @@ from zm_schema.models import (
     after_key,
 )
 from zm_schema.rules import default_row
+from zm_schema.semantics import breaches, skips_unruled, sure_steps
 
 TRIES = 4000
 """At most this many sets of sample values are tried for a rule; past it, it may hold."""
@@ -92,6 +95,22 @@ def dead(doc: Mapping[str, Any]) -> Dead:
         return Dead()
 
 
+def failing(wf: WorkflowV1) -> Iterator[tuple[str, Stage | SubflowUse, str | StageRef | StepRef]]:
+    """Issue 546: each trigger that can fail for good on an entry that doesn't say what happens
+    then, with the trigger's JSON path. For a document with no other error."""
+    units = [(join("flows", i, "stages"), f.stages) for i, f in enumerate(wf.flows)]
+    units += [(f"subflows.{k}.stages", s.stages) for k, s in wf.subflows.items()]
+    if not any(s.after and s.if_not_met is None for _, stages in units for s in stages):
+        return
+    reach = _Reach(wf)
+    for at, stages in units:
+        for si, s in enumerate(stages):
+            if s.if_not_met is None and id(s) in reach.own:
+                for ai, a in enumerate(s.after):
+                    if reach.fails(s, a):
+                        yield join(at, si, "after", ai), s, a
+
+
 # --- a stage's steps as a graph -------------------------------------------------------------------
 
 
@@ -118,6 +137,8 @@ class _Graph:
         """Per step, the ends of the lanes beside its own: they wait for it."""
         self.partners: dict[str, list[Any]] = {}
         """Per step, the items that may still be open beside it."""
+        self.stops: set[str] = set()
+        """The steps in a for-each that may stop before its last item (`until`)."""
         self.never: set[Guard] | None = None
         """The guards no case passes; None until they are worked out."""
         self.sets = sets
@@ -167,6 +188,8 @@ class _Graph:
                     self.guards[guard] = [(empty, True)], _Place(here, given)
                 self._edge(here, after, guard)  # a list with no item
                 self._edge(end, after)
+                if it.until is not None:
+                    self.stops |= {x.id for x in _walk(it.steps)}
                 more = partners if it.order == "sequential" else [*partners, *it.steps]
                 self._build(it.steps, end, [], beside, more, shared=True)
             else:
@@ -281,8 +304,10 @@ class _Graph:
             guard = ("route", t.id, "otherwise" if oid is None else f"{oid}:otherwise")
             self.guards[guard] = failed, _Place(do, given)
             self._edge(do, after if to is None else self._to(to), guard)
-        if t.sla is not None and t.sla.on_breach is not None:
-            self._edge(do, CLOSE)
+        late = t.sla.on_breach if t.sla else None
+        if late is not None and late.do != "outcome":  # that one's way is its button's
+            to = self._straight(late.to) if late.to else END if late.do == "end_stage" else CLOSE
+            self._edge(do, to)
         if t.approval is None:
             return
         self._edge(appr, ms)
@@ -299,8 +324,8 @@ class _Graph:
             to = self._straight(on.to) if isinstance(on, RejectTo) else CLOSE
             self._edge(appr, END if on == "end_stage" else to, ("judged", t.id))
         breach = t.approval.sla.on_breach if t.approval.sla else None
-        if breach is not None and breach.do == "close_case":
-            self._edge(appr, CLOSE)
+        if breach is not None and breach.do in ("end_stage", "reject_case", "close_case"):
+            self._edge(appr, END if breach.do == "end_stage" else CLOSE)
 
     def reach(
         self,
@@ -425,6 +450,8 @@ class _Reach:
         } | {f.key for f in wf.flows if f.schedule is not None}
         self.runs: dict[int, tuple[bool, bool]] = {}
         """Per stage (by identity), whether it can run and whether it can be skipped."""
+        self.own: dict[int, Mapping[str, Stage | SubflowUse]] = {}
+        """Per entry (by identity), its flow's (or sub-flow's) entries by key."""
         self.units: list[_Unit] = []
         self.by_stage: dict[int, _Unit] = {}
         for fi, flow in enumerate(wf.flows):
@@ -465,6 +492,7 @@ class _Reach:
         early: set[str],
     ) -> None:
         own = {s.key: s for s in entries}
+        self.own |= {id(s): own for s in entries}
         for si, st in enumerate(entries):
             if not isinstance(st, Stage):
                 continue
@@ -640,7 +668,31 @@ class _Reach:
             and ("appr", t.id) in seen
             and ("judged", t.id) not in (u.graph.never or ())
             for t in u.graph.steps.values()
+        ) or any(  # issue 516
+            b.do == "end_stage" and ("appr" if at.startswith("approval") else "do", t.id) in seen
+            for t in u.graph.steps.values()
+            for at, b in breaches(t)
         )
+
+    def _skipped(self, stage: Stage) -> bool:
+        """Whether its `run_if` can skip the stage."""
+        return skips_unruled(stage) and self._run(self.by_stage[id(stage)])[1]
+
+    def left_out(self, entry: Stage | SubflowUse) -> bool:
+        """Whether a trigger that fails can skip the entry (issue 546)."""
+        return entry.if_not_met == "skip" and any(self.fails(entry, a) for a in entry.after)
+
+    def fails(self, entry: Stage | SubflowUse, a: str | StageRef | StepRef) -> bool:
+        """Whether trigger `a` of `entry` can be out of reach for good (issue 546): its step, or
+        its stage, can be skipped or rejected."""
+        source = self.own[id(entry)].get(after_key(a))
+        if source is None or (not isinstance(a, str) and a.needs == "ended"):
+            return False
+        if isinstance(source, SubflowUse):
+            return self.left_out(source)
+        if isinstance(a, StepRef):
+            return self._misses(source, a)
+        return self._skipped(source) or self.left_out(source) or self._ends(source)
 
     def _undone(self, u: _Unit) -> bool:
         """Whether the stage's cleanup can run: the case is closed or withdrawn once the stage
@@ -650,6 +702,10 @@ class _Reach:
         for s in flow.stages:
             if s is u.stage or any(s is b for b in u.before):
                 continue
+            if isinstance(s.if_not_met, NotMetReject) and s.after:
+                ruled = isinstance(s, Stage) and self._run(self.by_stage[id(s)])[1]
+                if ruled or any(self.fails(s, a) for a in s.after):
+                    return True
             stages = self.wf.subflows[s.use].stages if isinstance(s, SubflowUse) else [s]
             for x in stages:
                 other = self.by_stage[id(x)]
@@ -707,8 +763,14 @@ class _Reach:
     def _misses(self, stage: Stage, ref: StepRef) -> bool:
         """Whether the stage can end (or be skipped) without the step going its normal way on."""
         u = self.by_stage[id(stage)]
-        runs, skips = self._run(u)
-        if skips or any(w.then.end_stage for w in stage.watch):
+        runs, _ = self._run(u)
+        if (
+            self._skipped(stage)
+            or self.left_out(stage)
+            or any(w.then.end_stage for w in stage.watch)
+        ):
+            return True
+        if ref.step in u.graph.stops:
             return True
         step = u.graph.steps.get(ref.step)
         if not runs or step is None:
@@ -774,10 +836,18 @@ class _Reach:
                 return True  # a route reads what its own step filled
         for stage in u.before:
             other = self.by_stage[id(stage)]
-            if stage.run_if is not None or any(w.then.exits for w in stage.watch):
+            if stage.run_if is not None or stage.if_not_met == "skip":
+                continue
+            if any(w.then.exits for w in stage.watch):
                 continue
             if any(does(s) and other.graph.surely(k, END) for k, s in other.graph.steps.items()):
                 return True
+        for ref in sure_steps(u.stage):  # issue 483: what came before a step it waits for
+            source = self.own[id(u.stage)].get(ref.stage)
+            if isinstance(source, Stage):
+                g = self.by_stage[id(source)].graph
+                if any(does(s) and g.surely(k, ("ms", ref.step)) for k, s in g.steps.items()):
+                    return True
         return False
 
     def _filled(self, u: _Unit, graph: _Graph | None, key: str, node: Node) -> bool:
@@ -786,9 +856,12 @@ class _Reach:
             return False
         if all(key in self.sets.form(f.start.form) for f in u.users):
             return True
-        return self._did(
-            u, graph, node, lambda s: isinstance(s, Task) and key in self.sets.form(s.form)
-        )
+
+        def fills(s: Any) -> bool:  # not a step its deadline may answer without its form (516)
+            answered = isinstance(s, Task) and any(b.do == "outcome" for _, b in breaches(s))
+            return isinstance(s, Task) and key in self.sets.form(s.form) and not answered
+
+        return self._did(u, graph, node, fills)
 
     def _outcomes(self, u: _Unit, graph: _Graph | None, task: str, node: Node) -> list[Any]:
         """What `task`'s outcome can be at `node`: the buttons that lead there; None: not done."""
@@ -799,7 +872,7 @@ class _Reach:
             unit = next(x for x in self.units if task in x.graph.steps)
             where, node = unit.graph, END
             if not any(unit.stage is b for b in u.before):  # beside this one: whatever it was
-                return [None, *(o.id for o in unit.graph.steps[task].outcomes)]
+                return [*out, *(o.id for o in unit.graph.steps[task].outcomes)]
         step = where.steps[task]
         if isinstance(step, StartCaseStep):
             return [*out, "completed", "rejected", "withdrawn"]
@@ -815,7 +888,8 @@ class _Reach:
         stage = next((s for s in u.before if s.key == key), None)
         if stage is None:  # it may still run, or be a sub-flow's
             return [None, "completed", "rejected", "skipped"]
-        runs, skips = self._run(self.by_stage[id(stage)])
+        runs, _ = self._run(self.by_stage[id(stage)])
+        skips = self._skipped(stage) or self.left_out(stage)
         rejected = ["rejected"] if self._ends(stage) else []
         return [*(["completed"] if runs else []), *rejected, *(["skipped"] if skips else [])]
 
@@ -885,8 +959,8 @@ def ancestors_ended(
             continue
         seen.add(k)
         for a in own[k].after:
-            if isinstance(a, str) and a in own:
-                out.add(a)
+            if not isinstance(a, StepRef) and after_key(a) in own:
+                out.add(after_key(a))
             todo.append(after_key(a))
     return out
 

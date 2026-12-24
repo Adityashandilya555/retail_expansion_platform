@@ -103,6 +103,7 @@ RULES: dict[str, Rule] = {
     # what Release to client asks besides (issue 542, `zm_api.ready`)
     "not_published": Rule(8, "Nothing published", "release", passable=False, release_only=True),
     "rehearsal_case": Rule(8, "No full case run in rehearsal", "release", release_only=True),
+    "step_nobody": Rule(8, "Open steps nobody can act on", release_only=True),
     "draft_unpublished": Rule(9, "Changes not published", "release", release_only=True),
     "draft_settings": Rule(9, "Changes that make no new version", release_only=True),
     # real people are invited only after Release, so it names who is missing
@@ -817,8 +818,8 @@ def reaches_nobody(
     # but those that clean up after a stage
     flow["start"]["form"] = "zm_started"
     flow["stages"] = [
-        {**{k: s["key"] for k in ("key", "name", "department")}, "after": s.get("after", [])}
-        | {"tasks": [], "cleanup": s.get("cleanup", [])}
+        {**{k: s["key"] for k in ("key", "name", "department")}, "tasks": []}
+        | {k: s[k] for k in ("after", "if_not_met", "cleanup") if k in s}
         if s["key"] in done
         else s
         for s in flow["stages"]

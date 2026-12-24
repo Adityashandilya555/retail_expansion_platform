@@ -692,6 +692,7 @@ MS = {"stage": "legal", "step": "sign_loi", "outcome": "signed"}
 def flow(fitout_after: list[Any]) -> dict[str, Any]:
     legal_tasks = [{"id": "sign_loi", "name": "Sign LOI"}, {"id": "register", "name": "Register"}]
     return {
+        "schema_version": 9,
         "flows": [
             {
                 "key": "f",
@@ -701,7 +702,7 @@ def flow(fitout_after: list[Any]) -> dict[str, Any]:
                     {"key": "fitout", "name": "Fit-out", "after": fitout_after, "tasks": []},
                 ],
             }
-        ]
+        ],
     }
 
 
@@ -736,7 +737,7 @@ def test_the_preview_names_the_stages_it_opens_and_what_they_wait_for() -> None:
     assert migration.gate_notes(new, "f", waiting) == [
         "Fit-out opens on the move: it starts once Design, Legal's Sign LOI (signed) are done"
     ]
-    ready = migration.Gates(["fitout"], {"zm_ms_sign_loi__signed": "true"}, {"fitout": []})
+    ready = migration.Gates(["fitout"], {"zm_ok_sign_loi__signed": "true"}, {"fitout": []})
     assert migration.gate_notes(new, "f", ready) == ["Fit-out opens on the move: it starts at once"]
 
 
@@ -780,7 +781,7 @@ def test_a_milestone_passed_before_the_move_is_marked(
     acts: list[dict[str, Any]], outcome: str, earned: bool
 ) -> None:
     found = asyncio.run(migration.passed(History(acts, outcome), "T-1", "k", [MS]))  # type: ignore[arg-type]
-    assert found == ({"zm_ms_sign_loi__signed": "true"} if earned else {})
+    assert found == ({"zm_ok_sign_loi__signed": "true"} if earned else {})
 
 
 @pytest.mark.parametrize(("approval", "earned"), [("approve", True), ("reject", False)])
@@ -789,4 +790,99 @@ def test_a_milestone_needs_its_chain_to_have_approved(approval: str, earned: boo
     rejected chain ended the stage, its steps all done, and earns none."""
     chain = [DONE, {"activityId": "sign_loi__appr_1", "endTime": "t", "canceled": False}]
     found = asyncio.run(migration.passed(History(chain, "signed", approval), "T-1", "k", [MS]))  # type: ignore[arg-type]
-    assert found == ({"zm_ms_sign_loi__signed": "true"} if earned else {})
+    assert found == ({"zm_ok_sign_loi__signed": "true"} if earned else {})
+
+
+# --- issue 546: what a stage does when its trigger failed -------------------------------------
+
+
+def test_the_preview_says_what_a_failed_trigger_does() -> None:
+    new = flow(["design", MS])
+    stage = new["flows"][0]["stages"][2]
+    failed = migration.Gates(["fitout"], {}, {"fitout": []}, {"fitout": [MS]})
+    said = {}
+    for how in ("skip", "wait", None, {"reason": "No LOI"}):
+        stage["if_not_met"] = how
+        [said[str(how)]] = migration.gate_notes(new, "f", failed)
+    why = "Legal's Sign LOI (signed) can't succeed any more: "
+    assert list(said.values()) == [
+        why + "Fit-out will be skipped",
+        why + "Fit-out will wait until someone starts it",
+        why + "Fit-out will wait until someone starts it",
+        why + "the move rejects the case",
+    ]
+    stage["if_not_met"] = "start"
+    assert migration.gate_notes(new, "f", failed) == [
+        "Fit-out opens on the move: it starts at once"
+    ]
+
+
+def test_a_gate_both_releases_have_still_gets_the_mark_of_a_new_step() -> None:
+    old, new = flow([MS]), flow([MS, {"stage": "legal", "step": "register"}])
+    row = lambda w: SimpleNamespace(workflow=w)  # noqa: E731
+    assert migration.new_triggers(row(old), row(old), "f") == {}  # type: ignore[arg-type]
+    assert list(migration.new_triggers(row(old), row(new), "f")) == ["fitout"]  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("did", "ended", "earned"), [(2, True, True), (1, True, False), (2, False, False)]
+)
+def test_a_step_in_a_for_each_earns_its_mark_once_every_item_did_it(
+    did: int, ended: bool, earned: bool
+) -> None:
+    """One of `ended`, as before v9, by any item."""
+
+    class Loop(History):
+        async def history_activities(self, instance_id, kind):  # noqa: ANN001, ANN201
+            if instance_id != "lg":
+                return []
+            end = "t" if ended else None
+            return {
+                "multiInstanceBody": [{"activityId": "each#multiInstanceBody", "endTime": end}],
+                "subProcess": [{"id": f"i{n}", "activityId": "each"} for n in range(2)],
+            }.get(kind, [DONE | {"parentActivityInstanceId": f"i{n}"} for n in range(did)])
+
+    found = asyncio.run(
+        migration.passed(Loop([]), "T-1", "k", [MS], {"sign_loi": "each"})  # type: ignore[arg-type]
+    )
+    assert bool(found) is earned
+    old = MS | {"needs": "ended"}
+    found = asyncio.run(
+        migration.passed(Loop([]), "T-1", "k", [old], {"sign_loi": "each"})  # type: ignore[arg-type]
+    )
+    assert found == {"zm_ms_sign_loi__signed": "true"}
+
+
+@pytest.mark.parametrize(
+    ("after", "how", "changed"),
+    [
+        ([MS], "wait", False),  # what none means
+        ([MS], "skip", True),
+        ([MS], {"reason": "No LOI"}, True),
+        ([MS | {"needs": "ended"}], None, True),
+        ([MS, "design"], None, True),
+    ],
+)
+def test_a_gate_whose_condition_changed_is_read_again(after: Any, how: Any, changed: bool) -> None:
+    rows = []
+    for a, h in (([MS], None), (after, how)):
+        workflow = flow(a) | {"schema_version": 9}
+        workflow["flows"][0]["stages"][2]["if_not_met"] = h
+        rows.append(SimpleNamespace(workflow=workflow))
+    assert bool(migration.new_triggers(rows[0], rows[1], "f")) is changed  # type: ignore[arg-type]
+
+
+def test_a_release_before_v9_and_its_upgrade_have_the_same_gates() -> None:
+    old = flow([MS]) | {"schema_version": 8}
+    new = flow([MS | {"needs": "ended"}]) | {"schema_version": 9}
+    rows = [SimpleNamespace(workflow=w) for w in (old, new)]
+    assert migration.new_triggers(rows[0], rows[1], "f") == {}  # type: ignore[arg-type]
+
+
+def test_the_preview_tells_of_a_gate_the_case_waits_at_already() -> None:
+    new = flow(["design", MS])
+    new["flows"][0]["stages"][2]["if_not_met"] = {"reason": "No LOI"}
+    failed = migration.Gates([], {}, {}, {"fitout": [MS]})
+    assert migration.gate_notes(new, "f", failed) == [
+        "Legal's Sign LOI (signed) can't succeed any more: the move rejects the case"
+    ]

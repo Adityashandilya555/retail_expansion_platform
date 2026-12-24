@@ -1,10 +1,10 @@
 /* Generated from workflow.schema.json by json-schema-to-typescript. Do not edit: run `uv run zm-schema export && pnpm --filter @zm/schema gen`. */
 
 /**
- * One client's `workflow.json` (the class keeps its v1 name; documents are schema v7).
+ * One client's `workflow.json` (the class keeps its v1 name; documents are schema v9).
  */
 export interface WorkflowV1 {
-  schema_version: 8;
+  schema_version: 9;
   org: Org;
   /**
    * @minItems 1
@@ -577,7 +577,8 @@ export interface Flow {
   controls?: FlowControls | null;
   /**
    * Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
-   * app, approved and rejected to the initiator by email, escalated to its targets in the app; a
+   * app, approved and rejected to the initiator by email, and so is a deadline that rejected the
+   * case or pressed a button that ends it (issue 516), escalated to its targets in the app; a
    * step taken, released or reassigned to whoever held it, help asked and answered to the other
    * person, in the app: issue 500); `[]`: nobody. The case's history records them either way.
    */
@@ -738,10 +739,21 @@ export interface Stage {
     | null;
   department: string;
   /**
-   * Stage keys of the same flow that must finish first; several = parallel join. A `StepRef`
-   * (#409) waits only for one step of that stage.
+   * What must happen first, all of it. A stage key: that stage of the same flow completed
+   * (`{stage, needs: ended}`: it is over, however it went). A `StepRef` (#409) waits only for one
+   * step of that stage.
    */
-  after?: (string | StepRef)[];
+  after?: (string | StageRef | StepRef)[];
+  /**
+   * What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was
+   * skipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is
+   * over or its trigger met; the stages after it follow their own triggers. `start`: it starts
+   * anyway. `wait`: it waits, on Needs attention, until someone starts it or the trigger is met
+   * after all. `{reason, sets_status}`: the case is rejected. Required when a trigger can fail.
+   * A `run_if` that doesn't hold once the triggers are met counts as not met too (issue 483); only
+   * with `start` it skips the stage, as without an `if_not_met`.
+   */
+  if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
   /**
    * Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none.
    */
@@ -752,7 +764,8 @@ export interface Stage {
   sla_days?: number | null;
   /**
    * The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its
-   * successors go on. Null: always.
+   * successors go on, unless `if_not_met` says to wait or to reject the case. It reads what the
+   * steps in `after` filled and decided. Null: always.
    */
   run_if?:
     | (
@@ -786,15 +799,45 @@ export interface Stage {
   cleanup?: Task[];
 }
 /**
+ * A whole stage in another's `after`, saying what it needs (issue 546); its bare key is the
+ * same as `needs: success`.
+ */
+export interface StageRef {
+  stage: string;
+  /**
+   * `success`: the stage completed. `ended`: it is over, however it went (completed, rejected
+   * or skipped).
+   */
+  needs?: "success" | "ended";
+}
+/**
  * A milestone (#409): a step of another stage of the flow, in a stage's `after`. The stage
  * starts once the step has gone its normal way on (its approval chain passed); with `outcome`,
- * only when that outcome was chosen. Or once the step's stage has ended or was skipped: a
- * skipped, rejected or closed step doesn't hold the stage up for good.
+ * only when that outcome was chosen. A step in a for-each: once every item's has. When that can
+ * no longer happen, the waiting stage's `if_not_met` says what does (issue 546).
  */
 export interface StepRef {
   stage: string;
   step: string;
   outcome?: string | null;
+  /**
+   * `ended`: the stage also starts once the step's stage is over without it: a skipped or
+   * rejected step holds nothing up.
+   */
+  needs?: "success" | "ended";
+}
+/**
+ * Reject the case when a trigger can no longer be met (issue 546).
+ */
+export interface NotMetReject {
+  /**
+   * Why, as the case's people read it, e.g. "Legal didn't clear the title".
+   */
+  reason: string;
+  /**
+   * A key of the flow's `statuses` the case then shows.
+   */
+  sets_status?: string | null;
 }
 export interface Task {
   id: string;
@@ -805,6 +848,12 @@ export interface Task {
    * Read-only fields from earlier steps shown on this task.
    */
   show?: string[];
+  /**
+   * Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage
+   * still running beside (issue 483): each reads "Not filled yet" until it is. Without this,
+   * `show` takes only fields filled before.
+   */
+  show_unfilled?: string[];
   outcomes?: Outcome[];
   approval?: Approval | null;
   skip_if?:
@@ -1069,13 +1118,19 @@ export interface Escalation {
   /**
    * `next_level`: the level above the performer's (each chain link's, for an approval).
    * `holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by
-   * the worker.
+   * the worker. `performer` (issue 516), with `notify` only: whoever holds the task, else those it
+   * is offered to.
    */
-  to: "next_level" | "initiator" | "holders_manager" | DeptLevel | RolePerformer | FieldPerformer;
+  to: "next_level" | "initiator" | "holders_manager" | "performer" | DeptLevel | RolePerformer | FieldPerformer;
   /**
-   * `add`: the target may also do the task. `reassign`: only the target may.
+   * `add`: the target may also do the task. `reassign`: only the target may. `notify` (issue
+   * 516): the target is told, once, and the step stays as it is.
    */
-  action?: "add" | "reassign";
+  action?: "add" | "reassign" | "notify";
+  /**
+   * With `notify`: how the target is told; unset: `in_app`.
+   */
+  channel?: ("email" | "in_app") | null;
 }
 export interface FieldPerformer {
   /**
@@ -1083,6 +1138,9 @@ export interface FieldPerformer {
    */
   from_field: string;
 }
+/**
+ * What ends the step when it is late (`escalate` holds what happens to it before that).
+ */
 export interface Breach {
   /**
    * How long after `from`; `PT0S`: right then.
@@ -1097,9 +1155,28 @@ export interface Breach {
    */
   from?: "due" | "created";
   /**
-   * On a task only `close_case`; on an approval, the outcome it takes.
+   * `approve`, `reject`: an approval's own outcomes. `send_back`: an approval's, or a task's to
+   * an earlier step (`to`). `outcome`: a task's button (`outcome`) is taken, with its routes.
+   * `end_stage`: ends the stage with the result `rejected`. `reject_case`, `close_case`: ends the
+   * case as rejected or closed.
    */
-  do: "approve" | "reject" | "send_back" | "close_case";
+  do: "approve" | "reject" | "send_back" | "outcome" | "end_stage" | "reject_case" | "close_case";
+  /**
+   * A task's `send_back`: the earlier task of the stage it goes back to, past its skip rule.
+   */
+  to?: string | null;
+  /**
+   * `outcome`: the id of one of the task's `outcomes`.
+   */
+  outcome?: string | null;
+  /**
+   * Why, as the case's header and history show it, e.g. "No reply in 30 days".
+   */
+  reason?: string | null;
+  /**
+   * A key of the flow's `statuses`, set once this has happened; wins over the button's.
+   */
+  sets_status?: string | null;
 }
 /**
  * Each a key of the flow's `statuses` (#231).
@@ -1437,7 +1514,7 @@ export interface WatchThen {
   end_stage?: true | null;
 }
 export interface WatchNotice {
-  to: "performer" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
+  to: "performer" | "initiator" | "holders_manager" | DeptLevel | RolePerformer | FieldPerformer;
   channel: "email" | "in_app";
 }
 export interface SubflowUse {
@@ -1450,9 +1527,13 @@ export interface SubflowUse {
    */
   key: string;
   /**
-   * Stage keys of the flow that must finish before the sub-flow starts.
+   * The stages of the flow that must complete before the sub-flow starts; as a stage's.
    */
-  after?: string[];
+  after?: (string | StageRef)[];
+  /**
+   * As a stage's.
+   */
+  if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
 }
 /**
  * Who may see, take, reassign and release a step that isn't theirs (issues 232 and 501).
@@ -1633,6 +1714,13 @@ export interface HoldControl {
     LevelPerformer1 | RolePerformer | InitiatorPerformer,
     ...(LevelPerformer1 | RolePerformer | InitiatorPerformer)[]
   ];
+  /**
+   * The case's deadlines while it is held (issue 521). `pause`: on resume its open due dates
+   * and timers move by the time held, and days in stage leave it out; a due date read from a date
+   * field is a real date, so it stays. `keep_running`: nothing moves, and whatever fell due
+   * meanwhile happens on resume.
+   */
+  clock?: "pause" | "keep_running";
 }
 export interface CloseControl {
   /**
@@ -1740,7 +1828,7 @@ export interface DeleteControl {
 }
 export interface NotifyRule {
   on: string;
-  to: "performer" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
+  to: "performer" | "initiator" | "holders_manager" | DeptLevel | RolePerformer | FieldPerformer;
   channel: "email" | "in_app";
 }
 /**
@@ -1774,6 +1862,12 @@ export interface Task1 {
    * Read-only fields from earlier steps shown on this task.
    */
   show?: string[];
+  /**
+   * Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage
+   * still running beside (issue 483): each reads "Not filled yet" until it is. Without this,
+   * `show` takes only fields filled before.
+   */
+  show_unfilled?: string[];
   outcomes?: Outcome[];
   approval?: Approval | null;
   skip_if?:

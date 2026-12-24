@@ -2,12 +2,13 @@
 sets a flag on the case's main instance, and the stage's own gate waits for it."""
 
 from html import unescape
+from typing import Any
 
 import pytest
 
 from zm_compiler import compile
 
-from .conftest import TWO_STAGE, doc, milestones
+from .conftest import TWO_STAGE, doc, handed_over, milestones, triggers
 
 MAIN = "zm_t__store_launch.bpmn"
 LEGAL = "zm_t__store_launch__legal.bpmn"
@@ -62,3 +63,139 @@ def test_the_stages_beside_the_milestone_drop_its_stale_marks(outcome: str | Non
     # Fit-out runs beside Legal: it drops Legal's marks as it ends (#394's stale copies)
     xml = compile(doc(milestones(outcome)), "t").bpmn["zm_t__store_launch__fitout.bpmn"].decode()
     assert "removeVariable('m_legal')" in unescape(xml)
+
+
+# --- #546: a stage starts when its triggers succeed ----------------------------------------------
+
+
+def _is(name: str, value: str) -> str:
+    return f"execution.getVariable('{name}') == '{value}'"
+
+
+A1, A2 = (f"({_is(f'zm_ok_{x}', 'true')})" for x in ("a1", "a2"))
+OVER = "m_a == 'done' || m_a == 'skipped'"
+
+
+def main_of(data: dict[str, Any]) -> str:
+    return unescape(compile(doc(data), "t").bpmn[MAIN].decode())
+
+
+def test_a_trigger_needs_its_steps_own_mark() -> None:
+    """The step's stage ending opens nothing: only the marks do, or someone by hand."""
+    xml = main_of(triggers("wait"))
+    assert f"${{{_is('zm_go_b', 'true')} || ({A1} && {A2})}}" in xml
+    assert 'sourceRef="after_b" targetRef="call_b"' in xml
+
+
+@pytest.mark.parametrize("how", ["skip", "start"])
+def test_a_skip_or_a_start_is_decided_once_every_trigger_is_settled(how: str) -> None:
+    xml = main_of(triggers(how))
+    settled = " && ".join(f"({_is(f'zm_ok_{x}', 'true')} || {OVER})" for x in ("a1", "a2"))
+    assert f"${{{settled}}}" in xml
+    assert ('sourceRef="met_b" targetRef="call_b"><bpmn:conditionExpression' in xml) is (
+        how == "skip"
+    )
+    assert (f"${{{A1} && {A2}}}" in xml) is (how == "skip")
+    assert ('sourceRef="met_b" targetRef="skip_b"' in xml) is (how == "skip")
+    assert ("setVariable('m_b', 'skipped')" in xml) is (how == "skip")
+
+
+def test_a_reject_is_decided_by_the_first_trigger_that_fails() -> None:
+    xml = main_of(triggers({"reason": "No title"}))
+    over = f"({_is('m_a', 'done')} || {_is('m_a', 'skipped')})"
+    assert f"${{({A1} && {A2}) || ({over} && !{A1}) || ({over} && !{A2})}}" in xml
+    assert 'id="unmet_b"' in xml and 'sourceRef="met_b" targetRef="unmet_b"' in xml
+    assert "setVariable('case_status', 'rejected:b')" in xml
+
+
+def test_a_whole_stage_must_complete_not_be_rejected() -> None:
+    data = triggers("skip")
+    data["flows"][0]["stages"][2] |= {"after": ["b"], "if_not_met": "start"}
+    xml = main_of(data)
+    assert "(m_b == 'done' || m_b == 'skipped')" in xml  # started anyway once B is settled
+    data["flows"][0]["stages"][2]["if_not_met"] = "skip"
+    met = f"({_is('m_b', 'done')} && !({_is('b_result', 'rejected')}))"
+    assert f"${{{met}}}" in main_of(data)
+
+
+def test_a_draft_that_answers_nothing_has_no_gate_or_counter() -> None:
+    for xml in compile(doc(TWO_STAGE), "t").bpmn.values():
+        assert b"zm_gate" not in xml and b"met_" not in xml
+
+
+def test_a_v8_draft_compiles_as_it_did() -> None:
+    """Its triggers are still met by their stage's end, and nothing asks what a failure does."""
+    old = milestones()
+    old["schema_version"] = 8
+    fitout = old["flows"][0]["stages"][3]
+    fitout["after"] = ["design", {"stage": "legal", "step": "sign_loi"}]
+    xml = main_of(old)
+    ms = _is("zm_ms_sign_loi", "true")
+    assert f"({ms} || m_legal == 'done' || m_legal == 'skipped')" in xml
+    assert "met_fitout" not in xml and 'sourceRef="after_fitout" targetRef="call_fitout"' in xml
+
+
+def test_a_step_in_a_for_each_is_marked_by_its_last_item() -> None:
+    xml = unescape(compile(doc(triggers("skip", each=True)), "t").bpmn[
+        "zm_t__store_launch__a.bpmn"].decode())  # fmt: skip
+    assert "loopCounter == 0 ? execution.setVariable('zm_ok_a1__items', 0) : null" in xml
+    assert "execution.getVariable('zm_ok_a1__items') == nrOfInstances ? " in xml
+
+
+def test_an_older_trigger_in_a_for_each_is_marked_by_its_first_item() -> None:
+    """As before v9: only a trigger that needs success counts the items, and each has its mark."""
+    old = triggers(each=True)
+    old["schema_version"] = 8
+    legal = "zm_t__store_launch__a.bpmn"
+    old["flows"][0]["stages"][2]["after"] = ["b"]
+    xml = unescape(compile(doc(old), "t").bpmn[legal].decode())
+    assert "'zm_ms_a1', 'true')}" in xml and "__items" not in xml and "zm_ok_" not in xml
+    both = triggers("wait", each=True)
+    both["flows"][0]["stages"][2]["after"] = [{"stage": "a", "step": "a1", "needs": "ended"}]
+    xml = unescape(compile(doc(both), "t").bpmn[legal].decode())
+    assert "'zm_ms_a1', 'true')}" in xml and "zm_ms_a1__items" not in xml
+    assert "getVariable('zm_ok_a1__items') == nrOfInstances ? " in xml
+
+
+# --- issue 483: what a trigger's step filled ------------------------------------------------------
+
+A = "zm_t__store_launch__a.bpmn"
+
+
+def test_a_trigger_hands_over_its_values_before_its_mark() -> None:
+    xml = unescape(compile(doc(handed_over()), "t").bpmn[A].decode())
+    ms = xml[xml.index('id="a1__ms"') :].split("</bpmn:intermediateThrowEvent>")[0]
+    given = [n for n in ("score", "owner", "a1_outcome") if f"'{n}', execution.getVariable" in ms]
+    assert given == ["score", "owner", "a1_outcome"]
+    assert max(ms.index(f"'{n}', exec") for n in given) < ms.index("'zm_ok_a1', 'true'")
+
+
+def test_a_trigger_doesnt_hand_over_what_a_step_beside_or_a_for_each_fills() -> None:
+    data = handed_over()
+    lanes = data["flows"][0]["stages"][0]["tasks"][0]["lanes"]
+    lanes[0][0] |= {"form": None}
+    lanes[2][0] |= {"form": "a1"}  # A3 fills them, beside A1
+    b = data["flows"][0]["stages"][1]
+    del b["run_if"]
+    b["tasks"] = b["tasks"][1:]
+    data["flows"][0]["stages"][2] |= {
+        "after": ["a"],
+        "run_if": {"field": "score", "op": "gt", "value": 50},
+        "if_not_met": "skip",
+    }
+    xml = unescape(compile(doc(data), "t").bpmn[A].decode())
+    assert "'a1_outcome', execution.getVariable" in xml
+    assert "'score', execution.getVariable" not in xml
+
+
+def test_a_step_says_which_of_its_shown_fields_may_not_be_filled_yet() -> None:
+    data = handed_over()
+    data["fields"]["note"] = {"type": "text", "label": "Note"}
+    rows = [[{"field": "note"}]]
+    data["forms"]["a3"] = {"sections": [{"key": "s", "title": "A3", "rows": rows}]}
+    data["flows"][0]["stages"][0]["tasks"][0]["lanes"][2][0] |= {"form": "a3"}
+    b1 = data["flows"][0]["stages"][1]["tasks"][0]
+    b1 |= {"show": ["score", "note"], "show_unfilled": ["note"]}
+    schema = compile(doc(data), "t").forms["b1"].schema
+    assert schema["x-zm-show"] == ["score", "note"]
+    assert schema["x-zm-show-unfilled"] == ["note"]

@@ -185,6 +185,9 @@ def test_explain_reads_run_if_and_on_reject() -> None:
     text = sandbox.explain(wf, "f")
     assert "then approved by: BD L1; a reject ends only this stage" in text
     assert "Stage Finance (BD), after kyc, only if stage kyc was completed (else skipped):" in text
+    late = copy.deepcopy(wf)  # issue 483: a rule that doesn't hold follows if_not_met
+    late["flows"][0]["stages"][1]["if_not_met"] = "wait"
+    assert "was completed (else skipped)" not in sandbox.explain(late, "f")
     approval["on_reject"] = {"to": "k"}
     assert "; a reject sends it back to Check" in sandbox.explain(wf, "f")  # named
     # issue 218: an N-of-M step; a stored draft may lack its count (no KeyError)
@@ -853,7 +856,9 @@ def test_explain_reads_waits_and_case_controls() -> None:
     assert "- Contract starts: waits until Start date" in text
     assert "- Cooling off: waits for P2D" in text
     assert "A case may be withdrawn by " in text and " with a reason." in text
-    assert "A case may be put on hold and resumed by BD L1." in text
+    assert "A case may be put on hold and resumed by BD L1; its deadlines wait meanwhile." in text
+    wf["flows"][0]["controls"]["hold"]["clock"] = "keep_running"  # type: ignore[index]
+    assert "by BD L1; its deadlines keep running meanwhile." in sandbox.explain(wf, "f")
 
 
 def test_explain_reads_a_wait_for_an_event() -> None:
@@ -1133,7 +1138,7 @@ def eventful(**wait: Any) -> dict[str, Any]:
     levels = [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Sup"}]
     rows = lambda *f: [[{"field": x}] for x in f]  # noqa: E731
     return {
-        "schema_version": 8,
+        "schema_version": 9,
         "org": {
             "departments": [
                 {"key": "bd", "name": "BD", "levels": levels},
@@ -1362,6 +1367,7 @@ def test_the_ways_read_back_name_the_gateway_and_the_flow_out_of_it() -> None:
         # both at once: which of the two let it start can't be told
         ([{"m_b": "in progress", "flag": "true", "m_a": "done"}], None),
         ([{"m_b": None, "flag": "true", "m_a": "in progress"}], None),  # waits for more
+        ([{"m_b": None, "flag": None, "m_a": "done"}], "not_met"),  # issue 546: waits for someone
     ],
 )
 def test_a_trigger_is_read_as_its_stage_starts(seen: list[dict], want: str | None) -> None:

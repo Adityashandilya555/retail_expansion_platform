@@ -351,6 +351,7 @@ def test_a_failed_read_refuses_release_and_only_warns_a_reader(
     monkeypatch.setattr(ready.releases, "published_fields", none)
     monkeypatch.setattr(ready, "real_people", none)
     monkeypatch.setattr(ready.outbox, "missing_settings", none)
+    monkeypatch.setattr(ready.unreachable, "causes", none)
     ctx: Any = SimpleNamespace(client=SimpleNamespace(slug="qsr"), operaton=Engine(None))
     draft = template()
     live = released(draft)
@@ -363,6 +364,32 @@ def test_a_failed_read_refuses_release_and_only_warns_a_reader(
     with pytest.raises(OperatonError):
         go(strict=True)
     assert go(strict=False) == ["rehearsal_case", "email_unchecked"]
+
+
+def test_open_steps_nobody_can_act_on_are_told_by_cause(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 530."""
+    steps = [SimpleNamespace(step=s) for s in ("Audit", "Fill terms", "Audit")]
+    cause = SimpleNamespace(label="Nobody is named", steps=steps, sites=2)
+
+    async def causes(_: Any) -> list[Any]:
+        return [cause]
+
+    async def down(_: Any) -> list[Any]:
+        raise OperatonError("tasks", None, None)
+
+    ctx: Any = None
+    monkeypatch.setattr(ready.unreachable, "causes", causes)
+    [gap] = asyncio.run(ready._nobody(ctx, strict=True))
+    assert (gap.rule, gap.phase) == ("step_nobody", 8)
+    said = (
+        'Nobody is named: nobody can act on 3 open steps of 2 cases, "Audit" (2), "Fill terms" (1)'
+    )
+    assert gap.message.startswith(said)
+    monkeypatch.setattr(ready.unreachable, "causes", down)
+    [gap] = asyncio.run(ready._nobody(ctx, strict=False))
+    assert "didn't answer" in gap.message
+    with pytest.raises(OperatonError):
+        asyncio.run(ready._nobody(ctx, strict=True))
 
 
 def test_email_names_what_the_worker_lacks_and_is_never_said_to_work() -> None:

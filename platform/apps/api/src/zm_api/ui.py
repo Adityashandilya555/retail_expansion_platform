@@ -26,7 +26,7 @@ from zm_api.tasks_routes import FormOut
 from zm_schema import WorkflowV1, audience, flat_stage_models, flat_stages, group_id
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.locale import flow_icon, locale_of, plural_label, timezone_of
-from zm_schema.models import Apps, NavItem, Page, after_keys
+from zm_schema.models import Apps, NavItem, Page, after_keys, after_step
 from zm_schema.semantics import stage_tasks
 from zm_schema.uniques import rules_for
 from zm_schema.versioning import upgrade
@@ -237,10 +237,12 @@ def ui_stages(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[UiSt
 
     out = []
     for s in flat:
-        refs = [a for a in s.get("after", []) if not isinstance(a, str)]
+        waits: dict[str, list[str]] = {}  # each stage a step of it is waited for: those steps
+        for a in filter(after_step, s.get("after", [])):
+            waits.setdefault(a["stage"], []).append(names.get(a["step"], a["step"]))
         after = after_keys(s.get("after", []))
         if not after and s["via"]:
-            after = uses[s["via"]].get("after", [])
+            after = after_keys(uses[s["via"]].get("after", []))
         resolved = [k for a in after for k in (exits(a) if a in uses else [a])]
         out.append(
             UiStage(
@@ -248,8 +250,8 @@ def ui_stages(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[UiSt
                 name=s["name"],
                 department=s["department"],
                 sla_days=s.get("sla_days"),
-                after=resolved,
-                milestones={a["stage"]: names.get(a["step"], a["step"]) for a in refs} or None,
+                after=list(dict.fromkeys(resolved)),
+                milestones={k: " and ".join(v) for k, v in waits.items()} or None,
                 via=s["via"],
                 via_name=s["via_name"],
                 short=s.get("short"),

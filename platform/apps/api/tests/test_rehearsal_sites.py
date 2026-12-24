@@ -5,16 +5,21 @@ A rehearsal client on the qsr vault and engine, with matrix-retail published and
 in the inbox of the member of its group, and the cases show in the Sites list and case pages with
 values. Undo removes them from the app and the engine."""
 
+import asyncio
+import base64
 import uuid
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 
 from zm_api import preview_mock
+from zm_api.agent import tools
 
 from .conftest import eventually
-from .test_publish import engine_client
+from .test_publish import engine_client, vault_sql
 from .test_rehearsal_cast import VAULT, World, env, world  # noqa: F401  # its fixtures, here too
+from .test_tasks import Stack
 from .test_tasks_unit import matrix_retail
 
 pytestmark = pytest.mark.integration
@@ -98,3 +103,124 @@ def test_sample_sites_land_in_inboxes_and_undo_removes_them(world: World) -> Non
     assert left == []
     again = world.http.post(world.path(f"sites/{uuid.uuid4()}/undo"), headers=world.owner)
     assert again.status_code == 404
+
+
+STAGES = [s["key"] for s in matrix_retail()["flows"][0]["stages"]]
+
+
+def unheld(w: World) -> list[str]:
+    """What `next_steps` says of the open steps nobody can act on."""
+
+    async def read() -> dict[str, Any]:
+        async with Stack() as stack:
+            return await tools.call(await stack.ctx(w.slug), uuid.uuid4(), "next_steps", {})
+
+    return [g["message"] for g in asyncio.run(read())["gaps"] if g["rule"] == "step_nobody"]
+
+
+def open_steps(codes: list[str]) -> dict[str, dict[str, Any]]:
+    """Each open step of the cases by task id, with whom it is offered to."""
+    with engine_client(VAULT) as op:
+        found = op.get("task", params={"processInstanceBusinessKeyIn": ",".join(codes)}).json()
+        return {
+            t["id"]: t | {"offered": op.get(f"task/{t['id']}/identity-links").json()} for t in found
+        }
+
+
+def send_to_closure(w: World, codes: list[str], who: dict[str, str]) -> list[dict[str, Any]]:
+    """Submit the open "Send for financial closure" steps; the "Enter actuals" ones that open,
+    each for the case's project executive."""
+    for t in open_steps(codes).values():
+        if t["taskDefinitionKey"] == "fc_send":
+            path = f"/app/tasks/{t['id']}"
+            w.http.post(f"{path}/claim", headers=who)
+            key = {"Idempotency-Key": str(uuid.uuid4())}
+            sent = w.http.post(f"{path}/submit", json={"values": {}}, headers={**who, **key})
+            assert sent.status_code == 200, sent.text
+    found = open_steps(codes)
+    assert all(t["assignee"] or t["offered"] for t in found.values()), found
+    return [t for t in found.values() if t["taskDefinitionKey"] == "fc_actuals"]
+
+
+def test_samples_across_every_stage_leave_no_step_with_nobody(
+    world: World,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 530: 30 samples, some past the step that names who does a later one."""
+    password = world.http.post(world.path("password"), headers=world.owner).json()["password"]
+    cast = world.http.post(world.path("cast"), headers=world.owner).json()
+    real = preview_mock.dataset
+
+    def every_stage(_slug: str, wf: Any, _seed: int, day: Any, **more: Any) -> Any:
+        return real("pilot", wf, 0, day, **more)  # its open cases are in all ten stages
+
+    monkeypatch.setattr(preview_mock, "dataset", every_stage)
+    body = {"flow": FLOW, "count": 30}
+    batch = world.http.post(world.path("sites"), json=body, headers=world.owner).json()
+    assert (batch["imported"], batch["failed"]) == (30, 0), batch
+    rows = vault_sql(VAULT, "select code from app.cases where import_id = %s", batch["id"])
+    codes = [code for (code,) in rows]
+    found = open_steps(codes)
+    assert all(t["assignee"] or t["offered"] for t in found.values()), found
+    actuals = send_to_closure(world, codes, world.sign_in("management.l1", password))
+    members = {m["id"]: m for m in cast}
+    assert actuals
+    for t in actuals:
+        assert members[t["assignee"]]["memberships"][0]["department"] == "project"
+    assert unheld(world) == []
+    undone = world.http.post(world.path(f"sites/{batch['id']}/undo"), headers=world.owner)
+    assert undone.json()["count"] == 30
+
+
+def test_an_import_past_an_allocation_needs_it_and_next_steps_tells_what_nobody_has(
+    world: World,  # noqa: F811
+) -> None:
+    """Issue 530: a sheet with a site in each stage, first without its people."""
+    password = world.http.post(world.path("password"), headers=world.owner).json()["password"]
+    world.http.post(world.path("cast"), headers=world.owner)
+    admin = world.sign_in("management.l1", password)
+
+    def post(path: str, body: Any = None) -> Any:
+        response = world.http.post(f"/app/admin/imports{path}", json=body, headers=admin)
+        assert response.status_code in (200, 201), response.text
+        return response.json()
+
+    lines = ["ID,Site,Address,Model,City,Status,Exec"]
+    lines += [f"I-{k},{k},12th Main,Kiosk,Pune,{k},{{}}" for k in STAGES]
+
+    def upload(who: str) -> tuple[str, Any]:
+        sheet = "\n".join(lines).replace("{}", who).encode()
+        body = {"kind": "cases", "target": FLOW, "file_name": "sites.csv"}
+        made = post("", {**body, "content": base64.b64encode(sheet).decode()})
+        columns = {
+            "Site": "site_name",
+            "Address": "address",
+            "Model": "store_model",
+            "City": "city",
+            "Exec": "project_exec",
+        }
+        mapping = {
+            "columns": columns,
+            "id_column": "ID",
+            "status_column": "Status",
+            "statuses": {k: {"stages": [k]} for k in STAGES},
+        }
+        return made["id"], post(f"/{made['id']}/dry-run", mapping)
+
+    _, dry = upload("")
+    refused = {r["ref"]: r["errors"] for r in dry["rows"] if r["action"] == "refuse"}
+    error = "No Project executive: nobody would have Enter actuals vs GFC"
+    late = STAGES[STAGES.index("project") + 1 :]
+    assert refused == {f"I-{k}": [error] for k in late}
+    import_id, dry = upload(world.email("project.l1"))
+    assert (dry["ready"], dry["refused"]) == (len(STAGES), 0), dry
+    done = post(f"/{import_id}/run")
+    assert (done["imported"], done["errors"]) == (len(STAGES), [])
+
+    rows = vault_sql(VAULT, "select code from app.cases where import_id = %s", import_id)
+    [actuals] = send_to_closure(world, [code for (code,) in rows], admin)
+    assert unheld(world) == []
+    with engine_client(VAULT) as op:  # as a case placed before this check was left
+        op.post(f"task/{actuals['id']}/assignee", json={"userId": None}).raise_for_status()
+    [said] = unheld(world)
+    assert said.startswith('Nobody is named: nobody can act on 1 open steps of 1 cases, "Enter act')

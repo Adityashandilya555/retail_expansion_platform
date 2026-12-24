@@ -68,6 +68,7 @@ from zm_schema.models import (
     LevelPerformer,
     ListSource,
     ManagerApprover,
+    NotMetReject,
     NotOf,
     OpensStep,
     Option,
@@ -93,6 +94,7 @@ from zm_schema.models import (
     SeesWhen,
     Sla,
     Stage,
+    StageRef,
     StageRule,
     StartCaseStep,
     StepRef,
@@ -186,6 +188,8 @@ ESCALATION_TASK = "zm_escalate__task"
 """The escalation's user task (and form) id in every stage process of such a flow."""
 BROADCAST_PREFIX = "zm_bc__"
 """Issue 248: the start of a broadcast's event subprocess ids, reserved in step ids."""
+HOLDER_EVENTS = ("due_soon", "overdue", "deadline_action")
+"""Issue 516: the events a rule may tell the `holders_manager` of: they know the step's holder."""
 RESERVED_EVENTS = ("escalate",)
 """Event keys (issue 244) whose message (`zm_<key>`) the escalation uses."""
 
@@ -298,6 +302,28 @@ def sla_offset(sla: Sla, x: Reminder | Escalation | Breach) -> tuple[bool, int]:
     return False, duration_seconds(sla.due) + by
 
 
+def breaches(step: object) -> list[tuple[str, Breach]]:
+    """What ends a task when it is late, and an approval step of it: (where, the breach)."""
+    if not isinstance(step, Task):
+        return []
+    found = [("sla.on_breach", step.sla)]
+    found += [("approval.sla.on_breach", step.approval.sla)] if step.approval else []
+    return [(at, sla.on_breach) for at, sla in found if sla is not None and sla.on_breach]
+
+
+def _late_back(t: Task, where: str, b: Breach) -> list[str]:
+    """The steps a deadline sends the case back to (issue 516)."""
+    if b.to is not None:
+        return [b.to]
+    if t.approval is None or where == "sla.on_breach":
+        return []
+    if b.do == "send_back":
+        back = t.approval.send_back_to or t.id
+        return [back] if isinstance(back, str) else back
+    on = t.approval.on_reject
+    return [on.to] if b.do == "reject" and isinstance(on, RejectTo) else []
+
+
 def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
     """(task, path, place) for every task of a stage, in order, those in blocks included, then
     the steps its watches add (issue 249), then its cleanup steps (issue 247)."""
@@ -368,7 +394,8 @@ def fill_graph(
 ) -> dict[str, set[str]]:
     """The stages each one's fill analysis may count as finished before it: `order` (each
     stage's `after`, a milestone as its stage) with a milestone's stage (#409) replaced by what
-    that stage itself counts. Its fields reach the case only when it ends, after the milestone.
+    that stage itself counts: the rest of it may still be open.
+    What its step filled by then is counted apart (`stage_before`, issue 483).
     Without milestones: `order` itself."""
     steps = {
         s.key: {a.stage for a in s.after if isinstance(a, StepRef)} & set(order)
@@ -385,6 +412,22 @@ def fill_graph(
                     graph[k] |= graph[m]
                     changed = True
     return graph
+
+
+def sure_steps(stage: Stage, *, run_if: bool = False) -> list[StepRef]:
+    """The steps that have surely gone on when the stage starts (issue 483): not one it only waits
+    to be over, nor any if it may start without them. `run_if`: as its rule decides, which a stage
+    that someone starts by hand doesn't ask."""
+    if stage.if_not_met == "start" or (stage.if_not_met == "wait" and not run_if):
+        return []
+    return [a for a in stage.after if isinstance(a, StepRef) and a.needs != "ended"]
+
+
+def skips_unruled(stage: Stage) -> bool:
+    """Whether a `run_if` that doesn't hold skips the stage: its `if_not_met` may say to wait or to
+    reject the case instead (issue 483)."""
+    how = stage.if_not_met
+    return not stage.after or not (how == "wait" or isinstance(how, NotMetReject))
 
 
 def ancestors(graph: dict[str, set[str]], key: str) -> set[str]:
@@ -808,6 +851,12 @@ def semantic_errors(
         if count_var(b.for_each) in doc.fields:
             err(at, f"'{count_var(b.for_each)}' is a field: the block counts its items under it")
         for inner, ip, _ in stage_items(b.steps, join(path, "steps"), Place(())):
+            for where, late in breaches(inner):  # issue 516
+                if late.do == "end_stage":
+                    err(
+                        join(ip, where, "do"),
+                        "inside a for-each a deadline can't end the stage: its other items go on",
+                    )
             if isinstance(inner, ForEachBlock):
                 err(ip, "a for-each can't hold another for-each")
             elif isinstance(inner, StartCaseStep):
@@ -1094,9 +1143,18 @@ def semantic_errors(
                     join(path, "escalate", ei, "action"),
                     "a task done by people_from_field can't be reassigned: use add",
                 )
+            if e.channel is not None and e.action != "notify":
+                err(join(path, "escalate", ei, "channel"), "only action notify takes a channel")
+            if to == "performer":
+                if e.action != "notify":
+                    err(ep, "the performer has the step already: use action notify")
+                continue
             if to == "holders_manager":  # issue 256: the worker adds them, it never takes it away
-                if e.action != "add":
-                    err(join(path, "escalate", ei, "action"), "holders_manager takes add only")
+                if e.action == "reassign":
+                    err(
+                        join(path, "escalate", ei, "action"),
+                        "holders_manager takes add or notify only",
+                    )
                 continue
             if to == "next_level":
                 links = (
@@ -1120,9 +1178,29 @@ def semantic_errors(
         if b is None:
             return
         bp = join(path, "on_breach", "do")
+        for ei, e in enumerate(sla.escalate if rules else []):  # issue 516
+            (dated, at), (last_dated, last) = sla_offset(sla, e), sla_offset(sla, b)
+            if dated == last_dated and at > last:
+                err(join(path, "escalate", ei), "never happens: on_breach ends the step by then")
+        if (b.outcome is not None) != (b.do == "outcome"):
+            say = "say which outcome" if b.do == "outcome" else "only do: outcome takes one"
+            err(join(path, "on_breach", "outcome"), say)
+        if (b.to is not None) != (approval is None and b.do == "send_back"):
+            say = (
+                "say which earlier step it goes back to"
+                if b.to is None
+                else "an approval goes back where its send_back_to says"
+                if b.do == "send_back"
+                else "only do: send_back takes one"
+            )
+            err(join(path, "on_breach", "to"), say)
         if approval is None:
-            if b.do != "close_case":
-                err(bp, "a task's breach may only close the case")
+            if b.do in ("approve", "reject"):
+                err(bp, "only an approval's breach may approve or reject: name an outcome")
+            elif b.do == "outcome" and b.outcome not in {None, *(o.id for o in task.outcomes)}:
+                err(join(path, "on_breach", "outcome"), f"'{b.outcome}' is not an outcome of it")
+        elif b.do == "outcome":
+            err(bp, "an approval's breach approves, rejects or sends back")
         elif b.do == "reject" and not approval.allow_reject:
             err(bp, "reject needs allow_reject")
         elif b.do == "send_back" and isinstance(approval.send_back_to, list):
@@ -1399,8 +1477,11 @@ def semantic_errors(
         "stage_completed",
         "case_completed",
         "case_rejected",
+        "case_closed",
         "case_withdrawn",
         "due_soon",
+        "overdue",
+        "deadline_action",
         "escalated",
         "step_taken",
         "step_released",
@@ -1436,6 +1517,8 @@ def semantic_errors(
                 err(
                     at, "a watch has no performer: notify the initiator, a level, a role or a field"
                 )
+            if n.to == "holders_manager":
+                err(at, "a watch has no step, so no holder: notify a level, a role or a field")
             check_recipient(n.to, at)
         if any(not isinstance(x, FieldLeaf) for x in leaves(w.when)):
             err(join(path, "when"), "a watch reads only fields: no outcome, initiator or stage")
@@ -1468,6 +1551,8 @@ def semantic_errors(
                 err(join(rp, "on"), f"unknown event '{rule.on}'")
             to = rule.to
             check_recipient(to, join(rp, "to"))
+            if to == "holders_manager" and rule.on not in HOLDER_EVENTS:
+                err(join(rp, "to"), f"holders_manager goes with {', '.join(HOLDER_EVENTS)} only")
             if rule.on == "due_soon" and to == "performer" and rule.channel == "email":
                 err(rp, "Reminders already email the performer")
         return keys
@@ -1610,7 +1695,7 @@ def semantic_errors(
             err(join(at, "stage"), "a stage can't wait for a step of its own")
         elif target is None:
             err(join(at, "stage"), f"'{a.stage}' is not one of the flow's own stages")
-        elif a.stage in stage.after:
+        elif a.stage in {after_key(x) for x in stage.after if not isinstance(x, StepRef)}:
             err(at, f"stage '{a.stage}' is in `after` already: it waits for all of it")
         else:
             root = Place(())
@@ -1634,6 +1719,17 @@ def semantic_errors(
                         f"outcome '{a.outcome}' goes to '{out.to}', not on its normal way: wait"
                         " for the step it goes to, or for the stage",
                     )
+
+    def check_after(
+        entry: Stage | SubflowUse, sp: str, keys: list[str], label: str, statuses: set[str] | None
+    ) -> None:
+        """The whole stages an entry waits for, and the status its `if_not_met` sets."""
+        for ai, a in enumerate(entry.after):
+            if not isinstance(a, StepRef) and after_key(a) not in keys:
+                err(join(sp, "after", ai), f"unknown stage '{after_key(a)}' in {label}")
+        if isinstance(entry.if_not_met, NotMetReject):
+            check_text(entry.if_not_met.reason, join(sp, "if_not_met.reason"))
+            check_status(entry.if_not_met.sets_status, statuses, join(sp, "if_not_met.sets_status"))
 
     def check_start_rules(flow: Flow, fp: str, tasks: set[str]) -> None:
         """#394: a rule opens a broadcast's step, or a stage of the flow's own with an `after`
@@ -1665,7 +1761,9 @@ def semantic_errors(
                 elif [a for a in st.after if isinstance(a, StepRef)]:
                     err(at, f"stage '{st.key}' waits for a step (a milestone): it has a gate of"
                             " its own and can't start early")  # fmt: skip
-                elif bad := [a for a in st.after if not isinstance(stages.get(a), Stage)]:
+                elif bad := [
+                    k for k in map(after_key, st.after) if not isinstance(stages.get(k), Stage)
+                ]:
                     err(at, f"stage '{st.key}' runs after sub-flow {bad[0]!r}: it can't start"
                             " early")  # fmt: skip
                 elif [x for x in flow.start_rules[:ri] if x.opens == r.opens]:
@@ -1788,6 +1886,10 @@ def semantic_errors(
                 task_seen[t.id] = join(tp, "id")
 
     # ── flows ──
+    fillable: set[str] = set()
+    """Issue 483: what the flow's stages may fill at some time."""
+    passed: dict[str, tuple[set[str], set[str]]] = {}
+    """What is filled and decided once each step has gone on (issue 483)."""
     flow_keys: set[str] = set()
     task_seen: dict[str, str] = {}
     asking: dict[str, str] = {}
@@ -1890,9 +1992,7 @@ def semantic_errors(
                             f"key in {label}",
                         )
                     seen_keys.add(inner.key)
-            for ai, a in enumerate(u.after):
-                if a not in keys:
-                    err(join(sp, "after", ai), f"unknown stage '{a}' in {label}")
+            check_after(u, sp, keys, label, status_keys)
         filled_by_stage: dict[str, set[str]] = {
             u.key: sub_filled.get(u.use, set()) for _, u in uses
         }
@@ -1904,9 +2004,7 @@ def semantic_errors(
             for ai, a in enumerate(stage.after):
                 if isinstance(a, StepRef):
                     check_step_ref(stage, a, join(sp, "after", ai), dict(own), flow)
-                elif a not in keys:
-                    err(join(sp, "after", ai), f"unknown stage '{a}' in {label}")
-
+            check_after(stage, sp, keys, label, status_keys)
             if stage.sets_status is not None:
                 check_status(stage.sets_status.start, status_keys, join(sp, "sets_status.start"))
                 check_status(stage.sets_status.end, status_keys, join(sp, "sets_status.end"))
@@ -1984,6 +2082,15 @@ def semantic_errors(
                             "nodes. Pick another key",
                         )
                     block_keys.setdefault(item.key, ip)
+            where_is = {t.id: (path, place) for t, path, place in tasks}
+            answered = {t.id for t, _, _ in tasks if any(b.do == "outcome" for _, b in breaches(t))}
+
+            def check_round(to: str, path: str, answered: set[str] = answered) -> None:
+                """Issue 516: nobody does either step, so a past due date would go round at once."""
+                if to in answered:
+                    err(path, f"goes back to '{to}', which its own deadline answers: the case could"
+                              " go round for ever")  # fmt: skip
+
             root = join(sp, "tasks")
             for item, ip, place in stage_items(stage.tasks, root, Place((root,))):
                 on, at = None, join(ip, "wait.on_timeout.to")
@@ -1996,6 +2103,8 @@ def semantic_errors(
                         err(at, f"'{on.to}' is not a task in stage '{stage.key}'")
                     elif not place.reaches(in_stage[on.to]):
                         err(at, f"'{on.to}' is in another lane or branch: it can't be reached here")
+                    if on.to in where_is and comes_after(ip, place, *where_is[on.to]):
+                        check_round(on.to, at)
             for t, tp, place in tasks:
                 check_text(t.name, join(tp, "name"))
                 check_status(t.sets_status, status_keys, join(tp, "sets_status"))
@@ -2081,15 +2190,35 @@ def semantic_errors(
                     if not t.approval.allow_reject:
                         err(join(tp, "approval.reject_reasons"), "reasons need allow_reject")
                     check_reasons(reasons, join(tp, "approval.reject_reasons"))
+                late = breaches(t)
+                for where, b in late:  # issue 516
+                    check_status(b.sets_status, status_keys, join(tp, where, "sets_status"))
+                    if b.to is not None:
+                        targets.append((b.to, join(tp, where, "to")))
+                        if b.to in where_is and not comes_after(tp, place, *where_is[b.to]):
+                            err(join(tp, where, "to"), f"'{b.to}' isn't before this step")
+                    for to in _late_back(t, where, b):
+                        check_round(to, join(tp, where))
+                    if b.do == "outcome":
+                        ways = [o.to for o in t.outcomes if o.id == b.outcome]
+                        ways += [r.to for r in t.route if r.outcome == b.outcome]
+                        if any(to == t.id or (to in where_is and
+                               comes_after(tp, place, *where_is[to])) for to in ways):  # fmt: skip
+                            err(
+                                join(tp, where, "outcome"),
+                                f"'{b.outcome}' goes back to an earlier step: use do: send_back",
+                            )
                 if tp.endswith("then.add_step"):
-                    if any(to == "@end" for to, _ in targets) or on_reject == "end_stage":
+                    if (
+                        any(to == "@end" for to, _ in targets)
+                        or on_reject == "end_stage"
+                        or any(b.do == "end_stage" for _, b in late)
+                    ):
                         err(tp, "A watch's step can't end the stage: it runs beside it")
-                breach = [t.sla.on_breach if t.sla else None]
-                breach.append(t.approval.sla.on_breach if t.approval and t.approval.sla else None)
                 if is_cleanup(tp) and (
                     any(to in TERMINALS for to, _ in targets)
                     or (t.approval is not None and t.approval.allow_reject)
-                    or any(b is not None and b.do == "close_case" for b in breach)
+                    or any(b.do in ("end_stage", "reject_case", "close_case") for _, b in late)
                 ):
                     err(
                         tp,
@@ -2123,7 +2252,7 @@ def semantic_errors(
             for s in flow.stages
             if isinstance(s, Stage)
         }
-        order |= {u.key: set(u.after) & set(keys) for _, u in uses}
+        order |= {u.key: {after_key(a) for a in u.after} & set(keys) for _, u in uses}
         graph = fill_graph(flow.stages, order)
         pending = {k: set(v) for k, v in order.items()}
         while pending:
@@ -2135,21 +2264,6 @@ def semantic_errors(
                 del pending[k]
             for deps in pending.values():
                 deps.difference_update(ready)
-
-        # a start-case step in a used sub-flow reads a field filled before the step in the
-        # sub-flow, or before the use in the calling flow
-        for _, u in uses:
-            outer = set(start_fields)
-            for a in ancestors(graph, u.key):
-                outer |= filled_by_stage.get(a, set())
-            outside[u.use] = outside.get(u.use, outer) & outer
-            for path, value, inside in sub_steps.get(u.use, []):
-                if isinstance(flow, Flow):
-                    if value not in inside and value not in outer:
-                        msg = f"field '{value}' is not filled before this step (used by {label})"
-                        err(path, msg)
-                else:  # a sub-flow inside a sub-flow: its own callers decide
-                    sub_steps.setdefault(str(ref), []).append((path, value, inside | outer))
 
         # `show` and rules: only fields filled earlier (start form, ancestor stages, earlier tasks
         # here; a route runs after its task, so its own form too) and outcomes decided earlier
@@ -2196,10 +2310,20 @@ def semantic_errors(
             for shi, key in enumerate(t.show):
                 if key not in doc.fields:
                     err(join(tp, "show", shi), f"unknown field '{key}'")
-                elif key not in before:
-                    err(join(tp, "show", shi), f"field '{key}' is not filled by an earlier step")
                 elif key in each_filled:
                     err(join(tp, "show", shi), f"'{key}' {EACH_WHY}: show it after the block")
+                elif key not in before and key not in t.show_unfilled:
+                    hint = ": list it in `show_unfilled` too to show it as not filled yet"
+                    err(
+                        join(tp, "show", shi),
+                        f"field '{key}' is not filled by an earlier step"
+                        + (hint if key in fillable else ""),
+                    )
+                elif key not in before | fillable:
+                    err(join(tp, "show", shi), f"no step of the flow fills field '{key}'")
+            for ui, key in enumerate(t.show_unfilled):
+                if key not in t.show:
+                    err(join(tp, "show_unfilled", ui), f"'{key}' is not in `show`")
             assignees = [(join(tp, "performer"), t.performer)] + [
                 (join(tp, "approval.chain", ci, "approver"), step.approver)
                 for ci, step in enumerate(t.approval.chain if t.approval else [])
@@ -2326,6 +2450,9 @@ def semantic_errors(
                         for f in form_fields.get(t.form, set())
                     )
                     after_item = walk(item.steps, join(ip, "steps"), before, decided)
+                    for t, _, _ in stage_items(item.steps, "", Place(())):
+                        if isinstance(t, Task):  # each item has its own: none is the case's
+                            passed[t.id] = set(before), set(decided)
                     each_filled.clear()  # a for-each holds no for-each
                     if item.until is not None:  # issue 262: read once an item is done
                         check_until(item, join(ip, "until"), after_item)
@@ -2351,18 +2478,43 @@ def semantic_errors(
                 elif isinstance(item, Task):
                     before |= check_task(item, ip, before, decided)
                     decided.add(item.id)
+                    passed[item.id] = set(before), set(decided)
             return before, decided
 
-        for si, stage in own:
+        fillable.clear()
+        fillable.update(*filled_by_stage.values(), *(stage_fills(doc, s) for _, s in own))
+        if not isinstance(flow, Flow):  # its callers may fill any
+            fillable.update(doc.fields)
+        for _, s in own:
+            for item, _, _ in stage_items(s.tasks, "", Place(())):
+                if isinstance(item, WaitStep):
+                    fillable.update(event_sets.get(item.wait.event or "", set()))
+        # what is filled and decided before each stage
+        stage_before: dict[str, tuple[set[str], set[str]]] = {}
+        # a stage after those it waits for: each of them waits for fewer
+        for si, stage in sorted(own, key=lambda x: len(ancestors(order, x[1].key))):
             sp = join(fp, "stages", si)
             before = set(start_fields)
             decided: set[str] = set()
             for a in ancestors(graph, stage.key):
                 before |= filled_by_stage.get(a, set())
                 decided |= tasks_by_stage.get(a, set())
+            told = [stage_before.get(a) for a in ancestors(graph, stage.key)]
+            told += [passed.get(a.step) for a in sure_steps(stage)]
+            for f, d in filter(None, told):
+                before |= f
+                decided |= d
+            stage_before[stage.key] = before, decided
             if stage.run_if is not None:  # #216: at the gateway before the stage's call
                 runs_after = frozenset(ancestors(graph, stage.key)) & real_keys
-                check_rule(stage.run_if, join(sp, "run_if"), before, decided, runs_after)
+                met = [passed.get(a.step, (set(), set())) for a in sure_steps(stage, run_if=True)]
+                check_rule(
+                    stage.run_if,
+                    join(sp, "run_if"),
+                    before.union(*(f for f, _ in met)),
+                    decided.union(*(d for _, d in met)),
+                    runs_after,
+                )
             done_f, done_d = walk(stage.tasks, join(sp, "tasks"), before, decided)
             # issue 247: cleanup runs once the stage finished: it sees what the stage did
             walk(stage.cleanup, join(sp, "cleanup"), done_f, done_d)
@@ -2376,6 +2528,22 @@ def semantic_errors(
                     if w.repeat and read & form_fields.get(step.form or "", set()):
                         msg = "its own step fills a field it reads: each submit would reopen it"
                         err(join(wp, "repeat"), msg)
+        # a start-case step in a used sub-flow reads a field filled before the step in the
+        # sub-flow, or before the use in the calling flow
+        for _, u in uses:
+            outer = set(start_fields)
+            for a in ancestors(graph, u.key):
+                outer |= filled_by_stage.get(a, set())
+                outer |= stage_before.get(a, (set(), set()))[0]
+            outside[u.use] = outside.get(u.use, outer) & outer
+            for path, value, inside in sub_steps.get(u.use, []):
+                if isinstance(flow, Flow):
+                    if value not in inside and value not in outer:
+                        msg = f"field '{value}' is not filled before this step (used by {label})"
+                        err(path, msg)
+                else:  # a sub-flow inside a sub-flow: its own callers decide
+                    sub_steps.setdefault(str(ref), []).append((path, value, inside | outer))
+
         for wi, w in enumerate(flow.watch if isinstance(flow, Flow) else []):
             wp = join(fp, "watch", wi)
             check_watch(w, wp)
@@ -3045,6 +3213,12 @@ def semantic_errors(
                     f"a {types[fill.from_]} value can't fill the {target.type} field '{fill.to}'",
                 )
 
+    if known is None and not errs:  # the ways through a stage are read from a sound document
+        from zm_schema.reach import failing
+
+        for path, entry, a in failing(doc):
+            err(path, _unanswered(doc, entry, a))
+
     if rules:  # issue 488; not where an error already says the field isn't filled
         from zm_schema.missing import check
 
@@ -3069,6 +3243,26 @@ FILL_TARGETS: dict[str, set[str]] = {
     "user": {"user"},
 }
 """What a lookup's source value (a list column's type or a flow field's) may fill (S3-56)."""
+
+
+def _unanswered(doc: WorkflowV1, entry: Stage | SubflowUse, a: str | StageRef | StepRef) -> str:
+    """Issue 546: a trigger that can fail, on a stage that doesn't say what happens then."""
+    units = [*(f.stages for f in doc.flows), *(s.stages for s in doc.subflows.values())]
+    unit = next(u for u in units if any(e is entry for e in u))
+    source = next(e for e in unit if e.key == after_key(a))
+    waits = f"stage '{entry.key}'"
+    if isinstance(entry, Stage):
+        first = next((t.name for t, _, _ in stage_tasks(entry, "")), None)
+        waits = f"'{first}' (stage '{entry.key}')" if first else waits
+    what = f"stage '{source.key}'"
+    if isinstance(a, StepRef) and isinstance(source, Stage):
+        step = next(t for t, _, _ in stage_tasks(source, "") if t.id == a.step)
+        what = f"step '{step.name}' of {what}" + (f" ({a.outcome})" if a.outcome else "")
+    return (
+        f"{waits} waits for {what}, which can end without success (skipped, rejected or ended"
+        f" another way): set `if_not_met` on stage '{entry.key}' to say what happens then: skip,"
+        " start, wait, or reject the case (or wait only for its end: `needs: ended`)"
+    )
 
 
 def _condition_fields(cond: Condition) -> set[str]:
