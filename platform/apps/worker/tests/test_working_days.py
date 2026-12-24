@@ -14,6 +14,7 @@ import pytest
 from zm_api import pauses, releases
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
+from zm_schema.approvals import step_ids
 from zm_schema.models import Calendar
 from zm_schema.versioning import upgrade
 from zm_worker import working_days as wd
@@ -564,3 +565,27 @@ def test_following_a_date_leaves_a_timer_a_restore_moved(monkeypatch: pytest.Mon
     engine.day = "2026-12-24"
     assert follow(engine) == Counter(date_followed=1)
     assert engine.recalculated == ["j_esc"]
+
+
+def test_each_approval_step_has_its_own_deadline() -> None:
+    """Issue 519: its reminders, timers and escalations; at the top `next_level` is
+    `top_level_to`, here the worker's own to do, so the engine times nothing for it."""
+    raw = upgrade(copy.deepcopy(WORKFLOW))
+    task = raw["flows"][0]["stages"][0]["tasks"][1]
+    up = {"after": "P1D", "to": "next_level", "top_level_to": "holders_manager"}
+    level = {"department": "bd", "level": 1}
+    task["approval"] = {
+        "chain": [
+            {"approver": level},
+            {"approver": level | {"level": 2}, "sla": {"due": "P5D", "escalate": [up]}},
+            {"approver": level, "sla": {}},
+        ],
+        "sla": {"due": "P1D", "count": "working", "escalate": [up]},
+    }
+    found = wd.plan(WorkflowV1.model_validate(raw))
+    first, top, none = step_ids("plain", task["approval"]["chain"])
+    assert [found.slas[k].due for k in (first, top, none)] == ["P1D", "P5D", None]
+    assert [found.slas[k].count for k in (first, top)] == ["working", "calendar"]
+    assert found.slas[first].escalate[0].to == "next_level"
+    assert found.slas[top].escalate[0].by_worker
+    assert [k for k in found.timers if k.startswith("plain__appr")] == [f"{first}_esc0"]

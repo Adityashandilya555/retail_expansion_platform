@@ -79,7 +79,15 @@ from zm_compiler.compile import (
 )
 from zm_schema import approvals as policy
 from zm_schema.blocks import blocks_in, is_block, steps_in, tasks_in
-from zm_schema.models import StepRef, after_key, after_needs, after_step
+from zm_schema.models import (
+    StepRef,
+    after_any,
+    after_key,
+    after_needs,
+    after_step,
+    after_triggers,
+    enough_words,
+)
 from zm_schema.models import gated as gated_stage
 from zm_schema.rules import var as rule_var
 
@@ -339,9 +347,15 @@ def _conditions(workflow: Mapping[str, Any], flow_key: str) -> dict[str, tuple[A
     what a failed one does."""
     flow = next((f for f in workflow.get("flows", []) if f.get("key") == flow_key), {})
     version = workflow.get("schema_version")
+
+    def made_of(e: Any) -> Any:
+        if (some := after_any(e)) is not None:  # issue 547
+            return frozenset(map(made_of, some[0])), some[1]
+        return *trigger_marks(e, version), after_needs(e, version)
+
     return {
         s["key"]: (
-            {(*trigger_marks(e, version), after_needs(e, version)) for e in s["after"]},
+            set(map(made_of, s["after"])),
             s.get("if_not_met") or "wait",
         )
         for s in flow.get("stages", [])
@@ -388,7 +402,7 @@ async def gates(
         step_ref(e, version)
         for k in after
         if marks[k] is None
-        for e in after[k]
+        for e in after_triggers(after[k])
         if after_step(e) and held[trigger_marks(e, version)[2]] is None
     ]
     flags = await passed(
@@ -422,6 +436,8 @@ def gate_notes(workflow: Mapping[str, Any], flow_key: str, found: Gates) -> list
     stages = {s["key"]: s for s in flow.get("stages", [])}
 
     def words(e: Any) -> str:
+        if (some := after_any(e)) is not None:  # issue 547
+            return f"{enough_words(some[1])} ({', '.join(map(words, some[0]))})"
         stage = stages.get(after_key(e), {})
         name = str(stage.get("name", after_key(e)))
         if not after_step(e):

@@ -434,3 +434,15 @@ def test_a_kpis_split_reads_as_a_split() -> None:
     draft["kpis"][-1]["by"] = {"field": "city"}
     [line] = said(live, draft)["pages"]
     assert line == "KPI “Rent”: split by: City (was not set)"
+
+
+def test_an_approval_steps_own_deadline_reads_as_words(controlled: dict[str, Any]) -> None:
+    """Issue 519."""
+    new = copy.deepcopy(controlled)
+    task = new["flows"][0]["stages"][0]["tasks"][0]
+    task["approval"] = {"chain": [{"approver": {"department": "management", "level": 1}}]}
+    live = copy.deepcopy(new)
+    up = {"after": "P1D", "to": "next_level", "top_level_to": "holders_manager"}
+    task["approval"]["chain"][0]["sla"] = {"due": "P2D", "escalate": [up]}
+    lines = str(said(live, new))
+    assert "its own deadline: due 2 days" in lines
