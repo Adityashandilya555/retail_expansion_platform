@@ -6739,6 +6739,12 @@ export interface components {
              */
             connector?: ("done" | "refused" | "by_hand") | null;
             /**
+             * Deadline
+             * @description What the system did by itself (`sla_breach`, `deadline_notice`, an `escalated` with nobody in
+             *     `by`): the deadline that caused it, e.g. "30 days after it was due" (issue 516).
+             */
+            deadline?: string | null;
+            /**
              * Field
              * @description `corrected`: the field's key and label, and its values (null when hidden from the user).
              */
@@ -6752,18 +6758,20 @@ export interface components {
              * Kind
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short. `rejected`
              *     (issue 552): `task_name` rejected the case; `label` the reason picked, `reason` the comment.
+             *     `deadline_notice` (issue 516): a deadline told `to_name` that `task_name` is still open.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "rejected" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "deadline_notice" | "rejected" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
             old?: components["schemas"]["JsonValue"] | null;
             /**
              * Outcome
-             * @description `sla_breach`: what the breach did.
+             * @description `sla_breach`: what the breach did. `outcome`: it pressed the button in `label`. `reason`: the
+             *     one its rule gives.
              */
-            outcome?: ("approve" | "reject" | "send_back" | "close_case") | null;
+            outcome?: ("approve" | "reject" | "send_back" | "outcome" | "end_stage" | "reject_case" | "close_case") | null;
             /**
              * Reason
              * @description `repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its

@@ -44,6 +44,7 @@ from zm_api.context import ClientContext
 from zm_api.errors import NotFound
 from zm_api.holders import Holder
 from zm_api.operaton import Json, time_of, time_or_none
+from zm_api.words import deadline_words
 from zm_compiler import ESCALATION_TASK
 from zm_schema import group_id
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
@@ -905,14 +906,14 @@ async def breach_events(
     activities: list[Json],
 ) -> "list[Event]":
     """The SLA breaches of a case (#219): each stage run's fired `<x>_breach` timer boundary,
-    read only for flows with an `on_breach`. `do` comes from the release's workflow."""
-    do: dict[str, tuple[str | None, str | None]] = {}
+    read only for flows with an `on_breach`. What it did comes from the release's workflow."""
+    slas: dict[str, tuple[Json, Json]] = {}
     for t in tasks._flow_tasks(flow_def):
-        mine = ((t.get("sla") or {}).get("on_breach") or {}).get("do")
-        appr = (((t.get("approval") or {}).get("sla") or {}).get("on_breach") or {}).get("do")
-        if mine or appr:
-            do[t["id"]] = (mine, appr)
-    if not do:
+        mine = t.get("sla") or {}
+        appr = (t.get("approval") or {}).get("sla") or {}
+        if mine.get("on_breach") or appr.get("on_breach"):
+            slas[t["id"]] = (mine, appr)
+    if not slas:
         return []
     uses = uses_of(flow_def)
     found: list[Event] = []
@@ -923,10 +924,11 @@ async def breach_events(
         for b in await ctx.operaton.history_activities(str(run), "boundaryTimer"):
             owner = str(b.get("activityId", "")).removesuffix("_breach")
             task_id = owner.split("__appr_", 1)[0]
-            if not str(b.get("activityId", "")).endswith("_breach") or task_id not in do:
+            if not str(b.get("activityId", "")).endswith("_breach") or task_id not in slas:
                 continue
-            outcome = do[task_id][1 if "__appr_" in owner else 0]
-            if b.get("endTime") and outcome:
+            sla = slas[task_id][1 if "__appr_" in owner else 0]
+            if b.get("endTime") and (late := sla.get("on_breach")):
+                outcome, button = late["do"], late.get("outcome")
                 found.append(
                     Event(
                         "sla_breach",
@@ -935,6 +937,9 @@ async def breach_events(
                         task=owner,
                         task_name=task_name(workflow, owner),
                         outcome=outcome,
+                        label=approvals.outcome_label(workflow, owner, button),
+                        reason=late.get("reason"),
+                        deadline=deadline_words(sla, late, workflow.get("schema_version", 1)),
                     )
                 )
                 # issue 552: rejecting the case cuts the stage short in the breach's own transaction
@@ -946,7 +951,10 @@ async def breach_events(
                     a.get("canceled")
                     and over is not None
                     and over - at < SAME_MOMENT
-                    and approvals.rejects_case(workflow, owner, outcome)
+                    and (
+                        outcome == "reject_case"
+                        or approvals.rejects_case(workflow, owner, button or outcome)
+                    )
                 ):
                     found.append(
                         Event(
@@ -955,6 +963,7 @@ async def breach_events(
                             stage=found[-1].stage,
                             task=owner,
                             task_name=found[-1].task_name,
+                            reason=late.get("reason"),
                         )
                     )
     return found
@@ -1144,6 +1153,7 @@ EventKind = Literal[
     "repaired",
     "corrected",
     "sla_breach",
+    "deadline_notice",
     "rejected",
     "withdrawn",
     "closed",
@@ -1206,12 +1216,17 @@ class Event:
     old: Any = None
     new: Any = None
     outcome: str | None = None
-    """`sla_breach` (#219): what the breach did: `approve`, `reject`, `send_back`, `close_case`."""
+    """`sla_breach` (#219): what the breach did, a `Breach.do`; the button it pressed is in `label`
+    and its reason in `reason` (issue 516)."""
+    deadline: str | None = None
+    """`sla_breach`, `deadline_notice` and an `escalated` of the SLA: the deadline that caused it,
+    in words (issue 516)."""
     connector: str | None = None
     """`submitted` by a connector's step (#245): `done`, `refused` (the history's comment says
     why) or `by_hand`."""
     # issue 248: `escalated` names its target in `to_name`, its step in `task`, and its reason; one
     # the SLA made (issue 463) has nobody in `by`, and no `to_name` when the viewer may not know;
+    # issue 516: `deadline_notice`, a deadline that only told people: whom, in `to_name`
     # `broadcast` names the broadcast in `label` and the stage it opened in
     # issue 552: `rejected`, a decision (or an approval's breach, with nobody in `by`) that
     # rejected the case: its step, the picked reason in `label`, the comment in `reason`
@@ -1778,10 +1793,12 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         automatic = (  # issue 463: what the SLA's timers and the worker escalated, from the outbox
             await conn.execute(
                 text(
-                    "select e.task_key, e.at, e.payload ->> 'group' as to_group,"
+                    "select e.kind, e.task_key, e.at, e.payload ->> 'group' as to_group,"
+                    " e.payload ->> 'deadline' as deadline, e.payload -> 'to' as told,"
                     " e.payload ->> 'action' as action, u.name as to_name"
                     " from app.events e left join app.users u on u.id::text = e.payload ->> 'user'"
-                    " where e.case_id = :c and e.kind = 'escalated' and e.task_key is not null"
+                    " where e.case_id = :c and e.task_key is not null and (e.kind = 'escalated'"
+                    " or (e.kind = 'deadline_action' and e.payload ->> 'do' = 'notify'))"
                     " order by e.at, e.id"
                 ),
                 {"c": case.id},
@@ -2082,7 +2099,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             ]
             + [
                 Event(
-                    "escalated",
+                    "escalated" if e.kind == "escalated" else "deadline_notice",
                     e.at,
                     stage=(tasks.stage_of(workflow, e.task_key) or {}).get("key"),
                     task=e.task_key,
@@ -2090,7 +2107,10 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     action=e.action,
                     to_name=holders.escalated_to(
                         workflow, flow_def, e.task_key, e.to_group, e.to_name, blind
-                    ),
+                    )
+                    if e.kind == "escalated"
+                    else holders.told_words(workflow, e.told),
+                    deadline=e.deadline,
                 )
                 for e in automatic
             ]

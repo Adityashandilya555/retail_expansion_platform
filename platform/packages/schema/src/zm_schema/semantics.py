@@ -188,6 +188,8 @@ ESCALATION_TASK = "zm_escalate__task"
 """The escalation's user task (and form) id in every stage process of such a flow."""
 BROADCAST_PREFIX = "zm_bc__"
 """Issue 248: the start of a broadcast's event subprocess ids, reserved in step ids."""
+HOLDER_EVENTS = ("due_soon", "overdue", "deadline_action")
+"""Issue 516: the events a rule may tell the `holders_manager` of: they know the step's holder."""
 RESERVED_EVENTS = ("escalate",)
 """Event keys (issue 244) whose message (`zm_<key>`) the escalation uses."""
 
@@ -293,6 +295,28 @@ def sla_offset(sla: Sla, x: Reminder | Escalation | Breach) -> tuple[bool, int]:
     if isinstance(sla.due, DueField):
         return True, by
     return False, duration_seconds(sla.due) + by
+
+
+def breaches(step: object) -> list[tuple[str, Breach]]:
+    """What ends a task when it is late, and an approval step of it: (where, the breach)."""
+    if not isinstance(step, Task):
+        return []
+    found = [("sla.on_breach", step.sla)]
+    found += [("approval.sla.on_breach", step.approval.sla)] if step.approval else []
+    return [(at, sla.on_breach) for at, sla in found if sla is not None and sla.on_breach]
+
+
+def _late_back(t: Task, where: str, b: Breach) -> list[str]:
+    """The steps a deadline sends the case back to (issue 516)."""
+    if b.to is not None:
+        return [b.to]
+    if t.approval is None or where == "sla.on_breach":
+        return []
+    if b.do == "send_back":
+        back = t.approval.send_back_to or t.id
+        return [back] if isinstance(back, str) else back
+    on = t.approval.on_reject
+    return [on.to] if b.do == "reject" and isinstance(on, RejectTo) else []
 
 
 def stage_tasks(stage: Stage, base: str) -> Iterator[tuple[Task, str, Place]]:
@@ -799,6 +823,12 @@ def semantic_errors(
         if count_var(b.for_each) in doc.fields:
             err(at, f"'{count_var(b.for_each)}' is a field: the block counts its items under it")
         for inner, ip, _ in stage_items(b.steps, join(path, "steps"), Place(())):
+            for where, late in breaches(inner):  # issue 516
+                if late.do == "end_stage":
+                    err(
+                        join(ip, where, "do"),
+                        "inside a for-each a deadline can't end the stage: its other items go on",
+                    )
             if isinstance(inner, ForEachBlock):
                 err(ip, "a for-each can't hold another for-each")
             elif isinstance(inner, StartCaseStep):
@@ -1085,9 +1115,18 @@ def semantic_errors(
                     join(path, "escalate", ei, "action"),
                     "a task done by people_from_field can't be reassigned: use add",
                 )
+            if e.channel is not None and e.action != "notify":
+                err(join(path, "escalate", ei, "channel"), "only action notify takes a channel")
+            if to == "performer":
+                if e.action != "notify":
+                    err(ep, "the performer has the step already: use action notify")
+                continue
             if to == "holders_manager":  # issue 256: the worker adds them, it never takes it away
-                if e.action != "add":
-                    err(join(path, "escalate", ei, "action"), "holders_manager takes add only")
+                if e.action == "reassign":
+                    err(
+                        join(path, "escalate", ei, "action"),
+                        "holders_manager takes add or notify only",
+                    )
                 continue
             if to == "next_level":
                 links = (
@@ -1111,9 +1150,29 @@ def semantic_errors(
         if b is None:
             return
         bp = join(path, "on_breach", "do")
+        for ei, e in enumerate(sla.escalate if rules else []):  # issue 516
+            (dated, at), (last_dated, last) = sla_offset(sla, e), sla_offset(sla, b)
+            if dated == last_dated and at > last:
+                err(join(path, "escalate", ei), "never happens: on_breach ends the step by then")
+        if (b.outcome is not None) != (b.do == "outcome"):
+            say = "say which outcome" if b.do == "outcome" else "only do: outcome takes one"
+            err(join(path, "on_breach", "outcome"), say)
+        if (b.to is not None) != (approval is None and b.do == "send_back"):
+            say = (
+                "say which earlier step it goes back to"
+                if b.to is None
+                else "an approval goes back where its send_back_to says"
+                if b.do == "send_back"
+                else "only do: send_back takes one"
+            )
+            err(join(path, "on_breach", "to"), say)
         if approval is None:
-            if b.do != "close_case":
-                err(bp, "a task's breach may only close the case")
+            if b.do in ("approve", "reject"):
+                err(bp, "only an approval's breach may approve or reject: name an outcome")
+            elif b.do == "outcome" and b.outcome not in {None, *(o.id for o in task.outcomes)}:
+                err(join(path, "on_breach", "outcome"), f"'{b.outcome}' is not an outcome of it")
+        elif b.do == "outcome":
+            err(bp, "an approval's breach approves, rejects or sends back")
         elif b.do == "reject" and not approval.allow_reject:
             err(bp, "reject needs allow_reject")
         elif b.do == "send_back" and isinstance(approval.send_back_to, list):
@@ -1367,8 +1426,11 @@ def semantic_errors(
         "stage_completed",
         "case_completed",
         "case_rejected",
+        "case_closed",
         "case_withdrawn",
         "due_soon",
+        "overdue",
+        "deadline_action",
         "escalated",
         "step_taken",
         "step_released",
@@ -1404,6 +1466,8 @@ def semantic_errors(
                 err(
                     at, "a watch has no performer: notify the initiator, a level, a role or a field"
                 )
+            if n.to == "holders_manager":
+                err(at, "a watch has no step, so no holder: notify a level, a role or a field")
             check_recipient(n.to, at)
         if any(not isinstance(x, FieldLeaf) for x in leaves(w.when)):
             err(join(path, "when"), "a watch reads only fields: no outcome, initiator or stage")
@@ -1436,6 +1500,8 @@ def semantic_errors(
                 err(join(rp, "on"), f"unknown event '{rule.on}'")
             to = rule.to
             check_recipient(to, join(rp, "to"))
+            if to == "holders_manager" and rule.on not in HOLDER_EVENTS:
+                err(join(rp, "to"), f"holders_manager goes with {', '.join(HOLDER_EVENTS)} only")
             if rule.on == "due_soon" and to == "performer" and rule.channel == "email":
                 err(rp, "Reminders already email the performer")
         return keys
@@ -1940,6 +2006,15 @@ def semantic_errors(
                             "nodes. Pick another key",
                         )
                     block_keys.setdefault(item.key, ip)
+            where_is = {t.id: (path, place) for t, path, place in tasks}
+            answered = {t.id for t, _, _ in tasks if any(b.do == "outcome" for _, b in breaches(t))}
+
+            def check_round(to: str, path: str, answered: set[str] = answered) -> None:
+                """Issue 516: nobody does either step, so a past due date would go round at once."""
+                if to in answered:
+                    err(path, f"goes back to '{to}', which its own deadline answers: the case could"
+                              " go round for ever")  # fmt: skip
+
             root = join(sp, "tasks")
             for item, ip, place in stage_items(stage.tasks, root, Place((root,))):
                 on, at = None, join(ip, "wait.on_timeout.to")
@@ -1952,6 +2027,8 @@ def semantic_errors(
                         err(at, f"'{on.to}' is not a task in stage '{stage.key}'")
                     elif not place.reaches(in_stage[on.to]):
                         err(at, f"'{on.to}' is in another lane or branch: it can't be reached here")
+                    if on.to in where_is and comes_after(ip, place, *where_is[on.to]):
+                        check_round(on.to, at)
             for t, tp, place in tasks:
                 check_text(t.name, join(tp, "name"))
                 check_status(t.sets_status, status_keys, join(tp, "sets_status"))
@@ -2037,15 +2114,35 @@ def semantic_errors(
                     if not t.approval.allow_reject:
                         err(join(tp, "approval.reject_reasons"), "reasons need allow_reject")
                     check_reasons(reasons, join(tp, "approval.reject_reasons"))
+                late = breaches(t)
+                for where, b in late:  # issue 516
+                    check_status(b.sets_status, status_keys, join(tp, where, "sets_status"))
+                    if b.to is not None:
+                        targets.append((b.to, join(tp, where, "to")))
+                        if b.to in where_is and not comes_after(tp, place, *where_is[b.to]):
+                            err(join(tp, where, "to"), f"'{b.to}' isn't before this step")
+                    for to in _late_back(t, where, b):
+                        check_round(to, join(tp, where))
+                    if b.do == "outcome":
+                        ways = [o.to for o in t.outcomes if o.id == b.outcome]
+                        ways += [r.to for r in t.route if r.outcome == b.outcome]
+                        if any(to == t.id or (to in where_is and
+                               comes_after(tp, place, *where_is[to])) for to in ways):  # fmt: skip
+                            err(
+                                join(tp, where, "outcome"),
+                                f"'{b.outcome}' goes back to an earlier step: use do: send_back",
+                            )
                 if tp.endswith("then.add_step"):
-                    if any(to == "@end" for to, _ in targets) or on_reject == "end_stage":
+                    if (
+                        any(to == "@end" for to, _ in targets)
+                        or on_reject == "end_stage"
+                        or any(b.do == "end_stage" for _, b in late)
+                    ):
                         err(tp, "A watch's step can't end the stage: it runs beside it")
-                breach = [t.sla.on_breach if t.sla else None]
-                breach.append(t.approval.sla.on_breach if t.approval and t.approval.sla else None)
                 if is_cleanup(tp) and (
                     any(to in TERMINALS for to, _ in targets)
                     or (t.approval is not None and t.approval.allow_reject)
-                    or any(b is not None and b.do == "close_case" for b in breach)
+                    or any(b.do in ("end_stage", "reject_case", "close_case") for _, b in late)
                 ):
                     err(
                         tp,

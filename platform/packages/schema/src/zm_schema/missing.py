@@ -614,10 +614,19 @@ class _Check:
         skipped = self.assume(st, t.skip_if) if t.skip_if is not None else None
         st = self._arrive(self.assume(st, t.skip_if, False), "do", t.id, run)
         self.reads(t, p, st)
-        st = self.fill(st, t.form, name).forget({f"outcome:{t.id}"})
+        opened, st = st, self.fill(st, t.form, name).forget({f"outcome:{t.id}"})
         ends: list[tuple[State, str]] = []
-        for o in t.outcomes:
-            took = self._result(st, OutcomeRule, {"outcome": {"task": t.id, "is": o.id}})
+        pressed = [(o, st) for o in t.outcomes]
+        if t.sla is not None and (late := t.sla.on_breach) is not None:  # issue 516: no form sent
+            why = f"{name} passes its deadline"
+            left = _either([(opened.forget({f"outcome:{t.id}"}), why)], {*opened.ways, *st.ways})
+            pressed += [(o, left) for o in t.outcomes if late.outcome == o.id]
+            if late.to is not None:
+                self.jump(left, late.to, "do", name, "late", run)
+            elif late.do == "end_stage":
+                run.ends.append((self._ended(left, run.stage, "rejected"), why))
+        for o, sent in pressed:
+            took = self._result(sent, OutcomeRule, {"outcome": {"task": t.id, "is": o.id}})
             took = self._routed(t, p, took, run, o.id)
             if o.to is None:
                 ends.append((took, ""))
@@ -678,6 +687,10 @@ class _Check:
                 elif on == "end_stage":
                     why = f"stage '{run.stage}' ends early at step '{t.id}'"
                     run.ends.append((self._ended(here, run.stage, "rejected"), why))
+            sla = t.approval.sla
+            if sla is not None and sla.on_breach is not None and sla.on_breach.do == "end_stage":
+                why = f"the approval of step '{t.id}' passes its deadline"
+                run.ends.append((self._ended(here, run.stage, "rejected"), why))
             if link.when is not None:
                 st = _either([(here, ""), (self.assume(st, link.when, False), "")])
         return st

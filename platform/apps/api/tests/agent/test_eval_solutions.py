@@ -780,6 +780,28 @@ SOLUTIONS: dict[str, Calls] = {
             },
         ),
     ],
+    # issue 516: a deadline tells two people, then rejects the store
+    "75-flow-deadline-actions": [
+        (
+            "set_sla",
+            {
+                "task_id": "qsr_layout",
+                "on": "task",
+                "sla": {
+                    "due": "P5D",
+                    "escalate": [
+                        {"after": "PT0S", "to": "performer", "action": "notify"},
+                        {"after": "PT0S", "to": "holders_manager", "action": "notify"},
+                    ],
+                    "on_breach": {
+                        "after": "P30D",
+                        "do": "reject_case",
+                        "reason": "No layout in time",
+                    },
+                },
+            },
+        ),
+    ],
 }
 
 

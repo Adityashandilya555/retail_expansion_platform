@@ -2584,3 +2584,98 @@ def test_sla_times_count_from_a_duration_due_and_from_a_date_field(rest, deploy)
 
 def _at(value: str) -> datetime:
     return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S.%f%z")
+
+
+def _late_case(rest: httpx.Client, deploy: Any, breach: dict[str, Any]) -> tuple[str, str]:
+    """Issue 516: `title_check` in a lane beside `land_survey`, after `gather` and before `sign`,
+    with another department's `draw` open, and its deadline just passed. (business key, main id)."""
+    legal1 = {"department": "legal", "level": 1, "or_above": True}
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 8
+    bd, legal = data["flows"][0]["stages"]
+    title = {
+        "id": "title_check",
+        "name": "Title check",
+        "performer": legal1,
+        "outcomes": [
+            {"id": "clear", "label": "Clear"},
+            {"id": "failed", "label": "Failed", "to": "@reject"},
+        ],
+        "sla": {
+            "due": "P1D",
+            "escalate": [
+                {"after": "PT0S", "to": "performer", "action": "notify"},
+                {"after": "P2D", "to": {"department": "legal", "level": 2}, "action": "reassign"},
+            ],
+            "on_breach": {"after": "P30D", **breach},
+        },
+    }
+
+    def step(key: str) -> dict[str, Any]:
+        return {"id": key, "name": key, "performer": legal1}
+
+    legal["tasks"] = [
+        step("gather"),
+        {"key": "checks", "lanes": [[title], [step("land_survey")]]},
+        step("sign"),
+    ]
+    design = {"key": "design", "name": "Design", "after": ["bd"], "department": "legal"}
+    after = {"key": "open", "name": "Open", "after": ["legal", "design"], "department": "legal"}
+    data["flows"][0]["stages"] = [
+        bd,
+        legal,
+        design | {"tasks": [step("draw")]},
+        after | {"tasks": [step("open_store")]},
+    ]
+    if breach["do"] == "send_back":  # not out of a lane
+        legal["tasks"] = [step("gather"), title, step("sign")]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "deadline-test")
+    business_key, main_id = _clean_case(rest, release, [])
+    complete(rest, business_key, "bd_task")
+    complete(rest, business_key, "gather")
+    eventually(lambda: "draw" in _open_keys(rest, business_key))
+    return business_key, main_id
+
+
+@pytest.mark.parametrize(
+    ("breach", "status", "left"),
+    [
+        # criterion 2: the case is rejected and every other step, of any department, closes
+        ({"do": "reject_case", "reason": "No reply"}, "rejected:legal", []),
+        ({"do": "outcome", "outcome": "failed"}, "rejected:legal", []),
+        ({"do": "close_case"}, "closed:legal", []),
+        ({"do": "outcome", "outcome": "clear"}, "open", ["draw", "land_survey"]),
+        ({"do": "end_stage"}, "open", ["draw"]),
+        ({"do": "send_back", "to": "gather"}, "open", ["draw", "gather"]),
+    ],
+    ids=["reject_case", "reject_button", "close_case", "button", "end_stage", "send_back"],
+)
+def test_what_a_missed_deadline_does_to_the_case(rest, deploy, breach, status, left) -> None:
+    business_key, main_id = _late_case(rest, deploy, breach)
+    run_timers(rest, "title_check", business_key, "timer-transition")
+    found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == left)
+    assert found == left
+    assert main_variable(rest, main_id, "case_status") == [status]
+    running = rest.get("/process-instance", params={"businessKey": business_key}).json()
+    assert bool(running) == (status == "open")
+    if breach["do"] == "outcome":  # a later rule reads the button as if a person pressed it
+        read = rest.get(
+            "/history/variable-instance", params={"variableName": "title_check_outcome"}
+        ).json()
+        assert breach["outcome"] in [v["value"] for v in read]
+
+
+def test_a_missed_deadline_hands_the_step_to_the_next_level_only(rest, deploy) -> None:
+    """Issue 516, criterion 3, on the engine; the notify before it is no timer of its own."""
+    business_key, _ = _late_case(rest, deploy, {"do": "reject_case"})
+    found = rest.get(
+        "/task",
+        params={"processInstanceBusinessKey": business_key, "taskDefinitionKey": "title_check"},
+    ).json()[0]
+    held = rest.post(f"/task/{found['id']}/assignee", json={"userId": "ravi"})
+    assert held.status_code == 204, held.text
+    run_timers(rest, "title_check", business_key, "timer-task-listener")
+    assert rest.get(f"/task/{found['id']}").json()["assignee"] is None
+    assert _links(rest, found["id"]) == {(None, "legal__L2")}
+    assert "title_check" in _open_keys(rest, business_key)

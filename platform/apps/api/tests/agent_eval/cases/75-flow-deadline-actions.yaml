@@ -1,0 +1,24 @@
+id: 75-flow-deadline-actions
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- The store layout is due in 5 days. When it is late, only tell whoever has it and their manager;
+  the step stays with them. If it is still not done 30 days after it was due, the store is rejected
+  with the reason "No layout in time".
+expect:
+- path: _tasks[id=qsr_layout].sla.due
+  equals: P5D
+- path: _tasks[id=qsr_layout].sla.escalate[action=notify]
+  count: 2
+- path: _tasks[id=qsr_layout].sla.on_breach.do
+  equals: reject_case
+- path: _tasks[id=qsr_layout].sla.on_breach.after
+  equals: P30D
+- path: _tasks[id=qsr_layout].sla.on_breach.reason
+  equals: No layout in time
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

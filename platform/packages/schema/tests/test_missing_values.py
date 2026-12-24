@@ -477,3 +477,38 @@ def test_a_field_required_by_the_rule_that_reads_it() -> None:
 def test_a_count_of_no_rows_is_zero() -> None:
     rule = {"count": "rows", "op": "gt", "value": 2}
     quiet([step("list", "rows"), step("a", skip_if=rule)], rows={"type": "line_items"})
+
+
+# ── a deadline that ends a step (issue 516) ──
+
+
+def late(do: str, **more: Any) -> Doc:
+    return {"sla": {"due": "P1D", "on_breach": {"after": "P9D", "do": do, **more}}}
+
+
+def test_a_step_its_deadline_answers_leaves_its_form_empty() -> None:
+    buttons = {"outcomes": [{"id": "ok", "label": "OK"}, {"id": "no", "label": "No"}]}
+    pick, visit = step("pick", "owner", **buttons), step("visit", performer=OWNER)
+    assert errors(build([pick, visit])) == []
+    [message] = errors(build([pick | late("outcome", outcome="no"), visit]))
+    assert "step 'pick' passes its deadline" in message
+    # filled before it, or the case goes no further: nothing to say
+    twice = [step("first", "owner"), pick | late("outcome", outcome="no"), visit]
+    assert errors(build(twice)) == errors(build([pick | late("reject_case"), visit])) == []
+
+
+def test_a_stage_its_deadline_ends_leaves_the_rest_empty() -> None:
+    pick, visit = step("pick", "owner"), step("visit", performer=OWNER)
+    [message] = errors(build([pick | late("end_stage")], [visit]))
+    assert "step 'pick' passes its deadline" in message
+    chain = {"approval": {**approved({"department": "bd", "level": 2}), **late("end_stage")}}
+    other = step("other", "amount", **chain)
+    [message] = errors(build([other, pick], [visit]))
+    assert "the approval of step 'other' passes its deadline" in message
+
+
+def test_a_step_sent_back_late_is_asked_again() -> None:
+    first, pick = step("first"), step("pick", "owner") | late("send_back", to="first")
+    assert errors(build([first, pick, step("visit", performer=OWNER)])) == []
+    [message] = errors(build([first, step("visit", performer=OWNER), pick]))
+    assert "no earlier step fills it" in message

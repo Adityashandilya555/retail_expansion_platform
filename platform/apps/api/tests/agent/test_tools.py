@@ -2085,6 +2085,15 @@ def test_set_sla_changes_one_part_and_says_it_in_words(held: SimpleNamespace) ->
         "escalates 1 working day 4 hours after it opens to bd L2;"
         " hands over when due to the initiator"
     )
+    # issue 516: a deadline that only tells, and one that ends the step
+    said = change(
+        escalate=[{"after": "PT0S", "to": "holders_manager", "action": "notify"}],
+        on_breach={"after": "P30D", "do": "reject_case", "reason": "No LOI"},
+    )
+    assert said == (
+        "tells the holder's manager when due; rejects the case 30 working days after due (No LOI)"
+    )
+    change(on_breach=None)
     assert change(remind=None, escalate=None) == "no reminders; no escalation"
     assert task(held.doc, "bd_upload_loi")["sla"] == {"due": "P5D", "count": "working"}
 

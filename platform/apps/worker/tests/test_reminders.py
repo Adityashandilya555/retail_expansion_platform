@@ -112,6 +112,8 @@ class Db:
             return SimpleNamespace(scalar_one_or_none=lambda: 1 if new else None)
         if "from app.holidays" in sql:  # issue 257: none
             return SimpleNamespace(all=lambda: [])
+        if "select dedupe from app.events" in sql:
+            return [SimpleNamespace(dedupe=k) for k in p["keys"] if k in self.events]
         if "app.memberships" in sql:
             rows = [(e.split("@")[0], e) for e in self.members[f"{p['a']}__L{p['b']}"]]
         else:
@@ -461,3 +463,43 @@ def test_an_unsent_reminder_is_in_the_owners_list_until_it_goes() -> None:
         finally:
             vault.execute("delete from app.sla_notices where operaton_task_id = %s", [task_id])
             vault.execute("delete from app.users where id = %s", [user])
+
+
+@pytest.mark.parametrize("listens", [True, False])
+def test_a_step_past_its_due_date_is_overdue_once(
+    monkeypatch: pytest.MonkeyPatch, listens: bool
+) -> None:
+    """Issue 516: only in a flow that tells someone of it, so a published one makes no events."""
+    wf = copy.deepcopy(WORKFLOW)
+    del wf["flows"][0]["stages"][0]["tasks"][0]["sla"]["remind"]
+    if listens:
+        rule = {"on": "overdue", "to": "holders_manager", "channel": "in_app"}
+        wf["flows"][0]["notify"] = [rule]
+
+    async def lookup(ctx: Any, definition: str) -> SimpleNamespace:
+        return SimpleNamespace(version=1, workflow=wf)
+
+    monkeypatch.setattr(releases, "release_for_task", lookup)
+    db = Db()
+    run(db, [task(due=due_in(hours=1), assignee="u1")])
+    assert db.events == {}  # not due yet
+    late = [task(due=due_in(hours=-1), assignee="u1")]
+    out, sent = run(db, late)
+    assert (out["overdue"], sent) == (int(listens), [])
+    assert run(db, late)[0]["overdue"] == 0
+    assert list(db.events) == (["overdue:t1"] if listens else [])
+    if listens:
+        payload = db.events["overdue:t1"]["payload"]
+        assert payload == {"users": ["u1"], "name": "Check", "holder": "u1"}
+
+
+def test_a_case_still_resuming_is_not_overdue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issues 516 and 521: its due date is not moved yet."""
+    wf = copy.deepcopy(WORKFLOW)
+    wf["flows"][0]["notify"] = [{"on": "overdue", "to": "performer", "channel": "in_app"}]
+    monkeypatch.setattr(releases, "release_for_task", release_of({"d": (1, wf)}))
+    db, late = Db(), [task(due=due_in(hours=-1), assignee="u1", processDefinitionId="d")]
+    on_hold(monkeypatch, "T-001", (NOW - timedelta(days=2), None))
+    assert run(db, late)[0]["overdue"] == 0 and db.events == {}
+    on_hold(monkeypatch, "T-001", (NOW - timedelta(days=2), NOW))
+    assert run(db, late)[0]["overdue"] == 1
