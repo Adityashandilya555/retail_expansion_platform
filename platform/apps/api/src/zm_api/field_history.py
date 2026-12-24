@@ -94,11 +94,13 @@ def merge(
     started: Start | None = None,
     corrections: Mapping[int, CorrectionRow] | None = None,
     starts: Mapping[str, str] | None = None,
+    only: str | None = None,
 ) -> list[FieldChange]:
     """Every change of the fields in `values_rows` and `engine_details`, newest first (at most
     `MAX_ENTRIES`); `old` is the previous change's value of the same field, null for the first.
     `starts`: the fields that start from another's value (`default_from`, issue 475): the first
-    value of one is a change from that value as it was then, when it isn't the same."""
+    value of one is a change from that value as it was then, when it isn't the same. `only`: the
+    one field whose changes are wanted; the others are read for that alone."""
 
     def entry(
         field: str, at: datetime, new: Any, by: UUID | None, step: str | None, source: Source
@@ -156,7 +158,8 @@ def merge(
         start = last.get((starts or {}).get(e.field, ""))
         e.old = last[e.field] if e.field in last else start if start != e.new else None
         last[e.field] = e.new
-        kept.append(e)
+        if only in (None, e.field):
+            kept.append(e)
     return kept[::-1][:MAX_ENTRIES]
 
 
@@ -303,8 +306,8 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
         Start(created.created_at, created.created_by),
         fixes,
         starts,
+        field,
     )
-    found = [e for e in found if field is None or e.field == field]
     async with ctx.db.connect() as conn:
         names = await tasks.names_of(conn, {e.by for e in found if e.by})
     for e in found:

@@ -8196,12 +8196,19 @@
           },
           "form": {
             "$ref": "#/components/schemas/MissingForm",
-            "description": "The step's live form with only these fields, every one required."
+            "description": "The step's live form with only these fields, every one required; one that is locked to an\nearlier field's value is `readOnly` (issue 475)."
           },
           "id": {
             "format": "uuid",
             "title": "Id",
             "type": "string"
+          },
+          "prefill": {
+            "additionalProperties": true,
+            "default": {},
+            "description": "Starting values for the form: the earlier field's value, for each field that starts from\none (issue 475), as on the step's own form. Empty in the client admin's list.",
+            "title": "Prefill",
+            "type": "object"
           },
           "reason": {
             "anyOf": [

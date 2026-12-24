@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from zm_api.field_history import (
+    MAX_ENTRIES,
     CorrectionRow,
     Reassignment,
     Start,
@@ -55,6 +56,17 @@ def test_a_changed_starting_value_reads_as_a_change_and_a_kept_one_as_filled_in(
 
     assert launch(120) == [(100, 120)]
     assert launch(100) == [(None, 100)]
+
+
+def test_a_busy_starting_field_does_not_crowd_out_the_fields_own_changes() -> None:
+    """Greptile on #619: the limit is on the field asked about, not on the one it starts from."""
+    rows = [ValueRow("loi_rent", 0, T0, uuid4()), ValueRow("launch_rent", 7, T0, uuid4())]
+    rows += [
+        ValueRow("loi_rent", n, T0 + timedelta(days=n), uuid4()) for n in range(1, MAX_ENTRIES + 2)
+    ]
+    starts = {"launch_rent": "loi_rent"}
+    found = merge(rows, {}, [], [], {}, STEPS, starts=starts, only="launch_rent")
+    assert [(e.field, e.old, e.new) for e in found] == [("launch_rent", 0, 7)]
 
 
 def test_an_engine_update_equal_to_a_submission_is_not_counted_twice() -> None:

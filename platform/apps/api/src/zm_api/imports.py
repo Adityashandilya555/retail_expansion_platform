@@ -583,9 +583,7 @@ def with_formulas(forms: Mapping[str, Mapping[str, Any]], planned: list[Planned]
         if x.get("x-zm-formula") or x.get("x-zm-type") == "computed"
     }
     # one form of them all: a formula may read another step's field (issue 475)
-    whole = {"schema": {"properties": {}}}
-    for f in forms.values():
-        whole["schema"]["properties"] |= f["schema"].get("properties", {})
+    whole = tasks.as_one_form(forms.values())
     for p in planned:
         p.values = {k: v for k, v in p.values.items() if k not in computed}
         got = tasks.with_computed(whole, p.values)
