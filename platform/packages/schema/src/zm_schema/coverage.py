@@ -795,6 +795,10 @@ def _holders(doc: Doc) -> Iterator[Gap]:
         for part, sla, by_then in (
             ("sla", step.get("sla"), before),
             ("approval.sla", approval.get("sla"), after),
+            *(
+                (join("approval.chain", i, "sla"), _dict(link).get("sla"), after)
+                for i, link in enumerate(_list(approval.get("chain")))
+            ),
         ):
             for i, late in enumerate(_list(_dict(sla).get("escalate"))):
                 if why := empty(_dict(late).get("to"), by_then, needed):

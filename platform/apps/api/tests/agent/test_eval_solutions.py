@@ -840,6 +840,22 @@ SOLUTIONS: dict[str, Calls] = {
             },
         ),
     ],
+    # issue 519: each approval step its own deadline; Legal L3 has no level above
+    "81-approvals-own-deadline": [
+        (
+            "set_sla",
+            {
+                "task_id": "qsr_licences",
+                "on": "approval",
+                "approval_step": n,
+                "sla": {"due": due, "escalate": [{"after": "P1D", **to}]},
+            },
+        )
+        for n, due, to in (
+            (1, "P2D", {"to": "next_level"}),
+            (2, "P5D", {"to": "next_level", "top_level_to": "holders_manager"}),
+        )
+    ],
 }
 
 

@@ -58,6 +58,35 @@ def needed(link: Mapping[str, Any]) -> int:
     return int(link.get("of") or 1) if mode(link) == "all" else 1
 
 
+def task_sla(
+    workflow: Mapping[str, Any], task: Mapping[str, Any], i: int | None = None
+) -> Mapping[str, Any]:
+    """The deadline settings of `task`'s own step, or of step `i` of its approval's chain: the
+    step's own, else the approval's (issue 519), as `semantics.sla_at` reads them; {} for none."""
+    at, sla = task.get("performer") or {}, task.get("sla")
+    if i is not None:
+        approval = task["approval"]
+        link = approval["chain"][i]
+        own = link.get("sla")
+        at, sla = dept_level(link) or {}, approval.get("sla") if own is None else own
+    sla = sla or {}
+    if "department" not in at or not any(e.get("top_level_to") for e in sla.get("escalate") or []):
+        return sla
+    levels = {
+        lv["n"]
+        for d in workflow["org"]["departments"]
+        if d["key"] == at["department"]
+        for lv in d["levels"]
+    }
+    if at["level"] + 1 in levels:
+        return sla
+    escalate = [
+        {**e, "to": e.get("top_level_to") or e["to"]} if e["to"] == "next_level" else e
+        for e in sla["escalate"]
+    ]
+    return {**sla, "escalate": escalate}
+
+
 def up_var(n: int) -> str:
     """The case variable holding the group `n` levels above the initiator, set at case start."""
     return f"initiator_up_{n}"

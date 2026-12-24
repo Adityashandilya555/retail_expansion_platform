@@ -34,7 +34,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import (
-    approvals,
     case_controls,
     cases,
     endings,
@@ -47,7 +46,6 @@ from zm_api import (
 from zm_api.context import ClientContext, ClientCtx, UserId, client_router
 from zm_api.errors import ApiError, Conflict, Forbidden, NotFound
 from zm_api.operaton import Json, time_of, time_or_none
-from zm_schema.blocks import stage_steps, tasks_in
 
 _log = logging.getLogger(__name__)
 
@@ -409,17 +407,8 @@ def moved(
 def dated(workflow: Mapping[str, Any]) -> set[str]:
     """The steps due on a date field's date (issue 514), approval steps too: a date in the world,
     which stays where it is."""
-    found: set[str] = set()
-    for flow in tasks.flat_flows(workflow):
-        for stage in flow["stages"]:
-            for t in tasks_in(stage_steps(stage)):
-                for ids, sla in (
-                    ([t["id"]], t.get("sla")),
-                    (approvals.step_ids(t), (t.get("approval") or {}).get("sla")),
-                ):
-                    if isinstance((sla or {}).get("due"), Mapping):
-                        found.update(ids)
-    return found
+    slas = case_controls.task_slas(workflow)
+    return {step for step, sla in slas.items() if case_controls.dated(sla)}
 
 
 async def _moves(

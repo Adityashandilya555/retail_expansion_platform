@@ -1365,7 +1365,12 @@ class ApprovalChain(_Edit):
 class SlaIn(_Edit):
     task_id: str
     on: Literal["task", "approval"]
-    """`task`: the performer's step. `approval`: every approval step of the task's chain."""
+    """`task`: the performer's step. `approval`: the approval steps of the task's chain."""
+    approval_step: int | None = None
+    """With `approval`: only this step of the chain, 1 being the first, gets a deadline of its own;
+    null: every step without its own. Its own starts as a copy of the chain's, with your parts
+    changed, and no longer follows it; `sla` null gives it the chain's again. For no deadline at
+    all give each part as null."""
     sla: dict[str, Any] | None
     """Any of `{due, remind, escalate, on_breach, count}` (zm_schema's Sla; the draft's validation
     checks it): a key left out stays as it is, a key given as null goes, a list replaces the old
@@ -1377,7 +1382,10 @@ class SlaIn(_Edit):
     `[{after | before, from, to, action}]`, `to` being "next_level", "initiator",
     "holders_manager", `{department, level}`, `{role}` or `{from_field}`, `action` `add`
     (default), `reassign` or `notify`, which only tells them (`to` may be "performer" too;
-    `channel`: `in_app` (default) or `email`). Several run in order, each at its own time, all
+    `channel`: `in_app` (default) or `email`). A step at its department's highest level has no
+    next level: "next_level" then needs `top_level_to`, who it goes to from there: `{role}`,
+    `{department, level}` or "holders_manager" (`add` or `notify` only). Ask the owner who.
+    Several run in order, each at its own time, all
     before `on_breach`: the one thing that ends the step, `{after | before, from, do, reason,
     sets_status}`. Its `do`: `reject_case`, `close_case` or `end_stage`; on a task also
     `send_back` (with `to`, an earlier step of the stage) or `outcome` (with `outcome`, the id
@@ -3857,6 +3865,13 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
         old = task.get("approval") or {}
         value = a.model_dump(exclude={"task_id", "send_back_to", "reject_reasons", "on_reject"})
         value["chain"] = [_chain_step(c) for c in a.chain]
+        chain = old.get("chain") or []
+        own = dict(zip(policy.step_ids(a.task_id, chain), chain, strict=True))
+        for key, step in zip(
+            policy.step_ids(a.task_id, value["chain"]), value["chain"], strict=True
+        ):
+            if own.get(key, {}).get("sla") is not None:
+                step["sla"] = own[key]["sla"]  # an approver who stays keeps theirs (issue 519)
         # written always: a draft still at schema v2 migrates at publish, and a missing key would
         # become `allow_self: true` there (#217); only the owner turns separation of duties off
         value["allow_self"] = bool(old.get("allow_self", False))
@@ -3914,15 +3929,36 @@ def _from_due(x: Any) -> Any:
     return {"from": "due", **x} if isinstance(x, dict) else x
 
 
+def _sla_holder(doc: Doc, a: SlaIn) -> tuple[str, Doc, Doc]:
+    """Where the SLA goes, what holds it, and the SLA it has now (a step of a chain without its own:
+    the chain's, issue 519)."""
+    at, task = _task(doc, a.task_id)
+    if a.on == "task":
+        if a.approval_step is not None:
+            raise UnprocessableContent("approval_step goes with on: approval")
+        return at, task, task.get("sla") or {}
+    approval = task.get("approval")
+    if approval is None:
+        raise NotFound(f"Task {a.task_id} has no approval")
+    at, shared = f"{at}/approval", approval.get("sla") or {}
+    if a.approval_step is None:
+        return at, approval, shared
+    i, chain = a.approval_step - 1, approval["chain"]
+    if not 0 <= i < len(chain):
+        raise UnprocessableContent(
+            f"The approval of {a.task_id} has {len(chain)} step(s): approval_step is 1 to"
+            f" {len(chain)}"
+        )
+    if "approver" not in chain[i]:  # from before schema v3: a step held nothing else
+        raise UnprocessableContent("Save this approval again with set_approval_chain first")
+    own = chain[i].get("sla")
+    return f"{at}/chain/{i}", chain[i], shared if own is None else own
+
+
 def set_sla(doc: Doc, a: SlaIn) -> Patch:
-    at, task = _task(_dated(doc), a.task_id)
-    holder = task
-    if a.on == "approval":
-        if "approval" not in task:
-            raise NotFound(f"Task {a.task_id} has no approval")
-        at, holder = f"{at}/approval", task["approval"]
+    at, holder, now = _sla_holder(_dated(doc), a)
     if a.sla is not None:
-        value = {k: v for k, v in {**holder.get("sla", {}), **a.sla}.items() if v is not None}
+        value = {k: v for k, v in {**now, **a.sla}.items() if v is not None}
         # `from` written always: a draft from before v7 would read a missing one as `created`
         if isinstance(value.get("escalate"), list):
             value["escalate"] = [_from_due(x) for x in value["escalate"]]
@@ -3969,11 +4005,10 @@ def sla_words(doc: Doc, a: SlaIn) -> str:
         return ""
     try:
         sla = models.Sla.model_validate({k: v for k, v in a.sla.items() if v is not None})
-        task = _task(doc, a.task_id)[1]
+        now = _sla_holder(doc, a)[2]
     except (ValidationError, ApiError):  # the edit says what is wrong
         return ""
-    holder = (task.get("approval") or {}) if a.on == "approval" else task
-    working = a.sla.get("count", (holder.get("sla") or {}).get("count")) == "working"
+    working = a.sla.get("count", now.get("count")) == "working"
 
     def when(x: models.Reminder | models.Escalation | models.Breach) -> str:
         start = "due" if x.from_ == "due" else "it opens"
@@ -3993,6 +4028,8 @@ def sla_words(doc: Doc, a: SlaIn) -> str:
         said.append("reminds " + " and ".join(when(r) for r in sla.reminders))
     for e in sla.escalate:
         who = _escalate_words(e.to)
+        if e.top_level_to is not None:
+            who += f" (at the top level: {_escalate_words(e.top_level_to)})"
         if e.action == "notify":
             by = " by email" if e.channel == "email" else ""
             said.append(f"tells {who}{by} {when(e)}")
@@ -4606,13 +4643,19 @@ def overview(doc: Doc) -> Doc:
     }
 
 
+def _approval_holders(t: Doc) -> list[Doc]:
+    """What may hold a deadline of the task's approval: the approval, and each step (issue 519)."""
+    approval = t.get("approval") or {}
+    return [approval, *approval.get("chain", [])]
+
+
 def brief(t: Doc) -> Doc:
     parts = [
         f"appr:{len(t['approval']['chain'])}" if "approval" in t else "",
         f"out:{len(t['outcomes'])}" if t.get("outcomes") else "",
         "skip" if "skip_if" in t else "",
         "route" if t.get("route") else "",
-        "sla" if t.get("sla") or t.get("approval", {}).get("sla") else "",
+        "sla" if t.get("sla") or any(x.get("sla") for x in _approval_holders(t)) else "",
     ]
     flags = ",".join(p for p in parts if p)
     more = {"rule": t["rule"]} if "rule" in t else {}  # a rule step (#228)
@@ -6318,12 +6361,13 @@ TOOLS: dict[str, Tool] = {
         "Set, change or clear (sla null) a task's SLA: a due date, reminders, escalation to"
         " another level, role or person, and what happens past the deadline, each counted from"
         " the due date. Give only the parts to change. `on` picks the performer's step or the"
-        " task's approval steps.",
+        " task's approval steps, `approval_step` one of them.",
         SlaIn,
         edit=set_sla,
         explain=sla_words,
         summary=lambda a: (
-            f"SLA set on {a.task_id}" if a.sla is not None else f"SLA cleared on {a.task_id}"
+            f"SLA {'cleared' if a.sla is None else 'set'} on {a.task_id}"
+            + (f", approval {a.approval_step}" if a.approval_step is not None else "")
         ),
         strict=False,
     ),

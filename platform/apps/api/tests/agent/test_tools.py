@@ -6284,3 +6284,48 @@ def test_naming_who_deletes_needs_the_owners_word_and_a_client_never_does() -> N
         tool.edit(doc, tool.args.model_validate(nobody))
     assert tool.edit(doc, tool.args.model_validate({**args, "delete": None})) == []
     assert "set_junk" not in flow_requests.TOOLS
+
+
+def test_set_sla_gives_one_approval_step_its_own(held: SimpleNamespace) -> None:
+    """Issue 519: it starts as a copy of the chain's, survives a new chain, and null drops it."""
+    link = {"mode": "one", "of": 1, "k": 1, "approver": None, "when": None}
+    chain = [{**link, "department": "bd", "level": n} for n in (1, 2)]
+    approval = {**ARGS["set_approval_chain"], "task_id": "fc_send", "chain": chain}
+    assert call(held, "set_approval_chain", approval)["ok"]
+    whole = {**ARGS["set_sla"], "task_id": "fc_send", "on": "approval"}
+    shared = call(held, "set_sla", {**whole, "sla": {"due": "P2D", "remind": ["PT4H"]}})
+    assert shared["ok"], shared
+    second = {**whole, "approval_step": 2}
+    up = {"after": "P1D", "from": "due", "to": "next_level"}
+
+    refused = call(held, "set_sla", {**second, "sla": {"escalate": [up]}})
+    assert refused["ok"] is False and "approval 2 of step 'fc_send'" in str(refused)
+    up["top_level_to"] = "holders_manager"
+    done = call(held, "set_sla", {**second, "sla": {"escalate": [up]}})
+    assert done["ok"], done
+    assert done["summary"].endswith(
+        "approval 2 (escalates 1 day after due to the next level"
+        " (at the top level: the holder's manager))"
+    )
+
+    def steps() -> list[Doc]:
+        return task(held.doc, "fc_send")["approval"]["chain"]
+
+    own = {"due": "P2D", "remind": ["PT4H"], "escalate": [up]}
+    assert [s.get("sla") for s in steps()] == [None, own]
+    # the approver who stays keeps theirs, wherever they are now
+    assert call(held, "set_approval_chain", {**approval, "chain": chain[::-1]})["ok"]
+    assert [s.get("sla") for s in steps()] == [own, None]
+    first = {**whole, "approval_step": 1}
+    none = dict.fromkeys(("due", "remind", "escalate"))
+    assert call(held, "set_sla", {**first, "sla": none})["ok"]
+    assert steps()[0]["sla"] == {}  # no deadline at all, whatever the chain's says
+    assert call(held, "set_sla", {**first, "sla": None})["ok"]
+    assert "sla" not in steps()[0]
+
+    for args, why in (
+        ({**whole, "approval_step": 3}, "has 2 step(s)"),
+        ({**second, "on": "task"}, "goes with on: approval"),
+    ):
+        no = call(held, "set_sla", {**args, "sla": {"due": "P1D"}})
+        assert no["ok"] is False and why in no["summary"]

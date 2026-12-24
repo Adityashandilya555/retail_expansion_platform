@@ -362,3 +362,14 @@ def test_email_names_what_the_worker_lacks_and_is_never_said_to_work() -> None:
     assert unset.rule == "email_unset" and "RESEND_API_KEY, EMAIL_FROM" in unset.message
     for said in ([], None):
         assert ready._email(said).rule == "email_unchecked"
+
+
+def test_an_approval_steps_own_deadline_reaches_its_own_target() -> None:
+    """Issue 519: each step's, and `top_level_to` for `next_level` at the top."""
+    up = {"after": "P1D", "to": "next_level", "top_level_to": {"role": "cfo"}}
+    wf = doc(task(level("bd", 1), level("legal", 1), level("bd", 2)))
+    chain = wf["flows"][0]["stages"][0]["tasks"][0]["approval"]["chain"]
+    chain[1]["sla"] = {"due": "P1D", "escalate": [up]}
+    people = [person(legal=1), person(bd=2)]
+    assert missing(wf, *people) == ['Role "CFO"']
+    assert missing(wf, *people, person("cfo")) == []
