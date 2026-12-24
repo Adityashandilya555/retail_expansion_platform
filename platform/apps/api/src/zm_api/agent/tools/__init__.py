@@ -586,6 +586,11 @@ class WithdrawControl(_Args):
 
 class HoldControl(_Args):
     who: list[LevelPerformer | RolePerformer | InitiatorPerformer]
+    clock: Literal["pause", "keep_running"]
+    """The case's deadlines meanwhile. `pause`, unless the owner says otherwise: on resume, open due
+    dates and timers move by the time held, and days in stage leave it out; a due date read from a
+    date field stays.
+    `keep_running`: nothing moves, and what fell due while held happens on resume."""
 
 
 class CloseControl(_Args):
@@ -5938,8 +5943,9 @@ TOOLS: dict[str, Tool] = {
     "set_flow_controls": Tool(
         "Set who may withdraw a flow's running cases (they end as withdrawn, every open task"
         " goes; optionally with a required reason), who may put one on hold and resume it (its"
-        " tasks can't be done and its timers wait), and who may close one at any point with a"
-        " reason (it ends as closed; platform owners always may). All three replace what the flow"
+        " tasks can't be done and its timers wait; its deadlines wait too unless `clock` is"
+        " keep_running), and who may close one at any point with a reason (it ends as closed;"
+        " platform owners always may). All three replace what the flow"
         " has: send the ones to keep too; null = nobody.",
         FlowControlsIn,
         edit=set_flow_controls,

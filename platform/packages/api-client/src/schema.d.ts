@@ -9897,8 +9897,8 @@ export interface components {
             name: string;
             /**
              * Paused Seconds
-             * @description How long the case stood still since the stage started (issue 555): leave it out of the days
-             *     in the stage.
+             * @description How long the case stood still since the stage started, archived (issue 555) or on a hold that
+             *     pauses its clock (issue 521): leave it out of the days in the stage.
              * @default 0
              */
             paused_seconds: number;

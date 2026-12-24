@@ -45,8 +45,8 @@ class StageOut(_Model):
     via_name: str | None = None
     """That sub-flow's name: shown as a group label over its stages."""
     paused_seconds: int = 0
-    """How long the case stood still since the stage started (issue 555): leave it out of the days
-    in the stage."""
+    """How long the case stood still since the stage started, archived (issue 555) or on a hold that
+    pauses its clock (issue 521): leave it out of the days in the stage."""
 
 
 class FieldOption(_Model):

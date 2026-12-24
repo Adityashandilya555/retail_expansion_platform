@@ -12878,7 +12878,7 @@
           },
           "paused_seconds": {
             "default": 0,
-            "description": "How long the case stood still since the stage started (issue 555): leave it out of the days\nin the stage.",
+            "description": "How long the case stood still since the stage started, archived (issue 555) or on a hold that\npauses its clock (issue 521): leave it out of the days in the stage.",
             "title": "Paused Seconds",
             "type": "integer"
           },
