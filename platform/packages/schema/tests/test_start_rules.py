@@ -145,7 +145,7 @@ def test_while_pending_takes_a_broadcasts_step_but_not_a_rule_step() -> None:
 
 def test_the_early_read_warning_sees_a_rule_tables_inputs_and_a_from_field_performer() -> None:
     doc = draft(STAGE_RULE)
-    doc["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    doc["fields"]["owner"] = {"type": "user", "label": "Owner", "required": True}
     doc["forms"]["noc"]["sections"][0]["rows"].append([{"field": "owner"}])
     doc["rules"] = {
         "tier": {

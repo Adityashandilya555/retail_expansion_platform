@@ -28,6 +28,7 @@ from zm_schema.models import (
     DueField,
     Escalation,
     FieldApprover,
+    FieldAssignee,
     FieldPerformer,
     Flow,
     ForEachBlock,
@@ -1154,6 +1155,17 @@ class _Compiler:
             who = {"groups": role_group(perf.role)}
         else:
             who = {"groups": ",".join(self.groups_for(perf.department, perf.level, perf.or_above))}
+        own = [g for g in str(who.get("groups", "")).split(",") if g]
+        listeners: dict[str, object] = {}
+        if isinstance(perf, FieldAssignee | PeopleFromFieldPerformer) and perf.fallback:
+            group = self.fallback_group(perf.fallback, tid)
+            key, var = next((k, v[2:-1]) for k, v in who.items())
+            # an empty field names nobody (`,`: no candidate, which can't be null) and the
+            # fallback's group gets the step (issue 488)
+            nobody = "null" if key == "assignee" else "','"
+            who = {key: f"${{empty {var} ? {nobody} : {var}}}"}
+            give = f"${{empty {var} ? task.addCandidateGroup('{group}') : null}}"
+            listeners, own = {"task_listeners": [("create", give)]}, [group]
         next_group = None
         if isinstance(perf, LevelPerformer):
             next_group = group_id(perf.department, perf.level + 1)
@@ -1163,12 +1175,8 @@ class _Compiler:
             t.name,
             form=form_key(tid),
             **who,
-            **self.sla_args(
-                t.sla,
-                tid,
-                next_group,
-                [g for g in str(who.get("groups", "")).split(",") if g],
-            ),
+            **listeners,
+            **self.sla_args(t.sla, tid, next_group, own),
             **self.priority_args(t),
         )
         if t.sla is not None and (late := t.sla.on_breach) is not None:
@@ -1267,6 +1275,15 @@ class _Compiler:
         assert t.approval is not None
         return f"{ids[i]}_when" if t.approval.chain[i].when is not None else ids[i]
 
+    @staticmethod
+    def fallback_group(to: DeptLevel | RolePerformer, tid: str) -> str:
+        """The candidate group of whoever gets a step that names nobody."""
+        by_role = isinstance(to, RolePerformer)
+        group = role_group(to.role) if by_role else group_id(to.department, to.level)
+        if not GROUP_ID.fullmatch(group):
+            raise CompileError(f"fallback group {group!r} of {tid} is not allowed")
+        return group
+
     def approver(self, t: Task, a: object) -> dict[str, object]:
         """The candidate groups or assignee (#217) of an approval step that isn't for a fixed
         level (`level_step_groups`); its name is `step_name`'s."""
@@ -1281,9 +1298,7 @@ class _Compiler:
                 raise CompileError(f"manager variable {var!r} of {t.id} is not allowed")
             if a.fallback is None:
                 return {"users": f"${{{var}}}"}
-            group = group_id(a.fallback.department, a.fallback.level)
-            if not GROUP_ID.fullmatch(group):
-                raise CompileError(f"fallback group {group!r} of {t.id} is not allowed")
+            group = self.fallback_group(a.fallback, t.id)
             # no manager: the API set the variable to '', and the fallback level gets the step
             return {
                 "task_listeners": [

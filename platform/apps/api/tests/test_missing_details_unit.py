@@ -611,3 +611,19 @@ def test_giving_it_asks_one_active_person_and_tells_them(monkeypatch: pytest.Mon
                 SimpleNamespace(db=Store({"select status = 'active'": [False]})), ASHA, row.id, BOB
             )
         )  # type: ignore[arg-type]
+
+
+def test_a_step_whose_person_field_is_empty_asks_its_fallback() -> None:
+    """Issue 488: as the engine gave it the step."""
+    step: dict[str, Any] = {"id": "visit", "performer": {"from_field": "owner"}}
+    wf = {
+        "org": {"departments": [{"key": "bd", "levels": [{"n": 1}, {"n": 2}]}]},
+        "flows": [{"key": "f", "stages": [{"key": "s", "tasks": [step]}]}],
+    }
+    assert md.asked(wf, "f", "visit", {}, None, None) == md.Asked()
+    step["performer"]["fallback"] = {"department": "bd", "level": 2}
+    for empty in ({}, {"owner": None}, {"owner": ""}):
+        assert md.asked(wf, "f", "visit", empty, None, None).groups == {"bd__L2"}
+    assert md.asked(wf, "f", "visit", {"owner": str(BOB)}, None, None).users == {str(BOB)}
+    step["performer"]["fallback"] = {"role": "cfo"}
+    assert md.asked(wf, "f", "visit", {}, None, None).groups == {"role__cfo"}

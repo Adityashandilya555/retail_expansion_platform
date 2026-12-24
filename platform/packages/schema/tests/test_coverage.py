@@ -379,7 +379,7 @@ def test_who_a_case_that_skips_stages_would_reach() -> None:
     dept = doc["org"]["departments"][0]
     me = {"department": dept["key"], "level": dept["levels"][0]["n"]}
     people = ("lead", "boss", "helper")
-    doc["fields"] |= {k: {"type": "user", "label": k.title()} for k in people}
+    doc["fields"] |= {k: {"type": "user", "label": k.title(), "required": True} for k in people}
     doc["forms"] |= {
         k: {"sections": [{"key": "s", "title": "S", "rows": [[{"field": k}]]}]} for k in people
     }
@@ -409,6 +409,10 @@ def test_who_a_case_that_skips_stages_would_reach() -> None:
     assert reaches_nobody(doc, key, ["one"], ["lead", "helper"]) == []
     assert reaches_nobody(doc, key, ["one", "two"], []) == [("Do", "lead")]
     assert reaches_nobody(doc, key, ["one", "two", "three"], []) == []
+    # a fallback's group has the step then (issue 488)
+    kept = copy.deepcopy(doc)
+    kept["flows"][0]["stages"][1]["tasks"][0]["lanes"][1][0]["performer"]["fallback"] = me
+    assert reaches_nobody(kept, key, ["one"], []) == [("Do", "lead")]
     # a step done per item, one a watch adds, and one that cleans up after a stage behind it
     doc["fields"]["helpers"] = {"type": "user", "label": "Helpers", "multiple": True}
     doc["fields"]["fee"] = {"type": "number", "label": "Fee"}

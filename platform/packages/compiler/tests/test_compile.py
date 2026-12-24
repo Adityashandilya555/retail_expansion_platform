@@ -489,7 +489,7 @@ def _with_policy(two_stage: dict[str, Any]) -> dict[str, Any]:
     by the person picked in `checker` (#217)."""
     two_stage["fields"] |= {
         "total": {"type": "number", "label": "Total"},
-        "checker": {"type": "user", "label": "Checker"},
+        "checker": {"type": "user", "label": "Checker", "required": True},
     }
     two_stage["forms"]["start"]["sections"][0]["rows"] += [
         [{"field": "total"}],
@@ -617,6 +617,38 @@ def test_priority_level_and_rule_compile() -> None:
     large["priority"] = {"when": {"field": "nowhere", "op": "is_true"}, "then": "urgent"}
     with pytest.raises(Exception, match="priority"):
         compile(doc(raw), "ec")
+
+
+@pytest.mark.parametrize("fallback", [{"department": "bd", "level": 2}, {"role": "cfo"}])
+def test_a_fallback_gets_the_step_when_its_field_is_empty(fallback: dict[str, Any]) -> None:
+    """Issue 488: the engine reads the field as the task is created."""
+    group = "role__cfo" if "role" in fallback else "bd__L2"
+    give = "${empty %s ? task.addCandidateGroup('" + group + "') : null}"
+    wf = every_construct().model_dump(mode="json", by_alias=True, exclude_unset=True)
+    wf["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+    one, several = wf["flows"][0]["stages"][0]["tasks"][0], wf["flows"][0]["stages"][0]["tasks"][-1]
+    one["performer"] = {"from_field": "site_owner", "fallback": fallback}
+    one["sla"] = {
+        "escalate": [{"after": "P2D", "from": "created", "action": "reassign",
+                      "to": {"department": "legal", "level": 1}}]
+    }  # fmt: skip
+    several["performer"]["fallback"] = fallback
+    r = compile(doc(wf), "ec")
+    ts = {
+        x.get("id"): x
+        for x in ET.fromstring(r.bpmn["zm_ec__every__bd.bpmn"]).iter(f"{BPMN}userTask")
+    }
+
+    def created(t: ET.Element) -> list[str | None]:
+        return [x.get("expression") for x in t.iter(OP + "taskListener")]
+
+    task = ts[one["id"]]
+    assert task.get(OP + "assignee") == "${empty site_owner ? null : site_owner}"
+    assert give % "site_owner" in created(task)
+    assert f"${{task.deleteCandidateGroup('{group}')}}" in created(task)  # a reassign drops it
+    peers = ts["bd_peers"]
+    assert peers.get(OP + "candidateUsers") == "${empty reviewers ? ',' : reviewers}"
+    assert give % "reviewers" in created(peers)
 
 
 def test_people_from_field_compiles_candidate_users() -> None:

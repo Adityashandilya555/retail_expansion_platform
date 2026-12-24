@@ -505,8 +505,9 @@ def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
         stages += [st for st in flow.stages if isinstance(st, Stage)]
     for stage in stages:
         for t, _, _ in stage_tasks(stage, ""):
-            if isinstance(t.performer, RolePerformer):
-                out.setdefault(t.performer.role, []).append(f"task {t.id}")
+            who = getattr(t.performer, "fallback", None) or t.performer
+            if isinstance(who, RolePerformer):
+                out.setdefault(who.role, []).append(f"task {t.id}")
             for step in t.approval.chain if t.approval else []:
                 if isinstance(step.approver, RoleApprover):
                     uses = out.setdefault(step.approver.role, [])
@@ -1018,7 +1019,9 @@ def semantic_errors(
         return form_fields[form]
 
     def check_performer(perf: object, path: str) -> None:
-        if isinstance(perf, LevelPerformer):
+        if (fallback := getattr(perf, "fallback", None)) is not None:  # issue 488
+            check_performer(fallback, join(path, "fallback"))
+        if isinstance(perf, LevelPerformer | DeptLevel):
             check_dept_level(perf, path)
         elif isinstance(perf, FieldPerformer):
             f = doc.fields.get(perf.from_field)
@@ -2460,7 +2463,13 @@ def semantic_errors(
 
     def fillers(perf: object, picker: dict[str, str], starters: list[dict[str, int]]) -> list:
         """Each level that can do a step: the performer's (and above with `or_above`), every
-        level of a picked person's department, or the starters for the initiator."""
+        level of a picked person's department (and the fallback's, issue 488), or the starters
+        for the initiator."""
+        if isinstance(perf, DeptLevel):
+            return [{perf.department: perf.level}]
+        if (fallback := getattr(perf, "fallback", None)) is not None:
+            picked = perf.model_copy(update={"fallback": None})  # type: ignore[attr-defined]
+            return fillers(picked, picker, starters) + fillers(fallback, picker, starters)
         if isinstance(perf, LevelPerformer):
             ns = sorted(levels.get(perf.department, set()))
             return [
@@ -2477,6 +2486,9 @@ def semantic_errors(
         if isinstance(perf, RolePerformer):
             return []
         return starters  # the initiator
+
+    def by_role(perf: object) -> bool:
+        return isinstance(getattr(perf, "fallback", None) or perf, RolePerformer)
 
     reported: set[str] = set()
 
@@ -2563,7 +2575,7 @@ def semantic_errors(
                 who = fillers(t.performer, {}, [])
                 check_fillers(t.form, who)
                 check_comment(t, tp, who)
-                if isinstance(t.performer, RolePerformer):
+                if by_role(t.performer):
                     check_fillers(t.form, [], role=True)
             continue
         picker: dict[str, str] = {}
@@ -2580,7 +2592,7 @@ def semantic_errors(
             who = fillers(t.performer, picker, starters)
             check_fillers(t.form, who)
             check_comment(t, tp, who)
-            if isinstance(t.performer, RolePerformer):
+            if by_role(t.performer):
                 check_fillers(t.form, [], role=True)
 
     # ── date rules and schedules (issue 246) ──
@@ -3069,6 +3081,11 @@ def semantic_errors(
                     f"a {types[fill.from_]} value can't fill the {target.type} field '{fill.to}'",
                 )
 
+    if rules:  # issue 488; not where an error already says the field isn't filled
+        from zm_schema.missing import check
+
+        told = {e.path for e in errs}
+        errs += [e for e in check(doc)[0] if e.path not in told]
     for at, before in (known or {}).items():
         for use, outer in outside.items():
             if at.startswith(f"subflows.{use}."):
