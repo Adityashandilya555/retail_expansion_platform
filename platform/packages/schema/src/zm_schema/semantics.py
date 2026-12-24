@@ -2253,7 +2253,7 @@ def semantic_errors(
                     err(
                         tp,
                         "A cleanup step can't close the case or end a stage: it runs as the "
-                        "case closes",
+                        "case closes (its approval needs allow_reject: false)",
                     )
                 for to, path in targets:
                     if to == "@end" and "outcomes" in path and place.lane > 0:

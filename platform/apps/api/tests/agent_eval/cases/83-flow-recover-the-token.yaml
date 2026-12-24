@@ -1,0 +1,22 @@
+id: 83-flow-recover-the-token
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- The site brief should also ask for the token paid to the landlord. If a store is closed after the
+  site hunt is finished, BD has 7 days to get that token back, and must upload the receipt. When the
+  token is 0 there is nothing to get back, so nobody should get that step.
+expect:
+# issue 524: a clean-up step is a step like any other
+- path: flows[key=store_launch].stages[key=site_hunt].cleanup[]
+  count: 1
+- path: flows[key=store_launch].stages[key=site_hunt].cleanup[].sla.due
+  equals: P7D
+- path: flows[key=store_launch].stages[key=site_hunt].cleanup[].skip_if
+- path: _fields[_new=true][type=document].required
+  equals: true
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

@@ -1762,8 +1762,8 @@ class CleanupIn(_Edit):
     """A stage of the flow itself (a sub-flow's stages can't have cleanup)."""
     steps: list[NewTask]
     """The steps that undo the stage's work (refund a deposit, cancel a PO) if the case closes
-    or is withdrawn after the stage finished, in order; they replace any it had. Empty removes
-    them."""
+    or is withdrawn after the stage finished, in order: all of them, since one left out goes. One
+    it already has (the same id) keeps what the task tools set on it. Empty removes them."""
 
 
 class StageRef(_Edit):
@@ -1916,6 +1916,8 @@ def _tasks(doc: Doc, *, steps: bool = False) -> Iterator[tuple[str, Doc]]:
             for wi, w in enumerate(stage.get("watch", [])):  # the step a watch adds (issue 249)
                 if (w.get("then") or {}).get("add_step"):  # `add_step: null` is none
                     yield f"{base}/stages/{si}/watch/{wi}/then/add_step", w["then"]["add_step"]
+            # the steps that clean up after it (issue 247)
+            yield from _seq_tasks(f"{base}/stages/{si}/cleanup", stage.get("cleanup", []), steps)
 
 
 def _seq_tasks(at: str, items: list[Doc], steps: bool = False) -> Iterator[tuple[str, Doc]]:
@@ -2150,6 +2152,8 @@ def _take(doc: Doc, task_id: str) -> Patch:
         if len(lanes) > 2:
             return [{"op": "remove", "path": seq}]
         return _splice(block_at, lanes[1 - int(lane)])
+    if seq.endswith("/cleanup"):  # none left: the stage has no clean-up
+        return [{"op": "remove", "path": seq}]
     if seq.endswith("/steps"):
         block_at = seq.rpartition("/branches/")[0]
         raise UnprocessableContent(
@@ -2300,11 +2304,11 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
                 uses.append(phrase)
     for holder in [*doc["flows"], *doc.get("subflows", {}).values()]:
         for st in holder["stages"]:
-            rules = [{k: v for k, v in st.items() if k != "tasks"}]
+            rules = [{k: v for k, v in st.items() if k not in ("tasks", "cleanup")}]
             for b in blocks_in(st.get("tasks", [])):
                 rules += [b.get("until"), *(br.get("when") for br in b.get("branches", []))]
             if named(rules):
-                uses.append(f"a rule, notice or cleanup step of stage '{st['key']}'")
+                uses.append(f"a rule or notice of stage '{st['key']}'")
     for fk, f in doc["fields"].items():
         if named(_picked_levels(f)):
             uses.append(f"field {fk} (who it may pick)")
@@ -3191,13 +3195,19 @@ def add_step(doc: Doc, a: StepIn) -> Patch:
 
 def update_task(doc: Doc, a: TaskChanges) -> Patch:
     at, task = _task(doc, a.task_id, steps=True)
-    values = a.model_dump(exclude={"task_id"})
-    was, new = task["performer"], values["performer"]
-    # this tool can't say a fallback, so the same field keeps its own (issue 488)
-    if any(was.get(k) and was[k] == new.get(k) for k in ("from_field", "people_from_field")):
-        values["performer"] = was
-    values["show_unfilled"] = [k for k in task.get("show_unfilled", []) if k in a.show]
-    return _set(at, task, values)
+    return _set(at, task, _unsaid(task, a.model_dump(exclude={"task_id"})))
+
+
+def _unsaid(was: Doc, values: Doc) -> Doc:
+    """New `values` for the task `was`, with what a task's own arguments can't say kept: the
+    fallback of the same performer field (issue 488) and the shown fields marked unfilled."""
+    old, new = was["performer"], values["performer"]
+    if any(old.get(k) and old[k] == new.get(k) for k in ("from_field", "people_from_field")):
+        new = old
+    values = {**values, "performer": new}
+    if "show_unfilled" in was:
+        values["show_unfilled"] = [k for k in was["show_unfilled"] if k in values["show"]]
+    return values
 
 
 def move_task(doc: Doc, a: TaskMove) -> Patch:
@@ -3576,11 +3586,16 @@ def update_watch(doc: Doc, a: WatchChanges) -> Patch:
 
 
 def set_cleanup(doc: Doc, a: CleanupIn) -> Patch:
-    """Issue 247: the stage's `cleanup`, replaced; no steps removes it."""
+    """Issue 247: the stage's `cleanup`, replaced; no steps removes it. A step that stays keeps the
+    deadline, documents, buttons, approval and condition it was given (issue 524)."""
     at = _stage(doc, a.flow, a.stage)
-    if a.steps:
-        return [{"op": "add", "path": f"{at}/cleanup", "value": _new(a.steps)}]
     stage = JsonPointer(at).resolve(doc)
+    if a.steps:
+        had = {t["id"]: t for t in stage.get("cleanup", [])}
+        steps = [
+            t if (was := had.get(t["id"])) is None else was | _unsaid(was, t) for t in _new(a.steps)
+        ]
+        return [{"op": "add", "path": f"{at}/cleanup", "value": steps}]
     return [{"op": "remove", "path": f"{at}/cleanup"}] if "cleanup" in stage else []
 
 
@@ -4752,6 +4767,7 @@ def _stage_brief(s: Doc) -> Doc:
         "after": s.get("after", []),
         **({"if_not_met": s["if_not_met"]} if "if_not_met" in s else {}),
         "tasks": _items_brief(s["tasks"]),
+        **({"cleanup": [brief(t) for t in s["cleanup"]]} if s.get("cleanup") else {}),
     }
 
 
@@ -5929,7 +5945,11 @@ TOOLS: dict[str, Tool] = {
     "set_cleanup": Tool(
         "Set the steps that clean up after a stage (issue 247) if the case closes or is"
         " withdrawn after the stage finished, e.g. refund the deposit; empty steps removes them."
-        " A stage still running at the close gets none. Each step can't close the case.",
+        " A stage still running at the close gets none. Then give each what it needs with the task"
+        " tools, by its id: `add_document_slot` (proof of the refund), `set_sla`, `set_outcomes`,"
+        " `set_approval_chain`, and `set_skip_if` when there may be nothing to undo (a token of 0)."
+        " No button and no approval of it can close the case or end a stage: give its approval"
+        " `allow_reject: false`.",
         CleanupIn,
         edit=set_cleanup,
         summary=lambda a: f"Set cleanup: {a.stage}" if a.steps else f"Removed cleanup: {a.stage}",

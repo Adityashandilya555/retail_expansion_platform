@@ -966,6 +966,36 @@ SOLUTIONS: dict[str, Calls] = {
             (2, "P5D", {"to": "next_level", "top_level_to": "holders_manager"}),
         )
     ],
+    # issue 524: the clean-up step takes a document, a deadline and a condition by its id
+    "83-flow-recover-the-token": [
+        batch(
+            "Recover the token",
+            field("token_paid", "currency", "Token paid"),
+            form("qsr_site_brief", "monthly_rent", "carpet_area", "token_paid"),
+            (
+                "set_cleanup",
+                {
+                    "flow": "store_launch",
+                    "stage": "site_hunt",
+                    "steps": [
+                        {
+                            "id": "recover_token",
+                            "name": "Recover the token",
+                            "performer": {"department": "bd", "level": 1, "or_above": False},
+                            "form": None,
+                            "show": ["token_paid"],
+                        }
+                    ],
+                },
+            ),
+            slot("recover_token", "token_receipt", "Receipt"),
+            ("set_sla", {"task_id": "recover_token", "on": "task", "sla": {"due": "P7D"}}),
+            (
+                "set_skip_if",
+                {"task_id": "recover_token", "condition": rule("token_paid", "eq", 0)},
+            ),
+        )
+    ],
 }
 
 
