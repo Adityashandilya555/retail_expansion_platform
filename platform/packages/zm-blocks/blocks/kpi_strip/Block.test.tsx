@@ -300,14 +300,15 @@ test("issue 458: the list says how many counted cases it doesn't show, and follo
 test("issue 458: with two strips on a page, switching one leaves the other's picked KPI as it is", async () => {
   const other = { ...REJECTED, key: "for_cost", label: "Rejected for cost" };
   const page = legalPage(REJECTED_TILES);
-  page.regions.main.unshift({ block: "kpi_strip", props: { tiles: [{ kind: "kpi", kpi: "for_cost" }, KPI_TILES[1]] } });
+  page.regions.main?.unshift({ block: "kpi_strip", props: { tiles: [{ kind: "kpi", kpi: "for_cost" }, KPI_TILES[1]] } });
   const both = [REJECTED, other].map((k) => ({ ...k, scopes: ["mine", "department", "client"], cases: ["MX-0001", "MX-0003"], others: 0 }));
   drawPage(page, {
     path: "/app/legal?kpi=kpi.for_legal.client",
     routes: { ...routes, "GET /app/kpis": (r: Request) => both.filter((k) => query(r).get("keys")?.split(",").includes(k.key)).map((k) => ({ ...k, scope: query(r).get("scope") ?? "mine", departments: ["Legal"] })) },
   });
   await shows("2", /^Rejected for cost/);
-  await userEvent.setup().click(screen.getAllByText("Department")[1]);
+  const [, second] = screen.getAllByText("Department");
+  await userEvent.setup().click(second as HTMLElement);
   await waitFor(() => expect(screen.getByText("Legal sites")).toBeTruthy()); // the second strip's figure
   expect(location()).toBe("/app/legal?kpi=kpi.for_legal.client");
   expect(tile(/^Rejected for Legal/).getAttribute("aria-pressed")).toBe("true");
