@@ -112,11 +112,13 @@ async def _write(
     values: Mapping[str, Any],
     *,
     capped: bool = True,
+    typed: datetime | None = None,
 ) -> Row:
     """`values` over the draft read (and locked) as `before`, in the caller's transaction; the same
-    row when nothing changed. `capped`: 422 when they are too long."""
+    row when nothing changed. `capped`: 422 when they are too long.
+    `typed`: when they were given, if before now."""
     at = datetime.now(UTC)
-    merged, saved = _merged(before, values, user_id, at)
+    merged, saved = _merged(before, values, user_id, typed or at)
     if before is not None and merged == before.values:
         return before
     if capped and len(json.dumps(merged)) > MAX_BYTES:
@@ -313,7 +315,16 @@ async def keep(conn: AsyncConnection, sub: Any) -> None:
                 if since and saved["by"] != str(sub.submitted_by):
                     kept.pop(field, None)
         try:
-            await _write(conn, step, sub.submitted_by, before, kept, capped=False)  # type: ignore[arg-type]
+            # as old as the submission: not newer than what other steps saved since (issue 477)
+            await _write(
+                conn,
+                step,  # type: ignore[arg-type]
+                sub.submitted_by,
+                before,
+                kept,
+                capped=False,
+                typed=sub.created_at,
+            )
             return
         except Conflict:
             if last:

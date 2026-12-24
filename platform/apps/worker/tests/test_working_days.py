@@ -210,7 +210,7 @@ class Db:
         if "app.sla_notices" in sql or "update app.events" in sql:  # test_moved_dates.py
             return SimpleNamespace()
         if "app.case_pauses" in sql:  # issue 555: no case was ever archived
-            return []
+            return SimpleNamespace(all=list)
         assert "insert into app.sla_adjusted" in sql
         self.adjusted.setdefault((p["i"], p["k"]), p["d"])
         return SimpleNamespace()
@@ -252,6 +252,9 @@ class Engine:
 
     async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
         return [t for t in self.tasks.values() if t["due"] > query["dueAfter"]]
+
+    async def process_instances(self, ids: list[str]) -> list[dict[str, Any]]:
+        return [{"id": i, "businessKey": "T-1"} for i in ids]
 
     async def job_definition(self, definition_id: str) -> dict[str, Any]:
         return self.definitions[definition_id]
@@ -486,11 +489,56 @@ def test_a_step_with_no_date_yet_stays_dormant(monkeypatch: pytest.MonkeyPatch) 
     assert follow(engine) == Counter(date_followed=1)
 
 
-def stood_still(monkeypatch: pytest.MonkeyPatch, end: datetime | None) -> None:
+# ── issue 521: a hold that paused the clock ──
+
+
+def on_hold(monkeypatch: pytest.MonkeyPatch, *spans: tuple[datetime, datetime | None]) -> None:
     async def still(*_: Any) -> dict[str, list[pauses.Pause]]:
-        return {"p1": [pauses.Pause(FRIDAY, end)]}
+        return {"p1": [pauses.Pause(*s) for s in spans]}
 
     monkeypatch.setattr(pauses, "of_instances", still)
+
+
+def test_working_time_and_forward_keep_the_time_left() -> None:
+    fri, mon = ist(2026, 12, 11, 17, 0), ist(2026, 12, 14, 17, 0)
+    assert wd.working_time(fri, mon, cal()) == timedelta(days=1)  # 7 h of Friday, 17 h of Monday
+    assert wd.working_time(ist(2026, 12, 12), ist(2026, 12, 14), cal()) == timedelta()
+    assert wd.forward(mon, timedelta(days=1), cal()) == ist(2026, 12, 15, 17, 0)
+    assert wd.forward(mon, timedelta(), cal()) == mon
+
+
+def test_working_day_deadlines_move_by_the_working_time_held(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Opened on Friday 17:00, held from Monday 17:00 to Thursday 17:00 (3 working days): the due
+    Tuesday 17:00 had one working day left, so it is Friday 17:00."""
+    held = (ist(2026, 12, 14, 17, 0), ist(2026, 12, 17, 17, 0))
+    engine = Engine(FRIDAY)
+    on_hold(monkeypatch, held)
+    assert run(Db(), engine, held[1]) == Counter(timer_adjusted=2, due_adjusted=1)
+    assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 18, 17, 0))
+    assert engine.jobs["j_breach"]["dueDate"] == stamp(ist(2026, 12, 21, 17, 0))  # one more
+
+
+def test_two_holds_add_up_and_one_before_the_step_opened_doesnt_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    before = (ist(2026, 12, 1), ist(2026, 12, 9))
+    one = (ist(2026, 12, 14, 9, 0), ist(2026, 12, 15, 9, 0))
+    two = (ist(2026, 12, 15, 12, 0), ist(2026, 12, 16, 12, 0))
+    engine = Engine(FRIDAY)
+    on_hold(monkeypatch, before, one, two)
+    run(Db(), engine, two[1])
+    assert engine.tasks["t1"]["due"] == stamp(ist(2026, 12, 17, 17, 0))  # Tuesday + 2
+
+
+def test_a_case_whose_resume_isnt_recorded_yet_is_left_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = Engine(FRIDAY)
+    db = Db()
+    on_hold(monkeypatch, (FRIDAY, None))
+    assert run(db, engine, FRIDAY) == Counter() and db.adjusted == {}
 
 
 def test_a_real_date_stays_after_an_archive_and_the_rest_moves_on(
@@ -498,14 +546,14 @@ def test_a_real_date_stays_after_an_archive_and_the_rest_moves_on(
 ) -> None:
     """Issue 555 with 514: a week away moves what counts from the opening, not from the date."""
     engine = dated(monkeypatch, "2026-12-24")
-    stood_still(monkeypatch, FRIDAY + timedelta(days=7))
+    on_hold(monkeypatch, (FRIDAY, FRIDAY + timedelta(days=7)))
     run(Db(), engine, FRIDAY + timedelta(days=7))
     assert engine.jobs["j_esc"]["dueDate"] == stamp(datetime(2026, 12, 25, tzinfo=UTC))
     assert engine.jobs["j_breach"]["dueDate"] == stamp(ist(2026, 12, 23, 17, 0))  # was the 16th
 
 
 def test_a_case_that_is_away_waits_for_its_restore(monkeypatch: pytest.MonkeyPatch) -> None:
-    stood_still(monkeypatch, None)
+    on_hold(monkeypatch, (FRIDAY, None))
     engine = Engine(FRIDAY)
     assert run(Db(), engine, FRIDAY + timedelta(days=1)) == Counter()
 

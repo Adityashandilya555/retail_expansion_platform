@@ -72,6 +72,11 @@ def run_if(flow: str, stage: str, when: Doc) -> tuple[str, Doc]:
     return "update_stage", {"flow": flow, "stage": stage, **keep, "run_if": when}
 
 
+def waits(flow: str, stage: str, *after: str | Doc, if_not_met: Any = None) -> tuple[str, Doc]:
+    how = {} if if_not_met is None else {"if_not_met": if_not_met}
+    return "set_after", {"flow": flow, "stage": stage, "after": list(after), **how}
+
+
 def stage(
     key: str, name: str, department: str, after: list[str], *tasks: Doc, icon: str = "flag"
 ) -> tuple[str, Doc]:
@@ -272,10 +277,13 @@ SOLUTIONS: dict[str, Calls] = {
             },
         )
     ],
-    "41-flow-stage-only-if": [run_if(STORE, "store_design", rule("drive_thru", "is_false"))],
+    "41-flow-stage-only-if": [
+        waits(STORE, "capex", "statutory", {"stage": "store_design", "needs": "ended"}),
+        run_if(STORE, "store_design", rule("drive_thru", "is_false")),
+    ],
     "42-approvals-reject-ends-stage": [
+        waits(STORE, "capex", "statutory", "store_design", if_not_met="skip"),  # issue 546
         approve("qsr_licences", by("legal", 2), by("legal", 3), on_reject="end_stage"),
-        run_if(STORE, "capex", {"not": {"stage": "statutory", "is": "rejected"}}),
     ],
     "43-approvals-by-amount": [
         approve("qsr_capex", by("budget", 2), by("bd", 2, rule("capex_total", "gt", 2500000)))
@@ -391,6 +399,17 @@ SOLUTIONS: dict[str, Calls] = {
             },
         )
     ],
+    "70-flow-hold-clock": [
+        (
+            "set_flow_controls",
+            {
+                "flow": STORE,
+                "withdraw": None,
+                "hold": {"who": [who("bd", 2)], "clock": "keep_running"},
+                "close": None,
+            },
+        )
+    ],
     "47-forms-conditional-document": [
         batch(
             "Excise licence",
@@ -487,6 +506,7 @@ SOLUTIONS: dict[str, Calls] = {
         slot("kyc_details", "pan_card", "PAN card"),
         slot("kyc_details", "msme_cert", "MSME certificate", rule("msme", "is_true")),
         slot("signed_contract", "contract_file", "Signed contract", section="details"),
+        waits("main", "setup", "contract", {"stage": "audit", "needs": "ended"}),
         run_if("main", "audit", GOODS),
         approve("kyc_details", by("procurement", 2)),
         approve("signed_contract", by("legal", 2)),
@@ -731,11 +751,112 @@ SOLUTIONS: dict[str, Calls] = {
                     "statutory",
                     {"stage": "store_design", "step": "qsr_layout_review", "outcome": "approve"},
                 ],
+                "if_not_met": "start",
             },
         ),
         (
             "set_skip_if",
             {"task_id": "qsr_layout_review", "condition": rule("drive_thru", "is_true")},
+        ),
+    ],
+    # issue 546: the case is rejected when Capex budget's trigger fails
+    "74-flow-what-if-a-trigger-fails": [
+        (
+            "add_task",
+            {
+                "flow": STORE,
+                "stage": "store_design",
+                "before": None,
+                "task": step("prepare_boq", "Prepare BOQ", who("design", 1)),
+            },
+        ),
+        (
+            "set_after",
+            {
+                "flow": STORE,
+                "stage": "capex",
+                "after": [
+                    "statutory",
+                    {"stage": "store_design", "step": "qsr_layout_review", "outcome": "approve"},
+                ],
+                "if_not_met": {"reason": "No layout to budget for", "sets_status": None},
+            },
+        ),
+        (
+            "set_skip_if",
+            {"task_id": "qsr_layout_review", "condition": rule("drive_thru", "is_true")},
+        ),
+    ],
+    # issue 552: a button rejects the whole case, with its reasons
+    "73-flow-reject-the-case": [
+        (
+            "add_task",
+            {
+                "flow": STORE,
+                "stage": "statutory",
+                "task": step("title_check", "Title check", who("legal", 1)),
+                "before": "qsr_licences",
+            },
+        ),
+        (
+            "set_outcomes",
+            {
+                "task_id": "title_check",
+                "outcomes": [
+                    {"id": "clear", "label": "Clear", "to": None, "comment_required": False},
+                    {
+                        "id": "failed",
+                        "label": "Failed",
+                        "to": "@reject",
+                        "comment_required": True,
+                        "reject_reasons": [
+                            {"id": "title", "label": "Title not clear"},
+                            {"id": "land_use", "label": "Land use not allowed"},
+                        ],
+                    },
+                ],
+            },
+        ),
+    ],
+    # issue 483: Capex budget reads what its trigger filled, and Legal's number when it comes
+    "76-flow-read-the-triggers-values": [
+        (
+            "set_show",
+            {
+                "task_id": "qsr_capex",
+                "show": ["fssai_no", "monthly_rent", "layout_file"],
+                "show_unfilled": ["fssai_no"],
+            },
+        ),
+        (
+            "set_after",
+            {
+                "flow": STORE,
+                "stage": "capex",
+                "after": [{"stage": "store_design", "step": "qsr_layout"}],
+            },
+        ),
+    ],
+    # issue 516: a deadline tells two people, then rejects the store
+    "75-flow-deadline-actions": [
+        (
+            "set_sla",
+            {
+                "task_id": "qsr_layout",
+                "on": "task",
+                "sla": {
+                    "due": "P5D",
+                    "escalate": [
+                        {"after": "PT0S", "to": "performer", "action": "notify"},
+                        {"after": "PT0S", "to": "holders_manager", "action": "notify"},
+                    ],
+                    "on_breach": {
+                        "after": "P30D",
+                        "do": "reject_case",
+                        "reason": "No layout in time",
+                    },
+                },
+            },
         ),
     ],
 }

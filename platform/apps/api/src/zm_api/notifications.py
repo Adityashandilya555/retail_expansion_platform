@@ -92,7 +92,7 @@ def effects(
         return Effects()
     chosen = next((o for o in task.get("outcomes") or [] if o["id"] == outcome), None)
     status = (chosen or {}).get("sets_status") or task.get("sets_status")
-    closes = chosen is not None and chosen.get("to") == "@close"
+    closes = chosen is not None and chosen.get("to") in ("@close", "@reject")
     return Effects(status, ["rejected"] if closes else [])
 
 

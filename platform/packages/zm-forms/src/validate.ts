@@ -10,7 +10,8 @@ export type FieldSchema = {
   enum?: string[];
   readOnly?: boolean;
   "x-zm-type"?: string;
-  "x-zm-options"?: { id: string; label: string }[];
+  /** `reasons`: a button that rejects the case (issue 552), with the reasons to pick one of (may be none). */
+  "x-zm-options"?: { id: string; label: string; reasons?: { id: string; label: string }[] }[];
   /** A number or computed field's unit (issue 339), shown after its value. */
   "x-zm-unit"?: string;
   [keyword: string]: unknown;
@@ -27,6 +28,8 @@ export type FormSchema = {
   additionalProperties?: boolean;
   "x-zm-layout"?: FormSection[];
   "x-zm-show"?: string[];
+  /** Those of `x-zm-show` a step still open elsewhere may fill later (issue 483): empty reads "Not filled yet". */
+  "x-zm-show-unfilled"?: string[];
   /** Fields no two cases may share (issue 481): checked as the person leaves them. */
   "x-zm-unique"?: string[];
   /** `info` fields (S3-55): guidance the form shows where the layout places them, with no value. */
@@ -44,7 +47,7 @@ export const ajv = new Ajv2020({
   verbose: true,
 }); // verbose: an error's schema, for `x-zm-message`
 addFormats(ajv);
-ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-unique", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit", "x-zm-message", "x-zm-numeric", "x-zm-holds", "x-zm-or"]);
+ajv.addVocabulary(["x-zm-type", "x-zm-options", "x-zm-layout", "x-zm-show", "x-zm-show-unfilled", "x-zm-unique", "x-zm-document", "x-zm-template-rows", "x-zm-seed-from", "x-zm-formula", "x-zm-validate", "x-zm-visible-if", "x-zm-required-if", "x-zm-pick-from", "x-zm-multiple", "x-zm-info", "x-zm-lookup", "x-zm-options-from", "x-zm-unit", "x-zm-message", "x-zm-numeric", "x-zm-holds", "x-zm-or"]);
 
 const escape = (key: string) => key.replaceAll("~", "~0").replaceAll("/", "~1");
 

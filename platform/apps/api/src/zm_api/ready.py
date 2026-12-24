@@ -15,6 +15,8 @@ never waits for them, and a live client has none.
   They are invited only after Release, so who is missing is advice and never stops it.
 - **Email**: the worker reports which of its mail settings are missing (issue 472). With them set,
   a rehearsal still sends nothing, so that is said, never that email works.
+- **Open steps nobody can act on** (issue 530), as Needs attention lists them. Release removes the
+  rehearsal's cases, so they are advice too.
 
 A failed read raises, so Release is refused; only `strict=False` (what an agent or the console's
 draft page reads) answers without the engine.
@@ -22,6 +24,7 @@ draft page reads) answers without the engine.
 
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
@@ -30,7 +33,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import drafts, hooks, outbox, releases, tasks
+from zm_api import drafts, hooks, outbox, releases, tasks, unreachable
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError
 from zm_api.operaton import OperatonError
@@ -81,6 +84,7 @@ async def gaps(
                 " imported, repaired, closed and withdrawn cases don't count",
             )
         )
+    found += await _nobody(ctx, strict=strict)
     found += needs(doc, await real_people(conn))
     for event in doc.get("events") or []:
         if await hooks._sealed(conn, event["key"]) is None:
@@ -94,6 +98,33 @@ async def gaps(
             )
     found.append(_email(await outbox.missing_settings(conn)))
     return found
+
+
+async def _nobody(ctx: ClientContext, *, strict: bool) -> list[Gap]:
+    """`step_nobody`: the open steps no active person can act on, by cause (issue 530)."""
+    try:
+        causes = await unreachable.causes(ctx)
+    except OperatonError:
+        if strict:
+            raise
+        said = "The engine didn't answer, so open steps with nobody to act on them can't be seen"
+        return [_gap("step_nobody", "", said)]
+    out = []
+    for c in causes:
+        steps = Counter(s.step for s in c.steps)
+        shown = ", ".join(f'"{k}" ({n})' for k, n in steps.most_common(SHOWN))
+        more = f" and {len(steps) - SHOWN} more" if len(steps) > SHOWN else ""
+        out.append(
+            _gap(
+                "step_nobody",
+                "",
+                f"{c.label}: nobody can act on {len(c.steps)} open steps of {c.sites} cases,"
+                f" {shown}{more}. A client admin can give them"
+                " to someone in the app, in Needs attention",
+                c.label,
+            )
+        )
+    return out
 
 
 def _email(missing: list[str] | None) -> Gap:

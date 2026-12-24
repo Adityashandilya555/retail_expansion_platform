@@ -29,8 +29,8 @@ passed, each step's outcome, the case's status). Ids:
   its normal way on;
 - `connector:<id>:done`, and `connector:<id>:refused` only for a step with `on_error` (the
   sandbox refuses `refused` otherwise);
-- `reject:<task>:<on_reject>`: an approval rejected (`close_case`, `end_stage` or the task the
-  case goes back to);
+- `reject:<task>:<on_reject>`: an approval rejected (`reject_case`, `close_case`, `end_stage` or
+  the task the case goes back to);
 - `approval:<task>:<n>:above|below`: a conditional approval step (`when`) needed, or not;
 - `rule:<table>:<n>`: row n (from 1) of a rule table a rule step uses (#389), proved only by a
   `test_rule_table` record, never by a case's run. Its script is that tool's arguments.
@@ -794,8 +794,8 @@ def _approval(
         return []
     out: list[PathDef] = []
     if approval.get("allow_reject", True) is not False:
-        on = approval.get("on_reject", "close_case")
-        to = _str(on) or _str(_dict(on).get("to")) or "close_case"
+        on = approval.get("on_reject", "reject_case")  # an upgraded document's
+        to = _str(on) or _str(_dict(on).get("to")) or "reject_case"
         mine = {task, *ids}
         out.append(
             PathDef(

@@ -161,7 +161,7 @@ async def _open(ctx: ClientContext, flow: str) -> list[DroppedCaseOut]:
             code=mine[i["id"]].code if i["id"] in mine else str(i.get("businessKey") or i["id"]),
             release_version=mine[i["id"]].release_version if i["id"] in mine else None,
             leftover=i["id"] not in mine,
-            closing=str(status.get(i["id"], {}).get("case_status") or "").startswith("clos"),
+            closing=cases.case_status(status.get(i["id"], {})) in ("closing", "closed"),
             half_deleted=False,
         )
         for i in found
@@ -366,7 +366,7 @@ async def change_flow(
                 business_key=code,
                 values={
                     **await _start_values(ctx, release, flow, values, old),
-                    **{f"m_{k}": "done" for k in finished},
+                    **imports.done_marks(release.workflow, flow_key, finished),
                     "case_status": "open",
                     "stage": names[stage],
                 },

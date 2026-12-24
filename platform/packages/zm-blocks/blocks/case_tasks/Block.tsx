@@ -228,7 +228,7 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
 
   const t = task.data;
   // with each field's type and unit, so a value reads as its type does (a currency with ₹, issue 338; 1,200 sq ft, issue 339)
-  const caseData = Object.fromEntries(Object.entries(t.show).map(([key, value]) => [key, { label: t.show_labels[key] ?? key, value, type: t.show_types[key], unit: t.show_units[key] }]));
+  const caseData = Object.fromEntries(Object.keys({ ...t.show_labels, ...t.show }).map((key) => [key, { label: t.show_labels[key] ?? key, value: t.show[key], type: t.show_types[key], unit: t.show_units[key] }]));
   const waiting = (t.clashes ?? []).some((c) => !c.accepted_at);
   const props = (t.form.schema as FormSchema).properties;
   const submit: StepFormProps["onSubmit"] = async (values, extra) => {

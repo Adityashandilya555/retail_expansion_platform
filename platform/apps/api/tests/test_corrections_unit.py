@@ -587,26 +587,44 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         "case_escalations": [],
         "from app.events": [  # issue 463: what the SLA escalated by itself
             SimpleNamespace(
+                kind="escalated",
                 task_key="gone",
                 at=at,
                 to_group="legal__L2",
                 action="handover",
                 to_name=None,
+                deadline="2 days after it was due",
                 actor=None,
                 by_name=None,
                 reason=None,
                 label=None,
             ),
             SimpleNamespace(  # issue 506: and what a person handed over
+                kind="escalated",
                 task_key="gone",
                 at=at,
                 to_group=None,
                 action="handover",
                 to_name=None,
+                deadline=None,
                 actor=ASHA,
                 by_name="Asha",
                 reason="Too big",
                 label="CFO",
+            ),
+            SimpleNamespace(  # issue 516: a deadline that only told someone
+                kind="deadline_action",
+                task_key="gone",
+                at=at,
+                to_group=None,
+                action=None,
+                to_name=None,
+                told="holders_manager",
+                deadline="when it was due",
+                actor=None,
+                by_name=None,
+                reason=None,
+                label=None,
             ),
         ],
         "case_broadcasts": [],
@@ -638,7 +656,9 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         async def execute(self, stmt: Any, params: Any = None) -> _Rows:
             sql = str(stmt)
             if "from app.releases where version" in sql:
-                return _Rows([SimpleNamespace(workflow=wf, forms={}, ui={}, active=True)])
+                return _Rows(
+                    [SimpleNamespace(version=1, workflow=wf, forms={}, ui={}, active=True)]
+                )
             return _Rows(next(v for k, v in answers.items() if k in sql))
 
     class Db:

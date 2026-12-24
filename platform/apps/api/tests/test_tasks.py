@@ -13,6 +13,7 @@ import json
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from functools import cache
 from pathlib import Path
 from types import ModuleType
@@ -901,6 +902,10 @@ def test_a_hand_over_cancels_the_retry_and_keeps_its_answers_as_a_draft(
     assert kept == [(values, world.users["bd1"], None)]  # no outcome, no computed cost
     shown = world.http.get(url, headers=world.auth("leaver")).json()["draft"]
     assert shown["visible"] and set(shown["fields"]) == set(values)
+    ((when,),) = vault_sql(  # given when they were submitted, not when the step was handed on
+        "pilot", "select created_at from app.submissions where idempotency_key = 'handed-1'"
+    )
+    assert {datetime.fromisoformat(f["at"]) for f in shown["fields"].values()} == {when}
     done = world.submit("leaver", task["id"], outcome="pass", values={"audit_notes": "Dry"})
     assert done.json()["status"] == "committed" and _notes(code) == [("Dry",)]
 
@@ -1233,7 +1238,7 @@ def test_line_items_seed_the_next_form_and_the_api_computes_the_formula(world: W
 def test_an_approval_chain_with_send_back_choices_and_reject_reasons(world: World) -> None:
     """#52 end to end: Legal L2 approves and the chain reads approved, pending; Management sends
     back to the draft (a choice) with a comment; the next round starts pending; a rejection
-    needs a reason and closes the case, and the history names the target and the reason."""
+    needs a reason and rejects the case, and the history names the target and the reason."""
     started = world.start("legal1", "permit", {"permit_site": "Indiranagar"})
     assert started.status_code == 201, started.text
     code = started.json()["code"]
@@ -1289,7 +1294,9 @@ def test_an_approval_chain_with_send_back_choices_and_reject_reasons(world: Worl
         reason="title",
     )
     case = world.http.get(f"/app/cases/{code}", headers=world.auth("legal2")).json()
-    assert case["status"] == "closed"
+    assert case["status"] == "rejected"
+    [event] = [e for e in case["events"] if e["kind"] == "rejected"]
+    assert (event["label"], event["reason"]) == ("Title not clear", "Title is disputed")
     rejected = next(h for h in case["history"] if h["outcome"] == "reject")
     assert (rejected["reason"], rejected["reason_label"]) == ("title", "Title not clear")
 

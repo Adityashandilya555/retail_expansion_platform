@@ -158,6 +158,7 @@
           "anyOf": [
             {
               "enum": [
+                "reject_case",
                 "close_case",
                 "end_stage"
               ],
@@ -167,8 +168,8 @@
               "$ref": "#/$defs/RejectTo"
             }
           ],
-          "default": "close_case",
-          "description": "What a reject does (#216): `close_case` ends the whole case; `end_stage` ends this stage\nwith the result `rejected` (later stages decide with `run_if`); `{to: <task>}` sends it back\nto a task of the stage."
+          "default": "reject_case",
+          "description": "What a reject does (#216): `reject_case` (issue 552; the default since v8, `close_case`\nbefore) ends the whole case as rejected; `close_case` ends it as closed, a neutral stop;\n`end_stage` ends this stage with the result `rejected` (later stages decide with `run_if`);\n`{to: <task>}` sends it back to a task of the stage."
         },
         "sla": {
           "anyOf": [
@@ -711,6 +712,7 @@
     },
     "Breach": {
       "additionalProperties": false,
+      "description": "What ends the step when it is late (`escalate` holds what happens to it before that).",
       "properties": {
         "after": {
           "anyOf": [
@@ -748,14 +750,69 @@
           "type": "string"
         },
         "do": {
-          "description": "On a task only `close_case`; on an approval, the outcome it takes.",
+          "description": "`approve`, `reject`: an approval's own outcomes. `send_back`: an approval's, or a task's to\nan earlier step (`to`). `outcome`: a task's button (`outcome`) is taken, with its routes.\n`end_stage`: ends the stage with the result `rejected`. `reject_case`, `close_case`: ends the\ncase as rejected or closed.",
           "enum": [
             "approve",
             "reject",
             "send_back",
+            "outcome",
+            "end_stage",
+            "reject_case",
             "close_case"
           ],
           "type": "string"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A task's `send_back`: the earlier task of the stage it goes back to, past its skip rule."
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`outcome`: the id of one of the task's `outcomes`."
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why, as the case's header and history show it, e.g. \"No reply in 30 days\"."
+        },
+        "sets_status": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A key of the flow's `statuses`, set once this has happened; wins over the button's."
         }
       },
       "required": [
@@ -1489,7 +1546,7 @@
           "type": "string"
         },
         "to": {
-          "description": "`next_level`: the level above the performer's (each chain link's, for an approval).\n`holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by\nthe worker.",
+          "description": "`next_level`: the level above the performer's (each chain link's, for an approval).\n`holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by\nthe worker. `performer` (issue 516), with `notify` only: whoever holds the task, else those it\nis offered to.",
           "oneOf": [
             {
               "const": "next_level",
@@ -1501,6 +1558,10 @@
             },
             {
               "const": "holders_manager",
+              "type": "string"
+            },
+            {
+              "const": "performer",
               "type": "string"
             },
             {
@@ -1516,12 +1577,29 @@
         },
         "action": {
           "default": "add",
-          "description": "`add`: the target may also do the task. `reassign`: only the target may.",
+          "description": "`add`: the target may also do the task. `reassign`: only the target may. `notify` (issue\n516): the target is told, once, and the step stays as it is.",
           "enum": [
             "add",
-            "reassign"
+            "reassign",
+            "notify"
           ],
           "type": "string"
+        },
+        "channel": {
+          "anyOf": [
+            {
+              "enum": [
+                "email",
+                "in_app"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `notify`: how the target is told; unset: `in_app`."
         }
       },
       "required": [
@@ -2501,7 +2579,7 @@
             }
           ],
           "default": null,
-          "description": "Who hears about what (#231). Unset: the defaults (task assigned to its performer in the\napp, approved and rejected to the initiator by email, escalated to its targets in the app; a\nstep taken, released or reassigned to whoever held it, help asked and answered to the other\nperson, in the app: issue 500); `[]`: nobody. The case's history records them either way."
+          "description": "Who hears about what (#231). Unset: the defaults (task assigned to its performer in the\napp, approved and rejected to the initiator by email, and so is a deadline that rejected the\ncase or pressed a button that ends it (issue 516), escalated to its targets in the app; a\nstep taken, released or reassigned to whoever held it, help asked and answered to the other\nperson, in the app: issue 500); `[]`: nobody. The case's history records them either way."
         },
         "watch": {
           "default": [],
@@ -2693,6 +2771,7 @@
             "enum": [
               "open",
               "completed",
+              "rejected",
               "closed",
               "withdrawn"
             ],
@@ -2950,6 +3029,15 @@
           },
           "minItems": 1,
           "type": "array"
+        },
+        "clock": {
+          "default": "pause",
+          "description": "The case's deadlines while it is held (issue 521). `pause`: on resume its open due dates\nand timers move by the time held, and days in stage leave it out; a due date read from a date\nfield is a real date, so it stays. `keep_running`: nothing moves, and whatever fell due\nmeanwhile happens on resume.",
+          "enum": [
+            "pause",
+            "keep_running"
+          ],
+          "type": "string"
         }
       },
       "required": [
@@ -3607,6 +3695,36 @@
       "title": "NavItem",
       "type": "object"
     },
+    "NotMetReject": {
+      "additionalProperties": false,
+      "description": "Reject the case when a trigger can no longer be met (issue 546).",
+      "properties": {
+        "reason": {
+          "description": "Why, as the case's people read it, e.g. \"Legal didn't clear the title\".",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "sets_status": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A key of the flow's `statuses` the case then shows."
+        }
+      },
+      "required": [
+        "reason"
+      ],
+      "title": "NotMetReject",
+      "type": "object"
+    },
     "NotOf": {
       "additionalProperties": false,
       "properties": {
@@ -3671,6 +3789,10 @@
             },
             {
               "const": "initiator",
+              "type": "string"
+            },
+            {
+              "const": "holders_manager",
               "type": "string"
             },
             {
@@ -3901,11 +4023,20 @@
             }
           ],
           "default": null,
-          "description": "A task id in the same stage, `@close` (close the case) or `@end`; default: next step."
+          "description": "A task id in the same stage, `@reject` (reject the case, issue 552), `@close` (close it) or\n`@end`; default: next step."
         },
         "comment_required": {
           "default": false,
+          "description": "`@reject` always needs a comment: it is why the case was rejected.",
           "type": "boolean"
+        },
+        "reject_reasons": {
+          "default": [],
+          "description": "With `@reject`: reasons to pick one of, as an approval's; none: just the comment.",
+          "items": {
+            "$ref": "#/$defs/Option"
+          },
+          "type": "array"
         },
         "sets_status": {
           "anyOf": [
@@ -5584,11 +5715,14 @@
         },
         "after": {
           "default": [],
-          "description": "Stage keys of the same flow that must finish first; several = parallel join. A `StepRef`\n(#409) waits only for one step of that stage.",
+          "description": "What must happen first, all of it. A stage key: that stage of the same flow completed\n(`{stage, needs: ended}`: it is over, however it went). A `StepRef` (#409) waits only for one\nstep of that stage.",
           "items": {
             "anyOf": [
               {
                 "type": "string"
+              },
+              {
+                "$ref": "#/$defs/StageRef"
               },
               {
                 "$ref": "#/$defs/StepRef"
@@ -5596,6 +5730,26 @@
             ]
           },
           "type": "array"
+        },
+        "if_not_met": {
+          "anyOf": [
+            {
+              "enum": [
+                "skip",
+                "start",
+                "wait"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/NotMetReject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was\nskipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is\nover or its trigger met; the stages after it follow their own triggers. `start`: it starts\nanyway. `wait`: it waits, on Needs attention, until someone starts it or the trigger is met\nafter all. `{reason, sets_status}`: the case is rejected. Required when a trigger can fail.\nA `run_if` that doesn't hold once the triggers are met counts as not met too (issue 483); only\nwith `start` it skips the stage, as without an `if_not_met`."
         },
         "tasks": {
           "description": "Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none.",
@@ -5689,7 +5843,7 @@
             }
           ],
           "default": null,
-          "description": "The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its\nsuccessors go on. Null: always."
+          "description": "The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its\nsuccessors go on, unless `if_not_met` says to wait or to reject the case. It reads what the\nsteps in `after` filled and decided. Null: always."
         },
         "sets_status": {
           "anyOf": [
@@ -5712,7 +5866,7 @@
         },
         "cleanup": {
           "default": [],
-          "description": "Steps that undo this stage's work if the case closes (or is withdrawn) after the stage\nfinished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup of\nevery finished stage opens at the same time, and the case ends once all are done. A stage\nstill running at the close gets none; a stage an `end_stage` reject ended did finish, so it\ngets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages\nonly, and a cleanup step can't close the case or end a stage.",
+          "description": "Steps that undo this stage's work if the case closes (or is rejected or withdrawn) after the\nstage finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup\nof every finished stage opens at the same time, and the case ends once all are done. A stage\nstill running at the close gets none; a stage an `end_stage` reject ended did finish, so it\ngets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages\nonly, and a cleanup step can't close the case or end a stage.",
           "items": {
             "$ref": "#/$defs/Task"
           },
@@ -5726,6 +5880,30 @@
         "tasks"
       ],
       "title": "Stage",
+      "type": "object"
+    },
+    "StageRef": {
+      "additionalProperties": false,
+      "description": "A whole stage in another's `after`, saying what it needs (issue 546); its bare key is the\nsame as `needs: success`.",
+      "properties": {
+        "stage": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "needs": {
+          "default": "success",
+          "description": "`success`: the stage completed. `ended`: it is over, however it went (completed, rejected\nor skipped).",
+          "enum": [
+            "success",
+            "ended"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "stage"
+      ],
+      "title": "StageRef",
       "type": "object"
     },
     "StageRule": {
@@ -6038,7 +6216,7 @@
     },
     "StepRef": {
       "additionalProperties": false,
-      "description": "A milestone (#409): a step of another stage of the flow, in a stage's `after`. The stage\nstarts once the step has gone its normal way on (its approval chain passed); with `outcome`,\nonly when that outcome was chosen. Or once the step's stage has ended or was skipped: a\nskipped, rejected or closed step doesn't hold the stage up for good.",
+      "description": "A milestone (#409): a step of another stage of the flow, in a stage's `after`. The stage\nstarts once the step has gone its normal way on (its approval chain passed); with `outcome`,\nonly when that outcome was chosen. A step in a for-each: once every item's has. When that can\nno longer happen, the waiting stage's `if_not_met` says what does (issue 546).",
       "properties": {
         "stage": {
           "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
@@ -6059,6 +6237,15 @@
             }
           ],
           "default": null
+        },
+        "needs": {
+          "default": "success",
+          "description": "`ended`: the stage also starts once the step's stage is over without it: a skipped or\nrejected step holds nothing up.",
+          "enum": [
+            "success",
+            "ended"
+          ],
+          "type": "string"
         }
       },
       "required": [
@@ -6107,11 +6294,38 @@
         },
         "after": {
           "default": [],
-          "description": "Stage keys of the flow that must finish before the sub-flow starts.",
+          "description": "The stages of the flow that must complete before the sub-flow starts; as a stage's.",
           "items": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/StageRef"
+              }
+            ]
           },
           "type": "array"
+        },
+        "if_not_met": {
+          "anyOf": [
+            {
+              "enum": [
+                "skip",
+                "start",
+                "wait"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/NotMetReject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "As a stage's."
         }
       },
       "required": [
@@ -6220,6 +6434,14 @@
         "show": {
           "default": [],
           "description": "Read-only fields from earlier steps shown on this task.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "show_unfilled": {
+          "default": [],
+          "description": "Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage\nstill running beside (issue 483): each reads \"Not filled yet\" until it is. Without this,\n`show` takes only fields filled before.",
           "items": {
             "type": "string"
           },
@@ -6427,6 +6649,7 @@
           "default": [
             "open",
             "completed",
+            "rejected",
             "closed",
             "withdrawn",
             "archived"
@@ -6436,6 +6659,7 @@
             "enum": [
               "open",
               "completed",
+              "rejected",
               "closed",
               "withdrawn",
               "archived"
@@ -6661,6 +6885,10 @@
               "type": "string"
             },
             {
+              "const": "holders_manager",
+              "type": "string"
+            },
+            {
               "$ref": "#/$defs/DeptLevel"
             },
             {
@@ -6780,10 +7008,10 @@
     }
   },
   "additionalProperties": false,
-  "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v7).",
+  "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v9).",
   "properties": {
     "schema_version": {
-      "const": 7,
+      "const": 9,
       "type": "integer"
     },
     "org": {

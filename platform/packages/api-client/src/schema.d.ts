@@ -213,6 +213,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/attention/{instance}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Start
+         * @description Start a stage whose trigger can't be met any more (issue 546). `instance` is the item's
+         *     id.
+         */
+        post: operations["post_start_app_admin_attention__instance__start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/broadcasts": {
         parameters: {
             query?: never;
@@ -2945,6 +2966,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/attention/{instance}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Owner Start
+         * @description Start a stage whose trigger can't be met any more, for the client.
+         */
+        post: operations["owner_start_owner_clients__client_id__attention__instance__start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/broadcasts": {
         parameters: {
             query?: never;
@@ -4669,7 +4710,7 @@ export interface components {
              * @description How it ended; `open`: it still ran, and is paused.
              * @enum {string}
              */
-            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn";
             /** Title */
             title: string;
         };
@@ -4781,11 +4822,13 @@ export interface components {
             /**
              * Kind
              * @description `unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the
-             *     submission's. Retry saves them again.
+             *     submission's. Retry saves them again. `waiting` (issue 546): the stage's trigger can't be met
+             *     any more and someone has to start it; `id` is the process instance that waits, `start` the
+             *     stage.
              * @default incident
              * @enum {string}
              */
-            kind: "incident" | "unsaved";
+            kind: "incident" | "unsaved" | "waiting";
             /**
              * Message
              * @description Why. Null for a client admin when the reason is the engine's own, which can carry
@@ -4802,6 +4845,11 @@ export interface components {
              * @description The stage's name.
              */
             stage: string | null;
+            /**
+             * Start
+             * @description `waiting`: the key of the stage to start with `POST …/attention/{id}/start`.
+             */
+            start?: string | null;
             /**
              * Step
              * @description The step's name; null when the stage itself couldn't start.
@@ -5260,7 +5308,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn";
             /** Status Key */
             status_key?: string | null;
             /**
@@ -5404,7 +5452,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn";
             /** Status Key */
             status_key?: string | null;
             /**
@@ -6747,6 +6795,12 @@ export interface components {
              */
             connector?: ("done" | "refused" | "by_hand") | null;
             /**
+             * Deadline
+             * @description What the system did by itself (`sla_breach`, `deadline_notice`, an `escalated` with nobody in
+             *     `by`): the deadline that caused it, e.g. "30 days after it was due" (issue 516).
+             */
+            deadline?: string | null;
+            /**
              * Field
              * @description `corrected`: the field's key and label, and its values (null when hidden from the user).
              */
@@ -6758,19 +6812,23 @@ export interface components {
             from_name?: string | null;
             /**
              * Kind
-             * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
+             * @description `stage_closed`: the case was closed in the stage, or the close cut it short. `rejected`
+             *     (issue 552): `task_name` rejected the case; `label` the reason picked, `reason` the comment.
+             *     With no task (issue 546), what `stage` waits for could no longer happen: `reason` says why.
+             *     `deadline_notice` (issue 516): a deadline told `to_name` that `task_name` is still open.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "deadline_notice" | "rejected" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
             old?: components["schemas"]["JsonValue"] | null;
             /**
              * Outcome
-             * @description `sla_breach`: what the breach did.
+             * @description `sla_breach`: what the breach did. `outcome`: it pressed the button in `label`. `reason`: the
+             *     one its rule gives.
              */
-            outcome?: ("approve" | "reject" | "send_back" | "close_case") | null;
+            outcome?: ("approve" | "reject" | "send_back" | "outcome" | "end_stage" | "reject_case" | "close_case") | null;
             /**
              * Reason
              * @description `repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
@@ -7507,7 +7565,7 @@ export interface components {
              * @description How it ended; `open`: it still ran, and is paused.
              * @enum {string}
              */
-            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn";
             /** Title */
             title: string;
         };
@@ -9904,8 +9962,8 @@ export interface components {
             name: string;
             /**
              * Paused Seconds
-             * @description How long the case stood still since the stage started (issue 555): leave it out of the days
-             *     in the stage.
+             * @description How long the case stood still since the stage started, archived (issue 555) or on a hold that
+             *     pauses its clock (issue 521): leave it out of the days in the stage.
              * @default 0
              */
             paused_seconds: number;
@@ -9962,6 +10020,11 @@ export interface components {
             outcome: string | null;
             /** Step Id */
             step_id: string;
+        };
+        /** StartIn */
+        StartIn: {
+            /** Stage */
+            stage: string;
         };
         /** StartingOut */
         StartingOut: {
@@ -11461,6 +11524,39 @@ export interface operations {
             };
         };
     };
+    post_start_app_admin_attention__instance__start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instance: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     get_broadcasts_app_admin_broadcasts_get: {
         parameters: {
             query?: never;
@@ -12862,7 +12958,7 @@ export interface operations {
         parameters: {
             query?: {
                 flow?: string | null;
-                status?: ("open" | "closing" | "completed" | "closed" | "withdrawn") | null;
+                status?: ("open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn") | null;
                 status_key?: string | null;
             };
             header?: never;
@@ -16189,6 +16285,40 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    owner_start_owner_clients__client_id__attention__instance__start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                instance: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartIn"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             204: {

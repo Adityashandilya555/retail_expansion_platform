@@ -753,6 +753,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
                 }
             ],
             "allow_reject": False,
+            "on_reject": "close_case",
             "allow_self": False,
         },
     ),
@@ -1994,6 +1995,24 @@ def test_a_malformed_flow_key_keeps_validate_draft_and_next_steps_answering(
     assert steps["gaps"][0]["severity"] == "error"
 
 
+def test_show_unfilled_shows_what_a_step_still_open_may_fill(held: SimpleNamespace) -> None:
+    """Issue 483: Legal and Finance run at once."""
+    late = {"task_id": "fin_ca_entry", "show": ["loi_file", "dd_notes"], "show_unfilled": []}
+    refused = call(held, "set_show", sent("set_show", late))
+    assert not refused["ok"] and "show_unfilled" in json.dumps(refused)
+    late["show_unfilled"] = ["dd_notes"]
+    assert call(held, "set_show", sent("set_show", late))["ok"]
+    assert task(held.doc, "fin_ca_entry")["show_unfilled"] == ["dd_notes"]
+    # another edit of the step keeps the mark while the field is shown, and drops it with it
+    now = task(held.doc, "fin_ca_entry")
+    args = {**ARGS["update_task"], **{k: now[k] for k in ("name", "performer", "form")}}
+    args |= {"task_id": "fin_ca_entry", "show": now["show"]}
+    assert call(held, "update_task", args)["ok"]
+    assert task(held.doc, "fin_ca_entry")["show_unfilled"] == ["dd_notes"]
+    assert call(held, "update_task", {**args, "show": ["loi_file"]})["ok"]
+    assert "show_unfilled" not in task(held.doc, "fin_ca_entry")
+
+
 def test_update_task_sets_every_value_so_a_form_or_shown_fields_can_be_cleared(
     held: SimpleNamespace,
 ) -> None:
@@ -2094,6 +2113,15 @@ def test_set_sla_changes_one_part_and_says_it_in_words(held: SimpleNamespace) ->
         "escalates 1 working day 4 hours after it opens to bd L2;"
         " hands over when due to the initiator"
     )
+    # issue 516: a deadline that only tells, and one that ends the step
+    said = change(
+        escalate=[{"after": "PT0S", "to": "holders_manager", "action": "notify"}],
+        on_breach={"after": "P30D", "do": "reject_case", "reason": "No LOI"},
+    )
+    assert said == (
+        "tells the holder's manager when due; rejects the case 30 working days after due (No LOI)"
+    )
+    change(on_breach=None)
     assert change(remind=None, escalate=None) == "no reminders; no escalation"
     assert task(held.doc, "bd_upload_loi")["sla"] == {"due": "P5D", "count": "working"}
 
@@ -2377,11 +2405,31 @@ def test_set_approval_chain_takes_send_back_choices_and_reject_reasons() -> None
         doc, tools.ApprovalChain.model_validate({**args, "send_back_to": ["fc_send", "fc_actuals"]})
     )
     assert several[0]["value"]["send_back_to"] == ["fc_send", "fc_actuals"]
-    assert "on_reject" not in several[0]["value"]  # close_case: the default, left out
+    assert several[0]["value"]["on_reject"] == "close_case"  # written: left out, it rejects
+
+
+def test_set_outcomes_takes_a_button_that_rejects_the_case(held: SimpleNamespace) -> None:
+    """Issue 552: `@reject` with its reasons; a button without any stores no empty list."""
+    title = {"id": "title", "label": "Title not clear"}
+    failed = {"id": "failed", "label": "Failed", "to": "@reject", "comment_required": True}
+    clear = {"id": "clear", "label": "Clear", "to": None, "comment_required": False}
+    args = {"task_id": "bd_review_draft", "outcomes": [clear, failed | {"reject_reasons": [title]}]}
+    assert call(held, "set_outcomes", sent("set_outcomes", args))["ok"]
+    [task] = [
+        t
+        for s in held.doc["flows"][0]["stages"]
+        for t in s["tasks"]
+        if t.get("id") == "bd_review_draft"
+    ]
+    assert task["outcomes"][1]["reject_reasons"] == [title]
+    assert "reject_reasons" not in task["outcomes"][0]
+    long = failed | {"reject_reasons": [{"id": "title", "label": "x" * 201}]}
+    args = {"task_id": "bd_review_draft", "outcomes": [clear, long]}
+    assert not call(held, "set_outcomes", sent("set_outcomes", args))["ok"]
 
 
 def test_set_approval_chain_says_what_a_reject_does() -> None:
-    """Issue 216: end_stage as it is, a task id as a rework loop `{to}`."""
+    """Issue 216: end_stage (and issue 552's ends) as it is, a task id as a rework loop `{to}`."""
     doc = matrix_retail()
     args = {
         "draft_sha256": "x",
@@ -2391,7 +2439,11 @@ def test_set_approval_chain_says_what_a_reject_does() -> None:
         "allow_reject": True,
         "reject_reasons": [],
     }
-    for on_reject, stored in (("end_stage", "end_stage"), ("fc_send", {"to": "fc_send"})):
+    for on_reject, stored in (
+        ("reject_case", "reject_case"),
+        ("end_stage", "end_stage"),
+        ("fc_send", {"to": "fc_send"}),
+    ):
         a = tools.ApprovalChain.model_validate({**args, "on_reject": on_reject})
         assert tools.set_approval_chain(doc, a)[0]["value"]["on_reject"] == stored
 
@@ -3702,6 +3754,27 @@ def test_update_subflow_adds_a_step_for_both_flows(held: SimpleNamespace) -> Non
         held, "update_subflow", sent("update_subflow", {"key": "kyc", "name": None, "stages": None})
     )
     assert kept["ok"] and len(held.doc["subflows"]["kyc"]["stages"]) == 2
+
+
+def test_a_subflow_keeps_what_its_stages_wait_for(held: SimpleNamespace) -> None:
+    """Issue 546: the upgrade to v9 writes `{stage, needs: ended}` in a sub-flow too; sent back as
+    read, it is kept, also where a flow uses the sub-flow."""
+    two_flows_with_kyc(held)
+    ended = {"stage": "id_check", "needs": "ended"}
+    first = {**copy.deepcopy(SUB_STAGE)}
+    aml = {"id": "kyc_aml", "name": "Screen", "performer": MANAGER, "form": None, "show": []}
+    second = {"key": "aml", "name": "AML screen", "department": "legal", "after": [ended],
+              "tasks": [aml]}  # fmt: skip
+    plain = second | {"key": "last", "after": [{"stage": "aml"}], "tasks": [aml | {"id": "kyc_x"}]}
+    args = {"key": "kyc", "name": None, "stages": [first, second, plain]}
+    result = call(held, "update_subflow", sent("update_subflow", args))
+    assert result["ok"], result
+    assert [s["after"] for s in held.doc["subflows"]["kyc"]["stages"]] == [[], [ended], ["aml"]]
+    use = {"flow": "store_launch", "subflow": "kyc", "key": "again",
+           "after": [{"stage": "closure", "needs": "ended"}]}  # fmt: skip
+    tools_edit = tools.use_subflow(held.doc, tools.SubflowUseIn.model_validate(
+        {**use, "draft_sha256": "x"}))  # fmt: skip
+    assert tools_edit[0]["value"]["after"] == use["after"]
 
 
 def test_add_use_and_remove_subflow(held: SimpleNamespace) -> None:
@@ -5312,6 +5385,49 @@ def test_watch_event_and_broadcast_paths_have_scripts_and_a_run_proves_them(
     assert not {"watch:bud_high", "event:signed", "broadcast:store_launch:fssai:legal"} & left
 
 
+def test_set_after_says_what_each_trigger_needs_and_what_happens_if_it_cant_be(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 546: a stage that can end rejected is refused until the stage after it says what it
+    does then; `if_not_met` stays when it isn't sent, and goes with the last trigger."""
+
+    def after(*entries: Any, **more: Any) -> Doc:
+        args = {"flow": "store_launch", "stage": "project", "after": list(entries), **more}
+        return call(held, "set_after", sent("set_after", args))
+
+    def project() -> Doc:
+        return {k: v for k, v in stage(held.doc, "project").items() if k in ("after", "if_not_met")}
+
+    ends = sent("add_watch", _exit_args("stage"))
+    refusal = call(held, "add_watch", ends)
+    assert not refusal["ok"] and "pe_budget" in str(refusal["errors"])
+    assert "if_not_met" in str(refusal["errors"])
+    how = {"reason": "No budget", "sets_status": None}
+    assert after("pe_budget", if_not_met=how)["ok"]
+    assert project() == {"after": ["pe_budget"], "if_not_met": {"reason": "No budget"}}
+    assert call(held, "add_watch", ends)["ok"]
+    assert after({"stage": "pe_budget"})["ok"]
+    assert project() == {"after": ["pe_budget"], "if_not_met": {"reason": "No budget"}}
+    shown = next(
+        s
+        for s in call(held, "get_overview", {})["data"]["flows"][0]["stages"]
+        if s["key"] == "project"
+    )
+    assert shown["if_not_met"] == {"reason": "No budget"}
+    assert after({"stage": "pe_budget", "needs": "ended"}, if_not_met="skip")["ok"]
+    assert project()["after"] == [{"stage": "pe_budget", "needs": "ended"}]
+    assert "name the step too" in str(after({"stage": "pe_budget", "outcome": "approve"}))
+    # the last trigger gone, on a stage that reads nothing of the ones before
+    who = {"department": "bd", "level": 1, "or_above": False}
+    x = {"id": "x", "name": "X", "performer": who}
+    extra = {"key": "extra", "name": "Extra", "department": "bd", "after": ["pe_budget"]}
+    extra |= {"if_not_met": "skip", "tasks": [x]}
+    held.doc["flows"][0]["stages"].append(extra)
+    none = {"flow": "store_launch", "stage": "extra", "after": []}
+    assert call(held, "set_after", sent("set_after", none))["ok"]
+    assert stage(held.doc, "extra")["after"] == [] and "if_not_met" not in stage(held.doc, "extra")
+
+
 def test_every_way_through_is_listed_until_a_run_takes_it(
     held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5328,7 +5444,15 @@ def test_every_way_through_is_listed_until_a_run_takes_it(
             "add_task",
             {"flow": "store_launch", "stage": "store_design", "before": None, "task": boq},
         ),
-        ("set_after", {"flow": "store_launch", "stage": "capex", "after": ["statutory", ref]}),
+        (
+            "set_after",
+            {
+                "flow": "store_launch",
+                "stage": "capex",
+                "after": ["statutory", ref],
+                "if_not_met": "start",
+            },
+        ),
         ("set_skip_if", {"task_id": "qsr_layout_review", "condition": drive}),
     ]:
         result = call(held, tool, sent(tool, args))
@@ -5442,6 +5566,7 @@ def test_add_flow_brings_its_pages_and_one_undo_takes_them_all(held: SimpleNames
                             {"kind": "open_cases", "label": "Active"},
                             {"kind": "awaiting_me"},
                             {"kind": "done", "label": "Completed"},
+                            {"kind": "rejected", "label": "Rejected"},
                             {"kind": "closed", "label": "Closed"},
                         ],
                         "view": "cards",
@@ -6013,10 +6138,18 @@ def _exit_args(ends: str | None, **more: Any) -> Doc:
     } | more
 
 
+def _project_waits(held: SimpleNamespace) -> None:
+    """Issue 546: Budget may end rejected, so the stage after it says what it needs."""
+    after = [{"stage": "pe_budget", "needs": "ended"}]
+    args = {"flow": "store_launch", "stage": "project", "after": after}
+    assert call(held, "set_after", sent("set_after", args))["ok"]
+
+
 @pytest.mark.parametrize(("ends", "then"), [("case", "close_case"), ("stage", "end_stage")])
 def test_add_watch_can_end_the_case_or_the_stage(
     held: SimpleNamespace, ends: str, then: str
 ) -> None:
+    _project_waits(held)
     result = call(held, "add_watch", sent("add_watch", _exit_args(ends)))
     assert result["ok"], result
     [watch] = [w for w in stage(held.doc, "pe_budget")["watch"] if w["key"] == "civil_gone"]
@@ -6031,6 +6164,7 @@ def test_a_watch_with_ends_and_a_step_is_refused(held: SimpleNamespace) -> None:
 
 def test_update_watch_turns_a_step_into_an_exit(held: SimpleNamespace) -> None:
     _watching(held.doc)
+    _project_waits(held)
     args = _exit_args("stage", key="civil_high", when=None, repeat=None)
     assert call(held, "update_watch", sent("update_watch", args))["ok"]
     assert stage(held.doc, "pe_budget")["watch"][0]["then"] == {"end_stage": True}

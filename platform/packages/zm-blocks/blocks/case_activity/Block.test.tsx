@@ -169,6 +169,38 @@ test("SLA: an SLA breach reads what it did: Auto-rejected after SLA, or Closed a
   expect(titles(await items())).toEqual(["Site created", "Auto-rejected after SLA: Legal approval", "Closed after SLA: Legal review"]);
 });
 
+test("issue 516: what a missed deadline did, by the system, with the deadline and the reason", async () => {
+  const step = { at: "2026-12-20T09:00:00Z", stage: "legal", task: "title_check", task_name: "Title check" };
+  const events = [
+    { ...step, kind: "deadline_notice", to_name: "the holder's manager", deadline: "when it was due" },
+    { ...step, kind: "escalated", action: "handover", to_name: "Legal · L3", deadline: "2 days after it was due" },
+    { ...step, kind: "sla_breach", outcome: "outcome", label: "Not clear", deadline: "5 days after it was due" },
+    { ...step, kind: "sla_breach", outcome: "reject_case", reason: "No reply in 30 days", deadline: "30 days after it was due" },
+  ];
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ events: events as never }) } });
+  const shown = await items();
+  expect(titles(shown)).toEqual([
+    "Title check still open: the holder's manager told",
+    "Title check handed over automatically to Legal · L3",
+    "Answered “Not clear” after SLA: Title check",
+    "Case rejected after SLA: Title check. No reply in 30 days",
+  ]);
+  expect(shown[3]?.textContent).toContain("By the system, deadline 30 days after it was due");
+});
+
+test("issue 552: a rejected case reads where and why, with or without a reason", async () => {
+  const rejected = { kind: "rejected", at: "2026-12-20T09:00:00Z", stage: "legal", task: "title_check", task_name: "Title check" };
+  const events = [rejected, { ...rejected, label: "Title not clear", reason: "Two owners" }];
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ events: events as never }) } });
+  expect(titles(await items()).sort()).toEqual(["Rejected at Title check", "Rejected at Title check: Title not clear. Two owners"]);
+});
+
+test("issue 546: a case rejected because a stage can't start any more reads which stage and why", async () => {
+  const events = [{ kind: "rejected", at: "2026-12-20T09:00:00Z", stage: "legal", reason: "Title not cleared" }];
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ events: events as never }) } });
+  expect(titles(await items())).toEqual(["Rejected before Legal: Title not cleared"]);
+});
+
 test("issue 245: a connector's step says how it ended, not that someone submitted it", async () => {
   const at = "2026-12-13T09:00:00Z";
   const step = { kind: "submitted", at, stage: "legal", task: "create_vendor", task_name: "Create vendor", by: "u-sys", by_name: "System" };
