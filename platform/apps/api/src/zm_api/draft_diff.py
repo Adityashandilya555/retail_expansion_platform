@@ -389,6 +389,7 @@ OWN_LABELS: dict[tuple[type[BaseModel], str], str] = {
     (m.DeleteControl, "who"): "allowed to",
     (m.RestoreControl, "when"): "only cases where",
     (m.StartCase, "wait"): "waits until it ends",
+    (m.Route, "outcome"): "follows the button",
     (m.Kpi, "scope"): "whose cases it counts",
     (m.FieldDef, "allow_self"): "may pick a case of its own flow",
     (m.FieldDef, "show"): "columns shown",
