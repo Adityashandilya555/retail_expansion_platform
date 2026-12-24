@@ -285,6 +285,26 @@ def test_the_fields_own_limits_and_the_starters_level_count() -> None:
     assert ids(d, "skip") == ["skip:t:skipped", "skip:t:done"]
 
 
+def test_an_answer_a_field_doesnt_accept_is_no_way_through() -> None:
+    """Issue 479: KYC must be Yes, so no case can go the way of a No and none need prove it."""
+    options = [{"id": i, "label": i} for i in ("a", "b", "c")]
+    ticked = {"field": "ok", "op": "contains", "value": "a"}
+    accepts: list[tuple[dict[str, Any], list[str], dict[str, Any]]] = [
+        ({"type": "yes_no"}, ["yes"], {"field": "ok", "op": "is_false"}),
+        ({"type": "select", "options": options}, ["a", "b"],
+         {"field": "ok", "op": "eq", "value": "c"}),
+        ({"type": "multi_select", "options": options}, ["a"], {"not": ticked}),
+        ({"type": "checklist", "options": options}, ["yes"], {"not": ticked}),
+    ]  # fmt: skip
+    for field, must, rule in accepts:
+        d = doc(stage("s", task("t", skip_if=rule), task("z")))
+        d["fields"]["ok"] = {"label": "OK", "required": True, **field}
+        d["forms"]["start"]["sections"][0]["rows"].append([{"field": "ok"}])
+        assert ids(d, "skip") == ["skip:t:skipped", "skip:t:done"], field
+        d["fields"]["ok"]["validate"] = {"must_be": must}
+        assert ids(d, "skip") == ["skip:t:done"], field
+
+
 def test_fields_compared_with_each_other_can_be_equal_or_in_any_order() -> None:
     """Their limits differ, so neither's own values say what both can hold."""
 

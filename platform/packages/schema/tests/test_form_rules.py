@@ -89,6 +89,49 @@ def test_the_validator_refuses(change: Any, error: str) -> None:
     assert any(error in e for e in found), found
 
 
+YES = {"validate": {"must_be": ["yes"]}, "required": True}
+TABLE = {"type": "line_items", "label": "Budget"}
+
+
+@pytest.mark.parametrize(
+    ("field", "error"),
+    [
+        (YES | {"validate": {"must_be": ["maybe"]}}, "must_be[0]: 'maybe' is not one of its"),
+        (YES | {"required": False}, "must_be: make the field `required` (or give it a"),
+        (YES | {"validate": {"message": "No"}}, "message: a message is for a pattern or a must_be"),
+        (YES | {"validate": {"min_rows": 2}}, "min_rows: a yes_no field takes no min_rows"),
+        (YES | {"type": "text"}, "must_be: a text field takes no must_be"),
+        (
+            YES | {"type": "select", "options_from": {"list": "cities", "label": "name"}},
+            "must_be: its options come from a list, which can change",
+        ),
+        (
+            TABLE | {"validate": {"columns": {"amount": {"min_length": 1}}}},
+            "columns.amount.min_length: a number field takes no min_length",
+        ),
+        (
+            TABLE | {"validate": {"columns": {"amount": {"min": 5, "max": 1}}}},
+            "columns.amount.min: min is more than max",
+        ),
+        (
+            TABLE | {"validate": {"columns": {"label": {"pattern": "(a+)+"}}}},
+            "columns.label.pattern: not RE2-safe",
+        ),
+        (TABLE | {"validate": {"columns": {"vendor": {"min": 1}}}}, "vendor"),
+    ],
+)
+def test_the_validator_refuses_a_check_that_cant_hold(field: dict[str, Any], error: str) -> None:
+    """Issue 479: accepted answers, and a table's rows."""
+    found = errors(lambda d: d["fields"]["msme_registered"].update(field))
+    assert any(error in e for e in found), found
+
+
+@pytest.mark.parametrize("when", [{}, {"required_if": {"field": "gstin", "op": "is_set"}}])
+def test_a_field_takes_only_certain_answers_once_it_is_required(when: dict[str, Any]) -> None:
+    field = YES | ({"required": False} | when if when else {})
+    assert errors(lambda d: d["fields"]["msme_registered"].update(field)) == []
+
+
 def _with_reviewer(d: dict[str, Any], **rule: Any) -> None:
     """The legal review assigned from a `reviewer` user field on the start form's MSME section."""
     d["fields"]["reviewer"] = {"type": "user", "label": "Reviewer", **rule}

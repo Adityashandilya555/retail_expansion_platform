@@ -49,8 +49,9 @@ export type LineItem = { label: string; amount?: number };
 const money = (n: number) => numberFormat({ minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(n);
 
 /** Rows of a label and an amount, with their total; rows can be added and removed. Amounts are numbers (typed as 3 L
- * too, issue 338); a row left without one fails the form's check, so a template row must be filled or removed. */
-export function LineItemsField({ value, onChange, label, withAsterisk, error, readOnly }: Common & { value: unknown; onChange: (v: LineItem[]) => void }) {
+ * too, issue 338); a row left without one fails the form's check, so a template row must be filled or removed.
+ * `cellErrors`: a row's own errors by `<row>/<label or amount>`, each shown at its box (issue 479). */
+export function LineItemsField({ value, onChange, label, withAsterisk, error, cellErrors = {}, readOnly }: Common & { value: unknown; onChange: (v: LineItem[]) => void; cellErrors?: Record<string, ReactNode> }) {
   const id = useId();
   const rows: LineItem[] = Array.isArray(value) ? (value as LineItem[]) : [];
   const set = (i: number, row: LineItem) => onChange(rows.map((r, j) => (j === i ? row : r)));
@@ -71,13 +72,13 @@ export function LineItemsField({ value, onChange, label, withAsterisk, error, re
         </Table.Thead>
         <Table.Tbody>
           {rows.map((row, i) => (
-            <Table.Tr key={i}>
+            <Table.Tr key={i} style={{ verticalAlign: "top" }}>
               <Table.Td>
-                <TextInput aria-label={`Item ${i + 1}`} value={row.label} readOnly={readOnly} onChange={(e) => set(i, { ...row, label: e.currentTarget.value })} />
+                <TextInput aria-label={`Item ${i + 1}`} data-zm-cell={`${i}/label`} error={cellErrors[`${i}/label`]} value={row.label} readOnly={readOnly} onChange={(e) => set(i, { ...row, label: e.currentTarget.value })} />
               </Table.Td>
               <Table.Td>
                 {/* takes 25 L / 2.5 cr like a currency field, with the amount in words (issue 338) */}
-                <CurrencyInput aria-label={`Amount ${i + 1}`} value={row.amount ?? ""} readOnly={readOnly} onChange={(v) => set(i, { ...row, amount: typeof v === "number" ? v : undefined })} />
+                <CurrencyInput aria-label={`Amount ${i + 1}`} data-zm-cell={`${i}/amount`} error={cellErrors[`${i}/amount`]} value={row.amount ?? ""} readOnly={readOnly} onChange={(v) => set(i, { ...row, amount: typeof v === "number" ? v : undefined })} />
               </Table.Td>
               {!readOnly && (
                 <Table.Td>

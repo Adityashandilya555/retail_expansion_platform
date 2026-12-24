@@ -1377,7 +1377,10 @@ class NewField(_Edit):
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
     "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "Enter a 15-character GSTIN"}`),
     `min_date`, `max_date` (date: `"today"`, an offset like `"-P7D"` or `{"field": <date
-    field>}`)."""
+    field>}`). `must_be`: the only answers accepted, on a field that is required (yes_no `["yes"]`,
+    select: option ids, checklist `["yes"]`: every item ticked, multi_select: the options that must
+    be ticked), with its own `message`. line_items: `min_rows`, and `columns` with checks on each
+    row, e.g. `{"columns": {"amount": {"min": 0}, "label": {"min_length": 1}}}`."""
     visible_if: dict[str, Any] | None = None
     """Shown only when this rule holds over fields of the same form, as a task's skip_if, e.g.
     `{"field": "msme_registered", "op": "is_true"}`; hidden, it is never required and its value
@@ -1448,7 +1451,10 @@ class FieldChanges(_Edit):
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
     "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "Enter a 15-character GSTIN"}`),
     `min_date`, `max_date` (date: `"today"`, an offset like `"-P7D"` or `{"field": <date
-    field>}`)."""
+    field>}`). `must_be`: the only answers accepted, on a field that is required (yes_no `["yes"]`,
+    select: option ids, checklist `["yes"]`: every item ticked, multi_select: the options that must
+    be ticked), with its own `message`. line_items: `min_rows`, and `columns` with checks on each
+    row, e.g. `{"columns": {"amount": {"min": 0}, "label": {"min_length": 1}}}`."""
     visible_if: dict[str, Any] | None
     """Shown only when this rule holds over fields of the same form, as a task's skip_if, e.g.
     `{"field": "msme_registered", "op": "is_true"}`; hidden, it is never required and its value

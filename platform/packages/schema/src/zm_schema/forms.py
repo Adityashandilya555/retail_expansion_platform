@@ -68,8 +68,8 @@ def submission_errors(
     for p in [p for p in out if p.split("/")[1:2] and _unpointer(p.split("/")[1]) in hidden]:
         del out[p]
     if isinstance(values, dict):
-        for field, message in rule_errors(schema, values, hidden, _todays(today)).items():
-            out.setdefault(_pointer([field]), message)
+        for path, message in rule_errors(schema, values, hidden, _todays(today)).items():
+            out.setdefault(path, message)
     return [{"path": p, "message": out[p]} for p in sorted(out)]
 
 
@@ -161,9 +161,10 @@ def rule_errors(
     hidden: set[str],
     today: date | tuple[date, date],
 ) -> dict[str, str]:
-    """Field → the first form rule its value breaks: required_if (the field's or its
-    section's), then its checks (`x-zm-validate`), then a list of files: each once, and its
-    counts. `today`: the date, or the earliest and the latest it may be (`_todays`)."""
+    """JSON Pointer → the first form rule the value there breaks: required_if (the field's or its
+    section's), then its checks (`x-zm-validate`; a table's, in each row too), then a list of
+    files: each once, and its counts. `today`: the date, or the earliest and the latest it may be
+    (`_todays`)."""
     days = today if isinstance(today, tuple) else (today, today)
     props = schema.get("properties", {})
     types = {k: p.get("x-zm-type", "") for k, p in props.items()}
@@ -174,16 +175,27 @@ def rule_errors(
         if "required_if" in section and _holds(section["required_if"], seen, types):
             needed |= {c["field"] for row in section["rows"] for c in row}
     out: dict[str, str] = {}
-    for k, p in props.items():
-        v = values.get(k)
-        if k in hidden or p.get("readOnly"):
+    for name, p in props.items():
+        v, k = values.get(name), _pointer([name])
+        if name in hidden or p.get("readOnly"):
             continue
         if _empty(v):
-            if k in needed:
+            if name in needed:
                 out[k] = "Required"
             continue
-        if problem := _check(p.get("x-zm-validate", {}), v, values, days):
+        checks = p.get("x-zm-validate", {})
+        if "must_be" in checks and not _accepted(checks["must_be"], v, p):
+            out[k] = checks.get("message") or "Not an accepted answer"
+        elif problem := _check(checks, v, values, days):
             out[k] = problem
+        if isinstance(v, list) and len(v) < checks.get("min_rows", 0):
+            out[k] = f"Add at least {checks['min_rows']} rows"
+        for col, rule in checks.get("columns", {}).items():
+            for i, row in enumerate(v if isinstance(v, list) else []):
+                cell = row.get(col) if isinstance(row, dict) else None
+                blank = cell == "" and rule.get("min_length")
+                if problem := "Required" if blank else _check(rule, cell, values, days):
+                    out[_pointer([name, i, col])] = problem
         if p.get("x-zm-type") == "date_range" and _backwards(v):
             out[k] = "The end is before the start"
         rule = p.get("x-zm-document", {})
@@ -195,6 +207,18 @@ def rule_errors(
         if isinstance(v, list) and len(v) > rule.get("max_files", len(v)):
             out.setdefault(k, f"At most {rule['max_files']} files")
     return out
+
+
+def _accepted(must: list[str], v: Any, p: Mapping[str, Any]) -> bool:
+    """Whether an answer is one `must_be` takes (issue 479): a list ticks each of them, a
+    checklist answers every item with one of them."""
+    if isinstance(v, bool):
+        return ("yes" if v else "no") in must
+    if isinstance(v, list):
+        return all(m in v for m in must)
+    if isinstance(v, dict):
+        return all(v.get(item) in must for item in p.get("properties", {}))
+    return v in must
 
 
 def _backwards(v: Any) -> bool:
