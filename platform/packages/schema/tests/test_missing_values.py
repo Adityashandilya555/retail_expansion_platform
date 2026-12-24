@@ -547,6 +547,15 @@ def test_who_is_asked_sees_the_field() -> None:
     assert any("bd L1 is asked for 'amount'" in e.message for e in validate(doc))
 
 
-def test_no_step_takes_the_name_of_one_that_asks() -> None:
-    doc = build([step("b__ask0_amount")])
+def test_one_rule_asks_one_person_for_a_field() -> None:
+    """Two rules may ask different people (a step each); within one, nobody can tell whom."""
+    other = BIG | {"value": 5, "if_empty": {"ask": L1}}
+    said = told({"any": [BIG | {"if_empty": ASK}, other]})
+    assert any("one rule asks two different people for 'amount'" in m for m in said), said
+    assert told({"any": [BIG | {"if_empty": ASK}, other | {"if_empty": ASK}]}) == []
+
+
+@pytest.mark.parametrize("name", ["b__ask0_amount", "b__ask0_1_amount"])
+def test_no_step_takes_the_name_of_one_that_asks(name: str) -> None:
+    doc = build([step(name)])
     assert any("'__ask<n>_' is reserved" in e.message for e in validate(doc))

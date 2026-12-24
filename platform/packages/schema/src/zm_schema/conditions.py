@@ -88,6 +88,9 @@ ENGINE_NAMES = frozenset(
 """Names Operaton resolves to its own objects before variables (VariableScopeElResolver.java:
 64-100), and variables the compiler's listeners or the API set: a field so named reads those."""
 UNREADABLE = EL_RESERVED | ENGINE_NAMES
+MAX_ENGINE_TEXT = 4000
+"""Operaton keeps a String variable in TEXT_ varchar(4000) (activiti.postgres.create.engine.sql:
+222): a longer value goes as null, which a rule reads as empty."""
 MAX_LONG = 2**63 - 1
 """JUEL parses an integer literal as a Java long (Parser.java:140-147)."""
 CONTROL = re.compile(r"[\x00-\x1f\x7f\ud800-\udfff\ufffe\uffff]")
@@ -119,7 +122,10 @@ def _is_document(value: Any) -> bool:
 def engine_value(value: Any) -> Any:
     """A form value as the engine can hold it (D5): a list of options or a checklist becomes
     `,a,b,`; an uploaded document its storage key. Other objects and lists can't go: only that
-    there is one (`FILLED`), or None."""
+    there is one (`FILLED`), or None. A checklist nobody answered is None, one with nothing ticked
+    `,,`: both are empty to a rule, but only the first is asked for (issue 492)."""
+    if value == {}:
+        return None
     if _is_document(value):
         return value["key"]
     if isinstance(value, list) and value and all(_is_document(x) for x in value):
@@ -287,6 +293,7 @@ def _settled(cond: Condition, holds: bool) -> Condition:
 def turns_on(cond: Condition, key: str) -> Condition:
     """Whether a person is asked for field `key` before `cond` is read (issue 492): it is empty
     and the fields still empty decide the rule."""
+    # An answered checklist with nothing ticked is empty here too: the compiler leaves it out.
     # shortcut: with two of them empty, the first may be asked for though only the other decides;
     # trying each on its own would need a rule per combination
     parts = [

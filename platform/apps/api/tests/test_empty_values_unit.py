@@ -2,6 +2,7 @@
 (issue 492): the API's side. On the engine: test_empty_values_integration.py."""
 
 import json
+from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -12,6 +13,7 @@ from zm_api import attention, cases, migration, sandbox, tasks, words
 from zm_api.ready import needs
 from zm_compiler import compile
 from zm_schema import migrate
+from zm_schema.blocks import asked_field
 from zm_schema.paths import taken
 
 VALID = Path(__file__).parents[3] / "packages" / "schema" / "tests" / "valid" / "rule_tables.json"
@@ -55,8 +57,8 @@ def test_a_step_that_asks_is_a_step_of_its_stage(key: str, name: str, at: int) -
     assert cases.task_name(doc, key) == name
     assert migration._position(stage["tasks"], key) == at
     assert attention.where(doc, flow["key"], "", key)[0] == stage["name"]
-    assert sandbox.asks_for(key) == "amount"
-    assert sandbox.asks_for("check") is None and sandbox.asks_for("pick__ask") is None
+    assert asked_field(key) == "amount"
+    assert asked_field("check") is None and asked_field("pick__ask") is None
 
 
 def test_a_rule_in_words_says_what_an_empty_field_means() -> None:
@@ -96,3 +98,53 @@ def test_a_case_that_waits_for_a_value_proves_no_way_past_the_rule() -> None:
     assert below not in taken(doc, sandbox.run_of("capex", trace))
     trace.open_tasks = []
     assert below in taken(doc, sandbox.run_of("capex", trace))
+
+
+# ── an answer and the fields computed from it (review of #624) ──
+
+
+def taxed() -> dict[str, Any]:
+    """`workflow` with a tax computed from the optional amount, both on the start form, which a
+    step after the one that asks goes by."""
+    doc = workflow()
+    doc["fields"]["amount"].pop("required", None)
+    doc["fields"] |= {
+        "tax": {"type": "computed", "label": "Tax", "formula": "amount * 0.1"},
+        "gross": {"type": "computed", "label": "Gross", "formula": "amount + tax"},
+        "tip": {"type": "computed", "label": "Tip", "formula": "amount * 2"},
+    }
+    tip = {"field": "amount", "op": "lt", "value": 0}
+    doc["fields"]["tip"]["visible_if"] = tip
+    flow = doc["flows"][0]
+    rows = [[{"field": k}] for k in ("tax", "gross", "tip")]
+    doc["forms"][flow["start"]["form"]]["sections"].append(
+        {"key": "sums", "title": "Sums", "rows": rows}
+    )
+    read = {"field": "gross", "op": "gt", "value": 5}
+    flow["stages"][0]["tasks"].append(step("last", {"department": "finance", "level": 2}))
+    flow["stages"][0]["tasks"][-1]["skip_if"] = read
+    return doc
+
+
+def test_an_answer_computes_the_cases_fields_that_read_it() -> None:
+    doc = taxed()
+    release = compile(migrate(doc), "pilot")
+    key = "check__ask0_amount"
+    empty = {"amount": None, "tax": None, "gross": None, "tip": None}
+    found = tasks.recomputed(doc, asdict(release)["forms"], key, {"amount": 100}, empty)
+    assert found == {"tax": 10.0, "gross": 110.0}  # `tip` is hidden: it stays empty
+    sent = tasks.routing_values(release.routing_vars[key], {"amount": 100, **found})
+    assert sent == {"amount": 100, "gross": 110.0}  # and a rule reads no tax
+    # a field no step has recorded yet is computed by the step whose form shows it
+    assert tasks.recomputed(doc, asdict(release)["forms"], key, {"amount": 1}, {}) == {}
+
+
+def test_a_step_that_asks_inside_a_for_each_is_in_its_block() -> None:
+    doc = workflow()
+    who = {"department": "finance", "level": 2}
+    inner = {"key": "size", "name": "Size", "branches": [], "otherwise": [step("one", who)]}
+    block = {"for_each": "shops", "steps": [inner, step("two", who)]}
+    doc["flows"][0]["stages"][0]["tasks"] = [block]
+    for key in ("two", "two__ask0_amount", "size__ask0_1_amount", "two__appr_finance_L2"):
+        assert tasks.for_each_field(doc, key) == "shops"
+    assert tasks.for_each_field(doc, "other__ask0_amount") is None

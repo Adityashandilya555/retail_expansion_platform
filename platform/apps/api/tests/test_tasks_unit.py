@@ -693,6 +693,81 @@ def test_a_case_with_an_unsaved_step_refuses_every_other_submit_before_the_engin
     assert engine.calls == []
 
 
+def test_an_answer_a_rule_asked_for_goes_with_what_is_computed_from_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 492: `tax` is on the form an earlier step filled, not on the one that asks; left as
+    it was, a later rule would read the old, empty tax."""
+    ctx, _ = _submit_world(monkeypatch, stuck=False)
+    view = asyncio.run(tasks.open_task(ctx, uuid.UUID(int=1), "t1"))
+    key = view.form_key = view.task["taskDefinitionKey"] = "pay__ask0_ca_amount"
+    amount = {"type": "number", "x-zm-type": "currency"}
+    tax = {"type": "number", "x-zm-type": "computed", "x-zm-formula": "ca_amount * 2"}
+    view.release.forms = {
+        "start:launch": {"schema": {"properties": {"ca_amount": amount, "tax": tax}}},
+        key: {"schema": {"properties": {"ca_amount": amount}}},
+    }
+    recorded: dict[str, Any] = {}
+
+    async def latest(conn: Any, case_id: uuid.UUID, fields: list[str]) -> dict[str, Any]:
+        assert {"ca_amount", "tax"} <= set(fields)
+        return {"ca_amount": None, "tax": None}
+
+    async def claim(conn: Any, case_id: uuid.UUID, values: dict[str, Any], **_: Any) -> None:
+        recorded.update(values)
+
+    async def commit(ctx: Any, sid: uuid.UUID) -> tasks.Submission:
+        return submission()
+
+    monkeypatch.setattr(tasks, "latest_values", latest)
+    monkeypatch.setattr(tasks.uniques, "claim", claim)
+    monkeypatch.setattr(tasks, "commit", commit)
+    asyncio.run(tasks.submit(ctx, uuid.UUID(int=1), "t1", {}, idempotency_key="k-492"))  # type: ignore[arg-type]
+    assert recorded == {"ca_amount": 5, "tax": 10.0}
+
+
+@pytest.mark.parametrize(("key", "required"), [("pay", []), ("pay__ask0_amount", ["amount"])])
+def test_a_step_that_asks_needs_its_field_however_old_the_case(
+    monkeypatch: pytest.MonkeyPatch, key: str, required: list[str]
+) -> None:
+    """Issue 492: a field required from release 2 is optional for a case started on release 1; a
+    step that asks for it, left blank, would only open again."""
+    me = tasks.Person(uuid.UUID(int=1), {"bd": 1})
+    schema = {"properties": {"amount": {"type": "number"}}, "required": ["amount"]}
+    release = SimpleNamespace(
+        forms={key: {"schema": schema, "layout": []}},
+        workflow={"fields": {"amount": {"required_from_version": 2}}, "forms": {}, "flows": []},
+    )
+    task = {
+        "id": "t1",
+        "taskDefinitionKey": key,
+        "formKey": f"zm:{key}",
+        "assignee": str(me.id),
+        "processDefinitionId": "d",
+    }
+    case = SimpleNamespace(id=uuid.UUID(int=2), flow="launch", started_version=1)
+
+    async def get_task(task_id: str) -> dict[str, Any]:
+        return task
+
+    def gives(value: Any) -> Any:
+        async def call(*_: Any, **__: Any) -> Any:
+            return value
+
+        return call
+
+    monkeypatch.setattr(tasks, "person", gives(me))
+    monkeypatch.setattr(tasks.releases, "active_release", gives(None))
+    monkeypatch.setattr(tasks.releases, "release_for_task", gives(release))
+    item = SimpleNamespace(assignee_name=None)
+    monkeypatch.setattr(tasks, "_items", gives([(item, case, None)]))
+    monkeypatch.setattr(tasks, "_barred", gives(set()))
+    monkeypatch.setattr(tasks, "_deciders", gives({}))
+    ctx: Any = SimpleNamespace(operaton=SimpleNamespace(get_task=get_task), db=_Db())
+    view = asyncio.run(tasks.open_task(ctx, me.id, "t1"))
+    assert view.form["schema"]["required"] == required
+
+
 def test_a_step_the_engine_gave_no_clear_answer_for_holds_up_the_others() -> None:
     """Its values may be missing from the next step just the same. Not its own task, which says
     the submission is being processed; nor one being submitted right now (no error yet)."""

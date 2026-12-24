@@ -8,8 +8,10 @@ from typing import Any
 import pytest
 from pydantic import TypeAdapter
 
-from zm_compiler import compile
-from zm_schema.conditions import evaluate, turns_on
+from zm_compiler import Release, compile
+from zm_schema.blocks import asked_field
+from zm_schema.conditions import engine_value, evaluate, turns_on
+from zm_schema.forms import submission_errors
 from zm_schema.models import Condition
 from zm_schema.versioning import upgrade
 
@@ -240,3 +242,89 @@ def test_a_rule_that_is_settled_without_the_field_asks_nobody() -> None:
     negated: Any = TypeAdapter(Condition).validate_python({"not": settled})
     assert evaluate(turns_on(negated, "site_name"), {}, types) is True
     assert evaluate(turns_on(negated, "site_name"), {"city": "Pune"}, types) is False
+
+
+GROUPS = "{http://operaton.org/schema/1.0/bpmn}candidateGroups"
+
+
+@pytest.mark.parametrize("mode", ["first", "all"])
+def test_each_rule_of_a_gateway_asks_whom_it_names(mode: str) -> None:
+    """Review of #624: a second branch naming someone else opened the first one's step."""
+    whom = [LEGAL, {"department": "bd", "level": 1}, LEGAL]
+    branches = [
+        {"label": k, "when": asking(value=k, if_empty={"ask": who}), "steps": [step(k)]}
+        for k, who in zip("xyz", whom, strict=True)
+    ]
+    decision = {"key": "d", "name": "D", "mode": mode, "branches": branches}
+    root = legal(step("a"), decision, step("b"))
+    # one person keeps the name it always had; only the second gets a number
+    first, second = "d__ask0_site_name", "d__ask0_1_site_name"
+    assert [t for s, t, _ in flows(root) if s == "d" and "__ask" in t] == [first, second, first]
+    assert [gateway(root, k).get(GROUPS) for k in (first, second)] == ["legal__L1", "bd__L1"]
+    for key in (first, second):
+        assert asked_field(key) == "site_name"
+        assert flows(root).count((key, "d", None)) == 1
+        assert len([n for n in root.iter() if n.get("id") == key]) == 1
+
+
+def with_fields(fields: dict[str, Any], *items: dict[str, Any]) -> Release:
+    """A release whose start form has `fields` too, its legal stage's tasks being `items`."""
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 8
+    data["fields"] |= {k: {"label": k.title()} | f for k, f in fields.items()}
+    data["forms"]["start"]["sections"][0]["rows"] += [[{"field": k}] for k in fields]
+    data["flows"][0]["stages"][1]["tasks"] = list(items)
+    return compile(doc(data), "t")
+
+
+@pytest.mark.parametrize("limit", [None, 20, 9000])
+def test_who_is_asked_gives_a_text_the_rule_reads_as_filled(limit: int | None) -> None:
+    """Review of #624: "" passed the form, and a text the engine can't hold reads as empty: the
+    rule asked again and again."""
+    note = {"type": "text"} | ({"validate": {"max_length": limit}} if limit else {})
+    release = with_fields({"note": note}, step("a", skip_if=asking("note")), step("b"))
+    schema = release.forms["a__ask0_note"].schema
+
+    def problems(value: str) -> list[str]:
+        return [e["message"] for e in submission_errors(schema, {"note": value})]
+
+    assert problems("") == ["Required"] and problems("x") == []
+    assert problems("  ") == []  # a value to every rule and form, so nothing is asked again
+    most = min(limit or 4000, 4000)
+    assert problems("x" * most) == []
+    assert problems("x" * (most + 1)) == [f"At most {most} characters"]
+
+
+def test_a_checklist_answered_with_nothing_ticked_is_asked_once() -> None:
+    """Review of #624: every item `no` or `na` is an answer, though the rule finds none ticked."""
+    options = [{"id": "gst", "label": "GST"}, {"id": "pan", "label": "PAN"}]
+    papers = {"type": "checklist", "options": options}
+    rule = asking("papers", op="contains", value="gst")
+    release = with_fields({"papers": papers}, step("a", skip_if=rule), step("b"))
+    schema = release.forms["a__ask0_papers"].schema
+    none_ticked = {"gst": "no", "pan": "na"}
+    assert submission_errors(schema, {"papers": none_ticked}) == []
+    assert submission_errors(schema, {"papers": {}}) != []
+    root = ET.fromstring(release.bpmn["zm_t__store_launch__legal.bpmn"])
+    [way] = [c for _, t, c in flows(root) if t == "a__ask0_papers"]
+    assert str(way).startswith("${papers != ',,' && ")
+    assert engine_value(none_ticked) == ",,"
+    assert engine_value({}) is None  # nobody answered: that one is asked for
+
+
+def test_an_answer_sends_the_computed_fields_that_read_it() -> None:
+    """Review of #624: directly or through another, and only those a rule reads (D5)."""
+    fields = {
+        "amount": {"type": "currency"},
+        "tax": {"type": "computed", "formula": "amount * 0.18"},
+        "total": {"type": "computed", "formula": "amount + tax"},
+        "unread": {"type": "computed", "formula": "tax * 2"},
+    }
+    small = {"op": "lt", "value": 5}
+    release = with_fields(
+        fields,
+        step("a", skip_if=asking("amount") | small),
+        step("b", skip_if={"field": "total"} | small),
+        step("c", skip_if={"field": "tax"} | small),
+    )
+    assert release.routing_vars["a__ask0_amount"] == ["amount", "tax", "total"]

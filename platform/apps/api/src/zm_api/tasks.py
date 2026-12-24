@@ -60,6 +60,7 @@ from zm_schema import (
 from zm_schema import forms as form_rules
 from zm_schema.blocks import (
     ASK,
+    asked_field,
     blocks_in,
     count_var,
     for_each_items,
@@ -67,7 +68,7 @@ from zm_schema.blocks import (
     steps_in,
     tasks_in,
 )
-from zm_schema.conditions import engine_value, rows_value, rows_vars
+from zm_schema.conditions import MAX_ENGINE_TEXT, engine_value, rows_value, rows_vars
 from zm_schema.groups import REGION_SEP, region_group
 from zm_schema.rules import INITIATOR, person_inputs, person_var
 from zm_schema.rules import var as rule_var
@@ -75,8 +76,6 @@ from zm_schema.uniques import Rule, rules_for
 
 _log = logging.getLogger("zm_api.tasks")
 
-# Operaton keeps a String variable in TEXT_ varchar(4000) (activiti.postgres.create.engine.sql:222)
-MAX_ENGINE_TEXT = 4000
 _SEQ = re.compile(r"\{seq:([1-9])\}")
 UNFINISHED = ("pending", "completed")
 
@@ -539,13 +538,15 @@ def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] |
 
 
 def _for_each_block(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
-    """The for-each block holding the task (or its approval step), issue 218; None outside one."""
-    task_id = task_def_key.split("__appr_", 1)[0]
+    """The for-each block holding the task (or its approval step, or one the compiler adds to a
+    step or a decision), issue 218; None outside one."""
+    task_id = step_id(task_def_key).split("__appr_", 1)[0]
     for flow in flat_flows(workflow):
         for stage in flow["stages"]:
             for block in blocks_in(stage.get("tasks", [])):
                 if "for_each" in block and any(
-                    t["id"] == task_id for t in steps_in(block["steps"])
+                    task_id in (i.get("id"), i.get("key"))
+                    for i in (*steps_in(block["steps"]), *blocks_in(block["steps"]))
                 ):
                     return dict(block)
     return None
@@ -709,6 +710,37 @@ def with_computed(
         for k in sorted(theirs):
             out[k] = formula.compute(computed[k], out)
     return out
+
+
+def recomputed(
+    workflow: Mapping[str, Any],
+    forms: Mapping[str, Mapping[str, Any]],
+    key: str,
+    values: Mapping[str, Any],
+    current: Mapping[str, Any],
+) -> dict[str, Any]:
+    """The computed fields the case has recorded (`current`, its latest values) that change with
+    `values`, what step `key` submits: their formulas may be on other steps' forms. One a form's
+    rule hides stays as it is, and so does one a for-each around the step fills: the case's latest
+    value of it may be another item's (issue 218)."""
+    props = {k: p for f in forms.values() for k, p in f["schema"].get("properties", {}).items()}
+    every, now = {"schema": {"properties": props}}, {**current, **values}
+    before, after = with_computed(every, current), with_computed(every, now)
+    shown: set[str] = set()
+    for f in forms.values():
+        on = {k for k, p in f["schema"].get("properties", {}).items() if p.get("x-zm-formula")}
+        shown |= on - form_rules.hidden_fields(f["schema"], after)
+    follow = (shown & current.keys()) - each_filled(workflow, key)
+    return {k: after.get(k) for k in sorted(follow) if after.get(k) != before.get(k)}
+
+
+async def follow(
+    conn: AsyncConnection, case: "Case", key: str, values: Mapping[str, Any], release: Any
+) -> dict[str, Any]:
+    """`values` with the case's computed fields that follow them (`recomputed`)."""
+    read = {k for f in release.forms.values() for k in f["schema"].get("properties", {})}
+    current = await latest_values(conn, case.id, sorted(read))
+    return {**values, **recomputed(release.workflow, release.forms, key, values, current)}
 
 
 def _validate(
@@ -1796,7 +1828,8 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     # the active release's rules hide a field from readers; whoever must do the step still fills
     # what its own release asks of them, or it could be submitted without a required value
     form = visible_form(release.forms[key], me.levels, () if editable else newly)
-    form = binding(form, release.workflow.get("fields", {}), case.started_version)
+    if asked_field(tdk) is None:  # a rule needs what such a step asks for, whatever the case's age
+        form = binding(form, release.workflow.get("fields", {}), case.started_version)
     hidden = frozenset(newly | hidden_fields(release.workflow, me.levels))  # as `hidden_now`
     return TaskView(
         item,
@@ -2399,6 +2432,9 @@ async def submit(
     flow = _flow(view.release.workflow, view.case.flow)
     bosses = await field_managers(ctx, flow, merged) if flow else {}  # issue 256: 422 first
     accepting = await _clashes_to_accept(ctx, view, outcome, clash_reason)
+    if asked_field(key):  # issue 492: its form holds only the field, not what is computed from it
+        async with ctx.db.connect() as conn:
+            merged = await follow(conn, view.case, key, merged, view.release)
 
     try:
         async with uniques.said(ctx, user_id, merged), ctx.db.begin() as conn:

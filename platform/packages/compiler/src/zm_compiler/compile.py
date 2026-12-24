@@ -17,7 +17,8 @@ from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
 from zm_schema.approvals import approver_levels, manager_var, step_ids, step_name, up_var
 from zm_schema.blocks import ask_id, count_var, steps_in, sum_var
-from zm_schema.conditions import asks_for, turns_on
+from zm_schema.conditions import MAX_ENGINE_TEXT, TEXT, asks_for, turns_on
+from zm_schema.formula import parse, references
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import (
     PRIORITY_VALUES,
@@ -33,6 +34,7 @@ from zm_schema.models import (
     FieldAssignee,
     FieldDef,
     FieldPerformer,
+    FieldValidate,
     Flow,
     ForEachBlock,
     Form,
@@ -226,6 +228,8 @@ class _Compiler:
         )
         """#216: stages set `<stage>_result`. Off when nothing reads or sets one, so such a
         draft compiles byte-identically to the compiler before it."""
+        self.askers: dict[tuple[str, int, str], list[LevelPerformer]] = {}
+        """Issue 492: who a gateway's rules ask for a field, by `ask_id`'s first three."""
         self.stage_key = ""
         """The stage being compiled, whose result an `end_stage` reject sets."""
         self.stage_dept = ""
@@ -285,22 +289,54 @@ class _Compiler:
         must hold. Returns whether there is one."""
         found = asks_for(rule)
         for key, who in found.items():
-            aid = ask_id(*owner, key)
-            p.flow(gw, aid, f"${{{only}{self.cond(turns_on(rule, key))}}}", "Empty")
-            if aid in self.forms:  # another branch asks for it too
+            asked = self.askers.setdefault((*owner, key), [])
+            new = who not in asked
+            if new:  # a step for each person: two branches may name different ones
+                asked.append(who)
+            aid = ask_id(*owner, key, asked.index(who))
+            f = self.wf.fields[key]
+            # a checklist answered with nothing ticked is an answer, though the rule reads it empty
+            answered = f"{key} != ',,' && " if f.type == "checklist" else ""
+            p.flow(gw, aid, f"${{{only}{answered}{self.cond(turns_on(rule, key))}}}", "Empty")
+            if not new:  # another branch asks them for it too
                 continue
             groups = ",".join(self.groups_for(who.department, who.level, who.or_above))
             p.node(aid, "task", name, form=form_key(aid), groups=groups)
-            f = self.wf.fields[key].model_copy(
-                update={"required": True, "visible_if": None, "required_if": None}
-            )
+            f = f.model_copy(update={"required": True, "visible_if": None, "required_if": None})
+            if f.type in TEXT:  # what the engine can't hold would read as empty again
+                checks = f.validate_ or FieldValidate()
+                most = min(checks.max_length or MAX_ENGINE_TEXT, MAX_ENGINE_TEXT)
+                f = f.model_copy(
+                    update={"validate_": checks.model_copy(update={"max_length": most})}
+                )
             title = f"{f.label} is needed to go on"[:200]
             form = Form(sections=[Section(key="answer", title=title, rows=[[Cell(field=key)]])])
             wf = self.wf.model_copy(update={"fields": {**self.wf.fields, key: f}})
             self.forms[aid] = build_form(wf, form)
-            self.routing[aid] = [key, *([count_var(key)] if key in self.for_each_fields else [])]
+            schema = self.forms[aid].schema["properties"][key]
+            if schema.get("type") == "string":  # "" is no answer: the rule would ask again
+                schema["minLength"] = 1
+            # the answer changes the computed fields that read it (the API sends them too)
+            read = {x for fl in self.wf.flows for x in self.rule_fields(fl)}
+            self.routing[aid] = [
+                key,
+                *([count_var(key)] if key in self.for_each_fields else []),
+                *_read(self.computed_from(key), read),
+            ]
             p.flow(aid, gw)
         return bool(found)
+
+    def computed_from(self, key: str) -> list[str]:
+        """The computed fields that read field `key`, themselves or through another."""
+        reads = {
+            k: set().union(*references(parse(f.formula)))
+            for k, f in self.wf.fields.items()
+            if f.formula
+        }
+        found = {key}
+        while new := {k for k, r in reads.items() if k not in found and r & found}:
+            found |= new
+        return sorted(found - {key})
 
     def groups_for(self, department: str, level: int, or_above: bool) -> list[str]:
         return level_groups(self.levels, department, level, or_above)

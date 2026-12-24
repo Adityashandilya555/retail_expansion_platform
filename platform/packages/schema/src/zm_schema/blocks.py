@@ -88,16 +88,24 @@ FOR_EACH_TYPES = ("multi_select", "checklist", "line_items")
 YES = "yes"
 
 
-ASK = re.compile(r"__ask(?:\d+_|$)")
+ASK = re.compile(r"__ask(?:\d+_(?:\d+_)?|$)")
 """What the id of a step the compiler adds to ask a person something goes on with after the step's
 id or the decision's key: `<step>__ask` for a rule table no row of which matches (issue 498), and
 `ask_id` for an empty field (issue 492). Reserved in step ids and block keys."""
 
 
-def ask_id(owner: str, n: int, field: str) -> str:
+def ask_id(owner: str, n: int, field: str, other: int = 0) -> str:
     """The step that asks for `field` before a rule of `owner` is read (issue 492). `n`: which of
-    its rules: 0 its skip rule or a decision's branches, 1 its routes, 2 on its approval steps'."""
-    return f"{owner}__ask{n}_{field}"
+    its rules: 0 its skip rule or a decision's branches, 1 its routes, 2 on its approval steps'.
+    `other`: 0 for who the first of those rules names, 1 on for the others they name. A field's
+    key starts with a letter, so no two of them meet."""
+    return f"{owner}__ask{n}_{f'{other}_' if other else ''}{field}"
+
+
+def asked_field(task_def_key: str) -> str | None:
+    """The field a step asks for before a rule is read (`ask_id`); None for any other step."""
+    m = ASK.search(task_def_key)
+    return (task_def_key[m.end() :] or None) if m else None
 
 
 def count_var(field: str) -> str:

@@ -17,6 +17,7 @@ function engineValue(v: unknown): unknown {
     const o = v as Record<string, unknown>;
     if (typeof o.key === "string" && "sha256" in o) return o.key;
     const answers = Object.values(o);
+    if (answers.length === 0) return null; // nobody answered
     if (answers.every((a) => a === "yes" || a === "no" || a === "na")) return `,${Object.keys(o).filter((k) => o[k] === "yes").sort().join(",")},`;
     return Object.values(o).some(Boolean) ? "filled" : null; // the engine can't take it whole
   }

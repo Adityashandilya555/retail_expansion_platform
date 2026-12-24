@@ -40,6 +40,7 @@ from zm_schema.models import (
     AnyOf,
     Approval,
     ApprovalStep,
+    AskEmpty,
     BlockRef,
     Breach,
     BriefPerson,
@@ -49,6 +50,7 @@ from zm_schema.models import (
     DueField,
     Escalation,
     FieldApprover,
+    FieldCondition,
     FieldDef,
     FieldPerformer,
     FieldRef,
@@ -1216,6 +1218,10 @@ def semantic_errors(
         check_condition(cond, path, before, decided, stages)
         for key, who in asks_for(cond).items():
             f = doc.fields.get(key)
+            named = [x.if_empty for x in leaves(cond)
+                     if isinstance(x, FieldCondition) and key in fields_of(x)]  # fmt: skip
+            if any(isinstance(e, AskEmpty) and e.ask != who for e in named):
+                err(path, f"one rule asks two different people for '{key}': name the same one")
             if not stops:
                 err(path, "a case can't wait here for someone to fill a field: only a step's skip "
                           "rule and routes, a decision's branches and an approval step's `when` "
