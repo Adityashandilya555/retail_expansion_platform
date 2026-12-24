@@ -513,7 +513,10 @@ REFS: dict[str, tuple[str, ...]] = {
 NAMED = {*REFS, "initiator_in", "output"}
 """The settings of a spoken value (`SPOKEN`) read as a name."""
 SAID = {
+    "@reject": "rejecting the case",
     "@close": "closing the case",
+    "reject_case": "rejects the case",
+    "close_case": "closes the case",
     "@end": "the end of the stage",
     "*": "everyone",
     "initiator": "whoever started the case",

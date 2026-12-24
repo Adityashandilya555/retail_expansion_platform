@@ -169,6 +169,10 @@ def test_the_steps_a_watch_adds_and_a_cleanup_have_their_paths() -> None:
     ]  # fmt: skip
     del d["flows"][0]["controls"]  # nothing closes the case any more: no cleanup ever runs
     assert ids(d, "skip") == ["skip:extra:skipped", "skip:extra:done"]
+    # issue 552: a button that rejects the case ends it too
+    failed = [{"id": "ok", "label": "Ok"}, {"id": "no", "label": "Failed", "to": "@reject"}]
+    d["flows"][0]["stages"][1]["tasks"][0]["outcomes"] = failed
+    assert "skip:undo:done" in ids(d, "skip")
 
 
 def test_a_conditional_stage_of_a_subflow_is_proved_by_any_flow_using_it() -> None:
@@ -439,5 +443,5 @@ def test_a_draft_with_none_of_these_keeps_the_ids_it_had() -> None:
     lanes = {"key": "p", "lanes": [[task("a")], [task("b")]]}
     d = doc(stage("s", lanes, task("t", approval=approval())))
     assert set(ids(d)) - set(ids(d, "send_back")) == {
-        "flow:main:normal", "lane:main:s:p:0", "lane:main:s:p:1", "reject:t:close_case",
+        "flow:main:normal", "lane:main:s:p:0", "lane:main:s:p:1", "reject:t:reject_case",
     }  # fmt: skip

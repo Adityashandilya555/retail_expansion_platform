@@ -53,7 +53,7 @@ def form(*fields: str) -> dict[str, Any]:
 
 
 WORKFLOW: dict[str, Any] = {
-    "schema_version": 7,
+    "schema_version": 8,
     "org": {"departments": [DEPT]},
     "flows": [
         {

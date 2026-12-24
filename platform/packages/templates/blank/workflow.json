@@ -1,5 +1,5 @@
 {
-  "schema_version": 7,
+  "schema_version": 8,
   "brief": {
     "items": [
       {"id": "central_name", "part": "central_object", "ask": "What is one case about, and what do you call it?", "state": "example", "answer": "A case: one piece of work."},

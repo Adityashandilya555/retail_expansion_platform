@@ -693,7 +693,9 @@ class UniqueRuleIn(_Args):
     fields: list[str]
     """The field, or up to 5 that make one value together (address and city). Plain fields only:
     no files, people, yes/no or lists."""
-    counts: list[Literal["open", "completed", "closed", "withdrawn", "archived"]] | None = None
+    counts: (
+        list[Literal["open", "completed", "rejected", "closed", "withdrawn", "archived"]] | None
+    ) = None
     """Which other cases still hold their value (`closed`: rejected or closed in a stage); null =
     all: only a case deleted for good gives it back."""
     match: Literal["exact", "normalised"] | None = None
@@ -1201,12 +1203,24 @@ class StepBlockRef(_Edit):
     """True once the owner agreed."""
 
 
+class ReasonIn(_Args):
+    id: str
+    """Short id, e.g. `title`; stored with each rejection."""
+    label: str
+
+
 class OutcomeIn(_Args):
+    model_config = ConfigDict(json_schema_extra=sandbox._all_required)
+
     id: str
     label: str
     to: str | None = None
-    """A task of the same stage, `@close` (ends the case) or `@end`; null = the next step."""
+    """A task of the same stage, `@reject` (rejects the case: "Failed", "Reject"), `@close` (ends
+    it as closed, a neutral stop: "Drop", "Archive") or `@end`; null = the next step."""
     comment_required: bool
+    """`@reject` asks for a comment always."""
+    reject_reasons: list[ReasonIn] = []
+    """With `@reject`: reasons to pick one of; [] = just the comment."""
 
 
 class Outcomes(_Edit):
@@ -1253,12 +1267,6 @@ class ConditionTry(_Args):
 class DeptLevel(_Args):
     department: str
     level: int
-
-
-class ReasonIn(_Args):
-    id: str
-    """Short id, e.g. `title`; stored with each rejection."""
-    label: str
 
 
 class ChainStep(_Args):
@@ -1313,10 +1321,11 @@ class ApprovalChain(_Edit):
     """Reasons an approver picks one of when rejecting (with a comment); [] = just the comment.
     Needs allow_reject."""
     on_reject: str
-    """What a reject does: `close_case` (usually; ends the whole case), `end_stage` (ends only
+    """What a reject does: `reject_case` (usually; ends the whole case as Rejected, with the
+    reason), `close_case` (ends it as Closed, a neutral stop), `end_stage` (ends only
     this stage, as rejected: later stages decide with their run_if, so a vendor rejected at KYC
     doesn't stop the site work) or a task id of the same stage (sends it back there to rework).
-    Needs allow_reject unless `close_case`."""
+    Needs allow_reject unless `reject_case` or `close_case`."""
 
 
 class SlaIn(_Edit):
@@ -1406,10 +1415,10 @@ class NewField(_Edit):
     """Required when this rule holds over fields of the same form; null = as `required` says."""
     lookup: dict[str, Any] | None = None
     """lookup (S3-56): `{"source": {"list": <list>} | {"flow": <flow>, "status": ["open",
-    "completed", "closed", "withdrawn"], "where": <rule over its fields> | null}, "show":
-    [<columns or fields, "code" for the case code; the first is the label>], "fills": [{"from":
-    <column or field>, "to": <field on the same form>}], "allow_self": false}`; null for any
-    other type. The client admin keeps the list's rows; you never read or edit them."""
+    "completed", "rejected", "closed", "withdrawn"], "where": <rule over its fields> | null},
+    "show": [<columns or fields, "code" for the case code; the first is the label>], "fills":
+    [{"from": <column or field>, "to": <field on the same form>}], "allow_self": false}`; null for
+    any other type. The client admin keeps the list's rows; you never read or edit them."""
     options_from: dict[str, Any] | None = None
     """select, multi_select (S3-56): `{"list": <list>, "label": <its column>}` instead of
     `options`, so the options change with the list, with no publish; null = none."""
@@ -1477,10 +1486,10 @@ class FieldChanges(_Edit):
     """Required when this rule holds over fields of the same form; null = as `required` says."""
     lookup: dict[str, Any] | None
     """lookup (S3-56): `{"source": {"list": <list>} | {"flow": <flow>, "status": ["open",
-    "completed", "closed", "withdrawn"], "where": <rule over its fields> | null}, "show":
-    [<columns or fields, "code" for the case code; the first is the label>], "fills": [{"from":
-    <column or field>, "to": <field on the same form>}], "allow_self": false}`; null for any
-    other type. The client admin keeps the list's rows; you never read or edit them."""
+    "completed", "rejected", "closed", "withdrawn"], "where": <rule over its fields> | null},
+    "show": [<columns or fields, "code" for the case code; the first is the label>], "fills":
+    [{"from": <column or field>, "to": <field on the same form>}], "allow_self": false}`; null for
+    any other type. The client admin keeps the list's rows; you never read or edit them."""
     options_from: dict[str, Any] | None
     """select, multi_select (S3-56): `{"list": <list>, "label": <its column>}` instead of
     `options`, so the options change with the list, with no publish; null = none."""
@@ -3762,11 +3771,23 @@ def set_outcomes(doc: Doc, a: Outcomes) -> Patch:
             " with set_routes, then set them again, each with the `outcome` it follows"
         )
     value = a.model_dump(exclude_none=True)["outcomes"]
+    for given, o in zip(a.outcomes, value, strict=True):
+        if not _reasons(given.reject_reasons):
+            del o["reject_reasons"]
     kept = {o["id"]: o["sets_status"] for o in task.get("outcomes", []) if o.get("sets_status")}
     for o in value:  # an outcome that stays keeps the status it sets (#231)
         if o["id"] in kept:
             o["sets_status"] = kept[o["id"]]
     return _set(at, task, {"outcomes": value})  # none: the key goes
+
+
+def _reasons(found: list[ReasonIn]) -> list[Doc]:
+    for x in found:  # as zm_schema's Option (the strict schema can't say it)
+        if not 1 <= len(x.id) <= 80 or not 1 <= len(x.label) <= 200:
+            raise UnprocessableContent(
+                "A reason needs an id of 1-80 and a label of 1-200 characters"
+            )
+    return [x.model_dump() for x in found]
 
 
 def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
@@ -3787,16 +3808,10 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
         if sets := task.get("approval", {}).get("sets_status"):
             value["sets_status"] = sets  # and the statuses it sets (#231)
         if a.reject_reasons:
-            for x in a.reject_reasons:  # as zm_schema's Option (the strict schema can't say it)
-                if not 1 <= len(x.id) <= 80 or not 1 <= len(x.label) <= 200:
-                    raise UnprocessableContent(
-                        "A reason needs an id of 1-80 and a label of 1-200 characters"
-                    )
-            value["reject_reasons"] = [x.model_dump() for x in a.reject_reasons]
-        if a.on_reject == "end_stage":
-            value["on_reject"] = "end_stage"
-        elif a.on_reject != "close_case":  # the default, left out
-            value["on_reject"] = {"to": a.on_reject}
+            value["reject_reasons"] = _reasons(a.reject_reasons)
+        # written always, as `allow_self`: left out, it means `close_case` before schema v8
+        ends = a.on_reject in ("reject_case", "close_case", "end_stage")
+        value["on_reject"] = a.on_reject if ends else {"to": a.on_reject}
         return [{"op": "add", "path": f"{at}/approval", "value": value}]
     return [{"op": "remove", "path": f"{at}/approval"}] if "approval" in task else []
 
@@ -4231,6 +4246,7 @@ LIST_TABS = [
     {"kind": "open_cases", "label": "Active"},
     {"kind": "awaiting_me"},
     {"kind": "done", "label": "Completed"},
+    {"kind": "rejected", "label": "Rejected"},
     {"kind": "closed", "label": "Closed"},
 ]
 
@@ -6059,7 +6075,8 @@ TOOLS: dict[str, Tool] = {
     ),
     "set_notifications": Tool(
         "Set who a flow notifies: rules {on, to, channel}. on: task_assigned, approved, rejected,"
-        " sent_back, stage_completed, case_completed, case_withdrawn, due_soon, escalated,"
+        " sent_back, stage_completed, case_completed, case_rejected (the whole case, whoever or"
+        " whatever rejected it), case_withdrawn, due_soon, escalated,"
         " step_taken, step_released, step_reassigned (performer: who held it before), help_asked"
         " (performer: the colleague), help_answered (performer: who asked) or"
         " status_changed:<key>. to: performer, initiator, {department, level}, {role} or"
@@ -6217,9 +6234,9 @@ TOOLS: dict[str, Tool] = {
         "Set the levels that approve a task, in order; each can approve, reject or send back."
         " The approval steps run right after the task, so don't add a separate review task for"
         " the same levels: it would be approved twice. Whoever submitted the task can't"
-        " approve it. on_reject says whether a reject closes the case, ends only this stage, or"
-        " sends it back to a task. A step's `when` asks it only for some cases (the CFO above"
-        " an amount), and `approver` names someone by the case (a level above the initiator,"
+        " approve it. on_reject says whether a reject rejects the case, closes it, ends only this"
+        " stage, or sends it back to a task. A step's `when` asks it only for some cases (the CFO"
+        " above an amount), and `approver` names someone by the case (a level above the initiator,"
         " their manager). A step's mode asks several people of the level: all of `of` must"
         " approve, or at_least `k` of `of`; each is a different person. The chain replaces the"
         " old one whole: read it with get_task first.",
