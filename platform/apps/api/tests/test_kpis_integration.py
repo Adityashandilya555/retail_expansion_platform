@@ -3,6 +3,7 @@ stack): Operaton history written as the engine would, then one row per stage run
 back to once has two runs, parallel stages overlap, a skipped, a rejected and a sub-flow's stage,
 and a reopened case's runs across both its main instances."""
 
+import asyncio
 import json
 import uuid
 from collections.abc import Iterator
@@ -11,7 +12,9 @@ from typing import Any
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.ext.asyncio import create_async_engine
 
+from zm_api import kpis
 from zm_api.activity import _NEWEST
 
 from .test_publish import VAULTS, vault_sql
@@ -106,6 +109,8 @@ def seeded() -> Iterator[dict[str, uuid.UUID]]:
     roots = [pa, pb0, pb1]
     sql("delete from operaton.act_hi_actinst where root_proc_inst_id_ = any(%s)", roots)
     sql("delete from operaton.act_hi_varinst where root_proc_inst_id_ = any(%s)", roots)
+    sql("delete from operaton.act_hi_procinst where root_proc_inst_id_ = any(%s)", roots)
+    sql("delete from app.case_values where case_id = any(%s)", [a, b])
     sql("delete from app.cases where id = any(%s)", [a, b])
     sql("delete from app.releases where version = %s", release)
 
@@ -190,6 +195,55 @@ def test_the_activity_feed_calls_the_same_stages_finished(seeded: dict[str, uuid
         ).all()
     assert sorted(done) == sorted(tuple(r) for r in want)
     assert {s for code, s, _ in done if code.endswith("-a")} >= {"survey", "legal", "kyc_step"}
+
+
+def test_a_sum_reads_each_open_cases_latest_amount(seeded: dict[str, uuid.UUID]) -> None:
+    """Issue 457, on the real tables: 1 L, and 5 L corrected to 2 L, are 3 L; by business status."""
+    [(at,)] = sql("select now()")
+    for case, field, value, minutes in (
+        (seeded["a"], "token", 100_000, 30),
+        (seeded["b"], "token", 500_000, 20),
+        (seeded["b"], "token", 200_000, 10),
+        (seeded["b"], "secret", 7, 10),
+    ):
+        sql(
+            "insert into app.case_values (case_id, field, value, release_version, at)"
+            " select id, %s, %s::jsonb, release_version, %s from app.cases where id = %s",
+            field, json.dumps(value), at - timedelta(minutes=minutes), case,
+        )  # fmt: skip
+    sql("update app.cases set status_key = 'signed' where id = %s", seeded["b"])
+    for case in seeded.values():  # both run
+        sql(
+            "insert into operaton.act_hi_procinst (id_, proc_inst_id_, root_proc_inst_id_,"
+            " proc_def_key_, proc_def_id_, start_time_, state_) select process_instance_id,"
+            " process_instance_id, process_instance_id, %s, %s, %s, 'ACTIVE' from app.cases"
+            " where id = %s",
+            MAIN, f"{MAIN}:1", utc(120), case,
+        )  # fmt: skip
+    sql("update app.cases set created_at = now() - interval '2 hours' where id = any(%s)",
+        list(seeded.values()))  # fmt: skip
+
+    async def load() -> kpis.Facts:
+        engine = create_async_engine(
+            f"postgresql+psycopg://postgres:postgres@localhost:{VAULTS['pilot']}/postgres"
+        )
+        try:
+            async with engine.connect() as conn:
+                return await kpis.load_facts(conn, ["token"])
+        finally:
+            await engine.dispose()
+
+    facts = asyncio.run(load())
+    assert "secret" not in {field for _, field in facts.values}  # no KPI reads it
+    codes = {c for c, _ in facts.values if c.startswith("KPI-")}
+    statuses = [{"key": "signed", "label": "Signed"}]
+    wf = {"flows": [{"key": "site", "stages": [], "statuses": statuses}]}
+    wf["fields"] = {"token": {"type": "currency"}}  # type: ignore[assignment]
+    kpi = {"key": "t", "label": "T", "type": "sum", "field": "token", "by": "status"}
+    now = datetime.now(UTC)
+    [out] = kpis.compute(wf, [kpi], facts.only(codes), now)
+    assert (out.value, out.unit) == (300_000, "currency")
+    assert [(g.label, g.value) for g in out.groups] == [("Signed", 200_000), ("No status", 100_000)]
 
 
 def test_only_zm_api_may_call_it() -> None:

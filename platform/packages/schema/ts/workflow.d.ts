@@ -2562,24 +2562,35 @@ export interface Focal {
 }
 /**
  * A number the client app shows (blueprint §12), computed in the client's database from
- * stage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the
- * period; `duration`: days from `from` starting to `to` completing, per case reaching `to`;
- * `open`: cases still running at the period's end; `overdue`: of those, cases longer in an
- * open stage than its `sla_days`; `stage_duration`: days a stage run takes, overall and per
- * stage.
+ * stage milestones and field values: never SQL. `count`: cases reaching `to` (its first
+ * completed run) in the period; `duration`: days from `from` starting to `to` completing, per
+ * case reaching `to`; `open`: cases still running at the period's end; `overdue`: of those,
+ * cases longer in an open stage than its `sla_days`; `stage_duration`: days a stage run takes,
+ * overall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over the
+ * cases open at the period's end, or with `to` over those reaching it in the period.
  */
 export interface Kpi {
   key: string;
   label: string;
-  type: "duration" | "count" | "open" | "overdue" | "stage_duration";
+  type: "duration" | "count" | "open" | "overdue" | "stage_duration" | "sum" | "average";
   /**
    * Stage key the measurement starts at (`duration` only).
    */
   from?: string | null;
   /**
-   * Stage key the measurement ends at (`count`, `duration`).
+   * Stage key the measurement ends at (`count`, `duration`; optional for `sum`, `average`).
    */
   to?: string | null;
+  /**
+   * The number `sum` and `average` read, a case's latest value (one without counts for
+   * neither). Only people whose level sees the field get the KPI, as for `by`'s.
+   */
+  field?: string | null;
+  /**
+   * `sum`, `average`: also a figure per department the case is in now (a case in two counts in
+   * both), per business status, or per option of a select field.
+   */
+  by?: ("department" | "status") | ByField | null;
   /**
    * Only this flow's cases; null: every flow's.
    */
@@ -2605,6 +2616,12 @@ export interface Kpi {
    * `kpi_scope`.
    */
   scope?: ("viewer" | "client") | null;
+}
+export interface ByField {
+  /**
+   * A `select` field: a figure per option.
+   */
+  field: string;
 }
 /**
  * When a case's date field falls due, start a case of another flow (issue 246).

@@ -1333,6 +1333,8 @@ KPI = {
     "stat": "mean",
     "visible_to": ["management"],
     "scope": None,
+    "field": None,
+    "by": None,
 }
 ARGS |= {  # S3-41: test_kpi_tools_add_update_and_remove runs them
     "add_kpi": sent("add_kpi", KPI),
@@ -4168,6 +4170,9 @@ def test_the_kpi_scope_is_the_clients_and_a_kpi_can_pin_its_own(held: SimpleName
         ({"to": "nowhere"}, "unknown stage 'nowhere'"),
         ({"flow": "nope"}, "unknown flow 'nope'"),
         ({"visible_to": ["ghosts"]}, "unknown department 'ghosts'"),
+        ({"type": "sum", "from": None}, "A sum KPI needs 'field'"),
+        ({"field": "monthly_rent"}, "A duration KPI takes no 'field'"),
+        ({"type": "sum", "from": None, "field": "store_model"}, "is not a number filled"),
     ],
 )
 def test_a_kpi_that_cant_be_computed_is_refused(
@@ -4177,6 +4182,19 @@ def test_a_kpi_that_cant_be_computed_is_refused(
     assert result["ok"] is False
     assert said in json.dumps(result), result
     assert "legal_days" not in [k["key"] for k in held.doc["kpis"]]
+
+
+def test_a_kpi_adds_up_a_field_which_then_cant_be_removed(held: SimpleNamespace) -> None:
+    """Issue 457."""
+    amount = {"type": "sum", "from": None, "to": None, "stat": "median"}
+    amount |= {"field": "monthly_rent", "by": {"field": "store_model"}}
+    result = call(held, "add_kpi", sent("add_kpi", {**KPI, **amount}))
+    assert result["ok"] is True, result
+    kpi = next(k for k in held.doc["kpis"] if k["key"] == "legal_days")
+    assert (kpi["field"], kpi["by"]) == ("monthly_rent", {"field": "store_model"})
+    for key in ("monthly_rent", "store_model"):
+        gone = call(held, "remove_field", sent("remove_field", {"key": key}))
+        assert gone["ok"] is False and "KPI legal_days" in json.dumps(gone), gone
 
 
 def test_remove_kpi_is_refused_while_a_tile_shows_it(held: SimpleNamespace) -> None:

@@ -261,6 +261,106 @@ def test_stage_duration_leaves_out_a_subflow_uses_own_run() -> None:
     assert (by_stage["launch"], by_stage["id_check"]) == (2, 10) and "kyc_step" not in by_stage
 
 
+# --- issue 457: sums and averages of a field ------------------------------------------------------
+
+LAKH = 100_000
+TOKEN: dict[str, Any] = {
+    "key": "token_outstanding",
+    "label": "Token outstanding",
+    "type": "sum",
+    "field": "token",
+    "flow": "store_launch",
+}
+
+
+def with_token(**kpi_: Any) -> dict[str, Any]:
+    wf = matrix_retail()
+    wf["fields"]["token"] = {"type": "currency", "label": "Token paid"}
+    wf["flows"][0]["statuses"] = [
+        {"key": "scouting", "label": "Scouting"},
+        {"key": "signed", "label": "Signed"},
+    ]
+    wf["kpis"].append({**TOKEN, **kpi_})
+    return wf
+
+
+def tokens() -> Facts:
+    """Open: g (1 L, BD), h (2 L, BD and Legal at once), i (3 L; 5 L until 6 Dec, Legal). a, done,
+    had 9 L; j is open with none."""
+    model = {"g": "btc_cafe", "h": "btc_cafe", "i": "kiosk"}
+    cases = [
+        replace(c, status={"g": "scouting", "h": "signed", "i": "signed"}.get(c.case))
+        for c in facts().cases
+    ]
+    runs = [
+        *(r for r in facts().runs if r.case not in "ghij"),
+        run("g", "bd_loi", at(2026, 5, 1), None, None),
+        run("h", "bd_loi", at(2026, 10, 1), None, None),
+        run("h", "legal", at(2026, 10, 2), None, None),
+        run("i", "bd_loi", at(2026, 11, 1), at(2026, 12, 6)),
+        run("i", "legal", at(2026, 12, 6), None, None),
+    ]
+    amounts = {("a", "token"): [(at(2026, 1, 1), 9 * LAKH)]}
+    amounts |= {
+        ("g", "token"): [(at(2026, 5, 2), 1 * LAKH)],
+        ("h", "token"): [(at(2026, 10, 2), 2 * LAKH)],
+        ("i", "token"): [(at(2026, 11, 2), 5 * LAKH), (at(2026, 12, 6), 3 * LAKH)],
+    }
+    cases = [replace(c, started_at=at(2026, 11, 1)) if c.case == "i" else c for c in cases]
+    picked = {(c, "store_model"): [(at(2026, 5, 1), v)] for c, v in model.items()}
+    return Facts(cases, runs, values=amounts | picked)
+
+
+def token_kpi(**change: Any) -> kpis.Value:
+    wf = with_token(**change)
+    [found] = kpis.compute(wf, [kpi("token_outstanding", wf)], tokens(), NOW)
+    return found
+
+
+def test_token_outstanding_adds_up_the_open_sites() -> None:
+    """The acceptance criterion: 1 L, 2 L and 3 L are 6 L; a site that is done isn't in it."""
+    out = token_kpi()
+    assert (out.value, out.unit, out.previous, out.groups) == (6 * LAKH, "currency", None, [])
+    assert token_kpi(type="average").value == 2 * LAKH  # j, open without a token, isn't averaged
+
+
+def test_a_sums_points_are_the_amounts_as_they_were() -> None:
+    out = token_kpi(per="month", compare="previous_period")
+    by_month = {p.period.month: p.value / LAKH for p in out.series}
+    assert [by_month[m] for m in (5, 9, 10, 11, 12)] == [1, 1, 3, 8, 6]
+    assert out.previous == 0  # a year ago: none
+
+
+def test_a_sum_with_to_is_over_the_cases_that_reached_it_in_the_range() -> None:
+    assert token_kpi(to="launch").value == 9 * LAKH
+    assert token_kpi(to="launch", type="average").value == 9 * LAKH
+
+
+@pytest.mark.parametrize(
+    ("by", "groups"),
+    [
+        ("department", [("Legal", 5), ("Business development", 3)]),  # h is in both
+        ("status", [("Signed", 5), ("Scouting", 1)]),
+        ({"field": "store_model"}, [("BTC Cafe", 3), ("Kiosk", 3)]),
+    ],
+)
+def test_a_sum_is_split_by_department_status_or_a_select_field(by: Any, groups: Any) -> None:
+    out = token_kpi(by=by)
+    assert out.value == 6 * LAKH
+    assert [(g.label, g.value / LAKH) for g in out.groups] == groups
+
+
+def test_the_cases_of_no_group_come_last() -> None:
+    found = tokens()
+    values = {k: v for k, v in found.values.items() if k != ("i", "store_model")}
+    wf = with_token(by={"field": "store_model"})
+    [out] = kpis.compute(wf, [kpi("token_outstanding", wf)], replace(found, values=values), NOW)
+    assert [(g.key is None, g.label, g.value / LAKH) for g in out.groups] == [
+        (False, "BTC Cafe", 3),
+        (True, "Not filled in", 3),
+    ]
+
+
 # --- GET /app/kpis -------------------------------------------------------------------------------
 
 
@@ -271,9 +371,10 @@ def loaded(monkeypatch: pytest.MonkeyPatch, vault: dict[str, Any]) -> list[int]:
     reads: list[int] = []
     vault["own"] = set()
 
-    async def load(_conn: Any) -> Facts:
+    async def load(_conn: Any, fields: Any = ()) -> Facts:
         reads.append(1)
-        return facts()
+        found = replace(tokens(), cases=facts().cases, runs=facts().runs)
+        return replace(found, values={k: v for k, v in found.values.items() if k[1] in fields})
 
     async def user_scope(_conn: Any, _uid: Any, levels: Any) -> tuple[Any, Any]:
         workflow = vault["release"].workflow
@@ -317,6 +418,41 @@ def test_a_legal_user_doesnt_get_a_management_kpi(
     assert [s["stage"] for s in asked[0]["stages"]][:1] == ["bd_qualification"]
 
 
+@pytest.mark.parametrize("read", [{}, {"field": "carpet_area", "by": {"field": "store_model"}}])
+def test_a_sum_is_only_for_those_who_see_its_field(
+    api: TestClient,  # noqa: F811
+    vault: dict[str, Any],  # noqa: F811
+    loaded: list[int],
+    read: dict[str, Any],
+) -> None:
+    """Issue 457: in a section Management alone sees, the field's total, and a total split by it, is
+    Management's alone; anyone else gets no such KPI."""
+    wf = with_token(**read)
+    secret = "store_model" if read else "token"
+    wf["fields"][secret]["required"] = False
+    only = "?keys=token_outstanding"
+    for form in wf["forms"].values():
+        for s in form["sections"]:
+            s["rows"] = [r for r in s["rows"] if all(c["field"] != secret for c in r)] or [
+                [{"field": "site_note"}]
+            ]
+    section = {"key": "money", "title": "Money", "rows": [[{"field": secret}]]}
+    next(iter(wf["forms"].values()))["sections"].append({**section, "visible_to": ["management"]})
+    vault["release"] = release(workflow=wf)
+    vault["levels"] = {"management": 1}
+    assert list(values(api, only)) == ["token_outstanding"]
+    if not read:
+        vault["levels"] = {"management": 1, "bd": 1}  # every case: BD's scope
+        assert values(api, only) == {"token_outstanding": 6 * LAKH}
+    vault["levels"] = {"bd": 1}
+    assert values(api, only) == {}
+    vault["release"] = release(
+        workflow=with_token(field="monthly_rent")
+    )  # published within the 5 minutes
+    values(api)
+    assert len(loaded) == 2  # read again, for the field it names
+
+
 def test_a_user_who_sees_only_their_own_cases_gets_figures_about_those(
     api: TestClient,  # noqa: F811
     vault: dict[str, Any],  # noqa: F811
@@ -356,7 +492,7 @@ def asked(api: TestClient, query: str) -> Any:  # noqa: F811
 def legal_runs(monkeypatch: pytest.MonkeyPatch, loaded: list[int]) -> None:
     """facts(), with a, c and g having reached Legal (a stage of the Legal department)."""
 
-    async def load(_conn: Any) -> Facts:
+    async def load(_conn: Any, _fields: Any) -> Facts:
         loaded.append(1)
         found = facts()
         legal = [run(c, "legal", at(2026, 5, 1), at(2026, 5, 3)) for c in ("a", "c", "g")]

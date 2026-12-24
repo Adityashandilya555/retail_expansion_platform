@@ -2,7 +2,8 @@
 // KPI's change against the period before and whose cases it counts, the figures of a set of tiles,
 // and the metric card that draws one.
 import { Box, Group, Paper, Skeleton, Text, ThemeIcon } from "@mantine/core";
-import { Num, stageIcon, TONE_COLORS } from "@zm/ui";
+import { unitWord } from "@zm/forms";
+import { formatNum, Num, stageIcon, TONE_COLORS } from "@zm/ui";
 import { ArrowDownRight, ArrowUpRight } from "lucide-react";
 import { lazy, Suspense } from "react";
 import { flowOf, inTableScope, inTile, shortName, tableStages, useCases, useKpis, type KpiTile, type KpiValue, type KpiView, type Tile } from "./cases";
@@ -27,11 +28,21 @@ export function tileLabel(t: Tile, flow: Flow): string {
 
 /** A change against the period before: "+4" (days: one decimal), which way, and whether that is good news. */
 type Change = { text: string; up: boolean | null; good: boolean | null };
-/** Null without a previous value. More finished is good, more days or more overdue isn't, and more open is neither. */
+/** How a figure is written: short (₹6L, 12.5), an amount in the thousands in full (₹45,000, 1,250), days to one decimal. */
+function written(value: number, unit: KpiValue["unit"] | undefined) {
+  const thousands = (unit === "currency" || unit === "number") && Math.abs(value) >= 1000 && Math.abs(value) < 100000;
+  return { currency: unit === "currency", decimals: unit === "days" ? 1 : 0, compact: unit !== "days" && !thousands };
+}
+
+/** Null without a previous value. More finished is good, more days or more overdue isn't, and more open, or more of an
+ * amount (issue 457), is neither. */
 function change(k: KpiValue): Change | null {
   if (k.previous == null) return null;
+  const amount = k.type === "sum" || k.type === "average";
   const d = Math.round((k.value - k.previous) * 10) / 10;
-  return { text: `${d > 0 ? "+" : d < 0 ? "−" : "±"}${Math.abs(d)}`, up: d === 0 ? null : d > 0, good: d === 0 || k.type === "open" ? null : (k.type === "count") === d > 0 };
+  const size = amount ? formatNum(Math.abs(d), written(d, k.unit)) : Math.abs(d);
+  const good = d === 0 || amount || k.type === "open" ? null : (k.type === "count") === d > 0;
+  return { text: `${d > 0 ? "+" : d < 0 ? "−" : "±"}${size}${k.unit === "percent" ? " %" : ""}`, up: d === 0 ? null : d > 0, good };
 }
 
 /** Whose cases a figure wider than the user's own counts: "All sites", "Legal sites" (S3-41). */
@@ -47,7 +58,12 @@ export type Metric = {
   value: number | undefined;
   /** The count is a minimum (more cases than the API sends). */
   plus?: boolean;
-  days?: boolean;
+  /** What the figure is in; a plain number unless given. */
+  unit?: KpiValue["unit"];
+  /** The unit of a field it adds up, e.g. `sq_ft`. */
+  fieldUnit?: string | null;
+  /** The figure per department, status or option (a KPI with `by`, issue 457). */
+  groups?: KpiValue["groups"];
   /** Whose cases, when wider than the user's own. */
   wide?: string | null;
   delta?: Change | null;
@@ -88,7 +104,9 @@ export function useMetrics(ui: AppUi, page: UiPage, flowKey: string | undefined,
         tile: t,
         label: t.label ?? k?.label ?? t.kpi,
         value: k?.value,
-        days: k?.unit === "days",
+        unit: k?.unit,
+        fieldUnit: k?.field_unit,
+        groups: k?.groups,
         wide: over(k, noun),
         delta: k && change(k),
         series: k?.series.map((p) => p.value),
@@ -108,6 +126,22 @@ const iconOf = (name: string) => {
 };
 const TINT = { true: TONE_COLORS.success, false: TONE_COLORS.warning };
 
+/** A figure in what it is in: 6, 55.0 days, ₹6L, 12.5 %, 1,250 sq ft. */
+function Figure({ value, unit, fieldUnit, headline = false }: { value: number; unit?: Metric["unit"]; fieldUnit?: string | null; headline?: boolean }) {
+  const word = unit === "days" ? "days" : unit === "percent" ? "%" : fieldUnit ? unitWord(fieldUnit, value) : null;
+  return (
+    <>
+      <Num value={value} {...written(value, unit)} {...(headline && { animate: true, ff: "heading" as const })} />
+      {word && (
+        <Text span size="sm" fw={400} c="dimmed">
+          {" "}
+          {word}
+        </Text>
+      )}
+    </>
+  );
+}
+
 /** How many metric cards sit side by side, by the width they have (not the screen's): all of them, two, or one. */
 export const metricCols = (n: number) => ({ base: 1, "300px": Math.min(n, 2), "640px": Math.max(n, 1) });
 
@@ -115,7 +149,7 @@ export const metricCols = (n: number) => ({ base: 1, "300px": Math.min(n, 2), "6
  * value in its title) beside its sparkline, and the change against the period before, coloured by whether it's good
  * news. `icon`: with its icon. `on`: picked (kpi_strip's tiles). All in spans: a tile is a button. */
 export function MetricCard({ metric, icon = false, on = false }: { metric: Metric; icon?: boolean; on?: boolean }) {
-  const { label, value, plus, days, wide, delta, series } = metric;
+  const { label, value, plus, unit, fieldUnit, groups, wide, delta, series } = metric;
   const Arrow = delta?.up ? ArrowUpRight : ArrowDownRight;
   const late = metric.tile.kind === "overdue" && !!value;
   return (
@@ -151,14 +185,8 @@ export function MetricCard({ metric, icon = false, on = false }: { metric: Metri
           <Skeleton component="span" display="block" height={34} width={64} />
         ) : (
           <Text span display="block" fz="h2" fw={650} lh={1.3} style={{ whiteSpace: "nowrap" }}>
-            <Num value={value} decimals={days ? 1 : 0} compact={!days} animate ff="heading" />
+            <Figure value={value} unit={unit} fieldUnit={fieldUnit} headline />
             {plus && "+"}
-            {days && (
-              <Text span size="sm" fw={400} c="dimmed">
-                {" "}
-                days
-              </Text>
-            )}
           </Text>
         )}
         {series && series.length > 1 && (
@@ -177,6 +205,20 @@ export function MetricCard({ metric, icon = false, on = false }: { metric: Metri
           </Text>
           {" vs the period before"}
         </Text>
+      )}
+      {!!groups?.length && (
+        <Box component="span" display="block" role="list" aria-label={`${label}, split`} mt="xs">
+          {groups.map((g) => (
+            <Group component="span" key={g.key ?? ""} role="listitem" justify="space-between" wrap="nowrap" gap="xs">
+              <Text span size="sm" c="dimmed" truncate title={g.label}>
+                {g.label}
+              </Text>
+              <Text span size="sm" style={{ whiteSpace: "nowrap" }}>
+                <Figure value={g.value} unit={unit} fieldUnit={fieldUnit} />
+              </Text>
+            </Group>
+          ))}
+        </Box>
       )}
     </Paper>
   );

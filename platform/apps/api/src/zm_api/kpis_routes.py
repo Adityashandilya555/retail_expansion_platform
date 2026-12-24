@@ -36,14 +36,25 @@ class KpiStageValue(_Model):
     """Days a run of the stage took (the KPI's `stat`); 0 when none ended in the range."""
 
 
+class KpiGroupValue(_Model):
+    key: str | None
+    """The department, status or option; null for the cases of none."""
+    label: str
+    value: float
+
+
 class KpiValue(_Model):
     key: str
     label: str
-    type: Literal["duration", "count", "open", "overdue", "stage_duration"]
-    unit: Literal["count", "days"]
+    type: Literal["duration", "count", "open", "overdue", "stage_duration", "sum", "average"]
+    unit: Literal["count", "days", "number", "currency", "percent"]
+    """`sum` and `average`: what their field holds."""
+    field_unit: str | None = None
+    """The unit of a `number` or `computed` field, e.g. `sq_ft`."""
     value: float
     """Over the range: cases (`count`), or days (`duration`, `stage_duration`, rounded to 0.1);
-    for `open` and `overdue`, how many are now."""
+    for `open` and `overdue`, how many are now; `sum` and `average`, of the field over the open
+    cases, or over those that reached the KPI's `to` in the range."""
     previous: float | None
     """The same over the period before, of the same length: the months (or weeks) before the
     range, the last of them only as far as now is into the current one, so a partial month is
@@ -54,6 +65,9 @@ class KpiValue(_Model):
     unless the KPI has `per`. The last point is the current, partial, month or week."""
     stages: list[KpiStageValue] = []
     """`stage_duration`: the value per stage, in flow order."""
+    groups: list[KpiGroupValue] = []
+    """A KPI split by department, status or a select field (`by`): the value per group as the cases
+    stand now, the largest first. A case in two departments is in both."""
     scope: Literal["mine", "department", "client"] = "mine"
     """Whose cases it is counted over: those the user may see (their case list's), those that
     reached one of their departments (`departments`), or every case of the client. A tile wider
@@ -158,16 +172,17 @@ async def get_kpis(
     ] = None,
 ) -> list[KpiValue]:
     """The active release's KPIs the user may see (each KPI's `visible_to`; without one, every
-    user), those named in `keys` only when given, over `range`: `12m` is this month and the 11
+    user; one that reads a field, only who sees the field), those named in `keys` only when given,
+    over `range`: `12m` is this month and the 11
     before, `8w` this week and the 7 before, months and weeks in `tz`, else the client's
     (`org.calendar.timezone`, DEFAULT_TIMEZONE unset). Over whose cases (`scope`) is what the
     client's `kpi_scope` allows, 403 otherwise: `viewer` (the default), `mine` only, the cases the
     user's scope admits (S3-D4), as their case list; `client`, every case only; `switchable`, any of
     `mine` (the default), `department` (the cases that reached one of the user's departments) and
-    `client`. A KPI's own `scope` pins it. Counts and durations only, from the client's stage
-    history, read at most once per 5 minutes per client and cut to the user on every request:
-    nothing of one user's is kept. Under a preview token (S2-08): the draft's KPIs over the mock
-    cases' history (S3-42), cut to the persona as its case list is."""
+    `client`. A KPI's own `scope` pins it. Counts, durations and totals only, from the client's
+    stage history and the fields its KPIs name, read at most once per 5 minutes per client and cut
+    to the user on every request: nothing of one user's is kept. Under a preview token (S2-08): the
+    draft's KPIs over the mock cases' history (S3-42), cut to the persona as its case list is."""
     asked_zone = None if tz is None else _zone(tz)
     wanted = [k for k in keys.split(",") if k] if keys is not None else None
     now = _now()
@@ -176,7 +191,8 @@ async def get_kpis(
         wf, levels = view.workflow, view.levels
         zone = asked_zone or _zone(timezone_of(wf))
         asked = _asked(wf, scope_)
-        shown = kpis.visible(wf.get("kpis", []), levels, wanted, view.person.roles)
+        hidden = tasks.hidden_fields(wf, levels)
+        shown = kpis.visible(wf.get("kpis", []), levels, wanted, view.person.roles, hidden)
         made_up = preview.kpi_facts(view)
         held = preview.holdings(view)
         restricted = uid.initiator or scope.scope_of(wf, levels, False, held) != "all"
@@ -195,16 +211,19 @@ async def get_kpis(
     wf = release.workflow
     zone = asked_zone or _zone(timezone_of(wf))
     asked = _asked(wf, scope_)
-    shown = kpis.visible(wf.get("kpis", []), me.levels, wanted, me.roles)
+    hidden = tasks.hidden_fields(wf, me.levels)
+    shown = kpis.visible(wf.get("kpis", []), me.levels, wanted, me.roles, hidden)
     if not shown:
         return []
 
+    fields = sorted(kpis.reads(wf.get("kpis", [])))
+
     async def load() -> kpis.Facts:
         async with ctx.db.connect() as conn:
-            return await kpis.load_facts(conn)
+            return await kpis.load_facts(conn, fields)
 
     # the client's facts, unscoped, are all that is kept: each user's cut is made here
-    every = (await kpis.facts(ctx.client.slug, load)).kept(wf)
+    every = (await kpis.facts(" ".join([ctx.client.slug, *fields]), load)).kept(wf)
 
     async def live_mine() -> frozenset[str] | None:
         return await _mine(ctx, uid, me.levels)

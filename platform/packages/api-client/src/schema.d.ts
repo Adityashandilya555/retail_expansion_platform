@@ -1692,16 +1692,17 @@ export interface paths {
         /**
          * Get Kpis
          * @description The active release's KPIs the user may see (each KPI's `visible_to`; without one, every
-         *     user), those named in `keys` only when given, over `range`: `12m` is this month and the 11
+         *     user; one that reads a field, only who sees the field), those named in `keys` only when given,
+         *     over `range`: `12m` is this month and the 11
          *     before, `8w` this week and the 7 before, months and weeks in `tz`, else the client's
          *     (`org.calendar.timezone`, DEFAULT_TIMEZONE unset). Over whose cases (`scope`) is what the
          *     client's `kpi_scope` allows, 403 otherwise: `viewer` (the default), `mine` only, the cases the
          *     user's scope admits (S3-D4), as their case list; `client`, every case only; `switchable`, any of
          *     `mine` (the default), `department` (the cases that reached one of the user's departments) and
-         *     `client`. A KPI's own `scope` pins it. Counts and durations only, from the client's stage
-         *     history, read at most once per 5 minutes per client and cut to the user on every request:
-         *     nothing of one user's is kept. Under a preview token (S2-08): the draft's KPIs over the mock
-         *     cases' history (S3-42), cut to the persona as its case list is.
+         *     `client`. A KPI's own `scope` pins it. Counts, durations and totals only, from the client's
+         *     stage history and the fields its KPIs name, read at most once per 5 minutes per client and cut
+         *     to the user on every request: nothing of one user's is kept. Under a preview token (S2-08): the
+         *     draft's KPIs over the mock cases' history (S3-42), cut to the persona as its case list is.
          */
         get: operations["get_kpis_app_kpis_get"];
         put?: never;
@@ -7570,6 +7571,18 @@ export interface components {
             /** Removed */
             removed: string[];
         };
+        /** KpiGroupValue */
+        KpiGroupValue: {
+            /**
+             * Key
+             * @description The department, status or option; null for the cases of none.
+             */
+            key: string | null;
+            /** Label */
+            label: string;
+            /** Value */
+            value: number;
+        };
         /** KpiPoint */
         KpiPoint: {
             /**
@@ -7610,6 +7623,18 @@ export interface components {
              * @default []
              */
             departments: string[];
+            /**
+             * Field Unit
+             * @description The unit of a `number` or `computed` field, e.g. `sq_ft`.
+             */
+            field_unit?: string | null;
+            /**
+             * Groups
+             * @description A KPI split by department, status or a select field (`by`): the value per group as the cases
+             *     stand now, the largest first. A case in two departments is in both.
+             * @default []
+             */
+            groups: components["schemas"]["KpiGroupValue"][];
             /** Key */
             key: string;
             /** Label */
@@ -7656,16 +7681,18 @@ export interface components {
              * Type
              * @enum {string}
              */
-            type: "duration" | "count" | "open" | "overdue" | "stage_duration";
+            type: "duration" | "count" | "open" | "overdue" | "stage_duration" | "sum" | "average";
             /**
              * Unit
+             * @description `sum` and `average`: what their field holds.
              * @enum {string}
              */
-            unit: "count" | "days";
+            unit: "count" | "days" | "number" | "currency" | "percent";
             /**
              * Value
              * @description Over the range: cases (`count`), or days (`duration`, `stage_duration`, rounded to 0.1);
-             *     for `open` and `overdue`, how many are now.
+             *     for `open` and `overdue`, how many are now; `sum` and `average`, of the field over the open
+             *     cases, or over those that reached the KPI's `to` in the range.
              */
             value: number;
         };

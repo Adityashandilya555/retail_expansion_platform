@@ -237,6 +237,24 @@ test("kpi tiles beside count tiles: both load, and a failed KPI load says so wit
   await waitFor(() => expect(card(/^Sites launched$/).textContent).toContain("6"));
 });
 
+test("issue 457: a sum shows its amount in lakhs, its change, and the split under it", async () => {
+  const groups = [{ key: "legal", label: "Legal", value: 500000 }, { key: null, label: "No department", value: 100000 }];
+  const token = { key: "token", label: "Token outstanding", type: "sum", unit: "currency", field_unit: null, value: 600000, previous: 500000, series: [], stages: [], groups, ...MINE };
+  const area = { ...token, key: "area", label: "Area", type: "average", unit: "number", field_unit: "sq_ft", value: 1250, previous: null, groups: [] };
+  const margin = { ...area, key: "margin", label: "Margin", unit: "percent", field_unit: null, value: 12.5, previous: 15 };
+  const values = [token, area, margin];
+  drawPage(stripOnly(values.map((v) => ({ kind: "kpi", kpi: v.key }))), { routes: { "GET /app/kpis": () => values } });
+  await waitFor(() => expect(card(/^Token outstanding$/).textContent).toContain("₹6L"));
+  expect(card(/^Token outstanding$/).textContent).toContain("+₹1L vs the period before");
+  const split = within(screen.getByRole("list", { name: "Token outstanding, split" })).getAllByRole("listitem");
+  expect(split.map((i) => i.textContent)).toEqual(["Legal₹5L", "No department₹1L"]);
+  expect(card(/^Area$/).textContent).toContain("1,250 sq ft");
+  expect(card(/^Margin$/).textContent).toContain("12.5 %");
+  expect(card(/^Margin$/).textContent).toContain("−2.5 % vs");
+  expect(screen.getAllByRole("list")).toHaveLength(1); // only the KPI that is split
+  await expectNoAxeViolations();
+});
+
 test("a kpi tile needs its kpi", () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   drawPage(stripOnly([{ kind: "kpi" }, { kind: "open_cases" }]));

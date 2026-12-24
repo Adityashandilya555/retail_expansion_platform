@@ -64,6 +64,7 @@ from zm_api.errors import (
     NotFound,
     UnprocessableContent,
 )
+from zm_api.kpis import reads as kpi_reads
 from zm_api.words import approver_words, span_words
 from zm_compiler import process_key
 from zm_compiler.forms import field_schema
@@ -102,6 +103,7 @@ from zm_schema.models import (
     DEFAULT_LOCALE,
     Approver,
     BriefPart,
+    ByField,
     Calendar,
     Condition,
     FieldDef,
@@ -363,15 +365,24 @@ class NewKpi(_Edit):
     """Short id, e.g. `loi_to_launch`; it never changes."""
     label: str
     """What the tile says, e.g. "LOI to launch (days)"."""
-    type: Literal["count", "duration", "open", "overdue", "stage_duration"]
+    type: Literal["count", "duration", "open", "overdue", "stage_duration", "sum", "average"]
     """count: cases reaching `to` (its first completed run) per period. duration: days from
     `from` starting to `to` completing, per case reaching `to`. open: cases running at the
     period's end. overdue: of those, cases longer in an open stage than its sla_days.
-    stage_duration: days a stage run takes, overall and per stage."""
+    stage_duration: days a stage run takes, overall and per stage. sum, average: `field` added up
+    or averaged, e.g. "Token outstanding", over the open cases, or with `to` over those reaching
+    it per period."""
     from_: str | None = Field(default=None, alias="from")
     """duration only: the stage key it starts at; null for every other type."""
     to: str | None = None
-    """count and duration: the stage key it ends at; null for the other types."""
+    """count and duration: the stage key it ends at; sum and average: only the cases reaching that
+    stage, null for the open ones; null for the other types."""
+    field: str | None = None
+    """sum and average: the number, currency, percent (average only) or computed field they read;
+    null for the other types. Whoever can't see the field on any form doesn't get the KPI."""
+    by: Literal["department", "status"] | ByField | None = None
+    """sum and average: also a figure per department the case is in now, per business status, or
+    per option of a select field (`{"field": "city"}`); null: the total only."""
     flow: str | None = None
     """Only this flow's cases; null: every flow's."""
     per: Literal["month", "week"] | None = None
@@ -391,9 +402,15 @@ class NewKpi(_Edit):
     def value(self) -> Doc:
         """The KPI as workflow.json holds it, unset members left out; 422 when its milestones
         don't fit its type."""
-        takes = {"duration": ("from", "to"), "count": ("to",)}.get(self.type, ())
-        for name, given in (("from", self.from_), ("to", self.to)):
-            if (given is None) == (name in takes):
+        takes, may = {
+            "duration": (("from", "to"), ()),
+            "count": (("to",), ()),
+            "sum": (("field",), ("to", "by")),
+            "average": (("field",), ("to", "by")),
+        }.get(self.type, ((), ()))
+        given_ = {"from": self.from_, "to": self.to, "field": self.field, "by": self.by}
+        for name, given in given_.items():
+            if name not in may and (given is None) == (name in takes):
                 need = "needs" if name in takes else "takes no"
                 raise UnprocessableContent(
                     f"A {self.type} KPI {need} '{name}'",
@@ -1974,8 +1991,8 @@ def _flow_uses(doc: Doc, flow: str) -> list[str]:
 
 
 def _field_uses(doc: Doc, field: str) -> list[str]:
-    """What copies, watches, shows or is limited by a field: `date rule <key>`, `schedule of
-    <flow>`, `field <key> (who it may pick)`, `<block> block on page '<page>'`."""
+    """What copies, watches, adds up, shows or is limited by a field: `date rule <key>`, `schedule
+    of <flow>`, `field <key> (who it may pick)`, `KPI <key>`, `<block> block on page '<page>'`."""
     out = [
         f"date rule {r['key']}"
         for r in doc.get("date_rules", [])
@@ -1997,6 +2014,7 @@ def _field_uses(doc: Doc, field: str) -> list[str]:
         for k, f in doc.get("fields", {}).items()
         if field in picks.region_fields(f.get("pick_from"))
     ]
+    out += [f"KPI {k['key']}" for k in doc.get("kpis", []) if field in kpi_reads([k])]
     return out + _blocks_naming(doc, page_names.FIELDS, field)
 
 

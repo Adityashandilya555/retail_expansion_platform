@@ -1031,6 +1031,20 @@
       "title": "Broadcast",
       "type": "object"
     },
+    "ByField": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "description": "A `select` field: a figure per option.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field"
+      ],
+      "title": "ByField",
+      "type": "object"
+    },
     "Calendar": {
       "additionalProperties": false,
       "description": "Issue 257: the client's working week, for `count: working` SLAs and the dates people see.\nHolidays are data (`app.holidays`), not part of the workflow.",
@@ -3224,7 +3238,7 @@
     },
     "Kpi": {
       "additionalProperties": false,
-      "description": "A number the client app shows (blueprint \u00a712), computed in the client's database from\nstage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the\nperiod; `duration`: days from `from` starting to `to` completing, per case reaching `to`;\n`open`: cases still running at the period's end; `overdue`: of those, cases longer in an\nopen stage than its `sla_days`; `stage_duration`: days a stage run takes, overall and per\nstage.",
+      "description": "A number the client app shows (blueprint \u00a712), computed in the client's database from\nstage milestones and field values: never SQL. `count`: cases reaching `to` (its first\ncompleted run) in the period; `duration`: days from `from` starting to `to` completing, per\ncase reaching `to`; `open`: cases still running at the period's end; `overdue`: of those,\ncases longer in an open stage than its `sla_days`; `stage_duration`: days a stage run takes,\noverall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over the\ncases open at the period's end, or with `to` over those reaching it in the period.",
       "properties": {
         "key": {
           "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
@@ -3241,7 +3255,9 @@
             "count",
             "open",
             "overdue",
-            "stage_duration"
+            "stage_duration",
+            "sum",
+            "average"
           ],
           "type": "string"
         },
@@ -3267,7 +3283,38 @@
             }
           ],
           "default": null,
-          "description": "Stage key the measurement ends at (`count`, `duration`)."
+          "description": "Stage key the measurement ends at (`count`, `duration`; optional for `sum`, `average`)."
+        },
+        "field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The number `sum` and `average` read, a case's latest value (one without counts for\nneither). Only people whose level sees the field get the KPI, as for `by`'s."
+        },
+        "by": {
+          "anyOf": [
+            {
+              "enum": [
+                "department",
+                "status"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/ByField"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`sum`, `average`: also a figure per department the case is in now (a case in two counts in\nboth), per business status, or per option of a select field."
         },
         "flow": {
           "anyOf": [

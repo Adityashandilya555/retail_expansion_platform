@@ -732,6 +732,7 @@ def _facts(found: list[MockCase]) -> kpis.Facts:
     """The cases' stage history as `kpis.compute` reads a client's (S3-41)."""
     spans: list[kpis.CaseSpan] = []
     runs: list[kpis.Run] = []
+    values = {(c.code, f): [(c.created_at, v)] for c in found for f, v in c.values.items()}
     for c in found:
         ends = [s.ended_at for s in c.stages if s.ended_at]
         ended = None if c.status == "open" or not ends else max(ends)
@@ -740,7 +741,7 @@ def _facts(found: list[MockCase]) -> kpis.Facts:
             if s.started_at is not None:
                 end_state = {"done": "completed", "closed": "closed"}.get(s.state)
                 runs.append(kpis.Run(c.code, c.flow, s.key, s.started_at, s.ended_at, end_state))
-    return kpis.Facts(spans, runs)
+    return kpis.Facts(spans, runs, values=values)
 
 
 def _make(
