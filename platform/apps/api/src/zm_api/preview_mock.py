@@ -33,7 +33,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from zm_api import cases, kpis, tasks
 from zm_compiler.forms import percent_checks
 from zm_schema import approvals as policy
-from zm_schema import group_id, picks, role_group
+from zm_schema import formula, group_id, picks, role_group
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import RuleTable, after_keys
@@ -693,6 +693,10 @@ def _case(
         found = value(f, ctx, _rng(slug, seed, flow["key"], i, key))
         if found is not None:
             values[key] = found
+    formulas = {k: f["formula"] for k, f in workflow.get("fields", {}).items() if f.get("formula")}
+    for _ in formulas:  # enough passes for one that reads another
+        computed = {k: formula.compute(e, values) for k, e in formulas.items()}
+        values |= {k: v for k, v in computed.items() if v is not None}
     cast = _Cast(workflow, flow, group, initiator, values, rng)
     events, open_steps = _activity(stages, plan, cast, now)
     created_event = cases.Event("created", created, by=initiator.id, by_name=initiator.name)

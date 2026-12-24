@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import kpis, preview, scope, tasks, ui
+from zm_api import cases, kpis, preview, preview_mock, scope, tasks, ui
 from zm_api.context import Preview
 from zm_api.kpis import CaseSpan, Facts, Run
 from zm_api.pauses import Pause
@@ -350,6 +350,29 @@ def test_a_sum_is_split_by_department_status_or_a_select_field(by: Any, groups: 
     assert [(g.label, g.value / LAKH) for g in out.groups] == groups
 
 
+def test_two_flows_with_the_same_keys_keep_their_own_departments_and_statuses() -> None:
+    """A stage's and a status's key are its flow's own."""
+    wf = with_token(flow=None)
+    vendors = copy.deepcopy(wf["flows"][0]) | {"key": "vendors"}
+    vendors["statuses"] = [{"key": "signed", "label": "Contract signed"}]
+    for s in vendors["stages"]:
+        s["department"] = "management"
+    wf["flows"].append(vendors)
+    found = tokens()
+    found = replace(
+        found,
+        cases=[replace(c, flow="vendors") if c.case == "i" else c for c in found.cases],
+        runs=[replace(r, flow="vendors") if r.case == "i" else r for r in found.runs],
+    )
+
+    def groups(by: str) -> dict[str, float]:
+        [out] = kpis.compute(wf, [kpi("token_outstanding", wf) | {"by": by}], found, NOW)
+        return {g.label: g.value / LAKH for g in out.groups}
+
+    assert groups("department") == {"Business development": 3, "Legal": 2, "Management": 3}
+    assert groups("status") == {"Scouting": 1, "Signed": 2, "Contract signed": 3}
+
+
 def test_the_cases_of_no_group_come_last() -> None:
     found = tokens()
     values = {k: v for k, v in found.values.items() if k != ("i", "store_model")}
@@ -451,6 +474,54 @@ def test_a_sum_is_only_for_those_who_see_its_field(
     )  # published within the 5 minutes
     values(api)
     assert len(loaded) == 2  # read again, for the field it names
+
+
+def test_a_value_an_older_release_hides_is_in_no_figure_of_theirs(
+    api: TestClient,  # noqa: F811
+    vault: dict[str, Any],  # noqa: F811
+    loaded: list[int],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 457: as on the case's own page. g runs on release 1, where Management alone sees the
+    token; BD sees it since release 2, so of h and i only."""
+    wf = with_token(by="status")
+    section = {"key": "money", "title": "Money", "rows": [[{"field": "token"}]]}
+    next(iter(wf["forms"].values()))["sections"].append(section)
+    vault["release"] = replace(release(workflow=wf), version=2)
+    old = copy.deepcopy(wf)
+    next(iter(old["forms"].values()))["sections"][-1]["visible_to"] = ["management"]
+    load = kpis.load_facts
+
+    async def on_releases(*args: Any) -> Facts:
+        found = await load(*args)
+        on = [replace(c, release=1 if c.case == "g" else 2) for c in found.cases]
+        return replace(found, cases=on)
+
+    async def workflows(_conn: Any, versions: Any) -> dict[int, Any]:
+        assert set(versions) == {1}  # the live release's rules are applied already
+        return {1: old}
+
+    async def no_start_forms(*_: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(kpis, "load_facts", on_releases)
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    monkeypatch.setattr(cases, "_start_forms", no_start_forms)
+    only = "?keys=token_outstanding"
+    vault["levels"] = {"bd": 1}
+    assert values(api, only) == {"token_outstanding": 5 * LAKH}
+    vault["levels"] = {"bd": 1, "management": 1}
+    assert values(api, only) == {"token_outstanding": 6 * LAKH}
+
+
+def test_a_field_the_live_start_form_hides_gives_no_kpi() -> None:
+    """Even where a later form shows it: a case's page hides it too."""
+    wf = with_token()
+    hidden = {"store_launch": {"token"}, "vendors": set()}
+    asked = ["token_outstanding", "open_sites"]
+    assert [k["key"] for k in kpis.visible(wf["kpis"], {}, asked, (), hidden)] == ["open_sites"]
+    other = with_token(flow="vendors")
+    assert [k["key"] for k in kpis.visible(other["kpis"], {}, asked, (), hidden)] == asked
 
 
 def test_a_user_who_sees_only_their_own_cases_gets_figures_about_those(
@@ -685,6 +756,15 @@ def test_a_preview_role_with_scope_own_sees_figures_about_its_cases(
     cases = preview_api.get("/app/cases", headers=bearer(preview_token())).json()
     assert seen == {c["code"] for c in cases} and 0 < len(seen) < len(view.data.cases)
     assert by_key["open_sites"] == sum(c["status"] == "open" for c in cases)
+
+
+def test_a_previews_computed_fields_have_amounts_too() -> None:
+    wf = with_token(field="twice")
+    wf["fields"]["twice"] = {"type": "computed", "label": "Twice", "formula": "token * 2"}
+    made = preview_mock.dataset("pilot", wf, 1, date(2026, 12, 7)).facts
+    twice = {c: v[-1][1] for (c, f), v in made.values.items() if f == "twice"}
+    token_ = {c: v[-1][1] for (c, f), v in made.values.items() if f == "token"}
+    assert twice and twice == {c: v * 2 for c, v in token_.items()}
 
 
 def test_preview_history_is_the_same_for_the_same_draft_and_day() -> None:

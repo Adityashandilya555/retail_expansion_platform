@@ -242,13 +242,16 @@ test("issue 457: a sum shows its amount in lakhs, its change, and the split unde
   const token = { key: "token", label: "Token outstanding", type: "sum", unit: "currency", field_unit: null, value: 600000, previous: 500000, series: [], stages: [], groups, ...MINE };
   const area = { ...token, key: "area", label: "Area", type: "average", unit: "number", field_unit: "sq_ft", value: 1250, previous: null, groups: [] };
   const margin = { ...area, key: "margin", label: "Margin", unit: "percent", field_unit: null, value: 12.5, previous: 15 };
-  const values = [token, area, margin];
+  const rent = { ...token, key: "rent", label: "Rent", type: "average", value: 45250.75, previous: 44000.5, groups: [] };
+  const values = [token, area, margin, rent];
   drawPage(stripOnly(values.map((v) => ({ kind: "kpi", kpi: v.key }))), { routes: { "GET /app/kpis": () => values } });
   await waitFor(() => expect(card(/^Token outstanding$/).textContent).toContain("₹6L"));
   expect(card(/^Token outstanding$/).textContent).toContain("+₹1L vs the period before");
   const split = within(screen.getByRole("list", { name: "Token outstanding, split" })).getAllByRole("listitem");
   expect(split.map((i) => i.textContent)).toEqual(["Legal₹5L", "No department₹1L"]);
   expect(card(/^Area$/).textContent).toContain("1,250 sq ft");
+  expect(card(/^Rent$/).textContent).toContain("₹45,250.75"); // written in full, so all of it
+  expect(card(/^Rent$/).textContent).toContain("+₹1,250.25 vs");
   expect(card(/^Margin$/).textContent).toContain("12.5 %");
   expect(card(/^Margin$/).textContent).toContain("−2.5 % vs");
   expect(screen.getAllByRole("list")).toHaveLength(1); // only the KPI that is split

@@ -1692,7 +1692,8 @@ export interface paths {
         /**
          * Get Kpis
          * @description The active release's KPIs the user may see (each KPI's `visible_to`; without one, every
-         *     user; one that reads a field, only who sees the field), those named in `keys` only when given,
+         *     user; one that reads a field, only who sees the field, and without the cases whose own release
+         *     hides it from them), those named in `keys` only when given,
          *     over `range`: `12m` is this month and the 11
          *     before, `8w` this week and the 7 before, months and weeks in `tz`, else the client's
          *     (`org.calendar.timezone`, DEFAULT_TIMEZONE unset). Over whose cases (`scope`) is what the
@@ -7575,7 +7576,8 @@ export interface components {
         KpiGroupValue: {
             /**
              * Key
-             * @description The department, status or option; null for the cases of none.
+             * @description The department's or the option's key, a status's label (its key is its flow's own); null for
+             *     the cases of none.
              */
             key: string | null;
             /** Label */
