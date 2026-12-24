@@ -10,7 +10,7 @@ from zm_schema.uniques import fingerprint, rules_for, rules_of
 from zm_schema.versioning import upgrade
 
 DRAFT: dict[str, Any] = {
-    "schema_version": 8,
+    "schema_version": 9,
     "org": {
         "departments": [
             {"key": "bd", "name": "BD",
@@ -84,7 +84,7 @@ def test_a_rule_from_before_v8_that_counts_closed_cases_counts_rejected_ones() -
     counts = lambda d: {r.id: r.counts for r in rules_of(d)}  # noqa: E731
     now = {"launch.ca": {"open", "closed"}, "launch.b": {"open"}}
     old = now | {"launch.ca": {"open", "rejected", "closed"}}
-    assert counts(doc | {"schema_version": 8}) == now
+    assert counts(doc | {"schema_version": 9}) == now
     assert counts(doc | {"schema_version": 7}) == old
     assert counts(upgrade(doc | {"schema_version": 7})) == old
 

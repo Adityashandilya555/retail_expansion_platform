@@ -358,7 +358,7 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
             <Title order={1} size="h2">{title_field && named !== undefined && named !== null && named !== "" ? startFieldText(flow, title_field, named) : c.title}</Title>
             {rejected && (
               <Text size="sm">
-                {rejectedText(rejected)}
+                {rejectedText(rejected, c.stages)}
                 {rejected.by_name && ` (${rejected.by_name})`}
               </Text>
             )}

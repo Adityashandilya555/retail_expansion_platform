@@ -36,10 +36,17 @@ def test_run_if_puts_a_gateway_before_the_stage_and_a_skip_beside_it() -> None:
 def test_a_guarded_stage_behind_a_join_and_before_a_split() -> None:
     data = two_tracks()
     stages = data["flows"][0]["stages"]
-    stages[2]["after"] = ["kyc", "site"]  # Finance waits for both tracks
-    stages.append({**copy.deepcopy(stages[3]), "key": "a", "after": ["finance"]})
+    stages[2]["after"] = [
+        {"stage": "kyc", "needs": "ended"},
+        "site",
+    ]  # Finance waits for both tracks
+    stages.append(
+        {**copy.deepcopy(stages[3]), "key": "a", "after": [{"stage": "finance", "needs": "ended"}]}
+    )
     stages[-1]["tasks"][0]["id"] = "a_task"
-    stages.append({**copy.deepcopy(stages[3]), "key": "b", "after": ["finance"]})
+    stages.append(
+        {**copy.deepcopy(stages[3]), "key": "b", "after": [{"stage": "finance", "needs": "ended"}]}
+    )
     stages[-1]["tasks"][0]["id"] = "b_task"
     xml = compile(doc(data), "t").bpmn[MAIN].decode()
     assert 'sourceRef="join_finance" targetRef="run_finance"' in xml
@@ -95,7 +102,7 @@ def test_a_close_case_reject_and_an_older_drafts_still_close_the_case() -> None:
 def test_a_button_that_rejects_the_case_asks_why() -> None:
     """Issue 552: `@reject` needs a comment always, and offers its reasons."""
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 8
+    data["schema_version"] = 9
     reject = data["flows"][0]["stages"][1]["tasks"][0]["outcomes"][1]
     del reject["comment_required"]
     title = {"id": "title", "label": "Title not clear"}

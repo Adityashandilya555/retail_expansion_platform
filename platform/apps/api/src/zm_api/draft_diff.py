@@ -165,6 +165,7 @@ LABELS: dict[str, str] = {
     "channel": "sent by",
     "checks": "build checks",
     "cleanup": "clean-up steps",
+    "clock": "deadlines during a hold",
     "close": "close",
     "close_case": "closes the case",
     "columns": "columns",
@@ -217,6 +218,7 @@ LABELS: dict[str, str] = {
     "hold": "hold",
     "icon": "icon",
     "id": "key",
+    "if_not_met": "if what it waits for can't happen",
     "images": "pictures",
     "in_kpis": "counted in past figures",
     "inputs": "inputs",
@@ -328,6 +330,7 @@ LABELS: dict[str, str] = {
     "sets_status": "case status",
     "short": "short name",
     "show": "shown answers",
+    "show_unfilled": "shown before they are filled",
     "skip_if": "skipped if",
     "sla": "deadline",
     "sla_days": "days allowed",
@@ -392,6 +395,8 @@ OWN_LABELS: dict[tuple[type[BaseModel], str], str] = {
     (m.RestoreControl, "when"): "only cases where",
     (m.StartCase, "wait"): "waits until it ends",
     (m.Route, "outcome"): "follows the button",
+    (m.Breach, "outcome"): "presses the button",
+    (m.Breach, "reason"): "reason shown",
     (m.Kpi, "scope"): "whose cases it counts",
     (m.FieldDef, "allow_self"): "may pick a case of its own flow",
     (m.FieldDef, "show"): "columns shown",
@@ -457,6 +462,8 @@ UNSET_WORDS: dict[tuple[type[BaseModel], str], str] = {
     (m.Page, "visible_to"): "everyone",
     (m.Kpi, "visible_to"): "everyone",
     (m.Kpi, "flow"): "every flow",
+    (m.Stage, "if_not_met"): "not said",
+    (m.SubflowUse, "if_not_met"): "not said",
     (m.Kpi, "scope"): "as the KPIs",
     (m.Integration, "on_error"): "waits for a person",
     (m.FieldDef, "pick_from"): "the default",
@@ -502,6 +509,7 @@ REFS: dict[str, tuple[str, ...]] = {
             "count",
             "for_each",
             "show",
+            "show_unfilled",
             "copy_fields",
             "fields",
             "inputs",
@@ -518,6 +526,13 @@ SAID = {
     "@close": "closing the case",
     "reject_case": "rejects the case",
     "close_case": "closes the case",
+    "end_stage": "ends the stage",
+    "send_back": "sends it back",
+    "outcome": "presses a button",
+    "notify": "tells them",
+    "reassign": "hands it over",
+    "holders_manager": "the manager of whoever holds the step",
+    "next_level": "the next level",
     "@end": "the end of the stage",
     "*": "everyone",
     "initiator": "whoever started the case",
@@ -526,6 +541,8 @@ SAID = {
     "viewer": "the cases each person may see",
     "client": "every case",
 }
+NOT_MET = {"skip": "skip it", "start": "start anyway", "wait": "wait for someone to start it"}
+"""A stage's `if_not_met` (issue 546)."""
 DAYS = {
     "mon": "Monday",
     "tue": "Tuesday",
@@ -563,7 +580,8 @@ PEOPLE = (
 )
 APPROVERS = (m.RelativeApprover, m.RuleApprover, m.ManagerApprover, m.RegionApprover)
 PICKS = (m.PickFrom, m.PickRole, m.PickRegion)
-SPOKEN = (*CONDITIONS, *PEOPLE, *APPROVERS, *PICKS, m.OrgPlace, m.StepRef)
+SPOKEN = (*CONDITIONS, *PEOPLE, *APPROVERS, *PICKS, m.OrgPlace)
+SPOKEN += (m.StageRef, m.StepRef, m.NotMetReject)
 """Read as one phrase: a change in one is told as a whole, before and after."""
 
 
@@ -699,6 +717,8 @@ class Words:
                 return f"{name} L{level} or above" if level else name
         if prop == "initiator_in":
             return self._group(s)
+        if prop == "if_not_met":
+            return NOT_MET.get(s, s)
         if prop == "weekly_off":
             return DAYS.get(s, s)
         if s in SAID:
@@ -747,7 +767,14 @@ class Words:
             return who + (f" (if {rule_words(raw['when'], {})})" if value.when else "")
         if isinstance(value, m.StepRef):
             chose = f" ({_plain(value.outcome)})" if value.outcome else ""
-            return f"{raw['step']} in {raw['stage']}{chose}"
+            late = " (or once that stage ends)" if value.needs == "ended" else ""
+            return f"{raw['step']} in {raw['stage']}{chose}{late}"
+        if isinstance(value, m.StageRef):
+            late = " (however it ends)" if value.needs == "ended" else ""
+            return f"{raw['stage']}{late}"
+        if isinstance(value, m.NotMetReject):
+            status = f", status {raw['sets_status']}" if value.sets_status else ""
+            return f"reject the case (“{_clip(value.reason, 60)}”){status}"
         return (
             approver_words(raw, {}, {}) if isinstance(value, APPROVERS) else who_words(raw, {}, {})
         )

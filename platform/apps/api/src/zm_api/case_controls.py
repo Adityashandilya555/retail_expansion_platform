@@ -8,8 +8,16 @@ ended): that is 409 here.
 Hold suspends every running instance of the case (the main one and each stage, sub-flow and
 lane: they share the case's business key; a case another step opened has its own, and isn't held
 with it) and sets `case_on_hold` on the main one, which the case list reads from history. A
-suspended task can't be completed and its timers don't fire; their due dates don't move, so an
-SLA that fell due while held fires on resume. Resume activates them again.
+suspended task can't be completed and its timers don't fire. Resume activates them again.
+
+Unless the flow's `controls.hold.clock` is `keep_running`, a hold stops the case's clock too (issue
+521): the resume moves each open deadline by the time held. The timers go first, while they are
+still suspended (`move_timers`), so none that fell due meanwhile fires; the engine refuses to
+change a suspended task, so the tasks' due dates follow right after (`_move_tasks`). The resume is
+recorded last: until then the case reads as paused, and the worker sends nothing for it
+(`zm_worker.working_days`). The dates it moves are kept in the hold's row before the first one
+moves, so a resume that failed, or ran twice, never moves one twice. A working-day deadline is made
+dormant again instead: the worker sets it, less the time held. A date read from a field stays.
 
 `hold_case` is the hold without the permission check, for a system step (`by` None). A worker step
 is an external task of the case's own instance: complete it first, then hold, since a suspended
@@ -19,9 +27,12 @@ Like `corrections`: the engine first, then one short write recording who did it 
 case's activity; a hold that fails part-way activates what it suspended.
 """
 
+import json
 import logging
+from collections import Counter
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -29,12 +40,14 @@ from pydantic import BaseModel, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import cases, tasks
+from zm_api import approvals, cases, pauses, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError, Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
-from zm_api.operaton import OperatonClient
+from zm_api.operaton import OperatonClient, time_of
 from zm_compiler import process_key, withdraw_message
 from zm_compiler.compile import DORMANT
+from zm_schema.blocks import stage_steps, tasks_in
+from zm_schema.semantics import duration_seconds
 
 Engine = OperatonClient
 """The client project's engine, or the sandbox's."""
@@ -71,6 +84,11 @@ class ControlOut(BaseModel):
 def control_of(workflow: Mapping[str, Any], flow_key: str, kind: Control) -> dict[str, Any] | None:
     flow = tasks._flow(workflow, flow_key) or {}
     return (flow.get("controls") or {}).get(kind)
+
+
+def hold_clock(workflow: Mapping[str, Any], flow_key: str) -> str:
+    """What a hold does to the flow's deadlines (issue 521); not set: `pause`."""
+    return (control_of(workflow, flow_key, "hold") or {}).get("clock", "pause")
 
 
 def may(
@@ -146,14 +164,20 @@ async def _load(
 
 
 async def _record(
-    conn: AsyncConnection, case: tasks.Case, action: str, reason: str | None, user_id: UUID | None
+    conn: AsyncConnection,
+    case: tasks.Case,
+    action: str,
+    reason: str | None,
+    user_id: UUID | None,
+    clock: str | None = None,
 ) -> None:
+    # when it is written, not when the transaction began: that may have waited for the case's lock
     await conn.execute(
         text(
-            "insert into app.case_controls (case_id, action, reason, by_user)"
-            " values (:c, :a, :r, :u)"
+            "insert into app.case_controls (case_id, action, reason, by_user, clock, at)"
+            " values (:c, :a, :r, :u, :k, clock_timestamp())"
         ),
-        {"c": case.id, "a": action, "r": reason, "u": user_id},
+        {"c": case.id, "a": action, "r": reason, "u": user_id, "k": clock},
     )
 
 
@@ -240,9 +264,127 @@ def reset_on_recalculate(definition: Mapping[str, Any]) -> bool:
     return says.startswith(("DATE: ", f"DURATION: {DORMANT}"))
 
 
+async def move_timers(
+    engine: Engine,
+    instances: list[dict[str, Any]],
+    held: timedelta,
+    dues: Mapping[str, str] | None = None,
+) -> None:
+    """Moves the suspended instances' timers by `held`, so none fires for the time on hold; `dues`
+    names the ones to move, with their due dates before the first try (None: all, as they are)."""
+    for job, definition in await _timers(engine, instances):
+        if reset_on_recalculate(definition):
+            await engine.recalculate_due(job["id"])
+        elif dues is None or job["id"] in dues:
+            was = job["dueDate"] if dues is None else dues[job["id"]]
+            await engine.set_job_due(job["id"], time_of(was) + held)
+
+
+async def _timers(
+    engine: Engine, instances: list[dict[str, Any]]
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """The instances' timer jobs, each with its job definition."""
+    ids = ",".join(i["id"] for i in instances)
+    found = await engine.all_jobs({"processInstanceIds": ids, "timers": "true"})
+    known = {d: await engine.job_definition(d) for d in {j["jobDefinitionId"] for j in found}}
+    return [(j, known[j["jobDefinitionId"]]) for j in found if j.get("dueDate")]
+
+
 def withdraw_values(reason: str | None, by: str) -> dict[str, Any]:
     """What the withdraw message carries: the case is no longer on hold."""
     return {"withdraw_reason": reason, "withdrawn_by": by, ON_HOLD: False}
+
+
+# --- the clock (issue 521) ------------------------------------------------------------------------
+
+
+async def _paused(conn: AsyncConnection, case: tasks.Case) -> pauses.Hold | None:
+    """The hold the case is under; None when it isn't held, or its hold lets the clock run."""
+    return (await pauses.holds(conn, [case.id])).get(case.code)
+
+
+def _kept(hold: pauses.Hold) -> dict[str, str]:
+    """The dates `_write_down` saved; 409 without them: the case was held anew since."""
+    if hold.dues is None:
+        raise Conflict("The case has changed meanwhile: try again")
+    return hold.dues
+
+
+async def _workflow(conn: AsyncConnection, case: tasks.Case) -> dict[str, Any]:
+    found = await conn.execute(
+        text("select workflow from app.releases where version = :v"),
+        {"v": case.release_version},
+    )
+    return found.scalar_one()
+
+
+def task_slas(workflow: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """Step id -> its SLA, approval steps too."""
+    out: dict[str, dict[str, Any]] = {}
+    for flow in tasks.flat_flows(workflow):
+        for stage in flow["stages"]:
+            for t in tasks_in(stage_steps(stage)):
+                out[t["id"]] = t.get("sla") or {}
+                for step in approvals.step_ids(t):
+                    out[step] = t["approval"].get("sla") or {}
+    return out
+
+
+def dated(sla: Mapping[str, Any]) -> bool:
+    """Due on a date field: a real date, which a hold doesn't move."""
+    return isinstance(sla.get("due"), Mapping)
+
+
+async def _write_down(ctx: ClientContext, case: tasks.Case) -> None:
+    """The due dates of a held case the resume moves (the calendar ones': timers and tasks), as they
+    were when it was held, saved in the hold's row before anything moves. A transaction of its own,
+    over before the resume's begins: one connection at a time, as `archives._write_down`."""
+    async with _alone(ctx, case.code) as conn:
+        hold = await _paused(conn, case)
+        if hold is None or hold.dues is not None:
+            return
+        instances = await _running(ctx, case)
+        if not instances[0].get("suspended"):
+            return
+        slas = task_slas(await _workflow(conn, case))
+        now = {
+            job["id"]: job["dueDate"]
+            for job, definition in await _timers(ctx.operaton, instances)
+            if not reset_on_recalculate(definition)
+        } | {
+            t["id"]: t["due"]
+            for t in await _tasks(ctx, case)
+            if t.get("due") and not dated(slas.get(t["taskDefinitionKey"], {}))
+        }
+        # an archive meanwhile moved them on already (issue 555)
+        dues = {k: (time_of(due) - hold.moved).isoformat() for k, due in now.items()}
+        await conn.execute(
+            text("update app.case_controls set dues = cast(:d as jsonb) where id = :i"),
+            {"d": json.dumps(dues), "i": hold.id},
+        )
+
+
+async def _tasks(ctx: ClientContext, case: tasks.Case) -> list[dict[str, Any]]:
+    return await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
+
+
+async def _move_tasks(
+    ctx: ClientContext, conn: AsyncConnection, case: tasks.Case, hold: pauses.Hold
+) -> None:
+    """The active tasks' due dates; a working-day one is dormant until the worker's next pass."""
+    dues = _kept(hold)
+    slas = task_slas(await _workflow(conn, case))
+    dormant = datetime.now(UTC) + timedelta(seconds=duration_seconds(DORMANT))
+    for t in await _tasks(ctx, case):
+        if t["id"] not in dues:
+            continue
+        working = slas.get(t["taskDefinitionKey"], {}).get("count") == "working"
+        try:
+            await ctx.operaton.set_task_due(
+                t["id"], dormant if working else time_of(dues[t["id"]]) + hold.held
+            )
+        except NotFound:  # done meanwhile
+            continue
 
 
 # --- the actions ---------------------------------------------------------------------------------
@@ -273,6 +415,7 @@ async def withdraw(ctx: ClientContext, user_id: UUID, code: str, body: WithdrawI
             "Say why the case is withdrawn",
             errors=[FieldError(path="/reason", message="A reason is required")],
         )
+    await _write_down(ctx, case)
     async with _alone(ctx, code) as conn:
         return await _withdraw(ctx, conn, user_id, case, body)
 
@@ -283,6 +426,8 @@ async def _withdraw(
     instances = await _running(ctx, case)
     await _not_closing(ctx, case)
     held = bool(instances[0].get("suspended"))
+    if held and (hold := await _paused(conn, case)) is not None:  # no breach closes the case first
+        await move_timers(ctx.operaton, instances, hold.held, _kept(hold))
     await _set_suspended(ctx, instances, False)
     values = withdraw_values(body.reason, str(user_id))
     message = withdraw_message(process_key(ctx.client.slug, case.flow))
@@ -303,18 +448,27 @@ async def hold_case(
 ) -> ControlOut:
     """Pause the case, without a permission check (`by` None: the system). 409 when it is already
     on hold or has ended."""
-    async with _alone(ctx, case.code) as conn:
-        instances = await _running(ctx, case)
-        await _not_closing(ctx, case)
-        if instances[0].get("suspended"):
-            raise Conflict("The case is already on hold")
-        await suspend_case(ctx.operaton, case.code, case.process_instance_id, instances)
-        await _record(conn, case, "hold", reason, by)
+    held = False
+    try:
+        async with _alone(ctx, case.code) as conn:
+            instances = await _running(ctx, case)
+            await _not_closing(ctx, case)
+            if instances[0].get("suspended"):
+                raise Conflict("The case is already on hold")
+            clock = hold_clock(await _workflow(conn, case), case.flow)
+            await suspend_case(ctx.operaton, case.code, case.process_instance_id, instances)
+            held = True
+            await _record(conn, case, "hold", reason, by, clock)
+    except BaseException:  # nothing would say since when it is held
+        if held:
+            found = [{**i, "suspended": True} for i in await _running(ctx, case)]
+            await activate_case(ctx.operaton, case.process_instance_id, found)
+        raise
     return ControlOut(code=case.code, status="on_hold")
 
 
 async def hold(ctx: ClientContext, user_id: UUID, code: str, body: HoldIn) -> ControlOut:
-    """Pause the case: its tasks can't be done and its timers wait."""
+    """Hold the case: its tasks can't be done and its timers wait."""
     case, _ = await _load(ctx, user_id, code, "hold")
     return await hold_case(ctx, case, body.reason, user_id)
 
@@ -329,11 +483,53 @@ async def resume_case(
     ctx: ClientContext, case: tasks.Case, reason: str | None, by: UUID | None
 ) -> ControlOut:
     """Go on with a held case, without a permission check. 409 when it isn't on hold or has
-    ended. The flag goes first (as hold sets it first), and comes back if activating fails."""
+    ended. Deadlines first, unless the hold let the clock run; see the module. Whatever fails puts
+    the case back on hold, to be resumed again."""
+    await _write_down(ctx, case)
     async with _alone(ctx, case.code) as conn:
         instances = await _running(ctx, case)
-        if not instances[0].get("suspended"):
+        hold = await _paused(conn, case)
+        began = hold is not None and hold.dues is not None  # maybe a resume that was cut short
+        if not instances[0].get("suspended") and not began:
             raise Conflict("The case isn't on hold")
+        if hold is not None:
+            await move_timers(ctx.operaton, instances, hold.held, _kept(hold))
         await activate_case(ctx.operaton, case.process_instance_id, instances)
-        await _record(conn, case, "resume", reason, by)
+        try:
+            if hold is not None:
+                await _move_tasks(ctx, conn, case, hold)
+            await _record(conn, case, "resume", reason, by)
+        except BaseException:
+            active = [{**i, "suspended": False} for i in instances]
+            await suspend_case(ctx.operaton, case.code, case.process_instance_id, active)
+            raise
     return ControlOut(code=case.code, status="open")
+
+
+async def finish_resumes(ctx: ClientContext) -> Counter[str]:
+    """The worker's pass: finishes each resume whose process died part-way (its hold's dates are
+    kept and the flag is off, yet no resume is recorded). Counts `resumed`."""
+    async with ctx.db.connect() as conn:
+        codes = (
+            await conn.execute(
+                text(
+                    "select c.code from app.case_controls h join app.cases c on c.id = h.case_id"
+                    " where h.dues is not null and c.archived_at is null"
+                    " and not exists (select from app.case_controls r"
+                    " where r.case_id = h.case_id and (r.at, r.id) > (h.at, h.id)"
+                    " and r.action in ('hold', 'resume', 'withdraw', 'close', 'change_flow'))"
+                )
+            )
+        ).all()
+        found = await tasks._cases_by_code(conn, [c for (c,) in codes]) if codes else {}
+    done: Counter[str] = Counter()
+    for case in found.values():
+        try:
+            if await ctx.operaton.variable(case.process_instance_id, ON_HOLD) is False:
+                await resume_case(ctx, case, None, None)
+                done["resumed"] += 1
+        except (Conflict, NotFound):  # it ended, or the resume was still running and is done
+            continue
+        except Exception:  # one case's trouble isn't the others': the next pass tries again
+            _log.exception("resume of %s not finished", case.code)
+    return done

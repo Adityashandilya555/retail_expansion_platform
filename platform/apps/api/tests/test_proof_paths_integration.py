@@ -138,8 +138,10 @@ def launch() -> dict[str, Any]:
         ),
         cleanup=[task("undo", skip_if=over(50))],
     )
-    fitout = stage("fitout", task("build"), after=[{"stage": "legal", "step": "sign"}])
-    audit = stage("audit", task("check"), after=["legal"], run_if=over(10))
+    fitout = stage("fitout", task("build"), after=[{"stage": "legal", "step": "sign"}],
+                   if_not_met="start")  # fmt: skip
+    ended = {"stage": "legal", "needs": "ended"}
+    audit = stage("audit", task("check"), after=[ended], run_if=over(10))
     return doc(legal, fitout, audit)
 
 
@@ -248,7 +250,8 @@ def test_a_subflows_conditional_stage_is_proved_from_the_flow_using_it() -> None
     draft = doc(stage("a", task("t")))
     draft["subflows"] = {
         "vet": {"name": "Vet", "stages": [stage("deep", task("dig"), run_if=senior),
-                                          stage("light", task("look"), after=["deep"])]}
+                                          stage("light", task("look"), after=["deep"],
+                                                if_not_met="start")]}
     }  # fmt: skip
     draft["flows"][0]["stages"].append({"use": "vet", "key": "vetting", "after": ["a"]})
     assert validate(draft) == []

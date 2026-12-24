@@ -16,7 +16,7 @@ from zm_worker import reminders
 NOW = datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
 PRIYA, MANAGER = "priya", "kiran"
 WORKFLOW: dict[str, Any] = {
-    "schema_version": 8,
+    "schema_version": 9,
     "org": {"departments": [{"key": "bd", "name": "BD", "levels": [{"n": 1, "name": "Exec"}]}]},
     "flows": [
         {
@@ -107,7 +107,7 @@ class Engine:
         self.tasks, self.added, self.fail = tasks, [], fail
 
     async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
-        assert query == {"assigned": "true", "active": "true"}
+        assert query == {"active": "true"}
         return self.tasks
 
     async def identity_links(self, task_id: str) -> list[dict[str, Any]]:
@@ -152,8 +152,11 @@ def test_after_two_days_priyas_manager_is_added_once() -> None:
     db, engine = Db({PRIYA: MANAGER}), Engine([held(2.1)])
     assert run(db, engine) == Counter(escalated_to_manager=1)
     assert engine.added == [("t1", MANAGER)]
-    (event,) = db.events.values()
+    event, did = db.events.values()
     assert event["kind"] == "escalated" and event["payload"]["user"] == MANAGER
+    # issue 516: what the deadline did, to whom, and which one it was
+    assert did["kind"] == "deadline_action" and did["payload"]["holder"] == PRIYA
+    assert (did["payload"]["do"], did["payload"]["deadline"]) == ("add", "2 days after it opened")
     assert run(db, engine) == Counter()  # the next pass: claimed already
     assert engine.added == [("t1", MANAGER)]
 
@@ -217,3 +220,35 @@ def test_one_working_day_after_due(monkeypatch: pytest.MonkeyPatch) -> None:
     thursday, friday = "2026-12-03T10:00:00.000+0000", "2026-12-04T11:00:00.000+0000"
     assert run(db, Engine([held(5) | {"due": friday}])) == Counter()
     assert run(db, Engine([held(5) | {"due": thursday}])) == Counter(escalated_to_manager=1)
+
+
+def test_a_deadline_that_only_tells_claims_once_and_leaves_the_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 516, criterion 1: the holder and their manager, one event each; no engine change."""
+    wf = copy.deepcopy(WORKFLOW)
+    wf["flows"][0]["stages"][0]["tasks"][0]["sla"] = {
+        "due": "P2D",
+        "escalate": [
+            {"after": "PT0S", "to": "performer", "action": "notify"},
+            {"after": "PT0S", "to": "holders_manager", "action": "notify", "channel": "email"},
+        ],
+    }
+
+    async def lookup(ctx: Any, definition: str) -> SimpleNamespace:
+        return SimpleNamespace(version=1, workflow=wf)
+
+    async def people(ctx: Any, task: Any) -> list[tuple[str, str]]:
+        return [(PRIYA, "p@x.test")]
+
+    monkeypatch.setattr(releases, "release_for_task", lookup)
+    monkeypatch.setattr(reminders, "people", people)
+    db, engine = Db({PRIYA: MANAGER}), Engine([held(3) | {"due": held(1)["created"]}])
+    assert run(db, engine) == Counter(deadline_notified=2)
+    assert run(db, engine) == Counter() and engine.added == []
+    told = [e["payload"] for e in db.events.values()]
+    assert [(p["do"], p["to"], p["channel"], p["holder"]) for p in told] == [
+        ("notify", "performer", "in_app", PRIYA),
+        ("notify", "holders_manager", "email", PRIYA),
+    ]
+    assert told[0]["users"] == [PRIYA] and told[0]["deadline"] == "when it was due"
