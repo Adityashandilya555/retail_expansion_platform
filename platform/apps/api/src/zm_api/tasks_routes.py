@@ -413,9 +413,10 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     }
     prefill: dict[str, Any] = {}
     held: list[Any] = []
-    if made_up is None and editable:  # read first: whatever is saved from here on is newer
+    guarded = tasks.guarded_fields(view) if made_up is None and editable else []
+    if guarded:  # read first: whatever is saved from here on is newer
         async with ctx.db.connect() as conn:
-            held = await tasks.newest(conn, view.case.id, tasks.guarded_fields(view))
+            held = await tasks.newest(conn, view.case.id, guarded)
     if seeds and made_up is None:
         found = await tasks.shown_values(ctx, view.case.id, sorted(set(seeds.values())), defs)
         prefill = {k: found[src] for k, src in seeds.items() if isinstance(found.get(src), list)}
