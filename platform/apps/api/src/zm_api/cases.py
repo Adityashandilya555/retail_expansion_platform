@@ -46,7 +46,7 @@ from zm_api.holders import Holder
 from zm_api.operaton import Json, time_of, time_or_none
 from zm_compiler import ESCALATION_TASK
 from zm_schema import group_id
-from zm_schema.blocks import stage_steps, steps_in, tasks_in
+from zm_schema.blocks import blocks_in, stage_steps, steps_in, tasks_in
 from zm_schema.models import after_keys
 from zm_schema.uniques import rules_for
 
@@ -342,8 +342,9 @@ def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
             if b["step"]["id"] == task_def_key:
                 return str(b["step"]["name"])
         for stage in flow["stages"]:
-            for i in steps_in(stage["tasks"]):  # #245: a connector's step
-                if i.get("id") == tasks.step_id(task_def_key):
+            # #245: a connector's step, or one the compiler adds to a step or a decision
+            for i in (*steps_in(stage_steps(stage)), *blocks_in(stage["tasks"])):
+                if tasks.step_id(task_def_key) in (i.get("id"), i.get("key")) and "name" in i:
                     return str(i["name"])
     for e in workflow.get("events") or []:  # issue 244
         if task_def_key == f"event:{e['key']}":

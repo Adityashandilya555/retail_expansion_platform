@@ -31,7 +31,7 @@ from zm_api.drafts import OwnedClient
 from zm_api.errors import Conflict
 from zm_api.operaton import OperatonError, time_of
 from zm_api.people import client_admin
-from zm_schema.blocks import stage_steps, steps_in
+from zm_schema.blocks import blocks_in, stage_steps, steps_in
 
 _log = logging.getLogger("zm_api.attention")
 
@@ -73,11 +73,11 @@ def where(
     # a step's own elements: its approval steps, a wait's event, timeout and follow-up, who
     # a rule step asks, the timer that closes the case when it's late (a step may itself be called
     # `data_breach`)
-    owner = re.split(r"__(?:appr_|event$|timeout$|remind$|ask$)", activity)[0]
+    owner = re.split(r"__(?:appr_|event$|timeout$|remind$)", tasks.step_id(activity))[0]
     for step in (owner, owner.removesuffix("_breach")):
         for s in stages:
-            for i in steps_in(stage_steps(s)):
-                if i.get("id") == step:
+            for i in (*steps_in(stage_steps(s)), *blocks_in(s["tasks"])):
+                if step in (i.get("id"), i.get("key")):
                     return s["name"], i.get("name") or step
     *_, before, last = ["", *process_key.split("__")]  # `<flow>__<stage>`, or `…__cleanup`
     if last == "cleanup":

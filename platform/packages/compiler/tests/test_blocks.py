@@ -6,8 +6,11 @@ import xml.etree.ElementTree as ET
 from typing import Any
 
 import pytest
+from pydantic import TypeAdapter
 
 from zm_compiler import compile
+from zm_schema.conditions import evaluate, turns_on
+from zm_schema.models import Condition
 from zm_schema.versioning import upgrade
 
 from .conftest import TWO_STAGE, doc
@@ -150,3 +153,90 @@ def test_a_start_case_step_in_a_lane_runs_and_waits_there() -> None:
     assert ("follow__split", "bd_open_follow_up") in found
     assert ("bd_open_follow_up", "bd_open_follow_up_wait") in found
     assert ("bd_open_follow_up_wait", "follow__lane0") in found
+
+
+# ── a rule that asks for an empty field first (issue 492) ──
+
+
+def asking(field: str = "site_name", **more: Any) -> dict[str, Any]:
+    ask = {"ask": {"department": "legal", "level": 1}}
+    return {"field": field, "op": "eq", "value": "x", "if_empty": ask, **more}
+
+
+EMPTY = "(site_name == null || site_name == '')"
+MATCH = "(site_name == null || site_name == '' || {0})"
+IS_X = "(site_name != null && site_name != '' && site_name == 'x')"
+
+
+def test_a_rule_asks_before_it_is_read_and_reads_it_again() -> None:
+    root = legal(step("a", skip_if=asking()), step("b"))
+    out = [(t, c) for s, t, c in flows(root) if s == "a_skip"]
+    turns_on = f"({EMPTY} && {MATCH.format(IS_X)} && !({IS_X}))"
+    # the way to who is asked comes first: the engine takes the first way that holds
+    assert out == [
+        ("a__ask0_site_name", f"${{{turns_on}}}"),
+        ("a", f"${{!({IS_X})}}"),
+        ("b", f"${{{IS_X}}}"),
+    ]
+    assert ("a__ask0_site_name", "a_skip", None) in flows(root)
+    asks = gateway(root, "a__ask0_site_name")
+    assert asks.get("name") == "A"
+    assert asks.get("{http://operaton.org/schema/1.0/bpmn}candidateGroups") == "legal__L1"
+
+
+def test_every_kind_of_rule_a_case_can_wait_at_asks() -> None:
+    chain = [{"approver": LEGAL}, {"approver": LEGAL, "when": asking()}]
+    branch = {"label": "X", "when": asking(), "steps": [step("c")]}
+    other = {"label": "Y", "when": asking(), "steps": [step("e")]}
+    for item, gw, asks, rest in (
+        (
+            step("a", route=[{"label": "X", "when": asking(), "to": "b"}]),
+            "a_gw",
+            "a__ask1_site_name",
+            2,
+        ),
+        (
+            step("a", approval={"chain": chain}),
+            "a__appr_legal_L1_1_when",
+            "a__ask3_site_name",
+            2,
+        ),
+        ({"key": "d", "name": "D", "branches": [branch]}, "d", "d__ask0_site_name", 2),
+        # asked before the branches split, once
+        (
+            {"key": "d", "name": "D", "mode": "all", "branches": [branch, other]},
+            "d",
+            "d__ask0_site_name",
+            1,
+        ),
+    ):
+        items = [item] if gw != "d" else [step("a"), item]
+        root = legal(*items, step("b"))
+        ways = [t for s, t, _ in flows(root) if s == gw]
+        assert ways[0] == asks and (asks, gw, None) in flows(root), ways
+        assert len([w for w in ways if w != asks]) == rest, ways
+        assert len([n for n in root.iter() if n.get("id") == asks]) == 1
+
+
+def test_who_is_asked_gets_the_field_alone_required() -> None:
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 7
+    data["flows"][0]["stages"][1]["tasks"] = [step("a", skip_if=asking()), step("b")]
+    release = compile(doc(data), "t")
+    schema = release.forms["a__ask0_site_name"].schema
+    assert list(schema["properties"]) == schema["required"] == ["site_name"]
+    assert release.routing_vars["a__ask0_site_name"] == ["site_name"]
+
+
+def test_a_rule_that_is_settled_without_the_field_asks_nobody() -> None:
+    """Only a rule the empty field decides stops the case: `any` with a part that holds doesn't."""
+    settled = {"any": [SET | {"field": "city"}, asking()]}
+    types = {"site_name": "text", "city": "text"}
+    cond: Any = TypeAdapter(Condition).validate_python(settled)
+    asks = turns_on(cond, "site_name")
+    assert evaluate(asks, {"city": "Pune"}, types) is False
+    assert evaluate(asks, {}, types) is True
+    assert evaluate(asks, {"site_name": "y"}, types) is False
+    negated: Any = TypeAdapter(Condition).validate_python({"not": settled})
+    assert evaluate(turns_on(negated, "site_name"), {}, types) is True
+    assert evaluate(turns_on(negated, "site_name"), {"city": "Pune"}, types) is False

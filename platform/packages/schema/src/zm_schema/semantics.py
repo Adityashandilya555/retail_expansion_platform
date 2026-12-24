@@ -15,13 +15,14 @@ from jsonschema import Draft202012Validator
 
 from zm_schema import audience, catalogue, formula, page_names, picks
 from zm_schema import rules as rule_tables
-from zm_schema.blocks import FOR_EACH_TYPES, count_var
+from zm_schema.blocks import ASK, FOR_EACH_TYPES, count_var
 from zm_schema.conditions import (
     LIST,
     MAX_DEPTH,
     MAX_LEAVES,
     UNREADABLE,
     FieldLeaf,
+    asks_for,
     comparable,
     depth_and_leaves,
     fields_of,
@@ -202,10 +203,11 @@ def clashes_with_node_ids(key: str, task_ids: Iterable[str]) -> bool:
     end events, a task's gateway (`<task>_gw`) or skip gateway (`<task>_skip`), a start-case
     step's wait (`<step>_wait`, #223), a connector's refusal (`<step>__refused`, #245), who a
     rule step asks (`<step>__ask`, issue 498), the
-    `__appr_`, `__split`, `__join`, `__lane`, `__b` and `__fe_` ids of approvals and blocks, and a
-    watch's `watch__<key>` (issue 249)."""
+    `__appr_`, `__split`, `__join`, `__lane`, `__b` and `__fe_` ids of approvals and blocks, a
+    watch's `watch__<key>` (issue 249) and who a rule asks for an empty field (`ASK`, issue 492)."""
     return (
         key in RESERVED_BLOCK_KEYS
+        or ASK.search(key) is not None
         or key.endswith(RESERVED_KEY_ENDS)
         or any(part in key for part in RESERVED_KEY_PARTS)
         or any(
@@ -596,6 +598,9 @@ def semantic_errors(
             err(join(path, "pattern"), problem)
         if v.message is not None and v.pattern is None:
             err(join(path, "message"), "a message is for a pattern")
+
+    asks: list[tuple[str, str, LevelPerformer]] = []
+    """Issue 492: where a rule asks, for which field, and whom."""
 
     def check_text(text: str, path: str) -> None:
         if any(e in text for e in EXPRESSION):
@@ -1193,18 +1198,33 @@ def semantic_errors(
         before: set[str],
         decided: set[str],
         stages: frozenset[str] = frozenset(),
+        *,
+        stops: bool = False,
     ) -> None:
         """A rule (#214): every field it reads exists, takes its op and value, and is filled
         before the rule runs (`before`); every outcome it reads is of a task decided by then.
         Without `rules` (a live release's deploy gate) only what the compiler needs is checked:
         a migrated v1 rule ran before, and a field filled later reads null, as it always did.
-        `stages`: the stages whose result it may read (a stage's `run_if`: those before it)."""
+        `stages`: the stages whose result it may read (a stage's `run_if`: those before it).
+        `stops`: whether the case can wait there for a person to fill a field (issue 492)."""
         depth, count = depth_and_leaves(cond)
         if rules and depth > MAX_DEPTH:
             err(path, f"nests {depth} levels deep: {MAX_DEPTH} at most")
         if rules and count > MAX_LEAVES:
             err(path, f"has {count} conditions: {MAX_LEAVES} at most")
         check_condition(cond, path, before, decided, stages)
+        for key, who in asks_for(cond).items():
+            f = doc.fields.get(key)
+            if not stops:
+                err(path, "a case can't wait here for someone to fill a field: only a step's skip "
+                          "rule and routes, a decision's branches and an approval step's `when` "
+                          "take `if_empty: {ask}`")  # fmt: skip
+                return
+            check_dept_level(who, join(path, "if_empty.ask"))
+            if f is not None and (f.type == "computed" or f.hidden):
+                why = "computed" if f.type == "computed" else "hidden"
+                err(path, f"nobody can be asked for '{key}': it is {why}")
+            asks.append((path, key, who))
 
     def check_condition(
         c: Condition, path: str, before: set[str], decided: set[str], stages: frozenset[str]
@@ -1903,6 +1923,8 @@ def semantic_errors(
                 if isinstance(item, Task | StartCaseStep | RuleStep | WaitStep | IntegrationStep):
                     if WATCH_PREFIX in item.id:  # a watch's node ids are `watch__<key>…`
                         err(join(ip, "id"), f"'{WATCH_PREFIX}' is reserved for watch rules")
+                    if rules and ASK.search(item.id):
+                        err(join(ip, "id"), "'__ask' is reserved for the steps that ask a person")
                     if item.id in task_seen:
                         err(
                             join(ip, "id"),
@@ -1919,6 +1941,8 @@ def semantic_errors(
             for t, tp, _ in [*watch_steps(stage, sp), *cleanup_steps(stage, sp)]:
                 if WATCH_PREFIX in t.id:
                     err(join(tp, "id"), f"'{WATCH_PREFIX}' is reserved for watch rules")
+                if rules and ASK.search(t.id):
+                    err(join(tp, "id"), "'__ask' is reserved for the steps that ask a person")
                 if t.id in task_seen:
                     err(join(tp, "id"), f"task id '{t.id}' already used at {task_seen[t.id]}")
                 else:
@@ -2165,14 +2189,16 @@ def semantic_errors(
             if t.approval and t.approval.sla is not None:
                 check_sla(t.approval.sla, join(tp, "approval.sla"), t, t.approval, before)
             if t.skip_if is not None:
-                check_rule(t.skip_if, join(tp, "skip_if"), before, decided)
+                check_rule(t.skip_if, join(tp, "skip_if"), before, decided, stops=True)
             for ri, r in enumerate(t.route):
-                check_rule(r.when, join(tp, "route", ri, "when"), before | mine, decided)
+                at = join(tp, "route", ri, "when")
+                check_rule(r.when, at, before | mine, decided, stops=True)
             for ci, step in enumerate(t.approval.chain if t.approval else []):
                 # an approval step runs after its task: it reads what the task filled
                 at = join(tp, "approval.chain", ci)
                 if step.when is not None:
-                    check_rule(step.when, join(at, "when"), before | mine, decided | {t.id})
+                    known_ = decided | {t.id}
+                    check_rule(step.when, join(at, "when"), before | mine, known_, stops=True)
                 a = step.approver
                 if rules and isinstance(a, RuleApprover) and f"rule:{a.rule}" not in decided:
                     err(
@@ -2253,7 +2279,9 @@ def semantic_errors(
                     ends = []
                     for bi, b in enumerate(item.branches):
                         bp = join(ip, "branches", bi)
-                        check_rule(b.when, join(bp, "when"), before, decided)
+                        check_rule(b.when, join(bp, "when"), before, decided, stops=True)
+                        if asks_for(b.when):  # the decision's name is the asking step's
+                            check_text(item.name, join(ip, "name"))
                         ends.append(walk(b.steps, join(bp, "steps"), before, decided))
                     ends.append(walk(item.otherwise, join(ip, "otherwise"), before, decided))
                     # mode all: a branch may not run, so only what all of them did is sure
@@ -2455,6 +2483,15 @@ def semantic_errors(
                         path,
                         f"'{needed[0]}' is required, but {d} L{n} fills this form and can't see it",
                     )
+
+    for path, key, who in asks:  # issue 492: they must see the field they are asked for
+        held = [s for fm in doc.forms.values() for s in fm.sections]
+        held = [s for s in held if any(c.field == key for row in s.rows for c in row)]
+        for lv in fillers(who, {}, []):
+            if held and all(hides(s, lv) for s in held):
+                [(d, n)] = lv.items()
+                err(path, f"{d} L{n} is asked for '{key}' but can't see it in any form")
+                break
 
     for unit, ref, flow in units:
         steps = [

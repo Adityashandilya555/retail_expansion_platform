@@ -22,7 +22,7 @@ draft page reads) answers without the engine.
 
 import hashlib
 import json
-from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 from uuid import UUID
@@ -477,9 +477,21 @@ class _Needs:
                 table = self.doc["rules"][i["rule"]] if "rule" in i else {}
                 if ask := table.get("ask"):
                     self.performer(ask, f"answering when no row of {table['name']} matches")
+        for who in _askers(flat_stages(self.doc, flow)):  # issue 492
+            self.performer(who, f"filling in what a rule of {flow['name']} needs")
         for to in by_hand:
             if to != "next_level":
                 self.escalation(to, None, f"escalations in {flow['name']}", above=True)
+
+
+def _askers(node: Any) -> Iterator[Doc]:
+    """Who the rules in `node` ask to fill an empty field (issue 492)."""
+    if isinstance(node, Mapping):
+        if isinstance(empty := node.get("if_empty"), Mapping):
+            yield empty["ask"]
+        node = list(node.values())
+    for x in node if isinstance(node, list) else ():
+        yield from _askers(x)
 
 
 def needs(doc: Doc, people: Sequence[Person]) -> list[Gap]:

@@ -488,12 +488,25 @@ class FieldRef(_Model):
     """Compare with another field's value instead of a literal."""
 
 
+class AskEmpty(_Model):
+    ask: "LevelPerformer"
+    """The case stops at the rule until one of them fills the empty field."""
+
+
+Emptiness = Literal["no_match", "match"]
+
+
 class FieldCondition(_Model):
     field: str
     op: Op
     value: Number | StrictStr | list[Number] | list[StrictStr] | FieldRef | None = None
     """A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,
     `contains_all`: option ids) or `{field}`; absent for the `is_*` ops."""
+    if_empty: Emptiness | AskEmpty | None = None
+    """What a comparison answers when a field it reads is empty (issue 492): `no_match` (null
+    too, but then the draft warns when the field may be empty), `match`, or `{ask}`: a person
+    fills it first, when the rule turns on it. `ask` only where a case can wait: a step's skip
+    rule and routes, a decision's branches and an approval step's `when`."""
 
 
 NumberOp = Literal["eq", "ne", "gt", "gte", "lt", "lte", "between"]
@@ -505,6 +518,8 @@ class SumCondition(_Model):
     sum: str
     op: NumberOp
     value: Number | list[Number] | FieldRef
+    if_empty: Emptiness | None = None
+    """As a field's; the total is empty until every row has an amount."""
 
 
 class CountCondition(_Model):

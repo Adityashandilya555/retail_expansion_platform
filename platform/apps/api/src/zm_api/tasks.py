@@ -59,6 +59,7 @@ from zm_schema import (
 )
 from zm_schema import forms as form_rules
 from zm_schema.blocks import (
+    ASK,
     blocks_in,
     count_var,
     for_each_items,
@@ -510,9 +511,10 @@ async def people_for(
 
 
 def step_id(task_def_key: str) -> str:
-    """The step a task the compiler adds belongs to: a wait's follow-up (issue 244) or who a rule
-    step asks (issue 498); any other key as it is."""
-    return task_def_key.removesuffix("__remind").removesuffix("__ask")
+    """The step a task the compiler adds belongs to: a wait's follow-up (issue 244), who a rule
+    step asks (issue 498) or who fills an empty field first (issue 492: a step's, or a decision's
+    by its key); any other key as it is."""
+    return ASK.split(task_def_key.removesuffix("__remind"), maxsplit=1)[0]
 
 
 def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
@@ -525,7 +527,10 @@ def stage_of(workflow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] |
                 return stage
             if any(i.get("id") == task_id and "integration" in i for i in steps_in(stage["tasks"])):
                 return stage  # #245: a connector's submission
-            if wait != task_def_key and any(i.get("id") == wait for i in steps_in(stage["tasks"])):
+            if wait != task_def_key and any(
+                wait in (i.get("id"), i.get("key"))
+                for i in (*steps_in(stage_steps(stage)), *blocks_in(stage["tasks"]))
+            ):
                 return stage
         for b in flow.get("broadcasts") or []:  # issue 248: its step, in the first listed stage
             if b["step"]["id"] == task_id:

@@ -280,6 +280,13 @@ SOLUTIONS: dict[str, Calls] = {
     "43-approvals-by-amount": [
         approve("qsr_capex", by("budget", 2), by("bd", 2, rule("capex_total", "gt", 2500000)))
     ],
+    "73-approvals-empty-amount": [  # issue 492
+        approve(
+            "qsr_licences",
+            by("legal", 2),
+            by("legal", 3, {**rule("carpet_area", "gt", 1500), "if_empty": "match"}),
+        )
+    ],
     "59-approvals-role-step": [  # issue 509: a role is a chain step, not a task of its own
         (
             "add_role",

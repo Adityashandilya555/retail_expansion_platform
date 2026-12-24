@@ -17,6 +17,7 @@ from zm_schema.conditions import (
     LIST,
     MAX_LONG,
     NUMBER,
+    OBJECT,
     UNREADABLE,
     FieldLeaf,
     fields_of,
@@ -132,9 +133,15 @@ def _initiator(ids: list[str]) -> str:
 
 def _leaf(c: FieldLeaf, ftype: str) -> str:
     f, op, x = _variable(c), c.op, c.value
-    # what counts as empty besides null: "" for text-like values, ",," for an empty list; a
-    # number has none (JUEL would coerce '' to 0 and call 0 empty)
-    empty = None if ftype in NUMBER else literal(",," if ftype in LIST else "")
+    # what counts as empty besides null: "" for text-like values, ",," for an empty list; a number
+    # or a yes_no has none (JUEL would coerce '' to 0 or false, and call that empty)
+    blank_ = "" if ftype not in LIST | OBJECT else ",,"
+    empty = None if ftype in NUMBER | {"yes_no"} else literal(blank_)
+    if getattr(c, "if_empty", None) == "match":  # issue 492
+        read = [f, *([_name(x.field)] if isinstance(x, FieldRef) else [])]
+        blank_or = [f"{v} == null" + ("" if empty is None else f" || {v} == {empty}") for v in read]
+        settled = c.model_copy(update={"if_empty": None})
+        return "(" + " || ".join([*blank_or, _leaf(settled, ftype)]) + ")"
     if op in ("is_set", "is_uploaded"):
         return f"({f} != null)" if empty is None else f"({f} != null && {f} != {empty})"
     if op == "is_empty":

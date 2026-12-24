@@ -49,6 +49,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from zm_schema.approvals import step_ids
+from zm_schema.blocks import ask_id
 from zm_schema.conditions import ISO_DATE
 from zm_schema.errors import join
 from zm_schema.models import FieldDef, Org, PersonIs, RuleTable, Stage, WorkflowV1
@@ -82,6 +83,8 @@ class Run:
     `<gateway>:<n>`, n from 0 as the compiler writes them (issue 490)."""
     triggers: Collection[str] = ()
     """How each step trigger started its stage: the path's id without `trigger:<flow>:`."""
+    asking: Collection[str] = ()
+    """The steps still open that ask for an empty field before a rule is read (issue 492)."""
 
 
 @dataclass(frozen=True)
@@ -862,7 +865,7 @@ def _approval(
     for n, (aid, link) in enumerate(zip(ids, chain, strict=True)):
         if link.get("when") is None:
             continue
-        gate = f"{aid}_when"
+        gate, ask = f"{aid}_when", ask_id(task, n + 2, "")
         for side, holds in (("above", True), ("below", False)):
             out.append(
                 PathDef(
@@ -875,8 +878,10 @@ def _approval(
                     (lambda r, aid=aid: aid in r.activities)
                     if holds
                     else (
-                        lambda r, aid=aid, gate=gate: (
-                            gate in r.activities and aid not in r.activities
+                        lambda r, aid=aid, gate=gate, ask=ask: (
+                            gate in r.activities
+                            and aid not in r.activities
+                            and not any(a.startswith(ask) for a in r.asking)
                         )
                     ),  # fmt: skip
                 )

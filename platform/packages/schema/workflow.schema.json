@@ -518,6 +518,20 @@
       "title": "ArchiveControl",
       "type": "object"
     },
+    "AskEmpty": {
+      "additionalProperties": false,
+      "properties": {
+        "ask": {
+          "$ref": "#/$defs/LevelPerformer",
+          "description": "The case stops at the rule until one of them fills the empty field."
+        }
+      },
+      "required": [
+        "ask"
+      ],
+      "title": "AskEmpty",
+      "type": "object"
+    },
     "BlockRef": {
       "additionalProperties": false,
       "properties": {
@@ -1703,6 +1717,25 @@
           ],
           "default": null,
           "description": "A literal, a list (`between`: [low, high]; `in`, `not_in`, `contains_any`,\n`contains_all`: option ids) or `{field}`; absent for the `is_*` ops."
+        },
+        "if_empty": {
+          "anyOf": [
+            {
+              "enum": [
+                "no_match",
+                "match"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/AskEmpty"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What a comparison answers when a field it reads is empty (issue 492): `no_match` (null\ntoo, but then the draft warns when the field may be empty), `match`, or `{ask}`: a person\nfills it first, when the rule turns on it. `ask` only where a case can wait: a step's skip\nrule and routes, a decision's branches and an approval step's `when`."
         }
       },
       "required": [
@@ -6222,6 +6255,22 @@
               "$ref": "#/$defs/FieldRef"
             }
           ]
+        },
+        "if_empty": {
+          "anyOf": [
+            {
+              "enum": [
+                "no_match",
+                "match"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "As a field's; the total is empty until every row has an amount."
         }
       },
       "required": [

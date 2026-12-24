@@ -232,6 +232,8 @@ class _Needs:
             c = stack.pop()
             if isinstance(c, dict):
                 self.level(c.get("initiator_at_least") or {})
+                if isinstance(empty := c.get("if_empty"), dict):  # issue 492
+                    self.level(empty["ask"])
                 stack += [*(c.get("all") or []), *(c.get("any") or []), c.get("not")]
 
     def rule_table(self, key: str) -> None:

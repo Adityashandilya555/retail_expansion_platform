@@ -471,3 +471,76 @@ def test_a_field_required_by_the_rule_that_reads_it() -> None:
 def test_a_count_of_no_rows_is_zero() -> None:
     rule = {"count": "rows", "op": "gt", "value": 2}
     quiet([step("list", "rows"), step("a", skip_if=rule)], rows={"type": "line_items"})
+
+
+# ── what a rule answers when its field is empty (issue 492) ──
+
+ASK = {"ask": {"department": "bd", "level": 2}}
+BIG = {"field": "amount", "op": "gt", "value": 1_000_000}
+OPTIONAL = {"amount": {"required": False}}
+
+
+def told(when: Doc, **changed: Any) -> list[str]:
+    """What the draft is told of a step skipped by `when`, `amount` being optional before it."""
+    doc = build([step("a", "amount"), step("b", skip_if=when)], **(OPTIONAL | changed))
+    return [e.message for e in validate(doc)] or warnings(doc)
+
+
+def test_a_rule_that_says_what_an_empty_field_means_isnt_warned_about() -> None:
+    [message] = told(BIG)
+    assert "'amount', which may be empty" in message and "`if_empty`" in message
+    for said in ("match", "no_match", ASK):
+        assert told(BIG | {"if_empty": said}) == []
+
+
+def test_a_field_a_rule_asked_for_is_filled_after_it() -> None:
+    """Behind a rule that asked, or that a value was needed to pass, `amount` has one."""
+    later = step("c", skip_if=BIG)
+
+    def after(empty: Any) -> list[str]:
+        branch = {"label": "Big", "when": BIG | {"if_empty": empty}, "steps": [later]}
+        decision = {"key": "d", "name": "D", "branches": [branch], "otherwise": []}
+        return warnings(build([step("a", "amount"), decision], **OPTIONAL))
+
+    assert after(ASK) == [] and after("no_match") == []
+    assert len(after("match")) == 1  # the branch an empty amount takes
+
+
+def test_only_a_rule_a_case_can_wait_at_asks() -> None:
+    asks = BIG | {"if_empty": ASK}
+    after = {"tasks": [step("c")], "run_if": asks}
+    [error] = validate(build([step("a", "amount")], after, **OPTIONAL))
+    assert error.path == "flows[0].stages[1].run_if" and "can't wait here" in error.message
+    routed = step("a", "amount", route=[{"label": "Big", "when": asks, "to": "b"}])
+    linked = step("b", approval={"chain": [{"approver": L1, "when": asks}]})
+    assert validate(build([routed, linked], **OPTIONAL)) == []
+
+
+@pytest.mark.parametrize(
+    ("changed", "ask", "why"),
+    [
+        ({}, {"department": "bd", "level": 7}, "level 7"),
+        ({"amount": {"hidden": True}}, ASK["ask"], "nobody can be asked for 'amount'"),
+        (
+            {"amount": {"type": "computed", "formula": "size * 2", "required": False}},
+            ASK["ask"],
+            "it is computed",
+        ),
+    ],
+)
+def test_who_is_asked_exists_and_can_answer(changed: Any, ask: Doc, why: str) -> None:
+    said = told(BIG | {"if_empty": {"ask": ask}}, **changed)
+    assert any(why in m for m in said), said
+
+
+def test_who_is_asked_sees_the_field() -> None:
+    asks = BIG | {"if_empty": {"ask": L1}}
+    doc = build([step("a", "amount"), step("b", skip_if=asks)], **OPTIONAL)
+    for section in doc["forms"]["amount"]["sections"]:
+        section["visible_to"] = ["bd:2"]
+    assert any("bd L1 is asked for 'amount'" in e.message for e in validate(doc))
+
+
+def test_no_step_takes_the_name_of_one_that_asks() -> None:
+    doc = build([step("b__ask0_amount")])
+    assert any("'__ask' is reserved" in e.message for e in validate(doc))

@@ -179,12 +179,13 @@ def test_every_routing_variable_is_sent_and_only_scalars_within_the_text_column(
         "unrouted": "secret",
     }
     names = ["ca_amount", "kyc_done", "address", "items", "short", "long", "blank"]
-    # too big or not a scalar: null; left out: not sent, so an earlier value stays
+    # too big: null; not a scalar: only that it is filled (#492); left out: not sent, so an
+    # earlier value stays
     assert tasks.routing_values(names, values) == {
         "ca_amount": 5,
         "kyc_done": True,
-        "address": None,
-        "items": None,
+        "address": "filled",
+        "items": "filled",
         "short": "ok",
         "long": None,
     }

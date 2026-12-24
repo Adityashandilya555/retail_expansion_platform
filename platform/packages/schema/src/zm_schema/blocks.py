@@ -6,6 +6,7 @@ branches: [{label, when, steps: [item…]}], otherwise: [item…]}` picks among 
 parallel group `{parallel: [task…]}` still reads here: stored releases keep their shape.
 """
 
+import re
 from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
@@ -85,6 +86,18 @@ def stage_steps(stage: Mapping[str, Any]) -> list[Any]:
 FOR_EACH_TYPES = ("multi_select", "checklist", "line_items")
 """The field types a for-each block runs over (issue 218)."""
 YES = "yes"
+
+
+ASK = re.compile(r"__ask(?:\d+_|$)")
+"""What the id of a step the compiler adds to ask a person something goes on with after the step's
+id or the decision's key: `<step>__ask` for a rule table no row of which matches (issue 498), and
+`ask_id` for an empty field (issue 492). Reserved in step ids and block keys."""
+
+
+def ask_id(owner: str, n: int, field: str) -> str:
+    """The step that asks for `field` before a rule of `owner` is read (issue 492). `n`: which of
+    its rules: 0 its skip rule or a decision's branches, 1 its routes, 2 on its approval steps'."""
+    return f"{owner}__ask{n}_{field}"
 
 
 def count_var(field: str) -> str:

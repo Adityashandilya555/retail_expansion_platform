@@ -15,7 +15,8 @@ from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
 from zm_schema.approvals import approver_levels, manager_var, step_ids, step_name, up_var
-from zm_schema.blocks import count_var, steps_in, sum_var
+from zm_schema.blocks import ask_id, count_var, steps_in, sum_var
+from zm_schema.conditions import asks_for, turns_on
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import (
     PRIORITY_VALUES,
@@ -260,6 +261,38 @@ class _Compiler:
         return out
 
     # ── helpers ──
+
+    def ask(
+        self,
+        p: Proc,
+        gw: str,
+        owner: tuple[str, int],
+        name: str,
+        rule: Condition,
+        only: str = "",
+    ) -> bool:
+        """Issue 492: before the ways `rule` decides out of the gateway `gw`, one for each field it
+        has a person fill first: taken while the rule turns on it, to a step that asks for it and
+        comes back to the gateway. `owner`: `ask_id`'s first two; `only`: the JUEL of what else
+        must hold. Returns whether there is one."""
+        found = asks_for(rule)
+        for key, who in found.items():
+            aid = ask_id(*owner, key)
+            p.flow(gw, aid, f"${{{only}{self.cond(turns_on(rule, key))}}}", "Empty")
+            if aid in self.forms:  # another branch asks for it too
+                continue
+            groups = ",".join(self.groups_for(who.department, who.level, who.or_above))
+            p.node(aid, "task", name, form=form_key(aid), groups=groups)
+            f = self.wf.fields[key].model_copy(
+                update={"required": True, "visible_if": None, "required_if": None}
+            )
+            title = f"{f.label} is needed to go on"[:200]
+            form = Form(sections=[Section(key="answer", title=title, rows=[[Cell(field=key)]])])
+            wf = self.wf.model_copy(update={"fields": {**self.wf.fields, key: f}})
+            self.forms[aid] = build_form(wf, form)
+            self.routing[aid] = [key, *([count_var(key)] if key in self.for_each_fields else [])]
+            p.flow(aid, gw)
+        return bool(found)
 
     def groups_for(self, department: str, level: int, or_above: bool) -> list[str]:
         return level_groups(self.levels, department, level, or_above)
@@ -932,6 +965,7 @@ class _Compiler:
         if b.mode == "first":
             p.node(k, "xor", b.name)
             for bi, (br, c) in enumerate(zip(b.branches, conds, strict=True)):
+                self.ask(p, k, (k, 0), b.name, br.when)
                 p.flow(k, self.entry(br.steps[0]), f"${{{c}}}", br.label, hint=f"{k}_b{bi}")
                 self.seq(p, br.steps, nxt, rule_fields, skips)
             p.flow(
@@ -945,7 +979,9 @@ class _Compiler:
         p.node(k, "xor", b.name)  # a merge, as before a parallel block
         p.node(f"{k}__split", "par")
         p.node(f"{k}__join", "par")
-        p.flow(k, f"{k}__split")
+        # asked before the split: two branches at once would ask for one field twice
+        asks = [self.ask(p, k, (k, 0), b.name, br.when) for br in b.branches]
+        p.flow(k, f"{k}__split", default=any(asks))
         lanes = [(br.label, c, br.steps) for br, c in zip(b.branches, conds, strict=True)]
         if b.otherwise:
             lanes.append(("Otherwise", " && ".join(f"!({c})" for c in conds), b.otherwise))
@@ -1172,6 +1208,7 @@ class _Compiler:
         if t.skip_if is not None:
             c = self.cond(t.skip_if)
             p.node(tid + "_skip", "xor", "Skip?")
+            self.ask(p, tid + "_skip", (tid, 0), t.name, t.skip_if)
             p.flow(tid + "_skip", tid, f"${{!({c})}}")
             p.flow(tid + "_skip", nxt, f"${{{c}}}", "Skip")
         perf = t.performer
@@ -1274,7 +1311,9 @@ class _Compiler:
             # holds, so the button's own is what is left
             for i, r in enumerate(routes):
                 if r.outcome == o.id:
-                    c = f"${{{tid}_outcome == '{o.id}' && ({self.cond(r.when)})}}"
+                    only = f"{tid}_outcome == '{o.id}' && "
+                    self.ask(p, tid + "_gw", (tid, 1), t.name, r.when, only)
+                    c = f"${{{only}({self.cond(r.when)})}}"
                     p.flow(tid + "_gw", target(r.to), c, r.label, hint=f"{tid}_r{i}")
             p.flow(
                 tid + "_gw",
@@ -1286,6 +1325,7 @@ class _Compiler:
         if routes and not outs:
             conds = [self.cond(r.when) for r in routes]
             for i, (r, c) in enumerate(zip(routes, conds, strict=True)):
+                self.ask(p, tid + "_gw", (tid, 1), t.name, r.when)
                 p.flow(tid + "_gw", target(r.to), f"${{{c}}}", r.label, hint=f"{tid}_r{i}")
             p.flow(tid + "_gw", after, name="Otherwise", default=True)
 
@@ -1405,6 +1445,7 @@ class _Compiler:
             if step.when is not None:  # a conditional step (#217): skipped when it doesn't hold
                 c = self.cond(step.when)
                 p.node(aid + "_when", "xor", "Needed?")
+                self.ask(p, aid + "_when", (t.id, i + 2), t.name, step.when)
                 p.flow(aid + "_when", aid, f"${{{c}}}")
                 p.flow(aid + "_when", approve_to, f"${{!({c})}}", "Not needed")
             name = step_name(self.doc, t.name, step.model_dump(mode="json", exclude_none=True))

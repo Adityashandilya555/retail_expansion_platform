@@ -1,0 +1,21 @@
+id: 73-approvals-empty-amount
+area: approvals
+mode: edit
+start:
+  template: qsr
+turns:
+- The Head of Legal only has to approve the licences of outlets above 1,500 sq ft; the Legal Supervisor
+  still approves them all. The carpet area stays optional, and when nobody filled it, the Head of Legal
+  approves too.
+expect:
+# issue 492: a comparison with an empty field is false, so the rule has to say what one means
+# (the step itself is open to every level of Legal: the brackets match the approvals)
+- walk: {flow: launch, fill: {carpet: 900}, steps: ['\[legal__L2'], not_steps: ['\[legal__L3\]'], status: ^completed}
+- walk: {flow: launch, fill: {carpet: 2400}, steps: ['\[legal__L2', '\[legal__L3\]'], status: ^completed}
+- walk: {flow: launch, steps: ['\[legal__L2', '\[legal__L3\]'], status: ^completed}
+- path: _fields[key=carpet_area&required=true]
+  absent: true
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true
