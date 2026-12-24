@@ -143,7 +143,9 @@ def test_a_later_date_is_reminded_and_escalated_again_once() -> None:
     assert a_pass(db, engine, 18) == (Counter(), [])
     assert engine.links == [MANAGER]  # a candidate already: the engine would add a second link
     kinds = Counter(e["kind"] for e in db.events.values())
-    assert kinds == Counter(due_soon=3, escalated=2)  # the bell hears of each once too
+    assert kinds == Counter(
+        due_soon=3, escalated=2, deadline_action=2
+    )  # the bell hears of each once too
 
 
 def test_what_was_sent_before_the_upgrade_is_not_sent_again() -> None:

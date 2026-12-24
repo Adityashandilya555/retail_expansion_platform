@@ -1,0 +1,14 @@
+id: 70-flow-hold-clock
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- The BD Head may put a store on hold and resume it. Its deadlines must keep running during a hold; we never give extra days for it.
+expect:
+- path: flows[key=store_launch].controls.hold.who[department=bd&level=2]
+  count: 1
+- path: flows[key=store_launch].controls.hold.clock
+  equals: keep_running
+- valid: true
+keep_tasks: true

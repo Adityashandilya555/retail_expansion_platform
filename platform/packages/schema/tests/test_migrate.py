@@ -9,7 +9,7 @@ from zm_schema import versioning as migrate_module
 @pytest.mark.parametrize(
     ("version", "message"),
     [
-        (9, "unknown schema_version 9 (supported: 1..8)"),
+        (10, "unknown schema_version 10 (supported: 1..9)"),
         (0, "unknown schema_version 0"),
         ("1", "must be an integer"),
         (None, "is required"),
@@ -28,26 +28,26 @@ def test_unknown_or_missing_version(minimal: dict[str, Any], version: Any, messa
 
 
 def test_current_version_passes(minimal: dict[str, Any]) -> None:
-    assert CURRENT_VERSION == 8
+    assert CURRENT_VERSION == 9
     assert isinstance(migrate(minimal), WorkflowV1)
 
 
 def test_registered_steps_run(monkeypatch: pytest.MonkeyPatch, minimal: dict[str, Any]) -> None:
-    # Pretend v9 is current and v8 documents need their flow names upper-cased.
-    def v8_to_v9(doc: dict[str, Any]) -> dict[str, Any]:
+    # Pretend v10 is current and v9 documents need their flow names upper-cased.
+    def v9_to_v10(doc: dict[str, Any]) -> dict[str, Any]:
         for f in doc["flows"]:
             f["name"] = f["name"].upper()
         return doc
 
-    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 9)
-    monkeypatch.setitem(migrate_module.MIGRATIONS, 8, v8_to_v9)
+    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 10)
+    monkeypatch.setitem(migrate_module.MIGRATIONS, 9, v9_to_v10)
     upgraded = migrate_module.upgrade(minimal)
-    assert upgraded["schema_version"] == 9
+    assert upgraded["schema_version"] == 10
     assert upgraded["flows"][0]["name"] == "SITE LAUNCH"
 
 
 def test_missing_step_is_an_error(monkeypatch: pytest.MonkeyPatch, minimal: dict[str, Any]) -> None:
-    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 9)
+    monkeypatch.setattr(migrate_module, "CURRENT_VERSION", 10)
     with pytest.raises(SchemaVersionError, match="no migration registered"):
         migrate_module.upgrade(minimal)
 
@@ -173,3 +173,34 @@ def test_a_v6_reminder_longer_than_its_due_is_still_valid(
     minimal["schema_version"] = 6
     minimal["flows"][0]["stages"][0]["tasks"][0]["sla"] = sla
     assert validate(minimal) == [] and validate(minimal, rules=False) == []
+
+
+def test_v8_triggers_keep_what_they_waited_for(minimal: dict[str, Any]) -> None:
+    """Issue 546: a trigger needs success since v9. An older one was met by its stage's end too:
+    written out on a step, and on a stage that can be skipped or rejected."""
+    minimal["schema_version"] = 8
+    first = minimal["flows"][0]["stages"][0]
+    who = {"department": first["department"], "level": 1}
+
+    def stage(key: str, *after: Any, **more: Any) -> dict[str, Any]:
+        steps = [{"id": f"{key}_task", "name": key, "performer": who}]
+        head = {"key": key, "name": key, "department": first["department"], "after": [*after]}
+        return head | {"tasks": steps} | more
+
+    step = first["tasks"][0]["id"]
+    rule = {"stage": first["key"], "is": "completed"}
+    ref = {"stage": first["key"], "step": step}
+    minimal["flows"][0]["stages"] = [
+        first,
+        stage("ruled", first["key"], run_if=rule),
+        stage("both", "ruled", ref),
+    ]
+    assert validate(minimal) == []
+    _, ruled, both = migrate_module.upgrade(minimal)["flows"][0]["stages"]
+    assert ruled["after"] == [first["key"]]  # it always completes
+    assert both["after"] == [{"stage": "ruled", "needs": "ended"}, {**ref, "needs": "ended"}]
+    assert ref == {"stage": first["key"], "step": step}  # the stored document is never changed
+    late = {"due": "P1D", "on_breach": {"after": "P1D", "do": "end_stage"}}  # issue 516
+    first["tasks"][0]["sla"] = late
+    ruled = migrate_module.upgrade(minimal)["flows"][0]["stages"][1]
+    assert ruled["after"] == [{"stage": first["key"], "needs": "ended"}]

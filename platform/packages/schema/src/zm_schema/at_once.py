@@ -8,12 +8,14 @@ from typing import Any
 
 from zm_schema.errors import Error, join
 from zm_schema.models import (
+    Broadcast,
     Decision,
     Flow,
     IntegrationStep,
     OpensStage,
     Parallel,
     Stage,
+    StepRef,
     SubflowUse,
     Task,
     WaitStep,
@@ -69,8 +71,9 @@ class _Pairs:
                 for a in (x for g in groups[:i] for x in g):
                     self.clash(a, b)
 
-    def stage(self, st: Stage, p: str) -> list[Step]:
-        """The stage's steps, those beside each other in it compared."""
+    def stage(self, st: Stage, p: str, sent: Sequence[Step] = ()) -> list[Step]:
+        """The stage's steps, those beside each other in it compared; `sent`, the
+        broadcasts that open in it, are beside everything there."""
         root = join(p, "tasks")
         items = list(stage_items(st.tasks, root, Place((root,))))
         for item, path, _ in items:
@@ -81,17 +84,28 @@ class _Pairs:
             else:
                 continue
             self.cross([[s for s in items if s[1].startswith((f"{x}.", f"{x}["))] for x in parts])
-        added = [[w] for w in watch_steps(st, p)]
+        added = [[w] for w in (*watch_steps(st, p), *sent)]
         self.cross([items, *added])
         return [*items, *(w for one in added for w in one)]
 
-    def stages(self, entries: Sequence[Stage | SubflowUse], p: str, early: set[str]) -> list[Step]:
+    def stages(
+        self,
+        entries: Sequence[Stage | SubflowUse],
+        p: str,
+        early: set[str],
+        broadcasts: Sequence[Broadcast] = (),
+    ) -> list[Step]:
         """The steps of all `entries`, those of stages that run beside each other compared."""
+        sent = [
+            (b, (b.step, join(p, "broadcasts", i, "step"), Place(())))
+            for i, b in enumerate(broadcasts)
+        ]
         own = {s.key: s for s in entries}
         steps: dict[str, list[Step]] = {}
         for i, s in enumerate(entries):
             if isinstance(s, Stage):
-                steps[s.key] = self.stage(s, join(p, "stages", i))
+                here = [step for b, step in sent if s.key in b.stages]
+                steps[s.key] = self.stage(s, join(p, "stages", i), here)
             else:
                 sub = self.doc.subflows.get(s.use)
                 steps[s.key] = (
@@ -125,7 +139,7 @@ class _Pairs:
                 before = after_key(a)
                 todo.append(before)
                 there = steps.get(before, [])
-                if isinstance(a, str):
+                if not isinstance(a, StepRef):
                     yield from ((before, path) for _, path, _ in there)
                     continue
                 for ref in (s for s in there if getattr(s[0], "id", None) == a.step):
@@ -142,12 +156,7 @@ def shared_fields(doc: WorkflowV1) -> list[Error]:
     pairs = _Pairs(doc)
     for fi, flow in enumerate(doc.flows):
         p = join("flows", fi)
-        pairs.stages(flow.stages, p, _early(flow))
-        for bi, b in enumerate(flow.broadcasts):
-            sent = (b.step, join(p, "broadcasts", bi, "step"), Place(()))
-            for si, st in enumerate(flow.stages):
-                if isinstance(st, Stage) and st.key in b.stages:
-                    pairs.cross([pairs.stage(st, join(p, "stages", si)), [sent]])
+        pairs.stages(flow.stages, p, _early(flow), flow.broadcasts)
     return [Error(path, message) for (path, _), message in sorted(pairs.found.items())]
 
 
