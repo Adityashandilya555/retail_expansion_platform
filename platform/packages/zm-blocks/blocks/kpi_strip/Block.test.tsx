@@ -2,8 +2,8 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
-import type { AppUi, UiPage } from "../../src";
-import { problem, sampleCases, sampleUi } from "../../src/test";
+import type { UiPage } from "../../src";
+import { legalIn5Days, problem, sampleCases } from "../../src/test";
 import { drawPage, location } from "../../src/test/render";
 
 /** Legal's page: the strip over a case table (`stages` scopes the table, a picked tile too). */
@@ -83,10 +83,6 @@ function everyKindCases() {
   };
   return [...sampleCases, done, parallel];
 }
-const legalSla5: AppUi = {
-  ...sampleUi,
-  flows: sampleUi.flows.map((f) => ({ ...f, stages: f.stages.map((s) => (s.key === "legal" ? { ...s, sla_days: 5 } : s)) })),
-};
 const KIND_GROUPS = [
   [{ kind: "open_cases" }, { kind: "awaiting_me" }, { kind: "overdue" }, { kind: "done" }],
   [{ kind: "in_stage", stage: "legal" }, { kind: "overdue", stage: "legal" }, { kind: "done", stage: "legal" }, { kind: "awaiting_me", stage: "legal" }],
@@ -98,9 +94,9 @@ test.each([
   [0, "a table scoped to Legal", ["legal"]],
   [1, "a table scoped to Legal", ["legal"]],
 ] as const)("tiles %i over %s: each tile's count is the rows it shows once picked", async (group, _, stages) => {
-  vi.useFakeTimers({ now: new Date("2026-10-26T09:00:01Z"), toFake: ["Date"] }); // Legal runs 6 days, SLA 5
+  vi.useFakeTimers({ now: new Date("2026-10-26T09:00:01Z"), toFake: ["Date"] }); // Legal runs 6 days, target 5
   const tiles = KIND_GROUPS[group] ?? [];
-  drawPage(legalPage(tiles, stages ? { stages } : {}), { path: "/app/legal", routes: { "GET /app/cases": everyKindCases }, ui: legalSla5 });
+  drawPage(legalPage(tiles, stages ? { stages } : {}), { path: "/app/legal", routes: { "GET /app/cases": () => legalIn5Days(everyKindCases()) } });
   await waitFor(() => expect(codes().length).toBeGreaterThan(0));
   const user = userEvent.setup();
   for (const button of screen.getAllByRole("button", { pressed: false })) {
@@ -127,15 +123,11 @@ test("a tile and the table's stage chips replace each other in the URL", async (
   expect(codes()).toEqual(["MX-0002"]);
 });
 
-test("sla_days 5 on Legal: a case 6 days in Legal counts as overdue", async () => {
+test("a target of 5 days on Legal: a case 6 days in Legal counts as overdue", async () => {
   vi.useFakeTimers({ now: new Date("2026-10-26T09:00:01Z"), toFake: ["Date"] }); // 6 days after the fixtures' stage start
-  const ui: AppUi = {
-    ...sampleUi,
-    flows: sampleUi.flows.map((f) => ({ ...f, stages: f.stages.map((s) => (s.key === "legal" ? { ...s, sla_days: 5 } : s)) })),
-  };
-  drawPage(legalPage([{ kind: "overdue" }, { kind: "overdue", stage: "design" }]), { path: "/app/legal", routes, ui });
+  drawPage(legalPage([{ kind: "overdue" }, { kind: "overdue", stage: "design" }]), { path: "/app/legal", routes: { "GET /app/cases": () => legalIn5Days(sampleCases) } });
   await shows("1", /^Overdue(?! in)/);
-  expect(tile(/^Overdue in Design/).textContent).toContain("0"); // Design has no SLA
+  expect(tile(/^Overdue in Design/).textContent).toContain("0"); // Design has no target
   await userEvent.setup().click(tile(/^Overdue(?! in)/));
   expect(codes()).toEqual(["MX-0001"]);
 });

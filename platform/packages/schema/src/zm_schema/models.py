@@ -1625,6 +1625,9 @@ class Stage(_Model):
     """Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none."""
     sla_days: Annotated[int, Field(ge=1)] | None = None
     """Days a case may spend in this stage; longer shows it as overdue (S2-29)."""
+    sla_count: Literal["calendar", "working"] = "calendar"
+    """Issue 520: what `sla_days` counts, as a step's `sla.count`: every day, or the client's
+    working days (`org.calendar`, holidays skipped)."""
     run_if: Condition | None = None
     """The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its
     successors go on, unless `if_not_met` says to wait or to reject the case. It reads what the

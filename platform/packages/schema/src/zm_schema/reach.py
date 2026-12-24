@@ -15,13 +15,15 @@ import math
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from graphlib import TopologicalSorter
 from typing import Any
 
 from zm_schema.conditions import LIST, NUMBER, TEXT, evaluate, fields_of, leaves
-from zm_schema.errors import join
+from zm_schema.errors import Error, join
 from zm_schema.groups import group_id
 from zm_schema.models import (
     AnyTrigger,
+    Calendar,
     Condition,
     CountCondition,
     Decision,
@@ -42,6 +44,7 @@ from zm_schema.models import (
     RejectTo,
     RuleOutputRule,
     RuleStep,
+    Sla,
     Stage,
     StageRule,
     StartCaseStep,
@@ -57,7 +60,7 @@ from zm_schema.models import (
     after_triggers,
 )
 from zm_schema.rules import default_row
-from zm_schema.semantics import breaches, skips_unruled, sure_steps
+from zm_schema.semantics import breaches, duration_seconds, skips_unruled, sure_steps
 
 TRIES = 4000
 """At most this many sets of sample values are tried for a rule; past it, it may hold."""
@@ -128,6 +131,75 @@ def fallible(wf: WorkflowV1) -> Callable[[Stage | SubflowUse, Trigger], bool]:
             return True
 
     return fails
+
+
+DAY = 86_400
+
+
+def tight_targets(wf: WorkflowV1) -> list[Error]:
+    """Issue 520: the stages whose steps' deadlines, on the longest way through, take longer than
+    the stage's own target: a case shows as overdue there while every step is on time. Advice, not
+    an error."""
+    week = 7 - len(set(wf.org.calendar.weekly_off if wf.org.calendar else Calendar().weekly_off))
+    sets = _Sets(wf)
+
+    def length(sla: Sla | None) -> float:
+        """The deadline in calendar days, a working day being its share of a week."""
+        if sla is None or not isinstance(sla.due, str):
+            return 0
+        days, rest = divmod(duration_seconds(sla.due), DAY)
+        return days * (7 / week if sla.count == "working" else 1) + rest / DAY
+
+    def takes(graph: _Graph, n: Node) -> float:
+        it = graph.steps.get(n[1]) if len(n) > 1 else None
+        if isinstance(it, WaitStep) and it.wait.after is not None:
+            return duration_seconds(it.wait.after) / DAY
+        if not isinstance(it, Task) or n[0] not in ("do", "appr"):
+            return 0
+        if n[0] == "do" or it.approval is None:
+            return length(it.sla)
+        return sum(length(it.approval.sla_of(x)) for x in it.approval.chain)
+
+    out: list[Error] = []
+    units = [(join("flows", i), f.stages) for i, f in enumerate(wf.flows)]
+    units += [(join("subflows", k), s.stages) for k, s in wf.subflows.items()]
+    for at, stages in units:
+        for si, s in enumerate(stages):
+            if not isinstance(s, Stage) or s.sla_days is None or not s.tasks:
+                continue
+            graph = _Graph(s.tasks, [], sets)
+            one = 7 / week if s.sla_count == "working" else 1
+            longest = _longest(graph, lambda n, g=graph: takes(g, n)) / one
+            if longest > s.sla_days + 1e-6:
+                kind = "working days" if s.sla_count == "working" else "days"
+                message = (
+                    f"the deadlines of its steps add up to {math.ceil(longest * 10 - 1e-6) / 10:g}"
+                    f" {kind}, more than the {s.sla_days} the stage may take: a case shows as"
+                    " overdue here while every step is on time (raise the target or shorten a step)"
+                )
+                out.append(Error(join(at, "stages", si, "sla_days"), message))
+    return out
+
+
+def _longest(graph: _Graph, takes: Callable[[Node], float]) -> float:
+    """The longest way through a stage, each step once: no way back to an earlier one is followed.
+    shortcut: rules aren't read, so two steps no case does both of count as both."""
+    place = {step: i for i, step in enumerate(graph.steps)}
+
+    def back(a: Node, b: Node) -> bool:
+        if len(a) < 2 or len(b) < 2 or b[0] not in ("in", "do") or not {a[1], b[1]} <= {*place}:
+            return False
+        return a[0] != "in" if a[1] == b[1] else place[b[1]] < place[a[1]]
+
+    before: dict[Node, set[Node]] = {}
+    for a in graph.reach(pruned=False):
+        for b, _ in graph.edges.get(a, []):
+            if not back(a, b):
+                before.setdefault(b, set()).add(a)
+    best: dict[Node, float] = {}
+    for n in TopologicalSorter(before).static_order():
+        best[n] = takes(n) + max((best[p] for p in before.get(n, ())), default=0)
+    return max(best.values(), default=0)
 
 
 # --- a stage's steps as a graph -------------------------------------------------------------------

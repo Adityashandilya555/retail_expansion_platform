@@ -5858,6 +5858,15 @@
           "default": null,
           "description": "Days a case may spend in this stage; longer shows it as overdue (S2-29)."
         },
+        "sla_count": {
+          "default": "calendar",
+          "description": "Issue 520: what `sla_days` counts, as a step's `sla.count`: every day, or the client's\nworking days (`org.calendar`, holidays skipped).",
+          "enum": [
+            "calendar",
+            "working"
+          ],
+          "type": "string"
+        },
         "run_if": {
           "anyOf": [
             {

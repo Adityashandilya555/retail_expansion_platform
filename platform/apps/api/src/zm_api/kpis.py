@@ -37,9 +37,10 @@ from typing import Any, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import pauses, tasks
+from zm_api import pauses, tasks, workdays
 from zm_api.pauses import Pause, paused
 from zm_schema import audience
+from zm_schema.models import Calendar
 
 Unit = Literal["count", "days"]
 DAY = 86_400.0
@@ -95,6 +96,10 @@ class Facts:
     """When a case stood still while it ran: in no duration, and never overdue for it."""
     deleted: Sequence["Counted"] = ()
     """What is kept of cases deleted for good (issue 556): in `count` only, over every case."""
+    days_off: workdays.Holidays = field(default_factory=list)
+    """The client's holidays, which a stage target on working days skips (issue 520)."""
+    regions: Mapping[str, str] = field(default_factory=dict)
+    """Case -> its region, whose own holidays it skips too."""
 
     def kept(self, workflow: Mapping[str, Any]) -> "Facts":
         """Without the archived cases of the flows whose KPIs leave them out
@@ -112,10 +117,11 @@ class Facts:
 
     def only(self, codes: Collection[str]) -> "Facts":
         """The facts of these cases only: a restricted scope's. A deleted case is nobody's."""
-        return Facts(
-            [c for c in self.cases if c.case in codes],
-            [r for r in self.runs if r.case in codes],
-            self.pauses,
+        return replace(
+            self,
+            cases=[c for c in self.cases if c.case in codes],
+            runs=[r for r in self.runs if r.case in codes],
+            deleted=(),
         )
 
 
@@ -238,13 +244,22 @@ class _Index:
     """(case, stage) → when the stage first started (skips aside)."""
     pauses: Mapping[str, Sequence[Pause]] = field(default_factory=dict)
     deleted: Sequence[Counted] = ()
+    regions: Mapping[str, str] = field(default_factory=dict)
+    calendars: Mapping[str | None, workdays.WorkCalendar] = field(default_factory=dict)
+    """Region -> its working days; None: the client's."""
+
+    def late(self, r: Run, stage: Mapping[str, Any], at: datetime) -> bool:
+        """Whether the run was past its stage's target at `at` (issue 520)."""
+        cal = self.calendars[self.regions.get(r.case)]
+        due = workdays.stage_due(r.started_at, stage, cal, self.pauses.get(r.case, ()), at)
+        return due is not None and at > due
 
     def ran(self, case: str, start: datetime, end: datetime) -> timedelta:
         """`start`..`end` without the time the case stood still."""
         return end - start - paused(self.pauses.get(case, ()), start, end)
 
     @classmethod
-    def of(cls, facts: Facts, flow: str | None) -> "_Index":
+    def of(cls, facts: Facts, flow: str | None, calendar: Calendar | None = None) -> "_Index":
         cases = [c for c in facts.cases if flow in (None, c.flow)]
         runs = [r for r in facts.runs if flow in (None, r.flow)]
         reached: dict[tuple[str, str], datetime] = {}
@@ -256,7 +271,11 @@ class _Index:
             if r.end_state != "skipped":
                 began[k] = min(began.get(k, r.started_at), r.started_at)
         deleted = [d for d in facts.deleted if flow in (None, d.flow)]
-        return cls(cases, runs, reached, began, facts.pauses, deleted)
+        calendars = {
+            region: workdays.WorkCalendar.of(calendar, facts.days_off, region)
+            for region in {None, *facts.regions.values()}
+        }
+        return cls(cases, runs, reached, began, facts.pauses, deleted, facts.regions, calendars)
 
 
 def _open_at(c: CaseSpan, t: datetime, pauses: Iterable[Pause] = ()) -> bool:
@@ -274,7 +293,7 @@ def measure(
     ix: _Index,
     lo: datetime,
     hi: datetime,
-    sla: Mapping[str, int],
+    sla: Mapping[str, Mapping[str, Any]],
     stage: str | None = None,
     known: Collection[str] = (),
 ) -> float:
@@ -312,14 +331,15 @@ def measure(
     if kind == "open":
         return len(running)
     # overdue: a running case with a stage run open at `hi` for longer than the stage's sla_days
+    # (`sla`: the stages that have some)
     late = {
         r.case
         for r in ix.runs
         if r.case in running
         and r.stage in sla
         and r.end_state != "skipped"
-        and ix.ran(r.case, r.started_at, hi) > timedelta(days=sla[r.stage])
         and (r.ended_at is None or r.ended_at >= hi)
+        and ix.late(r, sla[r.stage], hi)
     }
     return len(late)
 
@@ -351,8 +371,8 @@ def compute(
     for k in kpis:
         stages = stage_list(workflow, k.get("flow"))
         known = {s["key"] for s in stages}
-        sla = {s["key"]: s["sla_days"] for s in stages if s.get("sla_days")}
-        ix = _Index.of(facts, k.get("flow"))
+        sla = {s["key"]: s for s in stages if s.get("sla_days")}
+        ix = _Index.of(facts, k.get("flow"), workdays.calendar_of(workflow))
         value = measure(k, ix, start, now, sla, known=known)
         previous = (
             measure(k, ix, w.before, w.before_end, sla, known=known)
@@ -468,12 +488,12 @@ def visible(
 # --- facts from the client's database ------------------------------------------------------------
 
 
-async def load_facts(conn: AsyncConnection) -> Facts:
+async def load_facts(conn: AsyncConnection, region_field: str | None = None) -> Facts:
     """Every stage run and case of the client, by case code, from the versioned warehouse
     functions, all as of one moment: a case whose deletion begins between two reads would else count
     twice, here and in `deleted_counts`. `conn` has read nothing yet. shortcut: all of them (`since`
     -infinity): a pilot's few hundred cases are a few thousand rows, read once per client per
-    CACHE_SECONDS (`facts`)."""
+    CACHE_SECONDS (`facts`). `region_field`: `org.calendar`'s, the one value read."""
     await conn.execute(text("set transaction isolation level repeatable read"))
     runs = (
         await conn.execute(
@@ -494,11 +514,21 @@ async def load_facts(conn: AsyncConnection) -> Facts:
         )
     ).all()
     kept = await conn.execute(text("select flow_key, stage, at, n from app.deleted_counts"))
+    regions = await conn.execute(
+        text(
+            "select distinct on (v.case_id) c.code, v.value from app.case_values v"
+            " join app.cases c on c.id = v.case_id where v.field = :f and c.deleting_at is null"
+            " order by v.case_id, v.at desc, v.id desc"
+        ),
+        {"f": region_field},
+    )
     return Facts(
         deleted=[Counted(r[0], r[1], r[2], r[3]) for r in kept],
         cases=[CaseSpan(r[0], r[1], r[2], r[3], r[4]) for r in spans],
         runs=[Run(r[0], r[1], r[2], r[3], r[4], r[5]) for r in runs],
         pauses=await pauses.by_code(conn),
+        days_off=await workdays.holidays(conn),
+        regions={code: region for code, region in regions if isinstance(region, str)},
     )
 
 

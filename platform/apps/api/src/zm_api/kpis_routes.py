@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 from fastapi import Query
 from pydantic import BaseModel, ConfigDict
 
-from zm_api import cases, kpis, preview, releases, scope, tasks
+from zm_api import cases, kpis, preview, releases, scope, tasks, workdays
 from zm_api.context import ClientContext, ClientCtx, Preview, Viewer, client_router
 from zm_api.errors import FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_schema.locale import timezone_of
@@ -201,7 +201,7 @@ async def get_kpis(
 
     async def load() -> kpis.Facts:
         async with ctx.db.connect() as conn:
-            return await kpis.load_facts(conn)
+            return await kpis.load_facts(conn, workdays.calendar_of(wf).region_field)
 
     # the client's facts, unscoped, are all that is kept: each user's cut is made here
     every = (await kpis.facts(ctx.client.slug, load)).kept(wf)

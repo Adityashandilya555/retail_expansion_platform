@@ -1151,7 +1151,8 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
         head = f"Stage {st['name']} ({names.get(st['department'], st['department'])})"
         head += "" if after else ", from the start"
         if st.get("sla_days"):
-            head += f", due in {st['sla_days']} days"
+            working = "working " if st.get("sla_count") == "working" else ""
+            head += f", due in {st['sla_days']} {working}days"
         if st.get("run_if"):
             how = st.get("if_not_met") if after else None  # issue 483
             other = (

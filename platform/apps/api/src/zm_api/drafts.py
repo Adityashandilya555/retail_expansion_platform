@@ -58,6 +58,7 @@ from zm_schema import (
 from zm_schema.errors import join
 from zm_schema.missing import MAY_BE_EMPTY, missing_values
 from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleStep
+from zm_schema.reach import tight_targets
 from zm_schema.semantics import (
     Place,
     page_warnings,
@@ -674,6 +675,7 @@ async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
     return _errors(
         watch_warnings(wf)
         + start_rule_warnings(wf)
+        + tight_targets(wf)
         + page_warnings(wf)
         + missing_values(wf)
         + gap_errors(wf)

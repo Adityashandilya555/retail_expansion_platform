@@ -154,6 +154,29 @@ def test_overdue_counts_cases_longer_in_an_open_stage_than_its_sla() -> None:
     assert compute("overdue_sites").value == 0  # no stage has an SLA in the template
 
 
+def test_a_target_in_working_days_skips_the_days_off_and_the_holidays_of_the_cases_region() -> None:
+    """Issue 520: one working day from a Saturday afternoon is Monday afternoon."""
+    wf = matrix_retail()
+    [stage] = [s for s in wf["flows"][0]["stages"] if s["key"] == "bd_loi"]
+    stage["sla_days"] = 1
+    began = at(2026, 12, 5)  # a Saturday, 14:30 in India
+    one = Facts(
+        [CaseSpan("k", "store_launch", began, None)], [run("k", "bd_loi", began, None, None)]
+    )
+    assert overdue(wf, one, began + 0.9 * DAY) == 0
+    assert overdue(wf, one, began + 1.5 * DAY) == 1
+    stage["sla_count"] = "working"
+    assert overdue(wf, one, began + 1.5 * DAY) == 0
+    assert overdue(wf, one, began + 2.5 * DAY) == 1
+    monday_off = replace(one, days_off=[(date(2026, 12, 7), "ka")])
+    assert overdue(wf, monday_off, began + 2.5 * DAY) == 1  # another region's holiday
+    assert overdue(wf, replace(monday_off, regions={"k": "ka"}), began + 2.5 * DAY) == 0
+
+
+def overdue(wf: dict[str, Any], found: Facts, now: datetime) -> float:
+    return kpis.compute(wf, [kpi("overdue_sites", wf)], found, now)[0].value
+
+
 def test_days_per_stage_and_overdue_leave_out_the_time_on_hold() -> None:
     """Issue 521: h, open in bd_loi since Oct 1, was on hold for 40 of its 67 days."""
     wf = matrix_retail()
@@ -271,7 +294,7 @@ def loaded(monkeypatch: pytest.MonkeyPatch, vault: dict[str, Any]) -> list[int]:
     reads: list[int] = []
     vault["own"] = set()
 
-    async def load(_conn: Any) -> Facts:
+    async def load(_conn: Any, _region: Any = None) -> Facts:
         reads.append(1)
         return facts()
 
@@ -356,7 +379,7 @@ def asked(api: TestClient, query: str) -> Any:  # noqa: F811
 def legal_runs(monkeypatch: pytest.MonkeyPatch, loaded: list[int]) -> None:
     """facts(), with a, c and g having reached Legal (a stage of the Legal department)."""
 
-    async def load(_conn: Any) -> Facts:
+    async def load(_conn: Any, _region: Any = None) -> Facts:
         loaded.append(1)
         found = facts()
         legal = [run(c, "legal", at(2026, 5, 1), at(2026, 5, 3)) for c in ("a", "c", "g")]

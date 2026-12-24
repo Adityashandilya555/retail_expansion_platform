@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from zm_schema import coverage
+from zm_schema import WorkflowV1, coverage
 from zm_schema.paths import Run, paths, taken
 
 BLANK = Path(__file__).resolve().parents[2] / "templates" / "blank" / "workflow.json"
@@ -451,3 +451,54 @@ def test_a_draft_with_none_of_these_keeps_the_ids_it_had() -> None:
     assert set(ids(d)) - set(ids(d, "send_back")) == {
         "flow:main:normal", "lane:main:s:p:0", "lane:main:s:p:1", "reject:t:reject_case",
     }  # fmt: skip
+
+
+# --- issue 520: a stage's target against its steps' deadlines -------------------------------------
+
+
+def due(days: str, count: str = "working") -> dict[str, Any]:
+    return {"due": days, "count": count}
+
+
+def tight(d: dict[str, Any]) -> list[tuple[str, str]]:
+    from zm_schema import validate
+    from zm_schema.reach import tight_targets
+
+    assert validate(d) == [], "the test's draft must be a valid one"
+    found = tight_targets(WorkflowV1.model_validate(d))
+    return [(e.path, e.message.split("add up to ")[1].split(":")[0]) for e in found]
+
+
+def test_steps_of_3_and_4_working_days_in_a_row_are_too_long_for_a_5_day_target() -> None:
+    steps = [task("a", sla=due("P3D")), task("b", sla=due("P4D"))]
+    d = doc(stage("s", *steps, sla_days=5, sla_count="working"))
+    assert tight(d) == [
+        ("flows[0].stages[0].sla_days", "7 working days, more than the 5 the stage may take")
+    ]
+    # a calendar target: 7 working days of a week with a Sunday off take 8.2 days
+    calendar = stage("s", *steps, sla_days=8)
+    assert [m.split(",")[0] for _, m in tight(doc(calendar))] == ["8.2 days"]
+    assert tight(doc(calendar | {"sla_days": 9})) == []
+    assert tight(doc(stage("s", *steps, sla_days=7, sla_count="working"))) == []
+    assert tight(doc(stage("s", *steps))) == []  # no target
+
+
+def test_only_the_longest_way_through_a_stage_counts_and_no_way_back() -> None:
+    lanes = {"key": "both", "lanes": [[task("a", sla=due("P3D"))], [task("b", sla=due("P4D"))]]}
+    assert tight(doc(stage("s", lanes, sla_days=4, sla_count="working"))) == []
+    chain = [
+        {"approver": {"department": "ops", "level": 2}},
+        {"approver": {"department": "ops", "level": 3}, "sla": due("P2D", "calendar")},
+    ]
+    back = task(
+        "z",
+        sla=due("P1D", "calendar"),
+        approval={"chain": chain, "sla": due("PT12H", "calendar"), "send_back_to": "a"},
+    )
+    # `yes` jumps past `long`; z is a day, its approvals half a day and two, and it may go back to a
+    outcomes = [{"id": "yes", "label": "Yes", "to": "z"}, {"id": "no", "label": "No", "to": "@end"}]
+    first = task("a", sla=due("P1D", "calendar"), outcomes=outcomes)
+    wait = {"id": "w", "name": "Wait", "wait": {"after": "P1D"}}
+    jump = stage("s", first, task("long", sla=due("P9D")), back, wait, sla_days=5)
+    assert [m.split(",")[0] for _, m in tight(doc(jump))] == ["5.5 days"]
+    assert tight(doc(jump | {"sla_days": 6})) == []

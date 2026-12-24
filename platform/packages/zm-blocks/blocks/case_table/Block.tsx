@@ -142,9 +142,9 @@ export function CaseTable({ props, ui }: BlockProps) {
   const unseen = (key: string) => all.length > 0 && all.every((c) => isHidden(c, key));
   // issue 552: a page made before the Rejected tab shows its rejected cases under Closed
   const closedToo = !tabs.some((t) => t.kind === "rejected");
-  const inOne = (t: Tab, c: CaseRow) => inTile(t, c, flow) || (closedToo && t.kind === "closed" && inTile({ ...t, kind: "rejected" }, c, flow));
+  const inOne = (t: Tab, c: CaseRow) => inTile(t, c) || (closedToo && t.kind === "closed" && inTile({ ...t, kind: "rejected" }, c));
   const inTab = scoped.filter((c) => !tab || inOne(tab, c));
-  const inView = tile ? scoped.filter((c) => inTile(tile, c, flow)) : inTab;
+  const inView = tile ? scoped.filter((c) => inTile(tile, c)) : inTab;
   // stage counts are the tab's, even under a picked tile: picking a stage clears the tile and shows them.
   // A case counts under every stage it is open in (parallel lanes), so they can add up past the tab's.
   const held = new Map<string, number>();
@@ -240,12 +240,12 @@ export function CaseTable({ props, ui }: BlockProps) {
 
   /** Whole days in the stage the case is overdue in, else in its current stage. */
   const daysIn = (c: CaseRow): number | null => {
-    const s = ageStage(c, flow);
+    const s = ageStage(c);
     return s?.started_at ? daysSince(s.started_at, s.paused_seconds) : null;
   };
   /** "+ 10 paused" under the days: what they leave out (issue 521). */
   const onHold = (c: CaseRow) => {
-    const days = Math.floor((ageStage(c, flow)?.paused_seconds ?? 0) / 86_400);
+    const days = Math.floor((ageStage(c)?.paused_seconds ?? 0) / 86_400);
     return days > 0 && <Text size="xs" c="dimmed">{`+ ${days} paused`}</Text>;
   };
   const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c)?.key);

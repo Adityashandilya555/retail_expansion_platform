@@ -48,6 +48,9 @@ class StageOut(_Model):
     paused_seconds: int = 0
     """How long the case stood still since the stage started, archived (issue 555) or on a hold that
     pauses its clock (issue 521): leave it out of the days in the stage."""
+    due_at: datetime | None = None
+    """When an open stage is overdue (issue 520): its `sla_days` after it started, on the client's
+    working days if it counts those, later by the time the case stood still. Null without one."""
     triggers: list[TriggerOut] | None = None
     """What the stage waits for, each `met`, `open` or `failed` (issue 549): only on the page of an
     open case; null in a list."""
