@@ -5774,7 +5774,7 @@
             }
           ],
           "default": null,
-          "description": "What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was\nskipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is\nover or its trigger met; the stages after it follow their own triggers. `start`: it starts\nanyway. `wait`: it waits, on Needs attention, until someone starts it or the trigger is met\nafter all. `{reason, sets_status}`: the case is rejected. Required when a trigger can fail."
+          "description": "What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was\nskipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is\nover or its trigger met; the stages after it follow their own triggers. `start`: it starts\nanyway. `wait`: it waits, on Needs attention, until someone starts it or the trigger is met\nafter all. `{reason, sets_status}`: the case is rejected. Required when a trigger can fail.\nA `run_if` that doesn't hold once the triggers are met counts as not met too (issue 483); only\nwith `start` it skips the stage, as without an `if_not_met`."
         },
         "tasks": {
           "description": "Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none.",
@@ -5868,7 +5868,7 @@
             }
           ],
           "default": null,
-          "description": "The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its\nsuccessors go on. Null: always."
+          "description": "The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its\nsuccessors go on, unless `if_not_met` says to wait or to reject the case. It reads what the\nsteps in `after` filled and decided. Null: always."
         },
         "sets_status": {
           "anyOf": [
@@ -6459,6 +6459,14 @@
         "show": {
           "default": [],
           "description": "Read-only fields from earlier steps shown on this task.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "show_unfilled": {
+          "default": [],
+          "description": "Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage\nstill running beside (issue 483): each reads \"Not filled yet\" until it is. Without this,\n`show` takes only fields filled before.",
           "items": {
             "type": "string"
           },

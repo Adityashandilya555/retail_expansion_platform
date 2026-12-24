@@ -523,6 +523,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                 const type = caseData?.[k]?.type;
                 const unit = caseData?.[k]?.unit;
                 const file = isDocument(value) && files?.versions;
+                const late = value == null && caseData?.[k] && schema["x-zm-show-unfilled"]?.includes(k); // issue 483
                 return (
                   // a document takes the whole row, so its preview is readable
                   <div key={k} style={file ? { gridColumn: "1 / -1" } : undefined}>
@@ -530,7 +531,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                       {label}
                     </Text>
                     <Box component="dd" m={0}>
-                      <Text size="sm">{typedText(type ? { "x-zm-type": type, "x-zm-unit": unit } : undefined, value) ?? display(value)}</Text>
+                      <Text size="sm">{late ? "Not filled yet" : typedText(type ? { "x-zm-type": type, "x-zm-unit": unit } : undefined, value) ?? display(value)}</Text>
                       {file && <FileVersions name={k} label={label} files={files} />}
                     </Box>
                   </div>
