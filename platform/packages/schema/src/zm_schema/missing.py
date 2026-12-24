@@ -11,14 +11,17 @@ what it says it fills."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from functools import cached_property, lru_cache
 from typing import Any
 
+from pydantic import BaseModel
+
 from zm_schema import formula
-from zm_schema.conditions import NUMBER, TEXT, evaluate, fields_of, leaves
+from zm_schema.conditions import NUMBER, TEXT, FieldLeaf, evaluate, fields_of, leaves
 from zm_schema.errors import Error, join
 from zm_schema.models import (
     AllOf,
@@ -60,6 +63,8 @@ from zm_schema.semantics import Place, ancestors, stage_items, stage_tasks
 MAY_BE_EMPTY = ", which may be empty"
 SHOWN = 2
 """At most this many ways are named in a message."""
+CAME_WITHOUT = "the case came in without it"
+"""The way of a field a case placed past its first stages doesn't hold (issue 530)."""
 ROUNDS = 50
 """A stage's jumps settle in a few rounds; past this many the last one is used."""
 
@@ -280,6 +285,9 @@ class _Check:
         self.won: dict[str, State] = {}
         """Each stage -> the case once it completed (issue 546)."""
         self.asked = _asked(doc.model_dump(by_alias=True, exclude_none=True))
+        self.nobody: dict[str, dict[str, None]] = {}
+        """`without_holder`: a field the case came without -> the names of the steps it leaves
+        with nobody, in order."""
         self._pairs: dict[tuple[Fact, Fact], bool] = {}
         self._facts: dict[tuple[int, bool], list[Fact]] = {}
 
@@ -376,7 +384,9 @@ class _Check:
                 why += f" (and {len(whys) - SHOWN} more)"
         self.found[path] = (f"{reader} '{key}'{MAY_BE_EMPTY}: {why}{fix}", strict)
 
-    def who(self, st: State, key: str, path: str, reader: str, fix: str) -> None:
+    def who(self, t: Task, st: State, key: str, path: str, reader: str, fix: str) -> None:
+        if self.reporting and st.live and CAME_WITHOUT in st.ways.get(key, {}):
+            self.nobody.setdefault(key, {})[t.name] = None
         self._say(st, key, path, reader, f". {fix}", True)
 
     def rule(self, st: State, cond: Condition | None, path: str, name: str) -> None:
@@ -607,7 +617,7 @@ class _Check:
             if isinstance(t.performer, kind) and getattr(t.performer, "fallback", None) is None:
                 fix = "Fill it on every path, or give the performer a fallback (a level or a role)"
                 at = join(p, "performer", attr)
-                self.who(st, getattr(t.performer, attr), at, f"{name} is assigned from", fix)
+                self.who(t, st, getattr(t.performer, attr), at, f"{name} is assigned from", fix)
         if isinstance(t.priority, PriorityRule):
             at = join(p, "priority.when")
             self.rule(st, t.priority.when, at, f"the priority rule of {name}")
@@ -675,15 +685,15 @@ class _Check:
                 fix += (
                     ", or make it two approvals: this one `when` it is_set, a level's when it isn't"
                 )
-                self.who(here, a.from_field, join(at, "approver.from_field"),
+                self.who(t, here, a.from_field, join(at, "approver.from_field"),
                          f"{name} goes to the person in", fix)  # fmt: skip
             elif isinstance(a, ManagerApprover) and a.manager_of != "initiator":
                 if a.fallback is not None:
                     fix += " (its fallback is for a person with no manager)"
-                self.who(here, a.manager_of, join(at, "approver.manager_of"),
+                self.who(t, here, a.manager_of, join(at, "approver.manager_of"),
                          f"{name} goes to the manager of", fix)  # fmt: skip
             elif isinstance(a, RegionApprover):
-                self.who(here, a.region_from, join(at, "approver.region_from"),
+                self.who(t, here, a.region_from, join(at, "approver.region_from"),
                          f"{name} goes to the region in", fix)  # fmt: skip
             for to in [back] if isinstance(back, str) else back:
                 self.jump(here, to, "do", name, "sent back", run)
@@ -853,6 +863,63 @@ def check(doc: WorkflowV1) -> tuple[list[Error], list[Error]]:
     for path, (message, always) in c.found.items():
         (errors if always or strict else warnings).append(Error(path, message))
     return errors, warnings
+
+
+def _tests(node: Any) -> Iterator[FieldLeaf]:
+    """Every rule part on a field's value anywhere in a document."""
+    if isinstance(node, FieldLeaf):
+        yield node
+    elif isinstance(node, BaseModel):
+        yield from _tests([getattr(node, k) for k in type(node).model_fields])
+    elif isinstance(node, dict | list):
+        for x in node.values() if isinstance(node, dict) else node:
+            yield from _tests(x)
+
+
+class Placed:
+    """Cases of a flow that start past some of its stages (issue 530): imported and sample ones."""
+
+    def __init__(self, doc: WorkflowV1, flow_key: str) -> None:
+        self.doc = doc
+        self.flow = next(f for f in doc.flows if f.key == flow_key)
+        self._types = {k: f.type for k, f in doc.fields.items()}
+        self._rules = list({f.key: f for leaf in _tests(doc) for f in facts(leaf, True)}.values())
+        # what an empty field can change: who does a step, a list's items, a rule or a total
+        self._counts = {
+            k for k, t in self._types.items() if t in ("user", "select", "multi_select")
+        }
+        self._counts |= {k for f in self._rules for k in f.reads}
+        for f in doc.fields.values():
+            with suppress(formula.FormulaError):
+                self._counts |= set().union(*formula.references(formula.parse(f.formula or "0")))
+        self._found: dict[frozenset[Any], dict[str, list[str]]] = {}
+
+    def without_holder(
+        self, done: Collection[str], values: Mapping[str, Any]
+    ) -> dict[str, list[str]]:
+        """Each field the case doesn't hold that would leave a step still to come with nobody to do
+        or approve it -> those steps' names. `done`: the flow's stages behind the case. A step with
+        a fallback, one its values skip and a field a later form asks for in time aren't named."""
+        held = {k: v for k, v in values.items() if v not in (None, "", [])}
+        known = set()
+        for f in self._rules:
+            with suppress(TypeError, ValueError):  # a value of the wrong type says nothing
+                known.add(replace(f, holds=evaluate(f.cond, held, self._types)))
+            known |= {is_empty(k) for k in f.reads if k not in held}
+        lacks = self._counts - held.keys()
+        key = frozenset([("done", k) for k in done] + [("lacks", k) for k in lacks] + list(known))
+        if key not in self._found:  # rows alike to every rule are looked at once
+            self._found[key] = self._look(set(done), lacks, frozenset(known))
+        return self._found[key]
+
+    def _look(self, done: set[str], lacks: set[str], known: Facts) -> dict[str, list[str]]:
+        c = _Check(self.doc)
+        c.reporting, c.flow = True, self.flow.key
+        start = State({k: {CAME_WITHOUT: known} if k in lacks else {} for k in self._types}, known)
+        ahead = [s for s in self.flow.stages if s.key not in done]
+        at = join("flows", self.doc.flows.index(self.flow))
+        c.stages(ahead, at, start, self.flow.start_rules)
+        return {k: list(names) for k, names in c.nobody.items()}
 
 
 def missing_values(doc: WorkflowV1) -> list[Error]:
