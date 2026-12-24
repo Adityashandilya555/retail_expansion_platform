@@ -3137,3 +3137,35 @@ def test_a_missed_deadline_hands_the_step_to_the_next_level_only(rest, deploy) -
     assert rest.get(f"/task/{found['id']}").json()["assignee"] is None
     assert _links(rest, found["id"]) == {(None, "legal__L2")}
     assert "title_check" in _open_keys(rest, business_key)
+
+
+def test_each_approval_step_escalates_to_its_own_target(rest, deploy) -> None:
+    """Issue 519: Business admin -> Legal L3, a different time and target each; Legal has no level
+    above, so its `next_level` is the CFO."""
+    from .test_role_approver import own_deadlines
+
+    release = compile(doc(own_deadlines()), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "own-deadline-test")
+    business_key, _ = _clean_case(rest, release, [])
+    complete(rest, business_key, "bd_task")
+    late = {"bd_L2": 3, "role_business_admin": 1, "legal_L3": 5}
+    for key, days in late.items():
+        aid = f"bd_task__appr_{key}"
+        found = _step(rest, business_key, aid)
+        open_for = _at(found["due"]) - _at(found["created"])
+        assert abs(open_for - timedelta(days=days)) < timedelta(seconds=5), key
+        if key == "role_business_admin":
+            assert _links(rest, found["id"]) == {(None, "role__business_admin")}
+            run_timers(rest, aid, business_key, "timer-task-listener")
+            assert _links(rest, found["id"]) == {(None, "bd__L2")}
+        if key == "legal_L3":
+            assert _links(rest, found["id"]) == {(None, "legal__L3")}
+            jobs = rest.get("/job", params={"processInstanceId": found["processInstanceId"]}).json()
+            opened = _at(found["created"]) - timedelta(hours=1)  # whole days, a moment apart or not
+            assert sorted((_at(j["dueDate"]) - opened).days for j in jobs) == [7, 14]
+            run_timers(rest, aid, business_key, "timer-task-listener")
+            assert _links(rest, found["id"]) == {(None, "legal__L3"), (None, "role__cfo")}
+            run_timers(rest, aid, business_key, "timer-transition")  # its own breach: rejected
+            assert aid not in _open_keys(rest, business_key)
+            break
+        complete(rest, business_key, aid, **{f"{aid}_outcome": "approve"})

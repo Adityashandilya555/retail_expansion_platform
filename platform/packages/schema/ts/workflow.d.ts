@@ -1021,7 +1021,7 @@ export interface Approval {
    */
   on_reject?: ("reject_case" | "close_case" | "end_stage") | RejectTo;
   /**
-   * Applies to every approval step of the chain (#219).
+   * Applies to every approval step of the chain (#219) without an `sla` of its own.
    */
   sla?: Sla | null;
   sets_status?: ApprovalStatuses | null;
@@ -1062,6 +1062,11 @@ export interface ApprovalStep {
    * `at_least`: how many approvals are enough, at most `of`.
    */
   k?: number | null;
+  /**
+   * This step's own deadline settings (issue 519), instead of all of the approval's `sla`; unset:
+   * the approval's. An empty one: no deadline.
+   */
+  sla?: Sla | null;
 }
 export interface LevelApprover {
   department: string;
@@ -1124,12 +1129,6 @@ export interface RoleApprover {
    */
   role: string;
 }
-export interface RejectTo {
-  /**
-   * A task of the same stage: a reject sends the case back there to rework (#216).
-   */
-  to: string;
-}
 export interface Sla {
   /**
    * A duration from the task's creation, or a date field.
@@ -1188,6 +1187,11 @@ export interface Escalation {
    */
   to: "next_level" | "initiator" | "holders_manager" | "performer" | DeptLevel | RolePerformer | FieldPerformer;
   /**
+   * With `next_level` (issue 519): who it goes to from a step at its department's top level,
+   * which has no level above: a role, a level, or the holder's manager. Needed there.
+   */
+  top_level_to?: ("holders_manager" | DeptLevel | RolePerformer) | null;
+  /**
    * `add`: the target may also do the task. `reassign`: only the target may. `notify` (issue
    * 516): the target is told, once, and the step stays as it is.
    */
@@ -1242,6 +1246,12 @@ export interface Breach {
    * A key of the flow's `statuses`, set once this has happened; wins over the button's.
    */
   sets_status?: string | null;
+}
+export interface RejectTo {
+  /**
+   * A task of the same stage: a reject sends the case back there to rework (#216).
+   */
+  to: string;
 }
 /**
  * Each a key of the flow's `statuses` (#231).

@@ -46,6 +46,7 @@ from zm_api.errors import ApiError, Conflict, FieldError, Forbidden, NotFound, U
 from zm_api.operaton import OperatonClient, time_of
 from zm_compiler import process_key, withdraw_message
 from zm_compiler.compile import DORMANT
+from zm_schema import approvals as policy
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.semantics import duration_seconds
 
@@ -318,15 +319,15 @@ async def _workflow(conn: AsyncConnection, case: tasks.Case) -> dict[str, Any]:
     return found.scalar_one()
 
 
-def task_slas(workflow: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+def task_slas(workflow: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
     """Step id -> its SLA, approval steps too."""
-    out: dict[str, dict[str, Any]] = {}
+    out: dict[str, Mapping[str, Any]] = {}
     for flow in tasks.flat_flows(workflow):
         for stage in flow["stages"]:
             for t in tasks_in(stage_steps(stage)):
-                out[t["id"]] = t.get("sla") or {}
-                for step in approvals.step_ids(t):
-                    out[step] = t["approval"].get("sla") or {}
+                out[t["id"]] = policy.task_sla(workflow, t)
+                for i, step in enumerate(approvals.step_ids(t)):
+                    out[step] = policy.task_sla(workflow, t, i)
     return out
 
 

@@ -426,3 +426,15 @@ def test_a_roles_reach_and_a_deadlines_start_read_as_words(controlled: dict[str,
     assert any("may do to a case they see" in x for x in lines["people"])
     [line] = lines["deadlines"]
     assert "counted from when it was created" in line
+
+
+def test_an_approval_steps_own_deadline_reads_as_words(controlled: dict[str, Any]) -> None:
+    """Issue 519."""
+    new = copy.deepcopy(controlled)
+    task = new["flows"][0]["stages"][0]["tasks"][0]
+    task["approval"] = {"chain": [{"approver": {"department": "management", "level": 1}}]}
+    live = copy.deepcopy(new)
+    up = {"after": "P1D", "to": "next_level", "top_level_to": "holders_manager"}
+    task["approval"]["chain"][0]["sla"] = {"due": "P2D", "escalate": [up]}
+    lines = str(said(live, new))
+    assert "its own deadline: due 2 days" in lines

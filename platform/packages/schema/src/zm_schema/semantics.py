@@ -311,8 +311,29 @@ def breaches(step: object) -> list[tuple[str, Breach]]:
     if not isinstance(step, Task):
         return []
     found = [("sla.on_breach", step.sla)]
-    found += [("approval.sla.on_breach", step.approval.sla)] if step.approval else []
+    if step.approval is not None:
+        chain = step.approval.chain
+        if any(x.sla is None for x in chain):
+            found.append(("approval.sla.on_breach", step.approval.sla))
+        found += [(join("approval.chain", i, "sla.on_breach"), x.sla) for i, x in enumerate(chain)]
     return [(at, sla.on_breach) for at, sla in found if sla is not None and sla.on_breach]
+
+
+def sla_at(wf: WorkflowV1, sla: Sla | None, at: object) -> Sla | None:
+    """`sla` as the step of performer or approver `at` runs it (issue 519): at its department's
+    top level `next_level` is `top_level_to`."""
+    if sla is None or not isinstance(at, LevelPerformer | DeptLevel):
+        return sla
+    levels = {lv.n for d in wf.org.departments if d.key == at.department for lv in d.levels}
+    if at.level + 1 in levels:
+        return sla
+    escalate = [
+        e.model_copy(update={"to": e.top_level_to})
+        if e.to == "next_level" and e.top_level_to is not None
+        else e
+        for e in sla.escalate
+    ]
+    return sla.model_copy(update={"escalate": escalate})
 
 
 def _late_back(t: Task, where: str, b: Breach) -> list[str]:
@@ -1086,9 +1107,15 @@ def semantic_errors(
             err(path, f"'{key}' is not filled before this wait: collect it in an earlier step")
 
     def check_sla(
-        sla: Sla, path: str, task: Task, approval: Approval | None, before: set[str]
+        sla: Sla,
+        path: str,
+        task: Task,
+        approval: Approval | None,
+        before: set[str],
+        steps_of: Sequence[tuple[str, object]],
     ) -> None:
-        """#219: `approval` set: the SLA of the chain's steps; else the task's own."""
+        """#219: `approval` set: the SLA of steps of its chain; else the task's own. `steps_of`:
+        each step it is for, in words, with its performer or approver."""
         steps = [
             *((join("remind", i), r) for i, r in enumerate(sla.reminders)),
             *((join("escalate", i), e) for i, e in enumerate(sla.escalate)),
@@ -1133,6 +1160,17 @@ def semantic_errors(
                 )
         for ei, e in enumerate(sla.escalate):
             to, ep = e.to, join(path, "escalate", ei, "to")
+            if (top := e.top_level_to) is not None:  # issue 519
+                tp = join(path, "escalate", ei, "top_level_to")
+                if to != "next_level":
+                    err(tp, "only next_level takes top_level_to")
+                elif top == "holders_manager":
+                    if e.action == "reassign":
+                        err(tp, "holders_manager takes add or notify only")
+                elif isinstance(top, DeptLevel):
+                    check_dept_level(top, tp)
+                else:
+                    check_performer(top, tp)
             if (
                 e.action == "reassign"
                 and approval is None
@@ -1157,19 +1195,22 @@ def semantic_errors(
                     )
                 continue
             if to == "next_level":
-                links = (
-                    # only a fixed-level step has a level above it (not a relative or by-field one)
-                    [st.approver for st in approval.chain if isinstance(st.approver, DeptLevel)]
-                    if approval
-                    else [task.performer]
-                    if isinstance(task.performer, LevelPerformer)
-                    else []
-                )
-                if not links:
+                # only a fixed-level step has a level above it (not a relative or by-field one)
+                fixed = [
+                    (which, who)
+                    for which, who in steps_of
+                    if isinstance(who, LevelPerformer | DeptLevel)
+                ]
+                if not fixed:
                     err(ep, "next_level needs a task done by a department level")
-                for link in links:
-                    if link.level + 1 not in levels.get(link.department, set()):
-                        err(ep, f"department '{link.department}' has no level {link.level + 1}")
+                for which, who in fixed:
+                    if top is None and who.level + 1 not in levels.get(who.department, set()):
+                        err(
+                            ep,
+                            f"department '{who.department}' has no level {who.level + 1} above"
+                            f" {which}: say who it goes to in top_level_to (a role, a level or"
+                            " holders_manager)",
+                        )
             elif isinstance(to, DeptLevel):
                 check_dept_level(to, ep)
             else:
@@ -2326,9 +2367,21 @@ def semantic_errors(
             mine = form_fields.get(t.form, set()) if t.form else set()
             check_pick_regions(t.form, before | mine, mine)
             if t.sla is not None:
-                check_sla(t.sla, join(tp, "sla"), t, None, before)
-            if t.approval and t.approval.sla is not None:
-                check_sla(t.approval.sla, join(tp, "approval.sla"), t, t.approval, before)
+                who = [(f"step '{t.id}'", t.performer)]
+                check_sla(t.sla, join(tp, "sla"), t, None, before, who)
+            if t.approval is not None:
+                shared: list[tuple[str, object]] = []
+                for ci, step in enumerate(t.approval.chain):
+                    one = (f"approval {ci + 1} of step '{t.id}'", step.approver)
+                    if step.sla is None:
+                        shared.append(one)
+                    else:  # issue 519
+                        at = join(tp, "approval.chain", ci, "sla")
+                        check_sla(step.sla, at, t, t.approval, before, [one])
+                if t.approval.sla is not None and shared:
+                    check_sla(
+                        t.approval.sla, join(tp, "approval.sla"), t, t.approval, before, shared
+                    )
             if t.skip_if is not None:
                 check_rule(t.skip_if, join(tp, "skip_if"), before, decided)
             for ri, r in enumerate(t.route):

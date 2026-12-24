@@ -175,7 +175,10 @@ QUESTIONS: tuple[Question, ...] = (
     Question(
         "deadlines_late",
         "deadlines",
-        "When a step is late, who is reminded, who takes over and after how long?",
+        "When a step is late, who is reminded, who takes over and after how long? Does an approver"
+        " of a chain have a time of their own? Where the level above takes over: who does when the"
+        " step is with a department's highest level already (a role, a level, or the manager of"
+        " whoever has it)?",
         "Only the person who has it sees it is late.",
     ),
     Question(
@@ -651,9 +654,11 @@ def _fails(task: Task, leaving: Sequence[str]) -> str:
     said += [f"{b}{past}." for b in leaving]
     if not said:
         said.append("It can't fail: the case waits until it is done.")
-    late = approval.sla.on_breach if approval is not None and approval.sla else None
-    if late is not None and late.do in _LATE:
-        said.append(f"Not approved in time, it {_LATE[late.do]}.")
+    for where, late in breaches(task):
+        if where != "sla.on_breach" and late.do in _LATE:
+            own = re.search(r"chain\[(\d+)\]", where)  # issue 519: one approval's own deadline
+            which = f" by approval {int(own[1]) + 1}" if own else ""
+            said.append(f"Not approved in time{which}, it {_LATE[late.do]}.")
     return " ".join(said)
 
 
@@ -673,7 +678,7 @@ def _closing(task: Task) -> list[str]:
             mine = where == "sla.on_breach"
             ways.append(f"{'missing its deadline' if mine else 'an approval that comes too late'}"
                         f" {does_it}")  # fmt: skip
-    return ways
+    return list(dict.fromkeys(ways))
 
 
 def _all(words: list[str]) -> str:
