@@ -5133,6 +5133,7 @@ def test_test_condition_answers_each_leaf_and_refuses_what_cant_be_a_rule(
         "reason": "the total of Capex is more than 100: yes;"
         " the number of rows in Capex is at least 2: yes",
     }
+    assert tried({"field": "capex", "op": "is_set"}, capex=filled)["data"]["result"]  # issue 492
     unset = tried(total)
     assert unset["data"] == {
         "result": False,
@@ -5142,7 +5143,7 @@ def test_test_condition_answers_each_leaf_and_refuses_what_cant_be_a_rule(
         ({"field": "nope", "op": "is_set"}, {}, "No field 'nope'"),
         ({"field": "site_name", "op": "gt", "value": 1}, {}, "doesn't suit a text field"),
         ({"sum": "site_name", "op": "gt", "value": 1}, {}, "takes a line_items field"),
-        ({"field": "capex", "op": "is_set"}, {}, "use {sum} or {count}"),
+        ({"field": "capex", "op": "gt", "value": 1}, {}, "is_empty, or {sum} or {count}"),
         ({**total, "value": "a lot"}, {}, "ot a rule"),
         ({"legacy": "a > 1"}, {}, "legacy"),
         ({"field": "site_name", "op": "contains", "value": "x"}, {"site_name": 5}, "don't fit"),
