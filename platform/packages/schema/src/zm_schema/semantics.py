@@ -107,6 +107,7 @@ from zm_schema.models import (
     after_key,
     after_keys,
     after_places,
+    after_reopened,
     after_step,
     after_triggers,
     after_words,
@@ -1982,6 +1983,11 @@ def semantic_errors(
                     beside += group.any if isinstance(group, AnyTrigger) else []
                     check_step_ref(stage, a, beside, join(sp, "after", *at), dict(own), flow)
             check_after(stage, sp, keys, label, status_keys)
+            if not isinstance(flow, Flow):
+                for at, a in after_places(stage.after):
+                    if after_reopened(a):
+                        msg = "a repair can't move back inside a sub-flow: leave `if_reopened` out"
+                        err(join(sp, "after", *at, "if_reopened"), msg)
             if stage.sets_status is not None:
                 check_status(stage.sets_status.start, status_keys, join(sp, "sets_status.start"))
                 check_status(stage.sets_status.end, status_keys, join(sp, "sets_status.end"))

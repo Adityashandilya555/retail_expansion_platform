@@ -119,6 +119,35 @@ def _openable(view: tasks.TaskView, values: Mapping[str, Any]) -> dict[str, Any]
     return {k: v for k, v in out.items() if k not in gone}
 
 
+async def _unsent(
+    conn: AsyncConnection, user_id: UUID, view: tasks.TaskView, after: datetime | None
+) -> Any:
+    """The answers saved but never sent (issue 478) on this step's earlier task, which a repair
+    cancelled (issue 550): for whoever holds the step now, or saved them. Not inside a for-each:
+    a draft doesn't say which item it was for."""
+    if tasks.for_each_field(view.release.workflow, view.form_key) is not None:
+        return None
+    return (
+        await conn.execute(
+            text(
+                "select values, updated_at from app.step_drafts where case_id = :c"
+                " and task_def_key = :k and operaton_task_id <> :t"
+                " and (updated_by = :u or :holds)"
+                " and updated_at > coalesce(cast(:at as timestamptz), '-infinity')"
+                " order by updated_at desc limit 1"
+            ),
+            {
+                "c": view.case.id,
+                "k": view.form_key,
+                "t": view.task["id"],
+                "u": user_id,
+                "holds": view.task.get("assignee") == str(user_id),
+                "at": after,
+            },
+        )
+    ).first()
+
+
 async def _own_files(
     ctx: ClientContext, user_id: UUID, view: tasks.TaskView, values: dict[str, Any]
 ) -> dict[str, Any]:
@@ -156,9 +185,9 @@ async def _sent_back(conn: AsyncConnection, view: tasks.TaskView, after: datetim
     repairs = (
         await conn.execute(
             text(
-                "select r.stage, r.reason, r.by_kind, r.at, u.name from app.case_repairs r"
-                " left join app.users u on u.id = r.by_user"
-                " where r.case_id = :c and r.action in ('move', 'reopen') and r.at > :at"
+                "select r.action, r.stage, r.reason, r.by_kind, r.at, r.effects, u.name"
+                " from app.case_repairs r left join app.users u on u.id = r.by_user"
+                " where r.case_id = :c and r.action <> 'skip' and r.at > :at"
                 " order by r.at desc, r.id desc"
             ),
             {"c": view.case.id, "at": after},
@@ -173,8 +202,15 @@ async def _sent_back(conn: AsyncConnection, view: tasks.TaskView, after: datetim
     flow = tasks._flow(wf, view.case.flow)
     stages = [s["key"] for s in flow["stages"]] if flow else []
     here = stages.index(view.item.stage) if view.item.stage in stages else -1
+    via = flow["stages"][here].get("via") if flow and here >= 0 else None
     for r in repairs:
-        if r.stage in stages[: here + 1]:  # moved to its stage, or to one before it
+        # moved to its stage, or to one before it; or, issue 550, it was reopened, comes again
+        # after the step that was, or its stage started again
+        if (
+            (r.action != "step" and r.stage in stages[: here + 1])
+            or key in r.effects.get("steps", [])
+            or (via or view.item.stage) in r.effects.get("started", [])
+        ):
             name = "Owner" if r.by_kind == "owner" else r.name or tasks.UNKNOWN_PERSON
             found.append(By(name, r.at, r.reason))
             break
@@ -231,12 +267,16 @@ async def for_view(ctx: ClientContext, user_id: UUID, view: tasks.TaskView) -> R
         return Returned(earlier=await _round_before(ctx, view, step))
     async with ctx.db.connect() as conn:
         sent = await _sent(conn, view, key)
-        if sent is None:
+        unsent = await _unsent(conn, user_id, view, sent.created_at if sent else None)
+        if sent is None and unsent is None:
             return Returned()
-        by = await _sent_back(conn, view, sent.created_at)
+        by = await _sent_back(conn, view, (sent.created_at if sent else unsent.updated_at))
         mode = _on_return(view)
         if mode == "empty":
             return Returned(by=by)
+        saved = dict(unsent.values) if unsent else {}
+        if sent is None:
+            return Returned(await _own_files(ctx, user_id, view, _openable(view, saved)), by=by)
         # another item's too, inside a for-each: only the item's own submission tells
         shared = sorted(set(view.form["schema"].get("properties", {})) - tasks.each_filled(wf, key))
         latest = mode == "latest_values"
@@ -246,7 +286,7 @@ async def for_view(ctx: ClientContext, user_id: UUID, view: tasks.TaskView) -> R
             else await _since(conn, view, shared, sent.created_at)
         )
     before = {k: v for k, v in sent.values.items() if not latest or k not in shared}
-    answers = await _own_files(ctx, user_id, view, _openable(view, before | newer))
+    answers = await _own_files(ctx, user_id, view, _openable(view, before | newer | saved))
     return Returned(
         answers, Earlier(sent.name or tasks.UNKNOWN_PERSON, sent.created_at, latest), by
     )

@@ -412,28 +412,35 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
     )
 
 
+@routes.get("/cases/{code}/repair/steps")
+async def get_repair_steps(code: str, ctx: ClientCtx, uid: UserId) -> list[repair.RepairStepOut]:
+    """The steps a repair can reopen now, one by one. 403 unless the user may repair the case."""
+    return await repair.steps(ctx, uid, "client", code)
+
+
 @routes.get("/cases/{code}/repair/preview")
 async def preview_repair(
     code: str,
     ctx: ClientCtx,
     uid: UserId,
-    action: Literal["move", "skip", "reopen"],
+    action: repair.Action,
     stage: str,
     branches: Annotated[list[str] | None, Query()] = None,
+    step: str | None = None,
 ) -> repair.RepairPreviewOut:
-    """What a repair would cancel (open tasks) and start; changes nothing. 403 unless the user
-    may repair the case (the flow's `repair_by`), 409 when the case or stage isn't in a state
-    the action needs."""
-    return await repair.preview(ctx, uid, "client", code, action, stage, branches)
+    """What a repair would cancel (open tasks) and start, and who is told; changes nothing.
+    403 unless the user may repair the case (the flow's `repair_by`), 409 when the case, stage or
+    step isn't in a state the action needs."""
+    return await repair.preview(ctx, uid, "client", code, action, stage, branches, step)
 
 
 @routes.post("/cases/{code}/repair")
 async def post_repair(
     code: str, body: repair.RepairIn, ctx: ClientCtx, uid: UserId
 ) -> repair.RepairOut:
-    """Move the case to a stage, skip a running stage or reopen a closed case, with a reason that
-    the case's activity shows. 422 with the engine's message when it refuses, and nothing is
-    recorded."""
+    """Move the case to a stage, skip a running stage, reopen one step or reopen a closed case,
+    with a reason that the case's activity shows. 422 with the engine's message when it refuses,
+    and nothing is recorded."""
     return await repair.repair(ctx, uid, "client", code, body)
 
 

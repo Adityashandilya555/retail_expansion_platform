@@ -271,6 +271,12 @@ def go_flag(stage_key: str) -> str:
     return f"zm_go_{stage_key}"
 
 
+def kept_flag(task_id: str) -> str:
+    """The variable of a stage's process by which a repair lets a step's approval stand
+    (issue 550)."""
+    return f"zm_keep_{task_id}"
+
+
 UNMET = "unmet_"
 """The event a case passes when a stage's failed trigger rejects it (issue 546): `unmet_<stage>`."""
 GATE_TURN = "zm_gate"
@@ -1333,6 +1339,13 @@ class _Compiler:
         approval_ids = self.approval_ids(t)
         done = self.milestone(p, t, nxt)
         after = self.approval_entry(t, approval_ids, 0) if approval_ids else done
+        if t.approval is not None and t.approval.if_reopened == "keep":
+            # issue 550: a repair that reopens the step sets the flag when it was approved
+            asked, after = after, p.node(f"{tid}__kept", "xor", "Approved before?")
+            again = ("take", set_var(kept_flag(tid), "false"))
+            kept = f"${{{_is(kept_flag(tid), 'true')}}}"
+            p.flow(after, done, kept, "Approval kept", listeners=[again])
+            p.flow(after, asked, name="Ask", default=True)
 
         def target(to: str | None) -> str | End:
             if to is None:
@@ -1798,12 +1811,11 @@ def concurrent(
     """#394: the stages (and sub-flow uses) of one unit each may run beside: neither waits for
     the other, as compiled (a stage in `early` waits for none of its `after`; one waiting for a
     step, #409, runs beside that step's stage, and one waiting for an `any`, issue 547, beside
-    each stage in it). Counting too many beside is safe: a drop of a
+    each stage in it). A gated stage waits for none of them either: a repair may run one again
+    beside it (issue 550). Counting too many beside is safe: a drop of a
     name the stage doesn't fill only keeps the case's own value."""
     preds = {
-        s.key: set()
-        if s.key in early
-        else {after_key(a) for a in s.after if not isinstance(a, StepRef | AnyTrigger)}
+        s.key: set() if s.key in early or gated(s) else {after_key(a) for a in s.after}
         for s in stages
     }
 

@@ -1005,6 +1005,10 @@ class Approval(_Model):
     before) ends the whole case as rejected; `close_case` ends it as closed, a neutral stop;
     `end_stage` ends this stage with the result `rejected` (later stages decide with `run_if`);
     `{to: <task>}` sends it back to a task of the stage."""
+    if_reopened: Literal["re_approve", "keep"] = "re_approve"
+    """What happens to an approval already given when a repair reopens the step, or an earlier one
+    it follows (issue 550): `re_approve` asks for it again; `keep` lets it stand. A repair of the
+    whole stage always asks again."""
     sla: Sla | None = None
     """Applies to every approval step of the chain (#219)."""
     sets_status: ApprovalStatuses | None = None
@@ -1421,6 +1425,12 @@ StageIcon = Icon
 
 TriggerNeeds = Literal["success", "ended"]
 
+IfReopened = Literal["keep_going", "pause", "restart"]
+"""What happens to a stage that has started when a repair reopens the step (or stage) it waited for
+(issue 550). `keep_going`: its steps go on and their holders are told. `pause`: they stay open, but
+can't be submitted until the trigger is met again. `restart`: its open steps are cancelled, and it
+starts again, with its earlier answers, once the trigger is met again."""
+
 
 class StageRef(_Model):
     """A whole stage in another's `after`, saying what it needs (issue 546); its bare key is the
@@ -1430,6 +1440,10 @@ class StageRef(_Model):
     needs: TriggerNeeds = "success"
     """`success`: the stage completed. `ended`: it is over, however it went (completed, rejected
     or skipped)."""
+    if_reopened: IfReopened | None = None
+    """What a repair back to that stage does to this one, once started (issue 550). Null: this
+    stage is cancelled and runs again after it; one with a gate of its own (it waits for a step or
+    an `any`, or has `if_not_met`) keeps going, as `keep_going`."""
 
 
 class StepRef(_Model):
@@ -1444,6 +1458,8 @@ class StepRef(_Model):
     needs: TriggerNeeds = "success"
     """`ended`: the stage also starts once the step's stage is over without it: a skipped or
     rejected step holds nothing up."""
+    if_reopened: IfReopened | None = None
+    """What reopening that step does to this stage, once started (issue 550); null: `keep_going`."""
 
 
 Trigger = str | StageRef | StepRef
@@ -1530,6 +1546,13 @@ def after_needs(entry: "str | Mapping[str, Any]", version: Any) -> TriggerNeeds:
     return "ended" if entry.get("needs") == "ended" else "success"
 
 
+def after_reopened(entry: "Trigger | Mapping[str, Any]") -> IfReopened | None:
+    """A trigger's own `if_reopened` (issue 550), as a model or as JSON; None when it says none."""
+    if isinstance(entry, StageRef | StepRef):
+        return entry.if_reopened
+    return entry.get("if_reopened") if isinstance(entry, Mapping) else None
+
+
 def enough_words(n: int) -> str:
     """How many of an `any`'s triggers are enough (issue 547): "any of", "at least 2 of"."""
     return "any of" if n == 1 else f"at least {n} of"
@@ -1546,23 +1569,25 @@ def after_words(entry: "Trigger | AnyTrigger | Mapping[str, Any]") -> str:
     if isinstance(ref, Mapping):
         ref = (StepRef if after_step(ref) else StageRef).model_validate(ref)
     late = "" if ref.needs == "success" else " (however it ends)"
+    again = f" ({ref.if_reopened} if reopened)" if ref.if_reopened else ""
     if isinstance(ref, StageRef):
-        return ref.stage + late
+        return ref.stage + late + again
     words = f"{ref.stage}'s {ref.step}" + (f" ({ref.outcome})" if ref.outcome else "")
-    return words + (late and f" (or once {ref.stage} ends)")
+    return words + (late and f" (or once {ref.stage} ends)") + again
 
 
 def gated(entry: "Stage | SubflowUse | Mapping[str, Any]") -> bool:
     """Whether a flow's entry waits at a gate of its own (`after_<key>`) from the case's start,
     as compiled: it waits for a step (#409) or for some of several triggers (issue 547), or says
-    what happens when a trigger fails (issue 546). Read from the entry alone, so it is right for a
-    release of any schema version."""
+    what happens when a trigger fails (issue 546) or is reopened (issue 550). Read
+    from the entry alone, so it is right for a release of any schema version."""
     if isinstance(entry, Mapping):
         after, unmet = entry.get("after") or [], entry.get("if_not_met")
     else:
         after, unmet = entry.after, entry.if_not_met
     return bool(after) and (
-        unmet is not None or any(after_any(a) is not None or after_step(a) for a in after)
+        unmet is not None
+        or any(after_any(a) is not None or after_step(a) or after_reopened(a) for a in after)
     )
 
 

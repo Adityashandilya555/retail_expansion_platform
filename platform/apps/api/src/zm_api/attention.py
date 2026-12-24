@@ -28,7 +28,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from sqlalchemy import text
 
-from zm_api import connections, hooks, tasks, unreachable
+from zm_api import connections, hooks, rework, tasks, unreachable
 from zm_api.cases_routes import ReceivableField
 from zm_api.context import ClientContext, ClientCtx, OwnerCtx, client_context, owner_router
 from zm_api.drafts import OwnedClient
@@ -337,6 +337,7 @@ async def do_by_hand(
         raise Conflict("This can't be done by hand")
     if held:
         raise Conflict(hooks.HELD)
+    await rework.refuse_if_paused(ctx, case, workflow, step)
     checked = hooks.check_fields(workflow, [f.key for f in fields], values, required=True)
     worker = f"by-hand-{uid}"
     try:
