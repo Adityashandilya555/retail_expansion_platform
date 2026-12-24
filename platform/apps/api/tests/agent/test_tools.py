@@ -6354,6 +6354,33 @@ def test_naming_who_deletes_needs_the_owners_word_and_a_client_never_does() -> N
     assert "set_junk" not in flow_requests.TOOLS
 
 
+def test_a_step_gets_its_own_triggers(held: SimpleNamespace) -> None:
+    """Issue 548: as it is added, or later, and what is refused."""
+    task = {"id": "call_press", "name": "Call the press", "performer": MANAGER, "form": None}
+    accept = {"stage": "project", "step": "prj_accept"}
+    at = {"flow": "store_launch", "stage": "launch"}
+    mine = lambda: next(t for t in stage(held.doc, "launch")["tasks"] if t["id"] == "call_press")  # noqa: E731
+    args = {**at, "task": task | {"show": []}, "before": None}
+    args |= {"after": ["nso", {**accept, "outcome": None}], "if_not_met": "skip"}
+    assert call(held, "add_task", sent("add_task", args))["ok"]
+    assert (mine()["after"], mine()["if_not_met"]) == (["nso", accept], "skip")
+
+    some = {**at, "step": "call_press", "after": [{"any": ["nso", accept], "at_least": 1}]}
+    result = call(held, "set_after", sent("set_after", some))
+    assert result["ok"] and result["summary"].startswith("call_press starts after: ")
+    assert (mine()["after"], mine()["if_not_met"]) == ([{"any": ["nso", accept]}], "skip")
+    assert "after" in call(held, "get_task", {"task_id": "call_press"})["data"]
+
+    none = {**at, "step": "call_press", "after": []}
+    assert call(held, "set_after", sent("set_after", none))["ok"]
+    assert "if_not_met" not in mine()
+    gone = {**at, "step": "nope", "after": ["nso"]}
+    assert "No task 'nope'" in call(held, "set_after", sent("set_after", gone))["summary"]
+    itself = {**at, "step": "call_press", "after": ["launch"]}
+    refused = call(held, "set_after", sent("set_after", itself))
+    assert "can't wait for its own stage" in str(refused["errors"])
+
+
 @pytest.mark.parametrize(
     ("before", "own", "after", "kept", "dropped"),
     [

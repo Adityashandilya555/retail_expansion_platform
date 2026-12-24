@@ -1,0 +1,26 @@
+id: 78-flow-steps-with-their-own-triggers
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- |-
+  Add a stage, Shop fitting, that begins once the site is approved. The Design Executive does all
+  three of its steps, and none needs a form. Order kitchen starts as soon as the store layout is
+  drawn, without waiting for the layout's review. Order signage starts once the statutory licences
+  are done. Book fitters starts once the kitchen is ordered, whether the signage is or not.
+expect:
+# issue 548: each step of the stage waits for its own trigger, in a lane of its own
+- path: flows[].stages[name~fitting].after[]
+  equals: site_hunt
+- path: _tasks[name~kitchen].after[step=qsr_layout]
+  count: 1
+- path: _tasks[name~signage].after[]
+  contains: statutory
+- path: _tasks[name~fitters].after[stage~fitting]
+  count: 1
+- walk: {flow: launch, together: [^Order kitchen, ^Review layout], status: ^completed}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

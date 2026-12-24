@@ -618,6 +618,12 @@ def test_moving_a_milestone_stage_back_warns_about_a_stage_that_already_started(
     assert repair._milestone_notes(stages, "fitout", {"fitout"}) == []
     stages[2]["after"] = [{"any": [ms, "bd"]}]  # issue 547
     assert repair._milestone_notes(stages, "legal", {"fitout"}) == [said]
+    # issue 548: a step of it waited, not the stage; one waiting for its own stage says nothing
+    own = {"stage": "fitout", "step": "build"}
+    stages[2] |= {"after": [], "tasks": [{"id": "build", "after": [ms]}]}
+    assert repair._milestone_notes(stages, "legal", {"fitout"}) == [said]
+    stages[2]["tasks"] = [{"id": "build"}, {"id": "open", "after": [own]}]
+    assert repair._milestone_notes(stages, "fitout", {"fitout"}) == []
 
 
 def test_a_move_keeps_a_stage_beside_the_target_running() -> None:

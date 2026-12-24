@@ -25,6 +25,11 @@ def who(department: str, level: int, or_above: bool = False) -> Doc:
     return {"department": department, "level": level, "or_above": or_above}
 
 
+def step_waits(task: str, *after: Any) -> tuple[str, Doc]:
+    """Issue 548: a step of the Shop fitting stage of eval case 78."""
+    return "set_after", {"flow": STORE, "stage": "shop_fitting", "step": task, "after": list(after)}
+
+
 def step(id: str, name: str, performer: Doc, form: str | None = None, show: list[str] = []) -> Doc:  # noqa: B006
     return {"id": id, "name": name, "performer": performer, "form": form, "show": show}
 
@@ -896,6 +901,38 @@ SOLUTIONS: dict[str, Calls] = {
         ),
     ],
     # issue 547: Launch plan starts after any two of the three
+    # issue 548: three steps of one stage, each with its own trigger
+    "78-flow-steps-with-their-own-triggers": [
+        (
+            "add_stage",
+            {
+                "flow": STORE,
+                "key": "shop_fitting",
+                "name": "Shop fitting",
+                "department": "design",
+                "icon": "wrench",
+                "after": ["site_hunt"],
+                "tasks": [],
+            },
+        ),
+        (
+            "add_parallel",
+            {
+                "flow": STORE,
+                "stage": "shop_fitting",
+                "before": None,
+                "key": "fittings",
+                "lanes": [
+                    [step("order_kitchen", "Order kitchen", who("design", 1))],
+                    [step("order_signage", "Order signage", who("design", 1))],
+                    [step("book_fitters", "Book fitters", who("design", 1))],
+                ],
+            },
+        ),
+        step_waits("order_kitchen", {"stage": "store_design", "step": "qsr_layout"}),
+        step_waits("order_signage", "statutory"),
+        step_waits("book_fitters", {"stage": "shop_fitting", "step": "order_kitchen"}),
+    ],
     "77-flow-any-two-of-three": [
         (
             "apply_batch",

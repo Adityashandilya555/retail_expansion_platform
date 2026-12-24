@@ -41,12 +41,13 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
-from zm_api import cases, tasks, uniques
+from zm_api import cases, step_gates, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonError, variables
 from zm_compiler import process_key
 from zm_compiler.compile import subflow_process_key
+from zm_schema.blocks import waiting_steps
 from zm_schema.models import after_keys, after_step, after_triggers, gated
 
 _log = logging.getLogger(__name__)
@@ -250,11 +251,16 @@ def _milestone_notes(stages: list[Mapping[str, Any]], stage: str, started: set[s
         f"{s['name']} has already started; moving {names[ms]} back won't stop it"
         for s in stages
         if s["key"] in started
-        for ms in dict.fromkeys(
-            a["stage"] for a in after_triggers(s.get("after", [])) if after_step(a)
-        )
+        for ms in dict.fromkeys(a["stage"] for a in _step_refs(s))
         if stage == ms or stage in _before(stages, ms)
     ]
+
+
+def _step_refs(stage: Mapping[str, Any]) -> list[Any]:
+    """The steps of other stages that `stage`, or a step of it (issue 548), waits for."""
+    waits = [stage, *waiting_steps(stage)]
+    refs = [a for w in waits for a in after_triggers(w.get("after", [])) if after_step(a)]
+    return [a for a in refs if a["stage"] != stage["key"]]
 
 
 async def _done(ctx: ClientContext, case: tasks.Case) -> set[str]:
@@ -442,7 +448,7 @@ async def _plan_restart(
     notes = ["The other running stages keep running"] if on - {stage} else []
     # issue 410: as a move back to a milestone's stage says it
     stages = _entries(workflow, case.flow)
-    if any(after_step(a) for s in stages for a in after_triggers(s.get("after", []))):
+    if any(map(_step_refs, stages)):
         notes += _milestone_notes(stages, stage, (on - {stage}) | await _done(ctx, case))
     return Plan(
         "move",
@@ -617,8 +623,21 @@ async def repair(
                 f"The process engine refused the repair: {e.upstream_message or e.upstream_type}"
             ) from e
         row = await _record(conn, case, found, body, actor, kind)
+    await _wake(ctx, case, now)
     # #231: notify
     return RepairOut(id=row, case_code=case.code, process_instance_id=now)
+
+
+async def _wake(ctx: ClientContext, case: tasks.Case, main: str) -> None:
+    """Issue 548: a stage skipped marks it on the case's main process, which a step waiting in
+    another stage's process doesn't see by itself."""
+    async with ctx.db.connect() as conn:
+        workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
+    key = process_key(ctx.client.slug, case.flow)
+    try:
+        await step_gates.wake(ctx.operaton, workflow, case.flow, key, main)
+    except (OperatonError, NotFound):  # the repair is done and recorded: the next mark wakes them
+        _log.exception("%s: its waiting steps weren't woken after a repair", case.code)
 
 
 async def _reopen(ctx: ClientContext, case: tasks.Case, found: Plan) -> str:

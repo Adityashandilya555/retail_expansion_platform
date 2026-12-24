@@ -44,7 +44,7 @@ _TASK_FIELDS = (
     "tenantId",
 )
 _STAMP = "%Y-%m-%dT%H:%M:%S.000+0000"  # the format Operaton reads and writes
-_NOT_FOUND = re.compile(r"Cannot find \w+ with id|No \w+ found with id")
+_NOT_FOUND = re.compile(r"Cannot find \w+ with id|No \w+ found with id|execution \S+ doesn't exist")
 
 
 def time_of(value: str) -> datetime:
@@ -551,6 +551,13 @@ class OperatonClient:
         path = f"process-instance/{_id(instance_id)}/variables"
         body = {"modifications": variables(values)}
         await self._call("set_variables", "POST", path, json=body)
+
+    async def set_variable(self, instance_id: str, name: str, value: Any) -> None:
+        """`PUT /process-instance/{id}/variables/{name}`: one variable, for a write that may end
+        the instance (issue 548), where `set_variables` fails: it runs a second command on it
+        (AbstractPatchVariablesCmd.java:49 at v2.2.2)."""
+        path = f"process-instance/{_id(instance_id)}/variables/{_id(name)}"
+        await self._call("set_variable", "PUT", path, json=variables({name: value})[name])
 
     async def modify(self, instance_id: str, instructions: list[Json], annotation: str) -> None:
         """`POST /process-instance/{id}/modification` (#243): cancel and start activities of a

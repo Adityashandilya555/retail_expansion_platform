@@ -845,7 +845,7 @@
           },
           "kind": {
             "default": "incident",
-            "description": "`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the\nsubmission's. Retry saves them again. `waiting` (issue 546): the stage's trigger can't be met\nany more and someone has to start it; `id` is the process instance that waits, `start` the\nstage.",
+            "description": "`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the\nsubmission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the\n`step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process\ninstance that waits, `start` the stage or step.",
             "enum": [
               "incident",
               "unsaved",
@@ -892,7 +892,7 @@
                 "type": "null"
               }
             ],
-            "description": "`waiting`: the key of the stage to start with `POST \u2026/attention/{id}/start`.",
+            "description": "`waiting`: the key of the stage, or the id of the step, to start with\n`POST \u2026/attention/{id}/start`.",
             "title": "Start"
           },
           "step": {
@@ -16379,7 +16379,7 @@
     },
     "/app/admin/attention/{instance}/start": {
       "post": {
-        "description": "Start a stage whose trigger can't be met any more (issue 546). `instance` is the item's\nid.",
+        "description": "Start a stage (issue 546) or a step (issue 548) whose trigger can't be met any more.\n`instance` is the item's id.",
         "operationId": "post_start_app_admin_attention__instance__start_post",
         "parameters": [
           {
@@ -23621,7 +23621,7 @@
     },
     "/owner/clients/{client_id}/attention/{instance}/start": {
       "post": {
-        "description": "Start a stage whose trigger can't be met any more, for the client.",
+        "description": "Start a stage or a step whose trigger can't be met any more, for the client.",
         "operationId": "owner_start_owner_clients__client_id__attention__instance__start_post",
         "parameters": [
           {

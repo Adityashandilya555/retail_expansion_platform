@@ -314,6 +314,30 @@ def some_of(at_least: int, if_not_met: Any = None, *, apart: bool = False) -> di
     return data
 
 
+def step_triggers(**more: dict[str, Any]) -> dict[str, Any]:
+    """Issue 548: `triggers`' stage A (A1 to A4 at once), and stage B beside it from the start, its
+    five steps at once, each with triggers of its own: B1 after A1 and A2, B2 after A3, B3 after
+    B1, B4 after A4 or A3, B5 after the whole of A. `more`: what else a step says, by its id."""
+    data = triggers()
+    stages = data["flows"][0]["stages"]
+    after: dict[str, list[Any]] = {
+        "b1": [{"stage": "a", "step": "a1"}, {"stage": "a", "step": "a2"}],
+        "b2": [{"stage": "a", "step": "a3"}],
+        "b3": [{"stage": "b", "step": "b1"}],
+        "b4": [{"any": [{"stage": "a", "step": "a4"}, {"stage": "a", "step": "a3"}]}],
+        "b5": ["a"],
+    }
+    [b1] = stages[1]["tasks"]
+    # every one can fail: a reject of A1 or A2 ends A, its other steps too
+    steps = [
+        {**b1, "id": k, "name": k.upper(), "after": a, "if_not_met": "skip"} | more.get(k, {})
+        for k, a in after.items()
+    ]
+    del stages[1]["after"]
+    stages[1]["tasks"] = [{"key": "all_b", "lanes": [[x] for x in steps]}]
+    return data
+
+
 def handed_over(if_not_met: Any = "skip") -> dict[str, Any]:
     """Issue 483: `triggers`, where B waits only for A1, whose form gives a score and an owner.
     B runs above 50, and B1 is the owner's when Legal says yes on A1."""
