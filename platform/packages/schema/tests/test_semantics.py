@@ -611,8 +611,9 @@ def _levelled(minimal: dict[str, Any]) -> dict[str, Any]:
     """bd_qualify done by bd L1; bd has levels 1 and 2; one date and one user field."""
     minimal["org"]["departments"][0]["levels"].append({"n": 2, "name": "BD Manager"})
     minimal["fields"]["visit"] = {"type": "date", "label": "Visit"}
-    minimal["fields"]["owner"] = {"type": "user", "label": "Owner"}
-    minimal["forms"]["site_start"]["sections"][0]["rows"].append([{"field": "visit"}])
+    minimal["fields"]["owner"] = {"type": "user", "label": "Owner", "required": True}
+    rows = minimal["forms"]["site_start"]["sections"][0]["rows"]
+    rows += [[{"field": "owner"}], [{"field": "visit"}]]
     _task(minimal)["performer"] = {"department": "bd", "level": 1}
     return minimal
 

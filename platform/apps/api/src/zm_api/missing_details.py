@@ -135,7 +135,7 @@ class Asked:
 
 def _ids(value: Any) -> set[str]:
     if isinstance(value, str):
-        return {value}
+        return {value} if value else set()
     return {v for v in value if isinstance(v, str)} if isinstance(value, list) else set()
 
 
@@ -159,6 +159,9 @@ def asked(
     if task is None:
         return Asked()
     p = task.get("performer") or {}
+    people = _ids(values.get(p.get("from_field") or p.get("people_from_field")))
+    if not people:  # issue 488: an empty field's step went to its fallback
+        p = p.get("fallback") or p
     if "department" in p:
         levels = tasks._org_levels(workflow)
         groups = level_groups(levels, p["department"], p["level"], p.get("or_above", False))
@@ -167,9 +170,7 @@ def asked(
         return Asked(groups=frozenset({role_group(p["role"])}))
     if p.get("initiator"):
         return Asked(users=me)
-    return Asked(
-        users=frozenset(_ids(values.get(p.get("from_field") or p.get("people_from_field"))))
-    )
+    return Asked(users=frozenset(people))
 
 
 async def _names(conn: AsyncConnection, ids: Iterable[str]) -> dict[str, str]:
