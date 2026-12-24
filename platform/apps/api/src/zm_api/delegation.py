@@ -365,6 +365,7 @@ async def submit_as_delegate(
     outcome: str | None = None,
     comment: str | None = None,
     reason: str | None = None,
+    seen: Mapping[str, int] | None = None,
 ) -> Resolved | None:
     """The submit of a delegate: None when the task isn't delegated to `user_id` (the normal
     submit applies). A cover's is validated as any submit, and then is one. A colleague's may be
@@ -417,7 +418,7 @@ async def submit_as_delegate(
             # the storage cleanup can't take their files meanwhile
             await tasks._hold(conn, tasks._document_keys(view.form, answer))
             # issue 478: in the draft it outlives the question, and that says what is theirs
-            theirs = await step_drafts.add_answer(conn, view, user_id, answer)
+            theirs = await step_drafts.add_answer(conn, view, user_id, answer, seen)
             theirs = {k: v for k, v in theirs.items() if k in answer}  # not one nobody asked for
             await conn.execute(save, {"v": theirs, "id": waiting.id})
     except tasks.FileTaken:

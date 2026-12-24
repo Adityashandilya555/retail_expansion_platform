@@ -10091,6 +10091,14 @@ export interface components {
         /** StepDraftIn */
         StepDraftIn: {
             /**
+             * Seen
+             * @description The task detail's `seen` as the form was opened (issue 477): kept with these answers, so the
+             *     form opened again still tells a value someone else saved before this save.
+             */
+            seen?: {
+                [key: string]: number;
+            } | null;
+            /**
              * Values
              * @description The fields that changed since the last save; null clears one. A field left out keeps what was
              *     saved.

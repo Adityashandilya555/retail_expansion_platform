@@ -13196,6 +13196,21 @@
       },
       "StepDraftIn": {
         "properties": {
+          "seen": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task detail's `seen` as the form was opened (issue 477): kept with these answers, so the\nform opened again still tells a value someone else saved before this save.",
+            "title": "Seen"
+          },
           "values": {
             "additionalProperties": true,
             "description": "The fields that changed since the last save; null clears one. A field left out keeps what was\nsaved.",

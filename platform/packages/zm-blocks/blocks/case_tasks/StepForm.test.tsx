@@ -23,7 +23,7 @@ test("Save sends what changed with the version read, and says who saved last", a
     path,
     routes: {
       "GET /app/cases/MX-0001": () => sampleCase(),
-      "GET /app/tasks/t-dd": () => held(),
+      "GET /app/tasks/t-dd": () => held({ seen: { dd_title_doc: 3 } }),
       "PATCH /app/tasks/t-dd/draft": async (r) => {
         body = await r.json();
         return draft({ saved_by_name: "Asha Rao" });
@@ -37,7 +37,7 @@ test("Save sends what changed with the version read, and says who saved last", a
   expect(screen.getByText("Not saved yet")).toBeDefined();
   await user.click(save);
   expect(await screen.findByText(/Last saved by Asha Rao/)).toBeDefined();
-  expect(body).toEqual({ values: { dd_title_doc: true }, version: 0 });
+  expect(body).toEqual({ values: { dd_title_doc: true }, version: 0, seen: { dd_title_doc: 3 } }); // issue 477: what the form was opened with
   expect(patches(calls)).toHaveLength(1);
   await expectNoAxeViolations(document.body);
 });

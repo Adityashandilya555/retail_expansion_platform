@@ -226,3 +226,18 @@ def test_answers_saved_before_the_change_dont_hide_it(world: World) -> None:
     reopened = world.step("finn", code)
     assert (reopened["prefill"], reopened["seen"]) == ({"area": 700}, {})
     assert world.submit("finn", reopened, reopened["seen"], area=700).status_code == 409
+
+
+def test_an_autosave_after_the_change_doesnt_hide_it(world: World) -> None:
+    """Both forms are open; the other's value is saved before this one's draft."""
+    code = world.start()
+    asha, finn = world.step("asha", code), world.step("finn", code)
+    path = f"/app/tasks/{finn['task']['id']}"
+    assert world.http.post(f"{path}/claim", headers=world.auth("finn")).status_code == 200
+    assert world.submit("asha", asha, {}, area=800).status_code == 200
+    draft = {"values": {"area": 700}, "version": 0, "seen": finn["seen"]}
+    saved = world.http.patch(f"{path}/draft", json=draft, headers=world.auth("finn"))
+    assert saved.status_code == 200, saved.text
+    reopened = world.step("finn", code)
+    assert (reopened["prefill"], reopened["seen"]) == ({"area": 700}, {})
+    assert world.submit("finn", reopened, reopened["seen"], area=700).status_code == 409

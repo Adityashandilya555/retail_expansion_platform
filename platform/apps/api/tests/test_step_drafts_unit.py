@@ -3,6 +3,7 @@
 import asyncio
 import uuid
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -225,6 +226,22 @@ def test_the_next_holder_goes_on_from_what_was_saved(world: World) -> None:
     assert asyncio.run(step_drafts.may_read_file(world.ctx, BINA, DOC["key"]))
     assert not asyncio.run(step_drafts.may_read_file(world.ctx, ASHA, DOC["key"]))
     assert not asyncio.run(step_drafts.may_read_file(world.ctx, BINA, "cases/other.pdf"))
+
+
+def test_a_save_after_someone_elses_value_didnt_see_it(world: World) -> None:
+    """Issue 477: an autosave that lands late says what its form was opened with."""
+
+    def saw(seen: dict[str, int] | None, version: int, note: str, row: int) -> bool:
+        fields = asyncio.run(
+            step_drafts.save(world.ctx, ASHA, "t1", {"note": note}, version, seen)
+        ).fields
+        assert fields is not None
+        return fields["note"].saw(SimpleNamespace(id=row, at=datetime(2020, 1, 1, tzinfo=UTC)))
+
+    assert not saw({}, 0, "a", 7)  # opened before the case had a value
+    assert not saw({"note": 6}, 1, "b", 7)
+    assert saw({"note": 7}, 2, "c", 7)
+    assert saw(None, 3, "d", 7)  # a form that doesn't say: by the time
 
 
 def test_a_colleague_saves_only_the_fields_they_were_asked_for(world: World) -> None:

@@ -264,6 +264,9 @@ class StepDraftIn(_Model):
     saved."""
     version: int = Field(ge=0)
     """The draft's version this save is based on; 0 when nothing was saved yet."""
+    seen: dict[str, int] | None = None
+    """The task detail's `seen` as the form was opened (issue 477): kept with these answers, so the
+    form opened again still tells a value someone else saved before this save."""
 
 
 def _draft_out(found: step_drafts.Shown) -> StepDraftOut:
@@ -272,7 +275,10 @@ def _draft_out(found: step_drafts.Shown) -> StepDraftOut:
         visible=found.visible,
         saved_at=found.saved_at,
         saved_by_name=found.saved_by_name,
-        fields={k: SavedFieldOut(**f.__dict__) for k, f in (found.fields or {}).items()},
+        fields={
+            k: SavedFieldOut(by=f.by, by_name=f.by_name, at=f.at)
+            for k, f in (found.fields or {}).items()
+        },
         files=[DraftFileOut(**f.__dict__) for f in found.files],
     )
 
@@ -439,12 +445,16 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     typed = {k: came.earlier.at for k in came.answers} if came.earlier else {}
     if asked is not None and asked.values and asked.resolved_at is not None:
         typed |= dict.fromkeys(asked.values, asked.resolved_at)
-    if draft is not None:
-        typed |= {k: f.at for k, f in (draft.fields or {}).items()}
+    saved = (draft.fields or {}) if draft is not None else {}
     seen = {
         r.field: r.id
         for r in held
-        if r.field not in typed or r.at <= typed[r.field] or prefill.get(r.field) == r.value
+        if prefill.get(r.field) == r.value
+        or (
+            saved[r.field].saw(r)
+            if r.field in saved
+            else r.field not in typed or r.at <= typed[r.field]
+        )
     }
     # the form key is the step id (`zm:<id>`; preview tasks carry only that)
     step = approvals.step_of(view.release.workflow, view.form_key)
@@ -559,7 +569,9 @@ async def save_draft(task_id: str, body: StepDraftIn, ctx: ClientCtx, uid: UserI
     holds it next, and count for nothing until it is submitted. Only the changed fields, with the
     `version` last read: 409 `draft_changed` when someone saved in between (read the task again),
     409 while nobody or someone else holds the step."""
-    return _draft_out(await step_drafts.save(ctx, uid, task_id, body.values, body.version))
+    return _draft_out(
+        await step_drafts.save(ctx, uid, task_id, body.values, body.version, body.seen)
+    )
 
 
 @routes.post("/tasks/{task_id}/submit")
@@ -585,6 +597,7 @@ async def submit_task(
         outcome=body.outcome,
         comment=body.comment,
         reason=body.reason,
+        seen=body.seen,
     )
     if resolved is not None:  # a colleague's answer: it goes back to the owner, nothing is booked
         return SubmitOut(submission_id=None, status="resolved", case_id=None, release_version=None)

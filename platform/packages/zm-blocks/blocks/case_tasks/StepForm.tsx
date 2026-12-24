@@ -44,8 +44,8 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
     const send = async (values: Record<string, unknown>, version: number): Promise<SaveResult> => {
       const { data, error, response } = await api.PATCH("/app/tasks/{task_id}/draft", {
         params: { path: { task_id: id } },
-        body: { values, version },
-        keepalive: JSON.stringify(values).length < KEEPALIVE_MAX, // the last save, as the page closes
+        body: { values, version, seen },
+        keepalive: JSON.stringify({ values, seen }).length < KEEPALIVE_MAX, // the last save, as the page closes
       });
       if (!data) {
         if (error?.code === "draft_changed") return { conflict: true };
