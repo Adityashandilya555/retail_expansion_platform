@@ -1,0 +1,119 @@
+# Z-Matrix web deploy (fork-only): puts zm-web and zm-console on Vercel when a person asks for it.
+# Pushes and merges deploy neither (`git.deploymentEnabled: false` in each app's vercel.json): Vercel
+# counts every push, skipped builds included, towards the team's daily limit, once per project.
+# Actions → "Z-Matrix web deploy" → Run workflow. Production deploys `main` only, and only a commit
+# whose platform CI passed; a preview deploys any branch. Adding the `deploy-preview` label to a PR
+# deploys a preview of both apps once (remove and re-add it to deploy again); not for a fork's PR, which
+# gets no secrets. Vercel builds, with the project's own settings and variables.
+# Setup: platform/README.md, "Deploy: Vercel".
+name: Z-Matrix web deploy
+
+on:
+  # only the label being added: later pushes to the PR deploy nothing
+  pull_request:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      app:
+        description: "What to deploy"
+        type: choice
+        options: [both, zm-web, zm-console]
+        default: both
+      target:
+        description: "Where (production: main only)"
+        type: choice
+        options: [production, preview]
+        default: production
+
+permissions: {}
+
+concurrency:
+  # One at a time per target, so an older production deploy can't finish after a newer one.
+  # The label is in the name so that adding another one can't replace a waiting deploy.
+  group: zm-web-deploy-${{ inputs.target == 'production' && 'production' || github.ref }}-${{ github.event.label.name }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: May this be deployed?
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'deploy-preview'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: The PR's branch is in this repo
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "::error::GitHub gives a fork's PR no secrets, so it can't deploy. Push the branch to this repo for a preview."
+          exit 1
+      - name: Production is main, and its CI passed
+        if: inputs.target == 'production'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::Production deploys main only. Pick main, or the preview target."; exit 1; fi
+          # CI skips a commit that leaves platform/ and zm-*.yml alone, so the run that counts is the
+          # newest one on this commit or an ancestor, with no such change since. Not simply main's newest
+          # run: re-running an old deploy checks out the old commit.
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/zm-platform.yml/runs?branch=main&event=push&per_page=100" \
+            --jq '.workflow_runs[] | "\(.head_sha) \(.conclusion // .status) \(.html_url)"')
+          while read -r sha result url; do
+            compared=$(gh api "repos/$GITHUB_REPOSITORY/compare/$sha...$GITHUB_SHA" --jq '"\(.status) \(.files | length) \(
+              [.files[] | .filename, (.previous_filename // empty) | select(test("^platform/|^\\.github/workflows/zm-[^/]*\\.yml$"))] | length)"')
+            read -r status files changed <<< "$compared"
+            case "$status" in ahead|identical) ;; *) continue ;; esac  # not an ancestor
+            # GitHub lists 300 files at most: past that, a change could be missing from the list
+            if [ "$changed" != 0 ] || [ "$files" -ge 300 ]; then
+              echo "::error::No platform CI run covers ${GITHUB_SHA::10} yet. Wait for it to start and pass."; exit 1; fi
+            if [ "$result" != success ]; then
+              echo "::error::Platform CI hasn't passed for ${GITHUB_SHA::10}: $result $url"; exit 1; fi
+            echo "Platform CI passed: $url"; exit 0
+          done <<< "$runs"
+          echo "::error::No platform CI run found for ${GITHUB_SHA::10}. Deploy a newer commit of main."; exit 1
+
+  deploy:
+    name: Deploy ${{ matrix.app }} (${{ inputs.target || 'preview' }})
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ fromJSON((inputs.app || 'both') == 'both' && '["zm-web","zm-console"]' || format('["{0}"]', inputs.app)) }}
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ matrix.app == 'zm-web' && vars.VERCEL_PROJECT_ID_WEB || vars.VERCEL_PROJECT_ID_CONSOLE }}
+    steps:
+      - name: Set up?
+        run: |
+          for name in VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is empty: see platform/README.md, \"Deploy: Vercel\""; exit 1; fi
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}  # the PR's own commit, not its merge
+          sparse-checkout: platform  # Operaton's own files aren't part of either app
+      - name: Deploy
+        env:
+          TARGET: ${{ inputs.target || 'preview' }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          VERCEL_APP: ${{ matrix.app }}
+        run: |
+          set -o pipefail  # a failed deploy must fail the job, not vanish into tee
+          # Without .git, Vercel doesn't ask whether the commit's author has a seat in the team
+          rm -rf .git
+          npx --yes vercel@69.10.0 deploy --yes --logs --environment="$TARGET" \
+            --meta githubDeployment=1 --meta githubCommitRef="$BRANCH" --meta commit="$COMMIT" | tee deployed.txt
+          {
+            echo "### $VERCEL_APP → $TARGET (\`${COMMIT::10}\`)"
+            grep -oE 'https://[a-z0-9.-]+\.vercel\.app' deployed.txt | sort -u || true
+          } >> "$GITHUB_STEP_SUMMARY"

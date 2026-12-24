@@ -37,7 +37,7 @@ Each client's vault also seals each **unsent invite token** (`app.invites.sealed
 
 ### Vercel and GitHub
 - **Vercel** (`zm-web`, `zm-console`): only `VITE_*`, which reach the browser by design (`VITE_API_BASE_URL`, `VITE_WEB_URL`, `VITE_SENTRY_DSN`). No secrets.
-- **GitHub**: repo secret `SONAR_TOKEN` (CI). Environment `zm-test` (the exposure check below): `PLATFORM_DATABASE_URL`, `SUPABASE_ACCESS_TOKEN`.
+- **GitHub**: repo secrets `SONAR_TOKEN` (CI) and `VERCEL_TOKEN` (`zm-web-deploy.yml`; can deploy both web apps, so scope it to the team and give it an expiry date). Environment `zm-test` (the exposure check below): `PLATFORM_DATABASE_URL`, `SUPABASE_ACCESS_TOKEN`.
 
 ### Logs
 The API's and the worker's JSON log formatters mask any URL password (`postgresql://user:***@host`) and any sealed box (`gAAAAA…`) as their last step (`zm_api.secrets.scrub`), and provisioning redacts every sealed value from `last_error` (`runner.redact`). Tests: `apps/api/tests/test_secrets.py`, `apps/worker/tests/test_rotate.py`.
