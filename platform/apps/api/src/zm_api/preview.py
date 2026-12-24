@@ -525,9 +525,9 @@ def _asked(view: View, flow: Mapping[str, Any], case: preview_mock.MockCase) -> 
 
 
 def _not_yet(view: View, flow: Mapping[str, Any], case: preview_mock.MockCase) -> set[str]:
-    """The fields only steps the mock case hasn't submitted fill: a live one has none of these yet
-    (issue 462)."""
-    steps = tasks._flow_tasks(flow)
+    """The fields only steps the mock case hasn't submitted fill, a broadcast's among them: a live
+    one has none of these yet (issue 462)."""
+    steps = [*tasks._flow_tasks(flow), *(b["step"] for b in flow.get("broadcasts") or [])]
     every = {f for t in steps for f in cases.form_fields(view.workflow, t.get("form"))}
     return every - _asked(view, flow, case)
 
