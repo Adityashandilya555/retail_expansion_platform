@@ -8,15 +8,18 @@ import type { FieldSchema } from "@zm/forms";
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = { sections?: string[] };
 
-/** case_fields v1 (S1-25, #92): the start-form values, read-only, as the API masked them by level.
- * A field added after the case's release reads "—" with the release that added it (S2-25). */
+/** The name in `sections` for what the steps filled in: the API sends each step as the section `step.<task id>`. */
+const STEPS = "_steps";
+
+/** case_fields v1 (S1-25, #92): the start-form values, then what each step filled in (issue 476), read-only, as the
+ * API masked them by level. A field added after the case's release reads "—" with the release that added it (S2-25). */
 export function CaseFields({ props, ui, page }: BlockProps) {
   const { sections } = props as Props;
   const flow = flowOf(ui, page.flow);
   return (
     <WithCase ui={ui} page={page}>
       {(c) => {
-        const shown = c.sections.filter((s) => s.fields.length > 0 && (!sections || sections.includes(s.key)));
+        const shown = c.sections.filter((s) => s.fields.length > 0 && (!sections || sections.includes(s.key.startsWith("step.") ? STEPS : s.key)));
         if (shown.length === 0)
           return (
             <Text size="sm" c="dimmed">
@@ -46,7 +49,7 @@ export function CaseFields({ props, ui, page }: BlockProps) {
                           )}
                         </Text>
                         <FieldHistory code={c.code} field={f.key} label={f.label} flow={flow} property={f.property as FieldSchema | null | undefined} type={f.type} />
-                        {c.can_correct && f.type !== "document" && f.type !== "computed" && <CorrectValue code={c.code} field={f} flow={flow} />}
+                        {f.can_correct && <CorrectValue code={c.code} field={f} flow={flow} />}
                       </Group>
                     </div>
                   ))}

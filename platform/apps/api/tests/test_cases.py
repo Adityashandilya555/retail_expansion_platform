@@ -357,6 +357,7 @@ def test_sections_show_only_what_the_level_sees() -> None:
             "type": "textarea",
             "value": "secret",
             "since": None,
+            "can_correct": False,
         }
     ]
     site = l1[0].fields[0]
@@ -1270,6 +1271,47 @@ def test_a_field_carries_its_property_from_any_form_of_the_release() -> None:
     assert by["photo"] is None
     [bare] = cases.sections(step, {"monthly_rent": 5}, labels, labels)
     assert all(f["property"] is None for f in bare.fields)
+
+
+def test_the_case_page_lists_what_each_step_filled_and_what_may_be_corrected() -> None:
+    """Issue 476: after the start form's sections, one per step with the fields it filled; a field
+    on two forms once, with the step that was done; the rest under Other details."""
+    kinds = {"site": "text", "rent": "currency", "utr": "text", "photo": "document", "erp": "text"}
+    defs = {k: {"label": k.title(), "type": t} for k, t in kinds.items()}
+
+    def form(*fields: str, **section: Any) -> dict[str, Any]:
+        return {
+            "schema": {"properties": {f: {"x-zm-type": kinds[f]} for f in fields}},
+            "layout": [{"key": "s", "title": "S", "rows": [[{"field": f}] for f in fields]}],
+        }
+
+    forms = {
+        "start:f": form("site"),
+        "draft": form("rent"),
+        "terms": form("site", "rent", "photo"),
+        "pay": form("utr"),
+        "blank": {"schema": {"properties": {}}, "layout": []},
+    }
+    names = {"draft": "Draft terms", "terms": "Agree terms", "pay": "Pay", "blank": "Sign"}
+    flow = {
+        "key": "f",
+        "stages": [{"key": "a", "tasks": [{"id": k, "name": n} for k, n in names.items()]}],
+        "broadcasts": [{"key": "b", "stages": ["a"], "step": {"id": "audit", "name": "Audit"}}],
+    }
+    steps = cases.step_forms(flow, forms, {}, set(), {"terms"})
+    assert [key for key, _, _ in steps] == ["terms", "draft", "pay", "blank"]
+    values = {"site": "Indiranagar", "rent": 5, "photo": None, "erp": "V-1"}
+    properties = cases.release_properties(forms)
+    found = cases.sections(
+        forms["start:f"], values, defs, defs, properties, steps=steps, correctable={"rent", "photo"}
+    )
+    assert [(s.key, s.title, [f["key"] for f in s.fields]) for s in found] == [
+        ("s", "S", ["site"]),
+        ("step.terms", "Agree terms", ["rent", "photo"]),
+        ("_other", "Other details", ["erp"]),
+    ]
+    # allowed, and a document is replaced through its slot instead
+    assert [f["key"] for s in found for f in s.fields if f["can_correct"]] == ["rent"]
 
 
 def test_a_field_carries_its_unit_from_the_release() -> None:

@@ -269,6 +269,22 @@ def test_who_takes_over_a_step_reads_with_its_condition() -> None:
     assert any("only work" in x and "Legal L1 or above" in x for x in new), new
 
 
+def test_who_may_correct_reads_with_what_they_may_correct() -> None:
+    """Issue 476."""
+
+    def policy(only: dict[str, Any]) -> dict[str, Any]:
+        draft = template()
+        legal = {"department": "legal", "level": 1}
+        draft["flows"][0]["correct_by"] = [legal | ({"only": only} if only else {})]
+        return draft
+
+    (line,) = said(policy({}), policy({"departments": ["legal"]}))["people"]
+    assert line.endswith("Legal L1 or above → Legal L1 or above (only what Legal fills in)"), line
+    (line,) = said(policy({"fields": ["city"]}), policy({"forms": ["start"]}))["people"]
+    start = f"the form “start of {template()['flows'][0]['name']}”"
+    assert line.endswith(f"(only City) → Legal L1 or above (only {start})"), line
+
+
 def test_who_may_be_picked_reads_as_people() -> None:
     draft = template()
     draft["org"]["roles"] = [{"key": "cfo", "name": "CFO", "department": "legal"}]

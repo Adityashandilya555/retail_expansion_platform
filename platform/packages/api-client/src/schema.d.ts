@@ -5115,12 +5115,6 @@ export interface components {
              */
             can_close: boolean;
             /**
-             * Can Correct
-             * @description The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`.
-             * @default false
-             */
-            can_correct: boolean;
-            /**
              * Can Hold
              * @default false
              */
@@ -5231,7 +5225,8 @@ export interface components {
              * Sections
              * @description The start form of the newer of the active release and the case's own, as the user sees
              *     it, filled with the case's values; a removed field shows while the case has a value for it.
-             *     A value whose field that form no longer places comes last, in the section `_other`.
+             *     Then what each step filled in, in a section `step.<task id>` (issue 476), a field on two forms
+             *     once. A value whose field none of them places comes last, in the section `_other`.
              */
             sections: components["schemas"]["SectionOut"][];
             /** Stages */
@@ -6086,7 +6081,8 @@ export interface components {
         CorrectionPreviewOut: {
             /**
              * Already Ran
-             * @description Names of the finished stages whose routing read the field.
+             * @description Names of the stages a rule of which already went by the old value: finished ones, those it
+             *     skipped, and an open one past such a rule.
              */
             already_ran: string[];
             /**
@@ -6905,6 +6901,12 @@ export interface components {
         };
         /** FieldOut */
         FieldOut: {
+            /**
+             * Can Correct
+             * @description The user may correct this value: `POST /app/cases/{code}/fields/{field}/correct`.
+             * @default false
+             */
+            can_correct: boolean;
             /** Key */
             key: string;
             /**

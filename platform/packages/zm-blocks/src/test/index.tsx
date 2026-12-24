@@ -206,7 +206,6 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
   return {
     ...first,
     can_repair: false,
-    can_correct: false,
     can_withdraw: false,
     withdraw_reason_required: false,
     can_close: false,
@@ -221,8 +220,8 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
         key: "site",
         title: "Site",
         fields: [
-          { key: "site_name", label: "Site name", type: "text", value: "Indiranagar", since: null },
-          { key: "city", label: "City", type: "text", value: "Bengaluru", since: null },
+          { key: "site_name", label: "Site name", type: "text", value: "Indiranagar", since: null, can_correct: false },
+          { key: "city", label: "City", type: "text", value: "Bengaluru", since: null, can_correct: false },
         ],
       },
     ],

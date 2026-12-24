@@ -539,10 +539,14 @@ def get_case(view: View, code: str) -> cases.CaseDetail:
     start = view.release.forms.get(f"start:{found.row.flow}")
     defs = view.workflow.get("fields", {})
     visible = tasks.visible_form(start, view.levels) if start else None
-    of_start = cases.start_props(start)
-    filled = {k: v for k, v in found.row.fields.items() if k in of_start}
     flow = _flows(view)[found.row.flow]
     unseen = cases.unseen_fields(start, view.workflow, view.levels)
+    # a mock case has a value for every field: only those of the forms it was filled in on show
+    gone = unseen | _not_yet(view, flow, found.case)
+    asked = cases.release_properties(view.release.forms).keys() - gone
+    filled = {k: v for k, v in found.case.values.items() if k in asked}
+    done = {e.task for e in found.case.events if e.kind == "submitted"}
+    steps = cases.step_forms(flow, view.release.forms, view.levels, (), done)
     names = _names(found.case)
     lines = [
         holders.line_of(
@@ -554,7 +558,7 @@ def get_case(view: View, code: str) -> cases.CaseDetail:
     held_by = {s.id: s.holder.user_id for s in lines}
     return cases.CaseDetail(
         row=found.row,
-        sections=cases.sections(visible, filled, defs, defs) if visible else [],
+        sections=cases.sections(visible, filled, defs, defs, steps=steps) if visible else [],
         open_tasks=[replace(task, assignee=held_by[task.id]) for _, task in found.tasks],
         open_steps=lines,
         events=found.case.events,

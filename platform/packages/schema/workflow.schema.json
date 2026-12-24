@@ -1096,6 +1096,100 @@
       "title": "CloseControl",
       "type": "object"
     },
+    "CorrectLevel": {
+      "additionalProperties": false,
+      "description": "A department level (that level and above) that may correct values.",
+      "properties": {
+        "department": {
+          "type": "string"
+        },
+        "level": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "or_above": {
+          "default": false,
+          "description": "Higher levels of the same department may also do the task.",
+          "type": "boolean"
+        },
+        "only": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CorrectOnly"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Unset: every field."
+        }
+      },
+      "required": [
+        "department",
+        "level"
+      ],
+      "title": "CorrectLevel",
+      "type": "object"
+    },
+    "CorrectOnly": {
+      "additionalProperties": false,
+      "description": "The fields an entry of `correct_by` reaches (issue 476): all that any of these names.",
+      "properties": {
+        "fields": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "forms": {
+          "default": [],
+          "description": "The fields on these forms: a step's, or the start form.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "departments": {
+          "default": [],
+          "description": "The fields on the forms these departments fill in: their steps', and the start form of a\nflow they start.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "title": "CorrectOnly",
+      "type": "object"
+    },
+    "CorrectRole": {
+      "additionalProperties": false,
+      "description": "A role whose holders may correct values.",
+      "properties": {
+        "role": {
+          "description": "A role of org.roles: whoever holds it when the task is created.",
+          "type": "string"
+        },
+        "only": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CorrectOnly"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Unset: every field."
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "CorrectRole",
+      "type": "object"
+    },
     "CountCondition": {
       "additionalProperties": false,
       "description": "How many rows a line_items field has (0 until it is filled): `{count, op, value}`.",
@@ -2382,10 +2476,10 @@
               "items": {
                 "oneOf": [
                   {
-                    "$ref": "#/$defs/LevelPerformer"
+                    "$ref": "#/$defs/CorrectLevel"
                   },
                   {
-                    "$ref": "#/$defs/RolePerformer"
+                    "$ref": "#/$defs/CorrectRole"
                   }
                 ]
               },
@@ -2396,7 +2490,7 @@
             }
           ],
           "default": null,
-          "description": "Who may correct a submitted value (#260). Unset: client admins only."
+          "description": "Who may correct a submitted value (#260), each entry any field or only some (issue 476).\nUnset: client admins, any field."
         },
         "taken_visible_to": {
           "anyOf": [

@@ -859,6 +859,10 @@ def test_field_history_of_monthly_rent_has_its_step_and_no_engine_copies(world: 
     )
 
 
+def _correctable(case: dict[str, Any]) -> set[str]:
+    return {f["key"] for s in case["sections"] for f in s["fields"] if f["can_correct"]}
+
+
 def test_correct_rent_after_bd_submits(world: World) -> None:
     """#260 AC1/AC3: with no `correct_by` only a client admin may correct a value; the correction
     keeps the old one with who and why, and shows in the case's activity; BD L1 is refused (403)."""
@@ -873,7 +877,9 @@ def test_correct_rent_after_bd_submits(world: World) -> None:
     admin = world.users["bd2"]
     vault_sql("pilot", "update app.users set is_client_admin = true where id = %s", admin)
     try:
-        assert world.get("bd2", path)["can_correct"] is True
+        # issue 476: the case page lists the step's rent, for them to correct; bd1 may not
+        assert _correctable(world.get("bd2", path)) >= {"monthly_rent", "site_name"}
+        assert _correctable(world.get("bd1", path)) == set()
         done = world.http.post(url, json=body, headers=world.auth("bd2"))
         assert done.status_code == 200, done.text
         assert (done.json()["old"], done.json()["new"]) == (old, old + 1)

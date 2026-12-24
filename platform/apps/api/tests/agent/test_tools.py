@@ -3242,6 +3242,13 @@ def test_a_block_that_draws_a_fields_section_shows_its_label_but_names_no_field(
     assert said() == ""
     del block["props"]
     assert tools._field_uses(held.doc, "address") == []
+    # issue 476: a field a step fills shows there too, unless the block keeps to other sections
+    rent = tools.FieldChanges.model_construct(key="monthly_rent", label="Rent a month")
+    assert tools.explain_field(held.doc, rent) == shows
+    block["props"] = {"sections": ["_steps"]}
+    assert (tools.explain_field(held.doc, rent), said()) == (shows, "")
+    block["props"] = {"sections": [home]}
+    assert tools.explain_field(held.doc, rent) == ""
 
 
 def test_a_block_with_a_wrong_name_is_refused_with_the_nearest(held: SimpleNamespace) -> None:
@@ -3530,6 +3537,22 @@ def test_set_flow_policy_sets_and_clears_keys(held: SimpleNamespace) -> None:
     assert first["summary"] == "Set flow store_launch's policy: correct_by, reassign, repair_by"
     assert flow()["reassign"]["by"] == [lead, cfo] and flow()["repair_by"] == [lead]
     assert flow()["correct_by"] == [cfo]
+    # issue 476: only the fields of a form, and a name no form of the flow has is refused
+    scoped = {**lead, "only": {"forms": ["legal_licensing"]}}
+    only = call(
+        held,
+        "set_flow_policy",
+        sent("set_flow_policy", {"flow": "store_launch", "correct_by": [scoped]}),
+    )
+    assert only["ok"], only
+    assert flow()["correct_by"] == [scoped]
+    wrong = {"role": "cfo", "only": {"fields": ["no_such"]}}
+    refused = call(
+        held,
+        "set_flow_policy",
+        sent("set_flow_policy", {"flow": "store_launch", "correct_by": [wrong]}),
+    )
+    assert refused["ok"] is False and "no_such" in str(refused), refused
     # a key not given stays; a key given as null goes
     second = call(
         held, "set_flow_policy", sent("set_flow_policy", {"flow": "store_launch", "reassign": None})
@@ -5049,7 +5072,10 @@ def test_update_field_sets_and_clears_a_unit(held: SimpleNamespace) -> None:
     args = {**ARGS["update_field"], "key": "carpet_area", "label": "Carpet area"}
     result = call(held, "update_field", {**args, "unit": "sq_ft"})
     assert result["ok"], result
-    assert result["summary"] == "Updated field: carpet_area (unit: sq ft)"
+    assert result["summary"] == (
+        "Updated field: carpet_area (unit: sq ft)"
+        " (its new label shows in: case_fields block on page 'site')"
+    )
     assert held.doc["fields"]["carpet_area"]["unit"] == "sq_ft"
     assert call(held, "update_field", {**args, "unit": ""})["summary"] == (
         "Updated field: carpet_area"

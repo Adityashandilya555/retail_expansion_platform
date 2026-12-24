@@ -139,8 +139,8 @@ test("S3-55: a corrected step-form date range or percent reads by its type, not 
       key: "lease",
       title: "Lease",
       fields: [
-        { key: "lock_in", label: "Lease lock-in", type: "date_range", value: { from: "2027-05-01", to: "2030-04-30" }, since: null },
-        { key: "escalation", label: "Rent escalation", type: "percent", value: 7.5, since: null, property: { type: "number", "x-zm-type": "percent" } },
+        { key: "lock_in", label: "Lease lock-in", type: "date_range", value: { from: "2027-05-01", to: "2030-04-30" }, since: null, can_correct: false },
+        { key: "escalation", label: "Rent escalation", type: "percent", value: 7.5, since: null, can_correct: false, property: { type: "number", "x-zm-type": "percent" } },
       ],
     },
   ];
