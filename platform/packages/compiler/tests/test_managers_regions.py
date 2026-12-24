@@ -28,7 +28,7 @@ def _tasks(xml: bytes) -> dict[str, ET.Element]:
 def capex(*chain: dict[str, Any], **fields: Any) -> dict[str, Any]:
     """BD's task, approved by `chain`; the start form also holds `fields`."""
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 7
+    data["schema_version"] = 8
     data["fields"] |= fields
     data["forms"]["start"]["sections"][0]["rows"] += [[{"field": k}] for k in fields]
     data["flows"][0]["stages"][0]["tasks"][0]["approval"] = {"chain": list(chain)}

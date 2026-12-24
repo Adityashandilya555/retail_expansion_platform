@@ -376,3 +376,36 @@ def test_a_combination_is_named_exactly_when_no_row_matches_it(
     said = gaps(table_, model.fields, model.org)
     assert bool(said) == (found > 0), (rows, said)
     assert not (default and said)
+
+
+def test_a_fractional_bound_on_a_rating_ends_on_the_next_whole_star(doc: dict[str, Any]) -> None:
+    doc["fields"]["stars"] = {"type": "rating", "label": "Stars"}
+    t = lone(doc, ["stars"], [c("lte", 3)], [c("gt", 2.5)], hit="unique")
+    overlap = ["rules.t.rows[1]: rows 1 and 2 overlap: a case can match both (hit unique)"]
+    assert messages(doc) == overlap  # 3 matches both
+    t["rows"][1]["when"] = [c("gte", 2.5)]
+    assert messages(doc) == overlap
+    t["rows"][0]["when"] = [c("lt", 2.5)]
+    assert gaps_in(doc) == []  # up to 2, and from 3
+    t["rows"][0]["when"] = [c("lte", 1.5)]
+    assert gaps_in(doc) == ["Stars 2"]
+
+
+def test_the_calendars_ends_are_days_like_any_other(doc: dict[str, Any]) -> None:
+    doc["fields"]["signed"] = {"type": "date", "label": "Signed on"}
+    t = lone(doc, ["signed"], [c("on_or_before", "9999-12-31")])
+    assert gaps_in(doc) == []  # there is no day after it to name
+    t["rows"][0]["when"] = [c("on_or_after", "0001-01-01")]
+    assert gaps_in(doc) == []
+
+
+@pytest.mark.parametrize("taken", ["pick_approver__ask", "pick_approver_gw"])
+def test_a_steps_id_cant_be_one_an_asking_rule_step_adds(doc: dict[str, Any], taken: str) -> None:
+    task = next(t for s in doc["flows"][0]["stages"] for t in s["tasks"] if "rule" not in t)
+    task["id"] = taken
+    assert not any("reserved" in m for m in messages(doc))  # the table asks nobody
+    table(doc)["ask"] = {"department": "finance", "level": 2}
+    assert any(
+        m.endswith(f"'{taken}' is reserved for rule step 'pick_approver': pick another id")
+        for m in messages(doc)
+    )

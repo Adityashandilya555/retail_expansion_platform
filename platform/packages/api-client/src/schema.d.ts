@@ -4667,7 +4667,7 @@ export interface components {
              * @description How it ended; `open`: it still ran, and is paused.
              * @enum {string}
              */
-            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn";
             /** Title */
             title: string;
         };
@@ -5263,7 +5263,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn";
             /** Status Key */
             status_key?: string | null;
             /**
@@ -5407,7 +5407,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn";
             /** Status Key */
             status_key?: string | null;
             /**
@@ -6755,10 +6755,11 @@ export interface components {
             from_name?: string | null;
             /**
              * Kind
-             * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
+             * @description `stage_closed`: the case was closed in the stage, or the close cut it short. `rejected`
+             *     (issue 552): `task_name` rejected the case; `label` the reason picked, `reason` the comment.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "rejected" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
@@ -7512,7 +7513,7 @@ export interface components {
              * @description How it ended; `open`: it still ran, and is paused.
              * @enum {string}
              */
-            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn";
             /** Title */
             title: string;
         };
@@ -12878,7 +12879,7 @@ export interface operations {
         parameters: {
             query?: {
                 flow?: string | null;
-                status?: ("open" | "closing" | "completed" | "closed" | "withdrawn") | null;
+                status?: ("open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn") | null;
                 status_key?: string | null;
             };
             header?: never;

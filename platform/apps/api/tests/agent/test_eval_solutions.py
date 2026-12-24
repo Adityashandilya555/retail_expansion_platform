@@ -280,7 +280,7 @@ SOLUTIONS: dict[str, Calls] = {
     "43-approvals-by-amount": [
         approve("qsr_capex", by("budget", 2), by("bd", 2, rule("capex_total", "gt", 2500000)))
     ],
-    "73-approvals-empty-amount": [  # issue 492
+    "74-approvals-empty-amount": [  # issue 492
         approve(
             "qsr_licences",
             by("legal", 2),
@@ -743,6 +743,37 @@ SOLUTIONS: dict[str, Calls] = {
         (
             "set_skip_if",
             {"task_id": "qsr_layout_review", "condition": rule("drive_thru", "is_true")},
+        ),
+    ],
+    # issue 552: a button rejects the whole case, with its reasons
+    "73-flow-reject-the-case": [
+        (
+            "add_task",
+            {
+                "flow": STORE,
+                "stage": "statutory",
+                "task": step("title_check", "Title check", who("legal", 1)),
+                "before": "qsr_licences",
+            },
+        ),
+        (
+            "set_outcomes",
+            {
+                "task_id": "title_check",
+                "outcomes": [
+                    {"id": "clear", "label": "Clear", "to": None, "comment_required": False},
+                    {
+                        "id": "failed",
+                        "label": "Failed",
+                        "to": "@reject",
+                        "comment_required": True,
+                        "reject_reasons": [
+                            {"id": "title", "label": "Title not clear"},
+                            {"id": "land_use", "label": "Land use not allowed"},
+                        ],
+                    },
+                ],
+            },
         ),
     ],
 }

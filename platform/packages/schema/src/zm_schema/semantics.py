@@ -68,6 +68,7 @@ from zm_schema.models import (
     ManagerApprover,
     NotOf,
     OpensStep,
+    Option,
     OutcomeRule,
     Page,
     Parallel,
@@ -124,7 +125,7 @@ NUMBER_TYPES = {"number", "currency", "percent", "computed"}
 """What a computed field's formula may read as a number (#53)."""
 # Operaton group ids, widened by our image (S1-02, platform/infra/operaton/default.yml).
 GROUP_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
-TERMINALS = {"@close", "@end"}
+TERMINALS = {"@reject", "@close", "@end"}
 CASE_RESULTS = ("completed", "rejected", "withdrawn")
 """How a case a waiting start-case step opened can end: what a rule may read of the step."""
 EXPRESSION = ("${", "#{")
@@ -815,7 +816,7 @@ def semantic_errors(
                 if inner.approval.on_reject == "end_stage":
                     err(
                         join(ip, "approval.on_reject"),
-                        "inside a for-each a reject can't end the stage: close the case, or send "
+                        "inside a for-each a reject can't end the stage: reject the case, or send "
                         "it back to a step of the block",
                     )
                 if len(inner.approval.chain) > 1:  # rounds are per task id, not per item
@@ -1391,6 +1392,7 @@ def semantic_errors(
         "sent_back",
         "stage_completed",
         "case_completed",
+        "case_rejected",
         "case_withdrawn",
         "due_soon",
         "escalated",
@@ -1463,6 +1465,11 @@ def semantic_errors(
             if rule.on == "due_soon" and to == "performer" and rule.channel == "email":
                 err(rp, "Reminders already email the performer")
         return keys
+
+    def check_reasons(reasons: list[Option], path: str) -> None:
+        for ri, r in enumerate(reasons):
+            if [x.id for x in reasons].index(r.id) != ri:
+                err(join(path, ri, "id"), f"duplicate reason id '{r.id}'")
 
     def check_status(key: str | None, keys: set[str] | None, path: str) -> None:
         if key is not None and keys is not None and key not in keys:
@@ -1777,6 +1784,9 @@ def semantic_errors(
     # ── flows ──
     flow_keys: set[str] = set()
     task_seen: dict[str, str] = {}
+    asking: dict[str, str] = {}
+    """Each node the compiler adds for a rule step whose table asks someone (issue 498) → the
+    step's id: the ask's task and form, and the gateway before it."""
     stage_keys_all: set[str] = set()
     sub_filled: dict[str, set[str]] = {}
     sub_tasks: dict[str, set[str]] = {}  # a sub-flow's task ids: decided once its use is done
@@ -1912,6 +1922,8 @@ def semantic_errors(
                     tasks_by_stage.setdefault(stage.key, set()).add(f"rule:{item.rule}")
                     if item.rule not in doc.rules:
                         err(join(ip, "rule"), f"unknown rule table '{item.rule}'")
+                    elif doc.rules[item.rule].ask is not None:
+                        asking |= {f"{item.id}__ask": item.id, f"{item.id}_gw": item.id}
                 if isinstance(item, WaitStep):  # issue 220: its id names its timer event
                     check_text(item.name, join(ip, "name"))
                     starts.add(item.id)
@@ -1923,8 +1935,11 @@ def semantic_errors(
                 if isinstance(item, Task | StartCaseStep | RuleStep | WaitStep | IntegrationStep):
                     if WATCH_PREFIX in item.id:  # a watch's node ids are `watch__<key>…`
                         err(join(ip, "id"), f"'{WATCH_PREFIX}' is reserved for watch rules")
-                    if rules and ASK.search(item.id):
-                        err(join(ip, "id"), "'__ask' is reserved for the steps that ask a person")
+                    if rules and ASK.search(item.id.removesuffix("__ask")):  # that one: `asking`
+                        err(
+                            join(ip, "id"),
+                            "'__ask<n>_' is reserved for the steps that ask a person",
+                        )
                     if item.id in task_seen:
                         err(
                             join(ip, "id"),
@@ -1941,8 +1956,8 @@ def semantic_errors(
             for t, tp, _ in [*watch_steps(stage, sp), *cleanup_steps(stage, sp)]:
                 if WATCH_PREFIX in t.id:
                     err(join(tp, "id"), f"'{WATCH_PREFIX}' is reserved for watch rules")
-                if rules and ASK.search(t.id):
-                    err(join(tp, "id"), "'__ask' is reserved for the steps that ask a person")
+                if rules and ASK.search(t.id.removesuffix("__ask")):  # that one: `asking`
+                    err(join(tp, "id"), "'__ask<n>_' is reserved for the steps that ask a person")
                 if t.id in task_seen:
                     err(join(tp, "id"), f"task id '{t.id}' already used at {task_seen[t.id]}")
                 else:
@@ -1999,6 +2014,12 @@ def semantic_errors(
                     if o.id in outcome_ids:
                         err(join(tp, "outcomes", oi, "id"), f"duplicate outcome id '{o.id}'")
                     outcome_ids.add(o.id)
+                    if o.reject_reasons and o.to != "@reject":
+                        err(
+                            join(tp, "outcomes", oi, "reject_reasons"),
+                            "reasons need `to: @reject`: only a rejection takes one",
+                        )
+                    check_reasons(o.reject_reasons, join(tp, "outcomes", oi, "reject_reasons"))
 
                 targets = [
                     (o.to, join(tp, "outcomes", oi, "to")) for oi, o in enumerate(t.outcomes)
@@ -2010,6 +2031,12 @@ def semantic_errors(
                             err(
                                 join(tp, "route", ri, "outcome"),
                                 f"'{r.outcome}' is not an outcome of this task",
+                            )
+                        # issue 552: what it asks for and the history record a rejection
+                        elif any(o.id == r.outcome and o.to == "@reject" for o in t.outcomes):
+                            err(
+                                join(tp, "route", ri, "outcome"),
+                                f"'{r.outcome}' always rejects the case, so no route can follow it",
                             )
                     elif outcome_ids and rules:  # a live release ran with it ignored
                         ids = ", ".join(o.id for o in t.outcomes)
@@ -2036,8 +2063,10 @@ def semantic_errors(
                                     f"'{b}' is too long to send back to: 53 characters at most",
                                 )
                             targets.append((b, at_b))
-                on_reject = t.approval.on_reject if t.approval else "close_case"
-                if on_reject != "close_case" and t.approval and not t.approval.allow_reject:
+                on_reject = t.approval.on_reject if t.approval else None
+                # the default says nothing: only a choice of its own needs the reject
+                chosen = on_reject == "end_stage" or isinstance(on_reject, RejectTo)
+                if chosen and t.approval and not t.approval.allow_reject:
                     err(join(tp, "approval.on_reject"), "on_reject needs allow_reject")
                 if isinstance(on_reject, RejectTo):  # a rework loop, as a send-back (#216)
                     targets.append((on_reject.to, join(tp, "approval.on_reject.to")))
@@ -2045,12 +2074,7 @@ def semantic_errors(
                     reasons = t.approval.reject_reasons
                     if not t.approval.allow_reject:
                         err(join(tp, "approval.reject_reasons"), "reasons need allow_reject")
-                    for ri, r in enumerate(reasons):
-                        if [x.id for x in reasons].index(r.id) != ri:
-                            err(
-                                join(tp, "approval.reject_reasons", ri, "id"),
-                                f"duplicate reason id '{r.id}'",
-                            )
+                    check_reasons(reasons, join(tp, "approval.reject_reasons"))
                 if tp.endswith("then.add_step"):
                     if any(to == "@end" for to, _ in targets) or on_reject == "end_stage":
                         err(tp, "A watch's step can't end the stage: it runs beside it")
@@ -2372,6 +2396,10 @@ def semantic_errors(
             sub_filled[str(ref)] = set().union(*filled_by_stage.values())
             sub_tasks[str(ref)] = set().union(*tasks_by_stage.values())
 
+    for made, step in asking.items():
+        if made in task_seen:
+            err(task_seen[made], f"'{made}' is reserved for rule step '{step}': pick another id")
+
     # ── whoever fills a form sees its required fields (#56) ──
     # A section hidden from the person doing the step drops out of their form, required fields
     # and all, so the step would complete without them.
@@ -2423,7 +2451,7 @@ def semantic_errors(
             return
         for oi, o in enumerate(task.outcomes):
             path = join(tp, "outcomes", oi, "comment_required")
-            if not o.comment_required or path in reported:
+            if not o.needs_comment or path in reported:
                 continue
             for lv in who:
                 placing = [

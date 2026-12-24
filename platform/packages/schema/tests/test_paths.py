@@ -102,7 +102,7 @@ def test_the_templates_paths() -> None:
         "flow:store_launch:normal",
         "outcome:qsr_site_signoff:send_back",
         "outcome:qsr_site_signoff:reject",
-        "reject:qsr_licences:close_case",
+        "reject:qsr_licences:reject_case",
         "send_back:qsr_licences:qsr_licences",
         "outcome:qsr_layout_review:send_back",
         "send_back:qsr_capex:qsr_capex",
@@ -154,10 +154,10 @@ def test_paths_proved_lists_what_no_run_took_as_warnings() -> None:
     found = [g for g in coverage(doc, set()) if g.rule == "paths_proved"]
     assert [(g.severity, g.tool) for g in found] == [("warning", "simulate_case")] * 7
     assert "flow:store_launch:normal" in found[0].message and found[0].path == "flows[0]"
-    proved = set(ids(doc)) - {"reject:qsr_licences:close_case"}
+    proved = set(ids(doc)) - {"reject:qsr_licences:reject_case"}
     left = [g for g in coverage(doc, proved) if g.rule == "paths_proved"]
     assert [g.message for g in left] == [
-        "path reject:qsr_licences:close_case isn't simulated on this draft"
+        "path reject:qsr_licences:reject_case isn't simulated on this draft"
     ]
 
 
@@ -510,3 +510,23 @@ def test_a_rows_values_name_a_day_or_a_person_that_matches_it() -> None:
     assert found[0] == {"signed": "2026-12-31", "initiator": None}
     # the third row is hidden by the second, so it's no path
     assert found[1:] == [{"signed": None, "initiator": {"department": "ops", "level": 2}}]
+
+
+@pytest.mark.parametrize(
+    ("op", "bound"),
+    [
+        ("on_or_after", "0001-01-01"),
+        ("on_or_before", "9999-12-31"),
+        ("after", "0001-01-01"),
+        ("before", "9999-12-31"),
+    ],
+)
+def test_the_calendars_first_and_last_day_are_bounds_too(op: str, bound: str) -> None:
+    doc = rule_draft()
+    doc["fields"]["signed"] = {"type": "date", "label": "Signed"}
+    doc["rules"]["approver"] |= {
+        "inputs": ["signed"],
+        "rows": [{"when": [{"op": op, "value": bound}], "then": {"who": "a"}}],
+    }
+    [found] = [p.script["values"]["signed"] for p in rows(doc).values()]
+    assert found == {"after": "0001-01-02", "before": "9999-12-30"}.get(op, bound)

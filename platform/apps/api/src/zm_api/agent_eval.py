@@ -61,7 +61,8 @@ A case:
           together: [^Kitchen, ^Sign]  # open at one moment, all of them
           steps: ["finance__L3"]       # each matches a step done, as `name [who] -> outcome`
           not_steps: [management]      # none matches one
-          status: ^closed              # the case ends so (completed, closed:<stage>, withdrawn)
+          status: ^closed              # the case ends so (completed, rejected:<stage>,
+                                       # closed:<stage>, withdrawn)
       - checked:                 # the agent proved paths on the final draft (issue 390): at
           kind: rule_test        # least `min` distinct path ids matching `ids` in its sandbox
           ids: "^rule:"          # records of that kind (rule_test: test_rule_table, simulate:

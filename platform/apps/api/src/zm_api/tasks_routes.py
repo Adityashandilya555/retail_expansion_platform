@@ -391,12 +391,15 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     # issue 218: inside a for-each the case's latest value of a field the block fills may be
     # another item's; a release compiled before the compiler left those off still lists them
     unsure = hidden | tasks.each_filled(view.release.workflow, view.form_key)
-    fields = [f for f in view.form["schema"].get("x-zm-show", []) if f not in unsure]
+    shows = view.form["schema"].get("x-zm-show", [])
+    whose = tasks.groups_shown(view.release.workflow, shows)  # a person's groups go with the field
+    fields = [f for f in shows if whose.get(f, f) not in unsure]
     defs = view.release.workflow.get("fields", {})
     show = (
         made_up
         if made_up is not None
         else await tasks.shown_values(ctx, view.case.id, fields, defs)
+        | await tasks.table_people(ctx, view, fields)
     )
     seeds = {
         k: p["x-zm-seed-from"]

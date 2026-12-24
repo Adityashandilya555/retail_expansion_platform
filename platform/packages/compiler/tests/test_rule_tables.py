@@ -188,3 +188,19 @@ def test_a_table_that_asks_waits_for_a_person_who_gives_its_outputs() -> None:
     # an approval the case reaches with nobody chosen goes to who would have been asked
     approval = next(x for x in root.iter(f"{BPMN}userTask") if "__appr_" in x.get("id", ""))
     assert "'finance__L2,finance__L3'" in approval.get(f"{OPERATON}candidateGroups", "")
+
+
+def test_who_is_asked_sees_the_people_the_table_read_and_their_groups() -> None:
+    d = rule_doc()
+    d["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    d["forms"]["request"]["sections"][0]["rows"].append([{"field": "owner"}])
+    t = d["rules"]["approver_matrix"]
+    t["inputs"] += ["initiator", "owner"]
+    for row in t["rows"]:
+        row["when"] += [{"op": "any"}, {"op": "is", "value": {"department": "finance"}}]
+    t["ask"] = {"department": "finance", "level": 2}
+    schema = compile(migrate(d), "pilot").forms["pick_approver__ask"].schema
+    assert schema["x-zm-show"] == [
+        *("region", "category", "amount"),
+        *("initiator", "initiator_groups", "owner", "owner_groups"),
+    ]

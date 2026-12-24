@@ -36,7 +36,7 @@ def build(*stages: Any, start: str = "size", **changed: Any) -> Doc:
         base |= {"after": [f"s{i - 1}"]} if i else {}
         whole.append(base | (st if isinstance(st, dict) else {"tasks": st}))
     return {
-        "schema_version": 7,
+        "schema_version": 8,
         "org": {
             "departments": [
                 {
@@ -186,6 +186,12 @@ def test_a_buttons_route_that_jumps_past_the_step() -> None:
     assert errors(build([step("ask", outcomes=ok), *steps])) == []
     [error] = errors(build([step("ask", outcomes=ok, route=[big]), *steps]))
     assert "step 'visit'" in error and "'Big'" in error
+
+
+def test_a_button_that_rejects_the_case_leads_to_no_step() -> None:
+    no = {"id": "no", "label": "No", "to": "@reject"}
+    first = step("ask", outcomes=[{"id": "ok", "label": "Ok"}, no])
+    assert errors(build([first, step("pick", "owner"), step("visit", performer=OWNER)])) == []
 
 
 def test_a_route_that_jumps_past_the_step() -> None:
@@ -543,4 +549,4 @@ def test_who_is_asked_sees_the_field() -> None:
 
 def test_no_step_takes_the_name_of_one_that_asks() -> None:
     doc = build([step("b__ask0_amount")])
-    assert any("'__ask' is reserved" in e.message for e in validate(doc))
+    assert any("'__ask<n>_' is reserved" in e.message for e in validate(doc))

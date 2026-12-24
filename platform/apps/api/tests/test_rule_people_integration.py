@@ -247,6 +247,11 @@ def test_a_case_no_row_matches_asks_and_goes_by_the_answer(world: World) -> None
         opened = world.step("sup", code)
         assert opened["task"]["name"] == "Pick who approves"
         assert opened["show"]["side"] == "north" and opened["show"]["amount"] == 6_000_000
+        show, people = opened["show"], {"asha": "Design", "finn": "Budget"}
+        assert show["initiator"]["name"] == starter.capitalize()
+        assert show["initiator_groups"]
+        assert (show.get("owner_groups") or "").startswith(people.get(owner or "", ""))
+        assert ("owner_groups" in show) is (owner is not None)
         schema = opened["form"]["schema"]
         assert schema["required"] == ["who__to"]
         assert {"legal__L3", "budget__L1"} <= set(schema["properties"]["who__to"]["enum"])

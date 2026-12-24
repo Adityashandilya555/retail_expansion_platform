@@ -8,7 +8,7 @@ import pytest
 from zm_schema import WorkflowV1, validate
 
 DRAFT: dict[str, Any] = {
-    "schema_version": 7,
+    "schema_version": 8,
     "org": {
         "departments": [
             {"key": "bd", "name": "BD", "levels": [{"n": 1, "name": "Exec"}]},

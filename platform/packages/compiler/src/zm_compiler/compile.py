@@ -7,6 +7,7 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
+from typing import Literal
 
 from zm_compiler.bpmn import CompileError, End, Proc, set_var
 from zm_compiler.conditions import fields_read, juel
@@ -67,7 +68,7 @@ from zm_schema.models import (
     Watch,
     after_key,
 )
-from zm_schema.rules import default_row, person_var
+from zm_schema.rules import default_row, input_type, person_var
 from zm_schema.rules import var as rule_var
 from zm_schema.semantics import (
     BROADCAST_PREFIX,
@@ -92,7 +93,10 @@ from zm_schema.semantics import (
 
 SLUG = re.compile(r"^[a-z][a-z0-9-]{0,40}$")
 IDENT = re.compile(r"\b[a-z][a-z0-9_]*\b")
+Ending = Literal["closed", "rejected"]
 CLOSED = End("Closed", error="CLOSED")
+REJECTED = End("Rejected", error="REJECTED")
+"""Issue 552: thrown by a step that rejects the case, caught as a close is."""
 CLOSING = [("stage", "Closing (cleanup)")]
 """Issue 247: what the case shows while its finished stages' cleanup runs."""
 
@@ -101,6 +105,10 @@ def _read(filled: Iterable[str], rule_fields: Collection[str]) -> list[str]:
     """What the engine needs of the fields a step or an event fills: a value, or a person's groups
     (issue 498), a rule reads."""
     return [n for f in filled for n in (f, person_var(f)) if n in rule_fields]
+
+
+ENDS_CASE = ("reject_case", "close_case")
+"""The `on_reject`s that end the whole case, so set no stage result."""
 
 
 def send_back_outcome(task_id: str) -> str:
@@ -212,7 +220,7 @@ class _Compiler:
         every += [st for sub in wf.subflows.values() for st in sub.stages]
         self.results = any(
             st.run_if is not None
-            or any(t.approval and t.approval.on_reject != "close_case" for t in _tasks(st))
+            or any(t.approval and t.approval.on_reject not in ENDS_CASE for t in _tasks(st))
             or any(w.then.end_stage for w in st.watch)  # #392: an exit watch's result
             for st in every
         )
@@ -624,14 +632,15 @@ class _Compiler:
                     async_before=True,  # #261: as a stage start below
                 )
                 for inner in sub.stages:
-                    p.node(
-                        f"closed_{inner.key}",
-                        "boundary",
-                        "Closed",
-                        host=f"call_{k}",
-                        error=f"CLOSED_{inner.key}",
-                    )
-                    self.close(p, f"closed_{inner.key}", inner)
+                    for how in self.endings(inner):
+                        p.node(
+                            f"{how}_{inner.key}",
+                            "boundary",
+                            how.title(),
+                            host=f"call_{k}",
+                            error=f"{how.upper()}_{inner.key}",
+                        )
+                        self.close(p, f"{how}_{inner.key}", inner, how)
             else:
                 p.node(
                     f"call_{k}",
@@ -648,8 +657,10 @@ class _Compiler:
                         ("end", set_var(f"m_{k}", "done")),
                     ],
                 )
-                p.node(f"closed_{k}", "boundary", "Closed", host=f"call_{k}", error="CLOSED")
-                self.close(p, f"closed_{k}", s, rethrow=in_sub)
+                for how in self.endings(s):
+                    code = how.upper()
+                    p.node(f"{how}_{k}", "boundary", how.title(), host=f"call_{k}", error=code)
+                    self.close(p, f"{how}_{k}", s, how, rethrow=in_sub)
                 if s.cleanup:
                     self.cleanup_handler(p, key, s)
             if k in guarded:
@@ -673,25 +684,39 @@ class _Compiler:
                 p.flow(out(s), last)
         return last
 
-    def close(self, p: Proc, boundary: str, stage: Stage, *, rethrow: bool = False) -> None:
-        """A close caught at `boundary` ends the case. In a flow with cleanup (issue 247) it is
-        thrown on as `CLOSING_<stage>` to an interrupting event subprocess, which cancels every
-        running stage (so no second close can end the case mid-cleanup), then throws
-        compensation: each finished stage's cleanup, and waits for them. Thrown there, the
-        compensation reaches the process scope, as the withdraw's does."""
+    @staticmethod
+    def endings(stage: Stage) -> list[Ending]:
+        """How a step of `stage` can end the case. A catch for a reject only where one can
+        happen, so a draft that rejects no case compiles as before issue 552."""
+        rejects = any(
+            any(o.to == "@reject" for o in t.outcomes)
+            or (t.approval and t.approval.allow_reject and t.approval.on_reject == "reject_case")
+            for t in _tasks(stage)
+        )
+        return ["closed", "rejected"] if rejects else ["closed"]
+
+    def close(
+        self, p: Proc, boundary: str, stage: Stage, how: Ending, *, rethrow: bool = False
+    ) -> None:
+        """A close (or a reject, issue 552) caught at `boundary` ends the case. In a
+        flow with cleanup (issue 247) it is thrown on as `CLOSING_<stage>` to an interrupting
+        event subprocess, which cancels every running stage (so no second close
+        can end the case mid-cleanup), then throws compensation: each finished stage's cleanup,
+        and waits for them. Thrown there, the compensation reaches the process scope, as the
+        withdraw's does."""
         if not self.cleans or rethrow:
-            p.flow(boundary, self.closed(stage, rethrow=rethrow))
+            p.flow(boundary, self.closed(stage, how, rethrow=rethrow))
             return
         k = stage.key
-        sets = CLOSING + [("case_status", f"closing:{k}")]
-        p.flow(boundary, End(f"Close in {stage.name}", error=f"CLOSING_{k}", sets=sets))
-        outer, p.scope = p.scope, p.node(f"close-{k}", "watch", f"Close in {stage.name}")
-        p.node(f"close-{k}-start", "start", "Closed", error=f"CLOSING_{k}")
-        p.node(f"close-{k}-cleanup", "compensate", "Clean up")  # a stage key has no "-"
-        p.flow(f"close-{k}-start", f"close-{k}-cleanup")
-        p.flow(
-            f"close-{k}-cleanup", replace(self.closed(stage), terminate=False), hint=f"close-{k}"
-        )
+        verb, status = ("Close", "closing") if how == "closed" else ("Reject", "rejecting")
+        sub, code, name = f"{verb.lower()}-{k}", f"{status.upper()}_{k}", f"{verb} in {stage.name}"
+        sets = CLOSING + [("case_status", f"{status}:{k}")]
+        p.flow(boundary, End(name, error=code, sets=sets))
+        outer, p.scope = p.scope, p.node(sub, "watch", name)
+        p.node(f"{sub}-start", "start", how.title(), error=code)
+        p.node(f"{sub}-cleanup", "compensate", "Clean up")  # a stage key has no "-"
+        p.flow(f"{sub}-start", f"{sub}-cleanup")
+        p.flow(f"{sub}-cleanup", replace(self.closed(stage, how), terminate=False), hint=sub)
         p.scope = outer
 
     def cleanup_handler(self, p: Proc, key: str, stage: Stage) -> None:
@@ -723,14 +748,13 @@ class _Compiler:
         return p
 
     @staticmethod
-    def closed(stage: Stage, *, rethrow: bool = False) -> End:
+    def closed(stage: Stage, how: Ending, *, rethrow: bool = False) -> End:
         """Where a close in `stage` ends: the case (flow), or its code thrown on (sub-flow)."""
+        name = f"{how.title()} in {stage.name}"
         if rethrow:
-            return End(f"Closed in {stage.name}", error=f"CLOSED_{stage.key}")
+            return End(name, error=f"{how.upper()}_{stage.key}")
         return End(
-            f"Closed in {stage.name}",
-            terminate=True,
-            sets=[("stage", f"Closed in {stage.name}"), ("case_status", f"closed:{stage.key}")],
+            name, terminate=True, sets=[("stage", name), ("case_status", f"{how}:{stage.key}")]
         )
 
     def subflow(self, sub_key: str) -> Proc:
@@ -1095,7 +1119,8 @@ class _Compiler:
         return ",".join(self.groups_for(a.department, a.level, a.or_above))
 
     def ask_form(self, rule: str, table: RuleTable) -> FormSpec:
-        """What they fill in: the table's outputs, beside its inputs (issue 498)."""
+        """What they fill in: the table's outputs, beside its inputs (issue 498). A person comes
+        with the groups the table tested (`person_var`), which the API puts in words."""
         org = self.wf.org
         groups = {
             group_id(d.key, lv.n): f"{d.name} L{lv.n}" for d in org.departments for lv in d.levels
@@ -1115,7 +1140,12 @@ class _Compiler:
         title = f"No row of {table.name} matches this case"
         form = Form(sections=[Section(key="answer", title=title[:200], rows=rows)])
         wf = self.wf.model_copy(update={"fields": {**self.wf.fields, **fields}})
-        return build_form(wf, form, show=[k for k in table.inputs if k in self.wf.fields])
+        show = [
+            x
+            for k in table.inputs
+            for x in ([k, person_var(k)] if input_type(k, self.wf.fields) == "user" else [k])
+        ]
+        return build_form(wf, form, show=show)
 
     def wait(self, p: Proc, step: WaitStep, nxt: str, skips: set[str]) -> None:
         """A timer the stage waits on (issue 220): a date field's value (`timeDate`, an ISO date
@@ -1203,6 +1233,8 @@ class _Compiler:
                 return "done"
             if to == "@close":
                 return CLOSED
+            if to == "@reject":
+                return REJECTED
             return f"{to}_skip" if to in skips else to  # a route still honours the skip rule
 
         if t.skip_if is not None:
@@ -1420,14 +1452,14 @@ class _Compiler:
         return []
 
     def rejected(self, on_reject: str | RejectTo) -> str | End:
-        """Where an approval's reject goes (#216): the case's close, the stage's end with the
-        result `rejected` (a terminate end: lanes still open in the stage end too), or a task
-        of the stage, straight, as a send-back."""
+        """Where an approval's reject goes (#216): the case's reject or close, the stage's end
+        with the result `rejected` (a terminate end: lanes still open in the stage end too), or a
+        task of the stage, straight, as a send-back."""
         if isinstance(on_reject, RejectTo):
             return on_reject.to
         if on_reject == "end_stage":
             return End("Rejected", terminate=True, sets=[(f"{self.stage_key}_result", "rejected")])
-        return CLOSED
+        return REJECTED if on_reject == "reject_case" else CLOSED
 
     def approvals(self, p: Proc, t: Task, ids: list[str], nxt: str) -> None:
         """One user task + gateway per approval chain entry after `t` (send back, reject)."""

@@ -100,3 +100,52 @@ def test_the_flow_in_words_says_who_answers_when_no_row_matches() -> None:
     doc = workflow()
     said = sandbox.explain(doc, doc["flows"][0]["key"])
     assert "When no row of approver_matrix matches, Finance L3 gives its outputs." in said
+
+
+def test_who_is_asked_sees_who_started_it_and_the_groups_the_table_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    doc = workflow()
+    doc["org"]["regions"] = [{"key": "west", "name": "West"}]
+    doc["rules"]["approver_matrix"]["inputs"].append("initiator")
+    starter, asked = str(uuid.uuid4()), []
+    held = {
+        "initiator": starter,
+        "initiator_groups": ",role__cfo,",
+        "owner_groups": ",finance__L3,finance__L3__r_west,bd__L1,",
+    }
+
+    class Engine:
+        async def variable(self, process: str, name: str) -> Any:
+            asked.append((process, name))
+            return held.get(name)
+
+    async def names_of(_: Any, ids: Any) -> dict[str, str]:
+        return {str(i): "Asha" for i in ids}
+
+    monkeypatch.setattr(tasks, "names_of", names_of)
+
+    class Connected:
+        async def __aenter__(self) -> None: ...
+
+        async def __aexit__(self, *_: Any) -> None: ...
+
+    ctx: Any = SimpleNamespace(operaton=Engine(), db=SimpleNamespace(connect=Connected))
+    view: Any = SimpleNamespace(
+        release=SimpleNamespace(workflow=doc), task={"processInstanceId": "s1"}
+    )
+    fields = ["amount", "initiator", "initiator_groups", "owner", "owner_groups"]
+    assert asyncio.run(tasks.table_people(ctx, view, fields)) == {
+        "initiator": {"id": starter, "name": "Asha"},
+        "initiator_groups": "In no department",
+        "owner_groups": "Business development · L1, Finance · L3 · West",
+    }
+    assert {p for p, _ in asked} == {"s1"}  # the stage's own process, which ran the table
+    labels = tasks.field_labels(doc, fields)
+    assert labels["initiator"] == "Started by"
+    assert labels["initiator_groups"] == "Started by: department and level"
+    assert labels["owner_groups"] == "Owner: department and level"
+    # any other step's panel asks the engine nothing
+    asked.clear()
+    assert asyncio.run(tasks.table_people(ctx, view, ["amount", "owner"])) == {}
+    assert asked == []
