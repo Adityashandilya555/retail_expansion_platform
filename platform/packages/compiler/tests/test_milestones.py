@@ -1,16 +1,19 @@
 """#409: a stage waits for one step of another (a milestone): a marker on the step's way on
 sets a flag on the case's main instance, and the stage's own gate waits for it."""
 
+import re
 from html import unescape
 from typing import Any
 
 import pytest
 
 from zm_compiler import compile
+from zm_compiler.compile import trigger_marks, trigger_state
 
-from .conftest import TWO_STAGE, doc, handed_over, milestones, triggers
+from .conftest import TWO_STAGE, doc, handed_over, milestones, some_of, triggers
 
 MAIN = "zm_t__store_launch.bpmn"
+TITLE = {"reason": "No title"}
 LEGAL = "zm_t__store_launch__legal.bpmn"
 MARK = (
     "execution.getProcessEngineServices().getRuntimeService().setVariable("
@@ -155,6 +158,54 @@ def test_an_older_trigger_in_a_for_each_is_marked_by_its_first_item() -> None:
     xml = unescape(compile(doc(both), "t").bpmn[legal].decode())
     assert "'zm_ms_a1', 'true')}" in xml and "zm_ms_a1__items" not in xml
     assert "getVariable('zm_ok_a1__items') == nrOfInstances ? " in xml
+
+
+def _gate(data: dict[str, Any], key: str = "b") -> str:
+    """The condition a stage's own gate waits for."""
+    found = re.search(
+        f'id="after_{key}".*?<bpmn:condition[^>]*>(.*?)</bpmn:condition>', main_of(data), re.S
+    )
+    assert found is not None
+    return found[1]
+
+
+def test_enough_of_several_triggers_open_the_stage() -> None:
+    """Issue 547: a count of the met ones; the failed ones count for `if_not_met`."""
+    met = [f"({_is(f'zm_ok_a{i}', 'true')})" for i in (1, 2, 3, 4)]
+    two = f"({' + '.join(f'({m} ? 1 : 0)' for m in met)} >= 2)"
+    assert two in _gate(some_of(2, "wait"))
+    over = f"({_is('m_a', 'done')} || {_is('m_a', 'skipped')})"
+    three = f"({' + '.join(f'(({over} && !{m}) ? 1 : 0)' for m in met)} >= 3)"
+    for how in ("skip", "start", TITLE):
+        gate = _gate(some_of(2, how))
+        assert two in gate and three in gate, how
+    assert f"({' || '.join(met)})" in _gate(some_of(1, "wait"))
+    assert f"({' && '.join(met)})" in _gate(some_of(4, "wait"))
+
+
+def test_a_nested_any_is_one_of_the_things_all_needed() -> None:
+    data = triggers("wait")
+    b = data["flows"][0]["stages"][1]
+    b["after"] = [
+        b["after"][0],
+        {"any": [{"stage": "a", "step": "a2"}, {"stage": "a", "step": "a3"}]},
+    ]
+    a3 = f"({_is('zm_ok_a3', 'true')})"
+    assert f"({A1} && ({A2} || {a3}))" in _gate(data)
+
+
+def test_a_stored_trigger_of_several_is_read_from_the_case() -> None:
+    entry = {
+        "any": ["a", {"stage": "c", "step": "s"}, {"stage": "d", "needs": "ended"}],
+        "at_least": 2,
+    }
+    marks = trigger_marks(entry, 9)
+    assert {"m_a", "a_result", "m_c", "zm_ok_s", "m_d"} <= set(marks)
+    assert trigger_state(entry, {}, 9) == "open"
+    assert trigger_state(entry, {"m_a": "done"}, 9) == "open"
+    assert trigger_state(entry, {"m_a": "done", "zm_ok_s": "true"}, 9) == "met"
+    assert trigger_state(entry, {"m_a": "skipped", "m_c": "done"}, 9) == "failed"
+    assert trigger_state(entry, {"m_a": "skipped", "zm_ok_s": "true"}, 9) == "open"
 
 
 # --- issue 483: what a trigger's step filled ------------------------------------------------------

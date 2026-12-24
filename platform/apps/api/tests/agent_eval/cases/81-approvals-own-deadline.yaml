@@ -1,0 +1,23 @@
+id: 81-approvals-own-deadline
+area: approvals
+mode: edit
+start:
+  template: qsr
+turns:
+- Give the two approvals of the licences step their own deadlines. The first approver has 2 days, and
+  a day after that the next level may approve it too. The second approver has 5 days, and a day after
+  that the manager of whoever has it may approve it too.
+expect:
+# issue 519: each approval step its own deadline and target; nobody is above the second one
+- path: _tasks[id=qsr_licences].approval.chain[approver.level=2].sla.due
+  equals: P2D
+- path: _tasks[id=qsr_licences].approval.chain[approver.level=2].sla.escalate[after=P1D]
+  count: 1
+- path: _tasks[id=qsr_licences].approval.chain[approver.level=3].sla.due
+  equals: P5D
+- path: _tasks[id=qsr_licences].approval.chain[approver.level=3].sla.escalate[after=P1D]
+  count: 1
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

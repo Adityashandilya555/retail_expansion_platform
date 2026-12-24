@@ -327,7 +327,9 @@ class _Needs:
 
 def _rename_after(entry: Any, m: _Maps) -> Any:
     """An `after` entry renamed: a stage key (or a `StageRef`), or a milestone's stage and step
-    (#409)."""
+    (#409), or each trigger of an `any` (issue 547)."""
+    if isinstance(entry, dict) and "any" in entry:
+        return entry | {"any": [_rename_after(x, m) for x in entry["any"]]}
     if isinstance(entry, str):
         return m.stages.get(entry, entry)
     out = entry | {"stage": m.stages.get(entry["stage"], entry["stage"])}

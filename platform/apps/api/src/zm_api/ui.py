@@ -26,7 +26,7 @@ from zm_api.tasks_routes import FormOut
 from zm_schema import WorkflowV1, audience, flat_stage_models, flat_stages, group_id
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.locale import flow_icon, locale_of, plural_label, timezone_of
-from zm_schema.models import Apps, NavItem, Page, after_keys, after_step
+from zm_schema.models import Apps, NavItem, Page, after_any, after_key, after_keys, after_step
 from zm_schema.semantics import stage_tasks
 from zm_schema.uniques import rules_for
 from zm_schema.versioning import upgrade
@@ -46,6 +46,20 @@ class UiRelease(BaseModel):
     version: int
 
 
+class UiTrigger(BaseModel):
+    stages: list[str]
+    """The stage; for a sub-flow its last ones, all of them needed."""
+    step: str | None = None
+    """The one step of the stage that is waited for, by name; null: all of it."""
+
+
+class UiAnyTrigger(BaseModel):
+    """Several stages or steps, of which some are enough (issue 547)."""
+
+    at_least: int
+    any: list[UiTrigger]
+
+
 class UiStage(BaseModel):
     key: str
     name: str
@@ -57,6 +71,8 @@ class UiStage(BaseModel):
     milestones: dict[str, str] | None = None
     """#409: of those, the stages it waits on for one step only: stage key -> the step's name;
     null: none."""
+    any_of: list[UiAnyTrigger] | None = None
+    """Issue 547: those of `after` of which only some are needed; null: it needs them all."""
     via: str | None = None
     """The sub-flow use holding the stage, or None (S3-54)."""
     via_name: str | None = None
@@ -238,12 +254,13 @@ def ui_stages(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[UiSt
     out = []
     for s in flat:
         waits: dict[str, list[str]] = {}  # each stage a step of it is waited for: those steps
-        for a in filter(after_step, s.get("after", [])):
+        entries = s.get("after", [])
+        if not entries and s["via"]:
+            entries = uses[s["via"]].get("after", [])
+        some = [found for a in entries if (found := after_any(a)) is not None]
+        for a in (a for a in entries if after_any(a) is None and after_step(a)):
             waits.setdefault(a["stage"], []).append(names.get(a["step"], a["step"]))
-        after = after_keys(s.get("after", []))
-        if not after and s["via"]:
-            after = after_keys(uses[s["via"]].get("after", []))
-        resolved = [k for a in after for k in (exits(a) if a in uses else [a])]
+        resolved = [k for a in after_keys(entries) for k in (exits(a) if a in uses else [a])]
         out.append(
             UiStage(
                 key=s["key"],
@@ -252,6 +269,22 @@ def ui_stages(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[UiSt
                 sla_days=s.get("sla_days"),
                 after=list(dict.fromkeys(resolved)),
                 milestones={k: " and ".join(v) for k, v in waits.items()} or None,
+                any_of=[
+                    UiAnyTrigger(
+                        at_least=n,
+                        any=[
+                            UiTrigger(
+                                stages=(
+                                    exits(after_key(x)) if after_key(x) in uses else [after_key(x)]
+                                ),
+                                step=names.get(x["step"], x["step"]) if after_step(x) else None,
+                            )
+                            for x in of
+                        ],
+                    )
+                    for of, n in some
+                ]
+                or None,
                 via=s["via"],
                 via_name=s["via_name"],
                 short=s.get("short"),

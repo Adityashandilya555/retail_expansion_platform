@@ -37,6 +37,7 @@ from zm_schema.groups import group_id
 from zm_schema.models import (
     AllOf,
     AnyOf,
+    AnyTrigger,
     Approval,
     ApprovalStep,
     BlockRef,
@@ -91,7 +92,6 @@ from zm_schema.models import (
     SeesWhen,
     Sla,
     Stage,
-    StageRef,
     StageRule,
     StartCaseStep,
     StepRef,
@@ -99,11 +99,18 @@ from zm_schema.models import (
     SubflowUse,
     Task,
     TimeoutTo,
+    Trigger,
     UniqueRule,
     WaitStep,
     Watch,
     WorkflowV1,
     after_key,
+    after_keys,
+    after_places,
+    after_step,
+    after_triggers,
+    after_words,
+    enough_words,
 )
 from zm_schema.subflows import flat_stage_models
 from zm_schema.uniques import UNIQUE_TYPES
@@ -303,8 +310,29 @@ def breaches(step: object) -> list[tuple[str, Breach]]:
     if not isinstance(step, Task):
         return []
     found = [("sla.on_breach", step.sla)]
-    found += [("approval.sla.on_breach", step.approval.sla)] if step.approval else []
+    if step.approval is not None:
+        chain = step.approval.chain
+        if any(x.sla is None for x in chain):
+            found.append(("approval.sla.on_breach", step.approval.sla))
+        found += [(join("approval.chain", i, "sla.on_breach"), x.sla) for i, x in enumerate(chain)]
     return [(at, sla.on_breach) for at, sla in found if sla is not None and sla.on_breach]
+
+
+def sla_at(wf: WorkflowV1, sla: Sla | None, at: object) -> Sla | None:
+    """`sla` as the step of performer or approver `at` runs it (issue 519): at its department's
+    top level `next_level` is `top_level_to`."""
+    if sla is None or not isinstance(at, LevelPerformer | DeptLevel):
+        return sla
+    levels = {lv.n for d in wf.org.departments if d.key == at.department for lv in d.levels}
+    if at.level + 1 in levels:
+        return sla
+    escalate = [
+        e.model_copy(update={"to": e.top_level_to})
+        if e.to == "next_level" and e.top_level_to is not None
+        else e
+        for e in sla.escalate
+    ]
+    return sla.model_copy(update={"escalate": escalate})
 
 
 def _late_back(t: Task, where: str, b: Breach) -> list[str]:
@@ -392,12 +420,14 @@ def fill_graph(
     stage's `after`, a milestone as its stage) with a milestone's stage (#409) replaced by what
     that stage itself counts: the rest of it may still be open.
     What its step filled by then is counted apart (`stage_before`, issue 483).
+    A stage of an `any` (issue 547) may have finished, or not: what it fills may be there.
     Without milestones: `order` itself."""
-    steps = {
-        s.key: {a.stage for a in s.after if isinstance(a, StepRef)} & set(order)
-        for s in stages
-        if isinstance(s, Stage)
-    }
+    steps = {}
+    for s in stages:
+        if isinstance(s, Stage):
+            each = after_triggers(s.after)
+            whole = {after_key(a) for a in each if not isinstance(a, StepRef)}
+            steps[s.key] = {after_key(a) for a in each} & set(order) - whole
     graph = {k: set(v) - steps.get(k, set()) for k, v in order.items()}
     changed = any(steps.values())
     while changed:  # a fixed point: a milestone's stage may wait on a milestone too
@@ -1079,9 +1109,15 @@ def semantic_errors(
             err(path, f"'{key}' is not filled before this wait: collect it in an earlier step")
 
     def check_sla(
-        sla: Sla, path: str, task: Task, approval: Approval | None, before: set[str]
+        sla: Sla,
+        path: str,
+        task: Task,
+        approval: Approval | None,
+        before: set[str],
+        steps_of: Sequence[tuple[str, object]],
     ) -> None:
-        """#219: `approval` set: the SLA of the chain's steps; else the task's own."""
+        """#219: `approval` set: the SLA of steps of its chain; else the task's own. `steps_of`:
+        each step it is for, in words, with its performer or approver."""
         steps = [
             *((join("remind", i), r) for i, r in enumerate(sla.reminders)),
             *((join("escalate", i), e) for i, e in enumerate(sla.escalate)),
@@ -1126,6 +1162,17 @@ def semantic_errors(
                 )
         for ei, e in enumerate(sla.escalate):
             to, ep = e.to, join(path, "escalate", ei, "to")
+            if (top := e.top_level_to) is not None:  # issue 519
+                tp = join(path, "escalate", ei, "top_level_to")
+                if to != "next_level":
+                    err(tp, "only next_level takes top_level_to")
+                elif top == "holders_manager":
+                    if e.action == "reassign":
+                        err(tp, "holders_manager takes add or notify only")
+                elif isinstance(top, DeptLevel):
+                    check_dept_level(top, tp)
+                else:
+                    check_performer(top, tp)
             if (
                 e.action == "reassign"
                 and approval is None
@@ -1150,19 +1197,22 @@ def semantic_errors(
                     )
                 continue
             if to == "next_level":
-                links = (
-                    # only a fixed-level step has a level above it (not a relative or by-field one)
-                    [st.approver for st in approval.chain if isinstance(st.approver, DeptLevel)]
-                    if approval
-                    else [task.performer]
-                    if isinstance(task.performer, LevelPerformer)
-                    else []
-                )
-                if not links:
+                # only a fixed-level step has a level above it (not a relative or by-field one)
+                fixed = [
+                    (which, who)
+                    for which, who in steps_of
+                    if isinstance(who, LevelPerformer | DeptLevel)
+                ]
+                if not fixed:
                     err(ep, "next_level needs a task done by a department level")
-                for link in links:
-                    if link.level + 1 not in levels.get(link.department, set()):
-                        err(ep, f"department '{link.department}' has no level {link.level + 1}")
+                for which, who in fixed:
+                    if top is None and who.level + 1 not in levels.get(who.department, set()):
+                        err(
+                            ep,
+                            f"department '{who.department}' has no level {who.level + 1} above"
+                            f" {which}: say who it goes to in top_level_to (a role, a level or"
+                            " holders_manager)",
+                        )
             elif isinstance(to, DeptLevel):
                 check_dept_level(to, ep)
             else:
@@ -1657,10 +1707,16 @@ def semantic_errors(
             err(join(path, "map"), f"map the required start fields of '{sc.flow}': {missing}")
 
     def check_step_ref(
-        stage: Stage, a: StepRef, at: str, own: Mapping[int, Stage], flow: Flow | Subflow
+        stage: Stage,
+        a: StepRef,
+        beside: Iterable[Trigger],
+        at: str,
+        own: Mapping[int, Stage],
+        flow: Flow | Subflow,
     ) -> None:
         """#409: a milestone names a task of another of the flow's own stages, and one of its
-        outcomes that goes the normal way on (the marker sits on that way)."""
+        outcomes that goes the normal way on (the marker sits on that way). `beside`: what is
+        always waited for with it, and the rest of its `any`."""
         if not isinstance(flow, Flow):
             err(at, "a sub-flow's stages wait for whole stages: name the stage, not a step")
             return
@@ -1669,8 +1725,8 @@ def semantic_errors(
             err(join(at, "stage"), "a stage can't wait for a step of its own")
         elif target is None:
             err(join(at, "stage"), f"'{a.stage}' is not one of the flow's own stages")
-        elif a.stage in {after_key(x) for x in stage.after if not isinstance(x, StepRef)}:
-            err(at, f"stage '{a.stage}' is in `after` already: it waits for all of it")
+        elif a.stage in {after_key(x) for x in beside if not isinstance(x, StepRef)}:
+            err(at, f"stage '{a.stage}' is in `after` already: name the stage or its step")
         else:
             root = Place(())
             task = next(
@@ -1698,9 +1754,24 @@ def semantic_errors(
         entry: Stage | SubflowUse, sp: str, keys: list[str], label: str, statuses: set[str] | None
     ) -> None:
         """The whole stages an entry waits for, and the status its `if_not_met` sets."""
-        for ai, a in enumerate(entry.after):
-            if not isinstance(a, StepRef) and after_key(a) not in keys:
-                err(join(sp, "after", ai), f"unknown stage '{after_key(a)}' in {label}")
+        for at, a in after_places(entry.after):
+            if isinstance(a, StepRef):
+                if isinstance(entry, SubflowUse):
+                    err(join(sp, "after", *at), "a sub-flow waits for whole stages, not a step")
+            elif after_key(a) not in keys:
+                err(join(sp, "after", *at), f"unknown stage '{after_key(a)}' in {label}")
+
+        def same(x: Trigger) -> tuple[str, ...]:
+            return (x.stage, x.step, x.outcome or "") if isinstance(x, StepRef) else (after_key(x),)
+
+        always = {same(a) for a in entry.after if not isinstance(a, AnyTrigger)}
+        for ai, a in enumerate(entry.after):  # issue 547: one met twice would count twice
+            seen = set(always)
+            for n, x in enumerate(a.any if isinstance(a, AnyTrigger) else []):
+                if same(x) in seen:
+                    msg = f"'{after_words(x)}' is in `after` already: name it once"
+                    err(join(sp, "after", ai, "any", n), msg)
+                seen.add(same(x))
         if isinstance(entry.if_not_met, NotMetReject):
             check_text(entry.if_not_met.reason, join(sp, "if_not_met.reason"))
             check_status(entry.if_not_met.sets_status, statuses, join(sp, "if_not_met.sets_status"))
@@ -1732,11 +1803,11 @@ def semantic_errors(
                 elif st.run_if is not None:
                     err(at, f"stage '{st.key}' has a run_if: a stage that may be skipped can't"
                             " start early")  # fmt: skip
-                elif [a for a in st.after if isinstance(a, StepRef)]:
+                elif any(map(after_step, after_triggers(st.after))):
                     err(at, f"stage '{st.key}' waits for a step (a milestone): it has a gate of"
                             " its own and can't start early")  # fmt: skip
                 elif bad := [
-                    k for k in map(after_key, st.after) if not isinstance(stages.get(k), Stage)
+                    k for k in after_keys(st.after) if not isinstance(stages.get(k), Stage)
                 ]:
                     err(at, f"stage '{st.key}' runs after sub-flow {bad[0]!r}: it can't start"
                             " early")  # fmt: skip
@@ -1975,9 +2046,12 @@ def semantic_errors(
             sp = join(fp, "stages", si)
             if stage.department not in levels:
                 err(join(sp, "department"), f"unknown department '{stage.department}'")
-            for ai, a in enumerate(stage.after):
+            for at, a in after_places(stage.after):
                 if isinstance(a, StepRef):
-                    check_step_ref(stage, a, join(sp, "after", ai), dict(own), flow)
+                    group = stage.after[at[0]]
+                    beside = [x for x in stage.after if not isinstance(x, AnyTrigger)]
+                    beside += group.any if isinstance(group, AnyTrigger) else []
+                    check_step_ref(stage, a, beside, join(sp, "after", *at), dict(own), flow)
             check_after(stage, sp, keys, label, status_keys)
             if stage.sets_status is not None:
                 check_status(stage.sets_status.start, status_keys, join(sp, "sets_status.start"))
@@ -2215,11 +2289,9 @@ def semantic_errors(
 
         # stage order: no cycles
         order = {
-            s.key: {after_key(a) for a in s.after} & set(keys)
-            for s in flow.stages
-            if isinstance(s, Stage)
+            s.key: set(after_keys(s.after)) & set(keys) for s in flow.stages if isinstance(s, Stage)
         }
-        order |= {u.key: {after_key(a) for a in u.after} & set(keys) for _, u in uses}
+        order |= {u.key: set(after_keys(u.after)) & set(keys) for _, u in uses}
         graph = fill_graph(flow.stages, order)
         pending = {k: set(v) for k, v in order.items()}
         while pending:
@@ -2306,9 +2378,21 @@ def semantic_errors(
             mine = form_fields.get(t.form, set()) if t.form else set()
             check_pick_regions(t.form, before | mine, mine)
             if t.sla is not None:
-                check_sla(t.sla, join(tp, "sla"), t, None, before)
-            if t.approval and t.approval.sla is not None:
-                check_sla(t.approval.sla, join(tp, "approval.sla"), t, t.approval, before)
+                who = [(f"step '{t.id}'", t.performer)]
+                check_sla(t.sla, join(tp, "sla"), t, None, before, who)
+            if t.approval is not None:
+                shared: list[tuple[str, object]] = []
+                for ci, step in enumerate(t.approval.chain):
+                    one = (f"approval {ci + 1} of step '{t.id}'", step.approver)
+                    if step.sla is None:
+                        shared.append(one)
+                    else:  # issue 519
+                        at = join(tp, "approval.chain", ci, "sla")
+                        check_sla(step.sla, at, t, t.approval, before, [one])
+                if t.approval.sla is not None and shared:
+                    check_sla(
+                        t.approval.sla, join(tp, "approval.sla"), t, t.approval, before, shared
+                    )
             if t.skip_if is not None:
                 check_rule(t.skip_if, join(tp, "skip_if"), before, decided)
             for ri, r in enumerate(t.route):
@@ -2827,16 +2911,12 @@ def semantic_errors(
 
     def approval_misses(flow: Flow, wanted: Collection[str]) -> bool:
         """A step fills one of the fields, and no approval comes after it: on the step itself,
-        later in its sequence, or in a stage that waits for its stage."""
+        later in its sequence, or in a stage that waits for its stage, whatever else is met."""
+        from zm_schema.reach import ancestors_ended
 
-        def graph_of(stages: Sequence[Stage | SubflowUse]) -> dict[str, set[str]]:
-            keys = {s.key for s in stages}
-            order = {s.key: {after_key(a) for a in s.after} & keys for s in stages}
-            return fill_graph(stages, order)
-
-        outer = graph_of(flow.stages)
+        outer = {s.key: s for s in flow.stages}
         inner = {
-            i: graph_of(doc.subflows[u.use].stages)
+            i: {s.key: s for s in doc.subflows[u.use].stages}
             for i, u in enumerate(flow.stages)
             if isinstance(u, SubflowUse) and u.use in doc.subflows
         }
@@ -2863,9 +2943,9 @@ def semantic_errors(
 
         def follows(a: tuple[int, str, str, Place], f: tuple[int, str, str, Place]) -> bool:
             if a[0] != f[0]:
-                return flow.stages[f[0]].key in ancestors(outer, flow.stages[a[0]].key)
+                return flow.stages[f[0]].key in ancestors_ended(outer, flow.stages[a[0]].key, ())
             if a[1] != f[1]:
-                return f[1] in ancestors(inner.get(a[0], {}), a[1])
+                return f[1] in ancestors_ended(inner.get(a[0], {}), a[1], ())
             return a[2] == f[2] or comes_after(a[2], a[3], f[2], f[3])
 
         return not approvals or any(not any(follows(a, f) for a in approvals) for f in fills)
@@ -3199,23 +3279,34 @@ FILL_TARGETS: dict[str, set[str]] = {
 """What a lookup's source value (a list column's type or a flow field's) may fill (S3-56)."""
 
 
-def _unanswered(doc: WorkflowV1, entry: Stage | SubflowUse, a: str | StageRef | StepRef) -> str:
+def _unanswered(doc: WorkflowV1, entry: Stage | SubflowUse, a: Trigger | AnyTrigger) -> str:
     """Issue 546: a trigger that can fail, on a stage that doesn't say what happens then."""
     units = [*(f.stages for f in doc.flows), *(s.stages for s in doc.subflows.values())]
     unit = next(u for u in units if any(e is entry for e in u))
-    source = next(e for e in unit if e.key == after_key(a))
     waits = f"stage '{entry.key}'"
     if isinstance(entry, Stage):
         first = next((t.name for t, _, _ in stage_tasks(entry, "")), None)
         waits = f"'{first}' (stage '{entry.key}')" if first else waits
-    what = f"stage '{source.key}'"
-    if isinstance(a, StepRef) and isinstance(source, Stage):
-        step = next(t for t, _, _ in stage_tasks(source, "") if t.id == a.step)
-        what = f"step '{step.name}' of {what}" + (f" ({a.outcome})" if a.outcome else "")
+
+    def what(x: Trigger) -> str:
+        source = next(e for e in unit if e.key == after_key(x))
+        said = f"stage '{source.key}'"
+        if isinstance(x, StepRef) and isinstance(source, Stage):
+            step = next(t for t, _, _ in stage_tasks(source, "") if t.id == x.step)
+            said = f"step '{step.name}' of {said}" + (f" ({x.outcome})" if x.outcome else "")
+        return said
+
+    if isinstance(a, AnyTrigger):
+        named = f"{enough_words(a.at_least)} {', '.join(map(what, a.any))}"
+        how = "too few of which may succeed (the others skipped, rejected or ended another way)"
+        end = "their end"
+    else:
+        named, end = what(a), "its end"
+        how = "which can end without success (skipped, rejected or ended another way)"
     return (
-        f"{waits} waits for {what}, which can end without success (skipped, rejected or ended"
-        f" another way): set `if_not_met` on stage '{entry.key}' to say what happens then: skip,"
-        " start, wait, or reject the case (or wait only for its end: `needs: ended`)"
+        f"{waits} waits for {named}, {how}: set `if_not_met` on stage '{entry.key}' to say what"
+        f" happens then: skip, start, wait, or reject the case (or wait only for {end}:"
+        " `needs: ended`)"
     )
 
 
@@ -3299,12 +3390,12 @@ def start_rule_warnings(doc: WorkflowV1) -> list[Error]:
             if st is None:
                 continue
             before: set[str] = set()
-            todo = [after_key(a) for a in st.after]
+            todo = after_keys(st.after)
             while todo:
                 k = todo.pop()
                 if k in stages and k not in before:
                     before.add(k)
-                    todo += [after_key(a) for a in stages[k].after]
+                    todo += after_keys(stages[k].after)
             fills = set().union(*(stage_fills(doc, stages[k]) for k in before))
             reads = _reads(st.model_dump(by_alias=True, exclude_none=True), doc)
             late = (reads & fills) - stage_fills(doc, st)
