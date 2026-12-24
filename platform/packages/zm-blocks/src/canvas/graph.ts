@@ -13,7 +13,7 @@ export type Step = {
   outcomes?: Outcome[];
   route?: { to: string; label: string; outcome?: string | null }[];
   approval?: { chain: { approver: Approver }[]; send_back_to?: string | string[] | null; on_reject?: string | Jump };
-  sla?: { due?: string | { field: string } };
+  sla?: { due?: string | { field: string }; on_breach?: { to?: string } };
   skip_if?: unknown;
   start_case?: { flow: string };
   wait?: { until?: string; after?: string; event?: string; on_timeout?: string | Jump };
@@ -146,6 +146,7 @@ function jumps(s: Step): { to: string; label: string }[] {
     }),
     ...(back ? [back].flat() : []).map((id) => ({ to: id, label: "Send back" })),
     ...to(s.approval?.on_reject, "Reject"),
+    ...(s.sla?.on_breach?.to ? [{ to: s.sla.on_breach.to, label: "If late" }] : []),
     ...to(s.wait?.on_timeout, "No answer in time"),
     ...to(s.integration?.on_error, "If it fails"),
   ];

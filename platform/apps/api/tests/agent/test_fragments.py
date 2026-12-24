@@ -110,6 +110,7 @@ def test_ids_inside_the_stage_are_renamed_with_their_references() -> None:
                                 "performer": {"initiator": True},
                                 "outcomes": [{"id": "o", "to": "a"}],
                                 "approval": {"chain": [], "send_back_to": ["a"]},
+                                "sla": {"on_breach": {"do": "send_back", "to": "a"}},
                             },
                         ],
                     }
@@ -136,6 +137,7 @@ def test_ids_inside_the_stage_are_renamed_with_their_references() -> None:
     assert a["route"] == [{"when": "p_amt > 5 and p_amt < who", "to": "p_b", "label": "x"}]
     assert a["skip_if"] == "p_amt == 0"
     assert b["outcomes"][0]["to"] == "p_a" and b["approval"]["send_back_to"] == ["p_a"]
+    assert b["sla"]["on_breach"]["to"] == "p_a"  # issue 516
     assert out.remaps == {"amt": "p_amt", "frm": "p_frm", "s": "p_s", "a": "p_a", "b": "p_b"}
 
 

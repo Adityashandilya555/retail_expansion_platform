@@ -737,7 +737,7 @@ class DueField(_SlaModel):
 
 
 def _escalate_tag(v: Any) -> str | None:
-    if v in ("next_level", "initiator", "holders_manager"):
+    if v in ("next_level", "initiator", "holders_manager", "performer"):
         return v
     keys = (
         set(v)
@@ -759,6 +759,7 @@ EscalateTo = Annotated[
     Annotated[Literal["next_level"], Tag("next_level")]
     | Annotated[Literal["initiator"], Tag("initiator")]
     | Annotated[Literal["holders_manager"], Tag("holders_manager")]
+    | Annotated[Literal["performer"], Tag("performer")]
     | Annotated[DeptLevel, Tag("DeptLevel")]
     | Annotated[RolePerformer, Tag("RolePerformer")]
     | Annotated[FieldPerformer, Tag("FieldPerformer")],
@@ -767,7 +768,7 @@ EscalateTo = Annotated[
         custom_error_type="escalate_to",
         custom_error_message=(
             'escalate to "next_level", "initiator", "holders_manager", {department, level}, '
-            "{role: <key>} or {from_field: <user field>}"
+            '{role: <key>} or {from_field: <user field>}; "performer" with action notify'
         ),
     ),
 ]
@@ -800,14 +801,38 @@ class Escalation(_SlaTime):
     to: EscalateTo
     """`next_level`: the level above the performer's (each chain link's, for an approval).
     `holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by
-    the worker."""
-    action: Literal["add", "reassign"] = "add"
-    """`add`: the target may also do the task. `reassign`: only the target may."""
+    the worker. `performer` (issue 516), with `notify` only: whoever holds the task, else those it
+    is offered to."""
+    action: Literal["add", "reassign", "notify"] = "add"
+    """`add`: the target may also do the task. `reassign`: only the target may. `notify` (issue
+    516): the target is told, once, and the step stays as it is."""
+    channel: Literal["email", "in_app"] | None = None
+    """With `notify`: how the target is told; unset: `in_app`."""
+
+    @property
+    def by_worker(self) -> bool:
+        """The worker does it once it is due, not a timer of the engine (issues 256 and 516)."""
+        return self.action == "notify" or self.to == "holders_manager"
 
 
 class Breach(_SlaTime):
-    do: Literal["approve", "reject", "send_back", "close_case"]
-    """On a task only `close_case`; on an approval, the outcome it takes."""
+    """What ends the step when it is late (`escalate` holds what happens to it before that)."""
+
+    do: Literal[
+        "approve", "reject", "send_back", "outcome", "end_stage", "reject_case", "close_case"
+    ]
+    """`approve`, `reject`: an approval's own outcomes. `send_back`: an approval's, or a task's to
+    an earlier step (`to`). `outcome`: a task's button (`outcome`) is taken, with its routes.
+    `end_stage`: ends the stage with the result `rejected`. `reject_case`, `close_case`: ends the
+    case as rejected or closed."""
+    to: str | None = None
+    """A task's `send_back`: the earlier task of the stage it goes back to, past its skip rule."""
+    outcome: Id | None = None
+    """`outcome`: the id of one of the task's `outcomes`."""
+    reason: Text | None = None
+    """Why, as the case's header and history show it, e.g. "No reply in 30 days"."""
+    sets_status: Id | None = None
+    """A key of the flow's `statuses`, set once this has happened; wins over the button's."""
 
 
 class Sla(_SlaModel):
@@ -1221,7 +1246,7 @@ for _m in (Parallel, Branch, Decision, ForEachBlock):
 
 
 def _recipient_tag(v: Any) -> str | None:
-    if v in ("performer", "initiator"):
+    if v in ("performer", "initiator", "holders_manager"):
         return v
     keys = (
         set(v)
@@ -1242,6 +1267,7 @@ def _recipient_tag(v: Any) -> str | None:
 Recipient = Annotated[
     Annotated[Literal["performer"], Tag("performer")]
     | Annotated[Literal["initiator"], Tag("initiator")]
+    | Annotated[Literal["holders_manager"], Tag("holders_manager")]
     | Annotated[DeptLevel, Tag("DeptLevel")]
     | Annotated[RolePerformer, Tag("RolePerformer")]
     | Annotated[FieldPerformer, Tag("FieldPerformer")],
@@ -1249,8 +1275,8 @@ Recipient = Annotated[
         _recipient_tag,
         custom_error_type="recipient",
         custom_error_message=(
-            'notify "performer", "initiator", {department, level}, {role: <key>} '
-            "or {from_field: <user field>}"
+            'notify "performer", "initiator", "holders_manager", {department, level}, '
+            "{role: <key>} or {from_field: <user field>}"
         ),
     ),
 ]
@@ -1506,10 +1532,13 @@ class StatusDef(_Model):
 
 NotifyOn = str
 """One of `task_assigned`, `approved`, `rejected`, `sent_back`, `stage_completed`, `case_completed`,
-`case_rejected`, `case_withdrawn`, `due_soon`, `escalated`, `step_taken`, `step_released`,
-`step_reassigned`, `help_asked`, `help_answered` or `status_changed:<key>` (checked in semantics).
-For the last five fixed ones `performer` is the person it happened to (issue 500): who held the step
-before, the colleague asked, or whoever asked them."""
+`case_rejected`, `case_closed`, `case_withdrawn`, `due_soon`, `overdue`, `deadline_action`,
+`escalated`, `step_taken`, `step_released`, `step_reassigned`, `help_asked`, `help_answered` or
+`status_changed:<key>` (checked in semantics). Issue 516: `overdue`, a step's due date passed;
+`deadline_action`, what a missed deadline did to a step, by itself (its `performer` is whoever held
+the step); `case_closed`, a step, a deadline or a person closed the case. For the last five fixed
+ones `performer` is the person it happened to (issue 500): who held the step before, the colleague
+asked, or whoever asked them."""
 
 TakenVisibleTo = Literal["previous_holder", "group"]
 """Who sees "Taken by <name>" on an open step (issue 500): whoever held it before, or the people it
@@ -1631,7 +1660,8 @@ class Flow(_Model):
     """Withdraw, hold and close a running case (issue 220, issue 526). Unset: none of them."""
     notify: list[NotifyRule] | None = None
     """Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
-    app, approved and rejected to the initiator by email, escalated to its targets in the app; a
+    app, approved and rejected to the initiator by email, and so is a deadline that rejected the
+    case or pressed a button that ends it (issue 516), escalated to its targets in the app; a
     step taken, released or reassigned to whoever held it, help asked and answered to the other
     person, in the app: issue 500); `[]`: nobody. The case's history records them either way."""
     watch: list[Watch] = []

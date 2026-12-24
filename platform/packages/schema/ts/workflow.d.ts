@@ -552,7 +552,8 @@ export interface Flow {
   controls?: FlowControls | null;
   /**
    * Who hears about what (#231). Unset: the defaults (task assigned to its performer in the
-   * app, approved and rejected to the initiator by email, escalated to its targets in the app; a
+   * app, approved and rejected to the initiator by email, and so is a deadline that rejected the
+   * case or pressed a button that ends it (issue 516), escalated to its targets in the app; a
    * step taken, released or reassigned to whoever held it, help asked and answered to the other
    * person, in the app: issue 500); `[]`: nobody. The case's history records them either way.
    */
@@ -1032,14 +1033,23 @@ export interface Escalation {
   /**
    * `next_level`: the level above the performer's (each chain link's, for an approval).
    * `holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by
-   * the worker.
+   * the worker. `performer` (issue 516), with `notify` only: whoever holds the task, else those it
+   * is offered to.
    */
-  to: "next_level" | "initiator" | "holders_manager" | DeptLevel | RolePerformer | FieldPerformer;
+  to: "next_level" | "initiator" | "holders_manager" | "performer" | DeptLevel | RolePerformer | FieldPerformer;
   /**
-   * `add`: the target may also do the task. `reassign`: only the target may.
+   * `add`: the target may also do the task. `reassign`: only the target may. `notify` (issue
+   * 516): the target is told, once, and the step stays as it is.
    */
-  action?: "add" | "reassign";
+  action?: "add" | "reassign" | "notify";
+  /**
+   * With `notify`: how the target is told; unset: `in_app`.
+   */
+  channel?: ("email" | "in_app") | null;
 }
+/**
+ * What ends the step when it is late (`escalate` holds what happens to it before that).
+ */
 export interface Breach {
   /**
    * How long after `from`; `PT0S`: right then.
@@ -1054,9 +1064,28 @@ export interface Breach {
    */
   from?: "due" | "created";
   /**
-   * On a task only `close_case`; on an approval, the outcome it takes.
+   * `approve`, `reject`: an approval's own outcomes. `send_back`: an approval's, or a task's to
+   * an earlier step (`to`). `outcome`: a task's button (`outcome`) is taken, with its routes.
+   * `end_stage`: ends the stage with the result `rejected`. `reject_case`, `close_case`: ends the
+   * case as rejected or closed.
    */
-  do: "approve" | "reject" | "send_back" | "close_case";
+  do: "approve" | "reject" | "send_back" | "outcome" | "end_stage" | "reject_case" | "close_case";
+  /**
+   * A task's `send_back`: the earlier task of the stage it goes back to, past its skip rule.
+   */
+  to?: string | null;
+  /**
+   * `outcome`: the id of one of the task's `outcomes`.
+   */
+  outcome?: string | null;
+  /**
+   * Why, as the case's header and history show it, e.g. "No reply in 30 days".
+   */
+  reason?: string | null;
+  /**
+   * A key of the flow's `statuses`, set once this has happened; wins over the button's.
+   */
+  sets_status?: string | null;
 }
 /**
  * Each a key of the flow's `statuses` (#231).
@@ -1394,7 +1423,7 @@ export interface WatchThen {
   end_stage?: true | null;
 }
 export interface WatchNotice {
-  to: "performer" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
+  to: "performer" | "initiator" | "holders_manager" | DeptLevel | RolePerformer | FieldPerformer;
   channel: "email" | "in_app";
 }
 export interface SubflowUse {
@@ -1697,7 +1726,7 @@ export interface DeleteControl {
 }
 export interface NotifyRule {
   on: string;
-  to: "performer" | "initiator" | DeptLevel | RolePerformer | FieldPerformer;
+  to: "performer" | "initiator" | "holders_manager" | DeptLevel | RolePerformer | FieldPerformer;
   channel: "email" | "in_app";
 }
 /**

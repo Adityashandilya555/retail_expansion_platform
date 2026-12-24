@@ -713,12 +713,73 @@ def test_the_due_field_is_known_before_the_task_starts(minimal: dict[str, Any]) 
     assert validate(minimal) == []
 
 
-def test_a_task_breach_may_only_close_the_case(minimal: dict[str, Any]) -> None:
-    t = _task(minimal)
-    t["sla"] = {"due": "P1D", "on_breach": {"after": "P3D", "do": "close_case"}}
-    assert validate(minimal) == []
-    t["sla"]["on_breach"]["do"] = "reject"
-    assert [e.path for e in validate(minimal)] == ["flows[0].stages[0].tasks[0].sla.on_breach.do"]
+def test_what_a_tasks_deadline_may_do(minimal: dict[str, Any]) -> None:
+    """#219, issue 516: an approval's approve and reject aren't a task's; the rest is."""
+    minimal["flows"][0]["statuses"] = [{"key": "lapsed", "label": "Lapsed"}]
+    first = _task(minimal)
+    t = {**first, "id": "bd_after", "name": "After", "outcomes": [{"id": "ok", "label": "Ok"}]}
+    minimal["flows"][0]["stages"][0]["tasks"].append(t)
+    base = "flows[0].stages[0].tasks[1].sla.on_breach"
+
+    def paths(**breach: Any) -> list[str]:
+        t["sla"] = {"due": "P1D", "on_breach": {"after": "P3D", **breach}}
+        return [e.path.removeprefix(base) for e in validate(minimal)]
+
+    assert paths(do="close_case") == []
+    assert paths(do="reject_case", reason="No reply", sets_status="lapsed") == []
+    assert paths(do="end_stage") == []
+    assert paths(do="send_back", to=first["id"]) == []
+    assert paths(do="outcome", outcome="ok") == []
+    assert paths(do="reject") == [".do"]
+    assert paths(do="outcome") == [".outcome"]
+    assert paths(do="outcome", outcome="gone") == [".outcome"]
+    assert paths(do="close_case", outcome="ok") == [".outcome"]
+    assert paths(do="send_back") == [".to"]
+    assert paths(do="send_back", to="bd_after") == [".to"]  # only an earlier step
+    assert paths(do="close_case", to=first["id"]) == [".to"]
+    assert paths(do="reject_case", sets_status="gone") == [".sets_status"]
+    # answered by its own deadline, the earlier step would send the case round for ever
+    first["outcomes"] = [{"id": "ok", "label": "Ok"}]
+    first["sla"] = {"due": "P1D", "on_breach": {"after": "PT0S", "do": "outcome", "outcome": "ok"}}
+    assert any("round for ever" in e.message for e in _errors_of(minimal, t, first["id"]))
+
+
+def _errors_of(doc: dict[str, Any], t: dict[str, Any], to: str) -> list[Any]:
+    t["sla"] = {"due": "P1D", "on_breach": {"after": "P3D", "do": "send_back", "to": to}}
+    return validate(doc)
+
+
+def test_a_deadlines_list_runs_in_order_before_what_ends_the_step(minimal: dict[str, Any]) -> None:
+    """Issue 516: tell, then hand over, then reject; what comes after the end never happens."""
+    minimal["org"]["departments"][0]["levels"].append({"n": 2, "name": "BD Manager"})
+    base = "flows[0].stages[0].tasks[0].sla.escalate"
+
+    def paths(*escalate: dict[str, Any]) -> list[str]:
+        _task(minimal)["sla"] = {
+            "due": "P1D",
+            "escalate": list(escalate),
+            "on_breach": {"after": "P30D", "do": "reject_case"},
+        }
+        return [e.path.removeprefix(base) for e in validate(minimal)]
+
+    told = {"after": "PT0S", "action": "notify"}
+    assert paths(
+        {**told, "to": "performer"},
+        {**told, "to": "holders_manager", "channel": "email"},
+        {"after": "P7D", "to": {"department": "bd", "level": 2}, "action": "reassign"},
+    ) == []  # fmt: skip
+    assert paths({**told, "after": "P31D", "to": "initiator"}) == ["[0]"]
+    assert paths({"after": "P1D", "to": "performer"}) == ["[0].to"]
+    assert paths({"after": "P1D", "to": "initiator", "channel": "email"}) == ["[0].channel"]
+
+
+def test_the_holders_manager_is_told_only_of_a_steps_deadline(minimal: dict[str, Any]) -> None:
+    def paths(on: str) -> list[str]:
+        minimal["flows"][0]["notify"] = [{"on": on, "to": "holders_manager", "channel": "in_app"}]
+        return [e.path for e in validate(minimal)]
+
+    assert paths("overdue") == paths("deadline_action") == paths("due_soon") == []
+    assert paths("case_closed") == ["flows[0].notify[0].to"]
 
 
 def test_send_back_breach_needs_one_target(minimal: dict[str, Any]) -> None:

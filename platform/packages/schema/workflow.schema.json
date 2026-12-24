@@ -712,6 +712,7 @@
     },
     "Breach": {
       "additionalProperties": false,
+      "description": "What ends the step when it is late (`escalate` holds what happens to it before that).",
       "properties": {
         "after": {
           "anyOf": [
@@ -749,14 +750,69 @@
           "type": "string"
         },
         "do": {
-          "description": "On a task only `close_case`; on an approval, the outcome it takes.",
+          "description": "`approve`, `reject`: an approval's own outcomes. `send_back`: an approval's, or a task's to\nan earlier step (`to`). `outcome`: a task's button (`outcome`) is taken, with its routes.\n`end_stage`: ends the stage with the result `rejected`. `reject_case`, `close_case`: ends the\ncase as rejected or closed.",
           "enum": [
             "approve",
             "reject",
             "send_back",
+            "outcome",
+            "end_stage",
+            "reject_case",
             "close_case"
           ],
           "type": "string"
+        },
+        "to": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A task's `send_back`: the earlier task of the stage it goes back to, past its skip rule."
+        },
+        "outcome": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`outcome`: the id of one of the task's `outcomes`."
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Why, as the case's header and history show it, e.g. \"No reply in 30 days\"."
+        },
+        "sets_status": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A key of the flow's `statuses`, set once this has happened; wins over the button's."
         }
       },
       "required": [
@@ -1481,7 +1537,7 @@
           "type": "string"
         },
         "to": {
-          "description": "`next_level`: the level above the performer's (each chain link's, for an approval).\n`holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by\nthe worker.",
+          "description": "`next_level`: the level above the performer's (each chain link's, for an approval).\n`holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by\nthe worker. `performer` (issue 516), with `notify` only: whoever holds the task, else those it\nis offered to.",
           "oneOf": [
             {
               "const": "next_level",
@@ -1493,6 +1549,10 @@
             },
             {
               "const": "holders_manager",
+              "type": "string"
+            },
+            {
+              "const": "performer",
               "type": "string"
             },
             {
@@ -1508,12 +1568,29 @@
         },
         "action": {
           "default": "add",
-          "description": "`add`: the target may also do the task. `reassign`: only the target may.",
+          "description": "`add`: the target may also do the task. `reassign`: only the target may. `notify` (issue\n516): the target is told, once, and the step stays as it is.",
           "enum": [
             "add",
-            "reassign"
+            "reassign",
+            "notify"
           ],
           "type": "string"
+        },
+        "channel": {
+          "anyOf": [
+            {
+              "enum": [
+                "email",
+                "in_app"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `notify`: how the target is told; unset: `in_app`."
         }
       },
       "required": [
@@ -2463,7 +2540,7 @@
             }
           ],
           "default": null,
-          "description": "Who hears about what (#231). Unset: the defaults (task assigned to its performer in the\napp, approved and rejected to the initiator by email, escalated to its targets in the app; a\nstep taken, released or reassigned to whoever held it, help asked and answered to the other\nperson, in the app: issue 500); `[]`: nobody. The case's history records them either way."
+          "description": "Who hears about what (#231). Unset: the defaults (task assigned to its performer in the\napp, approved and rejected to the initiator by email, and so is a deadline that rejected the\ncase or pressed a button that ends it (issue 516), escalated to its targets in the app; a\nstep taken, released or reassigned to whoever held it, help asked and answered to the other\nperson, in the app: issue 500); `[]`: nobody. The case's history records them either way."
         },
         "watch": {
           "default": [],
@@ -3624,6 +3701,10 @@
             },
             {
               "const": "initiator",
+              "type": "string"
+            },
+            {
+              "const": "holders_manager",
               "type": "string"
             },
             {
@@ -6607,6 +6688,10 @@
             },
             {
               "const": "initiator",
+              "type": "string"
+            },
+            {
+              "const": "holders_manager",
               "type": "string"
             },
             {

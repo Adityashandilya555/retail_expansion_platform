@@ -64,7 +64,7 @@ from zm_api.errors import (
     NotFound,
     UnprocessableContent,
 )
-from zm_api.words import approver_words
+from zm_api.words import approver_words, span_words
 from zm_compiler import process_key
 from zm_compiler.forms import field_schema
 from zm_schema import (
@@ -1327,10 +1327,15 @@ class SlaIn(_Edit):
     the due's own days. `remind`: durations before due, or `{after | before, from}`. `escalate`:
     `[{after | before, from, to, action}]`, `to` being "next_level", "initiator",
     "holders_manager", `{department, level}`, `{role}` or `{from_field}`, `action` `add`
-    (default) or `reassign`. `on_breach`: `{after | before, from, do}`, `do` being
-    `close_case` (the only one on a task) or, on an approval, `approve`, `reject` or
-    `send_back`. `count`: `calendar` (default, every hour) or `working` (days on the client's
-    working days, set_calendar; no weeks)."""
+    (default), `reassign` or `notify`, which only tells them (`to` may be "performer" too;
+    `channel`: `in_app` (default) or `email`). Several run in order, each at its own time, all
+    before `on_breach`: the one thing that ends the step, `{after | before, from, do, reason,
+    sets_status}`. Its `do`: `reject_case`, `close_case` or `end_stage`; on a task also
+    `send_back` (with `to`, an earlier step of the stage) or `outcome` (with `outcome`, the id
+    of a button to press); on an approval also `approve`, `reject` or `send_back`. `reason`
+    shows in the case's history, `sets_status` is a key of the flow's statuses. `count`:
+    `calendar` (default, every hour) or `working` (days on the client's working days,
+    set_calendar; no weeks)."""
 
 
 class DocumentSlot(_Edit):
@@ -3841,12 +3846,14 @@ def set_sla(doc: Doc, a: SlaIn) -> Patch:
     return [{"op": "remove", "path": f"{at}/sla"}] if "sla" in holder else []
 
 
-_UNITS = {"W": "week", "D": "day", "H": "hour", "M": "minute", "S": "second"}
 _BREACH = {
     "close_case": "closes the case",
     "approve": "approves",
     "reject": "rejects",
     "send_back": "sends it back",
+    "outcome": "answers",
+    "end_stage": "ends the stage",
+    "reject_case": "rejects the case",
 }
 _PARTS = {
     "due": "due date",
@@ -3856,21 +3863,13 @@ _PARTS = {
 }
 
 
-def _span(iso: str, working: bool) -> str:
-    """`P1DT4H` as "1 day 4 hours" ("1 working day 4 hours"); "" for no time at all."""
-    out = []
-    for n, u in re.findall(r"(\d+)([WDHMS])", iso):
-        if int(n):
-            unit = f"working {_UNITS[u]}" if working and u == "D" else _UNITS[u]
-            out.append(f"{int(n)} {unit}{'' if int(n) == 1 else 's'}")
-    return " ".join(out)
-
-
 def _escalate_words(to: Any) -> str:
     if isinstance(to, str):
-        return {"next_level": "the next level", "initiator": "the initiator"}.get(
-            to, "the holder's manager"
-        )
+        return {
+            "next_level": "the next level",
+            "initiator": "the initiator",
+            "performer": "whoever has it",
+        }.get(to, "the holder's manager")
     if isinstance(to, models.DeptLevel):
         return f"{to.department} L{to.level}"
     if isinstance(to, models.RolePerformer):
@@ -3892,14 +3891,14 @@ def sla_words(doc: Doc, a: SlaIn) -> str:
 
     def when(x: models.Reminder | models.Escalation | models.Breach) -> str:
         start = "due" if x.from_ == "due" else "it opens"
-        span = _span(x.after or x.before or "", working)
+        span = span_words(x.after or x.before or "", working)
         if not span:
             return f"when {start}"
         return f"{span} {'before' if x.after is None else 'after'} {start}"
 
     said = []
     if isinstance(sla.due, str):
-        said.append(f"due {_span(sla.due, working)} after it opens")
+        said.append(f"due {span_words(sla.due, working)} after it opens")
     elif sla.due is not None:
         said.append(f"due on {sla.due.field}")
     if "count" in a.sla:
@@ -3907,10 +3906,17 @@ def sla_words(doc: Doc, a: SlaIn) -> str:
     if sla.remind:
         said.append("reminds " + " and ".join(when(r) for r in sla.reminders))
     for e in sla.escalate:
+        who = _escalate_words(e.to)
+        if e.action == "notify":
+            by = " by email" if e.channel == "email" else ""
+            said.append(f"tells {who}{by} {when(e)}")
+            continue
         how = "hands over" if e.action == "reassign" else "escalates"
-        said.append(f"{how} {when(e)} to {_escalate_words(e.to)}")
-    if sla.on_breach is not None:
-        said.append(f"{_BREACH[sla.on_breach.do]} {when(sla.on_breach)}")
+        said.append(f"{how} {when(e)} to {who}")
+    if (late := sla.on_breach) is not None:
+        what = f" '{late.outcome}'" if late.outcome else f" to {late.to}" if late.to else ""
+        why = f" ({late.reason})" if late.reason else ""
+        said.append(f"{_BREACH[late.do]}{what} {when(late)}{why}")
     said += [f"no {name}" for k, name in _PARTS.items() if k in a.sla and not a.sla[k]]
     return "; ".join(said)
 
@@ -6037,11 +6043,14 @@ TOOLS: dict[str, Tool] = {
     "set_notifications": Tool(
         "Set who a flow notifies: rules {on, to, channel}. on: task_assigned, approved, rejected,"
         " sent_back, stage_completed, case_completed, case_rejected (the whole case, whoever or"
-        " whatever rejected it), case_withdrawn, due_soon, escalated,"
+        " whatever rejected it), case_closed, case_withdrawn, due_soon, overdue (the due date"
+        " passed), deadline_action (what a missed deadline did by itself; performer: who held the"
+        " step), escalated,"
         " step_taken, step_released, step_reassigned (performer: who held it before), help_asked"
         " (performer: the colleague), help_answered (performer: who asked) or"
-        " status_changed:<key>. to: performer, initiator, {department, level}, {role} or"
-        " {from_field}. channel: email or in_app. null = the defaults; empty = nobody.",
+        " status_changed:<key>. to: performer, initiator, {department, level}, {role},"
+        " {from_field} or, for due_soon, overdue and deadline_action, holders_manager."
+        " channel: email or in_app. null = the defaults; empty = nobody.",
         Notifications,
         edit=set_notifications,
         summary=lambda a: (

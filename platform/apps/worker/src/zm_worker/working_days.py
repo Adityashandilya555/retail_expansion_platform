@@ -169,39 +169,40 @@ class Plan:
     """Task definition key -> its SLA."""
     timers: dict[str, tuple[str, Escalation | Breach]] = field(default_factory=dict)
     """`<task>_esc<i>` or `<task>_breach` -> the task's key, and the escalation or breach."""
+    overdue: set[str] = field(default_factory=set)
+    """Issue 516: the keys of the tasks whose flow tells someone of an `overdue` step."""
 
 
 def _escalations(sla: Sla, fixed_level: bool) -> list[Escalation]:
     """The escalations the compiler times, in their `_esc<i>` order: as in
-    `_Compiler.sla_args`, `holders_manager` is the worker's, and a step with no fixed level
-    has no `next_level`."""
-    return [
-        e
-        for e in sla.escalate
-        if e.to != "holders_manager" and (fixed_level or e.to != "next_level")
-    ]
+    `_Compiler.sla_args`, `holders_manager` and `notify` are the worker's, and a step with no
+    fixed level has no `next_level`."""
+    return [e for e in sla.escalate if not e.by_worker and (fixed_level or e.to != "next_level")]
 
 
 def plan(wf: WorkflowV1) -> Plan:
     out = Plan(calendar=wf.org.calendar)
 
-    def put(key: str, sla: Sla | None, fixed_level: bool) -> None:
+    def put(key: str, sla: Sla | None, fixed_level: bool, told: bool) -> None:
         if sla is None:
             return
         out.slas[key] = sla
+        if told:
+            out.overdue.add(key)
         for i, e in enumerate(_escalations(sla, fixed_level)):
             out.timers[f"{key}_esc{i}"] = (key, e)
         if sla.on_breach is not None:
             out.timers[f"{key}_breach"] = (key, sla.on_breach)
 
     for flow in wf.flows:
+        told = any(r.on == "overdue" for r in flow.notify or [])
         for stage in flat_stage_models(wf, flow):
             for t, _, _ in stage_tasks(stage, ""):
-                put(t.id, t.sla, True)
+                put(t.id, t.sla, True, told)
                 if t.approval is not None:
                     steps = zip(_Compiler.approval_ids(t), t.approval.chain, strict=True)
                     for aid, step in steps:
-                        put(aid, t.approval.sla, isinstance(step.approver, DeptLevel))
+                        put(aid, t.approval.sla, isinstance(step.approver, DeptLevel), told)
     return out
 
 
@@ -295,14 +296,15 @@ def remind_key(r: Reminder) -> str:
 
 
 async def _forget_sent(conn: AsyncConnection, task_id: str, sla: Sla) -> None:
-    """The step's reminders and `holders_manager` escalations that count from its due date may
-    happen again: their claims go, and their events (kept: the bell lists them) give up the
-    `dedupe` key. The keys hold no date, so nothing sent before this existed is sent twice."""
+    """The step's reminders and the worker's escalations that count from its due date, and its
+    `overdue` event, may happen again: their claims go, and their events (kept: the bell lists
+    them) give up the `dedupe` key. The keys hold no date, so nothing sent before this existed is
+    sent twice."""
     reminds = [remind_key(r) for r in sla.reminders if r.from_ == "due"]
     managers = [
         f"escalate_manager:{i}"
         for i, e in enumerate(sla.escalate)
-        if e.to == "holders_manager" and e.from_ == "due"
+        if e.by_worker and e.from_ == "due"
     ]
     await conn.execute(
         text("delete from app.sla_notices where operaton_task_id = :t and kind = any(:kinds)"),
@@ -315,6 +317,12 @@ async def _forget_sent(conn: AsyncConnection, task_id: str, sla: Sla) -> None:
             "keys": [
                 *(f"due_soon:{task_id}:{k}" for k in reminds),
                 *(f"escalated:{task_id}:{k}" for k in managers),
+                *(
+                    f"deadline_action:{task_id}:esc{i}"
+                    for i, e in enumerate(sla.escalate)
+                    if e.from_ == "due"
+                ),
+                f"overdue:{task_id}",
             ],
         },
     )

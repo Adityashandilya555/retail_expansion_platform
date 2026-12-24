@@ -103,6 +103,7 @@ class Db:
         self.roles = {"cfo": [CFO]}
         self.levels = {("bd", 1): [EXEC]}
         self.admins = [BEN]  # the client admins (#423)
+        self.managers: dict[str, str] = {}
         self.cursors = {
             s: NOW - timedelta(minutes=1) for s in notify.SOURCES
         }  # a worker that has run before
@@ -177,6 +178,8 @@ class Db:
         if "update app.events set processed_at" in sql:
             next(e for e in self.events if e["id"] == p["id"])["processed_at"] = NOW
             return R()
+        if "reports_to" in sql:
+            return R(scalar_one_or_none=lambda: self.managers.get(p["a"]))
         if "app.memberships" in sql:
             who = self.levels.get((p["a"], p["b"]), [])
             return R(all=lambda: [(u, self.users[u]["email"]) for u in who])
@@ -243,6 +246,7 @@ class Engine:
         self.handed: list[tuple[str, str | None]] = []
         self.completed: list[dict[str, Any]] = []
         self.caught: list[dict[str, Any]] = []
+        self.late: list[dict[str, Any]] = []
         self.open: dict[str, dict[str, Any]] = {}
 
     async def history_tasks_started_after(self, at: datetime) -> list[dict[str, Any]]:
@@ -255,6 +259,8 @@ class Engine:
             return self.completed
         if kw.get("activity_type") == "boundaryError":
             return self.caught
+        if kw.get("activity_type") == "boundaryTimer":
+            return self.late
         return self.finished
 
     async def history_ended_externally_after(self, at: datetime) -> list[dict[str, Any]]:
@@ -267,6 +273,10 @@ class Engine:
 
     async def history_task(self, task_id: str) -> list[dict[str, Any]]:
         return [t for t in self.tasks if t["id"] == task_id]
+
+    async def history_tasks_of(self, instance_id: str, key: str) -> list[dict[str, Any]]:
+        wanted = (instance_id, key)
+        return [t for t in self.tasks if (t["processInstanceId"], t["taskDefinitionKey"]) == wanted]
 
     async def tasks_follow_up_before(self, at: datetime) -> list[dict[str, Any]]:
         return []
@@ -595,7 +605,7 @@ def test_a_reopened_case_notifies_its_second_completion() -> None:
 
 def test_a_rejected_case_tells_the_people_its_flow_names_once() -> None:
     """Issue 552: the boundary that caught the reject in the main process is one event, naming the
-    stage; a close's, or the same reject passing through a sub-flow, is none."""
+    stage; the same reject passing through a sub-flow is none. A close's is its own (issue 516)."""
     rule = [{"on": "case_rejected", "to": {"role": "cfo"}, "channel": "in_app"}]
     db = Db(workflow(notify=rule))
     engine = Engine()
@@ -605,7 +615,6 @@ def test_a_rejected_case_tells_the_people_its_flow_names_once() -> None:
         {"id": "b1", "activityId": f"rejected_{key}", "canceled": False, **ids},
         {"id": "b2", "activityId": f"rejected_{key}", "canceled": False, **ids}
         | {"processInstanceId": "sub-1"},
-        {"id": "b3", "activityId": f"closed_{key}", "canceled": False, **ids},
     ]
     cycle(db, engine)
     cycle(db, engine, NOW + timedelta(minutes=1))
@@ -926,3 +935,159 @@ def test_an_sla_that_only_adds_people_takes_the_step_from_nobody() -> None:
     step["sla"]["escalate"][0]["action"] = "add"
     cycle(db, engine)
     assert "step_reassigned" not in db.kinds()
+
+
+def test_a_closed_case_tells_once_whoever_closed_it() -> None:
+    """Issue 516: a step's or deadline's close comes from the engine, a person's from the API,
+    which keeps its `case_withdrawn` for older releases: a flow with both rules tells it once."""
+    rules = [
+        {"on": kind, "to": {"role": "cfo"}, "channel": "in_app"}
+        for kind in ("case_closed", "case_withdrawn")
+    ]
+    ids = {"rootProcessInstanceId": "p1", "processInstanceId": "p1", "endTime": stamp(NOW)}
+    db, engine = Db(workflow(notify=rules)), Engine()
+    engine.caught = [{"id": "b1", "activityId": "closed_s", "canceled": False, **ids}]
+    cycle(db, engine)
+    assert [n["title"] for n in db.notifications] == ["T-001 was closed in S"]
+    db = Db(workflow(notify=rules))
+    for kind in ("case_withdrawn", "case_closed"):
+        seed(db, kind, payload={"reason": "x", "closed": True})
+    cycle(db, Engine())
+    assert [n["title"] for n in db.notifications] == ["T-001 was closed"]
+
+
+def breached(engine: Engine, assignee: str | None = BEN) -> None:
+    """The deadline of `check`, held by BEN, has just ended it."""
+    at = stamp(NOW)
+    engine.tasks = [hist_task(assignee=assignee, endTime=at)]
+    ids = {"rootProcessInstanceId": "p1", "processInstanceId": "c1", "endTime": at}
+    engine.late = [
+        {"id": "x1", "activityId": "check_breach", "canceled": False, **ids},
+        {"id": "x2", "activityId": "wait_timeout", "canceled": False, **ids},
+    ]
+
+
+def late_flow(breach: dict[str, Any], **flow: Any) -> dict[str, Any]:
+    raw = copy.deepcopy(RAW)
+    raw["flows"][0]["statuses"].append({"key": "lapsed", "label": "Lapsed"})
+    raw["flows"][0].update(flow)
+    step = raw["flows"][0]["stages"][0]["tasks"][0]
+    step["outcomes"] = [
+        {"id": "ok", "label": "Ok"},
+        {"id": "no", "label": "No", "to": "@reject", "sets_status": "lapsed"},
+    ]
+    step["sla"]["on_breach"] = {"after": "P30D", **breach}
+    return WorkflowV1.model_validate(raw).model_dump(mode="json", by_alias=True)
+
+
+@pytest.mark.parametrize(
+    "breach",
+    [
+        {"do": "reject_case", "reason": "No reply in 30 days", "sets_status": "lapsed"},
+        {"do": "outcome", "outcome": "no", "reason": "No reply in 30 days"},
+    ],
+)
+def test_a_deadline_that_rejects_sets_the_status_and_tells_the_initiator(
+    breach: dict[str, Any],
+) -> None:
+    """Issue 516, criterion 2: by email with no rule set, once; the status is the breach's own or
+    its button's."""
+    db, engine = Db(late_flow(breach)), Engine()
+    breached(engine)
+    _, sent = cycle(db, engine)
+    assert (db.cases[0]["status_key"], db.cases[0]["status_label"]) == ("lapsed", "Lapsed")
+    assert [json.loads(r.content)["to"] for r in sent] == [["ana@x.test"]]
+    assert "No reply in 30 days" in json.loads(sent[0].content)["subject"]
+    (did,) = [e for e in db.events if e["kind"] == "deadline_action"]
+    assert did["payload"]["deadline"] == "30 days after it was due"
+    assert (did["payload"]["do"], did["payload"]["holder"]) == (breach["do"], BEN)
+    _, again = cycle(db, engine, NOW + timedelta(minutes=1))
+    assert again == [] and db.kinds().count("deadline_action") == 1
+
+
+def test_a_published_close_by_deadline_tells_nobody_new() -> None:
+    """Published releases have `close_case` breaches: only a rule tells of them."""
+    db, engine = Db(late_flow({"do": "close_case"})), Engine()
+    breached(engine)
+    _, sent = cycle(db, engine)
+    assert sent == [] and db.kinds().count("deadline_action") == 1
+    assert db.cases[0]["status_key"] is None
+
+
+def test_a_deadline_rule_tells_the_holder_and_their_manager() -> None:
+    rules = [
+        {"on": "deadline_action", "to": to, "channel": "in_app"}
+        for to in ("performer", "holders_manager")
+    ]
+    db, engine = Db(late_flow({"do": "end_stage"}, notify=rules)), Engine()
+    db.managers = {BEN: CFO}
+    breached(engine)
+    cycle(db, engine)
+    title = "Deadline missed, its stage ended: Check (T-001)"
+    assert [(n["user"], n["title"]) for n in db.notifications] == [(BEN, title), (CFO, title)]
+
+
+def test_overdue_tells_the_holder_and_their_manager_once() -> None:
+    """Issue 516, criterion 1, by the flow's rules."""
+    rules = [
+        {"on": "overdue", "to": to, "channel": "in_app"} for to in ("performer", "holders_manager")
+    ]
+    db = Db(workflow(notify=rules))
+    db.managers = {BEN: CFO}
+    seed(db, "overdue", payload={"users": [BEN], "holder": BEN, "name": "Check"})
+    cycle(db, Engine())
+    cycle(db, Engine(), NOW + timedelta(minutes=1))
+    assert [(n["user"], n["title"]) for n in db.notifications] == [
+        (BEN, "Overdue: Check (T-001)"),
+        (CFO, "Overdue: Check (T-001)"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("to", "who"),
+    [
+        ("performer", BEN),
+        ("holders_manager", CFO),
+        ("initiator", ANA),
+        ("next_level", EXEC),
+        ({"role": "cfo"}, CFO),
+    ],
+    ids=["performer", "manager", "initiator", "next_level", "role"],  # the people are random
+)
+def test_a_deadline_that_only_tells_reaches_whom_it_names(to: Any, who: str) -> None:
+    """Issue 516, criterion 1, by the step's own list: not the flow's rules, on its own channel."""
+    db = Db(workflow(notify=[{"on": "deadline_action", "to": "initiator", "channel": "in_app"}]))
+    db.managers, db.levels = {BEN: CFO}, {("bd", 2): [EXEC]}
+    payload = {"do": "notify", "to": to, "channel": "email", "holder": BEN, "name": "Check"}
+    if to == "performer":
+        payload["users"] = [BEN]
+    seed(db, "deadline_action", task_key="check", payload=payload)
+    cycle(db, Engine())
+    assert [(n["user"], n["channel"], n["title"]) for n in db.notifications] == [
+        (who, "email", "Still open: Check (T-001)")
+    ]
+
+
+def test_a_handover_tells_the_first_holder(sees_the_case: dict[str, bool]) -> None:
+    """Issue 516, criterion 3: moved to L2 by its deadline, with no rule set."""
+    raw = copy.deepcopy(RAW)
+    late = {"after": "P1D", "to": "next_level", "action": "reassign"}
+    raw["flows"][0]["stages"][0]["tasks"][0]["sla"]["escalate"] = [late]
+    db = Db(WorkflowV1.model_validate(raw).model_dump(mode="json", by_alias=True))
+    db.levels = {("bd", 2): [EXEC]}
+    engine = Engine()
+    engine.tasks = [hist_task()]
+    moved = {"taskId": "t1", "assignerId": None, "time": stamp(NOW - timedelta(seconds=30))}
+    engine.links = [{**moved, "id": "L1", "type": "candidate", "groupId": "bd__L2"}]
+    engine.dropped = [{**moved, "id": "L2", "type": "assignee", "userId": BEN}]
+    cycle(db, engine)
+    cycle(db, engine, NOW + timedelta(minutes=1))
+    (did,) = [e["payload"] for e in db.events if e["kind"] == "deadline_action"]
+    assert (did["do"], did["holder"]) == ("reassign", BEN)
+    assert did["deadline"] == "1 day after it was due"
+    assert sorted((n["user"], n["title"]) for n in db.notifications) == sorted(
+        [
+            (EXEC, "Escalated to you: Check (T-001)"),
+            (BEN, "Reassigned after its SLA: Check (T-001)"),
+        ]
+    )

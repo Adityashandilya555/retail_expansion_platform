@@ -7,7 +7,8 @@ the next pass skips it; a failed send turns the claim into an unsent mail with i
 the owner's list; #472), so the next pass retries. A due date that moves deletes the claim
 (`working_days.follow_dates`). Escalation
 notices ("escalated to you") aren't sent here: `zm_worker.notify` reads the same identity-link
-history (#231), which also gives a claimed reminder an in-app `due_soon` event.
+history (#231), which also gives a claimed reminder an in-app `due_soon` event. A step whose due
+date passed is an `overdue` event, once, in a flow that tells someone of it (issue 516).
 """
 
 import logging
@@ -20,9 +21,11 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import notifications, pauses
 from zm_api.context import ClientContext
+from zm_api.words import deadline_words
 from zm_schema.models import DEFAULT_TIMEZONE, Calendar, DueField
 from zm_schema.semantics import (
     LEVEL_GROUP,
@@ -118,6 +121,53 @@ async def recipients(ctx: ClientContext, task: dict[str, Any]) -> list[str]:
     return [email for _, email in await people(ctx, task)]
 
 
+async def manager_of(conn: AsyncConnection, user: str) -> str | None:
+    """The active person `user` reports to."""
+    return (
+        await conn.execute(
+            text(
+                "select m.id::text from app.users u join app.users m"
+                " on m.id = u.reports_to and m.status = 'active'"
+                " where u.id::text = :a"
+            ),
+            {"a": user},
+        )
+    ).scalar_one_or_none()
+
+
+async def _overdue(ctx: ClientContext, late: list[dict[str, Any]], out: Counter[str]) -> None:
+    """Issue 516: one `overdue` event for each of these steps that has none yet."""
+    if not late:
+        return
+    async with ctx.db.connect() as conn:
+        rows = await conn.execute(
+            text("select dedupe from app.events where dedupe = any(:keys)"),
+            {"keys": [f"overdue:{t['id']}" for t in late]},
+        )
+        told = {r.dedupe for r in rows}
+    new = [t for t in late if f"overdue:{t['id']}" not in told]
+    cases = await _cases_of(ctx, new) if new else {}
+    for task in new:
+        if (case := cases.get(task["id"])) is None:
+            continue
+        who = await people(ctx, task)
+        async with ctx.db.begin() as conn:
+            await notifications.emit(
+                conn,
+                "overdue",
+                case.id,
+                f"overdue:{task['id']}",
+                task_id=task["id"],
+                task_key=task["taskDefinitionKey"],
+                payload={
+                    "users": [uid for uid, _ in who],
+                    "name": task["name"],
+                    "holder": task.get("assignee"),
+                },
+            )
+        out["overdue"] += 1
+
+
 async def send(
     ctx: ClientContext, mail: httpx.AsyncClient | None, now: datetime | None = None
 ) -> Counter[str]:
@@ -144,15 +194,21 @@ async def send(
     still = await pauses.of_instances(ctx, away, found)  # issue 555
     base = os.environ.get("CLIENT_APP_BASE_URL", "").rstrip("/")
     cases: dict[str, Any] | None = None  # task id -> case: read once, when a reminder is claimed
+    late: list[dict[str, Any]] = []
     for task in found:
         plan = await cals.plan(task.get("processDefinitionId") or "")
         sla = plan.slas.get(task["taskDefinitionKey"]) if plan else None
-        if plan is None or sla is None or not sla.remind:
+        tells = plan is not None and task["taskDefinitionKey"] in plan.overdue
+        if plan is None or sla is None or not (sla.remind or tells):
             continue
         stood = still.get(task.get("processInstanceId") or "", ())
         if any(p.end is None for p in stood):  # a restore is moving its dates
             continue
         due = _time(task["due"]) if task.get("due") else None
+        if tells and due is not None and due <= now:
+            late.append(task)
+        if not sla.remind:
+            continue
         opened = _time(task["created"]) if task.get("created") else None
         cal = await cals.of(plan, task.get("processInstanceId") or "")
         for r in sla.reminders:
@@ -187,6 +243,7 @@ async def send(
                             "users": [uid for uid, _ in who],
                             "name": task["name"],
                             "head": head,
+                            "holder": task.get("assignee"),
                         },
                     )
             subject = f"{head}: {task['name']}"
@@ -231,6 +288,7 @@ async def send(
                 out["remind_failed"] += 1
                 continue
             out["reminded"] += 1
+    await _overdue(ctx, late, out)
     async with ctx.db.begin() as conn:  # done, too late or on hold: no longer tried
         await conn.execute(
             text(
@@ -252,17 +310,20 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
     reporting manager may do it too (`POST /task/{id}/identity-links`, candidate) and hears of it
     (an `escalated` event). Once per (task, escalation), claimed in `app.sla_notices` like a
     reminder; a failed call drops the claim for the next pass. An unheld task waits until someone
-    holds it; a holder with no (active) manager is claimed and counted, nothing more. Counts
-    `escalated_to_manager`, `no_manager`, `escalate_failed`."""
+    holds it; a holder with no (active) manager is claimed and counted, nothing more.
+
+    Issue 516: an escalation that only tells people (`action: notify`) comes due here too, whoever
+    it tells: a `deadline_action` event, which `zm_worker.notify` sends to its `to`. Counts
+    `escalated_to_manager`, `no_manager`, `escalate_failed`, `deadline_notified`."""
     now = now or datetime.now(UTC)
     out: Counter[str] = Counter()
     cals = working_days.Calendars(ctx)
     away = await pauses.of_client(ctx)
-    found = await ctx.operaton.all_tasks({"assigned": "true", "active": "true"})
+    found = await ctx.operaton.all_tasks({"active": "true"})
     cases: dict[str, Any] | None = None
     still = await pauses.of_instances(ctx, away, found)  # issue 555
     for task in found:
-        if not task.get("created") or not task.get("assignee"):
+        if not task.get("created"):
             continue
         stood = still.get(task.get("processInstanceId") or "", ())
         if any(p.end is None for p in stood):  # a restore is moving its dates
@@ -270,7 +331,9 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
         plan = await cals.plan(task.get("processDefinitionId") or "")
         sla = plan.slas.get(task["taskDefinitionKey"]) if plan else None
         for i, e in enumerate(sla.escalate if sla else []):
-            if plan is None or sla is None or e.to != "holders_manager":
+            if plan is None or sla is None or not e.by_worker:
+                continue
+            if e.to == "holders_manager" and not task.get("assignee"):
                 continue
             opened, due = _time(task["created"]), _time(task["due"]) if task.get("due") else None
             cal = await cals.of(plan, task.get("processInstanceId") or "")
@@ -280,6 +343,18 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
             if at is None or at > now:
                 continue
             kind = f"escalate_manager:{i}"
+            step = {"task_id": task["id"], "task_key": task["taskDefinitionKey"]}
+            did: dict[str, Any] = {
+                "do": e.action,
+                "to": e.model_dump(mode="json")["to"],
+                "channel": e.channel or "in_app",
+                "name": task["name"],
+                "holder": task.get("assignee"),
+                "deadline": deadline_words(
+                    sla.model_dump(mode="json"), e.model_dump(mode="json", by_alias=True)
+                ),
+            }
+            acted = f"deadline_action:{task['id']}:esc{i}"
             async with ctx.db.begin() as conn:
                 claimed = (
                     await conn.execute(
@@ -292,16 +367,18 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
                 ).first()
                 if claimed is None:
                     continue
-                manager = (
-                    await conn.execute(
-                        text(
-                            "select m.id::text from app.users u join app.users m"
-                            " on m.id = u.reports_to and m.status = 'active'"
-                            " where u.id::text = :a"
-                        ),
-                        {"a": task["assignee"]},
-                    )
-                ).scalar_one_or_none()
+                if e.action == "notify":  # with its claim: told once, or tried again
+                    if e.to == "performer":
+                        did["users"] = [uid for uid, _ in await people(ctx, task)]
+                    if cases is None:
+                        cases = await _cases_of(ctx, found)
+                    if (case := cases.get(task["id"])) is not None:
+                        await notifications.emit(
+                            conn, "deadline_action", case.id, acted, **step, payload=did
+                        )
+                        out["deadline_notified"] += 1
+                    continue
+                manager = await manager_of(conn, task["assignee"])
             if manager is None:
                 out["no_manager"] += 1
                 continue
@@ -323,15 +400,18 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
             if cases is None:
                 cases = await _cases_of(ctx, found)
             if (case := cases.get(task["id"])) is not None:
+                told = {"user": manager, "name": task["name"], "deadline": did["deadline"]}
                 async with ctx.db.begin() as conn:
                     await notifications.emit(
                         conn,
                         "escalated",
                         case.id,
                         f"escalated:{task['id']}:{kind}",
-                        task_id=task["id"],
-                        task_key=task["taskDefinitionKey"],
-                        payload={"user": manager, "name": task["name"]},
+                        **step,
+                        payload=told,
+                    )
+                    await notifications.emit(
+                        conn, "deadline_action", case.id, acted, **step, payload=did
                     )
             out["escalated_to_manager"] += 1
     return out

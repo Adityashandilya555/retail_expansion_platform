@@ -845,6 +845,11 @@ class OperatonClient:
     async def history_task(self, task_id: str) -> list[Json]:
         return await self._call("history_task", "GET", "history/task", params={"taskId": task_id})
 
+    async def history_tasks_of(self, instance_id: str, key: str) -> list[Json]:
+        """`GET /history/task` of one step in one process instance: assignee, endTime (#516)."""
+        params = {"processInstanceId": instance_id, "taskDefinitionKey": key}
+        return await self._call("history_tasks_of", "GET", "history/task", params=params)
+
     async def history_variables(
         self, instance_ids: list[str], names: list[str], *, max_results: int = 20000
     ) -> list[Json]:

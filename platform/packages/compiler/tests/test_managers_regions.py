@@ -120,7 +120,7 @@ def test_escalate_to_holders_manager_leaves_no_timer() -> None:
     task["sla"]["escalate"][0]["action"] = "reassign"
     msgs = {e.path: e.message for e in validate(data)}
     assert msgs["flows[0].stages[0].tasks[0].sla.escalate[0].action"] == (
-        "holders_manager takes add only"
+        "holders_manager takes add or notify only"
     )
 
 

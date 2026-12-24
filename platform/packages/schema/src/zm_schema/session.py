@@ -34,6 +34,7 @@ from zm_schema.models import (
     WorkflowV1,
 )
 from zm_schema.reach import CLOSE, END, Guard, Node, _Graph, _Sets, _walk
+from zm_schema.semantics import breaches
 from zm_schema.subflows import flat_stage_models
 
 Doc = Mapping[str, Any]
@@ -588,6 +589,7 @@ _LATE = {
     "approve": "counts as approved",
     "reject": "counts as rejected",
     "send_back": "goes back to be redone",
+    "end_stage": "ends its stage and the case goes on",
 }
 
 
@@ -604,6 +606,9 @@ def _fails(task: Task, leaving: Sequence[str]) -> str:
         else:
             said.append("Rejected, it ends its stage and the case goes on.")
     said += [f"{c[0].upper()}{c[1:]}." for c in _closing(task)]
+    late = task.sla.on_breach if task.sla else None
+    if late is not None and late.do in ("send_back", "end_stage"):
+        said.append(f"Not done in time, it {_LATE[late.do]}.")
     past = " without the approval" if approval is not None else ""
     said += [f"{b}{past}." for b in leaving]
     if not said:
@@ -623,11 +628,13 @@ def _closing(task: Task) -> list[str]:
     deadlines. A route goes to a step."""
     does = {"@reject": "rejects the case", "@close": "closes the case"}
     ways = [f"'{o.label}' {does[o.to]}" for o in task.outcomes if o.to in does]
-    if task.sla and task.sla.on_breach:  # a task's can only close the case
-        ways.append("missing its deadline closes the case")
-    late = task.approval.sla.on_breach if task.approval and task.approval.sla else None
-    if late is not None and late.do == "close_case":
-        ways.append("an approval that comes too late closes the case")
+    ends = {"reject_case": "rejects the case", "close_case": "closes the case"}
+    for where, late in breaches(task):
+        by = {o.id: o.to for o in task.outcomes}.get(late.outcome or "")  # the button it takes
+        if (does_it := ends.get(late.do) or does.get(by or "")) is not None:
+            mine = where == "sla.on_breach"
+            ways.append(f"{'missing its deadline' if mine else 'an approval that comes too late'}"
+                        f" {does_it}")  # fmt: skip
     return ways
 
 

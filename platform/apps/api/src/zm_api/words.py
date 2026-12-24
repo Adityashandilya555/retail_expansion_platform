@@ -1,6 +1,7 @@
 """Conditions, people and approvers of a workflow in plain words: for `sandbox.explain` and the
 draft diff (`draft_diff`)."""
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -27,6 +28,27 @@ _UNARY = {
     "is_false": "isn't ticked",
     "is_uploaded": "is uploaded",
 }
+
+_TIMES = {"W": "week", "D": "day", "H": "hour", "M": "minute", "S": "second"}
+
+
+def span_words(iso: str, working: bool = False) -> str:
+    """`P1DT4H` as "1 day 4 hours" ("1 working day 4 hours"); "" for no time at all."""
+    out = []
+    for n, u in re.findall(r"(\d+)([WDHMS])", iso):
+        if int(n):
+            unit = f"working {_TIMES[u]}" if working and u == "D" else _TIMES[u]
+            out.append(f"{int(n)} {unit}{'' if int(n) == 1 else 's'}")
+    return " ".join(out)
+
+
+def deadline_words(sla: Mapping[str, Any], x: Mapping[str, Any], version: int = 8) -> str:
+    """When an escalation or breach `x` of a step's SLA came, for the case's history (issue 516),
+    e.g. "30 days after it was due". Before schema v7 a missing `from` meant the opening."""
+    opened = (x.get("from") or ("due" if version >= 7 else "created")) == "created"
+    start = "it opened" if opened else "it was due"
+    span = span_words(x.get("after") or x.get("before") or "", sla.get("count") == "working")
+    return f"{span} {'after' if x.get('after') else 'before'} {start}" if span else f"when {start}"
 
 
 def rule_words(

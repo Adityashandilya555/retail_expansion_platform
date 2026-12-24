@@ -1359,6 +1359,19 @@ def test_a_breach_shows_in_the_activity() -> None:
     assert (last.kind, last.task, last.stage) == (
         "rejected", "fin_ca_entry__appr_management_L1", "finance",
     )  # fmt: skip
+    # issue 516: a task's own deadline rejects it, with its reason and the deadline
+    late = {"after": "P30D", "do": "reject_case", "reason": "No reply in 30 days"}
+    legal["sla"] = {"due": "P1D", "on_breach": late}
+    gone = {"canceled": True, "endTime": "2026-12-05T10:00:00.040+0000"}
+    first, second = asyncio.run(cases.breach_events(ctx, doc, flow, [activities[0] | gone]))
+    since = "it was due" if doc["schema_version"] >= 7 else "it opened"
+    assert (first.outcome, first.deadline) == ("reject_case", f"30 days after {since}")
+    assert (second.kind, second.reason, second.by) == ("rejected", "No reply in 30 days", None)
+    # a button it pressed is named; a button that goes on rejects nothing
+    legal["outcomes"] = [{"id": "ok", "label": "All clear"}]
+    legal["sla"]["on_breach"] = {"after": "P1D", "do": "outcome", "outcome": "ok"}
+    (only,) = asyncio.run(cases.breach_events(ctx, doc, flow, [activities[0] | gone]))
+    assert (only.outcome, only.label) == ("outcome", "All clear")
     # no on_breach anywhere: no history is read
     asked.clear()
     plain = matrix_retail()
