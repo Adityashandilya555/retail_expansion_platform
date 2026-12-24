@@ -1993,6 +1993,24 @@ def test_a_malformed_flow_key_keeps_validate_draft_and_next_steps_answering(
     assert steps["gaps"][0]["severity"] == "error"
 
 
+def test_show_unfilled_shows_what_a_step_still_open_may_fill(held: SimpleNamespace) -> None:
+    """Issue 483: Legal and Finance run at once."""
+    late = {"task_id": "fin_ca_entry", "show": ["loi_file", "dd_notes"], "show_unfilled": []}
+    refused = call(held, "set_show", sent("set_show", late))
+    assert not refused["ok"] and "show_unfilled" in json.dumps(refused)
+    late["show_unfilled"] = ["dd_notes"]
+    assert call(held, "set_show", sent("set_show", late))["ok"]
+    assert task(held.doc, "fin_ca_entry")["show_unfilled"] == ["dd_notes"]
+    # another edit of the step keeps the mark while the field is shown, and drops it with it
+    now = task(held.doc, "fin_ca_entry")
+    args = {**ARGS["update_task"], **{k: now[k] for k in ("name", "performer", "form")}}
+    args |= {"task_id": "fin_ca_entry", "show": now["show"]}
+    assert call(held, "update_task", args)["ok"]
+    assert task(held.doc, "fin_ca_entry")["show_unfilled"] == ["dd_notes"]
+    assert call(held, "update_task", {**args, "show": ["loi_file"]})["ok"]
+    assert "show_unfilled" not in task(held.doc, "fin_ca_entry")
+
+
 def test_update_task_sets_every_value_so_a_form_or_shown_fields_can_be_cleared(
     held: SimpleNamespace,
 ) -> None:

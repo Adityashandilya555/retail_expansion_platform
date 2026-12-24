@@ -79,7 +79,9 @@ from zm_schema.semantics import (
     Place,
     breaches,
     broadcast_message,
+    comes_after,
     duration_seconds,
+    skips_unruled,
     sla_offset,
     stage_fills,
     stage_items,
@@ -241,7 +243,16 @@ def go_flag(stage_key: str) -> str:
 
 
 UNMET = "unmet_"
-"""The event a case passes when a stage's failed trigger rejects it (issue 546): `unmet_<stage>`."""
+"""The event a case passes when a stage's failed trigger rejects it (issue 546), or its `run_if`
+that doesn't hold (issue 483): `unmet_<stage>`."""
+
+
+def unruled_node(stage_key: str) -> str:
+    """Where a case waits when a stage's `run_if` doesn't hold and its `if_not_met` is `wait`
+    (issue 483)."""
+    return f"unruled_{stage_key}"
+
+
 GATE_TURN = "zm_gate"
 """Issue 546: a counter of the process that holds the gates, raised by everything a gate waits
 for. Two triggers met at the same moment would each see only their own mark, and no gate would
@@ -622,7 +633,8 @@ class _Compiler:
         returns the node where the process ends. A use calls the shared sub-flow's process, and
         catches the close of each of its stages. Inside a sub-flow a close is re-thrown as
         `CLOSED_<stage>` for the using flow to catch. A stage with `run_if` sits between an
-        exclusive gateway, whose default flow skips it, and an XOR merge (#216). A stage in
+        exclusive gateway, whose default flow skips it, and an XOR merge (#216); its `if_not_met`
+        may make that flow wait or reject the case instead (issue 483). A stage in
         `early` (#394) waits from the case's start at a gate of its own: a message starts it at
         once, else it starts once its `after` stages have ended; they no longer lead to it."""
         # #409, #546: a stage waiting for a step, or that says what a failed trigger does, leaves
@@ -633,7 +645,10 @@ class _Compiler:
                  for s in stages}  # fmt: skip
         succs = {k: [s.key for s in stages if k in preds[s.key]] for k in preds}
         ruled = {s.key for s in stages if isinstance(s, Stage) and s.run_if is not None}
-        guarded = ruled | {k for k, s in gates.items() if s.if_not_met == "skip"}
+        by_key: dict[str, Any] = {s.key: s for s in stages}
+        # issue 483: where a rule that doesn't hold waits or rejects the case instead
+        unruled = {k: by_key[k].if_not_met for k in ruled if not skips_unruled(by_key[k])}
+        guarded = (ruled - unruled.keys()) | {k for k, s in gates.items() if s.if_not_met == "skip"}
 
         def entry(k: str) -> str:
             return f"run_{k}" if k in ruled else f"call_{k}"
@@ -652,7 +667,6 @@ class _Compiler:
         if len(roots) > 1:
             first = p.node("split_start", "par")
             p.flow("start", first)
-        by_key = {s.key: s for s in stages}
         for k in roots:
             if k not in early:
                 if k in gates:
@@ -743,6 +757,17 @@ class _Compiler:
                     self.close(p, f"{how}_{k}", s, how, rethrow=in_sub)
                 if s.cleanup:
                     self.cleanup_handler(p, key, s)
+            if k in unruled:
+                assert isinstance(s, Stage) and s.run_if is not None
+                c = self.cond(s.run_if)
+                p.flow(f"run_{k}", f"call_{k}", f"${{{c}}}", hint=f"run_{k}")
+                if unruled[k] == "wait":  # until it holds after all, or someone starts the stage
+                    c = f"{_is(go_flag(k), 'true')} || ({c})"
+                    p.node(unruled_node(k), "until", "Condition not met", condition=f"${{{c}}}")
+                    p.flow(f"run_{k}", unruled_node(k), name="Wait", default=True)
+                    p.flow(unruled_node(k), f"call_{k}")
+                else:
+                    p.flow(f"run_{k}", f"{UNMET}{k}", name="Reject", default=True)
             if k in guarded:
                 names = [k]
                 if isinstance(s, SubflowUse):  # its stages are what people see
@@ -912,6 +937,9 @@ class _Compiler:
         done = [("start", set_var(f"{stage.key}_result", "completed"))] if self.results else []
         p.node("done", "end", "Done", **({"listeners": done} if done else {}))
         self.seq(p, stage.tasks, "done", rule_fields, skips)
+        for step in self.milestones:
+            if f"{step}__ms" in p.nodes:
+                p.nodes[f"{step}__ms"]["listeners"][:0] = self.handover(stage, step)
         for w in self.watches(flow, stage):
             self.watch(p, w, rule_fields, skips)
         if self.escalates(flow):  # issue 248: only a flow that opts in, so others stay identical
@@ -1377,7 +1405,12 @@ class _Compiler:
         outcome_var = f"{tid}_outcome" if t.outcomes else None
         form = self.wf.forms.get(t.form) if t.form else None
         self.forms[tid] = build_form(
-            self.wf, form, outcome_var=outcome_var, outcomes=list(t.outcomes), show=list(t.show)
+            self.wf,
+            form,
+            outcome_var=outcome_var,
+            outcomes=list(t.outcomes),
+            show=list(t.show),
+            unfilled=t.show_unfilled,
         )
         routing = [f for f in self.form_fields(t.form) if f in rule_fields]
         routing += self.counts(t.form, rule_fields)
@@ -1396,6 +1429,46 @@ class _Compiler:
             self.branches(p, t, after, target)
         if approval_ids:
             self.approvals(p, t, approval_ids, done)
+
+    def handover(self, stage: Stage, step: str) -> list[tuple[str, str]]:
+        """Issue 483: a stage gives the case its variables only when it ends. A step another stage
+        waits for gives it those its stage's steps set up to then, before the mark that opens the
+        waiting stage's gate, so that stage's rules and assignees read them. Not what a for-each
+        fills: each item has its own."""
+        items = list(stage_items(stage.tasks, "", Place(("",))))
+        each = {
+            x.id
+            for b, _, _ in items
+            if isinstance(b, ForEachBlock)
+            for x, _, _ in stage_items(b.steps, "", Place(()))
+            if not isinstance(x, Parallel | Decision | ForEachBlock)
+        }
+        at, place = next((p, w) for x, p, w in items if isinstance(x, Task) and x.id == step)
+        names: list[str] = []
+        for x, path, there in items:
+            if isinstance(x, Parallel | Decision | ForEachBlock) or x.id in each:
+                continue
+            if x.id == step or comes_after(at, place, path, there):
+                names += self.routing.get(x.id, [])
+                if isinstance(x, RuleStep):
+                    names += self.outputs(x)
+                elif isinstance(x, WaitStep):
+                    names += self.event_values(x.wait.event)
+        root = "execution.getRootProcessInstanceId()"
+        return [
+            ("start", f"${{{ROOT}.setVariable({root}, '{n}', execution.getVariable('{n}'))}}")
+            for n in dict.fromkeys(names)
+        ]
+
+    def outputs(self, step: RuleStep) -> list[str]:
+        """The variables a rule step sets."""
+        return [rule_var(step.rule, o.key) for o in self.wf.rules[step.rule].outputs]
+
+    def event_values(self, event: str | None) -> list[str]:
+        """The variables an event sets (issue 244): as a form's (D5), those a rule reads."""
+        read = {f for fl in self.wf.flows for f in self.rule_fields(fl)}
+        sets = next((e.sets for e in self.wf.events if e.key == event), [])
+        return [s.field for s in sets if s.field in read]
 
     def milestone(self, p: Proc, t: Task, nxt: str) -> str:
         """#409: a step another stage waits for goes on through a none throw event whose start
@@ -1688,7 +1761,12 @@ class _Compiler:
                     Outcome(id="reject", label=APPROVAL_OUTCOMES["reject"], comment_required=True)
                 )
             self.forms[aid] = build_form(
-                self.wf, None, outcome_var=f"{aid}_outcome", outcomes=outcomes, show=self.judged(t)
+                self.wf,
+                None,
+                outcome_var=f"{aid}_outcome",
+                outcomes=outcomes,
+                show=self.judged(t),
+                unfilled=t.show_unfilled,
             )
             self.routing[aid] = [f"{aid}_outcome", f"{aid}_comment"]
         # an N-of-M step's counters start at 0 on each way in (a send-back's rework comes again)
@@ -1821,6 +1899,9 @@ def _drop_stale(
             for i in steps_in(items):  # a wait's event fills fields as a form would
                 if isinstance(i.get("wait"), dict) and (ev := i["wait"].get("event")):
                     found |= set(c.routing.get(f"event:{ev}", []))
+            for x, _, _ in stage_items(stage.tasks if stage else [], "", Place(())):
+                if isinstance(x, RuleStep):  # beside it, a stage started by a step holds a copy
+                    found |= set(c.outputs(x))
             return found
         use = next(s for s in _unit_stages(wf, unit) if s.key == key)
         assert isinstance(use, SubflowUse)
@@ -1903,9 +1984,8 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
                 add(stage_proc(flow, stage))
                 if stage.cleanup:
                     add(c.cleanup(flow, stage))
-    read = {f for fl in wf.flows for f in c.rule_fields(fl)}
-    for ev in wf.events:  # issue 244: a delivery's routing values, as a form's (D5)
-        c.routing[f"event:{ev.key}"] = [s.field for s in ev.sets if s.field in read]
+    for ev in wf.events:  # issue 244: a delivery's routing values
+        c.routing[f"event:{ev.key}"] = c.event_values(ev.key)
     used = {u.use for f in wf.flows for u in f.stages if isinstance(u, SubflowUse)}
     for sub_key, sub in wf.subflows.items():
         if sub_key not in used:

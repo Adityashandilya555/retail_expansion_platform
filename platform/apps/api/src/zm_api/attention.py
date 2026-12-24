@@ -13,8 +13,8 @@ An incident in a stage's process is copied to the case's main process (`Incident
 A step the engine took whose values the reconciler failed to save `tasks.STUCK_AFTER` times is
 listed too (issue 446, kind `unsaved`), its id the submission's: Retry saves them once more.
 
-A stage whose trigger can no longer be met waits for someone when its `if_not_met` says so (issue
-546, kind `waiting`): Start anyway opens it.
+A stage whose trigger can no longer be met, or whose `run_if` doesn't hold (issue 483), waits for
+someone when its `if_not_met` says so (issue 546, kind `waiting`): Start anyway opens it.
 """
 
 import logging
@@ -36,7 +36,13 @@ from zm_api.errors import Conflict
 from zm_api.operaton import OperatonError, time_of
 from zm_api.people import client_admin
 from zm_compiler import process_key
-from zm_compiler.compile import go_flag, subflow_process_key, trigger_marks, trigger_state
+from zm_compiler.compile import (
+    go_flag,
+    subflow_process_key,
+    trigger_marks,
+    trigger_state,
+    unruled_node,
+)
 from zm_schema.blocks import stage_steps, steps_in
 from zm_schema.models import after_key, after_needs, after_step, gated
 
@@ -125,10 +131,16 @@ async def unsaved_items(ctx: ClientContext, *, engine_messages: bool) -> list[At
 
 
 def _gates(workflow: Mapping[str, Any], unit: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
-    """The stages of a flow (or sub-flow) that wait for someone when a trigger fails, by gate."""
+    """The stages of a flow (or sub-flow) that wait for someone when a trigger fails, or their
+    `run_if` doesn't hold (issue 483), by where they wait."""
     early = {(r.get("opens") or {}).get("stage") for r in unit.get("start_rules") or []}
     version = workflow.get("schema_version")
-    return {
+    ruled = {
+        unruled_node(s["key"]): s
+        for s in unit.get("stages", [])
+        if gated(s) and s.get("if_not_met") == "wait" and s.get("run_if")
+    }
+    return ruled | {
         f"early_{s['key']}" if s["key"] in early else f"after_{s['key']}": s
         for s in unit.get("stages", [])
         if gated(s)
@@ -138,8 +150,9 @@ def _gates(workflow: Mapping[str, Any], unit: Mapping[str, Any]) -> dict[str, Ma
 
 
 async def waiting_items(ctx: ClientContext, instance_id: str | None = None) -> list[AttentionItem]:
-    """The stages waiting for a trigger that can't be met any more (issue 546). `instance_id`:
-    only that process instance's."""
+    """The stages waiting for a trigger that can't be met any more (issue 546), or with their
+    triggers met and a `run_if` that doesn't hold (issue 483). `instance_id`: only that process
+    instance's."""
     async with ctx.db.connect() as conn:
         rows = await conn.execute(
             text("select distinct release_version from app.cases where archived_at is null")
@@ -157,6 +170,12 @@ async def waiting_items(ctx: ClientContext, instance_id: str | None = None) -> l
     if instance_id is not None:
         query["processInstanceIds"] = [instance_id]
     found = await ctx.operaton.find_instances(query)
+    # the marks can't tell a rule that doesn't hold from a stage whose start is still a job
+    unruled = {
+        node: {i["id"] for i in await ctx.operaton.find_instances(query | {"activityIdIn": [node]})}
+        for node in sorted({unruled_node(s["key"]) for g in gates.values() for s in g.values()})
+        if found and any(node in g for g in gates.values())
+    }
     names = {f"m_{s['key']}" for g in gates.values() for s in g.values()}  # whether it has started
     names |= {n for (v, _), g in gates.items() for s in g.values() for a in s["after"]
               for n in trigger_marks(a, workflows[v].get("schema_version"))}  # fmt: skip
@@ -176,7 +195,8 @@ async def waiting_items(ctx: ClientContext, instance_id: str | None = None) -> l
             continue
         wf = workflows.get(case.release_version, {})
         marks = held.get(str(i["id"]), {})
-        for s in gates.get((case.release_version, str(i.get("definitionKey"))), {}).values():
+        at_gates = gates.get((case.release_version, str(i.get("definitionKey"))), {})
+        for s in {s["key"]: s for s in at_gates.values()}.values():  # once, at two nodes
             if marks.get(f"m_{s['key']}") is not None:  # at another gate
                 continue
             failed = [
@@ -184,7 +204,7 @@ async def waiting_items(ctx: ClientContext, instance_id: str | None = None) -> l
                 for a in s["after"]
                 if trigger_state(a, marks, wf.get("schema_version")) == "failed"
             ]
-            if not failed:
+            if not failed and i["id"] not in unruled.get(unruled_node(s["key"]), ()):
                 continue
             flow = tasks._flow(wf, case.flow) or {"stages": []}
             stages = {x["key"]: x for x in flow["stages"]}
@@ -198,7 +218,9 @@ async def waiting_items(ctx: ClientContext, instance_id: str | None = None) -> l
                     stage=s.get("name", s["key"]),
                     step=None,
                     since=since[str(i["id"])],
-                    message=f"It waits for {why}, which can't happen any more",
+                    message=f"It waits for {why}, which can't happen any more"
+                    if failed
+                    else "The condition it runs on isn't met",
                     start=s["key"],
                 )
             )
