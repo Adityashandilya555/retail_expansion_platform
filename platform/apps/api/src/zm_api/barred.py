@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import approvals, escalate, hooks, notifications, org_moves, reassign, tasks
 from zm_api.context import ClientContext
-from zm_api.errors import ApiError
+from zm_api.errors import ApiError, Conflict
 from zm_api.operaton import Json
 from zm_schema import group_id, role_group
 from zm_schema.approvals import approver
@@ -187,25 +187,29 @@ async def fall_back(ctx: ClientContext) -> Counter[str]:
         if s.to is None or (s.to in s.groups and holder is None) or s.task.get("suspended"):
             continue
         try:
-            await org_moves.move_task(ctx, s.task["id"], [s.to], [])
-            if holder is not None:
-                await ctx.operaton.hand(s.task["id"], None)
+            async with ctx.db.begin() as conn:
+                await reassign.record(
+                    conn,
+                    s,  # type: ignore[arg-type]  # its case is all it reads
+                    s.task["taskDefinitionKey"],
+                    s.task["id"],
+                    await hooks._system_user(conn),
+                    from_user=holder,
+                    kind="admin",
+                    reason=WHY,
+                    to_group=s.to,
+                )
+                await _tell(conn, s, s.to)
+                # the engine last: once the step has moved, no pass comes back to write this
+                now = await ctx.operaton.get_task(s.task["id"])
+                if now.get("assignee") != s.task.get("assignee"):
+                    raise Conflict("someone else has the step now")
+                if holder is not None:
+                    await ctx.operaton.hand(s.task["id"], None)
+                await org_moves.move_task(ctx, s.task["id"], [s.to], [])
         except ApiError as e:  # done or taken meanwhile; the next pass reads it again
             _log.warning("a step didn't fall back: %r", e, extra={"client": ctx.client.slug})
             continue
-        async with ctx.db.begin() as conn:
-            await reassign.record(
-                conn,
-                s,  # type: ignore[arg-type]  # its case is all it reads
-                s.task["taskDefinitionKey"],
-                s.task["id"],
-                await hooks._system_user(conn),
-                from_user=holder,
-                kind="admin",
-                reason=WHY,
-                to_group=s.to,
-            )
-            await _tell(conn, s, s.to)
         out["fell_back"] += 1
     return out
 

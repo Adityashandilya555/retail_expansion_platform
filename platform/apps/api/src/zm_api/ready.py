@@ -512,6 +512,8 @@ class _Needs:
                 fixed = policy.dept_level(link)
                 ranks.append((fixed["department"], fixed["level"]) if fixed else None)
                 self.deadlines(approval.get("sla"), ranks[-1], f"approval of {use}", held)
+            if isinstance(to := approval.get("if_all_barred"), Mapping):  # issue 503
+                self.performer(to, f"approval of {use} when nobody else may")
             if "next_level" in by_hand:
                 for at in ranks:
                     self.escalation("next_level", at, f"escalating {use}", above=True)

@@ -424,6 +424,16 @@ def test_an_earlier_approver_counts_and_a_fallback_or_allowing_it_settles_it() -
             del chain["flows"][0]["stages"][0]["tasks"][0]["approval"][key]
 
 
+def test_a_fallback_nobody_real_holds_is_a_gap() -> None:
+    """Issue 503: it would leave the approval waiting all the same."""
+    wanted = task(level("bd", 1), level("legal", 2))
+    wanted["approval"]["if_all_barred"] = {"role": "cfo"}
+    held = [STARTER, person(legal=2)]
+    [gap] = ready.needs(doc(wanted), held)
+    assert "CFO" in gap.message and "nobody else may" in gap.message
+    assert ready.needs(doc(wanted), [*held, person("cfo")]) == []
+
+
 def test_a_level_with_too_few_for_its_approval_is_named_once_live() -> None:
     """Before Release `real_person` says so."""
     two = {"approver": level("legal", 2), "mode": "all", "of": 2}

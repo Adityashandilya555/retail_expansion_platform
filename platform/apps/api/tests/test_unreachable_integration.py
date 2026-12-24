@@ -22,7 +22,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import barred, tasks, unreachable, users
+from zm_api import barred, reassign, tasks, unreachable, users
 from zm_api.main import create_app
 from zm_api.publish import publish
 from zm_api.releases import cache_clear
@@ -512,6 +512,32 @@ def test_the_approval_of_the_only_supervisors_own_work_goes_to_the_fallback(worl
     assert world.task("dana", APPROVAL, code)["id"] == task_id
     _submit(world, "dana", task_id, {}, outcome="approve")
     assert engine_client("pilot").get(f"task/{task_id}").status_code == 404  # done
+
+
+def test_whoever_covers_for_a_role_holder_counts_as_one_of_them(world: World) -> None:
+    """So a role's only holder doesn't approve their own work while their cover could."""
+    gia, dana = world.ids["gia"], world.ids["dana"]
+
+    async def roles() -> set[str]:
+        async with Stack() as stack:
+            everyone = await reassign.people(await stack.ctx(world.slug))
+            return set(everyone[uuid.UUID(dana)][2])
+
+    away = (
+        "insert into app.away (user_id, starts_on, ends_on, cover, by_user) values"
+        " (%s, current_date + %s, current_date + 1, %s, %s)"
+    )
+    vault_sql("pilot", "insert into app.role_holders values (%s, 'cfo')", gia)
+    try:
+        assert asyncio.run(roles()) == set()
+        vault_sql("pilot", away, gia, 1, dana, gia)  # from tomorrow
+        assert asyncio.run(roles()) == set()
+        vault_sql("pilot", "delete from app.away")
+        vault_sql("pilot", away, gia, -1, dana, gia)
+        assert asyncio.run(roles()) == {"cfo"}
+    finally:
+        vault_sql("pilot", "delete from app.away")
+        vault_sql("pilot", "delete from app.role_holders where role = 'cfo'")
 
 
 def test_allowed_with_a_reason_only_while_nobody_else_can(world: World) -> None:

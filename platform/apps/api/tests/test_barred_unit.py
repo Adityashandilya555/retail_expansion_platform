@@ -208,6 +208,33 @@ def test_a_named_approver_who_did_the_work_hands_it_to_the_fallback(
     assert w.recorded[0]["from_user"] == SAM
 
 
+def test_a_step_given_to_someone_since_it_was_read_stays_theirs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chain = [{"approver": {"from_field": "boss"}}]
+    w = World(monkeypatch, {"role": "cfo"}, people=CORA, chain=chain, holder=SAM, groups=[])
+    w.engine.all_tasks = _async([dict(w.task)])  # type: ignore[method-assign]
+    w.task["assignee"] = str(ANA)  # a client admin gave it to her
+    assert w.pass_() == 0
+    assert w.task["assignee"] == str(ANA) and w.engine.groups == []
+
+
+def test_a_step_moves_only_once_its_history_is_written(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Else the next pass would find it done, and nobody would ever be told."""
+    w = World(monkeypatch, {"role": "cfo"}, people=CORA)
+    record = reassign.record
+
+    async def fails(*_: Any, **__: Any) -> None:
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(reassign, "record", fails)
+    with pytest.raises(RuntimeError):
+        w.pass_()
+    assert w.engine.groups == ["bd__L2"]
+    monkeypatch.setattr(reassign, "record", record)
+    assert w.pass_() == 1 and w.engine.groups == ["bd__L2", "role__cfo"] and len(w.told) == 1
+
+
 def test_an_approval_several_must_give_falls_back_once_all_of_them_have(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
