@@ -18,8 +18,21 @@ import httpx
 import pytest
 
 from zm_compiler import Release, compile
+from zm_schema import validate
 
-from .conftest import TWO_STAGE, cleaned, doc, milestones, template, two_tracks, watched
+from .conftest import (
+    BIG,
+    NO,
+    TWO_STAGE,
+    YES,
+    cleaned,
+    decided,
+    doc,
+    milestones,
+    template,
+    two_tracks,
+    watched,
+)
 
 pytestmark = pytest.mark.integration
 EVERY = Path(__file__).parent / "fixtures" / "every_construct.json"
@@ -252,6 +265,39 @@ def main_variable(rest: httpx.Client, main_id: str, name: str) -> list[Any]:
         "/history/variable-instance", params={"processInstanceId": main_id, "variableName": name}
     ).json()
     return [v["value"] for v in found]
+
+
+@pytest.mark.parametrize("one_button", [False, True])
+def test_a_button_then_its_routes_decide_where_a_case_goes(rest, deploy, one_button) -> None:
+    """Issue 496: Approved above 10 L opens finance_check; at 10 L, or with no amount, it goes on
+    to `sign`; Reject at 12 L closes the case, for no route of its follows."""
+    route = {"when": BIG, "to": "finance_check", "label": "Above 10 L", "outcome": "approve"}
+    buttons = [YES] if one_button else [YES, NO]
+    release = compile(doc(decided(buttons, [route])), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "route-after-a-button-test")
+
+    def decide(amount: int | None, outcome: str) -> tuple[str, str]:
+        business_key = f"RB-{uuid.uuid4().hex[:6]}"
+        variables = {
+            "initiator_groups": {"value": ",bd__L1,", "type": "String"},
+            "amount": {"value": amount, "type": "Null" if amount is None else "Long"},
+        }
+        started = rest.post(
+            f"/process-definition/key/{release.process_keys['store_launch']}/start",
+            json={"businessKey": business_key, "variables": variables},
+        )
+        assert started.status_code == 200, started.text
+        complete(rest, business_key, "bd_task")
+        complete(rest, business_key, "legal_review", legal_review_outcome=outcome)
+        return business_key, started.json()["id"]
+
+    for amount, opens in ((1200000, "finance_check"), (1000000, "sign"), (None, "sign")):
+        business_key, _ = decide(amount, "approve")
+        assert _open_keys(rest, business_key) == [opens], amount
+    if not one_button:
+        business_key, main_id = decide(1200000, "reject")
+        assert _open_keys(rest, business_key) == []
+        assert main_variable(rest, main_id, "case_status") == ["closed:legal"]
 
 
 def test_every_construct_deploys_and_runs(rest, deploy) -> None:
@@ -1847,6 +1893,7 @@ def _manager_chain(**extra: Any) -> dict[str, Any]:
         "type": "select",
         "label": "Site region",
         "options": [{"id": "west", "label": "West"}, {"id": "east", "label": "East"}],
+        "required": True,
     }
     wf["forms"]["start"]["sections"][0]["rows"].append([{"field": "site_region"}])
     chain: list[dict[str, Any]] = [
@@ -1936,6 +1983,34 @@ def test_a_fallback_sends_the_step_to_its_level_when_there_is_no_manager(rest, d
     }
 
 
+@pytest.mark.parametrize("several", [False, True])
+def test_a_steps_fallback_gets_it_when_its_field_is_empty(rest, deploy, several: bool) -> None:
+    """Issue 488: `{from_field}` and `{people_from_field}`, for an empty value, an unset one and
+    a person named."""
+    wf = copy.deepcopy(TWO_STAGE)
+    wf["schema_version"] = 7
+    wf["fields"]["owner"] = {"type": "user", "label": "Owner", "multiple": several}
+    wf["forms"]["start"]["sections"][0]["rows"].append([{"field": "owner"}])
+    wf["flows"][0]["stages"][0]["tasks"][0]["performer"] = {
+        "people_from_field" if several else "from_field": "owner",
+        "fallback": {"department": "bd", "level": 2},
+    }
+    release = compile(doc(wf), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "step-fallback-test")
+    for value in ({"value": None}, {"value": "", "type": "String"}):
+        key = f"T-{uuid.uuid4().hex[:6]}"
+        started = rest.post(
+            f"/process-definition/key/{release.process_keys['store_launch']}/start",
+            json={"businessKey": key, "variables": {"owner": value}},
+        )
+        assert started.status_code == 200, started.text
+        task = _step(rest, key, "bd_task")
+        assert task["assignee"] is None and _links(rest, task["id"]) == {(None, "bd__L2")}
+    task = _step(rest, _start_capex(rest, release, owner="ravi"), "bd_task")
+    named = (task["assignee"], _links(rest, task["id"]))
+    assert named == ((None, {("ravi", None)}) if several else ("ravi", set()))
+
+
 # --- #394: a stage started early by a start rule ------------------------------------------------
 
 
@@ -1964,6 +2039,36 @@ def _start_early(rest: httpx.Client, release: Release, business_key: str) -> htt
 
     name = start_message(release.process_keys["store_launch"], "legal")
     return rest.post("/message", json={"messageName": name, "businessKey": business_key})
+
+
+def test_a_stage_started_early_gives_its_step_to_the_fallback(rest, deploy) -> None:
+    """Issue 488: the person comes from the stage before, which is still open."""
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 7
+    data["fields"]["owner"] = {"type": "user", "label": "Owner", "required": True}
+    data["forms"]["pick"] = {
+        "sections": [{"key": "p", "title": "Pick", "rows": [[{"field": "owner"}]]}]
+    }
+    bd, legal = data["flows"][0]["stages"]
+    bd["tasks"][0]["form"] = "pick"
+    legal["tasks"][0]["performer"] = {"from_field": "owner"}
+    rule = {"key": "now", "label": "Now", "opens": {"stage": "legal"}, "who": [{"initiator": True}]}
+    data["flows"][0]["start_rules"] = [rule]
+    [refused] = validate(data)
+    assert "start rule 'now' can open stage 'legal' early" in refused.message
+    legal["tasks"][0]["performer"]["fallback"] = {"department": "legal", "level": 2}
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "early-fallback-test")
+    key = f"T-{uuid.uuid4().hex[:6]}"
+    started = rest.post(  # the API starts a case with every routing variable null
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={"businessKey": key, "variables": {"owner": {"value": None}}},
+    )
+    assert started.status_code == 200, started.text
+    eventually(lambda: _open_keys(rest, key))
+    assert _start_early(rest, release, key).status_code == 204
+    task = _step(rest, key, "legal_review")
+    assert task["assignee"] is None and _links(rest, task["id"]) == {(None, "legal__L2")}
 
 
 def test_a_stage_started_early_runs_beside_the_one_before_it_once(rest, deploy) -> None:

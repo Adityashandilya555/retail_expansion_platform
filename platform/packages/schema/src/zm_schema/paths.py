@@ -18,8 +18,8 @@ passed, each step's outcome, the case's status). Ids:
   path: it compiles to nothing, so running it proves nothing about the draft;
 - `outcome:<task>:<outcome>`: a button that sends the case somewhere other than the next step
   (issue 490);
-- `route:<task>:<n>` (or `:otherwise`): a data route of a task without buttons (with some, the
-  engine never reads it);
+- `route:<task>:<n>` (or `:otherwise`): a data route of a task; with buttons, one of the button it
+  follows, and `route:<task>:<outcome>:otherwise` when none of that button's holds (issue 496);
 - `skip:<task>:skipped|done`: a step's skip rule held, or didn't;
 - `stage:<scope>:<stage>:runs|skipped`: a stage's `run_if` held, or didn't (`<scope>`: the flow, or
   `subflows.<key>`);
@@ -337,9 +337,11 @@ def _task(
         return []
     out: list[PathDef] = []
 
-    def way(pid: str, where: str, hint: str, gateway: str, n: int) -> None:
+    def way(
+        pid: str, where: str, hint: str, gateway: str, n: int, run: dict[str, Any] = auto
+    ) -> None:
         took = f"{gateway}:{n}"
-        out.append(PathDef(pid, flow, where, hint, auto, lambda r: took in set(r.ways)))
+        out.append(PathDef(pid, flow, where, hint, run, lambda r: took in set(r.ways)))
 
     if (rule := t.get("skip_if")) is not None:
         at_ = join(at, "skip_if")
@@ -348,8 +350,23 @@ def _task(
         way(f"skip:{sid}:done", at_, f"Set the values so that '{sid}' isn't skipped: {rule}.",
             f"{sid}_skip", 0)  # fmt: skip
     outcomes = [_dict(o) for o in _list(t.get("outcomes"))]
+    routes = [_dict(r) for r in _list(t.get("route"))]
+    n = 0  # the gateway's ways, in the compiler's order: each button's routes, then the button
     for oi, o in enumerate(outcomes):
         oid, to = _str(o.get("id")), _str(o.get("to"))
+        mine = [(ri, r) for ri, r in enumerate(routes) if oid and r.get("outcome") == oid]
+        press = f"Complete the steps before '{sid}' one by one, then choose `{oid}`"
+        for ri, route in mine:
+            way(f"route:{sid}:{ri}", join(at, "route", ri),
+                f"{press} with values that send the case to '{route.get('to')}':"
+                f" {route.get('when')}.", f"{sid}_gw", n, script(_step(sid, oid)))  # fmt: skip
+            n += 1
+        n += 1
+        if mine:  # pressing it is no proof of where it leads: a route may take the case
+            way(f"route:{sid}:{oid}:otherwise", join(at, "outcomes", oi),
+                f"{press} with values none of its routes takes.",
+                f"{sid}_gw", n - 1, script(_step(sid, oid)))  # fmt: skip
+            continue
         if oid is None or to is None:
             continue
         out.append(
@@ -357,13 +374,13 @@ def _task(
                 f"outcome:{sid}:{oid}",
                 flow,
                 join(at, "outcomes", oi),
-                f"Complete the steps before '{sid}' one by one, then choose `{oid}`"
-                f" (goes to {to}).",
+                f"{press} (goes to {to}).",
                 script(_step(sid, oid)),
                 lambda r, oid=oid: (sid, oid) in set(r.outcomes),
             )
         )
-    routes = [] if outcomes else [_dict(r) for r in _list(t.get("route"))]
+    if outcomes:
+        routes = []
     for ri, route in enumerate(routes):
         way(f"route:{sid}:{ri}", join(at, "route", ri),
             f"Complete '{sid}' with values that send the case to '{route.get('to')}':"

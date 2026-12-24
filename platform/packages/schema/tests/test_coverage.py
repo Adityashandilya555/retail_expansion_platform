@@ -379,7 +379,7 @@ def test_who_a_case_that_skips_stages_would_reach() -> None:
     dept = doc["org"]["departments"][0]
     me = {"department": dept["key"], "level": dept["levels"][0]["n"]}
     people = ("lead", "boss", "helper")
-    doc["fields"] |= {k: {"type": "user", "label": k.title()} for k in people}
+    doc["fields"] |= {k: {"type": "user", "label": k.title(), "required": True} for k in people}
     doc["forms"] |= {
         k: {"sections": [{"key": "s", "title": "S", "rows": [[{"field": k}]]}]} for k in people
     }
@@ -409,6 +409,10 @@ def test_who_a_case_that_skips_stages_would_reach() -> None:
     assert reaches_nobody(doc, key, ["one"], ["lead", "helper"]) == []
     assert reaches_nobody(doc, key, ["one", "two"], []) == [("Do", "lead")]
     assert reaches_nobody(doc, key, ["one", "two", "three"], []) == []
+    # a fallback's group has the step then (issue 488)
+    kept = copy.deepcopy(doc)
+    kept["flows"][0]["stages"][1]["tasks"][0]["lanes"][1][0]["performer"]["fallback"] = me
+    assert reaches_nobody(kept, key, ["one"], []) == [("Do", "lead")]
     # a step done per item, one a watch adds, and one that cleans up after a stage behind it
     doc["fields"]["helpers"] = {"type": "user", "label": "Helpers", "multiple": True}
     doc["fields"]["fee"] = {"type": "number", "label": "Fee"}
@@ -562,6 +566,22 @@ def test_routes_and_an_approval_chain_are_matrices_too(full: dict[str, Any]) -> 
         "flows[0].stages[0].tasks[2].approval.chain",
     ]  # one warning each, in order: a duplicate fails
     assert "{rule, output}" in found[1].message
+
+
+def test_the_routes_of_each_button_are_a_lookup_of_their_own(full: dict[str, Any]) -> None:
+    """Issue 496: 3 after Yes and 3 after No are no matrix; 6 after Yes are."""
+    buttons = [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]
+
+    def found(*picked: str) -> list[str]:
+        routes = [
+            {"when": w, "to": "raise", "label": f"r{i}", "outcome": o}
+            for i, (w, o) in enumerate(zip(CELLS, picked, strict=True))
+        ]
+        doc = with_items(full, task("ask", outcomes=buttons, route=routes))
+        return [g.path for g in gaps(doc, "condition_matrix")]
+
+    assert found("yes", "yes", "yes", "no", "no", "no") == []
+    assert found(*["yes"] * 6) == ["flows[0].stages[0].tasks[1].route"]
 
 
 def test_a_nested_decision_and_a_shared_subflow_warn_once_at_their_path(
