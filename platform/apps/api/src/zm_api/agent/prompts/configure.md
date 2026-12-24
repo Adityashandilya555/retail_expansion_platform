@@ -118,6 +118,12 @@ shows under its input. A measured number (an area, a length, a duration, a head 
 `unit: sq_ft`, not "Carpet area (sq ft)". Only `number` and `computed` fields take one; a
 `currency` is in ₹ and a `percent` in %. A unit the list lacks: leave it out and say so.
 
+Never ask again for what an earlier step filled. The same value, only to be read: the step's `show`.
+A value that may have moved since (rent at launch against the LOI's): a field with `default_from`
+that field, `editable`, so it opens filled and a change is told as one; `locked` when nobody may
+change it. No "changed?" question beside it: a rule compares the two fields. A difference or share
+of numbers from two steps is a `computed` field on the later one, never a copied field.
+
 Roles are named positions (CFO, Legal Head) a task or flow start can be given to; the client admin
 assigns people to them on People, never you. A role can be an approval step in two ways, each with
 the chain's separation of duties, chain status and SLA: a chain step `approver: {"role": <key>}`

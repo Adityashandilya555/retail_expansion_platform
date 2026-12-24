@@ -154,6 +154,8 @@ class FakeDb:
                     return Res()
                 if "select workflow, routing_vars from app.releases" in sql:
                     return Res(SimpleNamespace(workflow=WORKFLOW, routing_vars=ROUTING))
+                if "select workflow, forms from app.releases" in sql:
+                    return Res(SimpleNamespace(workflow=WORKFLOW, forms={}))
                 if "select workflow from app.releases" in sql:
                     return Res(WORKFLOW)
                 raise AssertionError(sql)

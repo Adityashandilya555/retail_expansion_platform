@@ -10233,10 +10233,21 @@ export interface components {
             editable: boolean;
             form: components["schemas"]["FormOut"];
             /**
+             * Given
+             * @description The latest values of the earlier steps' fields that the form's formulas read (issue 475),
+             *     those the user may see: the form computes with them as it is filled.
+             * @default {}
+             */
+            given: {
+                [key: string]: unknown;
+            };
+            /**
              * Prefill
              * @description Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
-             *     rows the case recorded for that field, when the user may see it. Over them, on a step that came
-             *     back, its earlier answers (issue 474), and over those the ones saved since.
+             *     rows the case recorded for that field, when the user may see it, and one with
+             *     `x-zm-default-from` that field's latest value (issue 475). Over them, on a step that came
+             *     back, its earlier answers (issue 474), and over those the ones saved since; a locked field
+             *     (`readOnly` in the form) always has the other field's value.
              * @default {}
              */
             prefill: {

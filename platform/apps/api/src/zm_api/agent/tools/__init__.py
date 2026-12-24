@@ -1382,9 +1382,14 @@ class NewField(_Edit):
     """line_items: the labels a new list starts with; empty for any other type."""
     seed_from: str = ""
     """line_items: an earlier line_items field whose rows a new list starts with; "" = none."""
+    default_from: dict[str, Any] | None = None
+    """Starts from another field's latest value (issue 475): `{"field": <a field of the same type
+    an earlier step fills>, "edit": "editable" | "locked"}`; editable, a change is told as a
+    change; null = opens empty. line_items take `seed_from`."""
     formula: str = ""
-    """computed: arithmetic over this form's number, currency, percent and computed fields, and
-    `sum(<line_items field>)`, e.g. `sum(capex) * (1 + gst / 100)`; "" for any other type."""
+    """computed: arithmetic over number, currency, percent and computed fields, and
+    `sum(<line_items field>)`, of this form or filled by an earlier step, e.g. `sum(capex) * (1 +
+    gst / 100)`; "" for any other type."""
     help: str = ""
     """Guidance shown under the field's input, and an `info` field's text (its only content):
     paragraphs, `**bold**`, `[links](https://...)`, `- ` bullets; "" = none."""
@@ -1452,9 +1457,13 @@ class FieldChanges(_Edit):
     seed_from: str
     """line_items: an earlier line_items field whose rows a new list starts with; "" = none
     (sending "" removes it)."""
+    default_from: dict[str, Any] | None
+    """Starts from another field's latest value (issue 475): `{"field": <a field of the same type
+    an earlier step fills>, "edit": "editable" | "locked"}`; null = opens empty."""
     formula: str
-    """computed: arithmetic over this form's number, currency, percent and computed fields, and
-    `sum(<line_items field>)`; "" = none (sending "" removes it)."""
+    """computed: arithmetic over number, currency, percent and computed fields, and
+    `sum(<line_items field>)`, of this form or filled by an earlier step; "" = none (sending ""
+    removes it)."""
     help: str
     """Guidance shown under the field's input, and an `info` field's text (its only content):
     paragraphs, `**bold**`, `[links](https://...)`, `- ` bullets; "" = none (sending ""
@@ -1942,6 +1951,11 @@ def _field_uses(doc: Doc, field: str) -> list[str]:
         f"field {k} (who it may pick)"
         for k, f in doc.get("fields", {}).items()
         if field in picks.region_fields(f.get("pick_from"))
+    ]
+    out += [
+        f"field {k} (starts from it)"
+        for k, f in doc.get("fields", {}).items()
+        if (f.get("default_from") or {}).get("field") == field
     ]
     return out + _blocks_naming(doc, page_names.FIELDS, field)
 
@@ -4067,7 +4081,7 @@ def add_field(doc: Doc, a: NewField) -> Patch:
     # S3-56: checked by the draft's validation; unset ones not written
     field |= {k: v for k, v in _picks_from(a).items() if v is not None}
     for empty in (
-        *("options", "template_rows", "seed_from", "formula", "help", "unit"),
+        *("options", "template_rows", "seed_from", "default_from", "formula", "help", "unit"),
         *_field_rules(a),
     ):
         if not field[empty]:

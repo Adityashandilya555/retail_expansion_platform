@@ -26,7 +26,14 @@ def batch(label: str, *ops: Op) -> Op:
 
 
 def field(key: str, type_: str, label: str, required: bool = True) -> Op:
-    empty: Doc = {"template_rows": [], "seed_from": "", "formula": "", "help": "", "unit": ""}
+    empty: Doc = {
+        "template_rows": [],
+        "seed_from": "",
+        "default_from": None,
+        "formula": "",
+        "help": "",
+        "unit": "",
+    }
     none = ("validate", "visible_if", "required_if", "lookup", "options_from", "pick_from")
     args = {"key": key, "type": type_, "label": label, "required": required, "options": []}
     return "add_field", {**args, **empty, **dict.fromkeys(none)}

@@ -93,9 +93,12 @@ def merge(
     step_names: Mapping[str, str],
     started: Start | None = None,
     corrections: Mapping[int, CorrectionRow] | None = None,
+    starts: Mapping[str, str] | None = None,
 ) -> list[FieldChange]:
     """Every change of the fields in `values_rows` and `engine_details`, newest first (at most
-    `MAX_ENTRIES`); `old` is the previous change's value of the same field, null for the first."""
+    `MAX_ENTRIES`); `old` is the previous change's value of the same field, null for the first.
+    `starts`: the fields that start from another's value (`default_from`, issue 475): the first
+    value of one is a change from that value as it was then, when it isn't the same."""
 
     def entry(
         field: str, at: datetime, new: Any, by: UUID | None, step: str | None, source: Source
@@ -150,7 +153,8 @@ def merge(
     for e in found:
         if last.get(e.field) == e.new:
             continue  # same as before (unset is None), or a call activity's copy: no change
-        e.old = last.get(e.field)
+        start = last.get((starts or {}).get(e.field, ""))
+        e.old = last[e.field] if e.field in last else start if start != e.new else None
         last[e.field] = e.new
         kept.append(e)
     return kept[::-1][:MAX_ENTRIES]
@@ -209,8 +213,11 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
         hidden = await hidden_for(conn, workflow, now.forms.get(key), me.levels)
         if field is not None and field in hidden:
             raise Forbidden("You can't see this field")
-        where = " and field = :f" if field is not None else ""
-        params: dict[str, Any] = {"c": case.id, **({"f": field} if field is not None else {})}
+        starts = {k: d["default_from"]["field"] for k, d in defs.items() if d.get("default_from")}
+        where = " and field = any(:f)" if field is not None else ""
+        params: dict[str, Any] = {"c": case.id}
+        if field is not None:  # with the field it starts from, whose own changes aren't listed
+            params["f"] = [field, starts.get(field, field)]
         values = [
             # #424: filled-in missing details count as a submission of the step that asked
             ValueRow(
@@ -295,7 +302,9 @@ async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -
         steps,
         Start(created.created_at, created.created_by),
         fixes,
+        starts,
     )
+    found = [e for e in found if field is None or e.field == field]
     async with ctx.db.connect() as conn:
         names = await tasks.names_of(conn, {e.by for e in found if e.by})
     for e in found:

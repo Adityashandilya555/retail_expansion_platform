@@ -13694,10 +13694,17 @@
           "form": {
             "$ref": "#/components/schemas/FormOut"
           },
+          "given": {
+            "additionalProperties": true,
+            "default": {},
+            "description": "The latest values of the earlier steps' fields that the form's formulas read (issue 475),\nthose the user may see: the form computes with them as it is filled.",
+            "title": "Given",
+            "type": "object"
+          },
           "prefill": {
             "additionalProperties": true,
             "default": {},
-            "description": "Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the\nrows the case recorded for that field, when the user may see it. Over them, on a step that came\nback, its earlier answers (issue 474), and over those the ones saved since.",
+            "description": "Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the\nrows the case recorded for that field, when the user may see it, and one with\n`x-zm-default-from` that field's latest value (issue 475). Over them, on a step that came\nback, its earlier answers (issue 474), and over those the ones saved since; a locked field\n(`readOnly` in the form) always has the other field's value.",
             "title": "Prefill",
             "type": "object"
           },

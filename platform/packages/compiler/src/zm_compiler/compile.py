@@ -5,7 +5,7 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 """
 
 import re
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 
 from zm_compiler.bpmn import CompileError, End, Proc, set_var
@@ -13,7 +13,7 @@ from zm_compiler.conditions import fields_read, juel
 from zm_compiler.dmn import decision_key, dmn
 from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
-from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
+from zm_schema import WorkflowV1, flat_stage_models, formula, group_id, role_group, validate
 from zm_schema.approvals import approver_levels, manager_var, step_ids, step_name, up_var
 from zm_schema.blocks import count_var, steps_in, sum_var
 from zm_schema.groups import level_groups, region_group
@@ -359,6 +359,19 @@ class _Compiler:
                 out += [c.field for c in row if c.field not in out]
         return out
 
+    def filled(self, fields: Iterable[str]) -> list[str]:
+        """`fields`, then each computed field that reads one of them, itself or through another:
+        the API works it out again with them, on whichever form it is (issue 475)."""
+        out = list(fields)
+        reads = {
+            k: set().union(*formula.references(formula.parse(f.formula)))
+            for k, f in self.wf.fields.items()
+            if f.type == "computed" and f.formula
+        }
+        for _ in reads:  # enough passes for any chain
+            out += [k for k, r in reads.items() if k not in out and not r.isdisjoint(out)]
+        return out
+
     def sla_args(
         self, sla: Sla | None, tid: str, next_group: str | None, groups: list[str]
     ) -> dict[str, object]:
@@ -484,7 +497,7 @@ class _Compiler:
         rule_fields = self.rule_fields(flow)
         self.routing[f"start:{flow.key}"] = (
             ["initiator", "initiator_groups"]
-            + [f for f in self.form_fields(flow.start.form) if f in rule_fields]
+            + [f for f in self.filled(self.form_fields(flow.start.form)) if f in rule_fields]
             + self.counts(flow.start.form, rule_fields)
         )
         return p
@@ -995,7 +1008,7 @@ class _Compiler:
         as a failure that is out of tries is."""
         sid, it = step.id, step.integration
         p.node(sid, "external", step.name, topic=connector_topic(it.connector))
-        self.routing[sid] = [f for f in it.outputs.values() if f in rule_fields]
+        self.routing[sid] = [f for f in self.filled(it.outputs.values()) if f in rule_fields]
         p.flow(sid, nxt)
         if it.on_error is not None:
             error = connector_error(it.connector)
@@ -1165,7 +1178,7 @@ class _Compiler:
         self.forms[tid] = build_form(
             self.wf, form, outcome_var=outcome_var, outcomes=list(t.outcomes), show=list(t.show)
         )
-        routing = [f for f in self.form_fields(t.form) if f in rule_fields]
+        routing = [f for f in self.filled(self.form_fields(t.form)) if f in rule_fields]
         routing += self.counts(t.form, rule_fields)
         if t.outcomes:
             routing += [f"{tid}_outcome", f"{tid}_comment"]
@@ -1657,7 +1670,7 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
                     add(c.cleanup(flow, stage))
     read = {f for fl in wf.flows for f in c.rule_fields(fl)}
     for ev in wf.events:  # issue 244: a delivery's routing values, as a form's (D5)
-        c.routing[f"event:{ev.key}"] = [s.field for s in ev.sets if s.field in read]
+        c.routing[f"event:{ev.key}"] = [f for f in c.filled(s.field for s in ev.sets) if f in read]
     used = {u.use for f in wf.flows for u in f.stages if isinstance(u, SubflowUse)}
     for sub_key, sub in wf.subflows.items():
         if sub_key not in used:

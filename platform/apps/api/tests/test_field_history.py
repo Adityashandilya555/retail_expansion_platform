@@ -39,6 +39,24 @@ def test_rent_changed_in_two_steps_shows_both_with_who_step_and_when() -> None:
     assert found[1].at == T0 and found[0].label == "Monthly rent" and found[0].field == "rent"
 
 
+def test_a_changed_starting_value_reads_as_a_change_and_a_kept_one_as_filled_in() -> None:
+    """Issue 475: `launch_rent` opened with `loi_rent`'s latest value."""
+    s1, s2 = uuid4(), uuid4()
+    subs = {s1: Submission(BD, "bd_site_details"), s2: Submission(SUP, "launch_sup_verdict")}
+
+    def launch(rent: int) -> list[tuple[object, object]]:
+        rows = [
+            ValueRow("loi_rent", 100, T0, s1),
+            ValueRow("launch_rent", rent, T0 + timedelta(days=1), s2),
+            ValueRow("loi_rent", 90, T0 + timedelta(days=2), s1),
+        ]
+        found = merge(rows, subs, [], [], {}, STEPS, starts={"launch_rent": "loi_rent"})
+        return [(e.old, e.new) for e in found if e.field == "launch_rent"]
+
+    assert launch(120) == [(100, 120)]
+    assert launch(100) == [(None, 100)]
+
+
 def test_an_engine_update_equal_to_a_submission_is_not_counted_twice() -> None:
     s1 = uuid4()
     rows = [ValueRow("outcome", "yes", T0, s1)]

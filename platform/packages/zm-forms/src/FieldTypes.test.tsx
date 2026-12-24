@@ -128,3 +128,23 @@ test.each(["light", "dark"] as const)("axe passes (%s)", async (scheme) => {
   const { container } = render({}, scheme);
   await expectNoAxeViolations(container);
 });
+
+test("issue 475: a computed field reads an earlier step's value, and a locked field is read-only", async () => {
+  const schema = {
+    type: "object" as const,
+    properties: {
+      rent: { type: "number", title: "Rent at launch", "x-zm-type": "number", "x-zm-default-from": { field: "loi_rent", edit: "locked" }, readOnly: true },
+      actual: { type: "number", title: "Actual", "x-zm-type": "number" },
+      variance: { type: "number", readOnly: true, title: "Variance", "x-zm-type": "computed", "x-zm-formula": "actual - budget" },
+    },
+  };
+  const layout = [{ key: "s", title: "Launch", rows: [[{ field: "rent" }], [{ field: "actual" }], [{ field: "variance" }]] }];
+  const { user, onSubmit } = render({ schema, layout, values: { rent: 100 }, given: { budget: 50 } });
+  expect(screen.getByLabelText<HTMLInputElement>("Rent at launch").readOnly).toBe(true);
+  expect(screen.getByText("From an earlier step")).toBeTruthy();
+  await user.type(screen.getByLabelText("Actual"), "60");
+  expect(screen.getByLabelText<HTMLInputElement>("Variance").value).toBe("10");
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  // what the earlier step filled isn't an answer of this one
+  await waitFor(() => expect(onSubmit.mock.calls[0]?.[0]).toEqual({ rent: 100, actual: 60 }));
+});

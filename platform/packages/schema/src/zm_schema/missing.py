@@ -421,11 +421,13 @@ class _Check:
         def asks(k: str) -> dict[str, Facts]:
             """The ways `where` leaves `k` empty: in the section that asks it most often."""
             f = self.doc.fields[k]
+            start = f.default_from  # locked, it is that field's value (issue 475)
+            copy = start and start.edit == "locked" and st.ways.get(start.field) == {}
             found = []
             for s in placed[k]:
                 shows = [c for c in (s.visible_if, f.visible_if) if c is not None]
                 gaps = [(hidden, self.facts(c, False)) for c in shows]
-                if not f.required:
+                if not f.required and not copy:
                     needed = [c for c in (s.required_if, f.required_if) if c is not None]
                     known = [x for c in shows for x in self.facts(c, True)]
                     known += [x for c in needed for x in self.facts(c, False)]

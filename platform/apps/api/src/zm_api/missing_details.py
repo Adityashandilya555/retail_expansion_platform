@@ -514,7 +514,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
         tasks.refuse_archived(case)
         mine = (
             await conn.execute(
-                text("select workflow, routing_vars from app.releases where version = :v"),
+                text("select workflow, routing_vars, forms from app.releases where version = :v"),
                 {"v": case.release_version},
             )
         ).one()
@@ -535,6 +535,8 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
         documents=documents,
         people=await tasks.people_for(ctx, flow, form, merged, case.id) if flow else None,
     )
+    async with ctx.db.connect() as conn:  # issue 475
+        merged = await tasks.follow(conn, case, r.step, merged, mine)
     # the case runs its own release's definitions: its routing names, not the live release's
     case_flow = tasks._flow(mine.workflow, r.flow)
     names = tasks.flow_routing_names(mine.routing_vars, case_flow) if case_flow else set()

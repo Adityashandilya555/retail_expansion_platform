@@ -530,10 +530,11 @@ def filling(monkeypatch: pytest.MonkeyPatch, row: Any, status: str = "open") -> 
     monkeypatch.setattr(corrections, "_send", send)
     monkeypatch.setattr(corrections, "_undo", undo)
     monkeypatch.setattr(notifications, "emit", emit)
-    release = SimpleNamespace(workflow=WF, routing_vars={"legal_check": ["fire_noc"]})
+    routing = {"legal_check": ["fire_noc"]}
+    release = SimpleNamespace(workflow=WF, forms=FORMS, routing_vars=routing)
     db = Store(
         {
-            "select workflow, routing_vars from app.releases": [release],
+            "select workflow, routing_vars, forms from app.releases": [release],
             "select status from app.missing_details": [status],
         }
     )

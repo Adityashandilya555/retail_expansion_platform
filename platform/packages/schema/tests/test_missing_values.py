@@ -242,6 +242,36 @@ def test_an_optional_field_shown_or_read_is_a_warning() -> None:
     assert "step 'read' shows 'note'" in m and "it is optional in step 'write'" in m
 
 
+def test_a_locked_field_is_filled_when_the_one_it_starts_from_is() -> None:
+    """Issue 475: nobody can clear it; an editable one, somebody can."""
+    read = step("b", show=["agreed"])
+
+    def told(edit: str, required: bool = True) -> list[str]:
+        start = {"field": "amount", "edit": edit}
+        changed = {
+            "agreed": {"type": "currency", "default_from": start},
+            "amount": {"required": required},
+        }
+        return warnings(build([step("a", "amount")], [step("c", "agreed"), read], **changed))
+
+    assert told("locked") == []
+    assert len(told("editable")) == len(told("locked", required=False)) == 1
+
+
+def test_a_computed_field_is_empty_when_an_earlier_one_it_reads_is() -> None:
+    """Issue 475: a formula may read an earlier step."""
+
+    def told(required: bool) -> list[str]:
+        twice = {"type": "computed", "formula": "amount * 2"}
+        read = [step("c", "twice"), step("b", show=["twice"])]
+        doc = build([step("a", "amount")], read, twice=twice, amount={"required": required})
+        return warnings(doc)
+
+    assert told(True) == []
+    [said] = told(False)
+    assert "computed from 'amount'" in said
+
+
 def test_a_draft_may_make_the_warnings_errors() -> None:
     doc = build([step("write", "note"), step("read", show=["note"])])
     doc["checks"] = {"missing_values": "error"}

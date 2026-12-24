@@ -271,6 +271,7 @@ def applies_state_and_district() -> tuple[Any, ...]:
         "options": [],
         "template_rows": [],
         "seed_from": "",
+        "default_from": None,
         "validate": None,
         "visible_if": None,
         "required_if": None,
