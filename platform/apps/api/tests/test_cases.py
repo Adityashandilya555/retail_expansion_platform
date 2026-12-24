@@ -1342,15 +1342,20 @@ def test_a_breach_shows_in_the_activity() -> None:
     assert (
         found[1].task_name == "Cash accounting entry: Management L1 approval" or found[1].task_name
     )
-    # issue 552: it rejected the case only if its stage was cut short; else, whatever the release
-    # says now, it ended the stage alone
+    # issue 552: it rejected the case only if that cut its stage short there and then; else,
+    # whatever the release says now, it ended the stage alone or sent it back
     chain = [{"approver": {"department": "management", "level": 1}}]
     fin["approval"] |= {"chain": chain, "on_reject": "reject_case"}
     assert [e.kind for e in asyncio.run(cases.breach_events(ctx, doc, flow, activities))] == [
         "sla_breach"
     ] * 2
-    cut = [activities[0], activities[1] | {"canceled": True}]
-    last = asyncio.run(cases.breach_events(ctx, doc, flow, cut))[-1]
+
+    def cut(at: str) -> list[cases.Event]:
+        gone = {"canceled": True, "endTime": f"2026-12-05T{at}+0000"}
+        return asyncio.run(cases.breach_events(ctx, doc, flow, [activities[1] | gone]))
+
+    assert [e.kind for e in cut("15:00:00.000")] == ["sla_breach"]  # another lane did, later
+    last = cut("11:00:00.040")[-1]
     assert (last.kind, last.task, last.stage) == (
         "rejected", "fin_ca_entry__appr_management_L1", "finance",
     )  # fmt: skip

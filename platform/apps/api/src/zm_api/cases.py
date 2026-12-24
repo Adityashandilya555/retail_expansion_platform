@@ -19,7 +19,7 @@ import asyncio
 import logging
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
@@ -892,6 +892,10 @@ async def with_inner_activities(
     return [*activities, *inner]
 
 
+SAME_MOMENT = timedelta(seconds=5)
+"""How far apart the engine may date what one of its transactions did."""
+
+
 async def breach_events(
     ctx: ClientContext,
     workflow: Mapping[str, Any],
@@ -931,12 +935,25 @@ async def breach_events(
                         outcome=outcome,
                     )
                 )
-                # issue 552: rejecting the case cut its stage short; one that only ended the stage
-                # let it finish, whatever the release the case is on by now says
-                if a.get("canceled") and approvals.rejects_case(workflow, owner, outcome):
-                    b = found[-1]
+                # issue 552: rejecting the case cuts the stage short in the breach's own transaction
+                # (`test_breach_timer_auto_rejects`). One that only ended the stage or sent it back
+                # does not, whatever the release the case is on by now says, even if something else
+                # cut the stage short later
+                at, over = found[-1].at, time_or_none(a.get("endTime"))
+                if (
+                    a.get("canceled")
+                    and over is not None
+                    and over - at < SAME_MOMENT
+                    and approvals.rejects_case(workflow, owner, outcome)
+                ):
                     found.append(
-                        Event("rejected", b.at, stage=b.stage, task=owner, task_name=b.task_name)
+                        Event(
+                            "rejected",
+                            at,
+                            stage=found[-1].stage,
+                            task=owner,
+                            task_name=found[-1].task_name,
+                        )
                     )
     return found
 

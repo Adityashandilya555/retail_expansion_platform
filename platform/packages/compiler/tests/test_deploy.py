@@ -435,6 +435,21 @@ def test_breach_timer_auto_rejects(rest, deploy) -> None:
         "/history/variable-instance", params={"variableName": "legal_draft__appr_legal_L2_outcome"}
     ).json()
     assert "reject" in [v["value"] for v in outcome]
+    # the breach cut the stage short there and then: how the case page knows that it was this one
+    # that ended the case (issue 552, `cases.breach_events`)
+    [stage] = rest.get(
+        "/history/activity-instance",
+        params={"processInstanceId": main_id, "activityId": "call_legal"},
+    ).json()
+    [fired] = rest.get(
+        "/history/activity-instance",
+        params={
+            "processInstanceId": stage["calledProcessInstanceId"],
+            "activityId": "legal_draft__appr_legal_L2_breach",
+        },
+    ).json()
+    assert stage["canceled"]
+    assert abs(_at(stage["endTime"]) - _at(fired["endTime"])) < timedelta(seconds=5)
 
 
 def eventually[T](read: Callable[[], T], done: Callable[[T], bool] = bool, wait: float = 20) -> T:
