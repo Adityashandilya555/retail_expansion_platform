@@ -12936,6 +12936,21 @@
             "title": "State",
             "type": "string"
           },
+          "triggers": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/TriggerOut"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the stage waits for, each `met`, `open` or `failed` (issue 549): only on the page of an\nopen case; null in a list.",
+            "title": "Triggers"
+          },
           "via": {
             "anyOf": [
               {
@@ -14347,26 +14362,60 @@
         "title": "Transcript",
         "type": "object"
       },
-      "UiAnyTrigger": {
-        "description": "Several stages or steps, of which some are enough (issue 547).",
+      "TriggerOut": {
+        "description": "One thing a stage waits for before it starts.",
         "properties": {
           "any": {
+            "default": [],
             "items": {
-              "$ref": "#/components/schemas/UiTrigger"
+              "$ref": "#/components/schemas/TriggerOut"
             },
             "title": "Any",
             "type": "array"
           },
-          "at_least": {
-            "title": "At Least",
-            "type": "integer"
+          "full": {
+            "title": "Full",
+            "type": "string"
+          },
+          "needs": {
+            "title": "Needs",
+            "type": "string"
+          },
+          "stages": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Stages",
+            "type": "array"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "met",
+                  "open",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
+          },
+          "waits_for": {
+            "title": "Waits For",
+            "type": "string"
           }
         },
         "required": [
-          "at_least",
-          "any"
+          "needs",
+          "waits_for",
+          "full"
         ],
-        "title": "UiAnyTrigger",
+        "title": "TriggerOut",
         "type": "object"
       },
       "UiClient": {
@@ -14624,20 +14673,6 @@
             "title": "After",
             "type": "array"
           },
-          "any_of": {
-            "anyOf": [
-              {
-                "items": {
-                  "$ref": "#/components/schemas/UiAnyTrigger"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Any Of"
-          },
           "department": {
             "title": "Department",
             "type": "string"
@@ -14656,20 +14691,6 @@
           "key": {
             "title": "Key",
             "type": "string"
-          },
-          "milestones": {
-            "anyOf": [
-              {
-                "additionalProperties": {
-                  "type": "string"
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Milestones"
           },
           "name": {
             "title": "Name",
@@ -14696,6 +14717,20 @@
               }
             ],
             "title": "Sla Days"
+          },
+          "triggers": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/TriggerOut"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Triggers"
           },
           "via": {
             "anyOf": [
@@ -14744,33 +14779,6 @@
           "label"
         ],
         "title": "UiStatus",
-        "type": "object"
-      },
-      "UiTrigger": {
-        "properties": {
-          "stages": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Stages",
-            "type": "array"
-          },
-          "step": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Step"
-          }
-        },
-        "required": [
-          "stages"
-        ],
-        "title": "UiTrigger",
         "type": "object"
       },
       "UniqueCheckIn": {

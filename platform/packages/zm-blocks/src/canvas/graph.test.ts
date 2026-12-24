@@ -203,6 +203,9 @@ it("reads a milestone as its stage and names the step it waits for (issue 409)",
   if (!legal || !fit) throw new Error("no stages");
   expect(fit.after).toEqual(["legal"]);
   expect(describeStage(wf, flow, fit).find(([k]) => k === "Starts after")?.[1]).toBe("Legal (Sign LOI, Register)");
+  // issue 549: a line for each step waited for, apart from each other
+  const lines = layout(wf, "stages", new Set(), new Map()).links.filter((l) => l.to.endsWith("/fit"));
+  expect(lines.map((l) => [l.label, l.shift])).toEqual([["Sign LOI", -17], ["Register", 17]]);
   // issue 546: what the stage does when a step it waits for can't succeed any more
   expect(describeStage(wf, flow, fit).find(([k]) => k === "If that can't happen")?.[1]).toBe("The case is rejected: Not cleared");
   expect(describeStage(wf, flow, legal).find(([k]) => k === "Starts after")?.[1]).toBe("The start form");
