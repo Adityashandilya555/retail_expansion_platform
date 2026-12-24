@@ -577,6 +577,40 @@ def test_a_missing_detail_is_held_to_the_cases_limits(monkeypatch: pytest.Monkey
     assert f.sent == [{"fire_noc": 10}]
 
 
+def test_a_locked_field_takes_the_other_fields_value_whatever_was_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Greptile on #619: as an ordinary submit does; the form shows it filled and read-only."""
+    row = request()
+    row.reason, row.created_at, row.release_version = None, T0, 2
+    noc = FORMS["legal_check"]["schema"]["properties"]["fire_noc"]
+    monkeypatch.setitem(noc, "x-zm-default-from", {"field": "site_name", "edit": "locked"})
+    f = filling(monkeypatch, row)
+
+    async def names(conn: Any, ids: Any) -> dict[str, str]:
+        return {}
+
+    monkeypatch.setattr(md, "_names", names)
+
+    def shown() -> tuple[Any, bool]:
+        out = asyncio.run(md.view(f.ctx, ASHA, row.id))
+        return out.prefill, out.form.form_schema["properties"]["fire_noc"].get("readOnly", False)
+
+    assert shown() == ({"fire_noc": "MX-1"}, True)
+    for sent in ({"fire_noc": "Mine"}, {}):
+        f.db.log.clear()
+        asyncio.run(md.submit(f.ctx, ASHA, row.id, sent))
+        [values] = f.db.ran("insert into app.case_values")
+        assert (values["f"], values["v"]) == ("fire_noc", "MX-1")
+    assert f.sent == [{"fire_noc": "MX-1"}] * 2  # the engine's too
+    # one that may be changed opens filled, and what was sent is taken
+    noc["x-zm-default-from"]["edit"] = "editable"
+    assert shown() == ({"fire_noc": "MX-1"}, False)
+    f.db.log.clear()
+    asyncio.run(md.submit(f.ctx, ASHA, row.id, {"fire_noc": "Mine"}))
+    assert f.db.ran("insert into app.case_values")[0]["v"] == "Mine"
+
+
 def test_a_value_its_form_refuses_or_a_closed_request_changes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

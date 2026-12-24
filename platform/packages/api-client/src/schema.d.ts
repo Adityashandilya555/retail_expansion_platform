@@ -7913,13 +7913,25 @@ export interface components {
             fields: components["schemas"]["MissingField"][];
             /** Flow */
             flow: string;
-            /** @description The step's live form with only these fields, every one required. */
+            /**
+             * @description The step's live form with only these fields, every one required; one that is locked to an
+             *     earlier field's value is `readOnly` (issue 475).
+             */
             form: components["schemas"]["MissingForm"];
             /**
              * Id
              * Format: uuid
              */
             id: string;
+            /**
+             * Prefill
+             * @description Starting values for the form: the earlier field's value, for each field that starts from
+             *     one (issue 475), as on the step's own form. Empty in the client admin's list.
+             * @default {}
+             */
+            prefill: {
+                [key: string]: unknown;
+            };
             /**
              * Reason
              * @description Why it was waived.

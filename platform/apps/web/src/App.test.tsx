@@ -2145,6 +2145,7 @@ const FIRE_NOC = {
     schema: { type: "object", properties: { fire_noc: { type: "string", title: "Fire NOC number" } }, required: ["fire_noc"] },
     layout: [{ key: "s", title: "Fire safety", rows: [[{ field: "fire_noc" }]] }],
   },
+  prefill: {},
   reason: null,
   since: "2026-12-01T09:00:00Z",
 };
@@ -2167,6 +2168,15 @@ test("#424: the request's page asks only its fields, shows the API's field error
   expect(await screen.findByText("Not a NOC number")).toBeDefined();
   await user.click(screen.getByRole("button", { name: "Save details" }));
   await waitFor(() => expect(calls.filter((c) => c === "POST /app/missing-details/md-1")).toHaveLength(2));
+});
+
+test("issue 475: a missing detail locked to an earlier field opens filled and read-only", async () => {
+  const locked = structuredClone(FIRE_NOC);
+  Object.assign(locked.form.schema.properties.fire_noc, { readOnly: true });
+  signedInApi(sampleUi, { "GET /app/missing-details/md-1": () => json({ ...locked, prefill: { fire_noc: "N-7" } }) });
+  renderAt("/app/missing-details/md-1");
+  const input = (await screen.findByRole("textbox", { name: /Fire NOC number/ })) as HTMLInputElement;
+  expect([input.value, input.readOnly]).toEqual(["N-7", true]);
 });
 
 test("#424: Needs attention lists stuck missing details; Waive sends a reason", async () => {

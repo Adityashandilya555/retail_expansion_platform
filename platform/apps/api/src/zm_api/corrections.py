@@ -228,7 +228,7 @@ async def people(ctx: ClientContext, actor: UUID, code: str, name: str) -> tasks
 def _recomputed(found: _Load, name: str, value: Any) -> dict[str, Any]:
     """The computed fields whose value changes with `name`'s: field → its new value. Every form
     of the release counts, as one (a formula may read a field of another form)."""
-    both = {"schema": {"properties": _props(found)}}
+    both = tasks.as_one_form(found.forms.values())
     before = tasks.with_computed(both, found.current)
     after = tasks.with_computed(both, {**found.current, name: value})
     return {k: v for k, v in after.items() if k != name and k in before and v != before[k]} | {

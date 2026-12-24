@@ -1,8 +1,10 @@
 """#53: computed fields are computed by the API from the form's values, whatever was sent."""
 
+import asyncio
+from types import SimpleNamespace
 from typing import Any
 
-from zm_api import tasks
+from zm_api import corrections, imports, tasks
 
 FORM = {
     "schema": {
@@ -150,6 +152,88 @@ def test_another_items_value_is_never_read() -> None:
     }
     # `budget` is hidden from this sender: the case's is another item's
     assert tasks.recomputed(workflow, forms, "t1", {}, {"budget": 7}) == {}
+
+
+def connector_forms() -> tuple[dict[str, Any], dict[str, Any]]:
+    """`case_forms` with a budget only a connector fills: no form has it."""
+    workflow, forms = case_forms()
+    del forms["t1"]["schema"]["properties"]["budget"]
+    return workflow, forms
+
+
+def test_a_formula_reads_a_field_only_a_connector_fills() -> None:
+    """Greptile on #619: the submit crashed on it."""
+    workflow, forms = connector_forms()
+    case = {"budget": 100, "budget_gst": 118.0}
+    own = tasks.with_computed(forms["t2"], {"actual": 130})
+    found = tasks.recomputed(workflow, forms, "t2", own, case)
+    assert found == {"variance": 12.0, "double": 24.0}
+    # the connector runs again: what reads it follows
+    case |= {"actual": 130, **found}
+    again = tasks.recomputed(workflow, forms, "sync", {"budget": 50}, case)
+    assert again == {"budget_gst": 59.0, "variance": 71.0, "double": 142.0}
+
+
+def test_a_correction_and_an_import_read_a_connectors_field_too() -> None:
+    _, forms = connector_forms()
+    case = {"budget": 100, "budget_gst": 118.0, "actual": 130, "variance": 12.0, "double": 24.0}
+    found: Any = SimpleNamespace(forms=forms, current=case)
+    assert corrections._recomputed(found, "actual", 118) == {"variance": 0.0, "double": 0.0}
+    row: Any = SimpleNamespace(values={"budget": 100, "actual": 130})
+    imports.with_formulas(forms, [row])
+    assert (row.values["budget_gst"], row.values["variance"]) == (118.0, 12.0)
+
+
+def test_a_blank_answer_is_read_as_empty_not_as_what_the_case_had() -> None:
+    """Greptile on #619: the browser leaves a cleared field out."""
+    workflow, forms = case_forms()
+    case = {"budget": 100, "budget_gst": 118.0, "actual": 130, "variance": 12.0, "double": 24.0}
+    found = tasks.recomputed(workflow, forms, "t2", {}, case, blank={"actual"})
+    assert found == {"variance": None, "double": None}
+    # inside a for-each too, where the case's value may be another item's
+    workflow, forms = case_forms(for_each="sites")
+    forms["t1"]["schema"]["properties"]["rate"] = {"type": "number", "x-zm-type": "number"}
+    forms["t1"]["schema"]["properties"]["budget_gst"]["x-zm-formula"] = "budget * tax"
+    found = tasks.recomputed(workflow, forms, "t1", {}, {"tax": 2, "budget": 7}, blank={"budget"})
+    assert found["budget_gst"] is None
+
+
+def follow(case: dict[str, Any], answered: set[str], key: str, **values: Any) -> dict[str, Any]:
+    """`tasks.follow` for a submit of step `key`, whose form showed all its fields, on a case that
+    has `case`; `answered`: the fields that step had answered before."""
+    workflow, forms = case_forms()
+
+    class Conn:
+        async def execute(self, sql: Any, params: dict[str, Any]) -> list[Any]:
+            if "app.submissions" in str(sql):
+                assert params["k"] == key
+                return [SimpleNamespace(field=f) for f in sorted(answered & set(params["f"]))]
+            return [SimpleNamespace(field=f, value=v) for f, v in case.items() if f in params["f"]]
+
+    asked = forms[key]["schema"]["properties"]
+    conn: Any = Conn()
+    of: Any = SimpleNamespace(id=1)
+    release = SimpleNamespace(workflow=workflow, forms=forms)
+    own = tasks.with_computed(forms[key], values)
+    return asyncio.run(tasks.follow(conn, of, key, own, release, asked))
+
+
+def test_a_cleared_answer_is_cleared_on_the_case_and_every_later_formula() -> None:
+    """The step's earlier answer goes too: the next submit of another step would read it again."""
+    case = {"budget": 100, "budget_gst": 118.0, "actual": 130, "variance": 12.0, "double": 24.0}
+    sent = follow(case, {"actual"}, "t2")
+    assert sent == {"actual": None, "variance": None, "double": None}
+    later = follow(case | sent, {"budget"}, "t1", budget=50)
+    assert later == {"budget": 50, "budget_gst": 59.0}  # still nothing to compare
+    # the earlier step's input, cleared: the later step's variance follows
+    sent = follow(case, {"budget"}, "t1")
+    assert sent == {"budget": None, "budget_gst": None, "variance": None, "double": None}
+
+
+def test_a_field_left_blank_that_only_another_step_answered_keeps_its_value() -> None:
+    case = {"budget": 100, "budget_gst": 118.0, "actual": 130, "variance": 12.0, "double": 24.0}
+    # this step's own formula is blank, as its form showed it; the case's `actual` stands
+    assert follow(case, set(), "t2") == {"variance": None, "double": None}
 
 
 START = {

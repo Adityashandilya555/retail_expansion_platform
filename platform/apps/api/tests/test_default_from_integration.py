@@ -257,3 +257,16 @@ def test_a_variance_over_two_steps_is_right_after_each_submit(world: World) -> N
         lambda: [c for c in [world.get("sup", f"/app/cases/{code}")] if c["status"] == "completed"]
     )
     assert case  # nothing to explain: the step was skipped
+
+
+def test_a_cleared_answer_is_not_computed_with(world: World) -> None:
+    """Greptile on #619: the browser leaves a cleared field out; the form shows no variance."""
+    code = world.start()
+    world.submit("asha", code, loi_rent=100, budget=50, terms="T")
+    world.submit("finn", code, "back", launch_rent=100, actual=60)
+    world.submit("asha", code, loi_rent=100, budget=50, terms="T")
+    world.submit("finn", code, "back", launch_rent=100)
+    assert world.changes(code, "actual")[-1] == (60, None, "st_launch")
+    assert world.changes(code, "variance")[-1] == (10, None, "st_launch")
+    world.submit("asha", code, loi_rent=100, budget=80, terms="T")
+    assert world.changes(code, "variance")[-1] == (10, None, "st_launch")
