@@ -283,6 +283,12 @@ def test_reopen_restarts_at_the_stage_with_the_parallel_branches() -> None:
     assert earlier.starts == ["legal"]
 
 
+def test_a_rejected_case_reopens_as_a_closed_one_does() -> None:
+    """Issue 552: an approval's reject closed the case before, and a closed case can be reopened."""
+    found = plan(Engine(status="rejected:legal", history=CLOSED), "reopen", "legal")
+    assert found.starts == ["legal", "finance"]
+
+
 def test_reopen_guards() -> None:
     with pytest.raises(Conflict):
         plan(Engine(status="open"), "reopen", "legal")
@@ -653,3 +659,21 @@ def test_a_gated_or_early_stage_is_apart_and_starts_again_at_its_gate() -> None:
     assert repair._entry(stages, set(), "fitout") == "after_fitout"
     assert repair._entry(stages, {"launch"}, "launch") == "early_launch"
     assert repair._entry(stages, set(), "design") == "call_design"
+
+
+def test_a_move_to_a_stage_waiting_at_its_gate_leaves_no_gate_behind(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 546: else the stage would start a second time once its triggers are met."""
+
+    class Waiting(Engine):
+        async def activity_instances(self, pid: str) -> dict:
+            tree = await super().activity_instances(pid)
+            gate = {"id": "after_design:1", "activityId": "after_design"}
+            tree["childActivityInstances"].append(gate)
+            return tree
+
+    found = asyncio.run(repair.plan(ctx(Waiting()), CASE, "move", "design"))
+    assert {"type": "cancel", "activityInstanceId": "after_design:1"} in found.instructions
+    found = asyncio.run(repair.plan(ctx(Waiting()), CASE, "move", "pe_budget"))
+    assert "after_design:1" not in str(found.instructions)

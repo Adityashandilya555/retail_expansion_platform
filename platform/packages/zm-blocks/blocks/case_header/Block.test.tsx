@@ -176,6 +176,19 @@ test("without can_repair there is no Repair menu", async () => {
   expect(screen.queryByRole("button", { name: "Repair" })).toBeNull();
 });
 
+test("issue 552: a rejected case says at which step, why and by whom, and offers Reopen as a closed one does", async () => {
+  const at = "2026-12-20T09:00:00Z";
+  const rejected = { kind: "rejected", at, stage: "legal", task: "title_check", task_name: "Title check", by: "u-l1", by_name: "Priya" };
+  const events = [{ ...rejected, label: "Title not clear", reason: "Two owners" }];
+  drawPage(header(), {
+    path: PATH,
+    routes: { "GET /app/cases/MX-0001": () => sampleCase({ can_repair: true, status: "rejected", events: events as never }) },
+  });
+  expect(await screen.findByText("Rejected at Title check: Title not clear. Two owners (Priya)")).toBeDefined();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Repair" }));
+  expect(await screen.findByRole("menuitem", { name: "Reopen" })).toBeDefined();
+});
+
 test("a closed case offers Reopen, and a refused repair keeps the dialog open with the reason", async () => {
   const user = userEvent.setup();
   drawPage(header(), {

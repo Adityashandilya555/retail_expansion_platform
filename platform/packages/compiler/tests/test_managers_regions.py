@@ -28,7 +28,7 @@ def _tasks(xml: bytes) -> dict[str, ET.Element]:
 def capex(*chain: dict[str, Any], **fields: Any) -> dict[str, Any]:
     """BD's task, approved by `chain`; the start form also holds `fields`."""
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 7
+    data["schema_version"] = 9
     data["fields"] |= fields
     data["forms"]["start"]["sections"][0]["rows"] += [[{"field": k}] for k in fields]
     data["flows"][0]["stages"][0]["tasks"][0]["approval"] = {"chain": list(chain)}
@@ -122,7 +122,7 @@ def test_escalate_to_holders_manager_leaves_no_timer() -> None:
     task["sla"]["escalate"][0]["action"] = "reassign"
     msgs = {e.path: e.message for e in validate(data)}
     assert msgs["flows[0].stages[0].tasks[0].sla.escalate[0].action"] == (
-        "holders_manager takes add only"
+        "holders_manager takes add or notify only"
     )
 
 

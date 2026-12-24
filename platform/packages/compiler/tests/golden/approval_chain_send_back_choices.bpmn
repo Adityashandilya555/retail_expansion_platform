@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:operaton="http://operaton.org/schema/1.0/bpmn" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" id="defs_zm_qsr__store_launch__statutory" targetNamespace="https://z-matrix/workflow">
-<bpmn:error id="Error_CLOSED" name="CLOSED" errorCode="CLOSED" />
+<bpmn:error id="Error_REJECTED" name="REJECTED" errorCode="REJECTED" />
 <bpmn:process id="zm_qsr__store_launch__statutory" name="Statutory licences" isExecutable="true" operaton:isStartableInTasklist="false">
 <bpmn:extensionElements><operaton:executionListener event="end" expression="${execution.removeVariable('m_store_design')}" /><operaton:executionListener event="end" expression="${execution.removeVariable('qsr_layout_review_comment')}" /><operaton:executionListener event="end" expression="${execution.removeVariable('qsr_layout_review_outcome')}" /><operaton:executionListener event="end" expression="${execution.removeVariable('stage')}" /><operaton:executionListener event="end" expression="${execution.removeVariable('store_design_result')}" /></bpmn:extensionElements>
 <bpmn:startEvent id="start" name="Start"></bpmn:startEvent>
@@ -9,10 +9,10 @@
 <bpmn:userTask id="qsr_licences" name="Statutory licences" operaton:formKey="zm:qsr_licences" operaton:candidateGroups="legal__L1,legal__L2,legal__L3"><bpmn:extensionElements><operaton:taskListener event="create" expression="${task.setVariableLocal('zm_def', task.processDefinitionId)}" /></bpmn:extensionElements></bpmn:userTask>
 <bpmn:userTask id="qsr_licences__appr_legal_L2" name="Statutory licences: Legal &amp; Statutory L2 approval" operaton:formKey="zm:qsr_licences__appr_legal_L2" operaton:candidateGroups="legal__L2"><bpmn:extensionElements><operaton:taskListener event="create" expression="${task.setVariableLocal('zm_def', task.processDefinitionId)}" /></bpmn:extensionElements></bpmn:userTask>
 <bpmn:exclusiveGateway id="qsr_licences__appr_legal_L2_gw" />
-<bpmn:endEvent id="qsr_licences__appr_legal_L2_reject_end" name="Closed"><bpmn:errorEventDefinition errorRef="Error_CLOSED" /></bpmn:endEvent>
+<bpmn:endEvent id="qsr_licences__appr_legal_L2_reject_end" name="Rejected"><bpmn:errorEventDefinition errorRef="Error_REJECTED" /></bpmn:endEvent>
 <bpmn:userTask id="qsr_licences__appr_legal_L3" name="Statutory licences: Legal &amp; Statutory L3 approval" operaton:formKey="zm:qsr_licences__appr_legal_L3" operaton:candidateGroups="legal__L3"><bpmn:extensionElements><operaton:taskListener event="create" expression="${task.setVariableLocal('zm_def', task.processDefinitionId)}" /></bpmn:extensionElements></bpmn:userTask>
 <bpmn:exclusiveGateway id="qsr_licences__appr_legal_L3_gw" />
-<bpmn:endEvent id="qsr_licences__appr_legal_L3_reject_end" name="Closed"><bpmn:errorEventDefinition errorRef="Error_CLOSED" /></bpmn:endEvent>
+<bpmn:endEvent id="qsr_licences__appr_legal_L3_reject_end" name="Rejected"><bpmn:errorEventDefinition errorRef="Error_REJECTED" /></bpmn:endEvent>
 <bpmn:sequenceFlow id="f1" sourceRef="start" targetRef="qsr_dd" />
 <bpmn:sequenceFlow id="f2" sourceRef="qsr_dd" targetRef="qsr_licences" />
 <bpmn:sequenceFlow id="f3" sourceRef="qsr_licences" targetRef="qsr_licences__appr_legal_L2" />

@@ -37,13 +37,14 @@ from zm_compiler.compile import (
     connector_error,
     connector_topic,
     milestone_flag,
+    step_ref,
 )
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.conditions import engine_value
 from zm_schema.connectors import input_fields
-from zm_schema.models import StepRef, after_words
+from zm_schema.models import after_step, after_words
 from zm_schema.paths import Run
 from zm_schema.reach import trigger_id
 from zm_schema.semantics import BROADCAST_PREFIX, broadcast_message
@@ -419,6 +420,7 @@ class _Case:
         self.engine, self.workflow, self.release, self.key = engine, workflow, release, key
         self.main_id, self.flow_key = main_id, flow_key
         self.held = False  # by a script's `hold`: the only way a sandbox case is held
+        self.held_from = timedelta()  # the time passed when it was
         self.done: list[Traced] = []
         self.timers: list[str] = []
         self.offset = timedelta()
@@ -439,12 +441,17 @@ class _Case:
         }
         """The events some wait step of the simulated flow takes (its sub-flows' included)."""
         self.pending = [
-            (st["key"], StepRef.model_validate(a))
+            (st["key"], step_ref(a, workflow.get("schema_version")))
             for st in own["stages"]
             for a in st.get("after") or []
-            if isinstance(a, dict)
+            if after_step(a)
         ]
         """The step triggers (#409) whose stage hasn't started yet."""
+        self.skips = {
+            st["key"] for st in own["stages"] if st.get("if_not_met") in ("skip", "start")
+        }
+        """The stages a failed trigger skips or starts; another waits, or rejects the case (issue
+        546): it never starts."""
         self.triggers: list[str] = []
 
     def check_budget(self) -> None:
@@ -468,7 +475,10 @@ class _Case:
         found = await self.engine.history_variables([self.main_id], sorted(names))
         held = {v["name"]: v.get("value") for v in found}
         for key, ref in list(self.pending):
-            if held.get(f"m_{key}") is None:
+            over = held.get(f"m_{ref.stage}") in ("done", "skipped")
+            if held.get(f"m_{key}") is None and (
+                key in self.skips or not over or held.get(milestone_flag(ref)) == "true"
+            ):
                 continue
             self.pending.remove((key, ref))
             done, other = held.get(milestone_flag(ref)) == "true", held.get(f"m_{ref.stage}")
@@ -626,14 +636,17 @@ class _Case:
             if held:
                 return "the case is already on hold"
             await case_controls.suspend_case(self.engine, self.key, self.main_id, instances)
-            self.held = True
+            self.held, self.held_from = True, self.offset
             return None
         if kind == "resume":
             if not held:
                 return "the case isn't on hold"
+            if case_controls.hold_clock(self.workflow, self.flow_key) == "pause":  # issue 521
+                passed = self.offset - self.held_from
+                await case_controls.move_timers(self.engine, instances, passed)
             await case_controls.activate_case(self.engine, self.main_id, instances)
             self.held = False
-            await self.advance(timedelta(), definitions)  # the time that passed meanwhile
+            await self.advance(timedelta(), definitions)  # what fell due meanwhile
             return None
         await case_controls.set_suspended(self.engine, instances, False)
         self.held = False
@@ -1042,9 +1055,12 @@ def _task(
         out.append(f"{pad}  skipped if {rule_words(t['skip_if'], fields, names, steps)}")
     for o in t.get("outcomes") or []:
         to = o.get("to")
-        where = {None: "goes on", "@close": "closes the case", "@end": "ends the stage"}.get(
-            to, f"goes to {steps.get(to, to)}"
-        )
+        where = {
+            None: "goes on",
+            "@reject": "rejects the case",
+            "@close": "closes the case",
+            "@end": "ends the stage",
+        }.get(to, f"goes to {steps.get(to, to)}")
         mine = [r for r in t.get("route") or [] if r.get("outcome") == o["id"]]  # issue 496
         for r in mine:
             when = rule_words(r["when"], fields, names, steps)
@@ -1071,8 +1087,12 @@ def _task(
                 words += f" (only if {rule_words(link['when'], fields, names, steps)})"
             approvers.append(words)
         self_ok = "" if policy.allows_self(approval, version) else "; not by whoever submitted it"
-        on_reject = approval.get("on_reject", "close_case")
-        if on_reject == "end_stage":
+        on_reject = policy.on_reject(approval, version)
+        if not approval.get("allow_reject", True):
+            pass
+        elif on_reject == "reject_case":
+            self_ok += "; a reject rejects the case"
+        elif on_reject == "end_stage":
             self_ok += "; a reject ends only this stage"
         elif isinstance(on_reject, dict):
             self_ok += f"; a reject sends it back to {steps.get(on_reject['to'], on_reject['to'])}"
@@ -1103,6 +1123,9 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
             who = ", ".join(who_words(p, fields, names) for p in control["who"])
             asks = control.get("reason_required") or kind == "close"  # a close always asks
             why = " with a reason" if asks else ""
+            if kind == "hold":
+                runs = case_controls.hold_clock(workflow, flow["key"]) == "keep_running"
+                why = f"; its deadlines {'keep running' if runs else 'wait'} meanwhile"
             lines.append(f"A case may be {verb} by {who}{why}.")
     delete = (flow.get("controls") or {}).get("delete")
     if delete:  # issue 556
@@ -1125,10 +1148,14 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
         after = [after_words(a) for a in st.get("after") or []]
         head = f"Stage {st['name']} ({names.get(st['department'], st['department'])})"
         head += f", after {', '.join(after)}" if after else ", from the start"
+        if after and (how := st.get("if_not_met")):  # issue 546
+            head += f" (if that can't happen: {_not_met(how)})"
         if st.get("sla_days"):
             head += f", due in {st['sla_days']} days"
         if st.get("run_if"):
-            head += f", only if {rule_words(st['run_if'], fields, names)} (else skipped)"
+            how = st.get("if_not_met") if after else None  # issue 483
+            other = _not_met(how) if how == "wait" or isinstance(how, dict) else "skipped"
+            head += f", only if {rule_words(st['run_if'], fields, names)} (else {other})"
         lines.append(head + ":")
         lines += _items(st["tasks"], fields, names, "  ", steps, version)
         for w in st.get("watch") or []:
@@ -1140,6 +1167,17 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
     for w in flow.get("watch") or []:
         lines += _watch(w, fields, names, "", steps, version)
     return "\n".join(lines)
+
+
+def _not_met(how: str | Mapping[str, Any]) -> str:
+    """A stage's `if_not_met` (issue 546) in words."""
+    if isinstance(how, Mapping):
+        return f'the case is rejected, "{how["reason"]}"'
+    return {
+        "skip": "it is skipped",
+        "start": "it starts anyway",
+        "wait": "it waits until someone starts it",
+    }[how]
 
 
 def _step_policy(

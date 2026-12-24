@@ -322,13 +322,12 @@ class _Needs:
 
 
 def _rename_after(entry: Any, m: _Maps) -> Any:
-    """An `after` entry renamed: a stage key, or a milestone's stage and step (#409)."""
+    """An `after` entry renamed: a stage key (or a `StageRef`), or a milestone's stage and step
+    (#409)."""
     if isinstance(entry, str):
         return m.stages.get(entry, entry)
-    return entry | {
-        "stage": m.stages.get(entry["stage"], entry["stage"]),
-        "step": m.tasks.get(entry["step"], entry["step"]),
-    }
+    out = entry | {"stage": m.stages.get(entry["stage"], entry["stage"])}
+    return out | ({"step": m.tasks.get(entry["step"], entry["step"])} if "step" in entry else {})
 
 
 def _rename_stage(stage: Doc, m: _Maps, *, after: bool) -> Doc:
@@ -405,6 +404,8 @@ def _rename_task(t: Doc, m: _Maps) -> None:
     t["show"] = [m.fields.get(k, k) for k in t.get("show", [])]
     if not t["show"]:
         t.pop("show")
+    if t.get("show_unfilled"):
+        t["show_unfilled"] = [m.fields.get(k, k) for k in t["show_unfilled"]]
     _rename_performer(t["performer"], m)
     if t.get("skip_if") is not None:
         t["skip_if"] = _sub(t["skip_if"], m.fields, m.tasks)
@@ -414,6 +415,9 @@ def _rename_task(t: Doc, m: _Maps) -> None:
     for o in t.get("outcomes", []):
         if o.get("to") is not None:
             o["to"] = m.tasks.get(o["to"], o["to"])
+    late = (t.get("sla") or {}).get("on_breach") or {}
+    if late.get("to") is not None:  # issue 516: the step a late one goes back to
+        late["to"] = m.tasks.get(late["to"], late["to"])
     approval = t.get("approval")
     for step in (approval or {}).get("chain", []):
         _rename_performer(policy.approver(step), m)
@@ -518,6 +522,8 @@ def _drop_show(doc: Doc, src: Doc, target: Doc, entry: Doc, after: list[str]) ->
                     item["show"] = keep
                 else:
                     item.pop("show", None)
+                if late := [k for k in item.pop("show_unfilled", []) if k in keep]:
+                    item["show_unfilled"] = late
                 before |= _cells(src, item.get("form"))
         return before
 

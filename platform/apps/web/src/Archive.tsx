@@ -16,6 +16,7 @@ const ENDED: Record<ArchivedOut["status"], [StatusTone, string]> = {
   open: ["warning", "Paused"],
   closing: ["warning", "Closing (cleanup)"],
   completed: ["done", "Completed"],
+  rejected: ["closed", "Rejected"],
   closed: ["closed", "Closed"],
   withdrawn: ["closed", "Withdrawn"],
 };

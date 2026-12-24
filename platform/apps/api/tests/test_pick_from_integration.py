@@ -57,7 +57,7 @@ def workflow() -> dict[str, Any]:
     bd = {"department": "bd", "level": 1}
     zones = [{"id": "west", "label": "West"}, {"id": "east", "label": "East"}]
     doc: dict[str, Any] = {
-        "schema_version": 7,
+        "schema_version": 9,
         "org": {
             "departments": [
                 {"key": "bd", "name": "BD", "levels": levels("Exec", "Head")},
@@ -190,6 +190,11 @@ def env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(scope="module")
 def world() -> Iterator[World]:
+    yield from opened(workflow())
+
+
+def opened(doc: dict[str, Any]) -> Iterator[World]:
+    """qsr running `doc`, with everyone in PEOPLE."""
     with pytest.MonkeyPatch.context() as mp:
         for k, v in env_vars().items():
             mp.setenv(k, v)
@@ -204,7 +209,7 @@ def world() -> Iterator[World]:
             vault_sql(
                 "qsr",
                 "insert into app.drafts (id, workflow, template_key) values (1, %s::jsonb, 'x')",
-                json.dumps(workflow()),
+                json.dumps(doc),
             )
             async with Stack() as stack:
                 ctx = await stack.ctx(slug)

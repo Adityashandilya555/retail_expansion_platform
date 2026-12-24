@@ -403,7 +403,8 @@ class Proc:
             )
         if k == "throw":  # #409: a milestone, a none event its start listener marks
             return (
-                f'<bpmn:intermediateThrowEvent id="{id_}"{name}>{ext}</bpmn:intermediateThrowEvent>'
+                f'<bpmn:intermediateThrowEvent id="{id_}"{name}{wait}>{ext}'
+                "</bpmn:intermediateThrowEvent>"
             )
         if k == "until":  # #394: wait until a condition holds (state-based: at once if it does)
             return (

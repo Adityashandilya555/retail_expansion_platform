@@ -12,7 +12,8 @@ creates nobody. Every route is a 409 unless the client's stage is `rehearsal`.
 Sample sites (#360): `POST .../rehearsal/sites` makes cases with `preview_mock.dataset` (values and
 stage positions) and starts each through the import path (`imports.start_imported`) as the test
 client admin, under one `app.imports` row, so the Sites import's Undo removes the batch. The data
-lists the flow's lookups and list-backed selects read get sample rows under the same import.
+lists the flow's lookups and list-backed selects read get sample rows under the same import. The
+person fields a site has passed name members of the cast, so every open step has someone (#530).
 """
 
 import random
@@ -41,6 +42,7 @@ from zm_api.errors import (
 from zm_api.people import Name, UserOut
 from zm_api.users import seed_users
 from zm_schema.blocks import stage_steps, tasks_in
+from zm_schema.missing import Placed
 from zm_schema.uniques import Rule, fingerprint, rules_for
 
 NOT_REHEARSAL = "Only a client in rehearsal has a rehearsal cast"
@@ -400,6 +402,45 @@ def planned_site(
     return p
 
 
+def give_people(
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    placed: Placed,
+    p: imports.Planned,
+    mock: preview_mock.MockCase,
+    people: Sequence[tasks.Active],
+    managers: Mapping[UUID, UUID],
+) -> None:
+    """Fill the person fields of the forms a sample has passed, and any other field that says who
+    does a step still to come (#530), with someone of the cast (`people`) the field may pick; one
+    whose manager approves a step (`managers`: person -> theirs) gets someone with one."""
+    defs = workflow.get("fields", {})
+    lacks = placed.without_holder(p.done, p.values) if p.plan.outcome == "open" else {}
+    passed = {s["key"] for s in flow["stages"] if (s.get("via") or s["key"]) in p.done}
+    wanted = {k for k in site_fields(workflow, flow, passed) if defs[k]["type"] == "user"}
+    for key in lacks:
+        if defs[key]["type"] == "user":
+            wanted.add(key)
+        elif key in mock.values:  # the region that says who approves
+            p.values[key] = mock.values[key]
+    rules = {k: defs[k].get("pick_from") for k in wanted}
+    found = tasks.pickable(flow, wanted, people, rules, p.values)
+    ups = tasks.manager_steps(flow)
+    rng = preview_mock._rng("sample-person", p.plan.ref)
+
+    def managed(who: str, up: int) -> bool:
+        at: UUID | None = UUID(who)
+        for _ in range(up):
+            at = managers.get(at) if at else None
+        return at is not None
+
+    for key in sorted(wanted):
+        needs = [up for up, covered in ups.get(key, {}).items() if not covered]
+        if fit := [i for i in found[key] if all(managed(i, up) for up in needs)]:
+            one = rng.choice(fit)
+            p.values[key] = [one] if defs[key].get("multiple") else one
+
+
 def told_apart(
     workflow: Mapping[str, Any],
     planned: list[imports.Planned],
@@ -503,7 +544,7 @@ async def add_samples(client_id: UUID, body: SitesIn, ctx: RehearsalClient) -> i
     data = preview_mock.dataset(
         ctx.client.slug, wf, seed, datetime.now(UTC).date(), per_flow=body.count
     )
-    mocks = [c for c in data.cases if c.flow == body.flow]
+    mocks = sorted((c for c in data.cases if c.flow == body.flow), key=lambda c: c.n)
     used = {k for s in flow["stages"] for k in site_fields(wf, flow, {s["key"]})}
     sources = [lookups.source_of(wf, k) for k in sorted(used)]
     list_keys = sorted({s.key for s in sources if s is not None and s.kind == "list"})
@@ -523,19 +564,33 @@ async def add_samples(client_id: UUID, body: SitesIn, ctx: RehearsalClient) -> i
                 ).scalar_one()
                 rows[key].append((str(row_id), values))
     short = str(import_id)[:6].upper()
-    planned = [
-        planned_site(wf, body.flow, m, f"SAMPLE-{short}-{m.n:02d}", rows)
-        for m in sorted(mocks, key=lambda c: c.n)
-    ]
+    planned = [planned_site(wf, body.flow, m, f"SAMPLE-{short}-{m.n:02d}", rows) for m in mocks]
     imports.with_formulas(rel.forms, planned)
     binding = rules_for(wf, body.flow)
     if binding:
         async with ctx.db.connect() as conn:
             taken = await imports._taken(conn, planned, binding)
         told_apart(wf, planned, binding, taken)
+    async with ctx.db.connect() as conn:
+        cast = await tasks.active_people(conn, rehearsal=True)
+        bosses = await conn.execute(
+            text(
+                "select u.id, u.reports_to from app.users u"
+                " join app.users m on m.id = u.reports_to and m.status = 'active'"
+            )
+        )
+        managers = {r.id: r.reports_to for r in bosses}
+    placed = imports.placed_in(wf, body.flow)
+    for p, m in zip(planned, mocks, strict=True):
+        give_people(wf, flow, placed, p, m, cast, managers)
+    imports.refuse_unheld(wf, placed, planned)
     imported = failed = 0
     errors: list[str] = []
     for p in planned:
+        if p.plan.errors:  # nobody in the cast may be picked
+            failed += 1
+            errors.append(f"Sample {p.plan.row}: {'; '.join(p.plan.errors)}")
+            continue
         try:
             await imports.start_imported(ctx, rel, body.flow, importer, p, import_id)
             imported += 1

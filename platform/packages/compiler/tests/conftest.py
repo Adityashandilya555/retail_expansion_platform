@@ -108,7 +108,7 @@ def two_tracks(on_reject: Any = "end_stage") -> dict[str, Any]:
     completed) and a site track (a survey) at once."""
     legal1 = {"department": "legal", "level": 1}
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 7
+    data["schema_version"] = 9
     bd = data["flows"][0]["stages"][0]
 
     def stage(key: str, task: dict[str, Any], **more: Any) -> dict[str, Any]:
@@ -130,7 +130,7 @@ def two_tracks(on_reject: Any = "end_stage") -> dict[str, Any]:
         stage(
             "finance",
             {"id": "fin_setup"},
-            after=["kyc"],
+            after=[{"stage": "kyc", "needs": "ended"}],
             run_if={"stage": "kyc", "is": "completed"},
         ),
         stage("site", {"id": "site_survey"}),
@@ -142,7 +142,7 @@ def watched(**watch: Any) -> dict[str, Any]:
     """Issue 249: BD fills the budget, then revises it; a watch on the BD stage opens a CFO
     approval (legal L2 here) when the budget goes above ₹50 L."""
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 7
+    data["schema_version"] = 9
     data["fields"]["bud_total"] = {"type": "currency", "label": "Budget"}
     data["forms"]["budget"] = {
         "sections": [{"key": "b", "title": "Budget", "rows": [[{"field": "bud_total"}]]}]
@@ -164,17 +164,18 @@ def watched(**watch: Any) -> dict[str, Any]:
     return data
 
 
-def cleaned() -> dict[str, Any]:
+def cleaned(to: str = "@close") -> dict[str, Any]:
     """Issue 247: BD (cleanup: refund the deposit), Legal (cleanup: cancel the agreement), then
-    Design, each of which can close the case; the case can be withdrawn too."""
+    Design, each of which can close (or reject, `to`) the case; the case can be withdrawn too."""
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 7
+    data["schema_version"] = 9
     flow = data["flows"][0]
     flow["controls"] = {"withdraw": {"who": [{"initiator": True}]}}
     bd, legal = flow["stages"]
     legal1 = {"department": "legal", "level": 1}
-    reject = {"id": "reject", "label": "Reject", "to": "@close"}
+    reject = {"id": "reject", "label": "Reject", "to": to}
     bd["tasks"][0]["outcomes"] = [{"id": "approve", "label": "Approve"}, reject]
+    legal["tasks"][0]["outcomes"][1]["to"] = to
     bd["cleanup"] = [{"id": "refund_deposit", "name": "Refund deposit", "performer": legal1}]
     legal["cleanup"] = [{"id": "cancel_agreement", "name": "Cancel agreement", "performer": legal1}]
     design = {
@@ -197,10 +198,11 @@ def cleaned() -> dict[str, Any]:
 
 def milestones(outcome: str | None = None) -> dict[str, Any]:
     """#409: BD, then Legal (Sign LOI, approved by Legal L2 and skipped when `skip_loi`, then
-    Register); Design from the start beside them; Fit-out after Design and the LOI's signing."""
+    Register); Design from the start beside them; Fit-out after Design and the LOI's signing, or
+    Legal's end without it (`needs: ended`, what a trigger meant before #546)."""
     legal1 = {"department": "legal", "level": 1, "or_above": True}
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 7
+    data["schema_version"] = 9
     data["fields"]["skip_loi"] = {"type": "yes_no", "label": "Skip the LOI"}
     data["forms"]["start"]["sections"][0]["rows"].append([{"field": "skip_loi"}])
     bd = data["flows"][0]["stages"][0]
@@ -218,7 +220,7 @@ def milestones(outcome: str | None = None) -> dict[str, Any]:
         }
     else:
         sign["outcomes"] = [{"id": "signed", "label": "Signed"}, {"id": "hold", "label": "Hold"}]
-    ref: dict[str, Any] = {"stage": "legal", "step": "sign_loi"}
+    ref: dict[str, Any] = {"stage": "legal", "step": "sign_loi", "needs": "ended"}
     if outcome is not None:
         ref["outcome"] = outcome
     data["flows"][0]["stages"] = [
@@ -227,9 +229,95 @@ def milestones(outcome: str | None = None) -> dict[str, Any]:
          "tasks": [sign, {"id": "register", "name": "Register", "performer": legal1}]},
         {"key": "design", "name": "Design", "department": "bd",
          "tasks": [{"id": "design_task", "name": "Design", "performer": {"initiator": True}}]},
-        {"key": "fitout", "name": "Fit-out", "department": "legal", "after": ["design", ref],
+        {"key": "fitout", "name": "Fit-out", "department": "legal",
+         "after": [{"stage": "design", "needs": "ended"}, ref],
          "tasks": [{"id": "build", "name": "Build", "performer": legal1}]},
     ]  # fmt: skip
+    return data
+
+
+def triggers(if_not_met: Any = None, *, each: bool = False) -> dict[str, Any]:
+    """#546: stage A's four steps at once, A1 (skipped by `skip_a1`) and A2 each approved by Legal
+    L2; stage B when A1 and A2 succeed; stage C once B has ended. `each`: A1 runs once per
+    market."""
+    legal1 = {"department": "legal", "level": 1, "or_above": True}
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 9
+    data["fields"]["skip_a1"] = {"type": "yes_no", "label": "Skip A1"}
+    rows = data["forms"]["start"]["sections"][0]["rows"]
+    rows.append([{"field": "skip_a1"}])
+
+    def step(key: str, **more: Any) -> dict[str, Any]:
+        return {"id": key, "name": key.upper(), "performer": legal1} | more
+
+    approval = {
+        "chain": [{"approver": {"department": "legal", "level": 2}}],
+        "allow_self": True,
+        "on_reject": "reject_case" if each else "end_stage",
+    }
+    a1 = step("a1", approval=approval, skip_if={"field": "skip_a1", "op": "is_true"})
+    if each:
+        data["fields"]["markets"] = {
+            "type": "multi_select",
+            "label": "Markets",
+            "options": [{"id": "north", "label": "North"}, {"id": "south", "label": "South"}],
+        }
+        rows.append([{"field": "markets"}])
+        a1 = {"key": "per_market", "for_each": "markets", "steps": [a1]}
+    lanes = [[a1], [step("a2", approval=approval)], [step("a3")], [step("a4")]]
+    b = {
+        "key": "b",
+        "name": "B",
+        "department": "legal",
+        "after": [{"stage": "a", "step": "a1"}, {"stage": "a", "step": "a2"}],
+        "tasks": [step("b1")],
+    }
+    if if_not_met is not None:
+        b["if_not_met"] = if_not_met
+    data["flows"][0]["stages"] = [
+        {
+            "key": "a",
+            "name": "A",
+            "department": "legal",
+            "tasks": [{"key": "all_a", "lanes": lanes}],
+        },
+        b,
+        {
+            "key": "c",
+            "name": "C",
+            "department": "legal",
+            "after": [{"stage": "b", "needs": "ended"}],
+            "tasks": [step("c1")],
+        },
+    ]
+    return data
+
+
+def handed_over(if_not_met: Any = "skip") -> dict[str, Any]:
+    """Issue 483: `triggers`, where B waits only for A1, whose form gives a score and an owner.
+    B runs above 50, and B1 is the owner's when Legal says yes on A1."""
+    data = triggers(if_not_met)
+    number = {"type": "number", "label": "Score", "required": True}
+    data["fields"] |= {
+        "score": number,
+        "owner": {"type": "user", "label": "Owner", "required": True},
+    }
+    rows = [[{"field": "score"}], [{"field": "owner"}]]
+    data["forms"]["a1"] = {"sections": [{"key": "s", "title": "A1", "rows": rows}]}
+    a, b = data["flows"][0]["stages"][:2]
+    yes = [{"id": "yes", "label": "Yes"}, {"id": "maybe", "label": "Maybe"}]
+    a["tasks"][0]["lanes"][0][0] |= {"form": "a1", "outcomes": yes}
+    b["after"] = b["after"][:1]
+    b["run_if"] = {"field": "score", "op": "gt", "value": 50}
+    b["tasks"] = [
+        {"id": "b1", "name": "B1", "performer": {"from_field": "owner"}, "show": ["score"]},
+        {
+            "id": "b2",
+            "name": "B2",
+            "performer": {"department": "legal", "level": 1},
+            "skip_if": {"outcome": {"task": "a1", "is": "yes"}},
+        },
+    ]
     return data
 
 

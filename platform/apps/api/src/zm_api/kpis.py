@@ -13,6 +13,8 @@ The range is the current month (or ISO week) and the ones before it: `12m` is th
 into the current one, so a partial current month is compared with the same part of a month, not
 a whole one. Months and weeks are those of a time zone (the client's calendar timezone unless
 `GET /app/kpis?tz=` says otherwise): a launch at 02:00 IST on the 1st is that month's.
+Days per stage and overdue leave out the time a case was on hold with its clock paused (issue 521);
+`duration`, from one milestone to another, is the calendar's.
 A series has a point per month or week of the range, oldest first; a period without data is 0.
 
 Over whose cases is the client's choice (`kpi_scope`, a KPI's own `scope` winning): `viewer`
