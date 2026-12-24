@@ -465,7 +465,7 @@ class _Check:
                     reads = self._read_before(ref, placed) if ref in self.doc.fields else []
                 for read in reads:
                     if st.ways.get(read) is not None:  # else already an error
-                        self.who(st, read, at, reader, fix)
+                        self._say(st, read, at, reader, f". {fix}", True)
         st = st.forget(asked)
         ways = dict(st.ways)
         for k in asked:
