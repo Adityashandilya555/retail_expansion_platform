@@ -52,11 +52,11 @@ The worker sends invites, notices and e-mail steps through Resend. Until this is
 4. The notice goes away within a pass or two of the worker (a minute each). What was waiting on live clients is sent then, so read "Unsent mail" first. Check with a real address: invite someone to a live client. A client in rehearsal never emails anyone.
 
 ## Promotion: test → production
-1. Merge to `main` as usual. Test redeploys: Railway `api`/`worker` for their watch paths, and the Vercel Preview of `main`.
+1. Merge to `main` as usual. Test redeploys: Railway `api`/`worker` for their watch paths. If the web apps changed, deploy them too: Actions → **Z-Matrix web deploy**, branch `main`, target `preview` (nothing on Vercel deploys on a push, see README).
 2. Check the change on test (the test URLs above).
 3. Open a PR **`main` → `release`** titled `release: <date>`, listing the PRs it carries.
 4. It needs 1 approving review from someone other than the author (ruleset `release`). The ruleset allows only a **merge commit**, so `release` keeps `main`'s history. An approval stays valid if more PRs merge to `main` meanwhile; the promotion then carries them too, so re-check the PR's commit list before merging.
-5. Production redeploys from `release`: Railway `api` and `worker`, and the Vercel production builds of `zm-web` and `zm-console`.
+5. Production redeploys from `release`: Railway `api` and `worker`. The web apps don't: run **Z-Matrix web deploy** with target `production`. It allows `main` only; when `release` exists, change that check in `zm-web-deploy.yml` to `release`.
 6. Check production's `/healthz` and the client app.
 
 **Hotfix:** fix on `main` (PR), check on test, then promote as above. Nothing is pushed to `release` directly.
@@ -105,7 +105,7 @@ These are the cloud steps; the repo side is in PR #131. Secrets are typed into t
    3. Settings → Deployment Protection: Pro protects preview URLs with Vercel Authentication by default. Allow the `main` branch URL (or give test a custom domain), so rehearsals and testers without a Vercel seat can open it.
    4. Redeploy the `main` Preview, then fill in the table.
 7. **Verify, and record the results in #61:**
-   - **Branch tracking:** a merge to `main` touching `platform/apps/api/**` deploys test's `api` only (`list-deployments` per environment). The first `main` → `release` PR redeploys production's `api` and `worker`, and rebuilds the Vercel production frontends.
+   - **Branch tracking:** a merge to `main` touching `platform/apps/api/**` deploys test's `api` only (`list-deployments` per environment). The first `main` → `release` PR redeploys production's `api` and `worker`. The frontends deploy only from **Z-Matrix web deploy**.
    - **Health:** `curl https://<test api>/healthz` and `curl https://<production api>/healthz` both answer `{"ok": true}`.
    - **Token swap:** a production access token sent to the test API gets 401: a client token to `GET <test api>/app/me`, or a production owner token to `GET <test api>/owner/me`.
    - **CORS:** a request from a production frontend origin gets no `Access-Control-Allow-Origin` from the test API; a test origin does.
