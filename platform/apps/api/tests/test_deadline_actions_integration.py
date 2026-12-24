@@ -60,6 +60,23 @@ def workflow() -> dict[str, Any]:
         "DA-{seq:4}",
     )
     launch["statuses"] = [{"key": "lapsed", "label": "Lapsed"}]
+    quick = step("glance") | {  # all of it between two of the worker's passes
+        "outcomes": [{"id": "ok", "label": "Ok"}, {"id": "no", "label": "No", "to": "@close"}],
+        "route": [
+            {
+                "outcome": "no",
+                "when": {"field": "site_name", "op": "eq", "value": "Again"},
+                "to": "look_again",
+                "label": "Again",
+            }
+        ],
+        "sla": {
+            "due": "PT3S",
+            "escalate": [{"after": "PT0S", "to": "performer", "action": "notify"}],
+            "on_breach": {"after": "PT0S", "do": "outcome", "outcome": "no"},
+        },
+    }
+    fast = flow("fast", [{"key": "look", "tasks": [quick, step("look_again")]}], "DQ-{seq:4}")
     levels = [{"n": n, "name": f"L{n}"} for n in (1, 2, 3)]
     field = {"type": "text", "label": "Site name", "required": True}
     section = {"key": "s", "title": "Site", "rows": [[{"field": "site_name"}]]}
@@ -67,7 +84,7 @@ def workflow() -> dict[str, Any]:
         {
             "schema_version": 8,
             "org": {"departments": [{"key": "bd", "name": "BD", "levels": levels}]},
-            "flows": [launch],
+            "flows": [launch, fast],
             "fields": {"site_name": field},
             "forms": {"start": {"sections": [section]}},
         }
@@ -242,3 +259,21 @@ def test_a_late_step_goes_to_l3_and_its_first_holder_is_told(world: World) -> No
         ("asha", "in_app", f"Reassigned after its SLA: Check ({code})"),
         ("ravi", "in_app", f"Escalated to you: Check ({code})"),
     ]
+
+
+def test_a_notice_due_as_the_step_ends_is_not_lost(world: World) -> None:
+    """The engine ends the step at the notice's own time, before any pass: its group (nobody held
+    it) still hears. The button closes the case, unless its route leads on: only then is the
+    initiator not told that it ended."""
+    closed, again = world.start("fast"), world.start("fast", "Again")
+    until = time.monotonic() + 90  # an idle engine looks for due jobs once a minute
+    while world.detail(closed)["status"] != "closed" or world.names(again) != ["Look Again"]:
+        assert time.monotonic() < until, "the engine did not end the steps"
+        time.sleep(0.5)
+    worker(world, 0)
+    did = f"Deadline missed, answered “No” automatically: Glance ({closed})"
+    assert sorted(told(world, closed)) == [
+        ("asha", "email", did),
+        ("asha", "in_app", f"Deadline missed: Glance ({closed})"),
+    ]
+    assert told(world, again) == [("asha", "in_app", f"Deadline missed: Glance ({again})")]

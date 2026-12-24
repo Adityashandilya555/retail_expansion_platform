@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
-from zm_api import cases, missing_details, reassign, tasks, unreachable
+from zm_api import cases, missing_details, reassign, releases, tasks, unreachable
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
 from zm_worker import notify
@@ -191,6 +191,10 @@ class Db:
             return R(
                 all=lambda: [(p["a"], self.users[p["a"]]["email"])] if p["a"] in self.users else []
             )
+        if "select case_id, started_at, ended_at from app.case_pauses" in sql:
+            return iter([])
+        if "from app.holidays" in sql:
+            return R(all=lambda: [])
         if "select id, name from app.users" in sql:
             named = [R(id=u, name=v["email"].split("@")[0].title()) for u, v in self.users.items()]
             return iter(r for r in named if r.id in map(str, p["ids"]))
@@ -247,6 +251,7 @@ class Engine:
         self.completed: list[dict[str, Any]] = []
         self.caught: list[dict[str, Any]] = []
         self.late: list[dict[str, Any]] = []
+        self.logged: list[dict[str, Any]] = []
         self.open: dict[str, dict[str, Any]] = {}
 
     async def history_tasks_started_after(self, at: datetime) -> list[dict[str, Any]]:
@@ -277,6 +282,9 @@ class Engine:
     async def history_tasks_of(self, instance_id: str, key: str) -> list[dict[str, Any]]:
         wanted = (instance_id, key)
         return [t for t in self.tasks if (t["processInstanceId"], t["taskDefinitionKey"]) == wanted]
+
+    async def identity_link_log_of(self, task_id: str) -> list[dict[str, Any]]:
+        return [x for x in self.logged if x["taskId"] == task_id]
 
     async def tasks_follow_up_before(self, at: datetime) -> list[dict[str, Any]]:
         return []
@@ -956,15 +964,51 @@ def test_a_closed_case_tells_once_whoever_closed_it() -> None:
     assert [n["title"] for n in db.notifications] == ["T-001 was closed"]
 
 
-def breached(engine: Engine, assignee: str | None = BEN) -> None:
-    """The deadline of `check`, held by BEN, has just ended it."""
+def test_a_close_rule_leaves_the_other_people_and_channels_of_a_withdrawal() -> None:
+    """Only the same person on the same channel hears once."""
+    rules = [
+        {"on": "case_withdrawn", "to": "initiator", "channel": "email"},
+        {"on": "case_withdrawn", "to": {"role": "cfo"}, "channel": "email"},
+        {"on": "case_withdrawn", "to": {"role": "cfo"}, "channel": "in_app"},
+        {"on": "case_closed", "to": {"role": "cfo"}, "channel": "in_app"},
+    ]
+    db = Db(workflow(notify=rules))
+    for kind in ("case_withdrawn", "case_closed"):
+        seed(db, kind, payload={"reason": "x", "closed": True})
+    cycle(db, Engine())
+    told = [(n["user"], n["channel"]) for n in db.notifications]
+    assert sorted(told) == sorted([(ANA, "email"), (CFO, "email"), (CFO, "in_app")])
+
+
+def breached(engine: Engine, assignee: str | None = BEN, caught: str | None = None) -> None:
+    """The deadline of `check`, held by BEN, has just ended it, and with `caught` the case."""
     at = stamp(NOW)
-    engine.tasks = [hist_task(assignee=assignee, endTime=at)]
+    engine.tasks = [
+        hist_task(assignee=assignee, endTime=at, processDefinitionId="d1", due=stamp(NOW - LATE_BY))
+    ]
     ids = {"rootProcessInstanceId": "p1", "processInstanceId": "c1", "endTime": at}
+    if caught:
+        engine.caught = [
+            {"id": "b1", "activityId": caught, "canceled": False, **ids}
+            | {"processInstanceId": "p1"}
+        ]
     engine.late = [
         {"id": "x1", "activityId": "check_breach", "canceled": False, **ids},
         {"id": "x2", "activityId": "wait_timeout", "canceled": False, **ids},
     ]
+
+
+LATE_BY = timedelta(seconds=30)
+
+
+@pytest.fixture(autouse=True)
+def release(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The release of a process definition: the test's own workflow."""
+
+    async def lookup(ctx: Any, definition: str) -> SimpleNamespace:
+        return SimpleNamespace(version=1, workflow=ctx.db.workflow)
+
+    monkeypatch.setattr(releases, "release_for_task", lookup)
 
 
 def late_flow(breach: dict[str, Any], **flow: Any) -> dict[str, Any]:
@@ -993,7 +1037,7 @@ def test_a_deadline_that_rejects_sets_the_status_and_tells_the_initiator(
     """Issue 516, criterion 2: by email with no rule set, once; the status is the breach's own or
     its button's."""
     db, engine = Db(late_flow(breach)), Engine()
-    breached(engine)
+    breached(engine, caught="rejected_s")
     _, sent = cycle(db, engine)
     assert (db.cases[0]["status_key"], db.cases[0]["status_label"]) == ("lapsed", "Lapsed")
     assert [json.loads(r.content)["to"] for r in sent] == [["ana@x.test"]]
@@ -1012,6 +1056,75 @@ def test_a_published_close_by_deadline_tells_nobody_new() -> None:
     _, sent = cycle(db, engine)
     assert sent == [] and db.kinds().count("deadline_action") == 1
     assert db.cases[0]["status_key"] is None
+
+
+def test_a_closing_button_whose_route_led_on_tells_nobody_the_case_ended() -> None:
+    """Its routes are tried first: only the engine knows whether the case ended."""
+    db, engine = Db(late_flow({"do": "outcome", "outcome": "no"})), Engine()
+    breached(engine)
+    _, sent = cycle(db, engine)
+    assert sent == [] and db.kinds().count("deadline_action") == 1
+
+
+def told_late(**flow: Any) -> dict[str, Any]:
+    """`check` tells people as it falls due, and ends 30 seconds later."""
+    raw = late_flow({"do": "end_stage"}, **flow)
+    sla = raw["flows"][0]["stages"][0]["tasks"][0]["sla"]
+    sla["on_breach"]["after"] = "PT30S"
+    sla["escalate"] = [
+        {"after": "PT0S", "to": "performer", "action": "notify"},
+        {"after": "PT10S", "to": "holders_manager", "action": "notify", "channel": "email"},
+    ]
+    return WorkflowV1.model_validate(raw).model_dump(mode="json", by_alias=True)
+
+
+def test_a_notice_due_just_before_the_step_ended_still_goes_out_once() -> None:
+    """The worker reads open steps once a minute: this one was over by the next pass."""
+    rule = {"on": "overdue", "to": "performer", "channel": "in_app"}
+    db, engine = Db(told_late(notify=[rule])), Engine()
+    db.managers = {BEN: CFO}
+    breached(engine)
+    cycle(db, engine)
+    cycle(db, engine, NOW + timedelta(minutes=1))
+    missed = "Deadline missed: Check (T-001)"
+    assert [(n["user"], n["channel"], n["title"]) for n in db.notifications] == [
+        (BEN, "in_app", "Overdue: Check (T-001)"),
+        (BEN, "in_app", missed),
+        (CFO, "email", missed),
+    ]
+
+
+def test_a_notice_sent_while_the_step_was_open_is_not_sent_again() -> None:
+    db, engine = Db(told_late()), Engine()
+    breached(engine)
+    for i in (0, 1):
+        seed(db, "deadline_action", dedupe=f"deadline_action:t1:esc{i}", processed_at=NOW)
+    cycle(db, engine)
+    assert not any("Deadline" in n["title"] for n in db.notifications)
+
+
+def test_a_step_done_in_that_moment_or_ended_before_the_notice_tells_nobody() -> None:
+    for change in ({"deleteReason": "completed"}, {"due": stamp(NOW + timedelta(days=1))}):
+        db, engine = Db(told_late()), Engine()
+        breached(engine)
+        engine.tasks[0] |= change
+        cycle(db, engine)
+        assert not any("Deadline" in n["title"] for n in db.notifications)
+
+
+def test_a_missed_notice_of_an_unheld_step_reaches_its_group() -> None:
+    """From the links' log: the engine has none left for an ended step."""
+    db, engine = Db(told_late()), Engine()
+    db.levels = {("bd", 1): [EXEC], ("bd", 2): [CFO]}
+    breached(engine, assignee=None)
+    link = {"taskId": "t1", "type": "candidate", "time": stamp(NOW - timedelta(minutes=5))}
+    engine.logged = [
+        {**link, "groupId": "bd__L2", "operationType": "add"},
+        {**link, "groupId": "bd__L2", "operationType": "delete"},
+        {**link, "groupId": "bd__L1", "operationType": "add"},
+    ]
+    cycle(db, engine)
+    assert [n["user"] for n in db.notifications] == [EXEC]
 
 
 def test_a_deadline_rule_tells_the_holder_and_their_manager() -> None:

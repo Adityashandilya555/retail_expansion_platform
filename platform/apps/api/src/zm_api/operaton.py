@@ -1016,6 +1016,12 @@ class OperatonClient:
         }
         return await self._paged("identity_link_log_after", "history/identity-link-log", params)
 
+    async def identity_link_log_of(self, task_id: str) -> list[Json]:
+        """Every link added to or deleted from one task, oldest first: it outlives the task, whose
+        end deletes its links without an entry (#516)."""
+        params = {"taskId": task_id, "sortBy": "time", "sortOrder": "asc"}
+        return await self._paged("identity_link_log_of", "history/identity-link-log", params)
+
     async def tasks_follow_up_before(self, at: datetime) -> list[Json]:
         """Open tasks whose follow-up (#250) has passed: they are due back with their holder."""
         return await self.all_tasks({"followUpBefore": operaton_time(at)})

@@ -17,6 +17,7 @@ from collections import Counter
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -26,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import notifications, pauses
 from zm_api.context import ClientContext
 from zm_api.words import deadline_words
-from zm_schema.models import DEFAULT_TIMEZONE, Calendar, DueField
+from zm_schema.models import DEFAULT_TIMEZONE, Calendar, DueField, Escalation, Sla
 from zm_schema.semantics import (
     LEVEL_GROUP,
     REGION_GROUP,
@@ -97,13 +98,16 @@ def group_target(group: str) -> dict[str, Any] | None:
     return None
 
 
-async def people(ctx: ClientContext, task: dict[str, Any]) -> list[tuple[str, str]]:
-    """The assignee, else the candidate users and the members of the candidate groups."""
+async def people(
+    ctx: ClientContext, task: dict[str, Any], links: list[dict[str, Any]] | None = None
+) -> list[tuple[str, str]]:
+    """The assignee, else the candidate users and the members of the candidate groups (`links`: an
+    ended task's, which the engine no longer has)."""
     targets: list[Mapping[str, Any]] = []
     if task.get("assignee"):
         targets.append({"user": task["assignee"]})
     else:
-        for link in await ctx.operaton.identity_links(task["id"]):
+        for link in await ctx.operaton.identity_links(task["id"]) if links is None else links:
             if link.get("userId"):
                 targets.append({"user": link["userId"]})
             elif found := group_target(link.get("groupId") or ""):
@@ -135,6 +139,93 @@ async def manager_of(conn: AsyncConnection, user: str) -> str | None:
     ).scalar_one_or_none()
 
 
+async def _emit_overdue(
+    conn: AsyncConnection, case_id: UUID, task: dict[str, Any], who: list[tuple[str, str]]
+) -> bool:
+    return await notifications.emit(
+        conn,
+        "overdue",
+        case_id,
+        f"overdue:{task['id']}",
+        task_id=task["id"],
+        task_key=task["taskDefinitionKey"],
+        payload={
+            "users": [uid for uid, _ in who],
+            "name": task["name"],
+            "holder": task.get("assignee"),
+        },
+    )
+
+
+def _did(sla: Sla, e: Escalation, task: dict[str, Any]) -> dict[str, Any]:
+    """The payload of the `deadline_action` event of an escalation the worker does."""
+    return {
+        "do": e.action,
+        "to": e.model_dump(mode="json")["to"],
+        "channel": e.channel or "in_app",
+        "name": task["name"],
+        "holder": task.get("assignee"),
+        "deadline": deadline_words(
+            sla.model_dump(mode="json"), e.model_dump(mode="json", by_alias=True)
+        ),
+    }
+
+
+async def missed(
+    ctx: ClientContext,
+    cals: working_days.Calendars,
+    conn: AsyncConnection,
+    case_id: UUID,
+    task: dict[str, Any],
+) -> int:
+    """What people were still to be told of `task` (of the engine's history) when its deadline
+    ended it: its `notify` escalations and its `overdue` event that came due since the last pass,
+    which reads open tasks only. One sent before is there already. The number of new events."""
+    plan = await cals.plan(task["processDefinitionId"])
+    key = task["taskDefinitionKey"]
+    if plan is None or (sla := plan.slas.get(key)) is None:
+        return 0
+    opened, ended = _time(task["startTime"]), _time(task["endTime"])
+    due = _time(task["due"]) if task.get("due") else None
+    # shortcut: once its process ended, the case's region holidays are not known; that matters only
+    # to a `notify` counted from the opening beside an `on_breach` counted from a date field
+    cal = await cals.of(plan, task["processInstanceId"])
+    stood = (await pauses.of_cases(conn, [case_id])).get(case_id, [])
+    late: list[int] = []
+    for i, e in enumerate(sla.escalate):
+        at = working_days.moment(sla, e, opened, due, cal) if e.action == "notify" else None
+        if at is not None and e.from_ == "created":
+            at += pauses.paused(stood, opened, ended)
+        if at is not None and at <= ended:
+            late.append(i)
+    overdue = key in plan.overdue and due is not None and due <= ended
+    if not late and not overdue:
+        return 0
+    links: dict[tuple[Any, Any], dict[str, Any]] = {}
+    for x in await ctx.operaton.identity_link_log_of(task["id"]):
+        who = (x.get("userId"), x.get("groupId"))
+        if x.get("type") == "candidate" and x["operationType"] == "add":
+            links[who] = x
+        elif x.get("type") == "candidate" and _time(x["time"]) < ended:
+            links.pop(who, None)
+    told = await people(ctx, task, list(links.values()))
+    new = int(overdue and await _emit_overdue(conn, case_id, task, told))
+    for i in late:
+        did = _did(sla, sla.escalate[i], task) | {"ended_since": True}
+        if sla.escalate[i].to == "performer":
+            did["users"] = [uid for uid, _ in told]
+        new += await notifications.emit(
+            conn,
+            "deadline_action",
+            case_id,
+            f"deadline_action:{task['id']}:esc{i}",
+            task_id=task["id"],
+            task_key=key,
+            payload=did,
+        )
+    return new
+
+
 async def _overdue(ctx: ClientContext, late: list[dict[str, Any]], out: Counter[str]) -> None:
     """Issue 516: one `overdue` event for each of these steps that has none yet."""
     if not late:
@@ -152,19 +243,7 @@ async def _overdue(ctx: ClientContext, late: list[dict[str, Any]], out: Counter[
             continue
         who = await people(ctx, task)
         async with ctx.db.begin() as conn:
-            await notifications.emit(
-                conn,
-                "overdue",
-                case.id,
-                f"overdue:{task['id']}",
-                task_id=task["id"],
-                task_key=task["taskDefinitionKey"],
-                payload={
-                    "users": [uid for uid, _ in who],
-                    "name": task["name"],
-                    "holder": task.get("assignee"),
-                },
-            )
+            await _emit_overdue(conn, case.id, task, who)
         out["overdue"] += 1
 
 
@@ -313,7 +392,8 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
     holds it; a holder with no (active) manager is claimed and counted, nothing more.
 
     Issue 516: an escalation that only tells people (`action: notify`) comes due here too, whoever
-    it tells: a `deadline_action` event, which `zm_worker.notify` sends to its `to`. Counts
+    it tells: a `deadline_action` event, which `zm_worker.notify` sends to its `to`; one whose step
+    its deadline ended first is told by `missed`. Counts
     `escalated_to_manager`, `no_manager`, `escalate_failed`, `deadline_notified`."""
     now = now or datetime.now(UTC)
     out: Counter[str] = Counter()
@@ -344,16 +424,7 @@ async def escalate_to_managers(ctx: ClientContext, now: datetime | None = None) 
                 continue
             kind = f"escalate_manager:{i}"
             step = {"task_id": task["id"], "task_key": task["taskDefinitionKey"]}
-            did: dict[str, Any] = {
-                "do": e.action,
-                "to": e.model_dump(mode="json")["to"],
-                "channel": e.channel or "in_app",
-                "name": task["name"],
-                "holder": task.get("assignee"),
-                "deadline": deadline_words(
-                    sla.model_dump(mode="json"), e.model_dump(mode="json", by_alias=True)
-                ),
-            }
+            did = _did(sla, e, task)
             acted = f"deadline_action:{task['id']}:esc{i}"
             async with ctx.db.begin() as conn:
                 claimed = (

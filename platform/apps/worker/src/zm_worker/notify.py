@@ -55,7 +55,7 @@ from zm_schema import approvals as policy
 from zm_schema import flat_stages, group_id, role_group
 from zm_schema.models import Escalation, Sla
 from zm_schema.semantics import sla_offset, watch_of_start
-from zm_worker import invites, reminders
+from zm_worker import invites, reminders, working_days
 
 log = logging.getLogger("zm_worker.notify")
 
@@ -252,6 +252,21 @@ def _watch(flow: Mapping[str, Any], workflow: Mapping[str, Any], key: str) -> di
     return next((w for w in every if w["key"] == key), {})
 
 
+async def _caught(ctx: ClientContext, since: datetime) -> list[dict[str, Any]]:
+    """The main processes' `rejected_<stage>` and `closed_<stage>` boundaries that fired: the case
+    is rejected (issue 552) or closed (issue 516)."""
+    found = await ctx.operaton.history_activities_after(
+        finished_after=since, activity_type="boundaryError"
+    )
+    return [
+        a
+        for a in found
+        if a["processInstanceId"] == a["rootProcessInstanceId"]  # a sub-flow throws it on
+        and not a.get("canceled")
+        and a["activityId"].startswith(("rejected_", "closed_"))
+    ]
+
+
 async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
     """The main process's `completed_end` event finished; its withdraw event's end (issue 220);
     a main instance deleted from outside; a stage's `rejected_<stage>` or `closed_<stage>` boundary,
@@ -265,15 +280,7 @@ async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
     pulled = await ctx.operaton.history_activities_after(
         finished_after=withdrawn_since, activity_type="noneEndEvent", activity_id="withdraw_end"
     )
-    caught = await ctx.operaton.history_activities_after(
-        finished_after=await _since(ctx, "case_rejected", now), activity_type="boundaryError"
-    )
-    caught = [
-        a
-        for a in caught
-        if a["processInstanceId"] == a["rootProcessInstanceId"]  # a sub-flow throws it on
-        and not a.get("canceled")
-    ]
+    caught = await _caught(ctx, await _since(ctx, "case_rejected", now))
     rejected = [a for a in caught if a["activityId"].startswith("rejected_")]
     closed = [a for a in caught if a["activityId"].startswith("closed_")]
     cases = await _cases(
@@ -462,14 +469,24 @@ def _cleared(link: Mapping[str, Any], task_id: str, at: datetime) -> bool:
     )
 
 
+def _done(task: Mapping[str, Any]) -> bool:
+    """A person completed it (`TaskEntity.DELETE_REASON_COMPLETED`)."""
+    return task.get("deleteReason") == "completed"
+
+
 async def _breached(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
     """Issue 516: a step its deadline ended: its `<step>_breach` timer boundary fired. The status is
-    the breach's own, else the one the button it pressed sets."""
+    the breach's own, else the one the button it pressed sets. What people were still to be told
+    before that goes out first (`reminders.missed`)."""
+    since = await _since(ctx, "deadline_action", now)
     found = await ctx.operaton.history_activities_after(
-        finished_after=await _since(ctx, "deadline_action", now), activity_type="boundaryTimer"
+        finished_after=since, activity_type="boundaryTimer"
     )
     found = [a for a in found if a["activityId"].endswith("_breach") and not a.get("canceled")]
     known = await _cases(ctx, {a["rootProcessInstanceId"] for a in found})
+    # read after the timers: a case one of them ended is among these
+    ends = await _caught(ctx, since) if found else []
+    cals = working_days.Calendars(ctx)
     for a in found:
         case = known.get(a["rootProcessInstanceId"])
         if case is None or not case["workflow"]:
@@ -491,7 +508,16 @@ async def _breached(ctx: ClientContext, now: datetime, out: Counter[str]) -> Non
             "stage": stage["key"] if stage else None,
             "at": at,
         }
+        # the engine knows: a button's routes are tried before its own `@close` or `@reject`
+        ended = any(
+            x["rootProcessInstanceId"] == a["rootProcessInstanceId"]
+            and abs(time_of(x["endTime"]) - at) <= FIRST_ACTIVITY
+            for x in ends
+        )
         async with ctx.db.begin() as conn:
+            for t in held:  # an N-of-M step's, or several items', end together
+                if abs(time_of(t["endTime"]) - at) <= FIRST_ACTIVITY and not _done(t):
+                    out["events"] += await reminders.missed(ctx, cals, conn, case["id"], t)
             if not await notifications.emit(
                 conn,
                 "deadline_action",
@@ -507,7 +533,7 @@ async def _breached(ctx: ClientContext, now: datetime, out: Counter[str]) -> Non
                     "deadline": deadline_words(sla, breach, workflow.get("schema_version", 1)),
                     # the initiator hears of it by default; not of a `close_case`, which published
                     # releases have
-                    "ended": do == "reject_case" or (do == "outcome" and bool(pressed.kinds)),
+                    "ended": do == "reject_case" or (do == "outcome" and ended),
                 },
                 **where,
             ):
@@ -767,7 +793,7 @@ def _late_words(
     payload = event["payload"] or {}
     step, do = f"{_name(workflow, case, event)} ({case['code']})", payload.get("do", "")
     if do == "notify":
-        return f"Still open: {step}"
+        return f"{'Deadline missed' if payload.get('ended_since') else 'Still open'}: {step}"
     did = LATE.get(do)
     if do == "outcome":
         label = approvals.outcome_label(workflow, event["task_key"] or "", payload.get("outcome"))
@@ -877,12 +903,6 @@ async def _wanted(
         pairs = [(r["to"], r["channel"]) for r in rules if r["on"] == kind]
         if flow.get("notify") is None and payload.get("ended"):  # issue 516
             pairs.append(("initiator", "email"))
-        if (
-            kind == "case_withdrawn"
-            and payload.get("closed")
-            and any(r["on"] == "case_closed" for r in rules)
-        ):
-            pairs = []  # `case_closed` tells it: one notice for one act
     out: dict[tuple[str, str], str] = {}
     actor = str(event["actor"]) if event["actor"] else None
     for to, channel in pairs:
@@ -894,6 +914,9 @@ async def _wanted(
         for uid, email in people:
             if uid != actor:
                 out.setdefault((uid, channel), email)
+    if kind == "case_withdrawn" and payload.get("closed") and out:  # issue 516
+        for told in await _wanted(ctx, {**event, "kind": "case_closed"}, case, flow):
+            out.pop(told, None)  # `case_closed` tells them there: one notice for one act
     if kind in notifications.STEP_MOVED and out:  # issue 500: one notice for one act
         rules = DEFAULTS if flow.get("notify") is None else flow["notify"]
         for uid, channel, on in await _has_it(ctx, payload):
