@@ -749,7 +749,7 @@ class _Check:
                 elif on == "end_stage":
                     why = f"stage '{run.stage}' ends early at step '{t.id}'"
                     run.ends.append((self._ended(here, run.stage, "rejected"), why))
-            sla = t.approval.sla
+            sla = t.approval.sla_of(link)
             if sla is not None and sla.on_breach is not None and sla.on_breach.do == "end_stage":
                 why = f"the approval of step '{t.id}' passes its deadline"
                 run.ends.append((self._ended(here, run.stage, "rejected"), why))

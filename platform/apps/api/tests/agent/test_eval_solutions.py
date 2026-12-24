@@ -838,6 +838,63 @@ SOLUTIONS: dict[str, Calls] = {
         ),
     ],
     # issue 516: a deadline tells two people, then rejects the store
+    # issue 549: one add_stage with two step triggers
+    "80-flow-starts-after-two-steps": [
+        (
+            "apply_batch",
+            {
+                "label": "Added Lease papers and Shopfit",
+                "ops": [
+                    {
+                        "tool": "add_stage",
+                        "args": {
+                            "flow": STORE,
+                            "key": "lease",
+                            "name": "Lease papers",
+                            "department": "legal",
+                            "icon": "scale",
+                            "after": ["site_hunt"],
+                            "tasks": [
+                                step("title_check", "Title check", who("legal", 1)),
+                                step("sign_loi", "Sign LOI", who("legal", 1)),
+                                step("society_noc", "Society NOC", who("legal", 1)),
+                                step("register", "Register the lease", who("legal", 1)),
+                            ],
+                        },
+                    },
+                    {
+                        "tool": "add_stage",
+                        "args": {
+                            "flow": STORE,
+                            "key": "shopfit",
+                            "name": "Shopfit",
+                            "department": "design",
+                            "icon": "hard-hat",
+                            "after": [
+                                {"stage": "lease", "step": "title_check"},
+                                {"stage": "lease", "step": "sign_loi"},
+                            ],
+                            "if_not_met": "skip",
+                            "tasks": [
+                                step("measure", "Measure the site", who("design", 1)),
+                                step("order", "Order equipment", who("design", 1)),
+                                step("kitchen", "Fit the kitchen", who("design", 1)),
+                                step("front", "Fit the front", who("design", 1)),
+                                step("hand_over", "Hand over", who("design", 1)),
+                            ],
+                        },
+                    },
+                    {
+                        "tool": "set_skip_if",
+                        "args": {
+                            "task_id": "title_check",
+                            "condition": rule("drive_thru", "is_true"),
+                        },
+                    },
+                ],
+            },
+        ),
+    ],
     # issue 547: Launch plan starts after any two of the three
     "77-flow-any-two-of-three": [
         (
@@ -901,6 +958,22 @@ SOLUTIONS: dict[str, Calls] = {
                 },
             },
         ),
+    ],
+    # issue 519: each approval step its own deadline; Legal L3 has no level above
+    "81-approvals-own-deadline": [
+        (
+            "set_sla",
+            {
+                "task_id": "qsr_licences",
+                "on": "approval",
+                "approval_step": n,
+                "sla": {"due": due, "escalate": [{"after": "P1D", **to}]},
+            },
+        )
+        for n, due, to in (
+            (1, "P2D", {"to": "next_level"}),
+            (2, "P5D", {"to": "next_level", "top_level_to": "holders_manager"}),
+        )
     ],
 }
 

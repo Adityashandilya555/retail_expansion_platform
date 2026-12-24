@@ -790,6 +790,25 @@ EscalateTo = Annotated[
 ]
 
 
+def _top_level_tag(v: Any) -> str | None:
+    tag = _escalate_tag(v)
+    return tag if tag in ("holders_manager", "DeptLevel", "RolePerformer") else None
+
+
+TopLevelTo = Annotated[
+    Annotated[Literal["holders_manager"], Tag("holders_manager")]
+    | Annotated[DeptLevel, Tag("DeptLevel")]
+    | Annotated[RolePerformer, Tag("RolePerformer")],
+    Discriminator(
+        _top_level_tag,
+        custom_error_type="top_level_to",
+        custom_error_message=(
+            'top_level_to is {role: <key>}, {department, level} or "holders_manager"'
+        ),
+    ),
+]
+
+
 class _SlaTime(_SlaModel):
     """When something of an SLA happens (issue 514): exactly one of `after` and `before`."""
 
@@ -819,6 +838,9 @@ class Escalation(_SlaTime):
     `holders_manager` (issue 256): the reporting manager of whoever holds the task then, added by
     the worker. `performer` (issue 516), with `notify` only: whoever holds the task, else those it
     is offered to."""
+    top_level_to: TopLevelTo | None = None
+    """With `next_level` (issue 519): who it goes to from a step at its department's top level,
+    which has no level above: a role, a level, or the holder's manager. Needed there."""
     action: Literal["add", "reassign", "notify"] = "add"
     """`add`: the target may also do the task. `reassign`: only the target may. `notify` (issue
     516): the target is told, once, and the step stays as it is."""
@@ -982,6 +1004,9 @@ class ApprovalStep(_Model):
     """`all` and `at_least`: how many people decide."""
     k: Annotated[int, Field(ge=1, le=20)] | None = None
     """`at_least`: how many approvals are enough, at most `of`."""
+    sla: Sla | None = None
+    """This step's own deadline settings (issue 519), instead of all of the approval's `sla`; unset:
+    the approval's. An empty one: no deadline."""
 
 
 class RejectTo(_Model):
@@ -1010,8 +1035,12 @@ class Approval(_Model):
     it follows (issue 550): `re_approve` asks for it again; `keep` lets it stand. A repair of the
     whole stage always asks again."""
     sla: Sla | None = None
-    """Applies to every approval step of the chain (#219)."""
+    """Applies to every approval step of the chain (#219) without an `sla` of its own."""
     sets_status: ApprovalStatuses | None = None
+
+    def sla_of(self, step: ApprovalStep) -> Sla | None:
+        """The deadline settings `step` of the chain runs with (issue 519)."""
+        return self.sla if step.sla is None else step.sla
 
 
 class Route(_Model):

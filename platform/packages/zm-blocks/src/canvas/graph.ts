@@ -200,6 +200,14 @@ export function waitsFor(flow: Flow, s: Stage, k: string, waited = s.steps?.[k])
 }
 const enough = (n: number) => (n === 1 ? "any of" : `at least ${n} of`);
 const inSome = (s: Stage, k: string) => (s.some ?? []).filter((g) => g.any.some((t) => t.stages.includes(k)));
+/** A line per trigger of `s` on stage `k` (issue 549), with its words: the step, that some are enough; none for the whole stage. */
+const triggersOn = (flow: Flow, s: Stage, k: string): (string | undefined)[] => {
+  const tasks = steps(flow.stages.find((x) => x.key === k)?.tasks ?? []);
+  const name = (step: string) => tasks.find((t) => t.id === step)?.name ?? step;
+  const some = (s.some ?? []).flatMap((g) => g.any.filter((t) => t.stages.includes(k)).map((t) => `${enough(g.at_least)} ${g.any.length}${t.step ? `: ${name(t.step)}` : ""}`));
+  const all = [...(s.steps?.[k] ?? []).map(name), ...some];
+  return all.length ? all : [undefined];
+};
 /** All `s` starts after, in words: "Finance, at least 2 of (Legal (Sign LOI), Design)". */
 const startsAfter = (flow: Flow, s: Stage) =>
   [
@@ -322,7 +330,7 @@ export type BoxData = {
   linked?: boolean;
   change?: Change;
 };
-export type Link = { id: string; from: string; to: string; label?: string; kind: "next" | "over" | "part" | "flow"; lift?: number; change?: Change; gutter?: number };
+export type Link = { id: string; from: string; to: string; label?: string; kind: "next" | "over" | "part" | "flow"; lift?: number; shift?: number; change?: Change; gutter?: number };
 
 const TILE = 96;
 const WIDE = 232;
@@ -376,14 +384,14 @@ export function layout(wf: Workflow, level: Level, open: Set<string>, changes: D
     return { boxes, links };
   }
 
-  const link = (from: { id: string; label?: string }[], to: { id: string; label?: string }[]) => {
+  const link = (from: { id: string; label?: string; nth?: number; shift?: number }[], to: { id: string; label?: string }[]) => {
     for (const a of from)
       for (const b of to) {
-        const id = `${a.id}>${b.id}`;
+        const id = `${a.id}>${b.id}${a.nth ? `#${a.nth}` : ""}`;
         if (links.some((l) => l.id === id)) continue; // two empty branches lead to the same step
         const gone = [a, b].some((x) => changes.get(x.id) === "removed");
         const label = [a.label, b.label].filter(Boolean).join(", ") || undefined;
-        links.push({ id, from: a.id, to: b.id, label, kind: "next", change: changes.get(b.id) === "added" ? "added" : gone ? "removed" : undefined });
+        links.push({ id, from: a.id, to: b.id, label, kind: "next", ...(a.shift && { shift: a.shift }), change: changes.get(b.id) === "added" ? "added" : gone ? "removed" : undefined });
       }
   };
   /** A sequence of steps from (x, y = its middle): what it drew, how wide and tall it is. */
@@ -526,8 +534,8 @@ export function layout(wf: Workflow, level: Level, open: Set<string>, changes: D
     for (const d of drawn) {
       const before = d.stage.after.map((k) => drawn.find((x) => x.stage.key === k)).filter((x) => !!x);
       link(before.length ? before.flatMap((b) => {
-        const some = inSome(d.stage, b.stage.key).map((g) => `${enough(g.at_least)} ${g.any.length}`).join(", ");
-        return some ? b.tails.map((t) => ({ ...t, label: [t.label, some].filter(Boolean).join(", ") })) : b.tails;
+        const needs = triggersOn(flow, d.stage, b.stage.key);
+        return needs.flatMap((n, i) => b.tails.map((t) => ({ id: t.id, nth: i, shift: (i - (needs.length - 1) / 2) * 34, label: [t.label, n].filter(Boolean).join(", ") || undefined })));
       }) : [{ id: start }], d.heads);
     }
   }

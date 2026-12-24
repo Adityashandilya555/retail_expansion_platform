@@ -359,6 +359,7 @@ LABELS: dict[str, str] = {
     "timeout": "waits at most",
     "timezone": "time zone",
     "title": "title",
+    "top_level_to": "at the top level to",
     "to": "to",
     "type": "type",
     "unique": "unique rules",
@@ -807,7 +808,11 @@ class Words:
         if isinstance(value, m.ApprovalStep):
             many = {"all": f", all {value.of}", "at_least": f", {value.k} of {value.of}"}
             when = f", if {self.say('when', value.when)}" if value.when else ""
-            return self.say("approver", value.approver) + many.get(value.mode, "") + when
+            sla = ""
+            if value.sla is not None:  # issue 519
+                own = self.say("sla", value.sla) if value.sla != m.Sla() else "none"
+                sla = f", its own deadline: {own}"
+            return self.say("approver", value.approver) + many.get(value.mode, "") + when + sla
         if isinstance(value, m.Branch):
             return f"{value.label}, if {self.say('when', value.when)}"
         if isinstance(value, m.Cell):
