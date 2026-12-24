@@ -519,6 +519,47 @@ def test_an_open_stage_warns_once_a_rule_on_the_field_was_passed(
     assert out.already_ran == [*ran, "BD"]
 
 
+class InSubflow(Engine):
+    """The case is in the sub-flow `u`, whose Pay stage was skipped: only its own instance knows."""
+
+    async def history_activities(self, pid: str, kind: str = "callActivity") -> list[dict]:
+        if pid != "pi-1":
+            return []
+        use = {"id": "a1", "activityId": "call_u", "calledProcessInstanceId": "sub-1"}
+        return [use | {"startTime": "2026-10-18T09:00:00.000+0000"}]
+
+    async def history_variables(self, ids: list[str], names: list[str], **_: Any) -> list[dict]:
+        found = {"pi-1": ("case_status", "open"), "sub-1": ("m_pay", "skipped")}
+        return [
+            {"processInstanceId": i, "name": found[i][0], "value": found[i][1]}
+            for i in ids
+            if found[i][0] in names
+        ]
+
+
+def test_a_stage_skipped_inside_a_running_sub_flow_is_warned_about(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Greptile and Codex on #613: it has no call activity and no mark on the case yet."""
+    ctx = world(monkeypatch, engine=InSubflow())
+    flow = {
+        "stages": [
+            {"key": "u", "name": "Payment", "department": "finance", "tasks": []},
+            {"key": "pay", "name": "Pay", "department": "finance", "via": "u"}
+            | {"run_if": RENT, "tasks": []},
+        ]
+    }
+    case = SimpleNamespace(id=uuid.uuid4(), process_instance_id="pi-1")
+
+    async def instances(conn: Any, case: Any) -> list[str]:
+        return ["pi-1"]
+
+    monkeypatch.setattr(corrections.cases, "instances", instances)
+    monkeypatch.setattr(corrections.cases, "uses_of", lambda flow: {"u"})
+    reads = corrections._went_by(ctx, case, flow, {"rent"}, {})  # type: ignore[arg-type]
+    assert asyncio.run(reads) == ["Pay"]
+
+
 def test_a_routing_field_whose_branch_has_not_run_warns_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

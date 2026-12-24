@@ -310,12 +310,19 @@ async def _states(
     async with ctx.db.connect() as conn:
         ids = await cases.instances(conn, case)
     activities = [a for i in ids for a in await ctx.operaton.history_activities(i)]
+    holders = [case.process_instance_id]
     if uses := cases.uses_of(flow):  # a sub-flow's stages run inside its own instance
+        holders += [
+            str(run)
+            for a in activities
+            if str(a.get("activityId", "")).removeprefix("call_") in uses
+            and (run := a.get("calledProcessInstanceId"))
+        ]
         activities = await cases.with_inner_activities(ctx, activities, uses)
     marks = ["case_status", *(f"m_{s['key']}" for s in flow["stages"])]
-    variables = cases._by_instance(
-        await ctx.operaton.history_variables([case.process_instance_id], marks)
-    ).get(case.process_instance_id, {})
+    marked = cases._by_instance(await ctx.operaton.history_variables(holders, marks))
+    # a sub-flow keeps its stages' marks to itself until it returns; what the case says counts most
+    variables = {k: v for i in reversed(holders) for k, v in marked.get(i, {}).items()}
     states = cases.stage_states(flow["stages"], variables, activities)
     runs = {
         str(a.get("activityId", "")).removeprefix("call_"): str(run)
