@@ -2824,6 +2824,22 @@ def test_triggers_of_an_any_met_at_the_same_moment_open_one_stage(rest, deploy) 
             _keys(rest, business_key, ["b1"])
 
 
+def test_a_step_beside_a_choice_with_its_whole_stage(rest, deploy) -> None:
+    """Issue 547: A1, and any one of S1 (A1, then A5) and S2 as a whole."""
+    data = some_of(1, "skip", apart=True)
+    stages = data["flows"][0]["stages"]
+    s1 = stages[0]["tasks"]
+    s1.append({"id": "a5", "name": "A5", "performer": s1[0]["performer"]})
+    b = next(s for s in stages if s["key"] == "b")
+    b["after"] = [{"any": ["s1", "s2"]}, {"stage": "s1", "step": "a1"}]
+    business_key, _ = _tr_case(rest, deploy, data)
+    _approve(rest, business_key, "a1")
+    time.sleep(1)
+    _keys(rest, business_key, ["a2", "a3", "a4", "a5"])
+    _approve(rest, business_key, "a2")
+    _keys(rest, business_key, ["a3", "a4", "a5", "b1"])
+
+
 def test_one_trigger_and_any_of_two_others(rest, deploy) -> None:
     """Issue 547, one level of nesting: all of (A1, any of (A2, A3))."""
     data = some_of(1, "skip")

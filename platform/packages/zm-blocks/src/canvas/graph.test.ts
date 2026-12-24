@@ -228,3 +228,19 @@ it("issue 547: a stage says how many of its triggers are enough, and a change of
   const marks = diff(draft(["legal", "design"]), draft([{ any: ["legal", "design"] }]));
   expect(marks.get("site/fit")).toBe("changed");
 });
+
+it("issue 547: a sub-flow among several triggers is one choice, however many stages it ends with", () => {
+  const stage = (key: string, name: string, after: unknown[] = []) => ({ key, name, department: "ops", after, tasks: [] });
+  const wf = read({
+    schema_version: 9,
+    org: { departments: [{ key: "ops", name: "Operations", levels: [{ n: 1, name: "Executive" }] }] },
+    subflows: { kyc: { name: "KYC", stages: [stage("x", "Identity"), stage("y", "Address")] } },
+    flows: [{ key: "site", name: "Sites", case_label: "Site", start: { performers: [by], form: "" }, stages: [stage("a", "Legal"), { key: "vendor", use: "kyc" }, stage("fit", "Fit-out", [{ any: ["vendor", "a"] }])] }],
+  });
+  const flow = wf.flows[0];
+  const fit = flow?.stages.at(-1);
+  if (!flow || !fit) throw new Error("no stage");
+  expect(fit.after).toEqual(["x", "y", "a"]);
+  expect(describeStage(wf, flow, fit).find(([k]) => k === "Starts after")?.[1]).toBe("any of (Identity and Address, Legal)");
+  expect(layout(wf, "stages", new Set(), new Map()).links.map((l) => l.label).filter((l) => l?.includes("any of"))).toEqual(["any of 2", "any of 2", "any of 2"]);
+});

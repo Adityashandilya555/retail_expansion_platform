@@ -562,9 +562,24 @@ def test_a_stage_waiting_for_one_step_draws_an_arrow_named_for_it() -> None:
     [_, some] = ui.ui_stages(workflow, workflow["flows"][0])
     assert (some.after, some.milestones) == (["legal", "bd"], {"legal": "Sign LOI"})
     assert [g.model_dump() for g in some.any_of or []] == [
-        {"at_least": 1, "any": [{"stage": "bd", "step": None},
-                                {"stage": "legal", "step": "Title check"}]}
+        {"at_least": 1, "any": [{"stages": ["bd"], "step": None},
+                                {"stages": ["legal"], "step": "Title check"}]}
     ]  # fmt: skip
+
+
+def test_a_sub_flow_among_several_is_one_choice() -> None:
+    """Issue 547: its last stages count together, not one by one."""
+
+    def stage(key: str, *after: Any) -> dict[str, Any]:
+        return {"key": key, "name": key, "department": "bd", "after": list(after)}
+
+    kyc = {"name": "KYC", "stages": [stage("x"), stage("y")]}
+    fit = stage("fit", {"any": ["vendor", "a"]})
+    flow = {"key": "f", "stages": [stage("a"), {"use": "kyc", "key": "vendor"}, fit]}
+    drawn = ui.ui_stages({"subflows": {"kyc": kyc}, "flows": [flow]}, flow)[-1]
+    assert drawn.after == ["x", "y", "a"]
+    [some] = drawn.any_of or []
+    assert (some.at_least, [t.stages for t in some.any]) == (1, [["x", "y"], ["a"]])
 
 
 async def nobody(_conn: object, uid: uuid.UUID, me: tasks.Person) -> archives.Actor:

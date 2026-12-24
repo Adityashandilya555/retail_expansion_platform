@@ -234,6 +234,18 @@ def test_a_stage_that_needs_only_some_of_its_triggers_says_so() -> None:
     assert "It starts when 'A1' is done or 'A2' is done" in asked(doc)["step_b1"].default
 
 
+def test_a_step_and_a_choice_with_its_whole_stage_are_told_apart() -> None:
+    """Issue 547: A1 is needed for sure; the whole of its stage is one of two."""
+    doc = four_and_five()
+    stages = doc["flows"][0]["stages"]
+    del stages[3:]
+    stages[1] |= {"after": [{"any": ["legal", "b2"]}, {"stage": "legal", "step": "a1"}]}
+    stages[1]["if_not_met"] = "skip"
+    assert validate(doc) == []
+    said = asked(doc)["step_b1"].default
+    assert "If 'A1' is skipped, once 'Legal' ends 'B1' is skipped" in said
+
+
 def one_stage(*steps: dict[str, Any], **more: Any) -> dict[str, Any]:
     doc = four_and_five() | more
     doc["flows"][0]["stages"] = [stage("one", [], *steps)]

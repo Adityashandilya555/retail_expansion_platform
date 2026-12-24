@@ -401,11 +401,12 @@ def fill_graph(
     that stage itself counts. Its fields reach the case only when it ends, after the milestone.
     A stage of an `any` (issue 547) may have finished, or not: what it fills may be there.
     Without milestones: `order` itself."""
-    steps = {
-        s.key: {a.stage for a in after_triggers(s.after) if isinstance(a, StepRef)} & set(order)
-        for s in stages
-        if isinstance(s, Stage)
-    }
+    steps = {}
+    for s in stages:
+        if isinstance(s, Stage):
+            each = after_triggers(s.after)
+            whole = {after_key(a) for a in each if not isinstance(a, StepRef)}
+            steps[s.key] = {after_key(a) for a in each} & set(order) - whole
     graph = {k: set(v) - steps.get(k, set()) for k, v in order.items()}
     changed = any(steps.values())
     while changed:  # a fixed point: a milestone's stage may wait on a milestone too
@@ -1642,10 +1643,16 @@ def semantic_errors(
             err(join(path, "map"), f"map the required start fields of '{sc.flow}': {missing}")
 
     def check_step_ref(
-        stage: Stage, a: StepRef, at: str, own: Mapping[int, Stage], flow: Flow | Subflow
+        stage: Stage,
+        a: StepRef,
+        beside: Iterable[Trigger],
+        at: str,
+        own: Mapping[int, Stage],
+        flow: Flow | Subflow,
     ) -> None:
         """#409: a milestone names a task of another of the flow's own stages, and one of its
-        outcomes that goes the normal way on (the marker sits on that way)."""
+        outcomes that goes the normal way on (the marker sits on that way). `beside`: what is
+        always waited for with it, and the rest of its `any`."""
         if not isinstance(flow, Flow):
             err(at, "a sub-flow's stages wait for whole stages: name the stage, not a step")
             return
@@ -1654,10 +1661,8 @@ def semantic_errors(
             err(join(at, "stage"), "a stage can't wait for a step of its own")
         elif target is None:
             err(join(at, "stage"), f"'{a.stage}' is not one of the flow's own stages")
-        elif a.stage in {
-            after_key(x) for x in after_triggers(stage.after) if not isinstance(x, StepRef)
-        }:
-            err(at, f"stage '{a.stage}' is in `after` already: it waits for all of it")
+        elif a.stage in {after_key(x) for x in beside if not isinstance(x, StepRef)}:
+            err(at, f"stage '{a.stage}' is in `after` already: name the stage or its step")
         else:
             root = Place(())
             task = next(
@@ -1972,7 +1977,10 @@ def semantic_errors(
                 err(join(sp, "department"), f"unknown department '{stage.department}'")
             for at, a in after_places(stage.after):
                 if isinstance(a, StepRef):
-                    check_step_ref(stage, a, join(sp, "after", *at), dict(own), flow)
+                    group = stage.after[at[0]]
+                    beside = [x for x in stage.after if not isinstance(x, AnyTrigger)]
+                    beside += group.any if isinstance(group, AnyTrigger) else []
+                    check_step_ref(stage, a, beside, join(sp, "after", *at), dict(own), flow)
             check_after(stage, sp, keys, label, status_keys)
             if stage.sets_status is not None:
                 check_status(stage.sets_status.start, status_keys, join(sp, "sets_status.start"))

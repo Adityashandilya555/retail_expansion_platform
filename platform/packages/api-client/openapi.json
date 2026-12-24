@@ -14748,9 +14748,12 @@
       },
       "UiTrigger": {
         "properties": {
-          "stage": {
-            "title": "Stage",
-            "type": "string"
+          "stages": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Stages",
+            "type": "array"
           },
           "step": {
             "anyOf": [
@@ -14765,7 +14768,7 @@
           }
         },
         "required": [
-          "stage"
+          "stages"
         ],
         "title": "UiTrigger",
         "type": "object"

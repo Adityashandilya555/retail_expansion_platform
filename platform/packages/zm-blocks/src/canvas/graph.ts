@@ -30,14 +30,15 @@ export type Stage = { key: string; name: string; short?: string; icon?: string; 
 /** `needs` (issue 546) `ended`: also met once that stage is over, however it went. */
 type Trigger = string | { stage: string; step?: string; outcome?: string | null; needs?: "success" | "ended" };
 type After = (Trigger | { any: Trigger[]; at_least?: number })[];
-type Some = { at_least: number; any: { stage: string; step?: string }[] };
+/** `stages`: one, or a sub-flow's last ones, all of them needed. */
+type Some = { at_least: number; any: { stages: string[]; step?: string }[] };
 const isAny = (a: After[number]): a is { any: Trigger[]; at_least?: number } => typeof a !== "string" && "any" in a;
 const place = (a: Trigger) => (typeof a === "string" ? { stage: a } : { stage: a.stage, ...(a.step ? { step: a.step } : {}) });
 /** What a stage's `after` says, as the canvas reads it. */
 function waitedFor(after: After): Pick<Stage, "after" | "steps" | "some"> {
   const steps: Record<string, string[]> = {};
   for (const a of after) if (typeof a !== "string" && !isAny(a) && a.step) (steps[a.stage] ??= []).push(a.step);
-  const some = after.filter(isAny).map((a) => ({ at_least: a.at_least ?? 1, any: a.any.map(place) }));
+  const some = after.filter(isAny).map((a) => ({ at_least: a.at_least ?? 1, any: a.any.map(place).map(({ stage, ...t }) => ({ stages: [stage], ...t })) }));
   const all = after.flatMap((a) => (isAny(a) ? a.any : [a])).map((a) => place(a).stage);
   return { after: [...new Set(all)], ...(Object.keys(steps).length ? { steps } : {}), ...(some.length ? { some } : {}) };
 }
@@ -88,7 +89,7 @@ export function read(doc: Record<string, unknown>): Workflow {
       return { ...f, start: { performers: f.start?.performers ?? [], form: f.start?.form ?? "" }, stages: stages.map((s) => ({
         ...s,
         after: s.after.flatMap((k) => last.get(k) ?? [k]),
-        ...(s.some && { some: s.some.map((g) => ({ ...g, any: g.any.flatMap((t) => last.get(t.stage)?.map((stage) => ({ stage })) ?? [t]) })) }),
+        ...(s.some && { some: s.some.map((g) => ({ ...g, any: g.any.map((t) => ({ ...t, stages: t.stages.flatMap((k) => last.get(k) ?? [k]) })) })) }),
       })) };
     }),
   };
@@ -193,17 +194,17 @@ export function describeStep(wf: Workflow, flow: Flow, s: Step): Row[] {
 /** What `s` waits for in stage `k`: its name, and for a milestone (issue 409) its steps, e.g. "Legal (Sign LOI)". */
 export function waitsFor(flow: Flow, s: Stage, k: string, waited = s.steps?.[k]): string {
   const other = flow.stages.find((x) => x.key === k);
-  if (waited === undefined) return other?.name ?? k;
+  if (!waited?.length) return other?.name ?? k;
   const name = (step: string) => (other && steps(other.tasks).find((t) => t.id === step)?.name) ?? step;
   return `${other?.name ?? k} (${waited.map(name).join(", ")})`;
 }
 const enough = (n: number) => (n === 1 ? "any of" : `at least ${n} of`);
-const inSome = (s: Stage, k: string) => (s.some ?? []).filter((g) => g.any.some((t) => t.stage === k));
+const inSome = (s: Stage, k: string) => (s.some ?? []).filter((g) => g.any.some((t) => t.stages.includes(k)));
 /** All `s` starts after, in words: "Finance, at least 2 of (Legal (Sign LOI), Design)". */
 const startsAfter = (flow: Flow, s: Stage) =>
   [
     ...s.after.filter((k) => s.steps?.[k] || !inSome(s, k).length).map((k) => waitsFor(flow, s, k)),
-    ...(s.some ?? []).map((g) => `${enough(g.at_least)} (${g.any.map((t) => waitsFor(flow, s, t.stage, t.step ? [t.step] : undefined)).join(", ")})`),
+    ...(s.some ?? []).map((g) => `${enough(g.at_least)} (${g.any.map((t) => t.stages.map((k) => waitsFor(flow, s, k, t.step ? [t.step] : [])).join(" and ")).join(", ")})`),
   ].join(", ");
 const NOT_MET = { skip: "It is skipped", start: "It starts anyway", wait: "It waits until someone starts it" };
 const notMet = (how: IfNotMet) => (typeof how === "string" ? NOT_MET[how] : `The case is rejected: ${how.reason}`);

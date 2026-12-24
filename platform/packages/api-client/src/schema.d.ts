@@ -10722,8 +10722,8 @@ export interface components {
         };
         /** UiTrigger */
         UiTrigger: {
-            /** Stage */
-            stage: string;
+            /** Stages */
+            stages: string[];
             /** Step */
             step?: string | null;
         };

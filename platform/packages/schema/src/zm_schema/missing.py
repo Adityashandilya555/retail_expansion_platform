@@ -12,7 +12,7 @@ what it says it fills."""
 from __future__ import annotations
 
 import itertools
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from functools import cached_property, lru_cache
@@ -59,6 +59,7 @@ from zm_schema.models import (
     after_keys,
     after_words,
 )
+from zm_schema.reach import fallible
 from zm_schema.semantics import Place, ancestors, stage_items, stage_tasks
 
 MAY_BE_EMPTY = ", which may be empty"
@@ -286,6 +287,10 @@ class _Check:
         self.asked = _asked(doc.model_dump(by_alias=True, exclude_none=True))
         self._pairs: dict[tuple[Fact, Fact], bool] = {}
         self._facts: dict[tuple[int, bool], list[Fact]] = {}
+
+    @cached_property
+    def fails(self) -> Callable[[Stage | SubflowUse, Trigger], bool]:
+        return fallible(self.doc)
 
     # ── rules ──
 
@@ -790,7 +795,7 @@ class _Check:
                 loud = frozenset[str]().union(*(changes[x] for x in beside))
                 after = [x for x in beside if x not in before[k]]
                 # a milestone's stage (#409) goes on: only what it started from is there
-                ends = self._ends(s, came, out, out)
+                ends = self._ends(s, came, out, won, failed=True)
                 here = _together(ends) if ends else start
                 stir = frozenset[str]().union(*(changes[x] for x in after))
                 unmet = here.forget(stir)
@@ -822,20 +827,25 @@ class _Check:
         came: Mapping[str, State],
         out: Mapping[str, State],
         won: Mapping[str, State],
+        *,
+        failed: bool = False,
     ) -> list[State]:
-        """The case at each entry of `s`'s `after`: once it is met, or with `out` as `won`, also
-        once it can't be. An `any` (issue 547) is met by whichever triggers are enough: only what
-        each such way fills is there."""
+        """The case at each entry of `s`'s `after`: once it is met; `failed`: also once it can't
+        be. An `any` (issue 547) is met by whichever triggers are enough, and out of reach once too
+        many of those that can fail did: only what each such way fills is there."""
         found = []
         for a in s.after:
             if not isinstance(a, AnyTrigger):
                 if after_key(a) in out:
-                    found.append(self._met(a, came, out, won))
+                    found.append(self._met(a, came, out, out if failed else won))
                 continue
-            each = [(after_words(x), self._met(x, came, out, won))
-                    for x in a.any if after_key(x) in out]  # fmt: skip
-            few = {a.at_least} if won is not out else {a.at_least, len(a.any) - a.at_least + 1}
-            ways = [w for n in sorted(few) for w in itertools.combinations(each, n)]
+            known = [x for x in a.any if after_key(x) in out]
+            each = [(after_words(x), self._met(x, came, out, won)) for x in known]
+            ways = list(itertools.combinations(each, a.at_least))
+            if failed:
+                lost = [(after_words(x), self._met(x, came, out, out))
+                        for x in known if self.fails(s, x)]  # fmt: skip
+                ways += itertools.combinations(lost, len(a.any) - a.at_least + 1)
             if ways:
                 found.append(_either([
                     (_together([st for _, st in w]),

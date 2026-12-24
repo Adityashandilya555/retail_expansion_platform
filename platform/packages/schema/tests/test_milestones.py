@@ -283,7 +283,7 @@ def test_a_stage_may_start_after_some_of_several() -> None:
         ([{"any": ["design", {"stage": "legal", "step": "no"}]}], "after[0].any[1].step", "'no'"),
         ([{"any": ["design", "design"]}], "after[0].any[1]", "already"),
         (["design", {"any": [STEP, "design"]}], "after[1].any[1]", "already"),
-        (["legal", {"any": [STEP, "design"]}], "after[1].any[0]", "waits for all of it"),
+        (["legal", {"any": [STEP, "design"]}], "after[1].any[0]", "'legal' is in `after` already"),
         ([{"any": ["design", "fitout"]}], "", "fitout"),  # itself: a cycle
     ],
 )
@@ -335,3 +335,18 @@ def test_what_is_over_once_enough_of_several_are_met() -> None:
     # `all` may also start or go on once one of b and c failed: only what both have behind them
     ended = {k: ancestors_ended(stages, k, ()) for k in ("one", "two", "all")}
     assert ended == {"one": {"a"}, "two": {"a"}, "all": {"a", "d"}}
+
+
+def test_a_step_may_be_needed_beside_a_choice_of_whole_stages() -> None:
+    """Issue 547: Sign LOI, and any one of Legal and Design as a whole."""
+    doc = with_design(draft())
+    fit = doc["flows"][0]["stages"][3]
+    legal = {"any": ["legal", "design"]}
+    for after in ([legal, STEP], [STEP, legal], [legal, {"any": [STEP, "bd"]}]):
+        fit["after"] = after
+        assert errors(doc) == [], after
+    fit["tasks"][0]["show"] = ["loi_no"]  # Legal may be over: it may be there
+    assert errors(doc) == []
+    for after in ([{"any": ["legal", STEP]}], ["legal", {"any": [STEP, "design"]}]):
+        fit["after"] = after
+        assert any("'legal' is in `after` already" in e for e in errors(doc)), after

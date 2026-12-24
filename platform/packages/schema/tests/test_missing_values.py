@@ -573,3 +573,29 @@ def test_after_some_of_several_only_what_every_way_in_filled_is_there(
     last = {"tasks": [step("last", performer=OWNER)],
             "after": [{"any": ["s1", "s2", "s3"], "at_least": at_least}]}  # fmt: skip
     assert len(errors(build([step("first")], *some, last))) == warned
+
+
+@pytest.mark.parametrize("unmet", ["skip", "start", "wait"])
+@pytest.mark.parametrize(
+    ("at_least", "skipped", "warned"),
+    [
+        (3, None, 0),  # none can fail: all three are always waited for
+        (3, "s2", 1),  # s2 skipped answers it before s1 filled it
+        (3, "s1", 1),
+        (2, "s2", 1),  # met by s2 and s3
+    ],
+)
+def test_only_a_trigger_that_can_fail_starts_a_stage_without_the_others(
+    unmet: str, at_least: int, skipped: str | None, warned: int
+) -> None:
+    """Issue 547. `skip` starts it on success only."""
+    some = [
+        {"tasks": [step(f"p{i}", "owner" if i == 1 else "note")], "after": ["s0"]}
+        | ({"run_if": SKIP} if skipped == f"s{i}" else {})
+        for i in (1, 2, 3)
+    ]
+    last = {"tasks": [step("last", performer=OWNER)], "if_not_met": unmet,
+            "after": [{"any": ["s1", "s2", "s3"], "at_least": at_least}]}  # fmt: skip
+    if unmet == "skip" and at_least == 3:
+        warned = 0
+    assert len(errors(build([step("first")], *some, last))) == warned

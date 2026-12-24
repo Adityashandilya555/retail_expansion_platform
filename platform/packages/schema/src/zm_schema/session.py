@@ -536,7 +536,8 @@ class _Around:
         fails = starts
         among, entry = next(
             ((e, a) for e in stage.after for a in after_triggers([e])
-             if after_key(a) == b.stage.key),
+             if after_key(a) == b.stage.key and isinstance(a, StepRef) == b.alone
+             and (not isinstance(a, StepRef) or a.step == b.step.id)),
             (None, None),
         )  # fmt: skip
         if b.stage is not stage and (isinstance(entry, str) or (entry and entry.needs != "ended")):

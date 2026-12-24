@@ -84,9 +84,9 @@ test("issue 547: a stage that needs only some of the ones before it says how man
   const [flow] = sampleUi.flows;
   if (!flow) throw new Error("no flow");
   const stage = (key: string, name: string) => ({ key, name, department: "bd", after: [] as string[] });
-  const fit = { ...stage("d", "Fit-out"), after: ["a", "b", "c"], any_of: [{ at_least: 2, any: [{ stage: "a", step: "Sign LOI" }, { stage: "b" }, { stage: "c" }] }] };
+  const fit = { ...stage("d", "Fit-out"), after: ["a", "b", "c"], any_of: [{ at_least: 2, any: [{ stages: ["a"], step: "Sign LOI" }, { stages: ["b", "c"] }] }] };
   const ui = { ...sampleUi, flows: [{ ...flow, stages: [stage("a", "Legal"), stage("b", "Design"), stage("c", "Tax"), fit] }] };
   drawPage(home, { path: "/app/home", ui, routes: { "GET /app/cases": () => sampleCases } });
   await screen.findAllByText("0 open", { exact: false });
-  expect((await stages()).at(-1)).toBe("Fit-out, after at least 2 of (Legal's Sign LOI, Design, Tax): 0 open");
+  expect((await stages()).at(-1)).toBe("Fit-out, after at least 2 of (Legal's Sign LOI, Design and Tax): 0 open");
 });

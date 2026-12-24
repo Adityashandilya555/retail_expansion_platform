@@ -113,6 +113,23 @@ def failing(wf: WorkflowV1) -> Iterator[tuple[str, Stage | SubflowUse, Trigger |
                         yield join(at, si, "after", ai), s, a
 
 
+def fallible(wf: WorkflowV1) -> Callable[[Stage | SubflowUse, Trigger], bool]:
+    """Whether a trigger of an entry can fail for good; for a document that may have errors, where
+    one that can't be read may."""
+    try:
+        reach = _Reach(wf)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return lambda _entry, _a: True
+
+    def fails(entry: Stage | SubflowUse, a: Trigger) -> bool:
+        try:
+            return reach.fails(entry, a)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+            return True
+
+    return fails
+
+
 # --- a stage's steps as a graph -------------------------------------------------------------------
 
 
@@ -937,14 +954,13 @@ def ancestors_ended(
     start rule may start early (#394) has none. Of an `any` (issue 547) only what is behind so
     many of its triggers that no way in (enough of them met, or too few left) goes without it."""
     known: dict[str, set[str]] = {}
+    seen: set[str] = set()
 
     def of(k: str) -> set[str]:
-        if k not in own or k in early:
-            return set()
-        if k not in known:
-            known[k] = set()  # while it is worked out (a cycle in a broken draft)
+        if k in own and k not in early and k not in seen:
+            seen.add(k)
             known[k] = set().union(*map(behind, own[k].after))
-        return known[k]
+        return known.get(k, set())  # none yet: it is being worked out (a cycle in a broken draft)
 
     def behind(a: Trigger | AnyTrigger) -> set[str]:
         if isinstance(a, AnyTrigger):

@@ -47,9 +47,10 @@ class UiRelease(BaseModel):
 
 
 class UiTrigger(BaseModel):
-    stage: str
+    stages: list[str]
+    """The stage; for a sub-flow its last ones, all of them needed."""
     step: str | None = None
-    """The one step of it that is waited for, by name; null: the whole stage."""
+    """The one step of the stage that is waited for, by name; null: all of it."""
 
 
 class UiAnyTrigger(BaseModel):
@@ -273,13 +274,12 @@ def ui_stages(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[UiSt
                         at_least=n,
                         any=[
                             UiTrigger(
-                                stage=k,
+                                stages=(
+                                    exits(after_key(x)) if after_key(x) in uses else [after_key(x)]
+                                ),
                                 step=names.get(x["step"], x["step"]) if after_step(x) else None,
                             )
                             for x in of
-                            for k in (
-                                exits(after_key(x)) if after_key(x) in uses else [after_key(x)]
-                            )
                         ],
                     )
                     for of, n in some

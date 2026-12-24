@@ -52,7 +52,7 @@ const arrow = (s: Flow["stages"][number], a: string) =>
   [
     s.milestones?.[a],
     ...(s.any_of ?? []).flatMap((g) => {
-      const mine = g.any.filter((t) => t.stage === a);
+      const mine = g.any.filter((t) => t.stages.includes(a));
       const steps = mine.flatMap((t) => (t.step ? [t.step] : []));
       return mine.length ? [`${enough(g.at_least)} ${g.any.length}${steps.length ? `: ${steps.join(", ")}` : ""}`] : [];
     }),
@@ -180,8 +180,8 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
             };
             const some = s.any_of ?? [];
             const before = [
-              ...s.after.filter((a) => s.milestones?.[a] || !some.some((g) => g.any.some((t) => t.stage === a))).map((a) => named(a, s.milestones?.[a])),
-              ...some.map((g) => `${enough(g.at_least)} (${g.any.map((t) => named(t.stage, t.step)).join(", ")})`),
+              ...s.after.filter((a) => s.milestones?.[a] || !some.some((g) => g.any.some((t) => t.stages.includes(a)))).map((a) => named(a, s.milestones?.[a])),
+              ...some.map((g) => `${enough(g.at_least)} (${g.any.map((t) => t.stages.map((k) => named(k, t.step)).join(" and ")).join(", ")})`),
             ];
             return (
               <li key={s.key}>
