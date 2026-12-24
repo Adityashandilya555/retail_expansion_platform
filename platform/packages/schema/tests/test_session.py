@@ -219,6 +219,33 @@ def test_a_stage_says_what_a_failed_trigger_does(if_not_met: Any, says: str) -> 
     assert "skipped, 'B1' starts anyway once 'Legal' ends" in asked(doc)["step_b1"].default
 
 
+def test_a_stage_that_needs_only_some_of_its_triggers_says_so() -> None:
+    """Issue 547."""
+    doc = four_and_five()
+    del doc["flows"][0]["stages"][2:]
+    b1 = doc["flows"][0]["stages"][1]
+    steps = [{"stage": "legal", "step": f"a{n}"} for n in (1, 2, 3)]
+    b1 |= {"after": [{"any": steps, "at_least": 2}], "if_not_met": "skip"}
+    assert validate(doc) == []
+    said = asked(doc)["step_b1"].default
+    assert "starts when at least 2 of these hold: 'A1' is done, 'A2' is done, 'A3' is done" in said
+    assert "the others can still start 'B1', and once too few are left 'B1' is skipped" in said
+    b1["after"] = [{"any": steps[:2]}]
+    assert "It starts when 'A1' is done or 'A2' is done" in asked(doc)["step_b1"].default
+
+
+def test_a_step_and_a_choice_with_its_whole_stage_are_told_apart() -> None:
+    """Issue 547: A1 is needed for sure; the whole of its stage is one of two."""
+    doc = four_and_five()
+    stages = doc["flows"][0]["stages"]
+    del stages[3:]
+    stages[1] |= {"after": [{"any": ["legal", "b2"]}, {"stage": "legal", "step": "a1"}]}
+    stages[1]["if_not_met"] = "skip"
+    assert validate(doc) == []
+    said = asked(doc)["step_b1"].default
+    assert "If 'A1' is skipped, once 'Legal' ends 'B1' is skipped" in said
+
+
 def one_stage(*steps: dict[str, Any], **more: Any) -> dict[str, Any]:
     doc = four_and_five() | more
     doc["flows"][0]["stages"] = [stage("one", [], *steps)]

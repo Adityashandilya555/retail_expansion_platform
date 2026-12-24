@@ -716,15 +716,17 @@ export interface Stage {
   /**
    * What must happen first, all of it. A stage key: that stage of the same flow completed
    * (`{stage, needs: ended}`: it is over, however it went). A `StepRef` (#409) waits only for one
-   * step of that stage.
+   * step of that stage. An `AnyTrigger` (issue 547) takes some of several: the stage starts once
+   * enough of them are met, and only once; the others go on.
    */
-  after?: (string | StageRef | StepRef)[];
+  after?: (string | StageRef | StepRef | AnyTrigger)[];
   /**
    * What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was
    * skipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is
-   * over or its trigger met; the stages after it follow their own triggers. `start`: it starts
-   * anyway. `wait`: it waits, on Needs attention, until someone starts it or the trigger is met
-   * after all. `{reason, sets_status}`: the case is rejected. Required when a trigger can fail.
+   * over or its trigger met (an `any`: as soon as it is met, or too few of it are left); the stages
+   * after it follow their own triggers. `start`: it starts anyway. `wait`: it waits, on Needs
+   * attention, until someone starts it or the trigger is met after all. `{reason, sets_status}`: the
+   * case is rejected. Required when a trigger can fail.
    * A `run_if` that doesn't hold once the triggers are met counts as not met too (issue 483); only
    * with `start` it skips the stage, as without an `if_not_met`.
    */
@@ -800,6 +802,84 @@ export interface StepRef {
    * rejected step holds nothing up.
    */
   needs?: "success" | "ended";
+}
+/**
+ * Several triggers in an `after`, of which some are enough (issue 547): `{any: [a, b]}`, any
+ * one of them; `{any: [a, b, c], at_least: 2}`, two of them, whichever.
+ */
+export interface AnyTrigger {
+  /**
+   * @minItems 1
+   * @maxItems 10
+   */
+  any:
+    | [string | StageRef | StepRef]
+    | [string | StageRef | StepRef, string | StageRef | StepRef]
+    | [string | StageRef | StepRef, string | StageRef | StepRef, string | StageRef | StepRef]
+    | [
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef
+      ]
+    | [
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef
+      ]
+    | [
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef
+      ]
+    | [
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef
+      ]
+    | [
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef
+      ]
+    | [
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef
+      ]
+    | [
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef,
+        string | StageRef | StepRef
+      ];
+  at_least?: number;
 }
 /**
  * Reject the case when a trigger can no longer be met (issue 546).
@@ -1512,9 +1592,10 @@ export interface SubflowUse {
    */
   key: string;
   /**
-   * The stages of the flow that must complete before the sub-flow starts; as a stage's.
+   * The stages of the flow that must complete before the sub-flow starts; as a stage's, but
+   * whole stages only.
    */
-  after?: (string | StageRef)[];
+  after?: (string | StageRef | AnyTrigger)[];
   /**
    * As a stage's.
    */

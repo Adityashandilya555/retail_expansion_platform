@@ -45,6 +45,21 @@ export function layout(flow: Flow): Map<string, { x: number; y: number }> {
   return out;
 }
 
+/** Some of several are enough (issue 547): "any of", "at least 2 of". */
+const enough = (n: number) => (n === 1 ? "any of" : `at least ${n} of`);
+/** What the arrow from stage `a` says: the steps of it that are waited for, or that not all of these are needed. */
+const arrow = (s: Flow["stages"][number], a: string) =>
+  [
+    s.milestones?.[a],
+    ...(s.any_of ?? []).flatMap((g) => {
+      const mine = g.any.filter((t) => t.stages.includes(a));
+      const steps = mine.flatMap((t) => (t.step ? [t.step] : []));
+      return mine.length ? [`${enough(g.at_least)} ${g.any.length}${steps.length ? `: ${steps.join(", ")}` : ""}`] : [];
+    }),
+  ]
+    .filter(Boolean)
+    .join("; ") || undefined;
+
 const WORDS: Record<State, string> = { done: "Done", open: "In progress", queued: "Not started", closed: "Closed", skipped: "Skipped", rejected: "Rejected" };
 // Mantine's own tokens: no colour of ours outside theme.ts; the word carries the meaning, the colour only repeats it
 const TINT: Record<State, string> = {
@@ -125,7 +140,7 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
   // an arrowhead on each: which stage waits for which
   const edges: Edge[] = flow.stages.flatMap((s) =>
     // a milestone (issue 409): the arrow names the one step this stage waits for
-    s.after.map((a) => ({ id: `${a}->${s.key}`, source: a, target: s.key, markerEnd: { type: MarkerType.ArrowClosed }, label: s.milestones?.[a] })),
+    s.after.map((a) => ({ id: `${a}->${s.key}`, source: a, target: s.key, markerEnd: { type: MarkerType.ArrowClosed }, label: arrow(s, a) })),
   );
   const columns = Math.max(...[...positions.values()].map((p) => p.x)) / (WIDTH + GAP_X) + 1;
   const height = Math.max(...[...positions.values()].map((p) => p.y)) + HEIGHT + 40;
@@ -159,11 +174,15 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
       <VisuallyHidden>
         <ol aria-label={`${flow.name} stages`}>
           {flow.stages.map((s) => {
-            const before = s.after.map((a) => {
+            const named = (a: string, step?: string | null) => {
               const name = flow.stages.find((x) => x.key === a)?.name ?? a;
-              const step = s.milestones?.[a];
               return step ? `${name}'s ${step}` : name;
-            });
+            };
+            const some = s.any_of ?? [];
+            const before = [
+              ...s.after.filter((a) => s.milestones?.[a] || !some.some((g) => g.any.some((t) => t.stages.includes(a)))).map((a) => named(a, s.milestones?.[a])),
+              ...some.map((g) => `${enough(g.at_least)} (${g.any.map((t) => t.stages.map((k) => named(k, t.step)).join(" and ")).join(", ")})`),
+            ];
             return (
               <li key={s.key}>
                 {s.via_name && `${s.via_name}: `}

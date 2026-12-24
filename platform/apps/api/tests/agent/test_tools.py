@@ -400,6 +400,32 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ["nso", {"stage": "project", "step": "prj_accept"}],
     ),
     (
+        "set_after",  # issue 547: any one of two, and two of three
+        {
+            "flow": "store_launch",
+            "stage": "launch",
+            "after": [
+                "nso",
+                {
+                    "any": ["pe_budget", {"stage": "project", "step": "prj_accept"}],
+                    "at_least": 1,
+                },
+            ],
+        },
+        lambda d: stage(d, "launch")["after"],
+        ["nso", {"any": ["pe_budget", {"stage": "project", "step": "prj_accept"}]}],
+    ),
+    (
+        "set_after",
+        {
+            "flow": "store_launch",
+            "stage": "launch",
+            "after": [{"any": ["nso", "project", "pe_budget"], "at_least": 2}],
+        },
+        lambda d: stage(d, "launch")["after"],
+        [{"any": ["nso", "project", "pe_budget"], "at_least": 2}],
+    ),
+    (
         "add_watch",
         {
             "flow": "store_launch",
@@ -6302,6 +6328,46 @@ def test_naming_who_deletes_needs_the_owners_word_and_a_client_never_does() -> N
         tool.edit(doc, tool.args.model_validate(nobody))
     assert tool.edit(doc, tool.args.model_validate({**args, "delete": None})) == []
     assert "set_junk" not in flow_requests.TOOLS
+
+
+@pytest.mark.parametrize(
+    ("before", "own", "after", "kept", "dropped"),
+    [
+        ("ABA", 3, "CABA", 4, False),
+        ("ABA", 3, "BA", 2, False),
+        ("ABA", 1, "BA", None, True),  # never moves to the A that stays
+        ("AB", 2, "CAB", 3, False),
+        ("AB", 1, "ABA", 1, False),
+        ("AB", 1, "BA", 2, False),
+        ("ABA", 1, "AB", 1, False),
+        ("ABA", 1, "A", None, True),  # either A may be the one that stays
+        ("ABA", 1, "B", None, False),  # their approver went, as asked
+    ],
+)
+def test_a_new_chain_keeps_an_approvers_own_deadline_or_says_so(
+    held: SimpleNamespace, before: str, own: int, after: str, kept: int | None, dropped: bool
+) -> None:
+    """Issue 519: a repeated approver is not matched by the place in the chain."""
+    link = {"mode": "one", "of": 1, "k": 1, "approver": None, "when": None}
+    who = {
+        "A": {**link, "department": "bd", "level": 1},
+        "B": {**link, "department": "bd", "level": 2},
+        "C": {**link, "department": "legal", "level": 1},
+    }
+
+    def chain(names: str) -> Doc:
+        steps = [who[n] for n in names]
+        return {**ARGS["set_approval_chain"], "task_id": "fc_send", "chain": steps}
+
+    assert call(held, "set_approval_chain", chain(before))["ok"]
+    late = {"task_id": "fc_send", "on": "approval", "approval_step": own, "sla": {"due": "P9D"}}
+    assert call(held, "set_sla", {**ARGS["set_sla"], **late})["ok"]
+    done = call(held, "set_approval_chain", chain(after))
+    assert done["ok"], done
+    steps = task(held.doc, "fc_send")["approval"]["chain"]
+    has = [i for i, s in enumerate(steps, 1) if s.get("sla")]
+    assert has == ([] if kept is None else [kept])
+    assert (f"dropped the own deadline of approval {own} (" in done["summary"]) is dropped, done
 
 
 def test_set_sla_gives_one_approval_step_its_own(held: SimpleNamespace) -> None:

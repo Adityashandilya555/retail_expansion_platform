@@ -542,3 +542,16 @@ def test_a_stage_that_waits_as_it_should_is_not_listed(
 ) -> None:
     c = waiting(monkeypatch, marks=marks, version=version)
     assert asyncio.run(attention.waiting_items(c)) == []
+
+
+def test_too_few_of_several_triggers_left_are_named_together() -> None:
+    """Issue 547."""
+    stages = {"a": {"name": "Legal", "tasks": [{"id": "sign", "name": "Sign LOI"}]}}
+    stages["c"] = {"name": "Design", "tasks": []}
+    entry = {"any": [{"stage": "a", "step": "sign"}, "c"], "at_least": 2}
+    assert attention._failed_words(entry, stages) == (
+        "at least 2 of (Sign LOI in Legal, Design to succeed)"
+    )
+    unit = {"stages": [{"key": "b", "after": [entry]}, {"key": "d", "after": [entry]}]}
+    unit["stages"][1]["if_not_met"] = "skip"
+    assert list(attention._gates({"schema_version": 9}, unit)) == ["after_b"]  # d decides by itself

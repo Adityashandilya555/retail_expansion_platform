@@ -988,13 +988,21 @@ class AfterStage(_Args):
     """`success`: the stage completed. `ended`: also once it was skipped or ended by a reject."""
 
 
+class AfterAnyStage(_Args):
+    """Several stages of which some are enough: any one, or `at_least` so many."""
+
+    any: list[str | AfterStage]
+    at_least: int = 1
+
+
 class SubflowStage(_Args):
     key: str
     name: str
     department: str
-    after: list[str | AfterStage] = []
+    after: list[str | AfterStage | AfterAnyStage] = []
     """Stages of this sub-flow that must finish first, a key or `{stage, needs}` (keep the `needs`
-    of one you send back); empty = it starts with the flow."""
+    of one you send back), or `{any, at_least}` as in `set_after`; empty = it starts with the
+    flow."""
     if_not_met: IfNotMet | None = None
     """What happens when a stage in `after` ends rejected or is skipped (asked for when it can be):
     see `set_after`."""
@@ -1035,9 +1043,9 @@ class SubflowUseIn(_Edit):
     """Sub-flow key, from get_overview."""
     key: str
     """What the flow's other stages put in `after` to run after the sub-flow."""
-    after: list[str | AfterStage] = []
-    """Stages of the flow that must finish before the sub-flow starts, a key or `{stage, needs}`;
-    empty = none."""
+    after: list[str | AfterStage | AfterAnyStage] = []
+    """Stages of the flow that must finish before the sub-flow starts, a key, `{stage, needs}`, or
+    `{any, at_least}` as in `set_after`; empty = none."""
     if_not_met: IfNotMet | None = None
     """What happens when a stage in `after` ends rejected or is skipped (asked for when it can be):
     see `set_after`."""
@@ -1057,12 +1065,24 @@ class AfterStep(_Args):
     stage is over without it (skipped, rejected)."""
 
 
+class AfterAny(_Args):
+    """Several triggers of which some are enough: any one, or `at_least` so many."""
+
+    any: list[str | AfterStep]
+    """2 to 10 of them, each a stage key or a step as in `after`."""
+    at_least: int = 1
+    """How many must happen; 1: any one."""
+
+
 class StageAfter(_Edit):
     flow: str
     """Flow key, from get_overview."""
     stage: str
-    after: list[str | AfterStep]
-    """What must happen first, all of it (several = they run in parallel); empty = none. A stage
+    after: list[str | AfterStep | AfterAny]
+    """What must happen first, all of it (several = they run in parallel); empty = none.
+    `{any: [...], at_least: 2}` takes some of several, e.g. two of four quotes; mixed with others,
+    `["legal", {any: ["design", "finance"]}]` is Legal and one of those two. It starts once, and
+    what it didn't need goes on. A stage
     key: that stage completed. A step: only that step of the stage, e.g. Fit-out once Legal's
     LOI is signed, while the rest of Legal goes on. The stage can read what the steps up to and
     including that one filled; a field a later step fills only with `set_show`'s
@@ -3136,8 +3156,11 @@ def set_after(doc: Doc, a: StageAfter) -> Patch:
     return patch
 
 
-def _after(entry: str | AfterStage | AfterStep) -> Any:
+def _after(entry: str | AfterStage | AfterStep | AfterAny | AfterAnyStage) -> Any:
     """An `after` entry as the draft holds it: what it needs only when it isn't the default."""
+    if isinstance(entry, AfterAny | AfterAnyStage):
+        some = {"any": [_after(x) for x in entry.any]}
+        return some if entry.at_least == 1 else some | {"at_least": entry.at_least}
     if isinstance(entry, str):
         return entry
     if isinstance(entry, AfterStep) and entry.step is None and entry.outcome is not None:
@@ -3866,6 +3889,50 @@ def _reasons(found: list[ReasonIn]) -> list[Doc]:
     return [x.model_dump() for x in found]
 
 
+def _same_steps(old: list[Doc], new: list[Doc]) -> dict[int, int]:
+    """Each step of the `new` chain that is one of `old`, whose own deadline it keeps (issue 519).
+    An approver there as often as before is matched in order, never by the place in the chain.
+    One there more or less often is matched only when the steps before it, or after it, are
+    unchanged, and only one old step fits."""
+    was, now = ([policy.step_ids("", [link])[0] for link in chain] for chain in (old, new))
+    found: dict[int, int] = {}
+    for key in set(was) & set(now):
+        at, to = ([i for i, k in enumerate(keys) if k == key] for keys in (was, now))
+        if len(at) == len(to):
+            found |= dict(zip(to, at, strict=True))
+            continue
+        for j in to:
+            i = j + len(was) - len(now)
+            fits = ({j} if was[: j + 1] == now[: j + 1] else set()) | (
+                {i} if i >= 0 and was[i:] == now[j:] else set()
+            )
+            if len(fits) == 1:
+                found[j] = fits.pop()
+    return found
+
+
+def chain_deadlines(doc: Doc, a: ApprovalChain) -> str:
+    """The own deadlines a new chain drops though their approver is still in it (issue 519)."""
+    try:
+        old = (_task(doc, a.task_id)[1].get("approval") or {}).get("chain") or []
+    except ApiError:  # the edit says what is wrong
+        return ""
+    new = [_chain_step(c) for c in a.chain]
+    kept = set(_same_steps(old, new).values())
+    stay = {policy.step_ids("", [link])[0] for link in new}
+    lost = [
+        f"approval {i + 1} ({approver_words(link, {}, {})})"
+        for i, link in enumerate(old)
+        if link.get("sla") is not None and i not in kept and policy.step_ids("", [link])[0] in stay
+    ]
+    if not lost:
+        return ""
+    return (
+        f"dropped the own deadline of {' and '.join(lost)} in the old chain: set it again with"
+        " set_sla if a step should have it"
+    )
+
+
 def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
     at, task = _task(doc, a.task_id)
     if a.chain:
@@ -3873,12 +3940,9 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
         value = a.model_dump(exclude={"task_id", "send_back_to", "reject_reasons", "on_reject"})
         value["chain"] = [_chain_step(c) for c in a.chain]
         chain = old.get("chain") or []
-        own = dict(zip(policy.step_ids(a.task_id, chain), chain, strict=True))
-        for key, step in zip(
-            policy.step_ids(a.task_id, value["chain"]), value["chain"], strict=True
-        ):
-            if own.get(key, {}).get("sla") is not None:
-                step["sla"] = own[key]["sla"]  # an approver who stays keeps theirs (issue 519)
+        for new, was in _same_steps(chain, value["chain"]).items():
+            if chain[was].get("sla") is not None:
+                value["chain"][new]["sla"] = chain[was]["sla"]
         # written always: a draft still at schema v2 migrates at publish, and a missing key would
         # become `allow_self: true` there (#217); only the owner turns separation of duties off
         value["allow_self"] = bool(old.get("allow_self", False))
@@ -5990,7 +6054,8 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "set_after": Tool(
-        "Set what must happen before a stage starts: whole stages, or one step of another stage;"
+        "Set what must happen before a stage starts: whole stages, one step of another stage, or"
+        " any (or at least so many) of several;"
         " and what happens to it when that can't happen any more (`if_not_met`).",
         StageAfter,
         edit=set_after,
@@ -6359,6 +6424,7 @@ TOOLS: dict[str, Tool] = {
         " old one whole: read it with get_task first.",
         ApprovalChain,
         edit=set_approval_chain,
+        explain=chain_deadlines,
         strict=False,  # `when` and `approver` are open objects, checked by zm_schema
         summary=lambda a: (
             f"Approval of {a.task_id}: " + (" → ".join(_chain_words(c) for c in a.chain) or "none")
