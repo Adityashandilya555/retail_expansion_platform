@@ -559,6 +559,24 @@ def test_the_values_a_case_came_with_decide_what_it_skips() -> None:
     assert placed(doc, {"s0"}) == {"owner": ["Visit"]}  # an empty size skips nothing
 
 
+def test_an_empty_field_of_any_type_doesnt_count_as_filled() -> None:
+    known = {"field": "size", "op": "is_set"}
+    doc = build([step("allot", "owner")], [step("visit", performer=OWNER, skip_if=known)])
+    assert placed(doc, {"s0"}) == {"owner": ["Visit"]}
+    assert placed(doc, {"s0"}, size=0) == {}
+
+
+def test_a_total_of_an_empty_field_doesnt_count_as_filled() -> None:
+    known = {"field": "total", "op": "is_set"}
+    last = [step("sum", "total"), step("visit", performer=OWNER, skip_if=known)]
+    total = {"type": "computed", "label": "Total", "formula": "size * 2"}
+    hidden = {"hidden": True}
+    doc = build([step("allot", "owner")], last, start="amount", size=hidden, total=total)
+    doc["forms"]["total"]["sections"][0]["rows"].append([{"field": "size"}])
+    assert placed(doc, {"s0"}) == {"owner": ["Visit"]}
+    assert placed(doc, {"s0"}, size=3) == {}
+
+
 def test_rows_alike_to_every_rule_are_looked_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     doc = build([step("allot", "owner")], [step("visit", performer=OWNER, skip_if=SKIP)])
     many = Placed(WorkflowV1.model_validate(doc), "site")

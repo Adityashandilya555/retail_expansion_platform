@@ -884,6 +884,14 @@ class Placed:
         self.flow = next(f for f in doc.flows if f.key == flow_key)
         self._types = {k: f.type for k, f in doc.fields.items()}
         self._rules = list({f.key: f for leaf in _tests(doc) for f in facts(leaf, True)}.values())
+        # what an empty field can change: who does a step, a list's items, a rule or a total
+        self._counts = {
+            k for k, t in self._types.items() if t in ("user", "select", "multi_select")
+        }
+        self._counts |= {k for f in self._rules for k in f.reads}
+        for f in doc.fields.values():
+            with suppress(formula.FormulaError):
+                self._counts |= set().union(*formula.references(formula.parse(f.formula or "0")))
         self._found: dict[frozenset[Any], dict[str, list[str]]] = {}
 
     def without_holder(
@@ -898,8 +906,7 @@ class Placed:
             with suppress(TypeError, ValueError):  # a value of the wrong type says nothing
                 known.add(replace(f, holds=evaluate(f.cond, held, self._types)))
             known |= {is_empty(k) for k in f.reads if k not in held}
-        # a person or, for a region's approver, a select says who does a step
-        lacks = {k for k, t in self._types.items() if t in ("user", "select") and k not in held}
+        lacks = self._counts - held.keys()
         key = frozenset([("done", k) for k in done] + [("lacks", k) for k in lacks] + list(known))
         if key not in self._found:  # rows alike to every rule are looked at once
             self._found[key] = self._look(set(done), lacks, frozenset(known))
