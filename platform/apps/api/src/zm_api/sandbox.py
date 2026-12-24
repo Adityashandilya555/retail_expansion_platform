@@ -201,7 +201,8 @@ def _gateways(workflow: Mapping[str, Any]) -> set[str]:
             for t in tasks_in(stage_steps(st)):
                 if t.get("skip_if"):
                     out.add(f"{t['id']}_skip")
-                if t.get("route") and not t.get("outcomes"):
+                # with buttons, only a route that names one is read (issue 496)
+                if any(r.get("outcome") or not t.get("outcomes") for r in t.get("route") or []):
                     out.add(f"{t['id']}_gw")
     return out
 
@@ -1044,8 +1045,12 @@ def _task(
         where = {None: "goes on", "@close": "closes the case", "@end": "ends the stage"}.get(
             to, f"goes to {steps.get(to, to)}"
         )
-        out.append(f"{pad}  [{o['label']}] {where}")
-    for r in t.get("route") or []:
+        mine = [r for r in t.get("route") or [] if r.get("outcome") == o["id"]]  # issue 496
+        for r in mine:
+            when = rule_words(r["when"], fields, names, steps)
+            out.append(f"{pad}  [{o['label']}] if {when}: goes to {steps.get(r['to'], r['to'])}")
+        out.append(f"{pad}  [{o['label']}] {'otherwise ' if mine else ''}{where}")
+    for r in t.get("route") or [] if not t.get("outcomes") else []:
         when = rule_words(r["when"], fields, names, steps)
         out.append(f"{pad}  if {when}: goes to {steps.get(r['to'], r['to'])}")
     approval = t.get("approval")
