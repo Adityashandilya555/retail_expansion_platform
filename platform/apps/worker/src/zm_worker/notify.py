@@ -396,14 +396,15 @@ async def _field_users(ctx: ClientContext, case_id: UUID, field: str) -> list[st
 
 
 def _sla(workflow: Mapping[str, Any], flow_key: str, task_key: str) -> tuple[dict, Any, int]:
-    """The task definition, its SLA (an approval step's is the approval's) and the step's index
+    """The task definition, its SLA (an approval step's own or the approval's) and the step's index
     in the chain (-1: the task itself)."""
     step = approvals.step_of(workflow, task_key)
     if step is not None:
-        return step.task, (step.approval.get("sla") or None), step.ids.index(task_key)
+        i = step.ids.index(task_key)
+        return step.task, policy.task_sla(workflow, step.task, i) or None, i
     flow = tasks._flow(workflow, flow_key)
     found = next((t for t in tasks._flow_tasks(flow or {"stages": []}) if t["id"] == task_key), {})
-    return found, found.get("sla"), -1
+    return found, policy.task_sla(workflow, found) or None, -1
 
 
 async def _fired(

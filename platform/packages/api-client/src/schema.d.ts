@@ -9970,6 +9970,12 @@ export interface components {
              */
             state: "queued" | "open" | "done" | "closed" | "skipped" | "rejected";
             /**
+             * Triggers
+             * @description What the stage waits for, each `met`, `open` or `failed` (issue 549): only on the page of an
+             *     open case; null in a list.
+             */
+            triggers?: components["schemas"]["TriggerOut"][] | null;
+            /**
              * Via
              * @description The sub-flow use holding the stage, or None (S3-54).
              */
@@ -10583,6 +10589,30 @@ export interface components {
             /** @description The conversation's sums, as `done {usage}` gives a turn's. */
             usage: components["schemas"]["Usage"];
         };
+        /**
+         * TriggerOut
+         * @description One thing a stage waits for before it starts.
+         */
+        TriggerOut: {
+            /**
+             * Any
+             * @default []
+             */
+            any: components["schemas"]["TriggerOut"][];
+            /** Full */
+            full: string;
+            /** Needs */
+            needs: string;
+            /**
+             * Stages
+             * @default []
+             */
+            stages: string[];
+            /** State */
+            state?: ("met" | "open" | "failed") | null;
+            /** Waits For */
+            waits_for: string;
+        };
         /** UiClient */
         UiClient: {
             /** Accent */
@@ -10686,16 +10716,14 @@ export interface components {
             icon?: string | null;
             /** Key */
             key: string;
-            /** Milestones */
-            milestones?: {
-                [key: string]: string;
-            } | null;
             /** Name */
             name: string;
             /** Short */
             short?: string | null;
             /** Sla Days */
             sla_days?: number | null;
+            /** Triggers */
+            triggers?: components["schemas"]["TriggerOut"][] | null;
             /** Via */
             via?: string | null;
             /** Via Name */

@@ -224,7 +224,9 @@ def _escalations(doc: Mapping[str, Any]) -> list[tuple[str, Any]]:
         if isinstance(node, Mapping):
             step = str(node.get("id")) if "performer" in node else step
             for late in node.get("escalate") or []:
-                out.append((f"the deadline of task {step}", late.get("to")))
+                for to in (late.get("to"), late.get("top_level_to")):
+                    if to is not None:
+                        out.append((f"the deadline of task {step}", to))
             for to in node.get("escalate_to") or []:
                 out.append((f"escalations by hand in {node.get('key')}", to))
             for value in node.values():

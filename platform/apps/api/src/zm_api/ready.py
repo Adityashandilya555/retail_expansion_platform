@@ -504,14 +504,15 @@ class _Needs:
             if key := p.get("from_field") or p.get("people_from_field"):
                 self.picking(key, flow)
             own = (p["department"], p["level"]) if "department" in p else None
-            self.deadlines(t.get("sla"), own, use, self.doers(p, flow))
+            self.deadlines(policy.task_sla(self.doc, t), own, use, self.doers(p, flow))
             ranks = [own]
             approval = t.get("approval") or {}
-            for link in approval.get("chain") or []:
+            for i, link in enumerate(approval.get("chain") or []):
                 held = self.approver(flow, link, f"approval of {use}")
                 fixed = policy.dept_level(link)
                 ranks.append((fixed["department"], fixed["level"]) if fixed else None)
-                self.deadlines(approval.get("sla"), ranks[-1], f"approval of {use}", held)
+                late = policy.task_sla(self.doc, t, i)
+                self.deadlines(late, ranks[-1], f"approval of {use}", held)
             if isinstance(to := approval.get("if_all_barred"), Mapping):  # issue 503
                 self.performer(to, f"approval of {use} when nobody else may")
             if "next_level" in by_hand:

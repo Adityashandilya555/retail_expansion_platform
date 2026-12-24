@@ -184,7 +184,8 @@ def test_explain_reads_run_if_and_on_reject() -> None:
     wf = {"flows": [flow], "org": {"departments": [{"key": "bd", "name": "BD"}]}}
     text = sandbox.explain(wf, "f")
     assert "then approved by: BD L1; a reject ends only this stage" in text
-    assert "Stage Finance (BD), after kyc, only if stage kyc was completed (else skipped):" in text
+    assert "Stage Finance (BD), only if stage kyc was completed (else skipped):" in text
+    assert "\n  Finance starts when KYC is over, however it ends.\n" in text  # before v9
     late = copy.deepcopy(wf)  # issue 483: a rule that doesn't hold follows if_not_met
     late["flows"][0]["stages"][1]["if_not_met"] = "wait"
     assert "was completed (else skipped)" not in sandbox.explain(late, "f")

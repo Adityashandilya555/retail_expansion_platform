@@ -26,7 +26,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from zm_api import case_controls, cases, hooks, settings, tasks
+from zm_api import case_controls, cases, hooks, settings, tasks, triggers
 from zm_api.errors import ApiError, BadRequest, EngineMessage, FormInvalid
 from zm_api.operaton import OperatonClient, OperatonError
 from zm_api.words import approver_words, rule_words, who_words
@@ -44,7 +44,7 @@ from zm_schema import flat_stages
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.conditions import engine_value
 from zm_schema.connectors import input_fields
-from zm_schema.models import after_step, after_words
+from zm_schema.models import after_step, after_triggers, after_words
 from zm_schema.paths import Run
 from zm_schema.reach import trigger_id
 from zm_schema.semantics import BROADCAST_PREFIX, broadcast_message
@@ -443,7 +443,7 @@ class _Case:
         self.pending = [
             (st["key"], step_ref(a, workflow.get("schema_version")))
             for st in own["stages"]
-            for a in st.get("after") or []
+            for a in after_triggers(st.get("after") or [])
             if after_step(a)
         ]
         """The step triggers (#409) whose stage hasn't started yet."""
@@ -1150,19 +1150,27 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
         whom = " and ".join(told[k] for k in shown) or "nobody"
         lines.append(f'"Taken by <name>" on a step someone else has is shown to {whom}.')
     lines += _start_rules(flow, stages, fields, names, steps)
+    waits = triggers.entries(workflow, flow)
+    uses = {e["key"]: e for e in flow["stages"] if "use" in e}
     for st in stages:
-        after = [after_words(a) for a in st.get("after") or []]
+        after = waits[st["key"]]
         head = f"Stage {st['name']} ({names.get(st['department'], st['department'])})"
-        head += f", after {', '.join(after)}" if after else ", from the start"
-        if after and (how := st.get("if_not_met")):  # issue 546
-            head += f" (if that can't happen: {_not_met(how)})"
+        head += "" if after else ", from the start"
         if st.get("sla_days"):
             head += f", due in {st['sla_days']} days"
         if st.get("run_if"):
             how = st.get("if_not_met") if after else None  # issue 483
-            other = _not_met(how) if how == "wait" or isinstance(how, dict) else "skipped"
+            other = (
+                _not_met(how, st["name"]) if how == "wait" or isinstance(how, dict) else "skipped"
+            )
             head += f", only if {rule_words(st['run_if'], fields, names)} (else {other})"
         lines.append(head + ":")
+        if after:  # issue 549
+            said = triggers.sentence(workflow, flow, st["name"], after)
+            use = {} if st.get("after") else uses.get(st["via"], {})
+            if how := (use or st).get("if_not_met"):  # issue 546
+                said += f" {triggers.unless(after)}, {_not_met(how, st['name'])}."
+            lines.append(f"  {said}")
         lines += _items(st["tasks"], fields, names, "  ", steps, version)
         for w in st.get("watch") or []:
             lines += _watch(w, fields, names, "  ", steps, version)
@@ -1175,14 +1183,14 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
     return "\n".join(lines)
 
 
-def _not_met(how: str | Mapping[str, Any]) -> str:
+def _not_met(how: str | Mapping[str, Any], stage: str) -> str:
     """A stage's `if_not_met` (issue 546) in words."""
     if isinstance(how, Mapping):
         return f'the case is rejected, "{how["reason"]}"'
     return {
-        "skip": "it is skipped",
-        "start": "it starts anyway",
-        "wait": "it waits until someone starts it",
+        "skip": f"{stage} is skipped",
+        "start": f"{stage} starts anyway",
+        "wait": f"{stage} waits until someone starts it",
     }[how]
 
 
