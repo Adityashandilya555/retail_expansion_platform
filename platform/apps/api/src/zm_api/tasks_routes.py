@@ -64,7 +64,7 @@ class TaskItem(_Model):
     assignee_name: str | None = None
     """Who holds it, by name (S3-34)."""
     priority: int = 50
-    """Operaton's task priority: 25 low, 50 normal, 75 high, 100 urgent."""
+    """25 low, 50 normal, 75 high, 100 urgent: the step's own, else its case's (issue 558)."""
     follow_up: datetime | None = None
     """Until when the holder put it aside; null: no follow-up."""
     item: str | None = None

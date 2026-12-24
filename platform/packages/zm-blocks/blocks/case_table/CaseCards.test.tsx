@@ -142,3 +142,17 @@ test("issue 460: a card names who holds its open steps", async () => {
   expect(within(card("MX-0001")).getByText("Design · L2 (not taken)")).toBeDefined();
   await expectNoAxeViolations();
 });
+
+test("issue 558: a card is marked with its priority, and the cards sort by it without a column for it", async () => {
+  const level = ["normal", "urgent", "high"] as const;
+  const rated = { "GET /app/cases": () => sampleCases.map((c, i) => ({ ...c, priority: level[i] })) };
+  drawPage(cardsPage({ columns: ["code", "title"] }), { path: "/app/sites", routes: rated, ui });
+  await screen.findByRole("article", { name: /^MX-0001 / });
+  expect(within(card("MX-0002")).getByText("Urgent")).toBeDefined();
+  expect(within(card("MX-0003")).getByText("High priority")).toBeDefined();
+  expect(within(card("MX-0001")).queryByText(/Normal/)).toBeNull();
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: "Sort by" }));
+  await user.click(await screen.findByRole("option", { name: "Priority" }));
+  expect(screen.getAllByRole("article").map((a) => a.getAttribute("aria-label")?.slice(0, 7))).toEqual(["MX-0002", "MX-0003", "MX-0001"]);
+});

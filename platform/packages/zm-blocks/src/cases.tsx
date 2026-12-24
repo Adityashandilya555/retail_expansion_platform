@@ -31,6 +31,23 @@ export const STATUS: Record<CaseRow["status"], [StatusTone, string]> = {
   withdrawn: ["closed", "Withdrawn"],
 };
 
+export type PriorityLevel = NonNullable<CaseRow["priority"]>;
+/** The levels of a case or a step (issue 558), the most urgent first. */
+export const LEVELS = ["urgent", "high", "normal", "low"] as const satisfies readonly PriorityLevel[];
+export const PRIORITY: Record<PriorityLevel, [StatusTone, string]> = {
+  urgent: ["closed", "Urgent"],
+  high: ["warning", "High"],
+  normal: ["queued", "Normal"],
+  low: ["open", "Low"],
+};
+
+/** Marks a case that isn't of normal priority, wherever no "Priority" heading says what the word is about. */
+export function PriorityMark({ level }: { level: CaseRow["priority"] }) {
+  if (!level || level === "normal") return null;
+  const [tone, label] = PRIORITY[level];
+  return <StatusPill tone={tone}>{level === "urgent" ? label : `${label} priority`}</StatusPill>;
+}
+
 export const trackerStages = (stages: StageOut[], flow?: Flow): Stage[] =>
   stages.map((s) => {
     const own = flow?.stages.find((f) => f.key === s.key);

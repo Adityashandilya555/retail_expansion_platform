@@ -309,3 +309,20 @@ test("issue 556: moved to Junk and taken out, with the reason", async () => {
   drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => back } });
   expect(titles(await items())).toEqual(["Moved to Junk: Opened twice", "Taken out of Junk"]);
 });
+
+test("issue 558: the activity says who changed the priority and why, or that its rule did", async () => {
+  const by = { kind: "priority" as const, at: "2026-10-19T09:00:00Z", by: "u-a", by_name: "Asha", reason: "Rent agreed" };
+  const events = [
+    { kind: "priority" as const, at: "2026-10-18T09:00:00Z", old: "normal", new: "urgent" },
+    { ...by, old: "urgent", new: "normal" },
+    { ...by, old: "normal", new: "normal" },
+    { ...by, old: "normal", new: "urgent", action: "by_rule" as const },
+  ];
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ events }) } });
+  expect(titles(await items())).toEqual([
+    "Priority changed from Normal to Urgent by its rule",
+    "Priority changed from Urgent to Normal by Asha: Rent agreed",
+    "Priority kept at Normal by Asha: Rent agreed",
+    "Priority back to its rule (Urgent) by Asha: Rent agreed",
+  ]);
+});

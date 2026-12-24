@@ -68,6 +68,7 @@ from zm_schema.blocks import (
 )
 from zm_schema.conditions import engine_value, rows_value, rows_vars
 from zm_schema.groups import region_group
+from zm_schema.models import PriorityLevel
 from zm_schema.uniques import Rule, rules_for
 
 _log = logging.getLogger("zm_api.tasks")
@@ -939,6 +940,9 @@ class Case:
     """Archived then (issue 555): in no list or queue until it is restored."""
     junked_at: datetime | None = None
     """Moved to Junk then (issue 556); still archived."""
+    priority: PriorityLevel | None = None
+    """The level someone set by hand (issue 558); None: its flow's `priority` says
+    (`zm_api.case_priority`)."""
 
 
 ARCHIVED = "The case is archived: restore it first"
@@ -964,7 +968,7 @@ async def hold_unarchived(conn: AsyncConnection, case_id: UUID) -> None:
 
 _CASE_COLUMNS = (
     "id, code, flow_key as flow, release_version, process_instance_id, created_at, started_version,"
-    " status_key, status_label, archived_at, junked_at"
+    " status_key, status_label, archived_at, junked_at, priority"
 )
 
 
@@ -1382,7 +1386,8 @@ class TaskItem:
     assignee_name: str | None = None
     """Who holds it, by name: "With <name>" for anyone else (#232)."""
     priority: int = 50
-    """Operaton's task priority (#250): 25 low, 50 normal (the default), 75 high, 100 urgent."""
+    """25 low, 50 normal (the default), 75 high, 100 urgent: the step's own (#250), else its case's
+    (issue 558)."""
     follow_up: datetime | None = None
     """Until when the holder put it aside (#250); None: no follow-up."""
     item: str | None = None
@@ -1417,6 +1422,8 @@ async def _items(
     get it from their call activity). Tasks of no case of ours are left out, and those of an
     archived case (issue 555) unless `archived`. A task inside a
     for-each block costs one engine call each and one query (`_for_each_items`)."""
+    from zm_api import case_priority  # it reads this module
+
     instances = await ctx.operaton.process_instances(
         sorted({t["processInstanceId"] for t in tasks if t.get("processInstanceId")})
     )
@@ -1427,6 +1434,8 @@ async def _items(
         holders = await names_of(
             conn, {u for t in tasks if (u := _person_uuid(t.get("assignee"))) is not None}
         )
+        levels = await case_priority.levels(conn, cases.values(), workflows)
+    own = {v: case_priority.own_steps(wf) for v, wf in workflows.items()} if levels else {}
     out = []
     in_blocks: dict[str, str] = {}
     in_order: set[str] = set()
@@ -1449,7 +1458,11 @@ async def _items(
             form_key=t.get("formKey"),
             due=time_or_none(t.get("due")),
             assignee_name=holders.get(t["assignee"]) if t.get("assignee") else None,
-            priority=t.get("priority", 50),
+            priority=case_priority.for_step(
+                levels.get(case.id),
+                t.get("priority", 50),
+                sets_own=t["taskDefinitionKey"] in own.get(case.release_version, ()),
+            ),
             follow_up=time_or_none(t.get("followUpDate") or t.get("followUp")),
         )
         out.append((item, case, stage))

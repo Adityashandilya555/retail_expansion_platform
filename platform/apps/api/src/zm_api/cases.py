@@ -47,7 +47,7 @@ from zm_api.operaton import Json, time_of, time_or_none
 from zm_compiler import ESCALATION_TASK
 from zm_schema import group_id
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
-from zm_schema.models import after_keys
+from zm_schema.models import PriorityLevel, after_keys
 from zm_schema.uniques import rules_for
 
 _log = logging.getLogger("zm_api.cases")
@@ -377,6 +377,8 @@ class CaseRow:
     """The fields the pages name that the user may not see on this case (`row_fields`)."""
     holders: list[Holder] = field(default_factory=list)
     """Who holds its open steps, as the user may know it (issue 460); only a list fills it."""
+    priority: PriorityLevel | None = None
+    """How urgent it is now (issue 558); None: its flow has no `priority`."""
 
 
 async def _latest_values(
@@ -470,6 +472,8 @@ async def list_cases(
     codes. Who holds
     the open steps (`holders`) takes one engine query and one of ours for every listed case, and
     their names come with the fields' people."""
+    from zm_api import case_priority  # it reads this module
+
     latest = "junked_at desc, " if junked else "archived_at desc, " if archived else ""
     inbox = await tasks.list_tasks(ctx, user_id, "mine", archived=archived)
     async with ctx.db.connect() as conn:
@@ -569,6 +573,7 @@ async def list_cases(
         values = await _latest_values(conn, [c.id for c in picked], asked)
         imported = await stage_imports(conn, [c.id for c in picked])
         still = await pauses.of_cases(conn, [c.id for c in picked])
+        levels = await case_priority.levels(conn, picked, workflows)
         ids = [
             tasks.person_ids(workflows[c.release_version].get("fields", {}), values.get(c.id, {}))
             for c in picked
@@ -648,6 +653,7 @@ async def list_cases(
                     unseen[c.release_version, c.flow],
                     names,
                 ),
+                priority=levels.get(c.id),
             )
         )
     return out, truncated
@@ -1124,6 +1130,7 @@ EventKind = Literal[
     "details",
     "help_asked",
     "help_answered",
+    "priority",
 ]
 
 
@@ -1160,12 +1167,14 @@ class Event:
     action: str | None = None
     """`repaired` (#243): `move`, `skip` or `reopen`; `stage` is its target. `reassigned`:
     `later_steps` when its person field changed too (issue 499). `escalated` (issue 463):
-    `handover` when a missed deadline gave the step to `to_name` alone."""
+    `handover` when a missed deadline gave the step to `to_name` alone. `priority`: `by_rule` when
+    someone gave the case back to its flow's rule."""
     reason: str | None = None
     """`repaired`, `corrected`: why, as the person wrote it."""
     field: str | None = None
     """`corrected` (#260): the field's key and label; `old` and `new` are null when the field is
-    hidden from the viewer."""
+    hidden from the viewer. `priority` (issue 558): the levels in `old` and `new`, and nobody in
+    `by` when a new value changed it."""
     label: str | None = None
     old: Any = None
     new: Any = None
@@ -1443,6 +1452,10 @@ class CaseDetail:
     may use now."""
     receivable: list[dict[str, Any]] = field(default_factory=list)
     """Events the user may mark received on the open case (issue 244): `hooks.receivable`."""
+    can_set_priority: bool = False
+    """The user may set the open case's priority (issue 558): `case_priority.may_set`."""
+    priority_by_hand: bool = False
+    """Someone set it: the flow's rule doesn't count until they give it back."""
 
 
 async def starting(
@@ -1603,6 +1616,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
     from zm_api import (
         archives,
         case_controls,
+        case_priority,
         corrections,
         endings,
         missing_details,
@@ -1690,6 +1704,9 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         ).one()
         still = (await pauses.of_cases(conn, [case.id])).get(case.id, [])
         latest = await uniques._current(conn, case.id)
+        rated = {case.release_version: release.workflow}
+        level = (await case_priority.levels(conn, [case], rated)).get(case.id)
+        raised = await case_priority.history(conn, case, release.workflow)
         put_away = None
         if case.archived_at is not None:
             put_away = (await archives.records(conn, [code])).get(code)
@@ -1836,6 +1853,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         status_label=case.status_label,
         on_hold=_held(variables) and was_held,  # not the pause of its archive
         hidden=unseen,
+        priority=level,
     )
 
     def controlled(kind: case_controls.Control, rules: Mapping[str, Any] = workflow) -> bool:
@@ -1930,6 +1948,17 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         can_restore=not live and case.junked_at is None and filed("restore"),
         junked=case.junked_at is not None,
         start_rules=live and row.status == "open" and bool(flow_def.get("start_rules")),
+        can_set_priority=live
+        and row.status == "open"
+        and case_priority.may_set(
+            workflow,
+            case.flow,
+            user_id=user_id,
+            initiator=creator.created_by,
+            memberships=me.levels,
+            roles=me.roles,
+        ),
+        priority_by_hand=case.priority is not None,
         receivable=hooks.receivable(workflow, case.flow, me.levels, bool(admin))
         if live and row.status == "open"
         else [],
@@ -1978,6 +2007,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 for d in decisions
             ]
             + breaches
+            + raised
             + [
                 # who held the step and who holds it is the person field's value: only for a
                 # user who may see that field (the timeline carries no hidden value)

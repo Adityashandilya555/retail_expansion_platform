@@ -35,6 +35,7 @@ from zm_schema.errors import Error, join
 from zm_schema.forms import pattern_problem
 from zm_schema.groups import group_id
 from zm_schema.models import (
+    PRIORITY_VALUES,
     AllOf,
     AnyOf,
     Approval,
@@ -2685,6 +2686,37 @@ def semantic_errors(
                 if isinstance(item, StartCaseStep) and item.start_case.flow == dst:
                     pairs.append({k for k, v in item.start_case.map.items() if k == v})
         return any(set(rule.fields) <= p for p in pairs)
+
+    for i, flow in enumerate(doc.flows):  # issue 558
+        if flow.priority is None:
+            continue
+        pp = join("flows", i, "priority")
+        for wi, perf in enumerate(flow.priority.set_by or []):
+            check_performer(perf, join(pp, "set_by", wi))
+        if (ref := flow.priority.table) is None:
+            continue
+        table = doc.rules.get(ref.rule)
+        if table is None:
+            err(join(pp, "table.rule"), f"unknown rule table '{ref.rule}'")
+            continue
+        if ref.output not in {o.key for o in table.outputs}:
+            msg = f"'{ref.output}' is not an output of rule table '{ref.rule}'"
+            err(join(pp, "table.output"), msg)
+        for ri, row in enumerate(table.rows):
+            given = row.then.get(ref.output)
+            if ref.output in row.then and given not in PRIORITY_VALUES:
+                msg = (
+                    f"row {ri + 1} of '{ref.rule}' gives '{given}': use low, normal, high or urgent"
+                )
+                err(join(pp, "table.output"), msg)
+        fills, per_item = flow_fills(flow), each_fills(flow)
+        for name in table.inputs:
+            if name in doc.fields and name not in fills:  # an unknown one is the table's own error
+                msg = f"'{ref.rule}' reads '{name}', which no step of '{flow.key}' fills"
+                err(join(pp, "table.rule"), msg)
+            elif name in per_item:
+                msg = f"'{ref.rule}' reads '{name}', filled once per item, not once per case"
+                err(join(pp, "table.rule"), msg)
 
     for i, flow in enumerate(doc.flows):
         for ri, rule in enumerate(flow.unique):

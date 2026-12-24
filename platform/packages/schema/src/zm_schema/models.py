@@ -702,6 +702,25 @@ class PriorityRule(_Model):
     otherwise: PriorityLevel = "normal"
 
 
+class PriorityTable(_Model):
+    rule: str
+    """A `rules` table, looked up with the case's latest values: it needs no `rule` step."""
+    output: str
+    """Its output that gives the level: `low`, `normal`, `high` or `urgent` in every row."""
+
+
+class CasePriority(_Model):
+    """How urgent a case is (issue 558). The level set by hand counts first, then the table's,
+    then `level`. Whoever sees the case sees its level, whatever fields the table reads."""
+
+    level: PriorityLevel = "normal"
+    """What a case has while no row of `table` matches, or with no table."""
+    table: PriorityTable | None = None
+    set_by: list[ControlPerformer] | None = Field(default=None, min_length=1)
+    """Who may set a case's level by hand, with a reason, and give it back to the table. Unset:
+    nobody."""
+
+
 # ── flows ───────────────────────────────────────────────────────────────────
 
 
@@ -1648,6 +1667,9 @@ class Flow(_Model):
     """Who may start an on-demand step, or a held-up stage early, on one case (#394)."""
     unique: list[UniqueRule] = []
     """Fields that identify a case: no two cases may hold the same value (#481)."""
+    priority: CasePriority | None = None
+    """How urgent its cases are (issue 558): lists show it, and a step that sets no `priority` of
+    its own takes it. Unset: cases have no priority."""
 
 
 # ── fields and forms ────────────────────────────────────────────────────────

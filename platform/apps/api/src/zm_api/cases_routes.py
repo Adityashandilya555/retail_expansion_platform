@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 
 from zm_api import (
     case_controls,
+    case_priority,
     cases,
     comments,
     corrections,
@@ -22,6 +23,7 @@ from zm_api import (
     start_rules,
 )
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
+from zm_schema.models import PriorityLevel
 
 routes = client_router()
 
@@ -114,6 +116,8 @@ class CaseRow(_Model):
     holders: list[HolderOut] = []
     """Who holds the case's open steps, each different holder once (issue 460): a colleague who
     only helps with a step isn't its holder."""
+    priority: PriorityLevel | None = None
+    """How urgent the case is now (issue 558); null when its flow sets no priority."""
 
 
 class FieldOut(_Model):
@@ -208,19 +212,32 @@ class EventOut(_Model):
     asked (issue 500). `escalated`: whom it went to, by hand or, with nobody in `by`, by its SLA
     (issue 463); null when a field the user may not see names that person."""
     action: (
-        Literal["move", "skip", "reopen", "keep", "filled", "waived", "later_steps", "handover"]
+        Literal[
+            "move",
+            "skip",
+            "reopen",
+            "keep",
+            "filled",
+            "waived",
+            "later_steps",
+            "handover",
+            "by_rule",
+        ]
         | None
     ) = None
     """`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
     missing details `filled` in or `waived` (with its `reason`), `label` their fields.
     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
-    when the SLA gave the step to `to_name` alone."""
+    when the SLA gave the step to `to_name` alone. `priority`: `by_rule` when someone gave the case
+    back to its flow's rule."""
     reason: str | None = None
     """`repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
     `label` is the release it moved to."""
     field: str | None = None
-    """`corrected`: the field's key and label, and its values (null when hidden from the user)."""
+    """`corrected`: the field's key and label, and its values (null when hidden from the user).
+    `priority` (issue 558): the levels in `old` and `new`; nobody in `by`: a new value changed
+    it."""
     label: str | None = None
     old: JsonValue | None = None
     new: JsonValue | None = None
@@ -292,6 +309,11 @@ class CaseDetail(CaseRow):
     """The user may archive the case as it is now: `POST /app/cases/{code}/archive`."""
     can_restore: bool = False
     """The user may bring the archived case back: `POST /app/cases/{code}/restore`."""
+    can_set_priority: bool = False
+    """The user may set how urgent the open case is: `POST /app/cases/{code}/priority` (issue
+    558)."""
+    priority_by_hand: bool = False
+    """Someone set `priority`: the flow's rule doesn't count until they give it back."""
     can_hold: bool = False
     start_rules: bool = False
     """The flow has start rules (issue 394): `GET /app/cases/{code}/start-rules` lists the ones the
@@ -381,6 +403,8 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         ),
         can_correct=detail.can_correct,
         can_withdraw=detail.can_withdraw,
+        can_set_priority=detail.can_set_priority,
+        priority_by_hand=detail.priority_by_hand,
         withdraw_reason_required=detail.withdraw_reason_required,
         can_close=detail.can_close,
         archived=None if detail.archived is None else detail.archived.__dict__,
@@ -432,6 +456,16 @@ async def post_withdraw(
     `controls.withdraw` admits the user, 422 at `reason` when it needs one, 409 when the case has
     already ended."""
     return await case_controls.withdraw(ctx, uid, code, body)
+
+
+@routes.post("/cases/{code}/priority")
+async def post_priority(
+    code: str, body: case_priority.PriorityIn, ctx: ClientCtx, uid: UserId
+) -> case_priority.PriorityOut:
+    """Set how urgent the case is, with a reason, or give it back to its flow's rule (issue 558).
+    403 unless the flow's `priority.set_by` admits the user, 409 when the case has ended or is
+    archived, 422 at `level` when it has that level already."""
+    return await case_priority.set_level(ctx, uid, code, body)
 
 
 @routes.get("/cases/{code}/close/preview")

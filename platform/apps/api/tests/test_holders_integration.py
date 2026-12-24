@@ -56,8 +56,29 @@ def env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def workflow() -> dict[str, Any]:
     """people's one-stage flow with its two lanes given to Design and to Budget, whose step is due
-    in two days and goes to its next level after one."""
+    in two days and goes to its next level after one. A metro site over 5 lakh is urgent (issue
+    558), which Legal's level 3 may change."""
     doc = people_workflow()
+    doc["fields"] |= {
+        "metro": {"type": "yes_no", "label": "Metro"},
+        "rent": {"type": "currency", "label": "Rent"},
+    }
+    doc["forms"]["start"]["sections"][0]["rows"] += [[{"field": "metro"}], [{"field": "rent"}]]
+    doc.setdefault("rules", {})["urgency"] = {
+        "name": "Urgency",
+        "inputs": ["metro", "rent"],
+        "outputs": [{"key": "level", "type": "text"}],
+        "rows": [
+            {
+                "when": [{"op": "is_true"}, {"op": "gt", "value": 500000}],
+                "then": {"level": "urgent"},
+            }
+        ],
+    }
+    doc["flows"][0]["priority"] = {
+        "table": {"rule": "urgency", "output": "level"},
+        "set_by": [{"department": "legal", "level": 3}],
+    }
     stage = doc["flows"][0]["stages"][0]
     for lane, department in zip(stage["tasks"][0]["lanes"], ("design", "budget"), strict=True):
         lane[0]["performer"] = {"department": department, "level": 1}
@@ -83,9 +104,11 @@ class World:
     def auth(self, who: str) -> dict[str, str]:
         return bearer(token(client=self.slug, sub=self.ids[who]))
 
-    def start(self) -> str:
+    def start(self, **values: Any) -> str:
         started = self.http.post(
-            "/app/cases", json={"flow": "store_launch", "values": START}, headers=self.auth("sup")
+            "/app/cases",
+            json={"flow": "store_launch", "values": {**START, **values}},
+            headers=self.auth("sup"),
         )
         assert started.status_code == 201, started.text
         code: str = started.json()["code"]
@@ -199,6 +222,43 @@ def test_the_list_shows_both_departments_holders(world: World) -> None:
     assert world.holders(code) == both
     world.post("finn", costing, "unclaim")
     assert world.holders(code) == {**both, "budget": waiting["budget"]}
+
+
+def test_an_urgent_site_is_marked_and_its_steps_come_first(world: World) -> None:
+    """Issue 558, both criteria: its table marks it, an allowed person puts it back."""
+    before = world.start(metro=True, rent=500000)  # not over 5 lakh
+    urgent, after = world.start(metro=True, rent=500001), world.start(rent=900000)
+
+    def listed() -> dict[str, str]:
+        return {r["code"]: r["priority"] for r in world.get("sup", "/app/cases")}
+
+    def inbox() -> list[tuple[str, int]]:
+        """Asha's steps of the three sites, in her inbox's order."""
+        mine = [(t["case_code"], t["priority"]) for t in world.get("asha", "/app/tasks")]
+        return [t for t in mine if t[0] in (before, urgent, after)]
+
+    assert world.step("asha", urgent) and world.step("asha", after)  # both have reached her
+    assert {listed()[before], listed()[after]} == {"normal"} and listed()[urgent] == "urgent"
+    assert inbox() == [(urgent, 100), (before, 50), (after, 50)]
+
+    url, body = f"/app/cases/{urgent}/priority", {"level": "normal", "reason": "Rent is agreed"}
+    refused = world.http.post(url, json=body, headers=world.auth("asha"))
+    assert refused.status_code == 403, refused.text  # Design L1 isn't in `set_by`
+    done = world.http.post(url, json=body, headers=world.auth("sup"))
+    assert done.status_code == 200, done.text
+    assert listed()[urgent] == "normal"
+    assert inbox() == [(before, 50), (urgent, 50), (after, 50)]
+    page = world.get("sup", f"/app/cases/{urgent}")
+    assert page["can_set_priority"] and page["priority_by_hand"]
+    told = [
+        (e["old"], e["new"], e["by_name"], e["reason"])
+        for e in page["events"]
+        if e["kind"] == "priority"
+    ]
+    assert told == [
+        ("normal", "urgent", None, None),
+        ("urgent", "normal", "Sup", "Rent is agreed"),
+    ]
 
 
 def test_design_not_taken_tells_the_untaken_design_step_from_an_untaken_other(

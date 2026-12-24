@@ -1,11 +1,11 @@
-import { ActionIcon, Button, Code, Group, Menu, Modal, Paper, SegmentedControl, Stack, Text, TextInput, Title, UnstyledButton, VisuallyHidden } from "@mantine/core";
+import { ActionIcon, Button, Code, Group, Menu, Modal, Paper, SegmentedControl, Select, Stack, Text, TextInput, Title, UnstyledButton, VisuallyHidden } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@zm/api-client";
 import { CaughtUp, type Column, DataTable, dayText, notifyError, StatusPill } from "@zm/ui";
 import { useId, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { tasksQuery, useBlocksApi } from "../../src/api";
-import { Failed, Loading } from "../../src/cases";
+import { Failed, LEVELS, Loading, PRIORITY, type PriorityLevel } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import { TakenSteps } from "../../src/Taken";
 
@@ -14,17 +14,15 @@ type ColumnKey = "case" | "task" | "stage" | "created" | "due" | "assignee" | "p
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = { scope?: "mine" | "team"; flow?: string; group_by?: "case" | "none"; columns?: ColumnKey[]; view?: "table" | "panel" };
 
-/** The inbox's word for an Operaton priority (`zm_api.tasks.priority_label`). */
-export function priorityLabel(priority: number): "Urgent" | "High" | "Normal" | "Low" {
-  if (priority >= 100) return "Urgent";
-  if (priority >= 75) return "High";
-  return priority <= 25 ? "Low" : "Normal";
-}
-// the label always names the priority; the tone is StatusPill's (theme colours only)
-const PRIORITY_TONE = { Urgent: "closed", High: "warning", Normal: "queued", Low: "open" } as const;
-
 /** Most urgent first, then the earlier due date (none last), then the oldest (the API sorts the same way). */
 const priorityOf = (t: TaskItem) => t.priority ?? 50;
+/** The level of a task's priority (`zm_api.tasks.priority_label`). */
+function levelOf(t: TaskItem): PriorityLevel {
+  const priority = priorityOf(t);
+  if (priority >= 100) return "urgent";
+  if (priority >= 75) return "high";
+  return priority <= 25 ? "low" : "normal";
+}
 const byUrgency = (a: TaskItem, b: TaskItem) =>
   priorityOf(b) - priorityOf(a) ||
   (a.due ? Date.parse(a.due) : Infinity) - (b.due ? Date.parse(b.due) : Infinity) ||
@@ -40,6 +38,7 @@ export function TaskInbox({ props, ui }: BlockProps) {
   const headingId = useId();
   const [now] = useState(() => Date.now());
   const [when, setWhen] = useState<"now" | "later">("now");
+  const [only, setOnly] = useState<string | null>(null); // one priority's tasks (issue 558)
   const queries = useQueryClient();
   const [aside, setAside] = useState<TaskItem | null>(null);
   const [day, setDay] = useState("");
@@ -118,8 +117,8 @@ export function TaskInbox({ props, ui }: BlockProps) {
       key: "priority",
       header: "Priority",
       render: (t) => {
-        const label = priorityLabel(priorityOf(t));
-        return <StatusPill tone={PRIORITY_TONE[label]}>{label}</StatusPill>;
+        const [tone, label] = PRIORITY[levelOf(t)];
+        return <StatusPill tone={tone}>{label}</StatusPill>;
       },
       sortValue: (t) => -priorityOf(t),
     },
@@ -154,7 +153,8 @@ export function TaskInbox({ props, ui }: BlockProps) {
   const everything = [...(tasks.data?.rows ?? [])].sort(byUrgency);
   // Now: no follow-up, or one that has come; Later: put aside until a time still ahead
   const later = (t: TaskItem) => t.follow_up != null && Date.parse(t.follow_up) > now;
-  const rows = everything.filter((t) => later(t) === (when === "later"));
+  const rows = everything.filter((t) => later(t) === (when === "later") && (!only || levelOf(t) === only));
+  const levels = LEVELS.filter((l) => l === only || everything.some((t) => levelOf(t) === l));
   const byCase = new Map<string, TaskItem[]>();
   for (const t of rows) byCase.set(t.case_code, [...(byCase.get(t.case_code) ?? []), t]);
   const asideCount = everything.filter(later).length;
@@ -166,6 +166,8 @@ export function TaskInbox({ props, ui }: BlockProps) {
   const shown = (keys.includes("case") || (columns && !grouped) ? keys : (["case", ...keys] as const)).map((k) => all[k]);
   if (!columns && mine && rows.some((t) => t.assignee)) shown.push(actions); // `columns` is taken as written
 
+  /** What an empty list says, unless nothing at all waits for them. */
+  const nothing = only ? "Nothing of this priority" : when === "later" ? "Nothing put aside for later" : null;
   const taskPath = (t: TaskItem) =>
     missing(t) ? `/app/missing-details/${encodeURIComponent(t.id)}` : `/app/cases/${encodeURIComponent(t.case_code)}?tab=tasks&task=${encodeURIComponent(t.id)}`;
   const table = (
@@ -178,13 +180,13 @@ export function TaskInbox({ props, ui }: BlockProps) {
       loading={tasks.isPending}
       error={tasks.isError ? "Couldn't load your tasks." : null}
       onRetry={() => void tasks.refetch()}
-      emptyText={when === "later" ? "Nothing put aside for later" : "Nothing waiting for you"}
+      emptyText={nothing ?? "Nothing waiting for you"}
     />
   );
 
   /** `view: panel` (v2, S3-40): one link per task, with what needs saying as pills. */
   const line = (t: TaskItem) => {
-    const label = priorityLabel(priorityOf(t));
+    const [tone, label] = PRIORITY[levelOf(t)];
     const late = t.due && Date.parse(t.due) < now;
     return (
       <li key={t.id} style={{ borderTop: "1px solid var(--mantine-color-default-border)" }}>
@@ -194,7 +196,7 @@ export function TaskInbox({ props, ui }: BlockProps) {
               {taskName(t)}
             </Text>
             <Group component="span" gap={4} wrap="nowrap" style={{ flexShrink: 0 }}>
-              {label !== "Normal" && <StatusPill tone={PRIORITY_TONE[label]}>{label}</StatusPill>}
+              {label !== "Normal" && <StatusPill tone={tone}>{label}</StatusPill>}
               {t.due && <StatusPill tone={late ? "closed" : "queued"}>{late ? "Overdue" : `Due ${new Date(t.due).toLocaleDateString(undefined, { day: "numeric", month: "short" })}`}</StatusPill>}
             </Group>
           </Group>
@@ -212,9 +214,9 @@ export function TaskInbox({ props, ui }: BlockProps) {
     if (rows.length === 0)
       return (
         <Stack align="center" gap="xs" py="lg">
-          {when === "now" && <CaughtUp />}
-          <Text c={when === "now" ? undefined : "dimmed"} fw={when === "now" ? 600 : undefined}>
-            {when === "now" ? "You're all caught up" : "Nothing put aside for later"}
+          {!nothing && <CaughtUp />}
+          <Text c={nothing ? "dimmed" : undefined} fw={nothing ? undefined : 600}>
+            {nothing ?? "You're all caught up"}
           </Text>
         </Stack>
       );
@@ -235,19 +237,33 @@ export function TaskInbox({ props, ui }: BlockProps) {
   return (
     <Stack component="section" aria-labelledby={headingId} gap="sm">
       <Group justify="space-between" gap="xs">
-      <Title order={2} size="h3" id={headingId}>
-        {title}
-      </Title>
-      <SegmentedControl
-        size="xs"
-        aria-label="When"
-        value={when}
-        onChange={(v) => setWhen(v === "later" ? "later" : "now")}
-        data={[
-          { value: "now", label: "Now" },
-          { value: "later", label: asideCount > 0 ? `Later (${asideCount})` : "Later" },
-        ]}
-      />
+        <Title order={2} size="h3" id={headingId}>
+          {title}
+        </Title>
+        <Group gap="xs">
+          {levels.length > 1 && (
+            <Select
+              size="xs"
+              aria-label="Filter by priority"
+              placeholder="Any priority"
+              data={levels.map((l) => ({ value: l, label: PRIORITY[l][1] }))}
+              value={only}
+              onChange={setOnly}
+              clearable
+              w={130}
+            />
+          )}
+          <SegmentedControl
+            size="xs"
+            aria-label="When"
+            value={when}
+            onChange={(v) => setWhen(v === "later" ? "later" : "now")}
+            data={[
+              { value: "now", label: "Now" },
+              { value: "later", label: asideCount > 0 ? `Later (${asideCount})` : "Later" },
+            ]}
+          />
+        </Group>
       </Group>
       <Modal opened={aside !== null} onClose={() => setAside(null)} title={aside ? `Follow up: ${aside.name}` : ""}>
         <Stack>

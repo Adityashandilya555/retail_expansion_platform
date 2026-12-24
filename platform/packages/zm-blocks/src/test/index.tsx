@@ -208,6 +208,8 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
     can_repair: false,
     can_correct: false,
     can_withdraw: false,
+    can_set_priority: false,
+    priority_by_hand: false,
     withdraw_reason_required: false,
     can_close: false,
     can_archive: false,

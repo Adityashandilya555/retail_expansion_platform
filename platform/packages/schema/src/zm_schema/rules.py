@@ -12,7 +12,7 @@ from collections.abc import Mapping, Set
 from dataclasses import dataclass
 from typing import Any
 
-from zm_schema.conditions import CONTROL, NUMBER, TEXT, value_problem
+from zm_schema.conditions import CONTROL, NUMBER, TEXT, evaluate, value_problem
 from zm_schema.models import FieldCondition, FieldDef, RuleCell, RuleRow, RuleTable
 
 CELL_OPS: dict[str, tuple[str, ...]] = {
@@ -58,6 +58,24 @@ def default_row(table: RuleTable) -> RuleRow | None:
     """The first row whose every cell is `any`: what the table gives when nothing else matches,
     and what an approver it picks falls back to when its step never ran (`compile.approver`)."""
     return next((r for r in table.rows if all(c.op == "any" for c in r.when)), None)
+
+
+def look_up(
+    table: RuleTable, values: Mapping[str, Any], types: Mapping[str, str]
+) -> Mapping[str, Any] | None:
+    """The outputs of the row a case's `values` match, as the engine's decision gives them (the
+    first; a `unique` table has no two); None when none does. `types`: each field's type."""
+
+    def met(key: str, cell: RuleCell) -> bool:
+        if cell.op == "any":
+            return True
+        test = FieldCondition(field=key, op=cell.op, value=cell.value)
+        return evaluate(test, values, types)
+
+    return next(
+        (r.then for r in table.rows if all(map(met, table.inputs, r.when))),
+        None,
+    )
 
 
 # ── a table's own problems ───────────────────────────────────────────────────

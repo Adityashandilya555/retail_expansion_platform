@@ -600,3 +600,40 @@ test("issue 460: without the column there are no holder filters, and the URL's a
   expect(codes(table)).toHaveLength(3);
   expect(screen.queryByRole("combobox", { name: "Held by" })).toBeNull();
 });
+
+// --- a case's priority (issue 558) -----------------------------------------------------------------
+
+const LEVEL = ["normal", "urgent", "low"] as const;
+const ratedRoutes = { "GET /app/cases": () => sampleCases.map((c, i) => ({ ...c, priority: LEVEL[i] })) };
+
+test("issue 558: an urgent site is marked beside its status, whatever the columns; the filter keeps it in the URL", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes: ratedRoutes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  expect(cells(table).map((r) => r.at(-1))).toEqual(["Open", "OpenUrgent", "OpenLow priority"]);
+  await expectNoAxeViolations();
+  await choose("Priority", "Urgent");
+  expect(codes(table)).toEqual(["MX-0002"]);
+  expect(location()).toBe("/app/sites?priority=urgent");
+});
+
+test("issue 558: the priority column sorts the most urgent first; by default it shows once a site isn't normal", async () => {
+  drawPage(sitesPage({}), { path: "/app/sites", routes: ratedRoutes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  expect(headers(table)).toEqual(["Code", "Site", "Stage", "Status", "Priority", "Open tasks"]);
+  await userEvent.setup().click(within(table).getByRole("button", { name: "Priority" }));
+  expect(cells(table).map((r) => [r[0], r[3], r[4]])).toEqual([
+    ["MX-0002", "Open", "Urgent"],
+    ["MX-0001", "Open", "Normal"],
+    ["MX-0003", "Open", "Low"],
+  ]);
+});
+
+test("issue 558: a flow without priorities has no filter, and the URL's is ignored", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites?priority=urgent", routes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  expect(codes(table)).toHaveLength(3);
+  expect(screen.queryByRole("combobox", { name: "Priority" })).toBeNull();
+});

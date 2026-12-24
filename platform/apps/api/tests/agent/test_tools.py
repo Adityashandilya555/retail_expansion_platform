@@ -1050,6 +1050,19 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         [{"key": "site", "fields": ["site_name"], "counts": ["open", "completed"]}],
     ),
     (
+        "set_case_priority",  # issue 558
+        {
+            "flow": "store_launch",
+            "priority": {
+                "level": "high",
+                "table": None,
+                "set_by": [{"department": "legal", "level": 2, "or_above": True}],
+            },
+        },
+        lambda d: d["flows"][0]["priority"],
+        {"level": "high", "set_by": [{"department": "legal", "level": 2, "or_above": True}]},
+    ),
+    (
         "set_start_rules",  # #394: Design starts while Legal's agreement is still pending
         {
             "flow": "store_launch",
@@ -2474,6 +2487,7 @@ NEW_TOOLS = [
     "set_broadcasts",
     "set_start_rules",
     "set_unique",
+    "set_case_priority",
     "set_skip_if",
     "set_routes",
 ]

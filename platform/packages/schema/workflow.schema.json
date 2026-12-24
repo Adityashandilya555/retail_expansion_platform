@@ -1034,6 +1034,62 @@
       "title": "CaseCode",
       "type": "object"
     },
+    "CasePriority": {
+      "additionalProperties": false,
+      "description": "How urgent a case is (issue 558). The level set by hand counts first, then the table's,\nthen `level`. Whoever sees the case sees its level, whatever fields the table reads.",
+      "properties": {
+        "level": {
+          "default": "normal",
+          "description": "What a case has while no row of `table` matches, or with no table.",
+          "enum": [
+            "low",
+            "normal",
+            "high",
+            "urgent"
+          ],
+          "type": "string"
+        },
+        "table": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PriorityTable"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "set_by": {
+          "anyOf": [
+            {
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/LevelPerformer"
+                  },
+                  {
+                    "$ref": "#/$defs/RolePerformer"
+                  },
+                  {
+                    "$ref": "#/$defs/InitiatorPerformer"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who may set a case's level by hand, with a reason, and give it back to the table. Unset:\nnobody."
+        }
+      },
+      "title": "CasePriority",
+      "type": "object"
+    },
     "Cell": {
       "additionalProperties": false,
       "properties": {
@@ -2561,6 +2617,18 @@
             "$ref": "#/$defs/UniqueRule"
           },
           "type": "array"
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CasePriority"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How urgent its cases are (issue 558): lists show it, and a step that sets no `priority` of\nits own takes it. Unset: cases have no priority."
         }
       },
       "required": [
@@ -4445,6 +4513,25 @@
         "then"
       ],
       "title": "PriorityRule",
+      "type": "object"
+    },
+    "PriorityTable": {
+      "additionalProperties": false,
+      "properties": {
+        "rule": {
+          "description": "A `rules` table, looked up with the case's latest values: it needs no `rule` step.",
+          "type": "string"
+        },
+        "output": {
+          "description": "Its output that gives the level: `low`, `normal`, `high` or `urgent` in every row.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "rule",
+        "output"
+      ],
+      "title": "PriorityTable",
       "type": "object"
     },
     "ReassignPolicy": {
