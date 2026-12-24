@@ -30,7 +30,7 @@ from uuid import UUID
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, reassign, tasks
+from zm_api import approvals, reassign, step_drafts, tasks
 from zm_api.context import ClientContext
 from zm_schema import forms as form_rules
 
@@ -117,35 +117,6 @@ def _openable(view: tasks.TaskView, values: Mapping[str, Any]) -> dict[str, Any]
     }
     gone = form_rules.misfits(schema, out)
     return {k: v for k, v in out.items() if k not in gone}
-
-
-async def _unsent(
-    conn: AsyncConnection, user_id: UUID, view: tasks.TaskView, after: datetime | None
-) -> Any:
-    """The answers saved but never sent (issue 478) on this step's earlier task, which a repair
-    cancelled (issue 550): for whoever holds the step now, or saved them. Not inside a for-each:
-    a draft doesn't say which item it was for."""
-    if tasks.for_each_field(view.release.workflow, view.form_key) is not None:
-        return None
-    return (
-        await conn.execute(
-            text(
-                "select values, updated_at from app.step_drafts where case_id = :c"
-                " and task_def_key = :k and operaton_task_id <> :t"
-                " and (updated_by = :u or :holds)"
-                " and updated_at > coalesce(cast(:at as timestamptz), '-infinity')"
-                " order by updated_at desc limit 1"
-            ),
-            {
-                "c": view.case.id,
-                "k": view.form_key,
-                "t": view.task["id"],
-                "u": user_id,
-                "holds": view.task.get("assignee") == str(user_id),
-                "at": after,
-            },
-        )
-    ).first()
 
 
 async def _own_files(
@@ -267,7 +238,7 @@ async def for_view(ctx: ClientContext, user_id: UUID, view: tasks.TaskView) -> R
         return Returned(earlier=await _round_before(ctx, view, step))
     async with ctx.db.connect() as conn:
         sent = await _sent(conn, view, key)
-        unsent = await _unsent(conn, user_id, view, sent.created_at if sent else None)
+        unsent = await step_drafts.unsent(conn, user_id, view, sent.created_at if sent else None)
         if sent is None and unsent is None:
             return Returned()
         by = await _sent_back(conn, view, (sent.created_at if sent else unsent.updated_at))

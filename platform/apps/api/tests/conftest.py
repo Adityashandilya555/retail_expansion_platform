@@ -64,13 +64,13 @@ def no_reworks(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) 
     on a step it cancelled."""
     if request.node.get_closest_marker("integration") or "real_reworks" in request.fixturenames:
         return
-    from zm_api import returned, rework
+    from zm_api import rework, step_drafts
 
     async def none(*_: object) -> None:
         return None
 
     monkeypatch.setattr(rework, "paused", none)
-    monkeypatch.setattr(returned, "_unsent", none)
+    monkeypatch.setattr(step_drafts, "unsent", none)
 
 
 @pytest.fixture

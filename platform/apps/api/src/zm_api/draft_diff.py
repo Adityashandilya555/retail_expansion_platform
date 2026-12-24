@@ -621,7 +621,8 @@ def _reopened(ref: m.StepRef | m.StageRef) -> str:
         "pause": "is paused",
         "restart": "starts again",
     }
-    return f", {does[ref.if_reopened]} if that is reopened" if ref.if_reopened else ""
+    how = ref.if_reopened
+    return f", {does.get(how, how)} if that is reopened" if how else ""
 
 
 def _clip(s: str, size: int) -> str:

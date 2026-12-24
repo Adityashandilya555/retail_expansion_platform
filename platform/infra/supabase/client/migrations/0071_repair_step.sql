@@ -1,4 +1,4 @@
--- 0068: a repair reopens one step (issue 550): `step` is the task, `stage` its stage. `effects` is
+-- 0071: a repair reopens one step (issue 550): `step` is the task, `stage` its stage. `effects` is
 -- what the repair (of a step or a stage) did to the work that had started on it:
 --   {paused: [{stage, after: [the triggers no longer met]}], started: [the stages that run again],
 --    steps: [the tasks that come again]}

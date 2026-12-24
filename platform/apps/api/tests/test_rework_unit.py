@@ -138,7 +138,7 @@ def paused(effects: list[Any], unmet: str = "skip", **marks: str) -> str | None:
 def test_a_paused_step_waits_until_its_trigger_is_met_again() -> None:
     assert paused([("step", PAUSED)]) == "Paused until A1 in A is done again: Wrong rent"
     assert paused([("step", PAUSED)], zm_ok_a1="true") is None
-    assert paused([("step", {})]) is None  # a repair recorded before 0068
+    assert paused([("step", {})]) is None  # a repair recorded before 0071
     assert paused([("step", PAUSED), ("step", {"started": ["b"]})]) is None  # it started anew
     failed = {"zm_ms_a1": "true", "m_a": "done"}
     said = paused([("step", PAUSED)], **failed)

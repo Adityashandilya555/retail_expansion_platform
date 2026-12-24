@@ -14,7 +14,7 @@ import pytest
 from zm_worker import notify
 
 from .conftest import eventually
-from .test_publish import vault_sql
+from .test_publish import engine_client, vault_sql
 from .test_step_holder_integration import ANSWER, World, built
 from .test_step_holder_integration import workflow as holder_workflow
 from .test_tasks import Stack, env_vars
@@ -76,11 +76,18 @@ def steps(w: World, code: str, who: str = "dev") -> dict[str, str]:
     return {t["form_key"].removeprefix("zm:"): t["id"] for t in found.json()}
 
 
-def opens(w: World, code: str, *keys: str, who: str = "dev") -> dict[str, str]:
-    want = set(keys)
-    found = eventually(lambda: steps(w, code, who), lambda s: s.keys() == want)
-    assert found.keys() == want
-    return found
+def opens(w: World, code: str, *keys: str) -> dict[str, str]:
+    """Every open step of the case, whoever has it, once they are `keys` and no other."""
+
+    def now() -> list[tuple[str, str]]:
+        with engine_client("pilot") as op:
+            found = op.get("task", params={"processInstanceBusinessKey": code}).json()
+        return sorted((t["taskDefinitionKey"], t["id"]) for t in found)
+
+    want = sorted(keys)
+    found = eventually(now, lambda ts: [k for k, _ in ts] == want)
+    assert [k for k, _ in found] == want  # one of each: no second B1
+    return dict(found)
 
 
 def approve(w: World, code: str) -> None:
@@ -130,7 +137,9 @@ def test_a_reopened_step_and_the_three_ways_its_followers_go(world: World) -> No
     for who, key in (("asha", "b1"), ("bina", "p1"), ("dev", "r1")):
         world.ok(who, before[key], "claim")
     saved = world.http.patch(
-        f"/app/tasks/{before['r1']}/draft", json={"values": OTHER}, headers=world.auth("dev")
+        f"/app/tasks/{before['r1']}/draft",
+        json={"values": OTHER, "version": 0},
+        headers=world.auth("dev"),
     )
     assert saved.status_code in (200, 204), saved.text
 
