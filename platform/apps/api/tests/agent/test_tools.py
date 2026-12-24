@@ -807,6 +807,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "formula": "",
             "help": "",
             "unit": "",
+            "on_conflict": "refuse",
         },
         lambda d: d["fields"]["gst_no"],
         {"type": "text", "label": "GST no", "required": False},
@@ -829,6 +830,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "formula": "",
             "help": "",
             "unit": "",
+            "on_conflict": "refuse",
         },
         lambda d: d["fields"]["site_name"],
         {"type": "text", "label": "Site name (as on the lease)", "required": False},
@@ -1893,6 +1895,7 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
         "formula": "",
         "help": "",
         "unit": "",
+        "on_conflict": "refuse",
     }
     section = ARGS["arrange_form"]["sections"][0]
     rows = [*section["rows"], [{"field": "shop_address", "span": 12}]]
@@ -3860,6 +3863,7 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
         "formula": "",
         "help": "Attach the landlord's NOC **on letterhead**.",
         "unit": "",
+        "on_conflict": "refuse",
         "validate": None,
         "visible_if": None,
         "required_if": None,
@@ -3881,7 +3885,14 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
 
 def picking(pick_from: Any) -> Doc:
     """`add_field` arguments of a person field."""
-    empty = {"template_rows": [], "seed_from": "", "formula": "", "help": "", "unit": ""}
+    empty = {
+        "template_rows": [],
+        "seed_from": "",
+        "formula": "",
+        "help": "",
+        "unit": "",
+        "on_conflict": "refuse",
+    }
     rules = dict.fromkeys(("validate", "visible_if", "required_if", "lookup", "options_from"))
     named = {"key": "lead", "type": "user", "label": "Lead", "required": False, "options": []}
     return {**named, **empty, **rules, "pick_from": pick_from}
@@ -3963,6 +3974,7 @@ def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> N
         "formula": "",
         "help": "",
         "unit": "",
+        "on_conflict": "refuse",
         "validate": {"pattern": "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "15"},
         "visible_if": None,
         "required_if": None,

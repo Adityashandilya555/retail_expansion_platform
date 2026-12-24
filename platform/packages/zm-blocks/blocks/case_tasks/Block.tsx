@@ -1,13 +1,13 @@
 import { Accordion, Button, Group, Modal, MultiSelect, Select, Stack, Text, Textarea, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
-import type { FormSchema, ZmFormProps } from "@zm/forms";
+import type { FieldSchema, FormSchema, ZmFormProps } from "@zm/forms";
 import { DataTable, Notice, notifyError, notifyInfo, StatusPill, timeText } from "@zm/ui";
 import { lazy, Suspense, useMemo, useRef, useState, type ComponentType, type RefObject } from "react";
 import { useSearchParams } from "react-router";
 import { fileApi, peopleLoader, picksLoader, uniqueChecker, useBlocksApi } from "../../src/api";
 import { CommentThread } from "../../src/CommentThread";
-import { Failed, flowOf, HiddenValue, holderText, Loading, WithCase, type CaseDetail } from "../../src/cases";
+import { Failed, FieldValue, flowOf, HiddenValue, holderText, Loading, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
 import { TakenSteps } from "../../src/Taken";
 import type { DraftSaver } from "./draftSaver";
@@ -197,6 +197,34 @@ function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: (
   );
 }
 
+type Asking = { changed: NonNullable<Problem["changed"]>; answer: (replace: boolean) => void };
+
+/** Someone saved another value of a field since this form was opened (issue 477): theirs and the user's, to choose. */
+function Changed({ changed, answer, fields }: Asking & { fields: Record<string, FieldSchema> }) {
+  const value = (field: string, v: unknown) => <FieldValue flow={undefined} field={field} property={fields[field]} value={v} />;
+  return (
+    <Modal opened onClose={() => answer(false)} title="Changed since you opened this step">
+      <Stack gap="md">
+        {changed.map((c) => (
+          <Stack key={c.field} gap={4} role="group" aria-label={c.label}>
+            <Text fw={600}>{c.label}</Text>
+            <Text size="sm">
+              Saved{c.by_name && ` by ${c.by_name}`}, {timeText(c.at)}: {value(c.field, c.saved)}
+            </Text>
+            <Text size="sm">Yours: {value(c.field, c.yours)}</Text>
+          </Stack>
+        ))}
+        <Group justify="flex-end">
+          <Button variant="default" onClick={() => answer(false)}>
+            Go back
+          </Button>
+          <Button onClick={() => answer(true)}>Replace with mine</Button>
+        </Group>
+      </Stack>
+    </Modal>
+  );
+}
+
 /** What was typed goes with the step (issue 478): true once the open form's answers are saved. */
 const saved = async (saver: RefObject<DraftSaver | null>) => (await saver.current?.flush()) ?? true;
 
@@ -223,6 +251,7 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
   const checkUnique = useMemo(() => uniqueChecker(api, { task_id: id }), [api, id]);
   const why = useRef<HTMLTextAreaElement>(null); // why a clash is accepted (issue 481)
   const [unsaid, setUnsaid] = useState(false);
+  const [asking, setAsking] = useState<Asking | null>(null);
   if (task.isPending) return <Loading />;
   if (task.isError) return <Failed message="Couldn't load this task." onRetry={() => void task.refetch()} />;
 
@@ -231,7 +260,7 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
   const caseData = Object.fromEntries(Object.entries(t.show).map(([key, value]) => [key, { label: t.show_labels[key] ?? key, value, type: t.show_types[key], unit: t.show_units[key] }]));
   const waiting = (t.clashes ?? []).some((c) => !c.accepted_at);
   const props = (t.form.schema as FormSchema).properties;
-  const submit: StepFormProps["onSubmit"] = async (values, extra) => {
+  const submit: StepFormProps["onSubmit"] = async (opened, values, extra) => {
     const approving = Object.entries(values).some(([k, v]) => props[k]?.["x-zm-type"] === "outcome" && v === "approve");
     const reason = why.current?.value.trim() ?? "";
     setUnsaid(waiting && approving && !reason);
@@ -239,10 +268,22 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
       why.current?.focus();
       return false;
     }
-    const { data, error, response } = await api.POST("/app/tasks/{task_id}/submit", {
+    let seen = opened;
+    const send = () => api.POST("/app/tasks/{task_id}/submit", {
       params: { path: { task_id: id }, header: { "Idempotency-Key": crypto.randomUUID() } },
-      body: { values, draft_version: saver.current?.version, ...(extra?.reason !== undefined && { reason: extra.reason }), ...(waiting && approving && { clash_reason: reason }) },
+      body: { values, seen, draft_version: saver.current?.version, ...(extra?.reason !== undefined && { reason: extra.reason }), ...(waiting && approving && { clash_reason: reason }) },
     });
+    let sent = await send();
+    // issue 477: someone saved another value meanwhile; asked again when a newer one still comes in
+    while (sent.error?.changed) {
+      const { changed } = sent.error;
+      const replace = await new Promise<boolean>((answer) => setAsking({ changed, answer }));
+      setAsking(null);
+      if (!replace) return false;
+      seen = { ...seen, ...Object.fromEntries(changed.map((c) => [c.field, c.seen])) };
+      sent = await send();
+    }
+    const { data, error, response } = sent;
     if (!data) {
       if (response.status === 422 && error?.errors) {
         // a clash that came up after the step was opened: load it, with its reason to fill
@@ -276,6 +317,7 @@ function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; sav
   };
   return (
     <Stack gap="sm">
+      {asking && <Changed {...asking} fields={props} />}
       <TaskActions detail={t} beforeMove={() => saved(saver)} />
       {t.approval && <ChainProgress chain={t.approval.chain} />}
       {(t.clashes ?? []).length > 0 && (

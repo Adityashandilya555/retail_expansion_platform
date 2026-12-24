@@ -2632,6 +2632,59 @@
         "title": "ChangedFlow",
         "type": "object"
       },
+      "ChangedValue": {
+        "description": "A field someone saved another value of since the form was opened (issue 477).",
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Who saved it; null when nobody signed in did.",
+            "title": "By Name"
+          },
+          "field": {
+            "title": "Field",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "saved": {
+            "description": "The case's value now, and `yours`, the one sent: people by name.",
+            "title": "Saved"
+          },
+          "seen": {
+            "description": "Sent back as the submit's `seen` of the field, it confirms replacing exactly this value.",
+            "title": "Seen",
+            "type": "integer"
+          },
+          "yours": {
+            "title": "Yours"
+          }
+        },
+        "required": [
+          "field",
+          "label",
+          "saved",
+          "yours",
+          "by_name",
+          "at",
+          "seen"
+        ],
+        "title": "ChangedValue",
+        "type": "object"
+      },
       "CheckOut": {
         "properties": {
           "passable": {
@@ -10289,6 +10342,21 @@
       "Problem": {
         "description": "Problem details (RFC 9457), the body of every error response.",
         "properties": {
+          "changed": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ChangedValue"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a submit would replace unseen (409 `value_changed`); otherwise null.",
+            "title": "Changed"
+          },
           "code": {
             "anyOf": [
               {
@@ -10375,7 +10443,8 @@
           "request_id",
           "errors",
           "code",
-          "engine"
+          "engine",
+          "changed"
         ],
         "title": "Problem",
         "type": "object"
@@ -13308,6 +13377,21 @@
             "description": "A rejection's reason id, when the approval lists reasons (#52): required then, and only\nwith `reject`.",
             "title": "Reason"
           },
+          "seen": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "type": "integer"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The task detail's `seen` as the form was opened (issue 477): 409 `value_changed`, with both\nvalues in `changed`, when this would replace a value saved since; sent again with each one's\n`seen`, it replaces it. Left out: not compared.",
+            "title": "Seen"
+          },
           "values": {
             "additionalProperties": true,
             "default": {},
@@ -13734,6 +13818,15 @@
             "description": "True while an earlier step's details are still being saved (issue 446): the step waits for\nthem (`editable` is false and `read_only_reason` says so), instead of a form missing them.",
             "title": "Saving",
             "type": "boolean"
+          },
+          "seen": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "default": {},
+            "description": "What the form's fields held as it was opened (issue 477), to send back with the submit. A\nfield with no value yet is left out, and so is one whose answer here was typed before someone\nsaved the case's: the form doesn't show theirs, so submitting asks.",
+            "title": "Seen",
+            "type": "object"
           },
           "show": {
             "additionalProperties": true,

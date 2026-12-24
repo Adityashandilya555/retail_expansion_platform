@@ -48,6 +48,7 @@ NONE = {
     "formula": "",
     "help": "",
     "unit": "",
+    "on_conflict": "refuse",
     "validate": None,
     "visible_if": None,
     "required_if": None,

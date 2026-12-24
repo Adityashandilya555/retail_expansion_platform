@@ -1655,3 +1655,62 @@ def test_the_new_types_pass_and_an_address_stored_as_text_still_reads() -> None:
             "site_address": {"text": "12 SV Road, Andheri West, Mumbai"},  # before S3-55
         },
     )
+
+
+def test_a_submit_replaces_no_value_saved_since_the_form_was_opened() -> None:
+    """Issue 477: refused with both values, people by name; a value seen, the same one, a blank for
+    a blank and a field the last one wins pass."""
+    at, boss = datetime(2026, 12, 24, tzinfo=UTC), uuid.UUID(int=7)
+    rows = {
+        "area": SimpleNamespace(field="area", id=9, value=1200, at=at, by_name="Asha"),
+        "lead": SimpleNamespace(field="lead", id=8, value=str(boss), at=at, by_name=None),
+        "note": SimpleNamespace(field="note", id=5, value="", at=at, by_name="Asha"),
+        "remark": SimpleNamespace(field="remark", id=6, value="x", at=at, by_name="Asha"),
+    }
+    going: list[Any] = []
+
+    class Conn:
+        async def execute(self, stmt: Any, params: Any = None) -> Any:
+            sql = str(stmt)
+            if "for no key update" in sql:
+                return SimpleNamespace(one_or_none=lambda: SimpleNamespace(archived_at=None))
+            if "app.submissions where" in sql:
+                assert params["t"] == "t2"  # not the step's own
+                return going
+            if "from app.users" in sql:
+                return [SimpleNamespace(id=boss, name="Bina")]
+            return [rows[f] for f in params["f"] if f in rows]
+
+    defs = {
+        "area": {"type": "number", "label": "Area"},
+        "lead": {"type": "user", "label": "Lead"},
+        "note": {"type": "text", "label": "Note"},
+        "remark": {"type": "text", "label": "Remark", "on_conflict": "last_wins"},
+        "twice": {"type": "computed", "label": "Twice"},
+    }
+    props = {k: {"x-zm-type": d["type"]} for k, d in defs.items()}
+    view: Any = SimpleNamespace(
+        release=SimpleNamespace(workflow={"fields": defs, "flows": []}),
+        form_key="survey",
+        form={"schema": {"properties": props | {"survey_outcome": {}}}},
+        case=SimpleNamespace(id=uuid.UUID(int=3)),
+        task={"id": "t2"},
+    )
+
+    def send(seen: dict[str, int], **values: Any) -> list[Any]:
+        try:
+            asyncio.run(tasks.refuse_if_replacing(Conn(), view, values, seen))  # type: ignore[arg-type]
+        except errors.Conflict as e:
+            if e.changed is None:
+                return [e.detail]
+            assert e.code == "value_changed"
+            return [(c.label, c.saved, c.yours, c.by_name, c.seen) for c in e.changed]
+        return []
+
+    assert send({}, area=1500, remark="y", twice=3000) == [("Area", 1200, 1500, "Asha", 9)]
+    assert send({"area": 4}, area=1500) == [("Area", 1200, 1500, "Asha", 9)]
+    assert send({}, lead=None) == [("Lead", {"id": str(boss), "name": "Bina"}, None, None, 8)]
+    assert send({"area": 9}, area=1500) == send({}, area=1200) == send({}, note=None) == []
+    going.append(SimpleNamespace(values={"area": 1300}))  # another step's, on its way
+    assert send({"area": 9}, area=1300) == []
+    assert send({"area": 9}, area=1500) == [tasks.UNSAVED]  # no value to show yet

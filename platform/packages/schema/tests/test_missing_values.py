@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from zm_schema import WorkflowV1, validate
+from zm_schema.at_once import shared_fields
 from zm_schema.missing import missing_values
 from zm_schema.semantics import roles_used
 
@@ -477,3 +478,115 @@ def test_a_field_required_by_the_rule_that_reads_it() -> None:
 def test_a_count_of_no_rows_is_zero() -> None:
     rule = {"count": "rows", "op": "gt", "value": 2}
     quiet([step("list", "rows"), step("a", skip_if=rule)], rows={"type": "line_items"})
+
+
+# ── two steps that may be open at once and fill the same field (issue 477) ──
+
+BRANCH = {"field": "size", "op": "gt", "value": 1}
+
+
+def clashes(doc: Doc) -> list[str]:
+    assert validate(doc) == []
+    return [f"{e.path}: {e.message}" for e in shared_fields(WorkflowV1.model_validate(doc))]
+
+
+A, B = step("a", "amount"), step("b", "amount")
+LANES: Doc = {"key": "both", "lanes": [[A], [B]]}
+
+
+def decision(mode: str) -> Doc:
+    return {
+        "key": "d",
+        "name": "D",
+        "mode": mode,
+        "branches": [
+            {"label": "A", "when": BRANCH, "steps": [A]},
+            {"label": "B", "when": BRANCH | {"value": 2}, "steps": [B]},
+        ],
+        "otherwise": [],
+    }
+
+
+BESIDE = [{"tasks": [step("x", "note")]}, {"tasks": [A]}, {"tasks": [B], "after": ["s0"]}]
+
+
+@pytest.mark.parametrize(
+    ("stages", "where"),
+    [
+        ([[LANES]], "flows[0].stages[0].tasks[0].lanes[1][0]"),
+        ([[decision("all")]], "flows[0].stages[0].tasks[0].branches[1].steps[0]"),
+        (BESIDE, "flows[0].stages[2].tasks[0]"),
+        (
+            [
+                {
+                    "tasks": [A],
+                    "watch": [{"key": "w", "when": BRANCH, "then": {"add_step": B}}],
+                }
+            ],
+            "flows[0].stages[0].watch[0].then.add_step",
+        ),
+        # the milestone's stage goes on: `b` comes after its step, `a` after that
+        (
+            [
+                {"tasks": [step("x", "note"), A]},
+                {"tasks": [B], "after": [{"stage": "s0", "step": "x"}]},
+            ],
+            "flows[0].stages[1].tasks[0]",
+        ),
+    ],
+)
+def test_two_steps_open_at_once_are_warned_of(stages: list[Any], where: str) -> None:
+    (one,) = clashes(build(*stages))
+    assert one.startswith(f"{where}: ")
+    assert "'a' and 'b' may be open at once and both fill 'amount'" in one
+
+
+@pytest.mark.parametrize(
+    "stages",
+    [
+        [[A, B]],
+        [[A], [B]],
+        [[decision("first")]],
+        # over before the milestone lets `b` start
+        [
+            {"tasks": [A, step("x", "note"), step("y")]},
+            {"tasks": [B], "after": [{"stage": "s0", "step": "x"}]},
+        ],
+    ],
+)
+def test_steps_one_after_the_other_are_not(stages: list[Any]) -> None:
+    assert clashes(build(*stages)) == []
+
+
+def test_a_field_the_last_one_wins_is_not() -> None:
+    assert clashes(build([LANES], amount={"on_conflict": "last_wins"})) == []
+
+
+def test_a_stage_a_start_rule_opens_early() -> None:
+    doc = build([A], [B])
+    assert clashes(doc) == []
+    rule = {"key": "soon", "label": "Start B", "opens": {"stage": "s1"}, "who": [{"role": "cfo"}]}
+    doc["flows"][0]["start_rules"] = [rule]
+    assert len(clashes(doc)) == 1
+
+
+def test_a_broadcast_is_beside_its_stages() -> None:
+    doc = build([A], [step("c", "note")])
+    doc["flows"][0]["broadcasts"] = [
+        {"key": "again", "label": "Again", "stages": ["s0"], "step": B}
+    ]
+    (one,) = clashes(doc)
+    assert one.startswith("flows[0].broadcasts[0].step: ")
+    doc["flows"][0]["broadcasts"][0]["stages"] = ["s1"]
+    assert clashes(doc) == []
+
+
+def test_only_an_answer_can_be_settled() -> None:
+    twice = {
+        "type": "computed",
+        "label": "Twice",
+        "formula": "size * 2",
+        "on_conflict": "last_wins",
+    }
+    doc = build([step("a", "size")], twice=twice)
+    assert "on_conflict" in str(validate(doc))

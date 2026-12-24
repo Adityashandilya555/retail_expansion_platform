@@ -1,0 +1,155 @@
+"""Steps that may be open at the same time and fill the same field (issue 477): the second to
+submit replaces what the first one saved, or is asked first (`FieldDef.on_conflict`)."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator, Mapping, Sequence
+from typing import Any
+
+from zm_schema.errors import Error, join
+from zm_schema.models import (
+    Decision,
+    Flow,
+    IntegrationStep,
+    OpensStage,
+    Parallel,
+    Stage,
+    SubflowUse,
+    Task,
+    WaitStep,
+    WorkflowV1,
+    after_key,
+)
+from zm_schema.semantics import Place, comes_after, stage_items, watch_steps
+
+Step = tuple[Any, str, Place]
+"""A step, its path and where it sits in its stage."""
+
+
+class _Pairs:
+    def __init__(self, doc: WorkflowV1) -> None:
+        self.doc = doc
+        self.sets = {e.key: {s.field for s in e.sets} for e in doc.events}
+        self.found: dict[tuple[str, str], str] = {}
+        """(where, field) → the warning."""
+
+    def fills(self, step: Any) -> set[str]:
+        """The fields a step saves an answer of that someone else's may differ from."""
+        keys: set[str] = set()
+        if isinstance(step, Task):
+            form = self.doc.forms.get(step.form or "")
+            keys = {c.field for s in (form.sections if form else []) for r in s.rows for c in r}
+        elif isinstance(step, IntegrationStep):
+            keys = set(step.integration.outputs.values())
+        elif isinstance(step, WaitStep):
+            keys = self.sets.get(step.wait.event or "", set())
+        return {
+            k
+            for k in keys
+            if (f := self.doc.fields.get(k)) is not None
+            and f.type not in {"computed", "info"}
+            and f.on_conflict != "last_wins"
+        }
+
+    def clash(self, a: Step, b: Step) -> None:
+        """`a` and `b` may be open at once."""
+        (one, _, _), (two, path, _) = a, b
+        for field in self.fills(one) & self.fills(two):
+            who = f"'{one.id}' and '{two.id}'" if one.id != two.id else f"'{one.id}', used twice,"
+            self.found.setdefault(
+                (path, field),
+                f"{who} may be open at once and both fill '{field}': whoever submits second is"
+                " asked before replacing the other's answer. Give each step a field of its own, or"
+                " set the field's on_conflict to last_wins",
+            )
+
+    def cross(self, groups: Sequence[Sequence[Step]]) -> None:
+        for i, group in enumerate(groups):
+            for b in group:
+                for a in (x for g in groups[:i] for x in g):
+                    self.clash(a, b)
+
+    def stage(self, st: Stage, p: str) -> list[Step]:
+        """The stage's steps, those beside each other in it compared."""
+        root = join(p, "tasks")
+        items = list(stage_items(st.tasks, root, Place((root,))))
+        for item, path, _ in items:
+            if isinstance(item, Parallel):
+                parts = [join(path, "lanes", i) for i in range(len(item.lanes))]
+            elif isinstance(item, Decision) and item.mode == "all":
+                parts = [join(path, "branches", i) for i in range(len(item.branches))]
+            else:
+                continue
+            self.cross([[s for s in items if s[1].startswith((f"{x}.", f"{x}["))] for x in parts])
+        added = [[w] for w in watch_steps(st, p)]
+        self.cross([items, *added])
+        return [*items, *(w for one in added for w in one)]
+
+    def stages(self, entries: Sequence[Stage | SubflowUse], p: str, early: set[str]) -> list[Step]:
+        """The steps of all `entries`, those of stages that run beside each other compared."""
+        own = {s.key: s for s in entries}
+        steps: dict[str, list[Step]] = {}
+        for i, s in enumerate(entries):
+            if isinstance(s, Stage):
+                steps[s.key] = self.stage(s, join(p, "stages", i))
+            else:
+                sub = self.doc.subflows.get(s.use)
+                steps[s.key] = (
+                    self.stages(sub.stages, join("subflows", s.use), set()) if sub else []
+                )
+        over = {k: set(self.over(own, steps, k, early)) for k in own}
+        for i, one in enumerate(own):
+            for two in list(own)[i + 1 :]:
+                for a in steps[one]:
+                    for b in steps[two]:
+                        if (one, a[1]) not in over[two] and (two, b[1]) not in over[one]:
+                            self.clash(a, b)
+        return [x for one in steps.values() for x in one]
+
+    def over(
+        self,
+        own: Mapping[str, Stage | SubflowUse],
+        steps: Mapping[str, list[Step]],
+        key: str,
+        early: set[str],
+    ) -> Iterator[tuple[str, str]]:
+        """What is surely over, as (stage, path), once stage `key` runs: the stages it comes after,
+        of a milestone's (#409) only what its step comes after. A stage a start rule may open
+        (#394) waits for none."""
+        todo, seen = [key], set()
+        while todo:
+            if (k := todo.pop()) in seen or k not in own or k in early:
+                continue
+            seen.add(k)
+            for a in own[k].after:
+                before = after_key(a)
+                todo.append(before)
+                there = steps.get(before, [])
+                if isinstance(a, str):
+                    yield from ((before, path) for _, path, _ in there)
+                    continue
+                for ref in (s for s in there if getattr(s[0], "id", None) == a.step):
+                    yield (before, ref[1])
+                    yield from (
+                        (before, path)
+                        for _, path, place in there
+                        if comes_after(ref[1], ref[2], path, place)
+                    )
+
+
+def shared_fields(doc: WorkflowV1) -> list[Error]:
+    """Advice, not an error: often it is meant, and the field's `on_conflict` settles it."""
+    pairs = _Pairs(doc)
+    for fi, flow in enumerate(doc.flows):
+        p = join("flows", fi)
+        pairs.stages(flow.stages, p, _early(flow))
+        for bi, b in enumerate(flow.broadcasts):
+            sent = (b.step, join(p, "broadcasts", bi, "step"), Place(()))
+            for si, st in enumerate(flow.stages):
+                if isinstance(st, Stage) and st.key in b.stages:
+                    pairs.cross([pairs.stage(st, join(p, "stages", si)), [sent]])
+    return [Error(path, message) for (path, _), message in sorted(pairs.found.items())]
+
+
+def _early(flow: Flow) -> set[str]:
+    return {r.opens.stage for r in flow.start_rules if isinstance(r.opens, OpensStage)}

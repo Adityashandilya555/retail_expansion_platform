@@ -877,6 +877,8 @@ def semantic_errors(
                 join(p, "unit"),
                 f"'{key}' is a {f.type} field: only a number or computed field takes a unit",
             )
+        if f.on_conflict != "refuse" and f.type in {"computed", "info"}:  # issue 477
+            err(join(p, "on_conflict"), f"'{key}' is {f.type}: nobody saves a value of it")
         if f.type == "document" and f.document is None:
             err(join(p, "document"), "a document field needs a document rule (accept, max_mb)")
         d = f.document

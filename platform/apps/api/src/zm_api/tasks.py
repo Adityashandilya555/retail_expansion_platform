@@ -35,6 +35,7 @@ from zm_api import approvals, lookups, releases, takeover, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
+    ChangedValue,
     Conflict,
     FieldError,
     Forbidden,
@@ -1954,6 +1955,100 @@ async def latest_values(conn: AsyncConnection, case_id: UUID, fields: list[str])
     return {r.field: r.value for r in rows}
 
 
+CHANGED = "Someone saved another value since you opened this step"
+CHANGED_CODE = "value_changed"
+"""Tells this 409 from the others: the form shows both values and asks (`Problem.changed`)."""
+
+
+_BLANK = (None, "", [])
+
+
+def guarded_fields(view: "TaskView") -> list[str]:
+    """The fields of the user's form whose value, saved since it was opened, a submit doesn't
+    replace unseen (issue 477): not a computed one, one set to `last_wins`, nor one a for-each
+    around the step fills, whose latest value may be another item's (issue 218)."""
+    defs = view.release.workflow.get("fields", {})
+    items = each_filled(view.release.workflow, view.form_key)
+    return sorted(
+        k
+        for k, p in view.form["schema"].get("properties", {}).items()
+        if k in defs
+        and k not in items
+        and p.get("x-zm-type") != "computed"
+        and defs[k].get("on_conflict") != "last_wins"
+    )
+
+
+async def newest(conn: AsyncConnection, case_id: UUID, fields: list[str]) -> list[Any]:
+    """The row of each field's latest value, with who saved it."""
+    if not fields:
+        return []
+    rows = await conn.execute(
+        text(
+            "select distinct on (v.field) v.field, v.id, v.value, v.at, u.name as by_name"
+            " from app.case_values v"
+            " left join app.submissions s on s.id = v.submission_id"
+            " left join app.value_corrections c on c.id = v.correction_id"
+            " left join app.missing_details m on m.id = v.missing_details_id"
+            " left join app.users u on u.id = coalesce(s.submitted_by, c.by_user, m.done_by)"
+            " where v.case_id = :c and v.field = any(:f) order by v.field, v.at desc, v.id desc"
+        ),
+        {"c": case_id, "f": fields},
+    )
+    return list(rows)
+
+
+async def refuse_if_replacing(
+    conn: AsyncConnection, view: "TaskView", values: Mapping[str, Any], seen: Mapping[str, int]
+) -> None:
+    """In the transaction that records a submission, whose form was opened with the values `seen`
+    (field → row): 409 `value_changed` when it would replace a newer one, both told. It holds the
+    case, so of two steps submitted at once the later sees the other's values; while those are
+    on their way (the engine has the step), 409 as `refuse_if_unsaved`."""
+    if not (mine := {k: values[k] for k in guarded_fields(view) if k in values}):
+        return
+    await hold_unarchived(conn, view.case.id)
+    under_way = await conn.execute(
+        text(
+            "select values from app.submissions where case_id = :c and operaton_task_id <> :t"
+            " and status in ('pending', 'completed')"
+        ),
+        {"c": view.case.id, "t": view.task["id"]},
+    )
+    if any(k in r.values and r.values[k] != v for r in under_way for k, v in mine.items()):
+        raise Conflict(UNSAVED)
+    newer = [
+        r
+        for r in await newest(conn, view.case.id, list(mine))
+        if r.id != seen.get(r.field)
+        and r.value != mine[r.field]
+        and not (r.value in _BLANK and mine[r.field] in _BLANK)
+    ]
+    if not newer:
+        return
+    defs = view.release.workflow["fields"]
+    now = {r.field: r.value for r in newer}
+    people = person_ids(defs, now) | person_ids(defs, {k: mine[k] for k in now})
+    names = await names_of(conn, people)
+    saved, yours = named(defs, now, names), named(defs, {k: mine[k] for k in now}, names)
+    raise Conflict(
+        CHANGED,
+        code=CHANGED_CODE,
+        changed=[
+            ChangedValue(
+                field=r.field,
+                label=defs[r.field].get("label", r.field),
+                saved=saved[r.field],
+                yours=yours[r.field],
+                by_name=r.by_name,
+                at=r.at,
+                seen=r.id,
+            )
+            for r in newer
+        ],
+    )
+
+
 async def shown_values(
     ctx: ClientContext, case_id: UUID, fields: list[str], defs: Mapping[str, Any]
 ) -> dict[str, Any]:
@@ -2259,12 +2354,13 @@ async def submit(
     clash_reason: str | None = None,
     idempotency_key: str,
     draft_version: int | None = None,
+    seen: Mapping[str, int] | None = None,
 ) -> Submission:
     """Validate, record `pending`, claim if unassigned, complete with the routing variables
     (`completed`), write the values (`committed`). The same key again returns the first result.
     `clash_reason`: why an approver accepts a value another case holds (#481), needed to approve
     a case that has one. `draft_version`: the saved answers the form showed (issue 478); 409
-    when newer ones exist."""
+    when newer ones exist. `seen`: the case's values it was opened with (`refuse_if_replacing`)."""
     async with ctx.db.connect() as conn:
         prior = await _submission(conn, "idempotency_key = :v", idempotency_key)
     if prior is not None:
@@ -2293,6 +2389,8 @@ async def submit(
 
     try:
         async with uniques.said(ctx, user_id, merged), ctx.db.begin() as conn:
+            if seen is not None:
+                await refuse_if_replacing(conn, view, merged, seen)
             await _hold(conn, uploads)
             if draft_version is not None:
                 await step_drafts.refuse_if_changed(conn, task_id, draft_version)
