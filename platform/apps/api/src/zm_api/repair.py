@@ -1,4 +1,4 @@
-"""Repair a case (#243): move it to a stage, skip a stage, or reopen a closed one.
+"""Repair a case (#243): move it to a stage, skip a stage, or reopen a closed (or rejected) one.
 
 All three act on the case's main process instance, as the service account, through Operaton's
 process instance modification (`POST /process-instance/{id}/modification`) and restart
@@ -476,8 +476,8 @@ async def _plan_reopen(
     status: cases.CaseStatus,
     earlier: set[str],
 ) -> Plan:
-    if status != "closed":
-        raise Conflict("Only a closed case can be reopened")
+    if status not in ("closed", "rejected"):
+        raise Conflict("Only a closed or rejected case can be reopened")
     found = await ctx.operaton.history_activities(case.process_instance_id)
     if not found:
         raise Conflict("The case has no history to reopen from")

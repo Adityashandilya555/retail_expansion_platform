@@ -63,3 +63,19 @@ test("Budget, once Legal and Design are done: L1 estimates capex, L2 approves; t
     await expect(history.getByRole("cell", { name: task, exact: true }).first()).toBeVisible();
   }
 });
+
+test("a rejected approval rejects the store (issue 552): Design's open step closes too, and the store says why", async () => {
+  const bd1 = await people.as("bd1");
+  code = await startCase(bd1, "stores", "Store", { "Store name": "E2E Hennur", City: "Bengaluru", "Drive-thru": "No" });
+  await step("bd1", "Site brief", "Submit", [], { "Monthly rent": "185000", "Carpet area (sq ft)": "1200" });
+  await step("bd2", "Approve site", "Approve", []);
+  await expectWaiting(await people.as("design1"), code, "Store layout");
+  await step("legal1", "Statutory licences", "Submit", [], { "FSSAI number": "11224999000123", "Valid until": "2027-12-31" });
+  const approval = "Statutory licences: Legal & Statutory L2 approval";
+  await step("legal2", approval, "Reject", [], { Comment: "Title is disputed" });
+  await expectNothingFor(await people.as("design1"), code);
+
+  await bd1.goto(`/app/cases/${code}`);
+  await expect(bd1.getByText("Rejected", { exact: true }).first()).toBeVisible();
+  await expect(bd1.getByText(`Rejected at ${approval}: Title is disputed (E2E Legal L2)`)).toBeVisible();
+});

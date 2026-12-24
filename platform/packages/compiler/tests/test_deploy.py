@@ -119,7 +119,7 @@ def run_case(rest: httpx.Client, release: Release, legal_outcome: str) -> str:
     return status[0]["value"]
 
 
-def test_case_status_rejected_in_legal_and_completed(rest, deploy) -> None:
+def test_case_status_closed_in_legal_and_completed(rest, deploy) -> None:
     release = compile(doc(TWO_STAGE), f"t{uuid.uuid4().hex[:6]}")
     deploy(release, "case-status-test")
     assert run_case(rest, release, "reject") == "closed:legal"
@@ -481,6 +481,21 @@ def test_breach_timer_auto_rejects(rest, deploy) -> None:
         "/history/variable-instance", params={"variableName": "legal_draft__appr_legal_L2_outcome"}
     ).json()
     assert "reject" in [v["value"] for v in outcome]
+    # the breach cut the stage short there and then: how the case page knows that it was this one
+    # that ended the case (issue 552, `cases.breach_events`)
+    [stage] = rest.get(
+        "/history/activity-instance",
+        params={"processInstanceId": main_id, "activityId": "call_legal"},
+    ).json()
+    [fired] = rest.get(
+        "/history/activity-instance",
+        params={
+            "processInstanceId": stage["calledProcessInstanceId"],
+            "activityId": "legal_draft__appr_legal_L2_breach",
+        },
+    ).json()
+    assert stage["canceled"]
+    assert abs(_at(stage["endTime"]) - _at(fired["endTime"])) < timedelta(seconds=5)
 
 
 def eventually[T](read: Callable[[], T], done: Callable[[T], bool] = bool, wait: float = 20) -> T:
@@ -573,9 +588,10 @@ def test_the_engine_agrees_with_the_evaluator_on_every_condition_vector(rest) ->
 
 def test_a_case_walks_through_a_shared_subflow(rest, deploy) -> None:
     """Two flows use `kyc`: each case does its own BD step, then the inner steps (the inner
-    instances run under the sub-flow's process), then moves on; a close inside it closes the case
-    as `closed:<inner stage>`."""
+    instances run under the sub-flow's process), then moves on; a close (or reject) inside it ends
+    the case as `closed:<inner stage>` (`rejected:`)."""
     wf = copy.deepcopy(TWO_STAGE)
+    wf["schema_version"] = 8
     legal = wf["flows"][0]["stages"].pop()
     wf["subflows"] = {
         "kyc": {
@@ -597,6 +613,7 @@ def test_a_case_walks_through_a_shared_subflow(rest, deploy) -> None:
                             "outcomes": [
                                 {"id": "ok", "label": "Clear"},
                                 {"id": "stop", "label": "Stop", "to": "@close"},
+                                {"id": "fail", "label": "Fail", "to": "@reject"},
                             ],
                         }
                     ]
@@ -629,6 +646,7 @@ def test_a_case_walks_through_a_shared_subflow(rest, deploy) -> None:
         ("store_launch", "bd_task", "ok", "completed"),
         ("vendor", "vendor_task", "ok", "completed"),
         ("vendor", "vendor_task", "stop", "closed:aml"),
+        ("vendor", "vendor_task", "fail", "rejected:aml"),
     ):
         key, main_id = start(flow)
         complete(rest, key, first)
@@ -652,7 +670,7 @@ def test_decisions_and_lanes_run_on_the_engine(rest, deploy) -> None:
         return {"id": task_id, "name": task_id.title(), "performer": legal, **more}
 
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 7
+    data["schema_version"] = 8
     data["flows"][0]["stages"][1]["tasks"] = [
         step("intake"),
         {
@@ -938,6 +956,36 @@ def test_a_role_step_opens_for_the_roles_holders_only_above_10_l(
         ).json()
     )
     assert len(legal) == 1
+
+
+@pytest.mark.parametrize("version", [7, 8])
+def test_a_role_steps_reject_ends_the_case_as_its_draft_says(rest, deploy, version) -> None:
+    """Issue 552: a role (issue 509) that rejects ends the case as a level's reject does."""
+    data = role_chain()
+    data["schema_version"] = version
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "role-reject-test")
+    business_key = f"T-{uuid.uuid4().hex[:6]}"
+    started = rest.post(
+        f"/process-definition/key/{release.process_keys['store_launch']}/start",
+        json={
+            "businessKey": business_key,
+            "variables": {
+                "initiator_groups": {"value": ",bd__L1,", "type": "String"},
+                "amount": {"value": 1_200_000, "type": "Long"},
+            },
+        },
+    )
+    assert started.status_code == 200, started.text
+    complete(rest, business_key, "bd_task")
+    finance, role = "bd_task__appr_finance_L2", "bd_task__appr_role_business_admin"
+    complete(rest, business_key, finance, **{f"{finance}_outcome": "approve"})
+    complete(rest, business_key, role, **{f"{role}_outcome": "reject"})
+    status = eventually(
+        lambda: main_variable(rest, started.json()["id"], "case_status"), lambda s: s != ["open"]
+    )
+    assert status == ["closed:bd" if version == 7 else "rejected:bd"]
+    assert _open_keys(rest, business_key) == []
 
 
 # --- issue 228: rule tables ----------------------------------------------------------------------
@@ -1256,7 +1304,7 @@ def _decide(rest: httpx.Client, task: dict[str, Any], name: str, value: str) -> 
 @pytest.mark.parametrize("answers", [["approve", "approve"], ["approve", "reject"]])
 def test_two_of_three_approve_and_the_third_task_closes(rest, deploy, answers) -> None:
     """Issue 218: `at_least {k: 2, of: 3}` opens three Legal L2 tasks. Two approvals complete the
-    case and close the third task; one reject ends the step with the reject policy (close)."""
+    case and close the third task; one reject ends the step with the reject policy (the default)."""
     from .test_multi import STEP, n_of_m
 
     release = compile(doc(n_of_m()), f"t{uuid.uuid4().hex[:6]}")
@@ -1268,7 +1316,7 @@ def test_two_of_three_approve_and_the_third_task_closes(rest, deploy, answers) -
     assert {t["name"] for t in three} == {"Legal review: Legal L2 approval (2 of 3)"}
     for task, answer in zip(three, answers, strict=False):
         _decide(rest, task, f"{STEP}_outcome", answer)
-    expected = "completed" if answers[-1] == "approve" else "closed:legal"
+    expected = "completed" if answers[-1] == "approve" else "rejected:legal"
     status = eventually(
         lambda: main_variable(rest, main_id, "case_status"), lambda v: expected in v
     )
@@ -1617,6 +1665,69 @@ def test_the_timeout_wins_when_no_event_comes(rest, deploy) -> None:
     assert timers() == []
 
 
+def test_a_failed_check_rejects_the_case_and_every_other_departments_step(rest, deploy) -> None:
+    """Issue 552, criterion 1: "Title check" set to reject the case is marked Failed in a lane
+    while the other lane and another department's stage are open. Every step closes, the case
+    reads `rejected:legal`, and nothing after it starts."""
+    legal1 = {"department": "legal", "level": 1, "or_above": True}
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 8
+    bd, legal = data["flows"][0]["stages"]
+    title = {
+        "id": "title_check",
+        "name": "Title check",
+        "performer": legal1,
+        "outcomes": [
+            {"id": "clear", "label": "Clear"},
+            {"id": "failed", "label": "Failed", "to": "@reject"},
+        ],
+    }
+    survey = {"id": "land_survey", "name": "Land survey", "performer": legal1}
+    legal["tasks"] = [{"key": "checks", "lanes": [[title], [survey]]}]
+    design = {"id": "draw", "name": "Draw", "performer": legal1}
+    after = {"id": "open_store", "name": "Open the store", "performer": legal1}
+    more = {"department": "legal"}
+    data["flows"][0]["stages"] = [
+        bd,
+        legal,
+        {"key": "design", "name": "Design", "after": ["bd"], "tasks": [design]} | more,
+        {"key": "open", "name": "Open", "after": ["legal", "design"], "tasks": [after]} | more,
+    ]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "reject-test")
+    every = ["draw", "land_survey", "title_check"]
+    for outcome, status in (("failed", ["rejected:legal"]), ("clear", ["open"])):
+        business_key, main_id = _clean_case(rest, release, [])
+        complete(rest, business_key, "bd_task")
+        found = eventually(lambda k=business_key: _open_keys(rest, k), lambda k: len(k) == 3)
+        assert found == every
+        complete(rest, business_key, "title_check", title_check_outcome=outcome)
+        assert main_variable(rest, main_id, "case_status") == status
+        assert _open_keys(rest, business_key) == ([] if outcome == "failed" else every[:2])
+        running = rest.get("/process-instance", params={"businessKey": business_key}).json()
+        assert bool(running) == (outcome == "clear")
+
+
+@pytest.mark.parametrize("version", [7, 8])
+def test_an_approvals_reject_ends_the_case_as_its_draft_says(rest, deploy, version) -> None:
+    """Issue 552: left out, `on_reject` rejects the case from v8; an older draft still closes it."""
+    data = two_tracks()
+    data["schema_version"] = version
+    del data["flows"][0]["stages"][1]["tasks"][0]["approval"]["on_reject"]
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "approval-reject-test")
+    business_key, main_id = _clean_case(rest, release, [])
+    complete(rest, business_key, "bd_task")
+    complete(rest, business_key, "kyc_check")
+    step = "kyc_check__appr_legal_L2"
+    complete(rest, business_key, step, **{f"{step}_outcome": "reject"})
+    status = eventually(
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s != ["open"]
+    )
+    assert status == ["closed:kyc" if version == 7 else "rejected:kyc"]
+    assert _open_keys(rest, business_key) == []
+
+
 def _clean_case(rest: httpx.Client, release: Release, done: list[str]) -> tuple[str, str]:
     """Issue 247: a case of `cleaned()` with the steps in `done` approved, in order."""
     business_key = f"C-{uuid.uuid4().hex[:6]}"
@@ -1633,6 +1744,10 @@ def _clean_case(rest: httpx.Client, release: Release, done: list[str]) -> tuple[
     return business_key, started.json()["id"]
 
 
+ENDINGS = [("@close", "closing", "closed"), ("@reject", "rejecting", "rejected")]
+
+
+@pytest.mark.parametrize(("to", "ending", "ended"), ENDINGS)
 @pytest.mark.parametrize(
     ("done", "rejects", "cleanup"),
     [
@@ -1642,28 +1757,29 @@ def _clean_case(rest: httpx.Client, release: Release, done: list[str]) -> tuple[
     ],
 )
 def test_a_close_opens_the_cleanup_of_each_finished_stage_only(
-    rest, deploy, done, rejects, cleanup
+    rest, deploy, done, rejects, cleanup, to, ending, ended
 ) -> None:
     """Issue 247: a reject in a stage opens the cleanup of the stages finished before it (both
-    at once), and none for the stage that closed; the case is closing until they are done."""
-    release = compile(doc(cleaned()), f"t{uuid.uuid4().hex[:6]}")
+    at once), and none for the stage that closed; the case is closing until they are done.
+    Issue 552: a rejection the same, and it ends rejected."""
+    release = compile(doc(cleaned(to)), f"t{uuid.uuid4().hex[:6]}")
     deploy(release, "cleanup-test")
     business_key, main_id = _clean_case(rest, release, done)
     stage = {"bd_task": "bd", "legal_review": "legal", "design_review": "design"}[rejects]
     complete(rest, business_key, rejects, **{f"{rejects}_outcome": "reject"})
     if not cleanup:  # no finished stage: the close behaves as before
         status = eventually(lambda: main_variable(rest, main_id, "case_status"))
-        assert status == [f"closed:{stage}"]
+        assert status == [f"{ended}:{stage}"]
         assert _open_keys(rest, business_key) == []
         return
     assert eventually(lambda: _open_keys(rest, business_key), lambda k: k == cleanup) == cleanup
-    assert main_variable(rest, main_id, "case_status") == [f"closing:{stage}"]
+    assert main_variable(rest, main_id, "case_status") == [f"{ending}:{stage}"]
     for step in cleanup:
         complete(rest, business_key, step)
     status = eventually(
-        lambda: main_variable(rest, main_id, "case_status"), lambda s: s != [f"closing:{stage}"]
+        lambda: main_variable(rest, main_id, "case_status"), lambda s: s != [f"{ending}:{stage}"]
     )
-    assert status == [f"closed:{stage}"]
+    assert status == [f"{ended}:{stage}"]
     assert rest.get("/process-instance", params={"businessKey": business_key}).json() == []
 
 
@@ -1888,7 +2004,7 @@ def _manager_chain(**extra: Any) -> dict[str, Any]:
     """BD's task approved by the initiator's manager, then their manager's manager, then (by
     region, when regions are set) Legal L2 of the site's region."""
     wf = copy.deepcopy(TWO_STAGE)
-    wf["schema_version"] = 7
+    wf["schema_version"] = 8
     wf["fields"]["site_region"] = {
         "type": "select",
         "label": "Site region",
@@ -2016,7 +2132,7 @@ def test_a_steps_fallback_gets_it_when_its_field_is_empty(rest, deploy, several:
 
 def _early_release(rest: httpx.Client, deploy: Any) -> Release:
     data = copy.deepcopy(TWO_STAGE)
-    data["schema_version"] = 7
+    data["schema_version"] = 8
     data["flows"][0]["stages"][0]["tasks"][0]["outcomes"] = [
         {"id": "approve", "label": "Approve"},
         {"id": "hold", "label": "Hold"},

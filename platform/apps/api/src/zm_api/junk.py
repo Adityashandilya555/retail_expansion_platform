@@ -399,7 +399,7 @@ async def _result(ctx: ClientContext, case: tasks.Case) -> str:
         if link.first() is None:
             return "withdrawn"
     status = await endings._status(ctx, case)
-    if status.startswith("closed:"):
+    if status.startswith(("closed:", "rejected:")):
         return "rejected"
     return "completed" if status == "completed" else "withdrawn"
 

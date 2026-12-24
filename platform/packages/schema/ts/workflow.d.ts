@@ -4,7 +4,7 @@
  * One client's `workflow.json` (the class keeps its v1 name; documents are schema v7).
  */
 export interface WorkflowV1 {
-  schema_version: 7;
+  schema_version: 8;
   org: Org;
   /**
    * @minItems 1
@@ -759,9 +759,9 @@ export interface Stage {
    */
   watch?: Watch[];
   /**
-   * Steps that undo this stage's work if the case closes (or is withdrawn) after the stage
-   * finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup of
-   * every finished stage opens at the same time, and the case ends once all are done. A stage
+   * Steps that undo this stage's work if the case closes (or is rejected or withdrawn) after the
+   * stage finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup
+   * of every finished stage opens at the same time, and the case ends once all are done. A stage
    * still running at the close gets none; a stage an `end_stage` reject ended did finish, so it
    * gets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages
    * only, and a cleanup step can't close the case or end a stage.
@@ -840,14 +840,26 @@ export interface Outcome {
   id: string;
   label: string;
   /**
-   * A task id in the same stage, `@close` (close the case) or `@end`; default: next step.
+   * A task id in the same stage, `@reject` (reject the case, issue 552), `@close` (close it) or
+   * `@end`; default: next step.
    */
   to?: string | null;
+  /**
+   * `@reject` always needs a comment: it is why the case was rejected.
+   */
   comment_required?: boolean;
+  /**
+   * With `@reject`: reasons to pick one of, as an approval's; none: just the comment.
+   */
+  reject_reasons?: Option[];
   /**
    * A key of the flow's `statuses`: choosing this outcome sets it (wins over the task's).
    */
   sets_status?: string | null;
+}
+export interface Option {
+  id: string;
+  label: string;
 }
 export interface Approval {
   /**
@@ -871,11 +883,12 @@ export interface Approval {
    */
   reject_reasons?: Option[];
   /**
-   * What a reject does (#216): `close_case` ends the whole case; `end_stage` ends this stage
-   * with the result `rejected` (later stages decide with `run_if`); `{to: <task>}` sends it back
-   * to a task of the stage.
+   * What a reject does (#216): `reject_case` (issue 552; the default since v8, `close_case`
+   * before) ends the whole case as rejected; `close_case` ends it as closed, a neutral stop;
+   * `end_stage` ends this stage with the result `rejected` (later stages decide with `run_if`);
+   * `{to: <task>}` sends it back to a task of the stage.
    */
-  on_reject?: ("close_case" | "end_stage") | RejectTo;
+  on_reject?: ("reject_case" | "close_case" | "end_stage") | RejectTo;
   /**
    * Applies to every approval step of the chain (#219).
    */
@@ -979,10 +992,6 @@ export interface RoleApprover {
    * Issue 509: a role of `org.roles`; the step goes to `role__<key>`, whoever holds it then.
    */
   role: string;
-}
-export interface Option {
-  id: string;
-  label: string;
 }
 export interface RejectTo {
   /**
@@ -1892,8 +1901,8 @@ export interface UniqueRule {
    * @minItems 1
    */
   counts?: [
-    "open" | "completed" | "closed" | "withdrawn" | "archived",
-    ...("open" | "completed" | "closed" | "withdrawn" | "archived")[]
+    "open" | "completed" | "rejected" | "closed" | "withdrawn" | "archived",
+    ...("open" | "completed" | "rejected" | "closed" | "withdrawn" | "archived")[]
   ];
   /**
    * `normalised`: upper and lower case, spaces and punctuation don't count, except that two
@@ -2160,7 +2169,10 @@ export interface FlowSource {
    *
    * @minItems 1
    */
-  status?: ["open" | "completed" | "closed" | "withdrawn", ...("open" | "completed" | "closed" | "withdrawn")[]];
+  status?: [
+    "open" | "completed" | "rejected" | "closed" | "withdrawn",
+    ...("open" | "completed" | "rejected" | "closed" | "withdrawn")[]
+  ];
   /**
    * Only cases whose values pass this (the source flow's fields).
    */

@@ -108,6 +108,20 @@ def test_steps_of_one_stage_and_a_button_that_closes() -> None:
     assert "'Failed' closes the case." in found["step_c2"].default
 
 
+def test_a_reject_of_the_whole_case_is_told_as_one() -> None:
+    """Issue 552: an approval's `reject_case`, and an `@reject` button."""
+    found = asked(four_and_five(approval=reviewed("reject_case")))
+    assert "Rejected, it rejects the case." in found["step_a1"].default
+    assert "if it is rejected, the case is rejected and 'B1' never starts" in (
+        found["step_b1"].default
+    )
+    failed = [{"id": "ok", "label": "OK"}, {"id": "no", "label": "Failed", "to": "@reject"}]
+    found = asked(one_stage(task("a", "A", outcomes=failed), task("b", "B")))
+    assert "'Failed' rejects the case." in found["step_a"].default
+    assert "can't fail" not in found["step_a"].default
+    assert "'Failed' rejects the case and 'B' never starts" in found["step_b"].default
+
+
 def test_a_deadline_that_closes_the_case_is_told() -> None:
     late = {"due": "P2D", "on_breach": {"after": "P1D", "do": "close_case"}}
     dear = [{"id": "dear", "label": "Too dear", "to": "@close"}, {"id": "ok", "label": "OK"}]

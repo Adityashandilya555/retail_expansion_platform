@@ -158,6 +158,7 @@
           "anyOf": [
             {
               "enum": [
+                "reject_case",
                 "close_case",
                 "end_stage"
               ],
@@ -167,8 +168,8 @@
               "$ref": "#/$defs/RejectTo"
             }
           ],
-          "default": "close_case",
-          "description": "What a reject does (#216): `close_case` ends the whole case; `end_stage` ends this stage\nwith the result `rejected` (later stages decide with `run_if`); `{to: <task>}` sends it back\nto a task of the stage."
+          "default": "reject_case",
+          "description": "What a reject does (#216): `reject_case` (issue 552; the default since v8, `close_case`\nbefore) ends the whole case as rejected; `close_case` ends it as closed, a neutral stop;\n`end_stage` ends this stage with the result `rejected` (later stages decide with `run_if`);\n`{to: <task>}` sends it back to a task of the stage."
         },
         "sla": {
           "anyOf": [
@@ -2693,6 +2694,7 @@
             "enum": [
               "open",
               "completed",
+              "rejected",
               "closed",
               "withdrawn"
             ],
@@ -3925,11 +3927,20 @@
             }
           ],
           "default": null,
-          "description": "A task id in the same stage, `@close` (close the case) or `@end`; default: next step."
+          "description": "A task id in the same stage, `@reject` (reject the case, issue 552), `@close` (close it) or\n`@end`; default: next step."
         },
         "comment_required": {
           "default": false,
+          "description": "`@reject` always needs a comment: it is why the case was rejected.",
           "type": "boolean"
+        },
+        "reject_reasons": {
+          "default": [],
+          "description": "With `@reject`: reasons to pick one of, as an approval's; none: just the comment.",
+          "items": {
+            "$ref": "#/$defs/Option"
+          },
+          "type": "array"
         },
         "sets_status": {
           "anyOf": [
@@ -5736,7 +5747,7 @@
         },
         "cleanup": {
           "default": [],
-          "description": "Steps that undo this stage's work if the case closes (or is withdrawn) after the stage\nfinished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup of\nevery finished stage opens at the same time, and the case ends once all are done. A stage\nstill running at the close gets none; a stage an `end_stage` reject ended did finish, so it\ngets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages\nonly, and a cleanup step can't close the case or end a stage.",
+          "description": "Steps that undo this stage's work if the case closes (or is rejected or withdrawn) after the\nstage finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup\nof every finished stage opens at the same time, and the case ends once all are done. A stage\nstill running at the close gets none; a stage an `end_stage` reject ended did finish, so it\ngets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages\nonly, and a cleanup step can't close the case or end a stage.",
           "items": {
             "$ref": "#/$defs/Task"
           },
@@ -6451,6 +6462,7 @@
           "default": [
             "open",
             "completed",
+            "rejected",
             "closed",
             "withdrawn",
             "archived"
@@ -6460,6 +6472,7 @@
             "enum": [
               "open",
               "completed",
+              "rejected",
               "closed",
               "withdrawn",
               "archived"
@@ -6807,7 +6820,7 @@
   "description": "One client's `workflow.json` (the class keeps its v1 name; documents are schema v7).",
   "properties": {
     "schema_version": {
-      "const": 7,
+      "const": 8,
       "type": "integer"
     },
     "org": {
