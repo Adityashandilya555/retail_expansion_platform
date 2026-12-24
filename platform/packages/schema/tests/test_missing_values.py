@@ -597,7 +597,7 @@ def test_an_approver_named_by_a_field_counts_as_a_holder() -> None:
 @pytest.mark.parametrize(
     "entry, unmet, warned",
     [
-        ({"stage": "s0", "step": "pick"}, "skip", 1),  # sent, but its stage may still run
+        ({"stage": "s0", "step": "pick"}, "skip", 0),
         ({"stage": "s0", "step": "pick"}, "start", 1),
         ({"stage": "s0", "step": "pick"}, "wait", 1),  # someone may start it without
         ({"stage": "s0", "step": "pick", "needs": "ended"}, None, 1),
@@ -607,8 +607,8 @@ def test_an_approver_named_by_a_field_counts_as_a_holder() -> None:
     ],
 )
 def test_what_a_stage_can_read_once_its_trigger_is_met(entry: Any, unmet: Any, warned: int) -> None:
-    """Issue 546: a whole stage that completed handed over what it filled. A step's stage does so
-    only when it ends, so the step's own form can't be read yet, even on success."""
+    """Issues 546 and 483: a whole stage that completed, or a step that went on, handed over what
+    it filled."""
     chain = {"chain": [{"approver": {"department": "bd", "level": 2}}], "on_reject": "end_stage"}
     pick = (
         [step("pick", "owner", skip_if=SKIP)]
@@ -618,6 +618,36 @@ def test_what_a_stage_can_read_once_its_trigger_is_met(entry: Any, unmet: Any, w
     last = {"tasks": [step("last", performer=OWNER)], "after": [entry]}
     doc = build(pick, last | ({"if_not_met": unmet} if unmet else {}))
     assert len(errors(doc)) == warned
+
+
+def after_step(name: str, **more: Any) -> Doc:
+    return {"after": [{"stage": "s0", "step": name, **more}], "if_not_met": "skip"}
+
+
+def test_a_trigger_its_deadline_may_answer_leaves_its_form_empty() -> None:
+    """Issue 483: such a step goes on without its form, unless another button is waited for."""
+    buttons = {"outcomes": [{"id": "ok", "label": "OK"}, {"id": "no", "label": "No"}]}
+    pick = step("pick", "owner", **buttons) | late("outcome", outcome="no")
+    visit = {"tasks": [step("visit", performer=OWNER)]}
+    [message] = errors(build([pick, step("beside")], visit | after_step("pick")))
+    assert "step 'pick' passes its deadline" in message
+    assert errors(build([pick, step("beside")], visit | after_step("pick", outcome="ok"))) == []
+
+
+def test_a_later_step_may_empty_what_the_trigger_filled() -> None:
+    """Issue 483: the trigger's stage goes on, and may write the field again."""
+    visit = {"tasks": [step("visit", performer=OWNER)]} | after_step("pick")
+    assert errors(build([step("pick", "owner"), step("again", "owner")], visit)) == []
+    doc = build([step("pick", "owner"), step("again")], visit)
+    doc["fields"]["owner"]["required"] = False
+    assert "optional in step 'pick'" in errors(doc)[0]
+
+
+def test_a_field_shown_as_not_filled_yet_isnt_warned_of() -> None:
+    first = [step("check", "amount", skip_if=SKIP)]
+    show = step("see", show=["amount"])
+    assert len(warnings(build(first, [show]))) == 1
+    assert warnings(build(first, [show | {"show_unfilled": ["amount"]}])) == []
 
 
 def test_a_stage_skipped_for_an_unmet_trigger_filled_nothing() -> None:

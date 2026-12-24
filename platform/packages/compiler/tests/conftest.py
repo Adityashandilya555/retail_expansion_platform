@@ -293,6 +293,34 @@ def triggers(if_not_met: Any = None, *, each: bool = False) -> dict[str, Any]:
     return data
 
 
+def handed_over(if_not_met: Any = "skip") -> dict[str, Any]:
+    """Issue 483: `triggers`, where B waits only for A1, whose form gives a score and an owner.
+    B runs above 50, and B1 is the owner's when Legal says yes on A1."""
+    data = triggers(if_not_met)
+    number = {"type": "number", "label": "Score", "required": True}
+    data["fields"] |= {
+        "score": number,
+        "owner": {"type": "user", "label": "Owner", "required": True},
+    }
+    rows = [[{"field": "score"}], [{"field": "owner"}]]
+    data["forms"]["a1"] = {"sections": [{"key": "s", "title": "A1", "rows": rows}]}
+    a, b = data["flows"][0]["stages"][:2]
+    yes = [{"id": "yes", "label": "Yes"}, {"id": "maybe", "label": "Maybe"}]
+    a["tasks"][0]["lanes"][0][0] |= {"form": "a1", "outcomes": yes}
+    b["after"] = b["after"][:1]
+    b["run_if"] = {"field": "score", "op": "gt", "value": 50}
+    b["tasks"] = [
+        {"id": "b1", "name": "B1", "performer": {"from_field": "owner"}, "show": ["score"]},
+        {
+            "id": "b2",
+            "name": "B2",
+            "performer": {"department": "legal", "level": 1},
+            "skip_if": {"outcome": {"task": "a1", "is": "yes"}},
+        },
+    ]
+    return data
+
+
 BIG = {"field": "amount", "op": "gt", "value": 1000000}
 YES = {"id": "approve", "label": "Approve"}
 NO = {"id": "reject", "label": "Reject", "to": "@close", "comment_required": True}

@@ -64,7 +64,7 @@ is skipped or rejected?":
 | Ask | What a draft can hold today |
 |---|---|
 | What starts it? | the case's start; the step before it; whole stages, or single steps of them, all of them done |
-| What if that is skipped or rejected? | `if_not_met` of `set_after`: the stage is skipped too, starts anyway, waits until someone starts it, or the case is rejected with a reason and a status. A draft where that can happen is refused until it is said. A step inside a stage follows the one before it; `set_skip_if` leaves it out by a rule on fields |
+| What if that is skipped or rejected, or its answer isn't good enough? | `if_not_met` of `set_after`: the stage is skipped too, starts anyway, waits until someone starts it, or the case is rejected with a reason and a status. A rule on the answer ("score above 50") is the stage's `run_if`. A draft where that can happen is refused until it is said. A step inside a stage follows the one before it; `set_skip_if` leaves it out by a rule on fields |
 | What does its own failure do? | an approval's reject rejects the case, closes it, ends the stage or goes back to a step (`on_reject`); a button does the same (`set_outcomes`: `@reject`, `@close`, `@end`, a step); a system's refusal goes to a step (`on_error`) |
 | How long may it take? | nothing, or a time (`set_sla`), and what a missed one does: tells people, hands the step over, sends it back, presses a button, ends the stage, rejects or closes the case |
 

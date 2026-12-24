@@ -173,6 +173,14 @@ describe("legal_dd_checklist", () => {
     expect(within(panel).queryByRole("textbox")).toBeNull();
   });
 
+  test("a shown field another step fills later says so while it is empty (issue 483)", () => {
+    const schema: FormSchema = { type: "object", properties: {}, "x-zm-show": ["score", "note", "secret"], "x-zm-show-unfilled": ["score", "note", "secret"] };
+    renderForm({ schema, layout: [], caseLabel: "Site", caseData: { score: { label: "Score", value: 40 }, note: { label: "Note", value: undefined } } });
+    const said = within(screen.getByRole("region", { name: "Site data" })).getAllByRole("definition").map((d) => d.textContent);
+    expect(said.slice(0, 2)).toEqual(["40", "Not filled yet"]);
+    expect(said[2]).not.toBe("Not filled yet"); // hidden from this person: never says whether it is filled
+  });
+
   test("a yes/no answer submits as a boolean and an unanswered one is left out", async () => {
     const { user, onSubmit } = renderForm({ schema: DD, values: { dd_oc_cc: false } });
     expect((within(screen.getByRole("radiogroup", { name: "OC / CC" })).getByRole("radio", { name: "No" }) as HTMLInputElement).checked).toBe(true);

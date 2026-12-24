@@ -55,7 +55,7 @@ from zm_schema.models import (
     after_key,
 )
 from zm_schema.rules import default_row
-from zm_schema.semantics import breaches
+from zm_schema.semantics import breaches, skips_unruled, sure_steps
 
 TRIES = 4000
 """At most this many sets of sample values are tried for a rule; past it, it may hold."""
@@ -674,6 +674,10 @@ class _Reach:
             for at, b in breaches(t)
         )
 
+    def _skipped(self, stage: Stage) -> bool:
+        """Whether its `run_if` can skip the stage."""
+        return skips_unruled(stage) and self._run(self.by_stage[id(stage)])[1]
+
     def left_out(self, entry: Stage | SubflowUse) -> bool:
         """Whether a trigger that fails can skip the entry (issue 546)."""
         return entry.if_not_met == "skip" and any(self.fails(entry, a) for a in entry.after)
@@ -688,8 +692,7 @@ class _Reach:
             return self.left_out(source)
         if isinstance(a, StepRef):
             return self._misses(source, a)
-        skips = self._run(self.by_stage[id(source)])[1]
-        return skips or self.left_out(source) or self._ends(source)
+        return self._skipped(source) or self.left_out(source) or self._ends(source)
 
     def _undone(self, u: _Unit) -> bool:
         """Whether the stage's cleanup can run: the case is closed or withdrawn once the stage
@@ -699,8 +702,10 @@ class _Reach:
         for s in flow.stages:
             if s is u.stage or any(s is b for b in u.before):
                 continue
-            if isinstance(s.if_not_met, NotMetReject) and any(self.fails(s, a) for a in s.after):
-                return True
+            if isinstance(s.if_not_met, NotMetReject) and s.after:
+                ruled = isinstance(s, Stage) and self._run(self.by_stage[id(s)])[1]
+                if ruled or any(self.fails(s, a) for a in s.after):
+                    return True
             stages = self.wf.subflows[s.use].stages if isinstance(s, SubflowUse) else [s]
             for x in stages:
                 other = self.by_stage[id(x)]
@@ -758,8 +763,12 @@ class _Reach:
     def _misses(self, stage: Stage, ref: StepRef) -> bool:
         """Whether the stage can end (or be skipped) without the step going its normal way on."""
         u = self.by_stage[id(stage)]
-        runs, skips = self._run(u)
-        if skips or self.left_out(stage) or any(w.then.end_stage for w in stage.watch):
+        runs, _ = self._run(u)
+        if (
+            self._skipped(stage)
+            or self.left_out(stage)
+            or any(w.then.end_stage for w in stage.watch)
+        ):
             return True
         if ref.step in u.graph.stops:
             return True
@@ -833,6 +842,12 @@ class _Reach:
                 continue
             if any(does(s) and other.graph.surely(k, END) for k, s in other.graph.steps.items()):
                 return True
+        for ref in sure_steps(u.stage):  # issue 483: what came before a step it waits for
+            source = self.own[id(u.stage)].get(ref.stage)
+            if isinstance(source, Stage):
+                g = self.by_stage[id(source)].graph
+                if any(does(s) and g.surely(k, ("ms", ref.step)) for k, s in g.steps.items()):
+                    return True
         return False
 
     def _filled(self, u: _Unit, graph: _Graph | None, key: str, node: Node) -> bool:
@@ -857,7 +872,7 @@ class _Reach:
             unit = next(x for x in self.units if task in x.graph.steps)
             where, node = unit.graph, END
             if not any(unit.stage is b for b in u.before):  # beside this one: whatever it was
-                return [None, *(o.id for o in unit.graph.steps[task].outcomes)]
+                return [*out, *(o.id for o in unit.graph.steps[task].outcomes)]
         step = where.steps[task]
         if isinstance(step, StartCaseStep):
             return [*out, "completed", "rejected", "withdrawn"]
@@ -873,8 +888,8 @@ class _Reach:
         stage = next((s for s in u.before if s.key == key), None)
         if stage is None:  # it may still run, or be a sub-flow's
             return [None, "completed", "rejected", "skipped"]
-        runs, skips = self._run(self.by_stage[id(stage)])
-        skips = skips or self.left_out(stage)
+        runs, _ = self._run(self.by_stage[id(stage)])
+        skips = self._skipped(stage) or self.left_out(stage)
         rejected = ["rejected"] if self._ends(stage) else []
         return [*(["completed"] if runs else []), *rejected, *(["skipped"] if skips else [])]
 

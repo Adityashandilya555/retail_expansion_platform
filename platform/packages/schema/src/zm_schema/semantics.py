@@ -391,7 +391,8 @@ def fill_graph(
 ) -> dict[str, set[str]]:
     """The stages each one's fill analysis may count as finished before it: `order` (each
     stage's `after`, a milestone as its stage) with a milestone's stage (#409) replaced by what
-    that stage itself counts. Its fields reach the case only when it ends, after the milestone.
+    that stage itself counts: the rest of it may still be open.
+    What its step filled by then is counted apart (`stage_before`, issue 483).
     Without milestones: `order` itself."""
     steps = {
         s.key: {a.stage for a in s.after if isinstance(a, StepRef)} & set(order)
@@ -408,6 +409,22 @@ def fill_graph(
                     graph[k] |= graph[m]
                     changed = True
     return graph
+
+
+def sure_steps(stage: Stage, *, run_if: bool = False) -> list[StepRef]:
+    """The steps that have surely gone on when the stage starts (issue 483): not one it only waits
+    to be over, nor any if it may start without them. `run_if`: as its rule decides, which a stage
+    that someone starts by hand doesn't ask."""
+    if stage.if_not_met == "start" or (stage.if_not_met == "wait" and not run_if):
+        return []
+    return [a for a in stage.after if isinstance(a, StepRef) and a.needs != "ended"]
+
+
+def skips_unruled(stage: Stage) -> bool:
+    """Whether a `run_if` that doesn't hold skips the stage: its `if_not_met` may say to wait or to
+    reject the case instead (issue 483)."""
+    how = stage.if_not_met
+    return not stage.after or not (how == "wait" or isinstance(how, NotMetReject))
 
 
 def ancestors(graph: dict[str, set[str]], key: str) -> set[str]:
@@ -1837,6 +1854,10 @@ def semantic_errors(
                 task_seen[t.id] = join(tp, "id")
 
     # ── flows ──
+    fillable: set[str] = set()
+    """Issue 483: what the flow's stages may fill at some time."""
+    passed: dict[str, tuple[set[str], set[str]]] = {}
+    """What is filled and decided once each step has gone on (issue 483)."""
     flow_keys: set[str] = set()
     task_seen: dict[str, str] = {}
     stage_keys_all: set[str] = set()
@@ -2200,21 +2221,6 @@ def semantic_errors(
             for deps in pending.values():
                 deps.difference_update(ready)
 
-        # a start-case step in a used sub-flow reads a field filled before the step in the
-        # sub-flow, or before the use in the calling flow
-        for _, u in uses:
-            outer = set(start_fields)
-            for a in ancestors(graph, u.key):
-                outer |= filled_by_stage.get(a, set())
-            outside[u.use] = outside.get(u.use, outer) & outer
-            for path, value, inside in sub_steps.get(u.use, []):
-                if isinstance(flow, Flow):
-                    if value not in inside and value not in outer:
-                        msg = f"field '{value}' is not filled before this step (used by {label})"
-                        err(path, msg)
-                else:  # a sub-flow inside a sub-flow: its own callers decide
-                    sub_steps.setdefault(str(ref), []).append((path, value, inside | outer))
-
         # `show` and rules: only fields filled earlier (start form, ancestor stages, earlier tasks
         # here; a route runs after its task, so its own form too) and outcomes decided earlier
         def check_pick_regions(
@@ -2260,10 +2266,20 @@ def semantic_errors(
             for shi, key in enumerate(t.show):
                 if key not in doc.fields:
                     err(join(tp, "show", shi), f"unknown field '{key}'")
-                elif key not in before:
-                    err(join(tp, "show", shi), f"field '{key}' is not filled by an earlier step")
                 elif key in each_filled:
                     err(join(tp, "show", shi), f"'{key}' {EACH_WHY}: show it after the block")
+                elif key not in before and key not in t.show_unfilled:
+                    hint = ": list it in `show_unfilled` too to show it as not filled yet"
+                    err(
+                        join(tp, "show", shi),
+                        f"field '{key}' is not filled by an earlier step"
+                        + (hint if key in fillable else ""),
+                    )
+                elif key not in before | fillable:
+                    err(join(tp, "show", shi), f"no step of the flow fills field '{key}'")
+            for ui, key in enumerate(t.show_unfilled):
+                if key not in t.show:
+                    err(join(tp, "show_unfilled", ui), f"'{key}' is not in `show`")
             assignees = [(join(tp, "performer"), t.performer)] + [
                 (join(tp, "approval.chain", ci, "approver"), step.approver)
                 for ci, step in enumerate(t.approval.chain if t.approval else [])
@@ -2386,6 +2402,9 @@ def semantic_errors(
                         for f in form_fields.get(t.form, set())
                     )
                     after_item = walk(item.steps, join(ip, "steps"), before, decided)
+                    for t, _, _ in stage_items(item.steps, "", Place(())):
+                        if isinstance(t, Task):  # each item has its own: none is the case's
+                            passed[t.id] = set(before), set(decided)
                     each_filled.clear()  # a for-each holds no for-each
                     if item.until is not None:  # issue 262: read once an item is done
                         check_until(item, join(ip, "until"), after_item)
@@ -2411,18 +2430,43 @@ def semantic_errors(
                 elif isinstance(item, Task):
                     before |= check_task(item, ip, before, decided)
                     decided.add(item.id)
+                    passed[item.id] = set(before), set(decided)
             return before, decided
 
-        for si, stage in own:
+        fillable.clear()
+        fillable.update(*filled_by_stage.values(), *(stage_fills(doc, s) for _, s in own))
+        if not isinstance(flow, Flow):  # its callers may fill any
+            fillable.update(doc.fields)
+        for _, s in own:
+            for item, _, _ in stage_items(s.tasks, "", Place(())):
+                if isinstance(item, WaitStep):
+                    fillable.update(event_sets.get(item.wait.event or "", set()))
+        # what is filled and decided before each stage
+        stage_before: dict[str, tuple[set[str], set[str]]] = {}
+        # a stage after those it waits for: each of them waits for fewer
+        for si, stage in sorted(own, key=lambda x: len(ancestors(order, x[1].key))):
             sp = join(fp, "stages", si)
             before = set(start_fields)
             decided: set[str] = set()
             for a in ancestors(graph, stage.key):
                 before |= filled_by_stage.get(a, set())
                 decided |= tasks_by_stage.get(a, set())
+            told = [stage_before.get(a) for a in ancestors(graph, stage.key)]
+            told += [passed.get(a.step) for a in sure_steps(stage)]
+            for f, d in filter(None, told):
+                before |= f
+                decided |= d
+            stage_before[stage.key] = before, decided
             if stage.run_if is not None:  # #216: at the gateway before the stage's call
                 runs_after = frozenset(ancestors(graph, stage.key)) & real_keys
-                check_rule(stage.run_if, join(sp, "run_if"), before, decided, runs_after)
+                met = [passed.get(a.step, (set(), set())) for a in sure_steps(stage, run_if=True)]
+                check_rule(
+                    stage.run_if,
+                    join(sp, "run_if"),
+                    before.union(*(f for f, _ in met)),
+                    decided.union(*(d for _, d in met)),
+                    runs_after,
+                )
             done_f, done_d = walk(stage.tasks, join(sp, "tasks"), before, decided)
             # issue 247: cleanup runs once the stage finished: it sees what the stage did
             walk(stage.cleanup, join(sp, "cleanup"), done_f, done_d)
@@ -2436,6 +2480,22 @@ def semantic_errors(
                     if w.repeat and read & form_fields.get(step.form or "", set()):
                         msg = "its own step fills a field it reads: each submit would reopen it"
                         err(join(wp, "repeat"), msg)
+        # a start-case step in a used sub-flow reads a field filled before the step in the
+        # sub-flow, or before the use in the calling flow
+        for _, u in uses:
+            outer = set(start_fields)
+            for a in ancestors(graph, u.key):
+                outer |= filled_by_stage.get(a, set())
+                outer |= stage_before.get(a, (set(), set()))[0]
+            outside[u.use] = outside.get(u.use, outer) & outer
+            for path, value, inside in sub_steps.get(u.use, []):
+                if isinstance(flow, Flow):
+                    if value not in inside and value not in outer:
+                        msg = f"field '{value}' is not filled before this step (used by {label})"
+                        err(path, msg)
+                else:  # a sub-flow inside a sub-flow: its own callers decide
+                    sub_steps.setdefault(str(ref), []).append((path, value, inside | outer))
+
         for wi, w in enumerate(flow.watch if isinstance(flow, Flow) else []):
             wp = join(fp, "watch", wi)
             check_watch(w, wp)
