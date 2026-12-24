@@ -564,6 +564,22 @@ def test_routes_and_an_approval_chain_are_matrices_too(full: dict[str, Any]) -> 
     assert "{rule, output}" in found[1].message
 
 
+def test_the_routes_of_each_button_are_a_lookup_of_their_own(full: dict[str, Any]) -> None:
+    """Issue 496: 3 after Yes and 3 after No are no matrix; 6 after Yes are."""
+    buttons = [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]
+
+    def found(*picked: str) -> list[str]:
+        routes = [
+            {"when": w, "to": "raise", "label": f"r{i}", "outcome": o}
+            for i, (w, o) in enumerate(zip(CELLS, picked, strict=True))
+        ]
+        doc = with_items(full, task("ask", outcomes=buttons, route=routes))
+        return [g.path for g in gaps(doc, "condition_matrix")]
+
+    assert found("yes", "yes", "yes", "no", "no", "no") == []
+    assert found(*["yes"] * 6) == ["flows[0].stages[0].tasks[1].route"]
+
+
 def test_a_nested_decision_and_a_shared_subflow_warn_once_at_their_path(
     full: dict[str, Any],
 ) -> None:

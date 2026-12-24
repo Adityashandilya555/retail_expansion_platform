@@ -62,6 +62,13 @@ def test_a_button_may_reject_the_case_with_reasons() -> None:
     failed = {"id": "failed", "label": "Failed", "to": "@reject", "reject_reasons": [title]}
     t["outcomes"] = [{"id": "clear", "label": "Clear"}, failed]
     assert validate(wf) == []
+    # issue 496: a route follows a button; this one always rejects
+    field = next(k for k, f in wf["fields"].items() if f["type"] == "currency")
+    route = {"when": {"field": field, "op": "gt", "value": 5}, "to": t["id"], "label": "Big"}
+    t["route"] = [route | {"outcome": "failed"}]
+    errors = {e.path: e.message for e in validate(wf)}
+    assert "always rejects the case" in errors[f"{at}.route[0].outcome"]
+    del t["route"]
     failed["reject_reasons"] = [title, title]
     errors = {e.path: e.message for e in validate(wf)}
     assert errors[f"{at}.outcomes[1].reject_reasons[1].id"] == "duplicate reason id 'title'"
