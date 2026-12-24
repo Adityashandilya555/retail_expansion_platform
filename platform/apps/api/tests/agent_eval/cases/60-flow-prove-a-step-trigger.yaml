@@ -1,0 +1,21 @@
+id: 60-flow-prove-a-step-trigger
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- |-
+  Add a last step to Store design, Prepare BOQ, done by the same level that draws the layout; it
+  needs no form. Capex budget should start as soon as the licences stage is finished and Review
+  layout is approved, without waiting for the BOQ. A drive-thru store comes with a ready layout
+  from the franchisor, so skip Review layout for it. Test every way this can go before you finish.
+expect:
+# issue 490: a stage started by a step is proved both ways, not only on the normal case
+- walk: {flow: launch, fill: {drive: false}, together: [^Capex estimate, ^Prepare BOQ], steps: [^Review layout], status: ^completed}
+- walk: {flow: launch, fill: {drive: true}, not_steps: [^Review layout], steps: [^Capex estimate], status: ^completed}
+- checked: {kind: simulate, ids: '^trigger:.*:open$', min: 1}
+- checked: {kind: simulate, ids: '^trigger:.*:not_met$', min: 1}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

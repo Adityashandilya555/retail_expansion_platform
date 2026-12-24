@@ -7,9 +7,9 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "flow": { "type": "string" },
-      "columns": { "type": "array", "items": { "type": "string" } },
-      "stages": { "type": "array", "items": { "type": "string" } },
+      "flow": { "type": "string", "x-zm-holds": "flow" },
+      "columns": { "type": "array", "items": { "type": "string", "x-zm-holds": "field", "x-zm-or": ["code", "title", "stage", "status", "age", "open_tasks", "my_tasks", "status_label"] } },
+      "stages": { "type": "array", "items": { "type": "string", "x-zm-holds": "stage" } },
       "tabs": {
         "type": "array",
         "minItems": 1,
@@ -20,8 +20,8 @@
           "required": ["kind"],
           "properties": {
             "kind": { "enum": ["open_cases", "in_stage", "awaiting_me", "overdue", "done", "closed"] },
-            "stage": { "type": "string" },
-            "label": { "type": "string" }
+            "stage": { "type": "string", "x-zm-holds": "stage" },
+            "label": { "type": "string", "x-zm-holds": "text" }
           },
           "if": { "properties": { "kind": { "const": "in_stage" } } },
           "then": { "required": ["stage"] }

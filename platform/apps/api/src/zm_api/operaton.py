@@ -20,7 +20,7 @@ import re
 import time
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import quote
 
 import httpx
@@ -884,6 +884,27 @@ class OperatonClient:
             "history_instances", "GET", "history/process-instance", params=params
         )
 
+    async def all_history_instances(self, business_key: str) -> list[Json]:
+        """`history_instances`, however many (issue 556)."""
+        params = {
+            "processInstanceBusinessKey": business_key,
+            "sortBy": "instanceId",
+            "sortOrder": "asc",
+        }
+        return await self._paged("history_instances", "history/process-instance", params)
+
+    async def annotated_operations(self, instance_id: str) -> set[str]:
+        """The user operations on one process instance that carry a note (a repair's reason):
+        `GET /history/user-operation` (UserOperationLogRestService.java at v2.2.2). They outlive
+        the instance, and REST can only clear the note."""
+        params = {"processInstanceId": instance_id, "sortBy": "timestamp", "sortOrder": "asc"}
+        found = await self._paged("user_operations", "history/user-operation", params)
+        return {e["operationId"] for e in found if e.get("annotation")}
+
+    async def clear_annotation(self, operation_id: str) -> None:
+        path = f"history/user-operation/{_id(operation_id)}/clear-annotation"
+        await self._call("clear_annotation", "PUT", path)
+
     async def history_detail(
         self, process_instance_id: str, variable_name: str | None = None
     ) -> list[Json]:
@@ -976,13 +997,15 @@ class OperatonClient:
             "history_ended_externally_after", "history/process-instance", params
         )
 
-    async def identity_link_log_after(self, at: datetime) -> list[Json]:
-        """`GET /history/identity-link-log` of added links after `at`, oldest first (query
-        params at v2.2.2: dateAfter, operationType, sortBy=time): id, time, type, userId,
+    async def identity_link_log_after(
+        self, at: datetime, operation: Literal["add", "delete"] = "add"
+    ) -> list[Json]:
+        """`GET /history/identity-link-log` of added (or deleted) links after `at`, oldest first
+        (query params at v2.2.2: dateAfter, operationType, sortBy=time): id, time, type, userId,
         groupId, taskId, operationType, assignerId (#231: an escalation adds a candidate)."""
         params = {
             "dateAfter": operaton_time(at),
-            "operationType": "add",
+            "operationType": operation,
             "sortBy": "time",
             "sortOrder": "asc",
         }

@@ -95,6 +95,33 @@ def check_reason(step: Step | None, outcome: str | None, reason: str | None) -> 
         )
 
 
+def goes_back_over(workflow: Mapping[str, Any], by: str, outcome: str | None, key: str) -> bool:
+    """Whether step `by` can have sent the case back to step `key`, or to one before it that leads
+    to it again (issue 474): an approval whose `outcome` was a send back, or a
+    reject that goes back to a task (`on_reject: {to}`), or a task with a route to
+    an earlier step. A send back in another lane doesn't pass over `key`."""
+    base = by.partition("__appr_")[0]
+    for t, stage_tasks in _tasks(workflow):
+        order = [x["id"] for x in stage_tasks]
+        if t["id"] != base or key not in order:
+            continue
+        step = step_of(workflow, by)
+        if step is None:
+            to = [r["to"] for r in t.get("route") or []]
+        elif status_of(outcome) == "rejected":
+            on_reject = step.approval.get("on_reject")
+            to = [on_reject["to"]] if isinstance(on_reject, Mapping) else []
+        elif status_of(outcome) != "sent_back":
+            to = []
+        elif (outcome or "").startswith(SEND_BACK_TO):
+            to = [(outcome or "").removeprefix(SEND_BACK_TO)]
+        else:
+            to = [step.targets()[0]["task_id"]]
+        at = order.index(key)
+        return any(x in order and order.index(x) <= at <= order.index(base) for x in to)
+    return False
+
+
 Status = Literal["approved", "pending", "sent_back", "rejected", "skipped"]
 
 
@@ -140,7 +167,8 @@ def approver_name(
         name = names.get(a["department"], a["department"])
         return f"{name} L{a['level']} of the {fields.get(a['region_from'], a['region_from'])}"
     if "department" in a:
-        return f"{names.get(a['department'], a['department'])} L{a['level']}"
+        above = " or above" if a.get("or_above") else ""  # issue 502
+        return f"{names.get(a['department'], a['department'])} L{a['level']}{above}"
     if "relative" in a:
         up = int(a["up"])
         return "One level above the initiator" if up == 1 else f"{up} levels above the initiator"

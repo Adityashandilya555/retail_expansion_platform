@@ -43,6 +43,7 @@ from zm_api import (
     recheck,
     releases,
     tasks,
+    uniques,
     unreachable,
 )
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
@@ -54,6 +55,7 @@ from zm_schema.forms import hidden_fields
 from zm_schema.groups import level_groups
 from zm_schema.models import Calendar, Weekday
 from zm_schema.semantics import role_group
+from zm_schema.uniques import rules_for
 
 START = "start"
 """The step of a start-form field: always behind a running case."""
@@ -292,9 +294,13 @@ async def open_requests(conn: AsyncConnection, release: ReleaseRow, found: Seque
 
 _OPEN = (
     "select d.id, d.case_id, d.flow, d.step, d.fields, d.release_version, d.status, d.assignee,"
-    " d.reason, d.created_at, d.done_by, c.code, c.created_by from app.missing_details d"
+    " d.reason, d.created_at, d.done_by, c.code, c.created_by, c.archived_at"
+    " from app.missing_details d"
     " join app.cases c on c.id = d.case_id"
 )
+
+
+LISTED = "d.status = 'open' and c.archived_at is null"
 
 
 async def _rows(conn: AsyncConnection, where: str, params: Mapping[str, Any]) -> list[Row[Any]]:
@@ -328,10 +334,13 @@ async def items(
     users: Iterable[str],
     flow: str | None = None,
     case: str | None = None,
+    *,
+    archived: bool = False,
 ) -> list[tasks.TaskItem]:
-    """The open requests asked of `users` or of anyone of `groups`, for an inbox."""
+    """The open requests asked of `users` or of anyone of `groups`, for an inbox; `archived`: those
+    of archived cases too (`tasks.list_tasks`)."""
     async with ctx.db.connect() as conn:
-        rows = await _rows(conn, "d.status = 'open'", {})
+        rows = await _rows(conn, "d.status = 'open'" if archived else LISTED, {})
         if not rows:
             return []
         live = await releases.active_release(conn)
@@ -459,7 +468,10 @@ async def view(ctx: ClientContext, user_id: UUID, md_id: UUID) -> MissingDetails
     async with ctx.db.connect() as conn:
         names = await _names(conn, found.who.users)
     return _out(
-        found.live.workflow, found.row, found.form, _label(found.live.workflow, found.who, names)
+        found.live.workflow,
+        found.row,
+        uniques.marked(found.form, rules_for(found.live.workflow, found.row.flow)),
+        _label(found.live.workflow, found.who, names),
     )
 
 
@@ -499,6 +511,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
         raise _not_open(r.status)
     async with ctx.db.connect() as conn:
         case = (await tasks._cases_by_code(conn, [r.code]))[r.code]
+        tasks.refuse_archived(case)
         mine = (
             await conn.execute(
                 text("select workflow, routing_vars from app.releases where version = :v"),
@@ -520,16 +533,16 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
         merged,
         tasks.assignee_fields(flow) if flow else (),
         documents=documents,
-        people=await tasks.people_for(ctx, flow, form) if flow else None,
+        people=await tasks.people_for(ctx, flow, form, merged, case.id) if flow else None,
     )
     # the case runs its own release's definitions: its routing names, not the live release's
     case_flow = tasks._flow(mine.workflow, r.flow)
     names = tasks.flow_routing_names(mine.routing_vars, case_flow) if case_flow else set()
-    names |= set(mine.routing_vars.get(f"start:{r.flow}", []))  # a start field a rule reads
     sent = tasks.routing_values(names, merged, counts=tasks.count_names(mine.workflow))
     done = corrections._Done()
     try:
-        async with ctx.db.begin() as conn:
+        async with uniques.said(ctx, user_id, merged), ctx.db.begin() as conn:
+            await tasks.hold_unarchived(conn, case.id)
             status = (
                 await conn.execute(
                     text("select status from app.missing_details where id = :id for update"),
@@ -539,6 +552,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
             if status != "open":
                 raise _not_open(status)
             await tasks._hold(conn, uploads)
+            await uniques.claim(conn, case.id, merged)
             if sent:
                 await corrections._send(ctx, r.code, sent, done)
             for field, value in merged.items():
@@ -549,6 +563,7 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
                     ).bindparams(bindparam("v", type_=JSONB)),
                     {"c": case.id, "f": field, "v": value, "r": case.release_version, "m": md_id},
                 )
+            await uniques.settle(conn, case.id)
             await tasks._version_files(conn, case.id, merged)
             await conn.execute(
                 text(
@@ -565,10 +580,24 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
         raise
 
 
+async def people(
+    ctx: ClientContext, user_id: UUID, md_id: UUID, field: str, typed: Mapping[str, str]
+) -> tasks.Pickable:
+    """Who may be picked for a `user` field of the request's form; 404 as `_load`."""
+    found = await _load(ctx, user_id, md_id)
+    flow = tasks._flow(found.live.workflow, found.row.flow)
+    if found.row.status != "open" or flow is None:
+        raise NotFound("No such field")
+    return await tasks._people_on(
+        ctx, found.live.workflow, flow, found.form, field, typed, found.row.case_id
+    )
+
+
 async def waive(ctx: ClientContext, user_id: UUID, md_id: UUID, reason: str) -> None:
     """The client admin waives it for this site, with a reason: it no longer blocks anything."""
     found = await _load(ctx, user_id, md_id, admin_only=True)
     async with ctx.db.begin() as conn:
+        await tasks.hold_unarchived(conn, found.row.case_id)
         status = (
             await conn.execute(
                 text(
@@ -587,6 +616,7 @@ async def give(ctx: ClientContext, user_id: UUID, md_id: UUID, to: UUID) -> None
     """The client admin asks one active person instead of the step's performer."""
     found = await _load(ctx, user_id, md_id, admin_only=True)
     async with ctx.db.begin() as conn:
+        await tasks.hold_unarchived(conn, found.row.case_id)
         active = (
             await conn.execute(
                 text("select status = 'active' and not is_system from app.users where id = :u"),
@@ -689,7 +719,7 @@ async def attention(
     """Open requests nobody active can fill in, then those open more than `LATE_AFTER` working
     days (the client's calendar and company-wide holidays), the oldest first."""
     async with ctx.db.connect() as conn:
-        rows = await _rows(conn, "d.status = 'open'", {})
+        rows = await _rows(conn, LISTED, {})
         live = await releases.active_release(conn)
         if not rows or live is None:
             return []

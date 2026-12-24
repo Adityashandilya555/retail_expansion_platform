@@ -1,28 +1,41 @@
 """Reassign a step assigned from a `user` field (#186): a wrong pick, or a person deactivated since.
 
 A step with `performer: {from_field: <field>}` goes to whoever the field holds (the compiled
-`operaton:assignee="${<field>}"`). A level-2 member of the step's stage department may hand the
-open step to someone else the field could have picked (`tasks.pickable_department`). If they are
-level 2 in every department whose steps the field assigns, this sets the field to that person on
-every running instance of the case and in the case's values, and hands them every open step the
-field assigns that the old person held, so the later steps follow. Otherwise only this step moves:
-a Management L2 handing off `fc_actuals` never changes who does the Project steps. The case's
-activity records who reassigned it, from whom and to whom
-(`app.task_reassignments`, vault migration 0015). The new value is a case value without a
-submission, like the start form's: a field placed on the start form shows the person holding it
-now. Operaton is called as the service account. The steps move first (one completed meanwhile
-fails there, before anything else changed), then the variables, then the rows; a failure after
-the first change puts the engine back as the case's rows still have it, so the two never disagree.
+`operaton:assignee="${<field>}"`). Whoever the flow's policy lets may hand the open step to someone
+else the field could have picked (its `pick_from`, else `tasks.pickable_department`).
 
-Who may reassign (#232) is the flow's `reassign` policy, by default a member of the stage's
-department above the step's level, with a reason. It covers any open step of the department, not
+Exactly the picked steps move (issue 499): the one that was opened and any `others`, of this case
+or another, each checked on its own. If one of them can't move, nothing does and the answer names
+it; one the person may not see is a 404 that names nothing. The holder's other steps stay, and so
+does the field, unless `later_steps` is asked for: then the field also changes to that person on
+every running instance of the case and in the case's values, so the steps it assigns from now on
+follow. That takes level 2 in every department whose steps the field assigns, and being named by
+each list that covers one of them (`changes_the_field`): a Management L2 handing off `fc_actuals`
+never changes who does the Project steps.
+
+The case's activity records each moved step: who reassigned it, from whom and to whom
+(`app.task_reassignments`, vault migration 0015); its new holder gets a notice of each, and so does
+whoever held it (issue 500). The field's new value is a case value without a submission, like the
+start form's: a field placed on
+the start form shows the person it names now. Operaton is called as the service account. A case's
+steps move first (one completed meanwhile fails there, before anything else changed), then the
+variables, then the rows; a failure after the first change puts the engine back as the case's rows
+still have it, so the two never disagree. Several cases move one after the other, each whole or not
+at all: the opened step's first, whose failure stops everything; a later one that fails is reported
+(`Reassigned.not_moved`) and the cases already moved stay moved.
+
+Who may reassign (#232) is the flow's `reassign` policy (`zm_api.takeover`: also who may see,
+take and release a step, with exceptions per stage or step, issue 501), by default a member of the
+stage's department above the step's level, with a reason. Whoever a list names may also hand the
+step to themselves, for that step only. It covers any open step of the department, not
 only one assigned from a field: a group's or role's step goes to a person who could do it
-(`set_assignee`), or back to its group (`set_assignee(null)`). Takes, releases and a leaver's
-steps are recorded in the same table (`kind`).
+(`set_assignee`), or back to its group (`set_assignee(null)`). So does a field's step with a
+`fallback` when the field was empty: the fallback's group has it (issue 488). Takes, releases and
+a leaver's steps are recorded in the same table (`kind`).
 """
 
 import logging
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
@@ -33,13 +46,24 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, notifications, tasks
+from zm_api import approvals, notifications, scope, takeover, tasks
 from zm_api.context import ClientContext
-from zm_api.errors import Conflict, FieldError, Forbidden, UnprocessableContent
+from zm_api.errors import (
+    ApiError,
+    Conflict,
+    FieldError,
+    Forbidden,
+    NotFound,
+    UnprocessableContent,
+)
 from zm_schema import approvals as policy
+from zm_schema import group_id, role_group
 
 _log = logging.getLogger(__name__)
 NO_GROUP = "This step is assigned from a person field, so it has no group"
+GONE = "One of the picked steps isn't there any more. Nothing was moved."
+NOT_LATER = "You can't change who gets the later steps from this person field"
+ONE_EACH = "One person can decide only one of this step's approvals"
 
 
 def assigned_from(flow: Mapping[str, Any], task_def_key: str) -> str | None:
@@ -49,6 +73,11 @@ def assigned_from(flow: Mapping[str, Any], task_def_key: str) -> str | None:
         if t["id"] == task_def_key:
             return t["performer"].get("from_field")
     return None
+
+
+def _group(to: Mapping[str, Any]) -> str:
+    """The candidate group of a `fallback`, as the compiler names it."""
+    return role_group(to["role"]) if "role" in to else group_id(to["department"], to["level"])
 
 
 def field_departments(
@@ -63,16 +92,51 @@ def field_departments(
 
 
 def changes_the_field(
-    workflow: Mapping[str, Any], flow: Mapping[str, Any], field: str, levels: Mapping[str, int]
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    field: str,
+    levels: Mapping[str, int],
+    roles: Iterable[str] = (),
+    facts: takeover.Facts = takeover.NOTHING,
 ) -> bool:
-    """True if a reassignment by a user with `levels` changes who the field names for the whole
-    case: they are level 2 in every department whose steps it assigns."""
-    return all(levels.get(d or "", 0) >= 2 for d in field_departments(workflow, flow, field))
+    """True if a user with `levels` and `roles` may change who the field names for the whole case
+    (`later_steps`): they are level 2 in every department whose steps it assigns, and any list of
+    the flow's policy that covers one of those steps names them (issue 499)."""
+    if not all(levels.get(d or "", 0) >= 2 for d in field_departments(workflow, flow, field)):
+        return False
+    held = set(roles)
+    for t in tasks._flow_tasks(flow):
+        stage = tasks.stage_of(workflow, t["id"])
+        if t["performer"].get("from_field") != field or stage is None:
+            continue
+        by = takeover.by_of(flow, stage, t["id"])
+        if isinstance(by, list) and not takeover.named(workflow, by, levels, held, facts):
+            return False
+    return True
+
+
+async def _may_change(ctx: ClientContext, view: tasks.TaskView, field: str) -> bool:
+    """`changes_the_field` for the viewer of an open task."""
+    workflow, me = view.release.workflow, view.me
+    flow = tasks._flow(workflow, view.case.flow)
+    if flow is None:
+        return False
+    known = await facts(ctx, me.id, workflow, flow, view.case.id)
+    return changes_the_field(workflow, flow, field, me.levels, me.roles, known)
 
 
 def _step_def(flow: Mapping[str, Any], task_def_key: str) -> dict[str, Any] | None:
     base = task_def_key.split("__appr_", 1)[0]
     return next((t for t in tasks._flow_tasks(flow) if t["id"] == base), None)
+
+
+def step_settings(flow: Mapping[str, Any] | None, task_def_key: str) -> dict[str, Any]:
+    """The step's definition, a broadcast's step (issue 248) included, an approval step's being
+    the task it approves; {} without one."""
+    if flow is None:
+        return {}
+    sent = (b["step"] for b in flow.get("broadcasts") or [])
+    return _step_def(flow, task_def_key) or next((s for s in sent if s["id"] == task_def_key), {})
 
 
 def _performer(
@@ -121,26 +185,68 @@ def may_reassign(
     levels: Mapping[str, int],
     roles: Iterable[str] = (),
     holder_levels: Mapping[str, int] | None = None,
+    facts: takeover.Facts = takeover.NOTHING,
 ) -> bool:
-    """True if a user with `levels` and `roles` may reassign, release or ask a colleague about
-    this open step of any kind (Decision 1 of #232): the flow's policy. `level_above`: a member
-    of the stage's department above the step's level; `same_or_above`: at its level or above; a
-    list: any entry met (a level entry as `repair.may_repair`, a role entry by holding the role).
-    Client admins and owners pass only by being named."""
+    """True if a user with `levels` and `roles` may reassign or release this open step of any
+    kind (Decision 1 of #232): the flow's policy, or its exception for the step (issue 501).
+    `level_above`: a member of the stage's department above the step's level; `same_or_above`: at
+    its level or above; a list: any entry met (a level entry as `repair.may_repair`, a role entry
+    by holding the role) on a case with these `facts`. Client admins and owners pass only by being
+    named."""
     stage = tasks.stage_of(workflow, task_def_key)
     if flow is None or stage is None:
         return False
-    by, _ = policy_of(flow)
+    by = takeover.by_of(flow, stage, task_def_key)
+    if isinstance(by, list):
+        return takeover.named(workflow, by, levels, set(roles), facts)
     mine = levels.get(stage["department"], 0)
     if by == "level_above":
         return mine > step_level(workflow, flow, task_def_key, holder_levels)
     if by == "same_or_above":
         return mine >= step_level(workflow, flow, task_def_key, holder_levels)
-    held = set(roles)
-    return any(
-        e["role"] in held if "role" in e else levels.get(e["department"], 0) >= e["level"]
-        for e in by
-    )
+    return False
+
+
+def standing(
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any] | None,
+    task_def_key: str,
+    levels: Mapping[str, int],
+    roles: Iterable[str] = (),
+    holder_levels: Mapping[str, int] | None = None,
+    facts: takeover.Facts = takeover.NOTHING,
+) -> takeover.Standing | None:
+    """What the policy gives the user on an open step that isn't theirs (issue 501); None: the
+    default, level 2 and above of its department. A step outside every stage (an escalation) has
+    no policy."""
+    stage = tasks.stage_of(workflow, task_def_key)
+    if flow is None or stage is None:
+        return None
+    by = takeover.by_of(flow, stage, task_def_key)
+    if by == "level_above":
+        return None
+    may = may_reassign(workflow, flow, task_def_key, levels, roles, holder_levels, facts)
+    if isinstance(by, list):
+        return "takes" if may else "refused"
+    return "reads" if may else None
+
+
+async def facts(
+    ctx: ClientContext,
+    user_id: UUID,
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any] | None,
+    case_id: UUID,
+) -> takeover.Facts:
+    """What the flow's policy reads of the case and of the person: no query when it reads none."""
+    fields = takeover.reads(workflow, flow)
+    if not fields:
+        return takeover.NOTHING
+    async with ctx.db.connect() as conn:
+        return takeover.Facts(
+            await tasks.latest_values(conn, case_id, sorted(fields)),
+            await scope.holdings(conn, user_id),
+        )
 
 
 async def _memberships(ctx: ClientContext, user_id: UUID) -> dict[str, int]:
@@ -152,17 +258,47 @@ async def _memberships(ctx: ClientContext, user_id: UUID) -> dict[str, int]:
         return {r.department: r.level for r in rows}
 
 
-async def supervises(ctx: ClientContext, view: tasks.TaskView) -> bool:
-    """`may_reassign` for the viewer of an open task, reading the holder's levels only when the
-    step's level depends on them."""
-    workflow = view.release.workflow
-    flow = tasks._flow(workflow, view.case.flow)
-    key = view.task["taskDefinitionKey"]
-    holder = _uuid(view.task.get("assignee"))
-    held = None
+async def _read(
+    ctx: ClientContext,
+    me: tasks.Person,
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any] | None,
+    task: Mapping[str, Any],
+    case_id: UUID,
+) -> tuple[dict[str, int] | None, takeover.Facts]:
+    """The holder's levels, read only when the step's level depends on them, and the facts."""
+    holder, held = _uuid(task.get("assignee")), None
+    key = task["taskDefinitionKey"]
     if flow is not None and holder is not None and _performer(workflow, flow, key) is None:
         held = await _memberships(ctx, holder)
-    return may_reassign(workflow, flow, key, view.me.levels, view.me.roles, held)
+    if not takeover.reads(workflow, flow):
+        return held, takeover.NOTHING
+    return held, await facts(ctx, me.id, workflow, flow, case_id)
+
+
+async def supervises(ctx: ClientContext, view: tasks.TaskView) -> bool:
+    """`may_reassign` for the viewer of an open task."""
+    workflow, me = view.release.workflow, view.me
+    flow = tasks._flow(workflow, view.case.flow)
+    held, known = await _read(ctx, me, workflow, flow, view.task, view.case.id)
+    key = view.task["taskDefinitionKey"]
+    return may_reassign(workflow, flow, key, me.levels, me.roles, held, known)
+
+
+async def standing_on(
+    ctx: ClientContext,
+    me: tasks.Person,
+    workflow: Mapping[str, Any],
+    task: Mapping[str, Any],
+    case: tasks.Case,
+) -> takeover.Standing | None:
+    """`standing` of `me` on an open task of `case`."""
+    flow = tasks._flow(workflow, case.flow)
+    if not (flow or {}).get("reassign"):
+        return None
+    held, known = await _read(ctx, me, workflow, flow, task, case.id)
+    key = task["taskDefinitionKey"]
+    return standing(workflow, flow, key, me.levels, me.roles, held, known)
 
 
 async def groups_of(ctx: ClientContext, task_id: str) -> list[str]:
@@ -224,6 +360,31 @@ class Reassignable:
     field: str | None
     """The person field the step is assigned from; None for a group's, role's or initiator's."""
     pickable: tasks.Pickable
+    taking: str | None = None
+    """The viewer's own id, when they may be picked only because the policy names them (issue
+    501): the step alone becomes theirs, never the field's value."""
+
+
+async def _with_me(
+    ctx: ClientContext, view: tasks.TaskView, able: list[tasks.Candidate], barred: set[str]
+) -> tuple[list[tasks.Candidate], str | None]:
+    """`able` with the viewer first, and their id, when a list of the policy names them and they
+    aren't among them (issue 501): taking the step over is reassigning it to oneself. Never
+    someone barred from the step, or who already decided it for another of its approvers. Whoever
+    holds it already stays among them, so the same request again is no error."""
+    workflow, me, key = view.release.workflow, view.me, view.task["taskDefinitionKey"]
+    if not (tasks._flow(workflow, view.case.flow) or {}).get("reassign"):
+        return able, None
+    mine = str(me.id)
+    if mine in barred or any(p.id == mine for p in able):
+        return able, None
+    if view.task.get("assignee") != mine:
+        if await standing_on(ctx, me, workflow, view.task, view.case) != "takes":
+            return able, None
+        if me.id in await tasks._deciders(ctx, workflow, key, view.case):
+            return able, None
+    found = (await people(ctx)).get(me.id)
+    return ([found[0], *able], mine) if found else (able, None)
 
 
 async def reassignable(
@@ -244,22 +405,41 @@ async def reassignable(
     stage = tasks.stage_of(workflow, key) or {}
     # separation of duties (#217): whoever may not approve the step is not offered it
     barred = {str(u) for u in await tasks.barred_approvers(ctx, view)}
+    if (
+        field is not None and field in view.hidden
+    ):  # who holds it is that field's value (this release's rules or the active one's)
+        raise Forbidden("You can't see who this step is for, so you can't reassign it")
+    if field is not None and (back := step_settings(flow, key)["performer"].get("fallback")):
+        # the field was empty, so its fallback's group has the step (issue 488)
+        if _group(back) in await groups_of(ctx, task_id):
+            field = None
     if field is None:
         names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
         department = stage.get("department")
-        people = [p for p in await eligible(ctx, task_id, department) if p.id not in barred]
+        able = [p for p in await eligible(ctx, task_id, department) if p.id not in barred]
+        able, taking = await _with_me(ctx, view, able, barred)
         return Reassignable(
-            view, None, tasks.Pickable(names.get(department or "", department), people)
+            view, None, tasks.Pickable(names.get(department or "", department), able), taking
         )
-    if (
-        field in view.hidden
-    ):  # who holds it is that field's value (this release's rules or the active one's)
-        raise Forbidden("You can't see who this step is for, so you can't reassign it")
-    form = {"schema": {"properties": {field: {"x-zm-type": "user"}}}}
-    found = await tasks.people_for(ctx, flow, form)
-    listed = tasks._listed(workflow, flow, field, found, form)
-    listed = replace(listed, people=[p for p in listed.people if p.id not in barred])
-    return Reassignable(view, field, listed)
+    # by the field's own limit (issue 508): the step goes to whom the field could have named
+    limit = workflow.get("fields", {}).get(field, {}).get("pick_from")
+    rule = {"x-zm-pick-from": limit} if limit else {}
+    form = {"schema": {"properties": {field: {"x-zm-type": "user", **rule}}}}
+    listed = await tasks._people_on(ctx, workflow, flow, form, field, {}, view.case.id)
+    able, taking = await _with_me(
+        ctx, view, [p for p in listed.people if p.id not in barred], barred
+    )
+    return Reassignable(view, field, replace(listed, people=able), taking)
+
+
+@dataclass(frozen=True)
+class NotMoved:
+    """A picked step whose case failed after another case's steps had moved (issue 499)."""
+
+    task_id: str
+    name: str
+    case_code: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -268,6 +448,23 @@ class Reassigned:
     assignee: str | None
     """None: it went back to its group."""
     assignee_name: str | None
+    moved: list[str] = dataclass_field(default_factory=list)
+    """Every picked step that is now theirs, the opened one first."""
+    not_moved: list[NotMoved] = dataclass_field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class _Move:
+    """One picked step, checked: it may go to that person, or back to its group."""
+
+    view: tasks.TaskView
+    field: str | None
+    """The person field it is assigned from."""
+    picked: tasks.Candidate | None
+    group: str | None = None
+    """The group it goes back to (comma-joined)."""
+    later: bool = False
+    """The field changes too, so the later steps follow."""
 
 
 async def reassign(
@@ -278,82 +475,199 @@ async def reassign(
     *,
     to_group: bool = False,
     reason: str | None = None,
+    others: Sequence[str] = (),
+    later_steps: bool = False,
 ) -> Reassigned:
-    """Hand the open step to `to`, who must be someone who could do it (else 422), or, with
-    `to_group`, back to its group (a step assigned from a field has none: 409). The reason is
-    required unless the flow's policy says otherwise (422)."""
-    found = await reassignable(ctx, by, task_id, None if to_group else to)
-    view, name = found.view, found.field
-    workflow = view.release.workflow
-    if reason_required(tasks._flow(workflow, view.case.flow)) and not (reason or "").strip():
+    """Hand the open step, and the `others` picked with it, to `to`, who must be someone who could
+    do each (else 422), or, with `to_group`, back to their groups (a step assigned from a field has
+    none: 409). Only these steps move; `later_steps` also changes the person fields they are
+    assigned from. The reason is required unless every flow's policy says otherwise (422)."""
+    if later_steps and to_group:
+        raise _invalid("/later_steps", "Later steps go to a person, not to a group")
+    moves = await _checked(
+        ctx, by, list(dict.fromkeys([task_id, *others])), to, to_group, later_steps
+    )
+    why = (reason or "").strip() or None
+    if why is None and any(
+        reason_required(tasks._flow(m.view.release.workflow, m.view.case.flow)) for m in moves
+    ):
         raise UnprocessableContent(
             "A reason is needed",
             errors=[FieldError(path="/reason", message="Say why this step is moving")],
         )
-    picked: tasks.Candidate | None = None
-    group = None
+    by_case: dict[UUID, list[_Move]] = {}
+    for m in moves:
+        by_case.setdefault(m.view.case.id, []).append(m)
+    moved: list[str] = []
+    left: list[NotMoved] = []
+    down = False
+    for group in by_case.values():
+        if down:
+            left += _left(group, "Not tried, because an earlier case failed")
+            continue
+        try:
+            await _move_case(ctx, group, to, by, why)
+        except Exception as e:
+            if not moved:  # the opened step's own case: nothing moved, so it is simply an error
+                raise
+            down = not isinstance(e, ApiError) or e.status >= 500
+            if down:
+                _log.exception("reassign: case %s failed after others moved", group[0].view.case.id)
+            why_not = e.detail if isinstance(e, ApiError) else None
+            if isinstance(e, NotFound):  # completed since it was checked
+                why_not = "It isn't open any more"
+            left += _left(group, why_not or "Something went wrong")
+        else:
+            moved += [m.view.task["id"] for m in group]
+    picked = moves[0].picked
+    return Reassigned(
+        task_id, picked.id if picked else None, picked.name if picked else None, moved, left
+    )
+
+
+def _invalid(path: str, message: str) -> UnprocessableContent:
+    return UnprocessableContent(message, errors=[FieldError(path=path, message=message)])
+
+
+def _named(view: tasks.TaskView) -> str:
+    """The step in words, with its item inside a for-each block."""
+    return f"{view.item.name} · {view.item.item}" if view.item.item else view.item.name
+
+
+def _left(group: list[_Move], reason: str) -> list[NotMoved]:
+    return [
+        NotMoved(m.view.task["id"], _named(m.view), m.view.case.code, reason.rstrip("."))
+        for m in group
+    ]
+
+
+async def _checked(
+    ctx: ClientContext,
+    by: UUID,
+    ids: list[str],
+    to: UUID | None,
+    to_group: bool,
+    later_steps: bool,
+) -> list[_Move]:
+    """Every picked step, each checked against its own case's release and policy before any moves
+    (issue 499). One alone answers as it is refused. Of several, one the person can't see is a 404
+    that doesn't say which, and the others that can't move are all named in one 422."""
+    moves: list[_Move] = []
+    refused: list[FieldError] = []
+    once: set[tuple[UUID, str]] = set()
+    for i, task_id in enumerate(ids):
+        try:
+            move = await _check(ctx, by, task_id, to, to_group, later_steps)
+            key = move.view.task["taskDefinitionKey"]
+            if to is not None and _counted(move.view.release.workflow, key):
+                if (move.view.case.id, key) in once:
+                    raise _invalid("/user_id", ONE_EACH)
+                once.add((move.view.case.id, key))
+            moves.append(move)
+        except NotFound:
+            if len(ids) == 1:
+                raise
+            raise NotFound(GONE) from None
+        except (Forbidden, Conflict, UnprocessableContent) as e:
+            if len(ids) == 1:
+                raise
+            try:
+                view = await tasks.open_task(ctx, by, task_id)
+            except NotFound:
+                raise NotFound(GONE) from None
+            why = (e.detail or "It can't move").rstrip(".")
+            message = f"{_named(view)} on {view.case.code}: {why}"
+            refused.append(FieldError(path=f"/task_ids/{i - 1}" if i else "", message=message))
+    if refused:
+        raise UnprocessableContent(
+            "Nothing was moved. " + ". ".join(r.message for r in refused) + ".", errors=refused
+        )
+    if later_steps and all(m.field is None for m in moves):
+        raise _invalid("/later_steps", "No picked step is assigned from a person field")
+    return moves
+
+
+def _counted(workflow: Mapping[str, Any], key: str) -> bool:
+    """Whether the step is an approval several people decide, one instance each (issue 218)."""
+    step = approvals.step_of(workflow, key)
+    return step is not None and policy.mode(step.approval["chain"][step.ids.index(key)]) != "one"
+
+
+async def _check(
+    ctx: ClientContext,
+    by: UUID,
+    task_id: str,
+    to: UUID | None,
+    to_group: bool,
+    later_steps: bool,
+) -> _Move:
+    """One picked step: the policy, separation of duties and whether `to` could do it."""
+    found = await reassignable(ctx, by, task_id, None if to_group else to)
+    view, name = found.view, found.field
     if to_group:
         if name is not None:
             raise Conflict(NO_GROUP)
         group = ",".join(await groups_of(ctx, task_id)) or None
         if group is None:  # an approver from a field (#217) has none either
             raise Conflict(NO_GROUP)
-    else:
-        if to is not None and to in await tasks.barred_approvers(ctx, view):
-            raise UnprocessableContent(
-                tasks.SELF_APPROVAL,
-                errors=[FieldError(path="/user_id", message=tasks.SELF_APPROVAL)],
-            )
-        picked = {p.id: p for p in found.pickable.people}.get(str(to))
-        if picked is None:
-            raise UnprocessableContent(
-                "This person can't take this step",
-                errors=[
-                    FieldError(path="/user_id", message="Not someone this step can be assigned to")
-                ],
-            )
+        return _Move(view, None, None, group)
+    if to is not None and to in await tasks.barred_approvers(ctx, view):
+        raise UnprocessableContent(
+            tasks.SELF_APPROVAL,
+            errors=[FieldError(path="/user_id", message=tasks.SELF_APPROVAL)],
+        )
+    picked = {p.id: p for p in found.pickable.people}.get(str(to))
+    if picked is None:
+        raise UnprocessableContent(
+            "This person can't take this step",
+            errors=[
+                FieldError(path="/user_id", message="Not someone this step can be assigned to")
+            ],
+        )
+    workflow, key = view.release.workflow, view.task["taskDefinitionKey"]
+    if to in await tasks._deciders(ctx, workflow, key, view.case):
+        raise _invalid("/user_id", ONE_EACH)
+    # someone picked only because the policy names them (issue 501) is no value of the field
+    later = later_steps and name is not None
+    if later and (found.taking == str(to) or not await _may_change(ctx, view, name or "")):
+        raise Forbidden(NOT_LATER)
+    return _Move(view, name, picked, later=later)
+
+
+async def _move_case(
+    ctx: ClientContext, moves: list[_Move], to: UUID | None, by: UUID, reason: str | None
+) -> None:
+    """Move the picked steps of one case, all of them or, undone, none."""
     # one reassignment of a case at a time: two at once would split its steps between people. A
     # session-level lock on a connection of its own, which also reads and writes the rows (a
     # second pooled connection could starve the pool), so no transaction is open while the engine
     # is called (a transaction-scoped lock would hold one across every HTTP call)
-    lock = f"zm_reassign:{view.case.id}"
+    lock = f"zm_reassign:{moves[0].view.case.id}"
     async with ctx.db.connect() as held:
         await held.execute(text("select pg_advisory_lock(hashtext(:k))"), {"k": lock})
         await held.commit()  # the lock outlives the transaction that took it
         try:
             done = _Done()
             try:
-                note = Note((reason or "").strip() or None, group)
-                await _reassign(ctx, held, view, name, to, by, done, note)
+                await _reassign(ctx, held, moves, to, by, done, reason)
             except BaseException:
-                await _undo(ctx, name, done)
+                await _undo(ctx, done)
                 raise
         finally:
             await held.rollback()  # whatever a failed statement left open, before the unlock
             await held.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": lock})
             await held.commit()
-    return Reassigned(task_id, picked.id if picked else None, picked.name if picked else None)
-
-
-@dataclass(frozen=True)
-class Note:
-    """Why a step moved, and the group it went back to (comma-joined), for its row."""
-
-    reason: str | None = None
-    group: str | None = None
 
 
 @dataclass
 class _Done:
     """What the engine took so far, put back if a later call or the commit fails."""
 
-    latest: Any = None
-    """The field's value in the case's rows."""
     moved: list[Mapping[str, Any]] = dataclass_field(default_factory=list)
     """Each task handed on, as it was read before."""
-    changed: list[tuple[str, Any]] = dataclass_field(default_factory=list)
-    """Each instance set, with its own value before (the root's can be null while a stage's
-    names someone)."""
+    changed: list[tuple[str, str, Any]] = dataclass_field(default_factory=list)
+    """Each instance and field set, with the instance's own value before (the root's can be null
+    while a stage's names someone)."""
 
 
 def _asked(task: Mapping[str, Any]) -> bool:
@@ -366,16 +680,16 @@ def _holder(task: Mapping[str, Any]) -> str | None:
     return task.get("owner") if _asked(task) else task.get("assignee")
 
 
-async def _undo(ctx: ClientContext, name: str | None, done: _Done) -> None:
+async def _undo(ctx: ClientContext, done: _Done) -> None:
     """Put the engine back as the case's rows have it; a call that fails here is logged."""
     for task in done.moved:
         try:
             await ctx.operaton.restore_holder(task)
         except Exception:
             _log.exception("reassign: couldn't give task %s back", task["id"])
-    for instance_id, before in done.changed:
+    for instance_id, name, before in done.changed:
         try:
-            await ctx.operaton.set_variables(instance_id, {name or "": before})
+            await ctx.operaton.set_variables(instance_id, {name: before})
         except Exception:
             _log.exception("reassign: couldn't restore %s on %s", name, instance_id)
 
@@ -383,129 +697,106 @@ async def _undo(ctx: ClientContext, name: str | None, done: _Done) -> None:
 async def _reassign(
     ctx: ClientContext,
     conn: AsyncConnection,
-    view: tasks.TaskView,
-    name: str | None,
+    moves: list[_Move],
     to: UUID | None,
     by: UUID,
     done: _Done,
-    note: Note | None = None,
+    reason: str | None,
 ) -> None:
-    """The reassignment, with the case's lock held by the caller on `conn`; `done` records each
-    change the engine takes. A short transaction reads the field's value; every Operaton call
-    runs with no transaction open (steps first: one completed meanwhile fails there, before
-    anything changed; then the field's variables); one short transaction then writes the rows. An
-    engine failure writes nothing."""
-    note = note or Note()
-    task_id, code, new = view.task["id"], view.case.code, str(to)
-    if name is None:
-        return await _hand(ctx, conn, view, to, by, done, note)
-    assert to is not None  # a step assigned from a field never goes back to a group
-    workflow = view.release.workflow
-    flow = tasks._flow(workflow, view.case.flow) or {"stages": []}
-    whole = changes_the_field(workflow, flow, name, view.me.levels)
-    latest = done.latest = (
-        await conn.execute(
-            text(
-                "select value from app.case_values where case_id = :c and field = :f"
-                " order by at desc, id desc limit 1"
-            ),
-            {"c": view.case.id, "f": name},
-        )
-    ).scalar_one_or_none()
+    """The picked steps of one case, with its lock held by the caller on `conn`; `done` records
+    each change the engine takes. A short transaction reads the value of each field to change;
+    every Operaton call runs with no transaction open (steps first: one completed meanwhile fails
+    there, before anything changed; then the fields' variables); one short transaction then writes
+    the rows. An engine failure writes nothing."""
+    case, new = moves[0].view.case, str(to) if to else None
+    latest: dict[str, Any] = {}
+    for name in dict.fromkeys(m.field for m in moves if m.later and m.field is not None):
+        latest[name] = (
+            await conn.execute(
+                text(
+                    "select value from app.case_values where case_id = :c and field = :f"
+                    " order by at desc, id desc limit 1"
+                ),
+                {"c": case.id, "f": name},
+            )
+        ).scalar_one_or_none()
     await conn.rollback()  # nothing stays open across the engine calls
-    open_now = await ctx.operaton.all_tasks({"processInstanceBusinessKey": code})
-    this = next((t for t in open_now if t["id"] == task_id), None)
-    if this is None:
-        raise Conflict("This step isn't open any more")
-    holder = _holder(this)
-    if this.get("assignee") == new and not _asked(this):
-        held: list[dict[str, Any]] = []
-    elif holder is None or not whole:
-        held = [this]  # only this one: never every unassigned step, nor another department's
-    else:
-        # the steps the field assigns that this step's holder holds move with it
-        held = [
-            t
-            for t in open_now
-            if assigned_from(flow, t["taskDefinitionKey"]) == name and _holder(t) == holder
-        ]
-    sets_field = whole and latest != new
-    if not sets_field and not held:
+    open_now = {
+        t["id"]: t for t in await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
+    }
+    if gone := [m for m in moves if m.view.task["id"] not in open_now]:
+        if len(moves) == 1:
+            raise Conflict("This step isn't open any more")
+        names = ", ".join(_named(m.view) for m in gone)
+        raise Conflict(f"No longer open: {names}. Nothing on {case.code} was moved.")
+    # each step as it is now; one that is theirs already is done, except that a colleague who was
+    # only asked, handed the step, makes it theirs: the question ends (#553)
+    held = [
+        (m, t)
+        for m in moves
+        for t in [open_now[m.view.task["id"]]]
+        if t.get("assignee") != new or _asked(t)
+    ]
+    if new is not None and any(
+        _counted(m.view.release.workflow, t["taskDefinitionKey"])
+        and any(
+            o["taskDefinitionKey"] == t["taskDefinitionKey"]
+            and o["id"] != t["id"]
+            and new in (_holder(o), o.get("assignee"))
+            for o in open_now.values()
+        )
+        for m, t in held
+    ):
+        raise _invalid("/user_id", ONE_EACH)  # they hold another of its approvals, undecided
+    fields = [name for name, value in latest.items() if value != new]
+    if not held and not fields:
         return  # done already
-    for t in held:
+    for _, t in held:
         await ctx.operaton.hand(t["id"], new)
         done.moved.append(t)
-    if sets_field:
-        # every running instance of the case holds its own copy of the field (`operaton:in
+    if fields:
+        # every running instance of the case holds its own copy of a field (`operaton:in
         # variables="all"`), and a stage copies all of its variables back to the root when it
         # ends: each one gets the new value, or a parallel stage ending later would bring the
         # old person back
-        for instance in await ctx.operaton.find_instances({"businessKey": code}):
-            before = await ctx.operaton.variable(instance["id"], name)
-            await ctx.operaton.set_variables(instance["id"], {name: new})
-            done.changed.append((instance["id"], before))
+        for instance in await ctx.operaton.find_instances({"businessKey": case.code}):
+            for name in fields:
+                before = await ctx.operaton.variable(instance["id"], name)
+                await ctx.operaton.set_variables(instance["id"], {name: new})
+                done.changed.append((instance["id"], name, before))
     # the rows, in one short transaction once the engine has everything
     async with conn.begin():
-        if sets_field:
-            # the field's value from now on (the case's values show the person now holding it)
+        for name in fields:
+            # the field's value from now on (the case's values show the person it names now)
             await conn.execute(
                 text(
                     "insert into app.case_values (case_id, field, value, release_version)"
                     " values (:c, :f, :v, :r)"
                 ).bindparams(bindparam("v", type_=JSONB)),
-                {"c": view.case.id, "f": name, "v": new, "r": view.case.release_version},
+                {"c": case.id, "f": name, "v": new, "r": case.release_version},
             )
-        # #553: the other steps that moved with it leave their questions behind too
-        await end_questions(conn, view, [t["id"] for t in held if t["id"] != task_id], by, to)
-        # the activity says who did it, from whom and to whom: the step's holder, or, when only
-        # the field changed (its holder already the new person), whom the field named before
-        if held or sets_field:
+        # the activity says who did it, from whom and to whom, for each step: from its holder, or,
+        # when only the field changed (its holder already the new person), whom the field named
+        rows = [(m, t, _holder(t)) for m, t in held]
+        for name in fields:
+            if all(m.field != name for m, _ in held):
+                m = next(m for m in moves if m.field == name)
+                rows.append((m, open_now[m.view.task["id"]], latest[name]))
+        moved = {t["id"] for _, t in held}
+        for m, t, was in rows:
             await record(
                 conn,
-                view,
-                this["taskDefinitionKey"],
-                task_id,
+                m.view,
+                t["taskDefinitionKey"],
+                t["id"],
                 by,
-                field=name,
-                from_user=_uuid(holder if held else latest),
+                field=m.field,
+                from_user=_uuid(was),
                 to_user=to,
-                reason=note.reason,
+                reason=reason,
+                to_group=m.group,
+                moved=t["id"] in moved,
             )
-
-
-async def _hand(
-    ctx: ClientContext,
-    conn: AsyncConnection,
-    view: tasks.TaskView,
-    to: UUID | None,
-    by: UUID,
-    done: _Done,
-    note: Note,
-) -> None:
-    """A step not assigned from a field: only this step moves, to `to` or back to its group."""
-    task_id, new = view.task["id"], str(to) if to else None
-    open_now = await ctx.operaton.all_tasks({"processInstanceBusinessKey": view.case.code})
-    this = next((t for t in open_now if t["id"] == task_id), None)
-    if this is None:
-        raise Conflict("This step isn't open any more")
-    holder = _holder(this)
-    # handed to the colleague who was only asked, it becomes theirs: the question ends (#553)
-    if this.get("assignee") == new and not _asked(this):
-        return  # done already
-    await ctx.operaton.hand(task_id, new)
-    done.moved.append(this)
-    async with conn.begin():
-        await record(
-            conn,
-            view,
-            this["taskDefinitionKey"],
-            task_id,
-            by,
-            from_user=_uuid(holder),
-            to_user=to,
-            reason=note.reason,
-            to_group=note.group if to is None else None,
-        )
 
 
 async def record(
@@ -522,9 +813,11 @@ async def record(
     reason: str | None = None,
     to_group: str | None = None,
     by_kind: Literal["client", "owner"] = "client",
+    moved: bool = True,
 ) -> None:
     """One row of `app.task_reassignments`, in the caller's transaction, after the engine took
-    the change. `field` is empty for a step not assigned from a field."""
+    the change. `field` is empty for a step not assigned from a field. `moved` False: only the
+    field changed, the step was already theirs, so nobody lost it."""
     await conn.execute(
         text(
             "insert into app.task_reassignments (case_id, task_def_key, operaton_task_id, field,"
@@ -546,9 +839,13 @@ async def record(
         },
     )
     if kind != "claim":  # #553: a step that changes hands takes no open question with it
-        await end_questions(conn, view, [task_id], by, to_user)
-    # #231; #423: a step the client admin gave someone is news to them too
-    if kind in ("reassign", "admin") and to_user is not None and to_user != by:
+        await end_questions(conn, view.case.id, [task_id], by, to_user)
+    if moved:  # issue 500: a leaver has no one to tell
+        await _tell_moved(
+            conn, view, task_def_key, task_id, by, None if kind == "leave" else from_user, to_user
+        )
+    # #231; #423: a step the client admin gave someone, or a leaver's, is news to them too
+    if kind in ("reassign", "admin", "leave") and to_user is not None and to_user != by:
         await notifications.emit(
             conn,
             "task_assigned",
@@ -561,15 +858,39 @@ async def record(
         )
 
 
+async def _tell_moved(
+    conn: AsyncConnection,
+    view: tasks.TaskView,
+    task_def_key: str,
+    task_id: str,
+    by: UUID,
+    lost: UUID | None,
+    to: UUID | None,
+) -> None:
+    """The one event of a step changing hands (issue 500): released when nobody has it now, taken
+    when `by` has it, else reassigned. Its new holder hears by `task_assigned`."""
+    kind = "step_released" if to is None else "step_taken" if to == by else "step_reassigned"
+    await notifications.emit(
+        conn,
+        kind,
+        view.case.id,
+        f"{kind}:{task_id}:{int(datetime.now(UTC).timestamp() * 1000)}",
+        task_id=task_id,
+        task_key=task_def_key,
+        actor=by,
+        payload={"user": str(lost) if lost else None, "to": str(to) if to else None},
+    )
+
+
 HELP_CANCELLED = "help_cancelled"
 """The event telling a colleague their question was withdrawn (#553): the step changed hands."""
 
 
 async def end_questions(
     conn: AsyncConnection,
-    view: tasks.TaskView,
+    case_id: UUID,
     task_ids: Iterable[str],
-    by: UUID,
+    by: UUID | None,
     to: UUID | None = None,
 ) -> None:
     """Close the open Ask a colleague and away delegations of `task_ids`, in the caller's
@@ -596,7 +917,7 @@ async def end_questions(
         await notifications.emit(
             conn,
             HELP_CANCELLED,
-            view.case.id,
+            case_id,
             f"{HELP_CANCELLED}:{row.operaton_task_id}:{row.delegate}"
             f":{int(datetime.now(UTC).timestamp() * 1000)}",
             task_id=row.operaton_task_id,
@@ -620,8 +941,8 @@ class Candidates:
     """Who holds the step now, by name, whatever their status (a deactivated holder is the usual
     reason to reassign); None if nobody does."""
     moves_field: bool
-    """True if reassigning changes the field for the whole case (its later steps follow);
-    False: only this step moves (`changes_the_field`)."""
+    """True if the user may also change who gets the later steps (`later_steps`): the field for
+    the whole case (`changes_the_field`)."""
     reason_required: bool = True
     """The flow's policy asks for a reason."""
     has_group: bool = False
@@ -639,7 +960,7 @@ async def candidates(ctx: ClientContext, user_id: UUID, task_id: str) -> Candida
     return Candidates(
         found.pickable,
         names.get(str(holder), tasks.UNKNOWN_PERSON) if holder else None,
-        found.field is not None and changes_the_field(workflow, flow, found.field, view.me.levels),
+        found.field is not None and await _may_change(ctx, view, found.field),
         reason_required(flow),
         found.field is None,
     )

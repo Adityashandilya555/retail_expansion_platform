@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from zm_api import auth, drafts, preview, preview_mock, publish, scope, tasks, ui
 from zm_api.context import PREVIEW_ROUTES, Preview, Resolver
-from zm_api.errors import NotFound
+from zm_api.errors import Forbidden, NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient
 from zm_api.registry import Client
@@ -259,6 +259,42 @@ def test_tasks_follow_the_live_rules_for_the_persona(
     assert opened["editable"] is False and opened["task"]["id"] == team[0]["id"]
 
 
+def test_the_preview_follows_the_flows_step_policy() -> None:
+    """Issue 501, as live: a role sees and may take exactly the steps the policy names it for,
+    and the department's head it leaves out sees none of the others' steps."""
+    draft = matrix_retail()
+    draft["org"]["roles"] = [{"key": "business_admin", "name": "Business admin", "sees": "all"}]
+    admin, lead = Preview((), "", ("business_admin",)), Preview.of("legal", 2)
+
+    def team_of(who: Preview) -> set[str]:
+        view = _view("pilot-local", preview.build("pilot-local", draft), who)
+        found = {t.id for t in preview.list_tasks(view, "team", None, None)}
+        assert found >= {t.id for t in preview.list_tasks(view, "mine", None, None)}
+        return found
+
+    legal = {t for t in team_of(lead) if t.startswith("legal_dd_checklist~")}
+    assert legal
+    with pytest.raises(Forbidden):  # no policy: a role alone leads nobody
+        team_of(admin)
+    draft["flows"][0]["reassign"] = {
+        "by": "level_above",
+        "exceptions": [{"step": "legal_dd_checklist", "by": [{"role": "business_admin"}]}],
+    }
+    assert team_of(admin) >= legal and {t.split("~")[0] for t in team_of(admin)} == {
+        "legal_dd_checklist"
+    }
+    assert not legal & team_of(lead)
+    view = _view("pilot-local", preview.build("pilot-local", draft), admin)
+    shown = {t.id: t for s in preview._seen(view) for _, t in s.tasks}
+    assert all(t.can_act == (t.assignee is None) for t in shown.values())
+    draft["flows"][0]["reassign"]["exceptions"][0]["by"][0]["when"] = {
+        "field": "site_name",
+        "op": "eq",
+        "value": "nowhere",
+    }
+    assert team_of(admin) == set()
+
+
 def test_a_task_assigned_from_a_field_is_in_the_picked_persons_inbox_only() -> None:
     """As live, the step goes to whom the field names: someone of the department its picker lists
     (#171), and Design L1's persona is that person in some cases, not in others."""
@@ -270,6 +306,18 @@ def test_a_task_assigned_from_a_field_is_in_the_picked_persons_inbox_only() -> N
     assert {t.id for t in recces if t.assignee == view.me} <= mine
     assert any(t.assignee != view.me for t in recces)
     assert not {t.id for t in recces if t.assignee != view.me} & mine
+
+
+def test_a_steps_fallback_has_it_in_the_cases_where_nobody_was_picked() -> None:
+    """Issue 488: a preview shows both."""
+    doc = matrix_retail()
+    steps = [t for s in doc["flows"][0]["stages"] for t in tasks_in(stage_steps(s))]
+    boq = next(t for t in steps if t["id"] == "design_boq")
+    boq["performer"]["fallback"] = {"department": "design", "level": 2}
+    view = _view("pilot-local", preview.build("pilot-local", doc), Preview.of("design", 2, ""))
+    recces = [t for c in view.data.cases for t in c.open if t.step["id"] == "design_boq"]
+    assert {t.groups for t in recces} == {frozenset(), frozenset({"design__L2"})}
+    assert all(t.assignee for t in recces if not t.groups)
 
 
 def test_me_is_the_personas_mock_person(api: TestClient, state: dict[str, Any]) -> None:
@@ -795,6 +843,33 @@ def test_a_region_persona_has_the_approvals_of_its_region_only() -> None:
     assert not {t.id for _, t in _open(no_region, step)} & _mine(no_region)
 
 
+def test_a_step_someone_else_holds_opens_for_its_own_group_and_is_in_no_list() -> None:
+    """As live: whatever the flow's takeover policy says, the step's own candidates can read it."""
+    doc = qsr_extended()
+    for flow in doc["flows"]:
+        flow["reassign"] = {"by": [{"role": "cfo"}]}
+    release = preview.build("qsr", doc)
+    l1 = _view("qsr", release, Preview.of("legal", 1, ""))
+    held = [
+        t
+        for c in l1.data.cases
+        for t in c.open
+        if t.assignee not in (None, l1.me) and t.groups & l1.person.groups
+    ]
+    assert held and not _mine(l1) & {t.id for t in held}
+    found, _ = preview.open_task(l1, held[0].id)
+    assert found.item.id == held[0].id and not found.editable
+    # issue 500: "Taken by <name>" on its case page, unless the flow keeps it from the group
+    case = found.case.code
+    taken = {t.task_id: t.by_name for t in preview.taken_steps(l1, case)}
+    assert taken[held[0].id] == held[0].assignee.name
+    assert preview.taken_steps(l1, None) == []
+    for flow in doc["flows"]:
+        flow["taken_visible_to"] = ["previous_holder"]
+    quiet = _view("qsr", preview.build("qsr", doc), Preview.of("legal", 1, ""))
+    assert preview.taken_steps(quiet, case) == []
+
+
 def test_a_role_step_is_its_holders_only() -> None:
     release = preview.build("qsr", qsr_extended())
     cfo = _view("qsr", release, Preview.of("budget", 2, "", role="cfo"))
@@ -853,3 +928,34 @@ def test_a_dataset_never_makes_more_than_its_cap_per_flow() -> None:
     big = preview_mock.dataset("pilot-local", doc, 0, DAY.date(), 10_000)
     assert len(big.cases) == flows * preview_mock.MAX_PER_FLOW
     assert len(preview_mock.dataset("pilot-local", doc, 0, DAY.date(), -5).cases) == flows
+
+
+def test_a_person_field_limited_to_a_region_has_a_persona_per_region() -> None:
+    """Issue 508: a rehearsal's cast holds someone each such pick can name."""
+    doc = {
+        "org": {
+            "departments": [
+                {"key": d, "name": d, "levels": [{"n": 1, "name": "A"}, {"n": 2, "name": "B"}]}
+                for d in ("bd", "design")
+            ],
+            "regions": [{"key": "west", "name": "West"}, {"key": "east", "name": "East"}],
+        },
+        "flows": [],
+        "fields": {
+            "lead": {
+                "type": "user",
+                "pick_from": [
+                    {"department": "design", "level": 2, "region_from": "zone"},
+                    {"region_from": "zone"},
+                    {"department": "design"},
+                ],
+            }
+        },
+    }
+    regional = [
+        (s.department, s.level, s.region)
+        for p in preview.people_of(doc)
+        for s in p.seats
+        if s.region
+    ]
+    assert regional == [(d, n, r) for d, n in (("bd", 1), ("design", 2)) for r in ("west", "east")]

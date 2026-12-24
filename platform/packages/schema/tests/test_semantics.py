@@ -247,6 +247,61 @@ def test_repair_by_names_levels_or_roles_of_the_org(minimal: dict[str, Any]) -> 
     assert validate(_with_role(minimal)) == []
 
 
+def test_the_step_policy_names_who_may_act_and_where(minimal: dict[str, Any]) -> None:
+    """Issue 501: levels and roles that exist and may act, rules over fields, and exceptions for
+    a stage or a step of the flow, each once."""
+    flow, stage = minimal["flows"][0], minimal["flows"][0]["stages"][0]
+    task = stage["tasks"][0]["id"]
+    minimal["fields"]["amount"] = {"type": "currency", "label": "Amount"}
+    big = {"field": "amount", "op": "gt", "value": 1000000}
+    _with_role(minimal)["org"]["roles"].append(
+        {"key": "observer", "name": "Observer", "read_only": True}
+    )
+    flow["reassign"] = {
+        "by": [{"role": "cfo", "when": big}, {"department": "bd", "level": 1}],
+        "exceptions": [
+            {"stage": stage["key"], "by": "same_or_above"},
+            {"stage": stage["key"], "only": "work", "by": [{"role": "cfo"}]},
+            {"step": task, "by": [{"role": "cfo", "when": big}]},
+            {"only": "approvals", "by": [{"role": "cfo"}]},
+        ],
+    }
+    assert validate(minimal) == []
+    flow["reassign"] = {
+        "by": [
+            {"role": "observer"},
+            {"role": "nobody"},
+            {"department": "nope", "level": 1},
+            {"role": "cfo", "when": {"field": "gone", "op": "eq", "value": "x"}},
+            {"role": "cfo", "when": {"outcome": {"task": task, "is": "approve"}}},
+        ],
+        "exceptions": [
+            {"by": "level_above"},
+            {"stage": "nope", "by": "level_above"},
+            {"step": "nope", "by": [{"role": "observer"}]},
+            {"stage": stage["key"], "step": task, "by": "level_above"},
+            {"step": task, "only": "approvals", "by": "level_above"},
+            {"stage": stage["key"], "by": "level_above"},
+            {"stage": stage["key"], "by": "same_or_above"},
+        ],
+    }
+    at = "flows[0].reassign"
+    assert {e.path for e in validate(minimal)} == {
+        f"{at}.by[0]",  # read-only: its holders only look
+        f"{at}.by[1]",
+        f"{at}.by[2].department",
+        f"{at}.by[3].when.field",
+        f"{at}.by[4].when",
+        f"{at}.exceptions[0]",
+        f"{at}.exceptions[1].stage",
+        f"{at}.exceptions[2].step",
+        f"{at}.exceptions[2].by[0]",
+        f"{at}.exceptions[3].stage",
+        f"{at}.exceptions[4].only",
+        f"{at}.exceptions[6]",
+    }
+
+
 def test_a_role_performer_must_name_a_role_of_the_org(minimal: dict[str, Any]) -> None:
     task = minimal["flows"][0]["stages"][0]["tasks"][0]
     task["performer"] = {"role": "cfo"}
@@ -739,6 +794,28 @@ def test_due_soon_email_to_performer_is_refused(minimal: dict[str, Any]) -> None
     assert validate(minimal) == []
     flow["notify"] = []
     assert validate(minimal) == []
+
+
+def test_the_step_and_help_events_can_be_notified_like_any_other(minimal: dict[str, Any]) -> None:
+    """Issue 500."""
+    flow = minimal["flows"][0]
+    kinds = ("step_taken", "step_released", "step_reassigned", "help_asked", "help_answered")
+    flow["notify"] = [{"on": k, "to": "performer", "channel": "email"} for k in kinds]
+    assert validate(minimal) == []
+    flow["notify"][0]["on"] = "step_stolen"
+    assert [e.path for e in validate(minimal)] == ["flows[0].notify[0].on"]
+
+
+def test_who_sees_taken_by_is_a_list_of_two_known_audiences(minimal: dict[str, Any]) -> None:
+    """Issue 500: unset, empty or either; not twice, and nobody else."""
+    flow = minimal["flows"][0]
+    for given in (None, [], ["group"], ["previous_holder", "group"]):
+        flow["taken_visible_to"] = given
+        assert validate(minimal) == []
+    flow["taken_visible_to"] = ["group", "group"]
+    assert [e.path for e in validate(minimal)] == ["flows[0].taken_visible_to[1]"]
+    flow["taken_visible_to"] = ["everyone"]
+    assert [e.path for e in validate(minimal)] == ["flows[0].taken_visible_to[0]"]
 
 
 def test_a_people_from_field_task_cannot_be_reassigned(minimal: dict[str, Any]) -> None:

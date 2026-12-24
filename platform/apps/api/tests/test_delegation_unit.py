@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import delegation, reassign, releases, tasks
+from zm_api import delegation, reassign, releases, scope, tasks
 from zm_api.errors import (
     Conflict,
     Forbidden,
@@ -39,6 +39,9 @@ class Result:
 
     def scalar_one_or_none(self) -> Any:
         return self.rows[0] if self.rows else None
+
+    def scalar_one(self) -> Any:
+        return self.rows[0]
 
     def __iter__(self) -> Any:
         return iter(self.rows)
@@ -140,8 +143,11 @@ def view(
             "taskDefinitionKey": key,
             "assignee": str(assignee) if assignee else None,
         },
+        item=SimpleNamespace(item_key=None, stage="pay"),
         case=SimpleNamespace(id=uuid.uuid4(), code="SP-0001", flow="spend"),
-        release=SimpleNamespace(workflow=approval_workflow()),
+        release=SimpleNamespace(
+            workflow=approval_workflow(), forms={key: {"schema": {"properties": {"note": {}}}}}
+        ),
         me=SimpleNamespace(id=me, levels=levels or {"finance": 1}, roles=frozenset()),
         editable=editable,
         read_only_reason=reason,
@@ -207,6 +213,7 @@ def waiting(**changes: Any) -> Any:
         "owner": ASHA,
         "delegate": BOB,
         "kind": "ask",
+        "fields": None,
     } | changes
     return SimpleNamespace(**fields, _mapping=fields)
 
@@ -237,7 +244,9 @@ def test_a_taken_step_reads_with_a_and_b_cannot_submit(
             "created": "2026-12-01T09:00:00.000+0000",
         },
     ]
-    case = SimpleNamespace(id=uuid.uuid4(), code="SP-0001", flow="spend", release_version=1)
+    case = SimpleNamespace(
+        id=uuid.uuid4(), code="SP-0001", flow="spend", release_version=1, archived_at=None
+    )
 
     async def instances(ids: Any) -> list[dict]:
         return [{"id": "p1", "businessKey": "SP-0001"}]
@@ -359,13 +368,18 @@ def test_releasing_withdraws_an_open_question_and_tells_the_colleague(
         "update app.task_delegations set resolved_at",
         [SimpleNamespace(operaton_task_id="t1", task_def_key="k", delegate=BOB, kind="ask")],
     )
-    opens(monkeypatch, view(assignee=BOB, me=CAT, levels={"finance": 3}))
+    shown = view(assignee=BOB, me=CAT, levels={"finance": 3})
+    shown.task |= {"owner": str(ASHA), "delegationState": "PENDING"}  # Asha asked him
+    opens(monkeypatch, shown)
     run(delegation.unclaim(ctx_of(db, Engine()), CAT, "t1"))
     ended = db.ran("update app.task_delegations set resolved_at")
     assert ended == [{"ids": ["t1"]}]
     told = db.ran("insert into app.events")
-    assert [e["kind"] for e in told] == [reassign.HELP_CANCELLED]
+    assert [e["kind"] for e in told] == [reassign.HELP_CANCELLED, "step_released"]
     assert told[0]["payload"] == {"user": str(BOB)} and told[0]["actor"] == CAT
+    # issue 500: the step was Asha's, who asked, so she is the one who lost it
+    assert told[1]["payload"] == {"user": str(ASHA), "to": None} and told[1]["actor"] == CAT
+    assert db.ran("insert into app.task_reassignments")[0]["fr"] == ASHA
 
 
 def test_an_away_cover_or_the_colleague_themselves_is_not_told(
@@ -381,7 +395,13 @@ def test_an_away_cover_or_the_colleague_themselves_is_not_told(
     )
     opens(monkeypatch, view(assignee=CAT, me=CAT, levels={"finance": 3}))
     run(delegation.unclaim(ctx_of(db, Engine()), CAT, "t1"))
-    assert db.ran("insert into app.events") == []
+    # her own release: the event is recorded, and the worker never tells whoever did it
+    (event,) = db.ran("insert into app.events")
+    assert (event["kind"], event["actor"], event["payload"]["user"]) == (
+        "step_released",
+        CAT,
+        str(CAT),
+    )
 
 
 def test_a_claim_ends_no_question(monkeypatch: pytest.MonkeyPatch, people: dict) -> None:
@@ -389,6 +409,9 @@ def test_a_claim_ends_no_question(monkeypatch: pytest.MonkeyPatch, people: dict)
     opens(monkeypatch, view())
     run(delegation.claim(ctx_of(db, Engine()), ASHA, "t1"))
     assert db.ran("update app.task_delegations") == []
+    (event,) = db.ran("insert into app.events")  # issue 500: nobody held it, so nobody lost it
+    assert event["kind"] == "step_taken"
+    assert event["payload"] == {"user": None, "to": str(ASHA)}
 
 
 def test_unclaim_gives_the_step_back_to_its_group(
@@ -434,6 +457,10 @@ def test_delegate_submit_resolves_and_owner_submit_completes(
     assert (asked.assignee, asked.assignee_name) == (str(BOB), "Bob")
     row = db.ran("insert into app.task_delegations")[0]
     assert (row["o"], row["d"], row["kind"], row["r"]) == (ASHA, BOB, "ask", "please check")
+    (event,) = db.ran("insert into app.events")  # issue 500: one notice, not task_assigned too
+    assert (event["kind"], event["payload"]) == ("help_asked", {"user": str(BOB)})
+
+    db.answer("insert into app.step_drafts", [SimpleNamespace(version=1)])
 
     # while it is with Bob, Asha is refused and Bob's submit is the delegate's
     pending = waiting()
@@ -442,9 +469,9 @@ def test_delegate_submit_resolves_and_owner_submit_completes(
         tasks.refuse_if_with_another(view(assignee=BOB, me=ASHA, name="Bob"), ASHA)
     stored: list[Any] = []
 
-    async def check(ctx_: Any, v: Any, uid: Any, values: Any, outcome: Any, comment: Any, why: Any):
+    async def check(ctx_: Any, v: Any, uid: Any, values: Any, *_: Any, only: Any = None) -> tuple:
         stored.append(values)
-        return {**values, "total": 3}, outcome, comment, []
+        return {**values, "total": 3}, None, None, []
 
     monkeypatch.setattr(tasks, "check", check)
     opens(monkeypatch, view(assignee=BOB, me=BOB, name="Bob"))
@@ -452,11 +479,20 @@ def test_delegate_submit_resolves_and_owner_submit_completes(
     assert done == delegation.Resolved("t1")
     assert engine.calls[-1] == ("resolve", "t1") and ("complete", "t1") not in engine.calls
     assert db.ran("update app.task_delegations set values")[0] == {
-        "v": {"note": "ok", "total": 3},
+        "v": {"note": "ok"},  # what is Bob's: a computed value is the API's, again on the submit
         "id": 7,
     }
     assert db.ran("set resolved_at = now()") == [{"id": 7}]
+    (draft,) = db.ran("insert into app.step_drafts")  # issue 478: the next holder has it too
+    assert draft["v"]["note"] == "ok" and draft["s"]["note"]["by"] == str(BOB)
     assert not db.ran("insert into app.case_values")  # nothing is booked
+    told = db.ran("insert into app.events")[-1]  # issue 500: Asha hears that Bob answered
+    assert (told["kind"], told["actor"], told["payload"], told["dedupe"]) == (
+        "help_answered",
+        BOB,
+        {"user": str(ASHA)},
+        "help_answered:7",
+    )
     # the task is Asha's again: her submit meets no refusal
     tasks.refuse_if_with_another(view(assignee=ASHA, me=ASHA, name="Asha"), ASHA)
 
@@ -499,9 +535,10 @@ def test_a_failed_resolve_keeps_the_answers_to_send_again(
     pending = waiting()
     db = Db()
     db.answer("resolved_at is null order by id", [pending])
+    db.answer("insert into app.step_drafts", [SimpleNamespace(version=1)])
     engine = Engine(fail={"resolve": OperatonError("resolve", 500, None)})
 
-    async def check(*_: Any) -> tuple:
+    async def check(*_: Any, **__: Any) -> tuple:
         return {"note": "ok"}, None, None, []
 
     monkeypatch.setattr(tasks, "check", check)
@@ -578,12 +615,18 @@ def test_a_row_that_cannot_be_written_takes_the_task_back(
 def test_the_task_shows_its_delegation_to_the_two_people_in_it() -> None:
     when = datetime(2026, 12, 5, tzinfo=UTC)
     row = SimpleNamespace(
-        owner=ASHA, delegate=BOB, values={"note": "ok"}, resolved_at=when, name="Bob"
+        owner=ASHA,
+        delegate=BOB,
+        values={"note": "ok"},
+        resolved_at=when,
+        name="Bob",
+        fields=["note"],
+        kind="away",
     )
     db = Db({"from app.task_delegations d": [row]})
     ctx = ctx_of(db, Engine())
     found = run(delegation.for_task(ctx, ASHA, "t1"))
-    assert found == delegation.Delegation("Bob", {"note": "ok"}, when)
+    assert found == delegation.Delegation("Bob", {"note": "ok"}, when, ["note"], "away")
     assert run(delegation.for_task(ctx, BOB, "t1")) == found
     assert run(delegation.for_task(ctx, CAT, "t1")) is None  # anyone else
     assert run(delegation.for_task(ctx_of(Db(), Engine()), ASHA, "t1")) is None
@@ -774,6 +817,13 @@ def test_a_leavers_steps_go_back_to_their_group_or_to_a_person(
     assert run(delegation.hand_over(ctx, ASHA, BOB, CAT)) == 2
     assert engine.calls == [("assignee", "t1", str(BOB)), ("assignee", "t2", str(BOB))]
     assert db.ran("insert into app.task_reassignments")[-1]["to"] == BOB
+    # issue 500: Bob hears of each step; the leaver, gone, of none
+    told = db.ran("insert into app.events")
+    assert [e["kind"] for e in told] == ["step_released"] * 2 + [
+        "step_reassigned",
+        "task_assigned",
+    ] * 2
+    assert {e["payload"]["user"] for e in told} == {None, str(BOB)}
     assert run(delegation.hand_over(ctx_of(db, Engine()), ASHA, None, CAT)) == 0
 
 
@@ -784,9 +834,11 @@ def test_the_team_lists_the_steps_the_policy_lets_me_reassign(
     monkeypatch: pytest.MonkeyPatch, people: dict
 ) -> None:
     now = datetime.now(UTC)
+    case = SimpleNamespace(id=uuid.uuid4(), code="SP-0001", flow="spend", release_version=1)
+    stage = finance()["flows"][0]["stages"][0]
 
-    def item(key: str, holder: uuid.UUID | None, hours: int) -> tasks.TaskItem:
-        return tasks.TaskItem(
+    def found(key: str, holder: uuid.UUID | None, hours: int) -> tuple:
+        item = tasks.TaskItem(
             id=key,
             name=key,
             flow="spend",
@@ -797,8 +849,9 @@ def test_the_team_lists_the_steps_the_policy_lets_me_reassign(
             form_key=f"zm:{key}",
             assignee_name="Bob" if holder else None,
         )
+        return item, case, stage
 
-    found = [item("fin_check", None, 30), item("fin_cfo", BOB, 2), item("fin_pick", CAT, 1)]
+    listed = [found("fin_check", None, 30), found("fin_cfo", BOB, 2), found("fin_pick", CAT, 1)]
     state = SimpleNamespace(me=tasks.Person(ASHA, {"finance": 3}))
 
     async def person(conn: Any, user_id: Any) -> tasks.Person:
@@ -807,24 +860,40 @@ def test_the_team_lists_the_steps_the_policy_lets_me_reassign(
     async def active(conn: Any) -> Any:
         return SimpleNamespace(workflow=finance())
 
-    async def list_tasks(ctx: Any, uid: Any, scope: str) -> list:
-        return found
+    async def items(ctx: Any, raw: Any, flow: Any) -> list:
+        return listed
 
-    async def memberships(ctx: Any, user_id: uuid.UUID) -> dict:
-        return {"finance": 3 if user_id == BOB else 1}
+    async def workflows(conn: Any, versions: Any) -> dict:
+        return {1: finance()}
+
+    async def everything(conn: Any, *_: Any) -> scope.Viewer:
+        return scope.Viewer("all")
 
     monkeypatch.setattr(tasks, "person", person)
     monkeypatch.setattr(releases, "active_release", active)
-    monkeypatch.setattr(tasks, "list_tasks", list_tasks)
-    monkeypatch.setattr(reassign, "_memberships", memberships)
-    ctx = ctx_of(Db(), Engine())
+    monkeypatch.setattr(tasks, "_items", items)
+    monkeypatch.setattr(tasks, "_workflows", workflows)
+    monkeypatch.setattr(scope, "viewer", everything)
+    levels = {BOB: 3, CAT: 1}
+    db = Db(
+        {
+            "select user_id, department, level from app.memberships": [
+                SimpleNamespace(user_id=u, department="finance", level=n) for u, n in levels.items()
+            ]
+        }
+    )
+    raw = [
+        {"id": i.id, "taskDefinitionKey": i.id, "created": i.created.isoformat()}
+        for i, _, _ in listed
+    ]
+    ctx = ctx_of(db, Engine(held=raw))
     team = run(delegation.team_tasks(ctx, ASHA))
     # a level-3 viewer is above the level-1 step and a level-1 holder's field step, not a level-3's
     assert [(t.item.id, t.age_hours) for t in team] == [("fin_check", 30), ("fin_pick", 1)]
+    assert not any(t.can_take for t in team)  # without a policy a lead hands steps on, as before
     state.me = tasks.Person(ASHA, {"finance": 1})
     with pytest.raises(Forbidden):
         run(delegation.team_tasks(ctx, ASHA))
-    assert delegation._key_of(item("x", None, 0), {}) == "x"
 
 
 def test_a_holder_may_ask_the_people_who_could_do_the_step(
@@ -862,7 +931,8 @@ def test_check_validates_a_submission_without_recording_it(monkeypatch: pytest.M
     shown = SimpleNamespace(
         release=SimpleNamespace(workflow=doc, forms={"legal_dd_checklist": {"schema": {}}}),
         case=SimpleNamespace(id=uuid.uuid4(), flow="store_launch"),
-        task={"taskDefinitionKey": "legal_dd_checklist"},
+        task={"id": "t1", "taskDefinitionKey": "legal_dd_checklist"},
+        item=SimpleNamespace(item_key=None),
         form_key="legal_dd_checklist",
         form=form(doc, "legal_dd_checklist"),
     )

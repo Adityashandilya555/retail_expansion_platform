@@ -11,7 +11,7 @@
 The import is a wizard: upload (the parsed rows are kept on `app.imports`), map columns and
 statuses, a dry run that writes nothing and says per row what will happen, then the import, run
 in batches (`POST .../run` until `done`) so a long sheet never runs in one request. A sites import
-can be undone while none of its cases has had a step submitted since.
+can be undone while none of its cases has had a step submitted since; in rehearsal, always.
 
 Placing a case at its stage: the main process starts before each current stage's call activity
 (`startInstructions`), with `m_<stage>` = done for every finished stage and one token on each
@@ -42,13 +42,14 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import lists, people, releases, sheets, tasks
+from zm_api import endings, lists, people, releases, sheets, tasks, uniques
 from zm_api.auth import Membership
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
 from zm_api.errors import ApiError, Conflict, FormInvalid, NotFound, UnprocessableContent
 from zm_api.releases import ReleaseRow
 from zm_schema.conditions import rows_vars
 from zm_schema.models import after_keys
+from zm_schema.uniques import Rule, fingerprint, rules_for
 
 _log = logging.getLogger(__name__)
 
@@ -441,6 +442,11 @@ def _value(
     return sheets.convert("number" if kind == "percent" else kind, cell)
 
 
+def ref_of(row: Mapping[str, Any], id_column: str | None) -> str | None:
+    """The row's ID in the sheet."""
+    return sheets.as_text(row.get(id_column or "")) or None
+
+
 def _mapping_errors(
     mapping: ImportMapping, headers: list[str], flow: list[Mapping[str, Any]], noun: str = "case"
 ) -> list[str]:
@@ -500,7 +506,7 @@ def plan_cases(
     out = []
     for i, row in enumerate(rows):
         n = i + 2
-        ref = sheets.as_text(row.get(mapping.id_column or "")) or None
+        ref = ref_of(row, mapping.id_column)
         p = Planned(RowPlan(row=n, ref=ref, action="import"))
         out.append(p)
         if ref is None:
@@ -586,6 +592,54 @@ def with_formulas(forms: Mapping[str, Mapping[str, Any]], planned: list[Planned]
         for form in computing:
             got = tasks.with_computed(form, p.values)
             p.values |= {k: v for k, v in got.items() if k not in p.values and v is not None}
+
+
+def shared_values(
+    planned: list[Planned], rules: Sequence[Rule], taken: Mapping[tuple[str, str], str]
+) -> list[str]:
+    """Rows whose unique value (#481) another row of the sheet has, or a case holds (`taken`:
+    (rule, fingerprint) → its code): every one of them refused, since the sheet can't say which is
+    right; the warnings instead for a rule that only warns."""
+    warnings = []
+    for rule in rules:
+        rows: dict[str, list[Planned]] = {}
+        for p in planned:
+            if p.plan.action == "import" and (v := fingerprint(rule, p.values)) is not None:
+                rows.setdefault(v, []).append(p)
+        for value, same in rows.items():
+            holder = taken.get((rule.id, value))
+            if holder is None and len(same) == 1:
+                continue
+            for p in same:
+                others = [str(o.plan.row) for o in same if o is not p]
+                said = (
+                    uniques.message(rule, holder)
+                    if holder is not None
+                    else f"{rule.label} is also on row {', '.join(others[:SHOWN_REFS])}"
+                )
+                if rule.on_clash == "warn":
+                    warnings.append(f"Row {p.plan.row}: {said}; an approver must accept it")
+                    continue
+                kind = "value_taken" if holder is not None else "value_twice"
+                group = "already used" if holder is not None else "used twice in the sheet"
+                p.refuse(kind, said, f"{rule.label}: {group}")
+    for p in planned:
+        if p.plan.action == "import" and p.plan.errors:
+            p.plan.action = "refuse"
+    return warnings
+
+
+async def _taken(
+    conn: AsyncConnection, planned: list[Planned], rules: Sequence[Rule]
+) -> dict[tuple[str, str], str]:
+    """The rows' unique values that a counted case holds."""
+    ready = [p.values for p in planned if p.plan.action == "import"]
+    out = {}
+    for rule in rules:
+        wanted = {v for values in ready if (v := fingerprint(rule, values)) is not None}
+        for value, code in (await uniques.holders(conn, rule, wanted)).items():
+            out[rule.id, value] = code
+    return out
 
 
 SHOWN_REFS = 10
@@ -1026,7 +1080,9 @@ async def plan(
         rule = {n for names in release.routing_vars.values() for n in names if n in wf["fields"]}
         rule |= {n.rpartition("_")[0] for n in rows_vars(tasks._flow(wf, str(batch.target)))}
         labels = {k: f.get("label", k) for k, f in wf["fields"].items()}
-        warnings = rule_warnings(planned, rule, labels)
+        binding = rules_for(wf, flow)
+        clashing = shared_values(planned, binding, await _taken(conn, planned, binding))
+        warnings = rule_warnings(planned, rule, labels) + clashing
     elif batch.kind == "people":
         planned = plan_people(
             await people.departments(conn),
@@ -1078,64 +1134,66 @@ async def start_imported(
     if p.plan.outcome == "open":
         engine_values["case_status"] = "open"
         engine_values["stage"] = ", ".join(stage_names[k] for k in p.plan.stages)
-    pattern = flow["case_code"]["pattern"]
-    code = tasks.case_code(pattern, await tasks._next_seq(ctx, tasks.counter_key(pattern)))
-    definition = await ctx.operaton.definition_in(
-        release.deployment_id, release.process_keys[flow_key]
-    )
-    instance = await ctx.operaton.start(
-        definition["id"], business_key=code, values=engine_values, before=p.before
-    )
-    try:
-        async with ctx.db.begin() as conn:
-            case_id = (
-                await conn.execute(
-                    text(
-                        "insert into app.cases (flow_key, code, release_version,"
-                        " process_instance_id, created_by, imported_ref, import_id)"
-                        " values (:f, :c, :r, :p, :u, :ref, :i) returning id"
-                    ),
-                    {
-                        "f": flow_key,
-                        "c": code,
-                        "r": release.version,
-                        "p": instance["id"],
-                        "u": importer.id,
-                        "ref": p.plan.ref,
-                        "i": import_id,
-                    },
-                )
-            ).scalar_one()
-            if p.values:
-                await conn.execute(
-                    text(
-                        "insert into app.case_values (case_id, field, value, release_version,"
-                        " import_id) values (:c, :f, :v, :r, :i)"
-                    ).bindparams(bindparam("v", type_=JSONB)),
-                    [
-                        {"c": case_id, "f": k, "v": v, "r": release.version, "i": import_id}
-                        for k, v in p.values.items()
-                    ],
-                )
-            if p.done:
-                await conn.execute(
-                    text(
-                        "insert into app.case_stage_imports (case_id, stage, started_at, ended_at)"
-                        " values (:c, :s, :a, :b)"
-                    ),
-                    [
+    async with uniques.guard(ctx, flow_key, p.values, importer.id):  # #481
+        pattern = flow["case_code"]["pattern"]
+        code = tasks.case_code(pattern, await tasks._next_seq(ctx, tasks.counter_key(pattern)))
+        definition = await ctx.operaton.definition_in(
+            release.deployment_id, release.process_keys[flow_key]
+        )
+        instance = await ctx.operaton.start(
+            definition["id"], business_key=code, values=engine_values, before=p.before
+        )
+        try:
+            async with ctx.db.begin() as conn:
+                case_id = (
+                    await conn.execute(
+                        text(
+                            "insert into app.cases (flow_key, code, release_version,"
+                            " process_instance_id, created_by, imported_ref, import_id)"
+                            " values (:f, :c, :r, :p, :u, :ref, :i) returning id"
+                        ),
                         {
-                            "c": case_id,
-                            "s": k,
-                            "a": _at(p.dates.get(k, (None, None))[0]),
-                            "b": _at(p.dates.get(k, (None, None))[1]),
-                        }
-                        for k in p.done
-                    ],
-                )
-    except Exception:
-        await _remove_instance(ctx, instance["id"], code)
-        raise
+                            "f": flow_key,
+                            "c": code,
+                            "r": release.version,
+                            "p": instance["id"],
+                            "u": importer.id,
+                            "ref": p.plan.ref,
+                            "i": import_id,
+                        },
+                    )
+                ).scalar_one()
+                if p.values:
+                    await conn.execute(
+                        text(
+                            "insert into app.case_values (case_id, field, value, release_version,"
+                            " import_id) values (:c, :f, :v, :r, :i)"
+                        ).bindparams(bindparam("v", type_=JSONB)),
+                        [
+                            {"c": case_id, "f": k, "v": v, "r": release.version, "i": import_id}
+                            for k, v in p.values.items()
+                        ],
+                    )
+                await uniques.settle(conn, case_id, locked=True)
+                if p.done:
+                    await conn.execute(
+                        text(
+                            "insert into app.case_stage_imports"
+                            " (case_id, stage, started_at, ended_at) values (:c, :s, :a, :b)"
+                        ),
+                        [
+                            {
+                                "c": case_id,
+                                "s": k,
+                                "a": _at(p.dates.get(k, (None, None))[0]),
+                                "b": _at(p.dates.get(k, (None, None))[1]),
+                            }
+                            for k in p.done
+                        ],
+                    )
+        except Exception:
+            await _remove_instance(ctx, instance["id"], code)
+            raise
     return code
 
 
@@ -1154,11 +1212,12 @@ async def _remove_instance(ctx: ClientContext, instance_id: str, code: str) -> N
                 pass
 
 
-async def _invite(ctx: ClientContext, p: Planned) -> UUID:
+async def _invite(ctx: ClientContext, p: Planned, by: UUID) -> UUID:
     m: Membership | None = p.values.get("membership")
     out = await people.invite(
         ctx,
         people.UserIn(email=p.values["email"], name=p.values["name"], memberships=[m] if m else []),
+        by=by,
     )
     return out.id
 
@@ -1207,7 +1266,7 @@ async def run_batch(ctx: ClientContext, uid: UUID, batch: Batch) -> ProgressOut:
             if batch.kind == "cases":
                 await start_imported(ctx, release, str(batch.target), importer, p, batch.id)
             elif batch.kind == "people":
-                await _invite(ctx, p)
+                await _invite(ctx, p, uid)
             else:
                 async with ctx.db.begin() as conn:
                     await conn.execute(
@@ -1272,10 +1331,11 @@ WORK = ("submissions", "comments", "value_corrections", "files", "task_reassignm
 would delete them too)."""
 
 
-async def undo(ctx: ClientContext, batch: Batch, uid: UUID) -> int:
+async def undo(ctx: ClientContext, batch: Batch, uid: UUID, *, samples: bool = False) -> int:
     """Remove a sites import's cases, their values and process instances; a list import's rows are
     deactivated (a case may have picked one). 409 once a case has had work: a step done, a comment,
-    a correction, a file, a reassignment or a link."""
+    a correction, a file, a reassignment or a link. `samples`: a rehearsal's sample batch, whose
+    cases go all the same (#526); a sheet the client imported keeps what people did since."""
     if batch.kind == "people":
         raise Conflict("People can't be un-invited in a batch: deactivate them on the People page")
     if batch.status == "undone":
@@ -1310,12 +1370,28 @@ async def undo(ctx: ClientContext, batch: Batch, uid: UUID) -> int:
                 {"c": [c.id for c in cases]},
             )
         ).scalar_one()
-    if worked:
+        going = await conn.execute(
+            text("select 1 from app.cases where import_id = :i and deleting_at is not null"),
+            {"i": batch.id},
+        )
+        if going.first() is not None:  # issue 556: its row is what finds the rest of its data
+            raise Conflict("One of its cases is being deleted: try again once it is gone")
+    if samples:
+        for c in cases:
+            try:
+                await endings.delete_case(ctx, c.code)
+            except NotFound:
+                pass  # deleted meanwhile
+    elif worked:
         raise Conflict(f"{worked} of its cases have had steps done since: it can't be undone")
-    for c in cases:
-        await _remove_instance(ctx, c.process_instance_id, c.code)
+    else:
+        for c in cases:
+            await _remove_instance(ctx, c.process_instance_id, c.code)
     async with ctx.db.begin() as conn:
-        await conn.execute(text("delete from app.cases where import_id = :i"), {"i": batch.id})
+        await conn.execute(
+            text("delete from app.cases where import_id = :i and deleting_at is null"),
+            {"i": batch.id},
+        )
         await conn.execute(  # a sample batch's list rows (#360); a sheet's sites import has none
             text("update app.list_rows set active = false where import_id = :i and active"),
             {"i": batch.id},
@@ -1592,9 +1668,9 @@ async def run(import_id: UUID, ctx: ClientCtx, uid: UserId) -> ProgressOut:
 
 @routes.post("/{import_id}/undo")
 async def undo_import(import_id: UUID, ctx: ClientCtx, uid: UserId) -> lists.Count:
-    """Remove what the import made, while nothing has been done on it since; who undid it and
-    when are kept on the import. Refused while a batch of it is importing; the next batch then
-    finds it undone and stops."""
+    """Remove what the import made, while nothing has been done on it since (in rehearsal, whatever
+    was done); who undid it and when are kept on the import. Refused while a batch of it is
+    importing; the next batch then finds it undone and stops."""
     async with ctx.db.begin() as lock:
         await _hold(lock, import_id, "This import is importing rows: undo it once they're in")
         batch = await _batch(lock, import_id)

@@ -4,15 +4,20 @@
   the service account and record a row in `app.task_reassignments` (`kind`, vault migration 0021)
   after it answered.
 - **Ask a colleague** is Operaton's `delegate`: the holder stays the owner and the colleague is the
-  assignee. The colleague's submit stores their values in `app.task_delegations.values` and calls
+  assignee. The holder may say which fields they need (issue 554), and the colleague may answer
+  only some of them: what they send is checked field by field, and what is still empty is the
+  owner's to fill. The colleague's submit stores what they filled in
+  `app.task_delegations.values` and in the step's draft (issue 478), and calls
   `resolve`: nothing goes to `case_values` or the engine. The owner's form is prefilled from
-  them, and the owner's own submit is the normal one (the history credits the owner). A colleague
+  them, and the owner's own submit is the normal one (the history credits the owner). The
+  colleague is told of the question and the owner of the answer, and both are in the case's
+  activity (issue 500). A colleague
   can't ask a third person (409), and an approval step goes only to someone who could do it.
 - **Away** (`app.away`): the worker's sweep (`sweep_away`) delegates the tasks of someone in an
   active window to their cover, and resolves them back once it ends. The cover also holds the
   absent person's roles meanwhile (`tasks.person`).
 - **Leaving**: deactivating someone sends their open steps back to their group, or to a person.
-- **Team**: the open steps of the departments where the user may reassign.
+- **Team**: the open steps the flows' policies let the user reassign (`team.find`).
 
 The engine is called first and the row recorded after it answered; no transaction spans an engine
 call.
@@ -20,7 +25,7 @@ call.
 
 import logging
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any
@@ -30,7 +35,16 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, notifications, reassign, releases, tasks
+from zm_api import (
+    approvals,
+    notifications,
+    reassign,
+    releases,
+    returned,
+    step_drafts,
+    tasks,
+    team,
+)
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -65,7 +79,9 @@ async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     if holder == str(user_id):
         return Held(task_id, holder, view.assignee_name)  # mine already
     tasks.refuse_if_with_another(view, user_id)
-    if not view.editable:  # read-only: level 2+ of its department, or barred (#217)
+    # read-only: level 2+ of its department, or barred (#217); whoever a list of the flow's policy
+    # names takes it like its own people (issue 501)
+    if not view.editable:
         raise Forbidden(view.read_only_reason or "You can't take this step")
     try:
         await ctx.operaton.claim(task_id, str(user_id))
@@ -105,7 +121,7 @@ async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
             view.task["taskDefinitionKey"],
             task_id,
             user_id,
-            from_user=tasks._person_uuid(holder),
+            from_user=tasks._person_uuid(reassign._holder(view.task)),  # the owner while asked
             kind="unclaim",
             to_group=group,
         )
@@ -130,10 +146,12 @@ class Pending:
     owner: UUID
     delegate: UUID
     kind: str
+    fields: list[str] | None = None
+    """The fields the colleague was asked for (issue 554); None: any."""
 
 
 _PENDING = (
-    "select id, case_id, task_def_key, owner, delegate, kind from app.task_delegations"
+    "select id, case_id, task_def_key, owner, delegate, kind, fields from app.task_delegations"
     " where operaton_task_id = :t and resolved_at is null order by id desc limit 1"
 )
 
@@ -202,12 +220,25 @@ def _cannot(message: str, path: str = "/to") -> UnprocessableContent:
     return UnprocessableContent(message, errors=[FieldError(path=path, message=message)])
 
 
+def fillable(view: tasks.TaskView) -> list[str]:
+    """The fields of the step's form a colleague may be asked for (issue 554): not its decision and
+    comment, nor what the API computes."""
+    own = {f"{view.form_key}_outcome", f"{view.form_key}_comment"}
+    props = view.form["schema"].get("properties", {})
+    return [k for k, p in props.items() if k not in own and p.get("x-zm-type") != "computed"]
+
+
 async def delegate(
-    ctx: ClientContext, user_id: UUID, task_id: str, to: UUID, reason: str | None = None
+    ctx: ClientContext,
+    user_id: UUID,
+    task_id: str,
+    to: UUID,
+    reason: str | None = None,
+    fields: Sequence[str] = (),
 ) -> Delegated:
     """Ask `to` to help with the step I hold: they get the task, I stay its owner. 403 unless I
     hold it, 409 if it is with someone else already (no chains), 422 if the step can't be
-    delegated or `to` couldn't do an approval step."""
+    delegated or `to` couldn't do an approval step. `fields`: those I need; none: any."""
     view = await tasks.open_task(ctx, user_id, task_id)
     holder = view.task.get("assignee")
     if holder is None:
@@ -216,6 +247,12 @@ async def delegate(
         raise Forbidden("Only whoever holds this step can ask a colleague")
     if _task_def(view).get("delegable") is False:
         raise _cannot("This step can't be delegated", "/")
+    asked = list(dict.fromkeys(fields))
+    if asked:
+        may = fillable(view)
+        for i, f in enumerate(asked):
+            if f not in may:
+                raise _cannot("Not a field they can fill on this form", f"/fields/{i}")
     async with ctx.db.connect() as conn:
         waiting = await pending(conn, task_id)
         names = await tasks.names_of(conn, [waiting.delegate] if waiting else [])
@@ -235,7 +272,8 @@ async def delegate(
     await ctx.operaton.delegate(task_id, str(to))
     try:
         async with ctx.db.begin() as conn:
-            await _insert(conn, view, user_id, to, user_id, "ask", (reason or "").strip() or None)
+            why = (reason or "").strip() or None
+            await _insert(conn, view, user_id, to, user_id, "ask", why, asked or None)
     except Exception:
         try:  # the engine must not hold what the rows don't know
             await ctx.operaton.resolve(task_id)
@@ -275,12 +313,14 @@ async def _insert(
     by: UUID,
     kind: str,
     reason: str | None,
+    fields: list[str] | None = None,
 ) -> None:
     await conn.execute(
         text(
             "insert into app.task_delegations (case_id, operaton_task_id, task_def_key, owner,"
-            " delegate, by_user, kind, reason) values (:c, :t, :k, :o, :d, :by, :kind, :r)"
-        ),
+            " delegate, by_user, kind, reason, fields)"
+            " values (:c, :t, :k, :o, :d, :by, :kind, :r, :f)"
+        ).bindparams(bindparam("f", type_=JSONB(none_as_null=True))),
         {
             "c": view.case.id,
             "t": view.task["id"],
@@ -290,14 +330,16 @@ async def _insert(
             "by": by,
             "kind": kind,
             "r": reason,
+            "f": fields,
         },
     )
-    if delegate_ != by:  # #231: the colleague asked (or the cover) hears of it
+    if delegate_ != by:  # #231: the colleague asked (issue 500) or the cover hears of it, once
+        event = "help_asked" if kind == "ask" else "task_assigned"
         await notifications.emit(
             conn,
-            "task_assigned",
+            event,
             view.case.id,
-            f"task_assigned:{view.task['id']}:{delegate_}:{_epoch_ms()}",
+            f"{event}:{view.task['id']}:{delegate_}:{_epoch_ms()}",
             task_id=view.task["id"],
             task_key=view.task["taskDefinitionKey"],
             actor=by,
@@ -325,9 +367,11 @@ async def submit_as_delegate(
     reason: str | None = None,
 ) -> Resolved | None:
     """The submit of a delegate: None when the task isn't delegated to `user_id` (the normal
-    submit applies). Else the values are validated as for any submit, stored with the delegation
-    and the task goes back to its owner (`resolve`); nothing reaches `case_values` or the engine's
-    variables."""
+    submit applies). A cover's is validated as any submit, and then is one. A colleague's may be
+    part of the form (issue 554): what they filled is checked beside the answers saved so far,
+    what is still empty isn't, and a field they weren't asked for is left as it was. It is stored
+    with the delegation and in the draft, and the task goes back to its owner (`resolve`); nothing
+    reaches `case_values` or the engine's variables."""
     async with ctx.db.connect() as conn:  # the DB first: a replay must not need the engine's task
         waiting = await pending(conn, task_id)
     if waiting is None or waiting.delegate != user_id:
@@ -335,19 +379,62 @@ async def submit_as_delegate(
     view = await tasks.open_task(ctx, user_id, task_id)
     if view.task.get("assignee") != str(user_id):
         return None
-    merged, *_ = await tasks.check(ctx, view, user_id, values, outcome, comment, reason)
     if waiting.kind == "away":  # a cover does the step itself: the normal submit completes it
+        await tasks.check(ctx, view, user_id, values, outcome, comment, reason)
         async with ctx.db.begin() as conn:
             await _resolved(conn, waiting.id)
         return None
+    came = await returned.for_view(ctx, user_id, view)  # issue 474: what the form opened with
+    async with ctx.db.connect() as conn:
+        known, mine = await step_drafts.saved_values(conn, view, user_id, came.answers)
+    said = f"{view.form_key}_comment"  # a word to the owner, who decides
+    sent = {
+        k: v
+        for k, v in values.items()
+        if not tasks.blank(v)
+        and (waiting.fields is None or k in (*waiting.fields, said))
+        and (k in mine or known.get(k) != v)  # else the owner's, sent back as it was
+    }
+    sent.pop(f"{view.form_key}_outcome", None)
+    if comment:
+        sent[said] = comment
+    # with what they saved before, half typed or not: it is theirs too, and the owner gets it
+    filled = {*sent} | {
+        k for k in mine & known.keys() if waiting.fields is None or k in (*waiting.fields, said)
+    }
+    filled.discard(f"{view.form_key}_outcome")
+    merged, _, comment, _ = await tasks.check(
+        ctx, view, user_id, known | sent, None, None, None, only=filled
+    )
+    if comment is not None:
+        merged[said] = comment
+    answer = {k: merged[k] for k in filled if k in merged}  # not one a rule hides now
     save = text("update app.task_delegations set values = :v where id = :id").bindparams(
         bindparam("v", type_=JSONB)
     )
-    async with ctx.db.begin() as conn:  # first: a failed resolve leaves them to send again
-        await conn.execute(save, {"v": merged, "id": waiting.id})
+    try:
+        async with ctx.db.begin() as conn:  # first: a failed resolve leaves them to send again
+            # the storage cleanup can't take their files meanwhile
+            await tasks._hold(conn, tasks._document_keys(view.form, answer))
+            # issue 478: in the draft it outlives the question, and that says what is theirs
+            theirs = await step_drafts.add_answer(conn, view, user_id, answer)
+            theirs = {k: v for k, v in theirs.items() if k in answer}  # not one nobody asked for
+            await conn.execute(save, {"v": theirs, "id": waiting.id})
+    except tasks.FileTaken:
+        raise Conflict(tasks.FILE_GONE) from None
     await ctx.operaton.resolve(task_id)
     async with ctx.db.begin() as conn:
         await _resolved(conn, waiting.id)
+        await notifications.emit(  # issue 500: whoever asked hears that the answer is in
+            conn,
+            "help_answered",
+            waiting.case_id,
+            f"help_answered:{waiting.id}",
+            task_id=task_id,
+            task_key=waiting.task_def_key,
+            actor=user_id,
+            payload={"user": str(waiting.owner)},
+        )
     return Resolved(task_id)
 
 
@@ -363,7 +450,12 @@ class Delegation:
     by_name: str
     """The colleague asked."""
     values: dict[str, Any] | None
+    """What they filled in; None until they answer."""
     resolved_at: datetime | None
+    fields: list[str] | None = None
+    """The fields they were asked for (issue 554); None: any."""
+    kind: str = "ask"
+    """`away`: a cover, who does the whole step (#177); else a colleague asked to help."""
 
 
 async def for_task(ctx: ClientContext, user_id: UUID, task_id: str) -> Delegation | None:
@@ -373,8 +465,8 @@ async def for_task(ctx: ClientContext, user_id: UUID, task_id: str) -> Delegatio
         row = (
             await conn.execute(
                 text(
-                    "select d.owner, d.delegate, d.values, d.resolved_at, u.name from"
-                    " app.task_delegations d left join app.users u on u.id = d.delegate"
+                    "select d.owner, d.delegate, d.values, d.resolved_at, d.fields, d.kind,"
+                    " u.name from app.task_delegations d left join app.users u on u.id = d.delegate"
                     " where d.operaton_task_id = :t order by d.id desc limit 1"
                 ),
                 {"t": task_id},
@@ -382,7 +474,25 @@ async def for_task(ctx: ClientContext, user_id: UUID, task_id: str) -> Delegatio
         ).first()
     if row is None or user_id not in (row.owner, row.delegate):
         return None
-    return Delegation(row.name or tasks.UNKNOWN_PERSON, row.values, row.resolved_at)
+    name = row.name or tasks.UNKNOWN_PERSON
+    return Delegation(name, row.values, row.resolved_at, row.fields, row.kind)
+
+
+async def questions(conn: AsyncConnection, case_id: UUID) -> list[Any]:
+    """Each colleague asked about a step of the case, oldest first, for its activity (issue 500).
+    `answered`: they sent an answer, not a question the step's moving on ended. Neither the
+    question's words nor the answer is read: those are between the two."""
+    rows = await conn.execute(
+        text(
+            "select d.task_def_key, d.owner, d.delegate, d.at, d.resolved_at,"
+            " d.values is not null and d.resolved_at is not null as answered,"
+            " o.name as owner_name, u.name as delegate_name from app.task_delegations d"
+            " left join app.users o on o.id = d.owner left join app.users u on u.id = d.delegate"
+            " where d.case_id = :c and d.kind = 'ask' order by d.at, d.id"
+        ),
+        {"c": case_id},
+    )
+    return list(rows.all())
 
 
 # --- out of office -----------------------------------------------------------------------------
@@ -590,33 +700,20 @@ async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID)
 class TeamTask:
     item: tasks.TaskItem
     age_hours: int
+    can_take: bool = False
+    """Nobody holds it, and the flow's policy names the user to take it (issue 501)."""
 
 
 async def team_tasks(ctx: ClientContext, user_id: UUID) -> list[TeamTask]:
-    """The open steps of the departments where the user is above level 1, those the flow's policy
-    lets them reassign, oldest first, with the holder and how long it has been open."""
-    async with ctx.db.connect() as conn:
-        me = await tasks.person(conn, user_id)
-        release = await releases.active_release(conn)
-    if release is None or not any(n >= 2 for n in me.levels.values()):
-        raise Forbidden("The team's steps are for level 2 and above")
-    found = await tasks.list_tasks(ctx, user_id, "team")
-    holders = {u for t in found if (u := tasks._person_uuid(t.assignee)) is not None}
-    levels = {h: await reassign._memberships(ctx, h) for h in holders}
-    workflow = release.workflow
+    """Exactly the open steps the flows' policies let the user reassign (issue 501), on the
+    cases they see, most urgent first, with the holder and how long each has been open."""
+    found = await team.find(ctx, user_id)
+    if found is None:
+        raise Forbidden(tasks.NO_TEAM)
+    mine = await team.in_scope(ctx, found.me, [s for s in found.steps if s.may])
+    takes = {s.item.id for s in mine if s.takes}
     now = datetime.now().astimezone()
-    out = []
-    for item in found:
-        flow = tasks._flow(workflow, item.flow)
-        key = _key_of(item, workflow)
-        held = levels.get(tasks._person_uuid(item.assignee) or me.id)
-        if key is not None and reassign.may_reassign(
-            workflow, flow, key, me.levels, me.roles, held
-        ):
-            out.append(TeamTask(item, max(0, int((now - item.created).total_seconds() // 3600))))
-    return out
-
-
-def _key_of(item: tasks.TaskItem, workflow: Mapping[str, Any]) -> str | None:
-    """The task definition key of a listed task: its form key is `zm:<key>`."""
-    return (item.form_key or "").removeprefix("zm:") or None
+    return [
+        TeamTask(i, max(0, int((now - i.created).total_seconds() // 3600)), i.id in takes)
+        for i in tasks.by_urgency(s.item for s in mine)
+    ]

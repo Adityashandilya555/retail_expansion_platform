@@ -425,7 +425,7 @@ async def _history_calls() -> None:
     assert variables.call_count == 1 and activities.called
 
 
-def test_masked_start_values_follow_the_start_form_only() -> None:
+def test_a_field_hidden_on_the_start_form_is_hidden_on_the_row() -> None:
     """A field hidden on the start form stays hidden even if a task form shows it."""
     from zm_compiler import compile
     from zm_schema import migrate
@@ -445,10 +445,12 @@ def test_masked_start_values_follow_the_start_form_only() -> None:
     )
     spec = compile(migrate(doc), "pilot-local").forms["start:store_launch"]
     form = {"schema": spec.schema, "layout": spec.layout}
-    values = {"site_name": "Indiranagar", "deal_notes": "secret"}
-    assert cases.masked_start_values(form, values, {"legal": 1}) == {"site_name": "Indiranagar"}
-    assert cases.masked_start_values(form, values, {"bd": 2}) == values
-    assert cases.masked_start_values(None, values, {"bd": 2}) == {}
+    start = cases.start_props(form)
+    seen, hidden = cases.row_fields(form, doc, {"legal": 1}, [])
+    assert seen == start - {"deal_notes"} and hidden == []  # no page names it: nothing to mark
+    assert cases.row_fields(form, doc, {"legal": 1}, ["deal_notes"])[1] == ["deal_notes"]
+    assert cases.row_fields(form, doc, {"bd": 2}, ["deal_notes"]) == (start, [])
+    assert cases.row_fields(None, doc, {"bd": 2}, []) == (set(), [])
 
 
 class FakeEngine:
@@ -658,7 +660,7 @@ def test_department_list_makes_one_history_call_per_501_cases(
     async def workflows(_: Any, versions: Any) -> dict:
         return {1: workflow}
 
-    async def items(_: Any, found: list[dict], __: Any) -> list:
+    async def items(_: Any, found: list[dict], __: Any, **___: Any) -> list:
         by = {r["process_instance_id"]: r["code"] for r in rows}
         return [(SimpleNamespace(case_code=by[t["processInstanceId"]]), None, None) for t in found]
 
@@ -787,7 +789,7 @@ def _prefilter(monkeypatch: pytest.MonkeyPatch, imports_table: bool) -> tuple[li
     async def workflows(_: Any, versions: Any) -> dict:
         return {1: workflow}
 
-    async def items(*_: Any) -> list:
+    async def items(*_: Any, **__: Any) -> list:
         return []
 
     monkeypatch.setattr(tasks, "_workflows", workflows)
@@ -1120,6 +1122,8 @@ def test_case_detail_shows_started_from_and_linked_cases() -> None:
             "parent_case_id": parent,
             "child_case_id": child,
             "parent_code": p,
+            "parent_archived": False,
+            "child_archived": False,
             "child_code": c,
             "step": step,
             "result": result,
@@ -1177,6 +1181,8 @@ def test_case_detail_shows_started_automatically_and_the_link() -> None:
             "key": key,
             "source_case_id": source,
             "started_case_id": started,
+            "source_archived": False,
+            "started_archived": False,
             "source_code": None if source is None else "CT-0001",
             "started_code": code,
         }

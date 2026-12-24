@@ -179,7 +179,7 @@ async def hidden_for(
 async def history(ctx: ClientContext, uid: UUID, code: str, field: str | None) -> list[FieldChange]:
     """`field`'s changes, or every field's the viewer can see. Out of scope: 404, as `get_case`;
     a `field` hidden from the viewer: 403 (dropped silently without `field`)."""
-    mine = await tasks.list_tasks(ctx, uid, "mine", case=code)
+    mine = await tasks.list_tasks(ctx, uid, "mine", case=code, archived=True)
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, uid)
         case = (await tasks._cases_by_code(conn, [code])).get(code)

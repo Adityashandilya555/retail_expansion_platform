@@ -581,6 +581,97 @@ def test_a_steps_fallback_brings_its_role_along() -> None:
     assert "cfo" in need.roles
 
 
+def test_an_imported_flow_keeps_its_unique_rules_on_its_renamed_fields(
+    held: SimpleNamespace,  # noqa: F811
+) -> None:
+    """#481: the rule follows its field; flows it covered in the source didn't come along."""
+    held.doc["flows"][0]["unique"] = [{"key": "site", "fields": ["site_name"], "across": ["x"]}]
+    done = call(
+        held,
+        "import_fragment",
+        args({"draft": True}, {"flow": "store_launch"}, {"flow": "second"}, "two"),
+    )
+    assert done["ok"], done
+    [rule] = held.doc["flows"][1]["unique"]
+    assert rule["key"] == "site" and "across" not in rule
+    assert rule["fields"][0] in held.doc["fields"]
+    form = held.doc["forms"][held.doc["flows"][1]["start"]["form"]]
+    assert rule["fields"][0] in str(form)
+
+
+def test_a_person_fields_limit_brings_what_it_names_and_follows_the_rename() -> None:
+    """Issue 508: the level, role and region field of a copied field's `pick_from`."""
+    src = {
+        "org": {
+            "departments": [{"key": "legal", "name": "Legal", "levels": [{"n": 1, "name": "L"}]}],
+            "roles": [{"key": "cfo", "name": "CFO"}],
+        },
+        "fields": {
+            "zone": {"type": "select", "label": "Zone"},
+            "lead": {
+                "type": "user",
+                "label": "Lead",
+                "pick_from": [{"department": "legal", "region_from": "zone"}, {"role": "cfo"}],
+            },
+        },
+    }
+    needs = fragments._Needs(src)
+    needs.field("lead")
+    needs.close_fields()
+    assert (needs.fields, needs.roles) == (["lead", "zone"], ["cfo"])
+    assert needs.levels == [("legal", 1)]
+    maps = fragments._Maps({"zone": "x_zone"}, {}, {}, {}, {}, {}, {})
+    renamed = fragments._rename_field(src["fields"]["lead"], maps)
+    assert renamed["pick_from"][0]["region_from"] == "x_zone"
+    assert src["fields"]["lead"]["pick_from"][0]["region_from"] == "zone"
+
+
+def test_a_flow_that_reads_a_region_brings_the_regions(held: SimpleNamespace) -> None:  # noqa: F811
+    """Issue 508: with none here they come along; other ones here are named, not guessed at."""
+    src = copy.deepcopy(held.doc)
+    regions = [{"key": k, "name": k.title()} for k in ("north", "south")]
+    src["org"]["regions"] = regions
+    src["fields"]["zone"] = {
+        "type": "select",
+        "label": "Zone",
+        "required": True,
+        "options": [{"id": r["key"], "label": r["name"]} for r in regions],
+    }
+    dept = src["org"]["departments"][0]["key"]
+    limit = [{"department": dept, "level": 1, "region_from": "zone"}]
+    src["fields"]["lead"] = {"type": "user", "label": "Lead", "pick_from": limit}
+    flow = src["flows"][0]
+    task = next(t for t in fragments._tasks(flow["stages"][0]) if t.get("form"))
+    task["approval"] = {"chain": [{"approver": {**limit[0]}}]}
+    rows = src["forms"][flow["start"]["form"]]["sections"][0]["rows"]
+    rows += [[{"field": "zone"}], [{"field": "lead"}]]
+    held.ctx.sources = FakeSources({("shop", 1): src})
+    shop = args({"client": "shop", "version": 1}, {"flow": "store_launch"}, {"flow": "second"}, "x")
+    before = copy.deepcopy(held.doc)
+    done = call(held, "import_fragment", shop)
+    assert done["ok"], done
+    assert held.doc["org"]["regions"] == regions
+    assert "region north, region south" in done["summary"]
+
+    held.doc.clear()
+    held.doc.update(copy.deepcopy(before))
+    held.doc["org"]["regions"] = [{"key": "east", "name": "East"}]
+    # the draft's own `zone`: the copy's is renamed, wherever it is read
+    held.doc["fields"]["zone"] = {"type": "text", "label": "Something else"}
+    with_east = copy.deepcopy(held.doc)
+    refused = call(held, "import_fragment", shop)
+    assert refused["ok"] is False and held.doc == with_east
+    assert "x_zone" in refused["summary"] and "(north, south)" in refused["summary"]
+    assert "this draft's are east" in refused["summary"]
+    held.doc["org"]["regions"] = regions[::-1]
+    done = call(held, "import_fragment", shop)
+    assert done["ok"], done
+    copied = next(t for s in held.doc["flows"][1]["stages"] for t in fragments._tasks(s)
+                  if t.get("approval"))  # fmt: skip
+    assert copied["approval"]["chain"][0]["approver"]["region_from"] == "x_zone"
+    assert held.doc["org"]["regions"] == regions[::-1]
+
+
 def test_a_copied_role_brings_the_fields_its_reach_reads() -> None:
     """Issue 510: a role that sees by region or by a condition comes with those fields, under the
     draft's names; one the draft has already stays as it is and brings nothing."""
@@ -636,3 +727,32 @@ def test_a_copied_role_brings_the_fields_its_reach_reads() -> None:
     doc["org"]["roles"] = copy.deepcopy(src["org"]["roles"])
     again = fragments.plan(doc, src, pick, into, None)
     assert not [a for a in again.added if a.startswith(("field", "role"))]
+
+
+def test_a_copied_flows_step_policy_reads_the_renamed_fields_stages_and_steps() -> None:
+    """Issue 501: whom the policy names and the fields its conditions read come along, and its
+    exceptions point at the copy's own stage and step."""
+    policy = {
+        "by": [{"role": "cfo", "when": {"field": "amount", "op": "gt", "value": 5}}],
+        "exceptions": [
+            {"stage": "legal", "by": [{"department": "legal", "level": 2}]},
+            {"step": "sign", "by": "level_above"},
+        ],
+    }
+    flow = {"key": "f", "reassign": policy}
+    src: Doc = {
+        "org": {
+            "departments": [{"key": "legal", "levels": [{"n": 1}, {"n": 2}]}],
+            "roles": [{"key": "cfo", "name": "CFO"}],
+        },
+        "fields": {"amount": {"type": "currency"}},
+    }
+    needs = fragments._Needs(src)
+    needs.flow_policy(flow)
+    assert (needs.fields, needs.roles, needs.levels) == (["amount"], ["cfo"], [("legal", 2)])
+    maps = SimpleNamespace(
+        fields={"amount": "x_amount"}, stages={"legal": "x_legal"}, tasks={"sign": "x_sign"}
+    )
+    fragments._rename_policy(flow, maps)  # type: ignore[arg-type]
+    assert policy["by"][0]["when"]["field"] == "x_amount"
+    assert [x.get("stage") or x.get("step") for x in policy["exceptions"]] == ["x_legal", "x_sign"]

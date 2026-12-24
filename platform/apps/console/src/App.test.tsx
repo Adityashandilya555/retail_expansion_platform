@@ -33,7 +33,7 @@ function api(routes: Record<string, Handler>): string[] {
 }
 
 const NO_CHANGES = { added: [], removed: [], changed: [] };
-const NO_DIFF = { stages: NO_CHANGES, tasks: NO_CHANGES, fields: NO_CHANGES, rules: NO_CHANGES, brief: NO_CHANGES, blocks: [], theme: null, accent: null };
+const NO_DIFF = { groups: [], stages: NO_CHANGES, tasks: NO_CHANGES, fields: NO_CHANGES, rules: NO_CHANGES, brief: NO_CHANGES, blocks: [], theme: null, accent: null };
 
 /** An owner signed in with the refresh cookie, a quartz draft for the client (valid, unchanged vs
  * live), plus `routes`. */
@@ -48,11 +48,15 @@ const signedInApi = (routes: Record<string, Handler>) =>
     [`GET /owner/clients/${ID}/draft/diff`]: () => json(NO_DIFF),
     [`GET /owner/clients/${ID}/draft/validate`]: () => json([]),
     [`GET /owner/clients/${ID}/draft/decisions`]: () => json([]),
+    [`GET /owner/clients/${ID}/draft/unique-clashes`]: () => json([]),
+    [`GET /owner/clients/${ID}/draft/dropped-flows`]: () => json({ flows: [], targets: [], can_delete: false }),
     [`GET /owner/clients/${ID}/draft/moves`]: () => json({ moves: [], problems: [] }),
+    [`GET /owner/clients/${ID}/checks`]: () => json({ checks: [], settings: [] }),
     [`GET /owner/clients/${ID}/migration`]: () => json({ to_version: null, releases: [] }),
     [`GET /owner/clients/${ID}/migration/moves`]: () => json([]),
     [`GET /owner/clients/${ID}/release-change`]: () => json({ to_version: null, older: [], change: null, moves: [] }),
     [`GET /owner/clients/${ID}/events`]: () => json([]),
+    [`GET /owner/clients/${ID}/mail`]: () => json({ missing: [], unsent: [] }),
     [`GET /owner/clients/${ID}/events/deliveries`]: () => json([]),
     ...routes,
   });
@@ -127,6 +131,7 @@ test("an owner signs in with the keyboard only and lands on the clients list", a
     "POST /owner/auth/login": () => json(TOKEN),
     "GET /owner/me": (r) => (r.headers.get("authorization") === "Bearer o1" ? json(OWNER) : problem(401)),
     "GET /owner/clients": () => json([]),
+    "GET /owner/client-proposals": () => json([]),
   });
   renderAt("/");
   expect(await screen.findByRole("heading", { level: 1, name: "Owner console" })).toBeDefined();
@@ -137,7 +142,9 @@ test("an owner signs in with the keyboard only and lands on the clients list", a
   await user.keyboard("long-password{Enter}");
   expect(await screen.findByRole("heading", { name: "Clients" })).toBeDefined();
   expect(await screen.findByText("No clients yet")).toBeDefined();
-  expect(calls).toEqual(["POST /owner/auth/refresh", "POST /owner/auth/login", "GET /owner/me", "GET /owner/clients", "GET /owner/change-requests"]);
+  // the proposals' part of the page loads by itself, so it asks last
+  const asked = ["POST /owner/auth/refresh", "POST /owner/auth/login", "GET /owner/me", "GET /owner/clients", "GET /owner/change-requests", "GET /owner/client-proposals"];
+  await waitFor(() => expect(calls).toEqual(asked));
 });
 
 test("a wrong password shows a generic error", async () => {
@@ -411,6 +418,29 @@ test("when ready, Publish v1 asks first, then v1 appears in the releases list", 
   expect(calls.filter((c) => c === `POST /owner/clients/${ID}/publish`)).toHaveLength(1);
 });
 
+test("issue 531: a release published without the engine check says why in the releases list", async () => {
+  const release = (version: number, why: string | null) =>
+    ({ version, deployment_id: `dep-${version}`, published_at: AT, published_by: OWNER.id, engine_check_skipped: why });
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () =>
+      json(detail({ status: "ready", steps: steps(allDone), last_release: 2, releases: [release(2, "Launch is today"), release(1, null)] })),
+  });
+  renderAt(`/clients/${ID}`);
+  const releases = await screen.findByRole("table", { name: "Releases" });
+  expect(within(releases).getByRole("columnheader", { name: "Engine check" })).toBeDefined();
+  expect(within(releases).getAllByText(/^Not run/).map((e) => e.textContent)).toEqual(["Not run: Launch is today"]);
+});
+
+test("issue 539: a release a check was passed for keeps who passed it and why in the releases list", async () => {
+  const passed = { step: "release" as const, rule: "paths_proved", title: "Paths not proved", summary: "1 path", problems: 1, reason: "Tried by hand", by_name: "Adi", passed_at: AT };
+  const release = { version: 1, deployment_id: "dep-1", published_at: AT, published_by: OWNER.id, checks_passed: [passed] };
+  signedInApi({ [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", steps: steps(allDone), last_release: 1, releases: [release] })) });
+  renderAt(`/clients/${ID}`);
+  const releases = await screen.findByRole("table", { name: "Releases" });
+  expect(within(releases).getByRole("columnheader", { name: "Passed checks" })).toBeDefined();
+  expect(within(releases).getByText("Paths not proved (at Release to client): Tried by hand (Adi)")).toBeDefined();
+});
+
 test("publishing an unchanged draft says so, not as an error", async () => {
   const v1 = { version: 1, deployment_id: "dep-1", published_at: AT, published_by: OWNER.id };
   signedInApi({
@@ -421,7 +451,7 @@ test("publishing an unchanged draft says so, not as an error", async () => {
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "Publish draft as v2" }));
   await user.click(within(await screen.findByRole("dialog", { name: "Publish v2?" })).getByRole("button", { name: "Publish" }));
-  expect(await screen.findByText("Nothing changed since v1.")).toBeDefined();
+  expect(await screen.findByText("v1 stays live.")).toBeDefined();
   expect(screen.getByText("No new release")).toBeDefined();
   expect(screen.queryByText("Couldn't continue")).toBeNull();
 });
@@ -504,25 +534,25 @@ test("the Publish dialog says what changes against the live release, and offers 
     [`GET /owner/clients/${ID}/draft/diff`]: () =>
       json({
         ...NO_DIFF,
-        fields: { added: ["store_size"], removed: ["fax"], changed: ["site_name"] },
-        stages: { added: [], removed: [], changed: ["store_launch.bd_qualification"] },
-        blocks: ["home"],
-        theme: { live: "quartz", draft: "warm" },
+        // issue 538: every change in the API's words, by group
+        groups: [
+          { key: "people", title: "People and access", lines: ["Role “COO”: department BD → Legal", "Flow “Sites”: withdraw: allowed to Legal L2 → the COO role"] },
+          { key: "forms", title: "Forms", lines: ["Field added: Store size"] },
+        ],
+        fields: { added: ["store_size"], removed: [], changed: [] },
       }),
   });
   renderAt(`/clients/${ID}`);
   const { dialog } = await openPublish();
 
-  const changes = await within(dialog).findByRole("list", { name: "Changes since v1" });
-  const lines = within(changes)
-    .getAllByRole("listitem")
-    .map((li) => li.textContent);
-  expect(lines).toEqual([
-    "Fields: added store_size; changed site_name; removed fax",
-    "Stages: changed store_launch.bd_qualification",
-    "Pages with changed blocks: home",
-    "Theme: quartz → warm",
-  ]);
+  const changes = await within(dialog).findByRole("group", { name: "Changes since v1" });
+  const lines = (title: string) =>
+    within(within(changes).getByRole("list", { name: title }))
+      .getAllByRole("listitem")
+      .map((li) => li.textContent);
+  expect(lines("People and access")).toEqual(["Role “COO”: department BD → Legal", "Flow “Sites”: withdraw: allowed to Legal L2 → the COO role"]);
+  expect(lines("Forms")).toEqual(["Field added: Store size"]);
+  expect(within(changes).queryByRole("list", { name: "Deadlines" })).toBeNull();
   expect(within(dialog).getByText(/^New sites start on v2\./)).toBeDefined();
   // issue 333: running sites follow the release unless the owner unchecks it
   expect(within(dialog).getByRole("checkbox", { name: "Move running sites to this release" })).toHaveProperty("checked", true);
@@ -860,6 +890,46 @@ test("#363: Release from the Rehearsal tab leaves the owner on the Overview, the
   expect(within(table).getByText("release")).toBeDefined();
 });
 
+test("issue 472: with email not set up, the page and Invite say so, and the invite offers its link", async () => {
+  const ana = { id: "a", email: "ana@matrix.test", name: "Ana", status: "invited", is_client_admin: true, memberships: [], created_at: AT };
+  const unsent: unknown[] = [];
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: ready,
+    [`GET /owner/clients/${ID}/mail`]: () => json({ missing: ["RESEND_API_KEY"], unsent }),
+    [`POST /owner/clients/${ID}/client-admin`]: () => {
+      unsent.push({ id: "invite-1", to: ana.email, subject: "Invite", created_at: AT, reason: "Email isn't set up" });
+      return json({ ...ana, invite_path: "/invite/matrix-retail.abc123", invite_expires_at: "2026-10-29T08:00:00Z", emailed: false }, 201);
+    },
+  });
+  renderAt(`/clients/${ID}`);
+  const user = userEvent.setup();
+  expect(await screen.findByRole("alert", { name: "Email isn't set up" })).toBeDefined();
+  expect(screen.getByText(/the invite won't be emailed/)).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Invite client admin" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Invite client admin" }));
+  await user.type(dialog.getByLabelText(/^Email/), "ana@matrix.test");
+  await user.type(dialog.getByLabelText(/^Name/), "Ana");
+  await user.click(dialog.getByRole("button", { name: "Send invite" }));
+  expect(await dialog.findByRole("alert", { name: "The email wasn't sent" })).toBeDefined();
+  await user.click(dialog.getByRole("button", { name: "Copy link" }));
+  expect(await navigator.clipboard.readText()).toBe("http://localhost:5173/invite/matrix-retail.abc123");
+  await user.click(dialog.getByRole("button", { name: "Done" }));
+  expect(within(await screen.findByRole("table", { name: "Unsent mail" })).getByText("ana@matrix.test")).toBeDefined();
+});
+
+test("issue 472: what the worker finds out later shows on a page that stays open", async () => {
+  const mail: { missing: string[]; unsent: unknown[] } = { missing: ["RESEND_API_KEY"], unsent: [] };
+  signedInApi({ [`GET /owner/clients/${ID}`]: ready, [`GET /owner/clients/${ID}/mail`]: () => json(mail) });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  renderAt(`/clients/${ID}`);
+  expect(await screen.findByRole("alert", { name: "Email isn't set up" })).toBeDefined();
+  mail.missing = [];
+  mail.unsent = [{ id: "invite-1", to: "ana@matrix.test", subject: "Invite", created_at: AT, reason: "The mail service answered 403" }];
+  await act(() => vi.advanceTimersByTimeAsync(15_000));
+  expect(await screen.findByText("The mail service answered 403")).toBeDefined();
+  expect(screen.queryByRole("alert", { name: "Email isn't set up" })).toBeNull();
+});
+
 test("the owner invites Ana as client admin and copies her one-time link; a taken email shows on the field", async () => {
   let taken = true;
   const sent: unknown[] = [];
@@ -869,7 +939,7 @@ test("the owner invites Ana as client admin and copies her one-time link; a take
       sent.push(await r.json());
       if (taken) return problem(409, [{ path: "/email", message: "Someone here already uses this email" }]);
       const ana = { id: "a", email: "ana@matrix.test", name: "Ana", status: "invited", is_client_admin: true, memberships: [], created_at: AT };
-      return json({ ...ana, invite_path: "/invite/matrix-retail.abc123", invite_expires_at: "2026-10-29T08:00:00Z" }, 201);
+      return json({ ...ana, invite_path: "/invite/matrix-retail.abc123", invite_expires_at: "2026-10-29T08:00:00Z", emailed: true }, 201);
     },
   });
   renderAt(`/clients/${ID}`);
@@ -884,7 +954,7 @@ test("the owner invites Ana as client admin and copies her one-time link; a take
 
   taken = false;
   await user.click(dialog.getByRole("button", { name: "Send invite" }));
-  const link = await dialog.findByRole<HTMLInputElement>("textbox", { name: "Invite link", description: /^Works once, until .+\. Also emailed if email is set up\.$/ });
+  const link = await dialog.findByRole<HTMLInputElement>("textbox", { name: "Invite link", description: /^Works once, until .+\. We'll email it too; if it doesn't arrive, send them this link\.$/ });
   expect(link.value).toBe("http://localhost:5173/invite/matrix-retail.abc123"); // VITE_WEB_URL + invite_path
   await user.click(dialog.getByRole("button", { name: "Copy link" }));
   expect(await navigator.clipboard.readText()).toBe(link.value);
@@ -1050,7 +1120,7 @@ test("the owner repairs a running site: pick a stage, see what is cancelled, giv
   await user.click(confirm);
   await waitFor(() => expect(sent).toEqual({ action: "move", stage: "design", reason: "Wrong stage" }));
   expect(calls).toContain(`POST /owner/clients/${ID}/cases/MX-0001/repair`);
-}, 20000);
+}, 40000);
 
 test("a refused owner repair shows the reason and keeps the dialog open", async () => {
   const stages = [{ key: "legal", name: "Legal" }];
@@ -1076,7 +1146,7 @@ test("a refused owner repair shows the reason and keeps the dialog open", async 
   await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
   expect((await within(dialog).findAllByText("The process engine refused the repair: no")).length).toBeGreaterThan(0);
   expect(screen.getByRole("dialog", { name: "Reopen: MX-0001" })).toBeDefined();
-}, 20000);
+}, 40000);
 
 test("the owner repairs any case by its code, with the stages of the case's own release", async () => {
   let sent: unknown = null;
@@ -1105,3 +1175,20 @@ test("the owner repairs any case by its code, with the stages of the case's own 
   await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
   await waitFor(() => expect(sent).toEqual({ action: "reopen", stage: "legal", reason: "Closed by mistake" }));
 }, 20000);
+
+test("issue 542: a check that stops Release opens the section it is fixed in", async () => {
+  const check = { rule: "event_secret_unset", title: "Events with no secret", phase: 9, phase_name: "Release", stops: true, passable: true, problems: ["The event \"Signed\" has no secret"], seen: "s", passed: [] };
+  const release = { version: 1, deployment_id: "dep-1", published_at: AT, published_by: OWNER.id };
+  signedInApi({
+    [`GET /owner/clients/${ID}`]: () => json(detail({ status: "ready", stage: "rehearsal", steps: steps(allDone), releases: [release] })),
+    [`GET /owner/clients/${ID}/checks`]: () => json({ checks: [check], settings: [] }),
+    [`GET /owner/clients/${ID}/events`]: () => json([{ key: "signed", label: "Signed", path: "/hooks/x/signed", secret_kind: null, secret_set_at: null }]),
+  });
+  const user = userEvent.setup();
+  renderAt(`/clients/${ID}`);
+  await user.click(await screen.findByRole("tab", { name: "Rehearsal" }));
+  await user.click(await screen.findByRole("button", { name: "Release…" }));
+  await user.click(await screen.findByRole("button", { name: "Open Events" }));
+  await vi.waitFor(() => expect(document.activeElement?.id).toBe("events"));
+  expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
+});

@@ -17,7 +17,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from zm_api import preview, releases, tasks
+from zm_api import archives, cases, junk, preview, releases, tasks, uniques
 from zm_api.brand import SESSION_TTL, BrandOut, brand_out
 from zm_api.context import ClientCtx, Preview, Viewer, client_router
 from zm_api.errors import Forbidden, NotFound
@@ -28,6 +28,7 @@ from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.locale import flow_icon, locale_of, plural_label, timezone_of
 from zm_schema.models import Apps, NavItem, Page, after_keys
 from zm_schema.semantics import stage_tasks
+from zm_schema.uniques import rules_for
 from zm_schema.versioning import upgrade
 
 
@@ -111,6 +112,13 @@ class UiFlow(BaseModel):
     stages: list[UiStage]
     start_fields: list[UiField]
     """The start form's fields in form order, so blocks can label and order case columns."""
+    step_fields: list[UiField] = []
+    """The other fields the release's lists, cards and case headers name for the flow (issue 462):
+    those a later step fills. A viewer who may not see one still gets its label (the column reads
+    Hidden); its values are masked per case."""
+    unique_fields: list[UiField] = []
+    """The fields of the unique rules that bind the flow's cases (issue 481) the user may see. A
+    list's search looks in them whether or not the page shows them (issue 462)."""
     start_form: FormOut | None
     """The start form as `POST /app/cases` validates it for this user, without sections hidden
     from their level; null when they may not start the flow."""
@@ -128,25 +136,49 @@ class AppUi(BaseModel):
     pages: list[Page]
     flows: list[UiFlow]
     locale: UiLocale
+    archive: bool = False
+    """Show the Archive page: the user may archive, restore or delete cases of some flow (issue
+    555), or its log of deleted cases has a line for them (issue 556)."""
+
+
+def ui_field(wf: WorkflowV1, key: str) -> UiField:
+    f = wf.fields[key]
+    return UiField(
+        key=key,
+        label=f.label,
+        type=f.type,
+        options=None
+        if f.options is None
+        else [UiOption(id=o.id, label=o.label) for o in f.options],
+        unit=f.unit,
+    )
 
 
 def form_fields(wf: WorkflowV1, form: str) -> list[UiField]:
     """A form's fields in form order."""
     return [
-        UiField(
-            key=c.field,
-            label=f.label,
-            type=f.type,
-            options=None
-            if f.options is None
-            else [UiOption(id=o.id, label=o.label) for o in f.options],
-            unit=f.unit,
-        )
+        ui_field(wf, c.field)
         for section in wf.forms[form].sections
         for row in section.rows
         for c in row
-        for f in [wf.fields[c.field]]
     ]
+
+
+def step_fields(wf: WorkflowV1, release: ReleaseRow, flow: Any) -> list[UiField]:
+    """The fields the release's pages name for `flow` that its start form doesn't have."""
+    start = {f.key for f in form_fields(wf, flow.start.form)}
+    named = cases.page_fields(release.ui, release.workflow, flow.key)
+    return [ui_field(wf, k) for k in named if k not in start]
+
+
+def unique_fields(
+    wf: WorkflowV1, release: ReleaseRow, flow: Any, levels: Mapping[str, int]
+) -> list[UiField]:
+    """The flow's unique fields, without those hidden from the user."""
+    start = release.forms.get(f"start:{flow.key}")
+    unseen = cases.unseen_fields(start, release.workflow, levels)
+    named = cases.unique_fields(release.workflow, flow.key)
+    return [ui_field(wf, k) for k in named if k not in unseen]
 
 
 def document_fields(wf: WorkflowV1, flow: Any, hidden: set[str]) -> list[UiField]:
@@ -180,7 +212,10 @@ def start_form(
     except (NotFound, Forbidden):
         return None
     form = release.forms.get(f"start:{flow_key}")
-    return None if form is None else FormOut(**tasks.visible_form(form, levels))
+    if form is None:
+        return None
+    rules = rules_for(release.workflow, flow_key)
+    return FormOut(**uniques.marked(tasks.visible_form(form, levels), rules))
 
 
 def ui_stages(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> list[UiStage]:
@@ -254,6 +289,8 @@ def visible_ui(
             case_code=f.case_code.pattern,
             stages=ui_stages(release.workflow, flows_raw[f.key]),
             start_fields=form_fields(wf, f.start.form),
+            step_fields=step_fields(wf, release, f),
+            unique_fields=unique_fields(wf, release, f, levels),
             start_form=start_form(release, f.key, levels, groups),
             document_fields=document_fields(wf, f, hidden),
             statuses=[UiStatus(key=x.key, label=x.label) for x in f.statuses],
@@ -298,9 +335,14 @@ async def app_ui(ctx: ClientCtx, uid: Viewer) -> AppUi:
         )
     async with ctx.db.connect() as conn:
         me = await tasks.person(conn, uid)
+        who = await archives.actor(conn, uid, me)
         release = await releases.active_release(conn)
-    if release is None:
-        raise NotFound("Nothing has been published yet")
-    return visible_ui(
+        if release is None:
+            raise NotFound("Nothing has been published yet")
+        rules = await archives.every_rule(conn, release.workflow)
+        archive = archives.ever(rules, who) or await junk.logged(conn, who)
+    out = visible_ui(
         ctx.client.name, release, me.levels, me.groups, slug=ctx.client.slug, roles=me.roles
     )
+    out.archive = archive
+    return out

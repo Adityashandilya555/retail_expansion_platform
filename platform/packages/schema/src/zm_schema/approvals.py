@@ -4,7 +4,7 @@ A chain link is `{approver, when}` from schema v3; a v2 link (still in releases 
 is the approver itself, `{department, level}`. Each step is the user task
 `<task>__appr_<key>` (a repeat gets `_<i>`), keyed by its approver."""
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from zm_schema.blocks import is_block, sequences, watch_steps
@@ -30,6 +30,20 @@ def dept_level(link: Mapping[str, Any]) -> dict[str, Any] | None:
     if "department" not in a or "region_from" in a:
         return None
     return {"department": a["department"], "level": a["level"]}
+
+
+def approver_levels(chain: Sequence[Mapping[str, Any]], i: int, levels: Iterable[int]) -> list[int]:
+    """The levels of its department that may do the chain's fixed-level step `i`: its own and,
+    with `or_above` (issue 502), those of `levels` above it. A level with a later step of its own
+    in the chain is left out: whoever took both would be refused the second by separation of
+    duties, and where nobody else has that level the case would stop there."""
+    a = approver(chain[i])
+    own = int(a["level"])
+    if not a.get("or_above"):
+        return [own]
+    fixed = [n for x in chain[i + 1 :] if (n := dept_level(x))]
+    later = {n["level"] for n in fixed if n["department"] == a["department"]}
+    return [own, *sorted(n for n in levels if n > own and n not in later)]
 
 
 def mode(link: Mapping[str, Any]) -> str:

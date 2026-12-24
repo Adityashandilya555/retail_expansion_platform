@@ -1,140 +1,100 @@
-import { Accordion, Button, Group, Modal, Select, Stack, Text, Textarea, Title } from "@mantine/core";
+import { Accordion, Button, Group, Modal, MultiSelect, Select, Stack, Text, Textarea, Title } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components, Problem } from "@zm/api-client";
-import { ZmForm, type FormSchema, type ZmFormProps } from "@zm/forms";
-import { DataTable, notifyError, notifyInfo, StatusPill, timeText } from "@zm/ui";
-import { lazy, Suspense, useMemo, useState } from "react";
+import type { FormSchema, ZmFormProps } from "@zm/forms";
+import { DataTable, Notice, notifyError, notifyInfo, StatusPill, timeText } from "@zm/ui";
+import { lazy, Suspense, useMemo, useRef, useState, type ComponentType, type RefObject } from "react";
 import { useSearchParams } from "react-router";
-import { fileApi, peopleLoader, picksLoader, useBlocksApi } from "../../src/api";
+import { fileApi, peopleLoader, picksLoader, uniqueChecker, useBlocksApi } from "../../src/api";
 import { CommentThread } from "../../src/CommentThread";
-import { Failed, flowOf, Loading, WithCase, type CaseDetail } from "../../src/cases";
+import { Failed, flowOf, HiddenValue, holderText, Loading, WithCase, type CaseDetail } from "../../src/cases";
 import type { BlockProps } from "../../src/registry";
+import { TakenSteps } from "../../src/Taken";
+import type { DraftSaver } from "./draftSaver";
+import { StepForm, type StepFormProps } from "./StepForm";
 
-// issue 248: loaded with the first open step that offers it, outside the initial bundle
-const Escalate = lazy(() => import("./Escalate").then((m) => ({ default: m.Escalate })));
-const EscalationNote = lazy(() => import("./Escalate").then((m) => ({ default: m.EscalationNote })));
+// issue 248: each step dialog's form loads when it first opens, outside the initial bundle
+const forms = () => import("../../src/onDemand");
+const EscalateForm = lazy(() => forms().then((m) => ({ default: m.EscalateForm })));
+const ReassignForm = lazy(() => forms().then((m) => ({ default: m.ReassignForm })));
+const EscalationNote = lazy(() => forms().then((m) => ({ default: m.EscalationNote })));
 
 type Decision = CaseDetail["history"][number];
-type OpenTask = CaseDetail["tasks"][number];
+type OpenStep = CaseDetail["open_steps"][number];
 
-/** S3-12 and S3-34: hand an open step to someone who could do it (the person its field could pick,
- * or a member of its group), or back to its group; offered to whoever the flow's policy lets
- * (`can_reassign`), with the reason the policy asks for. */
-export function Reassign({ task }: { task: Pick<OpenTask, "id" | "name" | "assignee"> }) {
-  const api = useBlocksApi();
+const named = (t: Pick<OpenStep, "name" | "item">) => (t.item ? `${t.name} · ${t.item}` : t.name);
+const With = ({ step }: { step: OpenStep }) => (step.holder.state === "hidden" ? <HiddenValue /> : holderText(step.holder));
+const Due = ({ step }: { step: OpenStep }) => (step.due_hidden ? <HiddenValue /> : step.due ? timeText(step.due) : "—");
+
+type Step = { id: string; name: string; assignee?: string | null };
+
+/** What a step dialog's form gets: `busy` while its request runs (the dialog can't close under it),
+ * and `done` to close it and reload what shows the step. */
+export interface StepDialogForm {
+  task: Step;
+  busy: boolean;
+  setBusy: (busy: boolean) => void;
+  done: () => Promise<unknown>;
+  /** Saves what is typed in the open form when it is one of the steps `ids`; false: it couldn't (issue 478). */
+  beforeMove?: BeforeMove;
+}
+type BeforeMove = (ids: string[]) => Promise<boolean>;
+
+function StepDialog({ verb, task, form: Form, beforeMove }: { verb: string; task: Step; form: ComponentType<StepDialogForm>; beforeMove?: BeforeMove }) {
   const queries = useQueryClient();
   const [opened, setOpened] = useState(false);
-  const [picked, setPicked] = useState<string | null>(null);
-  const [reason, setReason] = useState("");
-  const [sending, setSending] = useState(false);
-  const people = useQuery({
-    queryKey: ["app", "task", task.id, "assignee-candidates"],
-    enabled: opened,
-    queryFn: async () => {
-      const { data, error } = await api.GET("/app/tasks/{task_id}/assignee/candidates", { params: { path: { task_id: task.id } } });
-      if (!data) throw new Error(error?.detail ?? "Couldn't load who can take this step.");
-      return data;
-    },
-  });
-  const now = people.data?.holder_name;
-  const reasoned = !people.data?.reason_required || reason.trim() !== "";
-  const send = async (toGroup: boolean) => {
-    if ((!toGroup && !picked) || !reasoned || sending) return;
-    setSending(true);
-    try {
-      const { data, error } = await api.POST("/app/tasks/{task_id}/assignee", {
-        params: { path: { task_id: task.id } },
-        body: { ...(toGroup ? { to_group: true } : { user_id: picked }), ...(reason.trim() && { reason: reason.trim() }) },
-      });
-      if (!data) {
-        notifyError(error?.errors?.[0]?.message ?? error?.detail ?? "Couldn't reassign this step.");
-        return;
-      }
-      notifyInfo("Reassigned", data.assignee_name ? `${task.name} is now ${data.assignee_name}'s.` : `${task.name} is back with its group.`);
-      setOpened(false);
-      setPicked(null);
-      setReason("");
-      // "task" too: whoever took the step may have it open, still drawn as the old holder's
-      await Promise.all(["task", "case", "tasks", "team"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
-    } finally {
-      setSending(false);
-    }
+  const [busy, setBusy] = useState(false);
+  const done = () => {
+    setOpened(false);
+    // "task" too: whoever took the step may have it open, still drawn as the old holder's
+    return Promise.all(["task", "case", "tasks", "team"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
   };
   return (
     <>
-      <Button variant="default" size="compact-sm" onClick={() => setOpened(true)} aria-label={`Reassign ${task.name}`}>
-        Reassign
+      <Button variant="default" size="compact-sm" onClick={() => setOpened(true)} aria-label={`${verb} ${task.name}`}>
+        {verb}
       </Button>
       <Modal
         opened={opened}
-        onClose={() => !sending && setOpened(false)} // never mid-request: its answer would land unseen
-        closeOnEscape={!sending}
-        closeOnClickOutside={!sending}
-        title={`Reassign ${task.name}`}
-        closeButtonProps={{ "aria-label": "Close", disabled: sending }}
+        onClose={() => !busy && setOpened(false)} // never mid-request: its answer would land unseen
+        closeOnEscape={!busy}
+        closeOnClickOutside={!busy}
+        title={`${verb} ${task.name}`}
+        closeButtonProps={{ "aria-label": "Close", disabled: busy }}
       >
         <Stack gap="sm">
-          {people.isError ? (
-            <Failed message={people.error.message} onRetry={() => void people.refetch()} />
-          ) : (
-            <>
-              {now && <Text size="sm">Now with {now}.</Text>}
-              <Select
-                label={people.data?.department ? `Who takes it (${people.data.department})` : "Who takes it"}
-                placeholder={people.isPending ? "Loading…" : "Pick a person"}
-                searchable
-                data={(people.data?.people ?? []).filter((p) => p.id !== task.assignee).map((p) => ({ value: p.id, label: `${p.name} · ${p.email}` }))}
-                value={picked}
-                onChange={setPicked}
-                disabled={people.isPending}
-              />
-              {people.data && (
-                <Text size="xs" c="dimmed">
-                  {people.data.moves_field
-                    ? "Their other open steps from the same person field, and the later ones, go to them too."
-                    : "Only this step moves: the later steps stay with whoever the case names for them."}
-                </Text>
-              )}
-              <Textarea
-                label={people.data?.reason_required ? "Why" : "Why (optional)"}
-                value={reason}
-                onChange={(e) => setReason(e.currentTarget.value)}
-                autosize
-                minRows={2}
-              />
-              <Group justify="flex-end">
-                {people.data?.has_group && (
-                  <Button variant="default" onClick={() => void send(true)} disabled={!reasoned} loading={sending}>
-                    Back to its group
-                  </Button>
-                )}
-                <Button onClick={() => void send(false)} disabled={!picked || !reasoned} loading={sending}>
-                  Reassign
-                </Button>
-              </Group>
-            </>
-          )}
+          <Suspense fallback={<Loading />}>
+            <Form task={task} busy={busy} setBusy={setBusy} done={done} beforeMove={beforeMove} />
+          </Suspense>
         </Stack>
       </Modal>
     </>
   );
 }
 
+/** Offered to whoever the flow's policy lets move the step (`can_reassign`). */
+export const Reassign = ({ task, beforeMove }: { task: Step; beforeMove?: BeforeMove }) => (
+  <StepDialog verb="Reassign" task={task} form={ReassignForm} beforeMove={beforeMove} />
+);
+
 type TaskDetail = components["schemas"]["TaskDetail"];
 
 /** S3-34: take an unassigned step, give back one I hold, ask a colleague about it, and who has it
  * when it isn't me. The answers of a colleague asked arrive prefilled in the form. */
-function TaskActions({ detail }: { detail: TaskDetail }) {
+function TaskActions({ detail, beforeMove }: { detail: TaskDetail; beforeMove: () => Promise<boolean> }) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const [asking, setAsking] = useState(false);
   const [colleague, setColleague] = useState<string | null>(null);
   const [why, setWhy] = useState("");
+  const [fields, setFields] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const id = detail.task.id;
+  const props = detail.form.schema.properties as FormSchema["properties"];
+  const names = (keys: string[]) => keys.map((k) => props[k]?.title ?? k).join(", ");
   const held = detail.editable && detail.task.assignee !== null;
   const delegation = detail.delegation ?? null;
-  const asked = held && delegation !== null && delegation.resolved_at === null; // I am the colleague
+  const asked = held && delegation !== null && delegation.resolved_at === null && delegation.kind !== "away"; // I am the colleague
   const colleagues = useQuery({
     queryKey: ["app", "task", id, "colleagues"],
     enabled: asking,
@@ -146,15 +106,18 @@ function TaskActions({ detail }: { detail: TaskDetail }) {
   });
   const refresh = () =>
     Promise.all(["task", "case", "tasks"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
-  async function run(call: Promise<{ error?: Problem; data?: unknown }>, done: string) {
+  async function run(call: () => Promise<{ error?: Problem; data?: unknown }>, done: string) {
     setBusy(true);
     try {
-      const { data, error } = await call;
+      // issue 478: what was typed goes with the step, so it is saved before the step changes hands
+      if (!(await beforeMove())) return notifyError("Save your answers, or reload, first.");
+      const { data, error } = await call();
       if (data === undefined) return notifyError(error?.errors?.[0]?.message ?? error?.detail ?? "Couldn't do that.");
       notifyInfo(done, detail.task.name);
       setAsking(false);
       setColleague(null);
       setWhy("");
+      setFields([]);
       await refresh();
     } finally {
       setBusy(false);
@@ -165,20 +128,27 @@ function TaskActions({ detail }: { detail: TaskDetail }) {
     <Stack gap="xs">
       {!detail.editable && detail.task.assignee_name && <Text size="sm">With {detail.task.assignee_name}</Text>}
       {detail.read_only_reason && <Text size="sm">{detail.read_only_reason}</Text>}
-      {asked && <Text size="sm">You were asked to help: your answers go back to the person who asked.</Text>}
+      {asked && (
+        <Text size="sm">
+          You were asked to help{delegation.fields ? ` with ${names(delegation.fields)}` : ""}. Fill in what you can: your answers go back to the person who asked.
+        </Text>
+      )}
       {/* a question the step's release or reassign ended has no answers */}
       {delegation?.resolved_at && delegation.values && (
-        <Text size="sm">{delegation.by_name} answered: their answers are filled in below.</Text>
+        <Text size="sm">
+          {delegation.by_name} {delegation.filled.length ? `filled in ${delegation.filled.join(", ")}.` : "sent it back without an answer."}
+          {delegation.missing.length > 0 && ` Still to fill in: ${delegation.missing.join(", ")}.`}
+        </Text>
       )}
       <Group gap="xs">
         {detail.editable && detail.task.assignee === null && (
-          <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(api.POST("/app/tasks/{task_id}/claim", path), "Taken")}>
+          <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(() => api.POST("/app/tasks/{task_id}/claim", path), "Taken")}>
             Take
           </Button>
         )}
         {held && !asked && (
           <>
-            <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(api.POST("/app/tasks/{task_id}/unclaim", path), "Released")}>
+            <Button size="compact-sm" variant="default" loading={busy} onClick={() => void run(() => api.POST("/app/tasks/{task_id}/unclaim", path), "Released")}>
               Release
             </Button>
             <Button size="compact-sm" variant="default" onClick={() => setAsking(true)}>
@@ -202,12 +172,19 @@ function TaskActions({ detail }: { detail: TaskDetail }) {
                 onChange={setColleague}
                 disabled={colleagues.isPending}
               />
+              <MultiSelect
+                label="Which fields? (optional)"
+                description="They can fill in any if you pick none."
+                data={(detail.form.layout as ZmFormProps["layout"]).flatMap((s) => s.rows.flat().map((c) => c.field)).filter((k) => props[k] && props[k]["x-zm-type"] !== "computed").map((k) => ({ value: k, label: names([k]) }))}
+                value={fields}
+                onChange={setFields}
+              />
               <Textarea label="What do you need? (optional)" value={why} onChange={(e) => setWhy(e.currentTarget.value)} autosize minRows={2} />
               <Group justify="flex-end">
                 <Button
                   disabled={!colleague}
                   loading={busy}
-                  onClick={() => colleague && void run(api.POST("/app/tasks/{task_id}/delegate", { ...path, body: { to: colleague, ...(why.trim() && { reason: why.trim() }) } }), "Asked")}
+                  onClick={() => colleague && void run(() => api.POST("/app/tasks/{task_id}/delegate", { ...path, body: { to: colleague, ...(why.trim() && { reason: why.trim() }), ...(fields.length > 0 && { fields }) } }), "Asked")}
                 >
                   Ask
                 </Button>
@@ -220,11 +197,15 @@ function TaskActions({ detail }: { detail: TaskDetail }) {
   );
 }
 
+/** What was typed goes with the step (issue 478): true once the open form's answers are saved. */
+const saved = async (saver: RefObject<DraftSaver | null>) => (await saver.current?.flush()) ?? true;
+
 /** One task's form, inline: submitting closes it and refreshes the case and the inboxes. */
-function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
+function TaskForm({ id, caseLabel, saver }: { id: string; caseLabel: string; saver: RefObject<DraftSaver | null> }) {
   const api = useBlocksApi();
   const queries = useQueryClient();
   const [, setParams] = useSearchParams();
+  const [reloads, setReloads] = useState(0);
   const loadPeople = useMemo(() => peopleLoader(api, { task_id: id }), [api, id]);
   const task = useQuery({
     queryKey: ["app", "task", id],
@@ -239,26 +220,47 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
   // the release's form key is the task's: Operaton's `zm:<task id>` without its prefix (S3-56)
   const formKey = (task.data?.task.form_key ?? "").replace(/^zm:/, "");
   const loadPicks = useMemo(() => picksLoader(api, formKey, id), [api, formKey, id]);
+  const checkUnique = useMemo(() => uniqueChecker(api, { task_id: id }), [api, id]);
+  const why = useRef<HTMLTextAreaElement>(null); // why a clash is accepted (issue 481)
+  const [unsaid, setUnsaid] = useState(false);
   if (task.isPending) return <Loading />;
   if (task.isError) return <Failed message="Couldn't load this task." onRetry={() => void task.refetch()} />;
 
   const t = task.data;
   // with each field's type and unit, so a value reads as its type does (a currency with ₹, issue 338; 1,200 sq ft, issue 339)
   const caseData = Object.fromEntries(Object.entries(t.show).map(([key, value]) => [key, { label: t.show_labels[key] ?? key, value, type: t.show_types[key], unit: t.show_units[key] }]));
-  const submit: ZmFormProps["onSubmit"] = async (values, extra) => {
+  const waiting = (t.clashes ?? []).some((c) => !c.accepted_at);
+  const props = (t.form.schema as FormSchema).properties;
+  const submit: StepFormProps["onSubmit"] = async (values, extra) => {
+    const approving = Object.entries(values).some(([k, v]) => props[k]?.["x-zm-type"] === "outcome" && v === "approve");
+    const reason = why.current?.value.trim() ?? "";
+    setUnsaid(waiting && approving && !reason);
+    if (waiting && approving && !reason) {
+      why.current?.focus();
+      return false;
+    }
     const { data, error, response } = await api.POST("/app/tasks/{task_id}/submit", {
       params: { path: { task_id: id }, header: { "Idempotency-Key": crypto.randomUUID() } },
-      body: { values, ...(extra?.reason !== undefined && { reason: extra.reason }) },
+      body: { values, draft_version: saver.current?.version, ...(extra?.reason !== undefined && { reason: extra.reason }), ...(waiting && approving && { clash_reason: reason }) },
     });
     if (!data) {
-      if (response.status === 422 && error?.errors) return error.errors;
+      if (response.status === 422 && error?.errors) {
+        // a clash that came up after the step was opened: load it, with its reason to fill
+        if (error.errors.some((e) => e.path === "/clash_reason")) void task.refetch();
+        return error.errors;
+      }
+      if (error?.code === "draft_changed") {
+        saver.current?.lost(); // the form says so, with Reload
+        return false;
+      }
       notifyError(error?.detail ?? "Couldn't submit this task.");
       // issue 446: a 409 may say an earlier step's details are still being saved; the step then waits
       if (response.status === 409) await queries.invalidateQueries({ queryKey: ["app", "task", id] });
-      return;
+      return false;
     }
     // 202 (issue 446): the engine took the step, its details are still being saved
     if (response.status === 202) notifyInfo("Taken", data.message ?? "Its details are being saved.");
+    else if (data.status === "resolved") notifyInfo("Sent", "Your answers went back to the person who asked.");
     else notifyInfo("Submitted", `${t.task.name} is done.`);
     setParams(
       (p) => {
@@ -274,8 +276,31 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
   };
   return (
     <Stack gap="sm">
-      <TaskActions detail={t} />
+      <TaskActions detail={t} beforeMove={() => saved(saver)} />
       {t.approval && <ChainProgress chain={t.approval.chain} />}
+      {(t.clashes ?? []).length > 0 && (
+        <Notice tone="warning" title="Another case has the same details">
+          <Stack gap="xs">
+            {(t.clashes ?? []).map((c) => (
+              <Text key={c.message} size="sm">
+                {c.message}.{c.accepted_reason && ` ${c.accepted_by ?? "An approver"} accepted it: ${c.accepted_reason}`}
+              </Text>
+            ))}
+            {waiting && t.editable && (
+              <Textarea
+                ref={why}
+                label="Why may both have it?"
+                description="Needed to approve; not to send back or reject."
+                error={unsaid ? "Say why, or send it back" : undefined}
+                onChange={() => setUnsaid(false)}
+                maxLength={1000}
+                autosize
+                minRows={2}
+              />
+            )}
+          </Stack>
+        </Notice>
+      )}
       {t.saving ? (
         // issue 446: the message (read_only_reason, in TaskActions) instead of a form missing the earlier step's values
         <Group>
@@ -284,19 +309,23 @@ function TaskForm({ id, caseLabel }: { id: string; caseLabel: string }) {
           </Button>
         </Group>
       ) : (
-        <ZmForm
-          key={`${id}:${t.editable}`} // the form reads its values once: start over when the step becomes theirs
-          schema={t.form.schema as FormSchema}
-          layout={t.form.layout as ZmFormProps["layout"]}
-          readOnly={!t.editable}
-          values={t.editable ? t.prefill : undefined} // a line items list seeded from the case's earlier one, to fill (S2-12)
+        <StepForm
+          // the form reads its values once: start over when the step becomes theirs, when taking it opens the answers
+          // saved for it, and on Reload
+          key={`${id}:${t.editable}:${t.draft?.visible === false}:${reloads}`}
+          detail={t}
+          saverRef={saver}
+          onReload={async () => {
+            await task.refetch();
+            setReloads((n) => n + 1);
+          }}
           caseLabel={caseLabel}
           caseData={caseData}
           onSubmit={submit}
           files={files}
           loadPeople={loadPeople}
           loadPicks={loadPicks}
-          approval={t.approval ? { reasons: t.approval.reasons } : undefined}
+          checkUnique={checkUnique}
         />
       )}
     </Stack>
@@ -338,10 +367,12 @@ function ChainProgress({ chain }: { chain: Link[] }) {
 }
 
 /** case_tasks v1 (S1-25, #92): the case's open tasks the user can act on, each opening its form
- * inline (`?task=<id>` opens one directly), and the case's decision history. */
-export function CaseTasks({ ui, page }: BlockProps) {
+ * inline (`?task=<id>` opens one directly), and the case's decision history. v2 (issue 463): `open_steps` says whose
+ * other open steps are listed too, as lines to read: `all` (the default), `own_department` or `mine` (none). */
+export function CaseTasks({ props, ui, page }: BlockProps) {
   const [params, setParams] = useSearchParams();
   const open = params.get("task");
+  const saver = useRef<DraftSaver | null>(null); // the open form's saved answers (issue 478)
   const flow = flowOf(ui, page.flow);
   const stageName = (key: string | null) => flow?.stages.find((s) => s.key === key)?.name ?? key;
   return (
@@ -350,6 +381,11 @@ export function CaseTasks({ ui, page }: BlockProps) {
         // a lead opening a teammate's task from the team inbox (`?task=`) reads it
         const shown = c.tasks.filter((t) => t.can_act || t.id === open);
         const movable = c.tasks.filter((t) => t.can_reassign);
+        const above = new Set([...shown, ...movable].map((t) => t.id));
+        const openSteps = c.open_steps ?? []; // an API deployed before this app sends none
+        const others = openSteps.filter(
+          (s) => props.open_steps !== "mine" && (props.open_steps !== "own_department" || s.own_department) && !(s.task && above.has(s.task)),
+        );
         return (
           <Stack gap="xl">
             <Stack gap="sm">
@@ -385,7 +421,7 @@ export function CaseTasks({ ui, page }: BlockProps) {
                     <Accordion.Item key={t.id} value={t.id}>
                       <Accordion.Control>
                         <Group gap="sm">
-                          <Text>{t.item ? `${t.name} · ${t.item}` : t.name}</Text>
+                          <Text>{named(t)}</Text>
                           {t.stage && <StatusPill tone="open">{stageName(t.stage)}</StatusPill>}
                           {!t.can_act && <StatusPill tone="queued">View only</StatusPill>}
                         </Group>
@@ -397,13 +433,13 @@ export function CaseTasks({ ui, page }: BlockProps) {
                               {t.name.startsWith("Escalation:") && <EscalationNote taskId={t.id} />}
                               {t.can_escalate && (
                                 <Group justify="flex-end">
-                                  <Escalate task={t} />
+                                  <StepDialog verb="Escalate" task={t} form={EscalateForm} />
                                 </Group>
                               )}
                             </Suspense>
                             {/* above the form: its Submit stays the panel's last button */}
                             <CommentThread code={c.code} taskId={t.id} title="Task comments" />
-                            <TaskForm id={t.id} caseLabel={label} />
+                            <TaskForm id={t.id} caseLabel={label} saver={saver} />
                           </Stack>
                         )}
                       </Accordion.Panel>
@@ -411,22 +447,44 @@ export function CaseTasks({ ui, page }: BlockProps) {
                   ))}
                 </Accordion>
               )}
+              <TakenSteps code={c.code} />
             </Stack>
             {movable.length > 0 && (
               <Stack gap="sm">
                 <Title order={2} size="h4">
                   Assigned steps you can reassign
                 </Title>
-                {movable.map((t) => (
-                  <Group key={t.id} gap="sm" justify="space-between">
-                    <Group gap="sm">
-                      <Text>{t.item ? `${t.name} · ${t.item}` : t.name}</Text>
-                      {t.stage && <StatusPill tone="open">{stageName(t.stage)}</StatusPill>}
+                {movable.map((t) => {
+                  const step = openSteps.find((s) => s.task === t.id);
+                  return (
+                    <Group key={t.id} gap="sm" justify="space-between">
+                      <Group gap="sm">
+                        <Text>{named(t)}</Text>
+                        {t.stage && <StatusPill tone="open">{stageName(t.stage)}</StatusPill>}
+                        {step && (
+                          <Text size="sm" c="dimmed">
+                            <With step={step} /> · Due <Due step={step} />
+                          </Text>
+                        )}
+                      </Group>
+                      <Reassign task={t} beforeMove={async (ids) => !open || !ids.includes(open) || saved(saver)} />
                     </Group>
-                    <Reassign task={t} />
-                  </Group>
-                ))}
+                  );
+                })}
               </Stack>
+            )}
+            {others.length > 0 && (
+              <DataTable<OpenStep>
+                caption="Other open steps"
+                rows={others}
+                rowKey={(s) => String(others.indexOf(s))} // a step the user can't open has no id
+                columns={[
+                  { key: "step", header: "Step", render: named },
+                  { key: "department", header: "Department", render: (s) => s.holder.departments.map((d) => d.name).join(", ") || "—" },
+                  { key: "with", header: "With", render: (s) => <With step={s} /> },
+                  { key: "due", header: "Due", render: (s) => <Due step={s} /> },
+                ]}
+              />
             )}
             <DataTable<Decision>
               caption="Decision history"

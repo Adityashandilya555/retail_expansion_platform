@@ -463,3 +463,29 @@ test("a schema change under a send in flight waits for the answer: the key stays
   const next = await screen.findByRole("dialog", { name: "New Site" });
   await waitFor(() => expect(within(next).getByLabelText<HTMLInputElement>(/Site title/).value).toBe(""));
 });
+
+test("issue 481: a value another site has shows on its field as the person leaves it, before any submit", async () => {
+  const [flow, ...rest] = startableUi.flows;
+  const form = flow?.start_form;
+  if (!flow || !form) throw new Error("the sample flow has a start form");
+  const ui = { ...startableUi, flows: [{ ...flow, start_form: { ...form, schema: { ...form.schema, "x-zm-unique": ["address"] } } }, ...rest] };
+  let asked: unknown;
+  const calls = drawPage(SITES, {
+    path: "/app/sites",
+    ui,
+    routes: {
+      ...reads,
+      "POST /app/unique-check": async (r) => {
+        asked = await r.json();
+        return [{ fields: ["address"], message: "Site address is already used by MX-0001", case_code: "MX-0001", refused: true }];
+      },
+    },
+  });
+  const { user, dialog } = await openStart();
+  await user.click(within(dialog).getByLabelText(/Address/));
+  await user.paste(START.address);
+  await user.tab();
+  expect(await within(dialog).findByText("Site address is already used by MX-0001")).toBeDefined();
+  expect(asked).toEqual({ flow: "store_launch", values: { address: START.address } });
+  expect(sent(calls, "POST /app/cases")).toEqual([]);
+});
