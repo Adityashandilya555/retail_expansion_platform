@@ -2690,7 +2690,21 @@ def test_a_trigger_in_a_for_each_waits_for_every_item(rest, deploy) -> None:
         complete(rest, business_key, step)
     time.sleep(1)
     _keys(rest, business_key, ["b1"])
-    assert _flag(rest, main_id, "zm_ms_a1") == ["true"]
+    assert _flag(rest, main_id, "zm_ok_a1") == ["true"]
+
+
+def test_an_older_trigger_in_a_for_each_still_opens_after_its_first_item(rest, deploy) -> None:
+    """A v8 draft published again keeps its timing."""
+    old = triggers(each=True)
+    old["schema_version"] = 8
+    old["flows"][0]["stages"][2]["after"] = ["b"]
+    business_key, _ = _tr_case(rest, deploy, old, markets="north,south", markets_count=2)
+    _approve(rest, business_key, "a2")
+    first, _second = _open(rest, business_key, "a1", 2)
+    appr = "a1__appr_legal_L2"
+    _decide(rest, first, "x", "y")
+    _decide(rest, _open(rest, business_key, appr, 1)[0], f"{appr}_outcome", "approve")
+    _keys(rest, business_key, ["a1", "a3", "a4", "b1"])
 
 
 def test_the_items_of_a_for_each_finished_at_once_are_all_counted(rest, deploy) -> None:

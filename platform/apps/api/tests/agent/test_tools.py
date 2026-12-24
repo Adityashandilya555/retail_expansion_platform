@@ -3719,6 +3719,27 @@ def test_update_subflow_adds_a_step_for_both_flows(held: SimpleNamespace) -> Non
     assert kept["ok"] and len(held.doc["subflows"]["kyc"]["stages"]) == 2
 
 
+def test_a_subflow_keeps_what_its_stages_wait_for(held: SimpleNamespace) -> None:
+    """Issue 546: the upgrade to v9 writes `{stage, needs: ended}` in a sub-flow too; sent back as
+    read, it is kept, also where a flow uses the sub-flow."""
+    two_flows_with_kyc(held)
+    ended = {"stage": "id_check", "needs": "ended"}
+    first = {**copy.deepcopy(SUB_STAGE)}
+    aml = {"id": "kyc_aml", "name": "Screen", "performer": MANAGER, "form": None, "show": []}
+    second = {"key": "aml", "name": "AML screen", "department": "legal", "after": [ended],
+              "tasks": [aml]}  # fmt: skip
+    plain = second | {"key": "last", "after": [{"stage": "aml"}], "tasks": [aml | {"id": "kyc_x"}]}
+    args = {"key": "kyc", "name": None, "stages": [first, second, plain]}
+    result = call(held, "update_subflow", sent("update_subflow", args))
+    assert result["ok"], result
+    assert [s["after"] for s in held.doc["subflows"]["kyc"]["stages"]] == [[], [ended], ["aml"]]
+    use = {"flow": "store_launch", "subflow": "kyc", "key": "again",
+           "after": [{"stage": "closure", "needs": "ended"}]}  # fmt: skip
+    tools_edit = tools.use_subflow(held.doc, tools.SubflowUseIn.model_validate(
+        {**use, "draft_sha256": "x"}))  # fmt: skip
+    assert tools_edit[0]["value"]["after"] == use["after"]
+
+
 def test_add_use_and_remove_subflow(held: SimpleNamespace) -> None:
     new = {
         "key": "kyc",

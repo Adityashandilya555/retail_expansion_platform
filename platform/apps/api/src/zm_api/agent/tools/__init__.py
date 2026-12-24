@@ -975,12 +975,21 @@ class FlowRef(_Edit):
     flow: str
 
 
+class AfterStage(_Args):
+    """A whole stage a stage waits for, with what it needs of it."""
+
+    stage: str
+    needs: TriggerNeeds = "success"
+    """`success`: the stage completed. `ended`: also once it was skipped or ended by a reject."""
+
+
 class SubflowStage(_Args):
     key: str
     name: str
     department: str
-    after: list[str] = []
-    """Keys of stages of this sub-flow that must finish first; empty = it starts with the flow."""
+    after: list[str | AfterStage] = []
+    """Stages of this sub-flow that must finish first, a key or `{stage, needs}` (keep the `needs`
+    of one you send back); empty = it starts with the flow."""
     if_not_met: IfNotMet | None = None
     """What happens when a stage in `after` ends rejected or is skipped (asked for when it can be):
     see `set_after`."""
@@ -1021,8 +1030,9 @@ class SubflowUseIn(_Edit):
     """Sub-flow key, from get_overview."""
     key: str
     """What the flow's other stages put in `after` to run after the sub-flow."""
-    after: list[str] = []
-    """Stages of the flow that must finish before the sub-flow starts; empty = none."""
+    after: list[str | AfterStage] = []
+    """Stages of the flow that must finish before the sub-flow starts, a key or `{stage, needs}`;
+    empty = none."""
     if_not_met: IfNotMet | None = None
     """What happens when a stage in `after` ends rejected or is skipped (asked for when it can be):
     see `set_after`."""
@@ -3025,11 +3035,15 @@ def add_subflow(doc: Doc, a: NewSubflow) -> Patch:
         raise Conflict(f"Sub-flow '{a.key}' already exists")
     value = {
         "name": a.name,
-        "stages": [s.model_dump(exclude_none=True) for s in a.stages],
+        "stages": [_subflow_stage(s) for s in a.stages],
     }
     if "subflows" in doc:
         return [{"op": "add", "path": _ptr("subflows", a.key), "value": value}]
     return [{"op": "add", "path": "/subflows", "value": {a.key: value}}]
+
+
+def _subflow_stage(s: SubflowStage) -> Doc:
+    return s.model_dump(exclude_none=True) | {"after": [_after(x) for x in s.after]}
 
 
 def update_subflow(doc: Doc, a: SubflowChanges) -> Patch:
@@ -3038,7 +3052,7 @@ def update_subflow(doc: Doc, a: SubflowChanges) -> Patch:
     if a.name is not None:
         patch.append({"op": "add", "path": f"{at}/name", "value": a.name})
     if a.stages is not None:
-        value = [s.model_dump(exclude_none=True) for s in a.stages]
+        value = [_subflow_stage(s) for s in a.stages]
         patch.append({"op": "add", "path": f"{at}/stages", "value": value})
     return patch
 
@@ -3057,7 +3071,7 @@ def _subflow_unused(_: Doc, after: Doc, a: SubflowRef) -> None:
 def use_subflow(doc: Doc, a: SubflowUseIn) -> Patch:
     fi = _flow(doc, a.flow)
     _subflow(doc, a.subflow)
-    value = {"use": a.subflow, "key": a.key, "after": a.after}
+    value = {"use": a.subflow, "key": a.key, "after": [_after(x) for x in a.after]}
     if a.if_not_met is not None:
         value["if_not_met"] = a.model_dump(exclude_none=True)["if_not_met"]
     return [{"op": "add", "path": _ptr("flows", fi, "stages", "-"), "value": value}]
@@ -3098,11 +3112,11 @@ def set_after(doc: Doc, a: StageAfter) -> Patch:
     return patch
 
 
-def _after(entry: str | AfterStep) -> Any:
+def _after(entry: str | AfterStage | AfterStep) -> Any:
     """An `after` entry as the draft holds it: what it needs only when it isn't the default."""
     if isinstance(entry, str):
         return entry
-    if entry.step is None and entry.outcome is not None:
+    if isinstance(entry, AfterStep) and entry.step is None and entry.outcome is not None:
         raise UnprocessableContent("An outcome is a step's: name the step too")
     value = entry.model_dump(exclude_defaults=True)
     return entry.stage if value.keys() == {"stage"} else value

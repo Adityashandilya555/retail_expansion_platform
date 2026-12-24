@@ -276,9 +276,9 @@ class _Check:
         """What work going on beside this may change at any moment."""
         self.flow = ""
         self.opened: dict[str, list[State]] = {}
-        self.filled: dict[str, State] = {}  # by step: the case once its form is sent
-        self.won: dict[str, State] = {}  # by stage: the case once it completed (issue 546)
         """Each step of the flow -> the case as it opens."""
+        self.won: dict[str, State] = {}
+        """Each stage -> the case once it completed (issue 546)."""
         self.asked = _asked(doc.model_dump(by_alias=True, exclude_none=True))
         self._pairs: dict[tuple[Fact, Fact], bool] = {}
         self._facts: dict[tuple[int, bool], list[Fact]] = {}
@@ -619,7 +619,7 @@ class _Check:
         skipped = self.assume(st, t.skip_if) if t.skip_if is not None else None
         st = self._arrive(self.assume(st, t.skip_if, False), "do", t.id, run)
         self.reads(t, p, st)
-        st = self.filled[t.id] = self.fill(st, t.form, name).forget({f"outcome:{t.id}"})
+        st = self.fill(st, t.form, name).forget({f"outcome:{t.id}"})
         ends: list[tuple[State, str]] = []
         for o in t.outcomes:
             took = self._result(st, OutcomeRule, {"outcome": {"task": t.id, "is": o.id}})
@@ -806,16 +806,12 @@ class _Check:
         out: Mapping[str, State],
         won: Mapping[str, State],
     ) -> State:
-        """The case once a trigger is met (issue 546): on success, its step's form is sent."""
+        """The case once a trigger is met (issue 546). After a step, only what its stage started
+        from: the stage hands over what it filled when it ends."""
         k = after_key(entry)
-        if not isinstance(entry, StepRef):
-            return out[k] if getattr(entry, "needs", "success") == "ended" else won[k]
-        if entry.needs == "ended" or entry.step not in self.filled:
+        if isinstance(entry, StepRef):
             return came[k]
-        st = self.filled[entry.step]
-        if entry.outcome is None:
-            return st
-        return self._result(st, OutcomeRule, {"outcome": {"task": entry.step, "is": entry.outcome}})
+        return out[k] if getattr(entry, "needs", "success") == "ended" else won[k]
 
     def _stage_writes(self, s: Stage | SubflowUse) -> frozenset[str]:
         if isinstance(s, Stage):

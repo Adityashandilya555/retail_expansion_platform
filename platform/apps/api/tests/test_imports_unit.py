@@ -77,13 +77,14 @@ def test_a_started_case_holds_the_marks_of_the_steps_behind_it() -> None:
     ]
     rule = {"key": "now", "opens": {"stage": "open"}}
     workflow = {"flows": [{"key": "f", "stages": stages, "start_rules": [rule]}]}
+    workflow["schema_version"] = 9
     before, done = imports.stage_tokens(imports.flow_stages(workflow, "f"), ["design"])
     # each gate at the element its stage compiles to (#394: one a start rule opens has its own);
     # no stage follows Legal, so the end waits for its token
     assert before == ["call_design", "after_fit", "early_open", "join_end"] and done == ["legal"]
     assert imports.done_marks(workflow, "f", done) == {
         "m_legal": "done",
-        "zm_ms_sign_loi": "true",
+        "zm_ok_sign_loi": "true",
         "zm_gate": 0,
     }
 

@@ -72,7 +72,7 @@ def _is(name: str, value: str) -> str:
     return f"execution.getVariable('{name}') == '{value}'"
 
 
-A1, A2 = (f"({_is(f'zm_ms_{x}', 'true')})" for x in ("a1", "a2"))
+A1, A2 = (f"({_is(f'zm_ok_{x}', 'true')})" for x in ("a1", "a2"))
 OVER = "m_a == 'done' || m_a == 'skipped'"
 
 
@@ -90,7 +90,7 @@ def test_a_trigger_needs_its_steps_own_mark() -> None:
 @pytest.mark.parametrize("how", ["skip", "start"])
 def test_a_skip_or_a_start_is_decided_once_every_trigger_is_settled(how: str) -> None:
     xml = main_of(triggers(how))
-    settled = " && ".join(f"({_is(f'zm_ms_{x}', 'true')} || {OVER})" for x in ("a1", "a2"))
+    settled = " && ".join(f"({_is(f'zm_ok_{x}', 'true')} || {OVER})" for x in ("a1", "a2"))
     assert f"${{{settled}}}" in xml
     assert ('sourceRef="met_b" targetRef="call_b"><bpmn:conditionExpression' in xml) is (
         how == "skip"
@@ -138,5 +138,20 @@ def test_a_v8_draft_compiles_as_it_did() -> None:
 def test_a_step_in_a_for_each_is_marked_by_its_last_item() -> None:
     xml = unescape(compile(doc(triggers("skip", each=True)), "t").bpmn[
         "zm_t__store_launch__a.bpmn"].decode())  # fmt: skip
-    assert "loopCounter == 0 ? execution.setVariable('zm_ms_a1__items', 0) : null" in xml
-    assert "execution.getVariable('zm_ms_a1__items') == nrOfInstances ? " in xml
+    assert "loopCounter == 0 ? execution.setVariable('zm_ok_a1__items', 0) : null" in xml
+    assert "execution.getVariable('zm_ok_a1__items') == nrOfInstances ? " in xml
+
+
+def test_an_older_trigger_in_a_for_each_is_marked_by_its_first_item() -> None:
+    """As before v9: only a trigger that needs success counts the items, and each has its mark."""
+    old = triggers(each=True)
+    old["schema_version"] = 8
+    legal = "zm_t__store_launch__a.bpmn"
+    old["flows"][0]["stages"][2]["after"] = ["b"]
+    xml = unescape(compile(doc(old), "t").bpmn[legal].decode())
+    assert "'zm_ms_a1', 'true')}" in xml and "__items" not in xml and "zm_ok_" not in xml
+    both = triggers("wait", each=True)
+    both["flows"][0]["stages"][2]["after"] = [{"stage": "a", "step": "a1", "needs": "ended"}]
+    xml = unescape(compile(doc(both), "t").bpmn[legal].decode())
+    assert "'zm_ms_a1', 'true')}" in xml and "zm_ms_a1__items" not in xml
+    assert "getVariable('zm_ok_a1__items') == nrOfInstances ? " in xml

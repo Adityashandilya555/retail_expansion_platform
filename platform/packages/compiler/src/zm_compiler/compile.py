@@ -144,8 +144,16 @@ def child_done_message(step_id: str) -> str:
 
 
 def milestone_flag(ref: StepRef) -> str:
-    """The variable a milestone (#409) sets on the case's main instance, once."""
-    return f"zm_ms_{ref.step}" + (f"__{ref.outcome}" if ref.outcome else "")
+    """The variable a milestone (#409) sets on the case's main instance, once. One that needs
+    success (issue 546) has a name of its own: in a for-each it takes every item, while `ended`
+    keeps what the mark of a release before v9 says, the first item's."""
+    mark = "zm_ms" if ref.needs == "ended" else "zm_ok"
+    return f"{mark}_{ref.step}" + (f"__{ref.outcome}" if ref.outcome else "")
+
+
+def step_ref(entry: Mapping[str, Any], version: Any) -> StepRef:
+    """A step trigger of a stored release, with what it needs by the release's `schema_version`."""
+    return StepRef.model_validate({**entry, "needs": after_needs(entry, version)})
 
 
 def trigger_settled(entry: str | StageRef | StepRef) -> str:
@@ -192,7 +200,7 @@ def trigger_state(
     k = after_key(entry)
     over = held.get(f"m_{k}") in ("done", "skipped")
     if after_step(entry):
-        met = held.get(milestone_flag(StepRef.model_validate(entry))) == "true"
+        met = held.get(milestone_flag(step_ref(entry, version))) == "true"
     else:
         met = held.get(f"m_{k}") == "done" and held.get(f"{k}_result") != "rejected"
     if met or (over and after_needs(entry, version) == "ended"):
@@ -200,10 +208,10 @@ def trigger_state(
     return "failed" if over else "open"
 
 
-def trigger_marks(entry: str | Mapping[str, Any]) -> list[str]:
+def trigger_marks(entry: str | Mapping[str, Any], version: Any) -> list[str]:
     """The variables `trigger_state` reads for an entry."""
     k = after_key(entry)
-    step = [milestone_flag(StepRef.model_validate(entry))] if after_step(entry) else []
+    step = [milestone_flag(step_ref(entry, version))] if after_step(entry) else []
     return [f"m_{k}", f"{k}_result", *step]
 
 
@@ -1151,7 +1159,8 @@ class _Compiler:
         reset = [f for f in fields_read(b.until) if f in filled] if b.until is not None else []
         listeners = [("start", f"${{execution.setVariable('{f}', null)}}") for f in reset]
         for x in inside:  # issue 546: a step another stage waits for (`milestone`)
-            for flag in dict.fromkeys(map(milestone_flag, self.milestones.get(x.id, []))):
+            strict = [r for r in self.milestones.get(x.id, []) if r.needs != "ended"]
+            for flag in dict.fromkeys(map(milestone_flag, strict)):
                 own, n_done = _each_vars(flag)
                 first = f"execution.setVariable('{n_done}', 0)"  # item 0 starts first
                 listeners.append(("start", f"${{loopCounter == 0 ? {first} : null}}"))
@@ -1387,9 +1396,11 @@ class _Compiler:
             return nxt
         root = "execution.getRootProcessInstanceId()"
         listeners = []
-        for flag, outcome in dict.fromkeys((milestone_flag(r), r.outcome) for r in refs):
+        for flag, outcome, needs in dict.fromkeys(
+            (milestone_flag(r), r.outcome, r.needs) for r in refs
+        ):
             steps = [f"{ROOT}.setVariable({root}, '{flag}', 'true')"]
-            if t.id in self.each_filled:
+            if t.id in self.each_filled and needs != "ended":
                 # issue 546: in a for-each, only once it has gone on in every item. Each item
                 # counts once, however often it is redone; `for_each` resets both
                 own, n = _each_vars(flag)

@@ -482,7 +482,7 @@ def test_a_count_of_no_rows_is_zero() -> None:
 @pytest.mark.parametrize(
     "entry, unmet, warned",
     [
-        ({"stage": "s0", "step": "pick"}, "skip", 0),  # it opens only once the form is sent
+        ({"stage": "s0", "step": "pick"}, "skip", 1),  # sent, but its stage may still run
         ({"stage": "s0", "step": "pick"}, "start", 1),
         ({"stage": "s0", "step": "pick"}, "wait", 1),  # someone may start it without
         ({"stage": "s0", "step": "pick", "needs": "ended"}, None, 1),
@@ -491,10 +491,9 @@ def test_a_count_of_no_rows_is_zero() -> None:
         ({"stage": "s0", "needs": "ended"}, None, 1),
     ],
 )
-def test_a_trigger_that_needs_success_means_its_form_was_sent(
-    entry: Any, unmet: Any, warned: int
-) -> None:
-    """Issue 546: a skipped or rejected `pick` never opens a stage that needs it to succeed."""
+def test_what_a_stage_can_read_once_its_trigger_is_met(entry: Any, unmet: Any, warned: int) -> None:
+    """Issue 546: a whole stage that completed handed over what it filled. A step's stage does so
+    only when it ends, so the step's own form can't be read yet, even on success."""
     chain = {"chain": [{"approver": {"department": "bd", "level": 2}}], "on_reject": "end_stage"}
     pick = (
         [step("pick", "owner", skip_if=SKIP)]

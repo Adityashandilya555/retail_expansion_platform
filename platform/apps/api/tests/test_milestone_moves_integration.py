@@ -33,6 +33,7 @@ AUTH = (
 LEGAL1 = {"department": "legal", "level": 1, "or_above": True}
 LEVELS = [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Sup"}]
 ME = {"initiator": True}
+NO_LOI = {"reason": "No LOI"}
 
 
 def draft(milestone: bool | str, design: bool = True, if_not_met: Any = None) -> dict[str, Any]:
@@ -112,7 +113,7 @@ def lone(rest: httpx.Client) -> Iterator[SimpleNamespace]:
 def strict(rest: httpx.Client) -> Iterator[SimpleNamespace]:
     """v1's Fit-out waits for Legal's Register; v2's for the signed LOI, and v2 rejects the case
     when Legal ends without it (issue 546)."""
-    yield from releases(rest, draft("register"), draft(True, if_not_met={"reason": "No LOI"}))
+    yield from releases(rest, draft("register"), draft(True, if_not_met=NO_LOI))
 
 
 def releases(rest: httpx.Client, *drafts: dict[str, Any]) -> Iterator[SimpleNamespace]:
@@ -301,3 +302,24 @@ def test_a_case_moved_after_its_loi_failed_does_what_the_new_release_says(
     params = {"processInstanceId": main, "variableName": "case_status"}
     [status] = strict.rest.get("/history/variable-instance", params=params).json()
     assert status["value"] == "rejected:fitout"
+
+
+@pytest.mark.parametrize("if_not_met", [None, "wait"])
+def test_a_case_waiting_at_a_gate_follows_what_the_new_release_changed_in_it(
+    rest: httpx.Client, if_not_met: str | None
+) -> None:
+    """Issue 546: the step both releases wait for failed. v1 waits for its end (and Design), or
+    for someone; v2 rejects the case, without anything else happening to it."""
+    made = releases(rest, draft(True, if_not_met=if_not_met), draft(True, if_not_met=NO_LOI))
+    w = next(made)
+    try:
+        key, main = start(w, ("sign_loi", {"sign_loi_outcome": "hold"}), ("register", {}))
+        assert eventually(lambda: open_keys(rest, key), lambda k: k == ["design_task"])
+        move(w, key)
+        assert open_gates(w, key, main) == []  # it waits at the gate already
+        assert eventually(lambda: open_keys(rest, key), lambda k: not k) == []
+        params = {"processInstanceId": main, "variableName": "case_status"}
+        [status] = rest.get("/history/variable-instance", params=params).json()
+        assert status["value"] == "rejected:fitout"
+    finally:
+        next(made, None)

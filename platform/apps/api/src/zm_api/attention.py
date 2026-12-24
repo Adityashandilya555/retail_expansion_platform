@@ -158,8 +158,8 @@ async def waiting_items(ctx: ClientContext, instance_id: str | None = None) -> l
         query["processInstanceIds"] = [instance_id]
     found = await ctx.operaton.find_instances(query)
     names = {f"m_{s['key']}" for g in gates.values() for s in g.values()}  # whether it has started
-    names |= {n for g in gates.values() for s in g.values() for a in s["after"]
-              for n in trigger_marks(a)}  # fmt: skip
+    names |= {n for (v, _), g in gates.items() for s in g.values() for a in s["after"]
+              for n in trigger_marks(a, workflows[v].get("schema_version"))}  # fmt: skip
     held: dict[str, dict[str, Any]] = {}
     since: dict[str, datetime] = {}
     for v in await ctx.operaton.history_variables([str(i["id"]) for i in found], sorted(names)):

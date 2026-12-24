@@ -37,13 +37,14 @@ from zm_compiler.compile import (
     connector_error,
     connector_topic,
     milestone_flag,
+    step_ref,
 )
 from zm_schema import approvals as policy
 from zm_schema import flat_stages
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.conditions import engine_value
 from zm_schema.connectors import input_fields
-from zm_schema.models import StepRef, after_step, after_words
+from zm_schema.models import after_step, after_words
 from zm_schema.paths import Run
 from zm_schema.reach import trigger_id
 from zm_schema.semantics import BROADCAST_PREFIX, broadcast_message
@@ -439,7 +440,7 @@ class _Case:
         }
         """The events some wait step of the simulated flow takes (its sub-flows' included)."""
         self.pending = [
-            (st["key"], StepRef.model_validate(a))
+            (st["key"], step_ref(a, workflow.get("schema_version")))
             for st in own["stages"]
             for a in st.get("after") or []
             if after_step(a)

@@ -47,9 +47,9 @@ from zm_api.auth import Membership
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
 from zm_api.errors import ApiError, Conflict, FormInvalid, NotFound, UnprocessableContent
 from zm_api.releases import ReleaseRow
-from zm_compiler.compile import GATE_TURN, milestone_flag
+from zm_compiler.compile import GATE_TURN, milestone_flag, step_ref
 from zm_schema.conditions import rows_vars
-from zm_schema.models import StepRef, after_keys, after_step, gated
+from zm_schema.models import after_keys, after_step, gated
 from zm_schema.uniques import Rule, fingerprint, rules_for
 
 _log = logging.getLogger(__name__)
@@ -317,7 +317,7 @@ def done_marks(workflow: Mapping[str, Any], flow_key: str, done: Collection[str]
     for e in (e for s in stages if gated(s) for e in s["after"]):
         out[GATE_TURN] = 0  # as the process's start sets it (issue 546)
         if after_step(e) and e["stage"] in done:
-            out[milestone_flag(StepRef.model_validate(e))] = "true"
+            out[milestone_flag(step_ref(e, workflow.get("schema_version")))] = "true"
     return out
 
 

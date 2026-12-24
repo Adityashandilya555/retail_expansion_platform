@@ -495,7 +495,7 @@ def test_a_stage_whose_trigger_failed_is_listed_and_started_by_hand(
     ("marks", "version"),
     [
         ({"m_a": "in progress"}, 9),  # it can still be met
-        ({"m_a": "done", "zm_ms_sign": "true"}, 9),  # met
+        ({"m_a": "done", "zm_ok_sign": "true"}, 9),  # met
         ({"m_a": "done", "m_b": "done"}, 9),  # b is over: the instance is at another gate
         ({}, 8),  # a release from before issue 546 starts by itself
     ],

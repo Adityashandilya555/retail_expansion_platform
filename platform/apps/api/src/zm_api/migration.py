@@ -70,10 +70,16 @@ from zm_api.drafts import OwnedClient
 from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonClient, OperatonError
 from zm_api.releases import ReleaseRow
-from zm_compiler.compile import GATE_TURN, milestone_flag, trigger_marks, trigger_state
+from zm_compiler.compile import (
+    GATE_TURN,
+    milestone_flag,
+    step_ref,
+    trigger_marks,
+    trigger_state,
+)
 from zm_schema import approvals as policy
 from zm_schema.blocks import blocks_in, is_block, steps_in, tasks_in
-from zm_schema.models import StepRef, after_key, after_step
+from zm_schema.models import StepRef, after_key, after_needs, after_step
 from zm_schema.models import gated as gated_stage
 from zm_schema.rules import var as rule_var
 
@@ -248,14 +254,14 @@ async def passed(
     operaton: OperatonClient,
     code: str,
     main_key: str,
-    refs: Iterable[Mapping[str, Any]],
+    refs: Iterable[StepRef | Mapping[str, Any]],
     loops: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """The milestone marks (#409) a case already earned on a release without them: its step
     completed, nothing of it is open (neither the step, sent back, nor its approval chain), and,
     when the milestone names one, with that outcome. A skipped step, or one its chain rejected,
-    earns none: the gate then waits for the step's stage to end, as #409's does. A step in a
-    for-each (`loops`: its block's key) earns it once every item has done it."""
+    earns none: the gate then waits for the step's stage to end, as #409's does. In a for-each
+    (`loops`: its block's key), a mark of success takes every item, one of `ended` any."""
     refs = [StepRef.model_validate(r) for r in refs]
     if not refs:
         return {}
@@ -278,7 +284,12 @@ async def passed(
             if not done or any(not a.get("endTime") for a in mine):
                 continue
             block = (loops or {}).get(ref.step)
-            if block is not None and not await _every_item(operaton, run["id"], block, mine, ref):
+            each = ref.needs != "ended"
+            if (
+                block is not None
+                and each
+                and not await _every_item(operaton, run["id"], block, mine, ref)
+            ):
                 continue
             # each approval of its chain that ran: its last answer (the one its gateway read)
             chain = sorted({str(a["activityId"]) for a in mine} - {ref.step})
@@ -288,13 +299,19 @@ async def passed(
             said: dict[str, set[Any]] = {}  # one answer, but for an item's in a for-each
             for v in await operaton.history_variables([run["id"]], names) if names else []:
                 said.setdefault(str(v.get("name")), set()).add(v.get("value"))
-            if any(said.get(f"{x}_outcome") != {"approve"} for x in chain):
+            if not all(_said(said, x, "approve", each) for x in chain):
                 continue  # rejected (or the case's chain ended otherwise): as #409's marker
-            if ref.outcome is not None and said.get(f"{ref.step}_outcome") != {ref.outcome}:
+            if ref.outcome is not None and not _said(said, ref.step, ref.outcome, each):
                 continue
             out[milestone_flag(ref)] = "true"
             break
     return out
+
+
+def _said(said: Mapping[str, set[Any]], step: str, want: str, each: bool) -> bool:
+    """Whether a step's answer was `want`: in every item of a for-each, or in one."""
+    found = said.get(f"{step}_outcome", set())
+    return found == {want} if each else want in found
 
 
 async def _every_item(
@@ -311,14 +328,24 @@ async def _every_item(
 
 
 def new_triggers(old: ReleaseRow, new: ReleaseRow, flow_key: str) -> dict[str, list[Any]]:
-    """`gated` in `new`, with what a case from `old` may lack: a stage's gate, or the mark of a
-    step no stage waited for before."""
-    was = gated(old.workflow, flow_key)
-    known = {n for after in was.values() for e in after for n in trigger_marks(e)[2:]}
+    """`gated` in `new`, where `old` has no such gate or one that opens on something else: a case
+    may lack the gate, or a step's mark, or wait at it for what the move just decided."""
+    was, now = _conditions(old.workflow, flow_key), _conditions(new.workflow, flow_key)
+    return {k: a for k, a in gated(new.workflow, flow_key).items() if was.get(k) != now[k]}
+
+
+def _conditions(workflow: Mapping[str, Any], flow_key: str) -> dict[str, tuple[Any, Any]]:
+    """Per gated stage, what its gate's condition is made of: each trigger with what it needs, and
+    what a failed one does."""
+    flow = next((f for f in workflow.get("flows", []) if f.get("key") == flow_key), {})
+    version = workflow.get("schema_version")
     return {
-        k: after
-        for k, after in gated(new.workflow, flow_key).items()
-        if k not in was or any(set(trigger_marks(e)[2:]) - known for e in after)
+        s["key"]: (
+            {(*trigger_marks(e, version), after_needs(e, version)) for e in s["after"]},
+            s.get("if_not_met") or "wait",
+        )
+        for s in flow.get("stages", [])
+        if gated_stage(s)
     }
 
 
@@ -333,7 +360,8 @@ class Gates:
     waiting: dict[str, list[Any]]
     """Per stage, the `after` entries it still waits for."""
     failed: dict[str, list[Any]] = field(default_factory=dict)
-    """Per stage, the entries that can't be met any more (issue 546): its `if_not_met` decides."""
+    """Per stage, the entries that can't be met any more (issue 546): its `if_not_met` decides.
+    Also of a gate the case waits at already, whose condition the new release changed."""
 
 
 async def gates(
@@ -350,25 +378,25 @@ async def gates(
     after = new_triggers(old, new, flow_key)
     if not after:
         return Gates([], {}, {})
+    version = new.workflow.get("schema_version")
     read = {*(f"m_{k}" for k in after), *(n for a in after.values() for e in a
-                                          for n in trigger_marks(e))}  # fmt: skip
+                                          for n in trigger_marks(e, version))}  # fmt: skip
     held: dict[str, Any] = {k: await operaton.variable(main, k) for k in sorted(read)}
     marks = {k: held[f"m_{k}"] for k in after}
     stages = to_open(old.workflow, new.workflow, flow_key, tree, marks)
     refs = [
-        e
+        step_ref(e, version)
         for k in after
         if marks[k] is None
         for e in after[k]
-        if after_step(e) and held[trigger_marks(e)[2]] is None
+        if after_step(e) and held[trigger_marks(e, version)[2]] is None
     ]
     flags = await passed(
         operaton, code, new.process_keys.get(flow_key, ""), refs, loops(new.workflow)
     )
     held |= flags
-    version = new.workflow.get("schema_version")
     found: dict[str, dict[str, list[Any]]] = {"open": {}, "failed": {}, "met": {}}
-    for k in stages:
+    for k in (k for k in after if marks[k] is None):
         for e in after[k]:
             found[trigger_state(e, held, version)].setdefault(k, []).append(e)
     waiting = {k: found["open"].get(k, []) for k in stages}
@@ -403,7 +431,7 @@ def gate_notes(workflow: Mapping[str, Any], flow_key: str, found: Gates) -> list
         return said + (f" ({e['outcome']})" if e.get("outcome") else "")
 
     out = []
-    for k in found.stages:
+    for k in dict.fromkeys([*found.stages, *found.failed]):
         name = stages.get(k, {}).get("name", k)
         how = stages.get(k, {}).get("if_not_met")
         waiting = [words(e) for e in found.waiting.get(k, [])]
