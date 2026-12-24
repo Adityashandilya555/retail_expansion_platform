@@ -601,6 +601,7 @@
               "open",
               "closing",
               "completed",
+              "rejected",
               "closed",
               "withdrawn"
             ],
@@ -1816,6 +1817,7 @@
               "open",
               "closing",
               "completed",
+              "rejected",
               "closed",
               "withdrawn"
             ],
@@ -2099,6 +2101,7 @@
               "open",
               "closing",
               "completed",
+              "rejected",
               "closed",
               "withdrawn"
             ],
@@ -5391,7 +5394,7 @@
             "title": "From Name"
           },
           "kind": {
-            "description": "`stage_closed`: the case was closed in the stage, or the close cut it short.",
+            "description": "`stage_closed`: the case was closed in the stage, or the close cut it short. `rejected`\n(issue 552): `task_name` rejected the case; `label` the reason picked, `reason` the comment.",
             "enum": [
               "created",
               "stage_started",
@@ -5404,6 +5407,7 @@
               "repaired",
               "corrected",
               "sla_breach",
+              "rejected",
               "withdrawn",
               "closed",
               "flow_changed",
@@ -7297,6 +7301,7 @@
               "open",
               "closing",
               "completed",
+              "rejected",
               "closed",
               "withdrawn"
             ],
@@ -18328,6 +18333,7 @@
                     "open",
                     "closing",
                     "completed",
+                    "rejected",
                     "closed",
                     "withdrawn"
                   ],

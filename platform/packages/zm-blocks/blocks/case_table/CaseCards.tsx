@@ -20,7 +20,7 @@ function CaseCard({ c, flow, subtitleFields, details }: { c: CaseRow; flow: Flow
   // value, as the API picks it. Another field that happens to read the same (a city) stays
   const titled = flow.start_fields.find((f) => f.type === "text" && c.fields[f.key])?.key;
   const lines = details.filter((d) => d.key !== titled);
-  const at = currentStage(c.stages);
+  const at = currentStage(c);
   const n = flow.stages.findIndex((s) => s.key === at?.key) + 1;
   return (
     <Paper component="article" withBorder p="md" aria-label={`${c.code} ${c.title}`}>

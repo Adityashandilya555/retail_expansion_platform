@@ -283,6 +283,12 @@ def test_reopen_restarts_at_the_stage_with_the_parallel_branches() -> None:
     assert earlier.starts == ["legal"]
 
 
+def test_a_rejected_case_reopens_as_a_closed_one_does() -> None:
+    """Issue 552: an approval's reject closed the case before, and a closed case can be reopened."""
+    found = plan(Engine(status="rejected:legal", history=CLOSED), "reopen", "legal")
+    assert found.starts == ["legal", "finance"]
+
+
 def test_reopen_guards() -> None:
     with pytest.raises(Conflict):
         plan(Engine(status="open"), "reopen", "legal")

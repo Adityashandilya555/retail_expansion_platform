@@ -743,6 +743,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
                 }
             ],
             "allow_reject": False,
+            "on_reject": "close_case",
             "allow_self": False,
         },
     ),
@@ -2380,11 +2381,31 @@ def test_set_approval_chain_takes_send_back_choices_and_reject_reasons() -> None
         doc, tools.ApprovalChain.model_validate({**args, "send_back_to": ["fc_send", "fc_actuals"]})
     )
     assert several[0]["value"]["send_back_to"] == ["fc_send", "fc_actuals"]
-    assert "on_reject" not in several[0]["value"]  # close_case: the default, left out
+    assert several[0]["value"]["on_reject"] == "close_case"  # written: left out, it rejects
+
+
+def test_set_outcomes_takes_a_button_that_rejects_the_case(held: SimpleNamespace) -> None:
+    """Issue 552: `@reject` with its reasons; a button without any stores no empty list."""
+    title = {"id": "title", "label": "Title not clear"}
+    failed = {"id": "failed", "label": "Failed", "to": "@reject", "comment_required": True}
+    clear = {"id": "clear", "label": "Clear", "to": None, "comment_required": False}
+    args = {"task_id": "bd_review_draft", "outcomes": [clear, failed | {"reject_reasons": [title]}]}
+    assert call(held, "set_outcomes", sent("set_outcomes", args))["ok"]
+    [task] = [
+        t
+        for s in held.doc["flows"][0]["stages"]
+        for t in s["tasks"]
+        if t.get("id") == "bd_review_draft"
+    ]
+    assert task["outcomes"][1]["reject_reasons"] == [title]
+    assert "reject_reasons" not in task["outcomes"][0]
+    long = failed | {"reject_reasons": [{"id": "title", "label": "x" * 201}]}
+    args = {"task_id": "bd_review_draft", "outcomes": [clear, long]}
+    assert not call(held, "set_outcomes", sent("set_outcomes", args))["ok"]
 
 
 def test_set_approval_chain_says_what_a_reject_does() -> None:
-    """Issue 216: end_stage as it is, a task id as a rework loop `{to}`."""
+    """Issue 216: end_stage (and issue 552's ends) as it is, a task id as a rework loop `{to}`."""
     doc = matrix_retail()
     args = {
         "draft_sha256": "x",
@@ -2394,7 +2415,11 @@ def test_set_approval_chain_says_what_a_reject_does() -> None:
         "allow_reject": True,
         "reject_reasons": [],
     }
-    for on_reject, stored in (("end_stage", "end_stage"), ("fc_send", {"to": "fc_send"})):
+    for on_reject, stored in (
+        ("reject_case", "reject_case"),
+        ("end_stage", "end_stage"),
+        ("fc_send", {"to": "fc_send"}),
+    ):
         a = tools.ApprovalChain.model_validate({**args, "on_reject": on_reject})
         assert tools.set_approval_chain(doc, a)[0]["value"]["on_reject"] == stored
 
@@ -5446,6 +5471,7 @@ def test_add_flow_brings_its_pages_and_one_undo_takes_them_all(held: SimpleNames
                             {"kind": "open_cases", "label": "Active"},
                             {"kind": "awaiting_me"},
                             {"kind": "done", "label": "Completed"},
+                            {"kind": "rejected", "label": "Rejected"},
                             {"kind": "closed", "label": "Closed"},
                         ],
                         "view": "cards",

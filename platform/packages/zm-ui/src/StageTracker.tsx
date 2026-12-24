@@ -14,7 +14,7 @@ const LOOK: Record<StageState, { icon: LucideIcon; color?: string; variant: "fil
   queued: { icon: Circle, color: TONE_COLORS.neutral, variant: "light" },
   closed: { icon: X, color: TONE_COLORS.error, variant: "filled" },
   skipped: { icon: SkipForward, color: TONE_COLORS.neutral, variant: "light" }, // a repair or its run_if skipped it
-  rejected: { icon: Ban, color: TONE_COLORS.warning, variant: "light" }, // an approval ended only this stage (issue 216)
+  rejected: { icon: Ban, color: TONE_COLORS.error, variant: "filled" }, // it ended only this stage (issue 216) or the whole case (issue 552)
 };
 
 /** A stage's own icon before its name, in the text's colour (S3-40). */

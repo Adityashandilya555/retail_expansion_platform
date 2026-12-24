@@ -97,6 +97,18 @@ def test_closed_in_legal_from_variables() -> None:
     assert cases.case_status(variables) == "closed"
 
 
+@pytest.mark.parametrize("status", ["rejected:legal", "rejecting:legal"])
+def test_a_rejected_case_reads_rejected_in_the_stage_that_did_it(status: str) -> None:
+    """Issue 552: as a close, but the case and that stage say rejected; closing while its cleanup
+    runs."""
+    done = {"m_bd_qualification": "done", "m_bd_loi": "done", "m_legal": "done"}
+    variables = {"case_status": status, **done}
+    found = states(cases.stage_states(STAGES, variables))
+    assert found["bd_loi"] == "done" and found["legal"] == "rejected"
+    assert found["design"] == found["closure"] == "queued"
+    assert cases.case_status(variables) == ("closing" if "ing:" in status else "rejected")
+
+
 def test_a_withdrawn_case_closes_the_stages_it_never_reached() -> None:
     """Issue 220: the stages after a withdraw won't run, so they read closed, not queued."""
     variables = {"case_status": "withdrawn", "m_bd_qualification": "done", "m_bd_loi": "done"}
@@ -1330,6 +1342,23 @@ def test_a_breach_shows_in_the_activity() -> None:
     assert (
         found[1].task_name == "Cash accounting entry: Management L1 approval" or found[1].task_name
     )
+    # issue 552: it rejected the case only if that cut its stage short there and then; else,
+    # whatever the release says now, it ended the stage alone or sent it back
+    chain = [{"approver": {"department": "management", "level": 1}}]
+    fin["approval"] |= {"chain": chain, "on_reject": "reject_case"}
+    assert [e.kind for e in asyncio.run(cases.breach_events(ctx, doc, flow, activities))] == [
+        "sla_breach"
+    ] * 2
+
+    def cut(at: str) -> list[cases.Event]:
+        gone = {"canceled": True, "endTime": f"2026-12-05T{at}+0000"}
+        return asyncio.run(cases.breach_events(ctx, doc, flow, [activities[1] | gone]))
+
+    assert [e.kind for e in cut("15:00:00.000")] == ["sla_breach"]  # another lane did, later
+    last = cut("11:00:00.040")[-1]
+    assert (last.kind, last.task, last.stage) == (
+        "rejected", "fin_ca_entry__appr_management_L1", "finance",
+    )  # fmt: skip
     # no on_breach anywhere: no history is read
     asked.clear()
     plain = matrix_retail()

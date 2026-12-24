@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from zm_schema.approvals import REJECT_CASE_FROM
 from zm_schema.models import UniqueRule
 
 UNIQUE_TYPES = {
@@ -51,10 +52,13 @@ class Rule:
 def rules_of(workflow: Mapping[str, Any]) -> list[Rule]:
     """Every rule of a release's workflow, by id."""
     labels = workflow.get("fields", {})
+    # a release is never upgraded: before v8 (issue 552) a rejected case was a closed one
+    old = workflow.get("schema_version", 1) < REJECT_CASE_FROM
     out = []
     for flow in workflow.get("flows", []):
         for raw in flow.get("unique") or []:
             r = UniqueRule.model_validate(raw)
+            counts = {*r.counts, "rejected"} if old and "closed" in r.counts else r.counts
             names = [str((labels.get(f) or {}).get("label") or f) for f in r.fields]
             out.append(
                 Rule(
@@ -63,7 +67,7 @@ def rules_of(workflow: Mapping[str, Any]) -> list[Rule]:
                     flows=(flow["key"], *r.across),
                     label=r.label or " + ".join(names),
                     fields=tuple(r.fields),
-                    counts=frozenset(r.counts),
+                    counts=frozenset(counts),
                     match=r.match,
                     on_clash=r.on_clash,
                 )
