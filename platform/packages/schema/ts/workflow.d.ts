@@ -914,6 +914,12 @@ export interface Approval {
    */
   allow_self?: boolean;
   /**
+   * Issue 503: when everyone who could take an approval step did the work themselves or decided
+   * another step of it: a role or a level gets the step too, or `allow_with_reason` lets whoever did
+   * the work decide with a written reason. Null: it waits for a client admin.
+   */
+  if_all_barred?: "allow_with_reason" | RoleApprover | DeptLevel | null;
+  /**
    * Where Send back goes: a task of the stage (default: the approved task itself), or several
    * (#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`).
    */

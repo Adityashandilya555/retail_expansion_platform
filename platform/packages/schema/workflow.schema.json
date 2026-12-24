@@ -124,6 +124,25 @@
           "description": "Whoever submitted the task may approve it too (#217); off: separation of duties.",
           "type": "boolean"
         },
+        "if_all_barred": {
+          "anyOf": [
+            {
+              "const": "allow_with_reason",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/RoleApprover"
+            },
+            {
+              "$ref": "#/$defs/DeptLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Issue 503: when everyone who could take an approval step did the work themselves or decided\nanother step of it: a role or a level gets the step too, or `allow_with_reason` lets whoever did\nthe work decide with a written reason. Null: it waits for a client admin."
+        },
         "send_back_to": {
           "anyOf": [
             {

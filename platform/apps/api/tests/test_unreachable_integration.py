@@ -22,7 +22,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import unreachable, users
+from zm_api import barred, tasks, unreachable, users
 from zm_api.main import create_app
 from zm_api.publish import publish
 from zm_api.releases import cache_clear
@@ -425,3 +425,111 @@ def test_non_admins_get_403(world: World) -> None:
     # a client's token is no owner's
     path = f"/owner/clients/{world.client_id}/attention/unreachable"
     assert world.http.get(path, headers=world.auth("admin")).status_code in (401, 403)
+
+
+# --- issue 503: the only Legal L3 person files the licences, so nobody may approve them ----------
+
+
+def _publish(world: World, if_all_barred: Any) -> None:
+    doc = workflow()
+    filing = doc["flows"][0]["stages"][0]["tasks"][0]["lanes"][1][0]
+    if if_all_barred is not None:
+        filing["approval"]["if_all_barred"] = if_all_barred
+
+    async def go() -> None:
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slug)
+            vault_sql("pilot", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+            await publish(ctx, stack.registry.engine(), None)
+
+    asyncio.run(go())
+    cache_clear()
+
+
+def _filed_by_gia(world: World) -> tuple[str, str, dict[str, Any]]:
+    """A new case, its open approval's id, and the approval as Gia sees it."""
+    code = world.start()
+    _submit(world, "gia", world.task("gia", "zm:un_file", code)["id"], {"fssai_no": "FS-1"})
+    task_id = world.task("gia", APPROVAL, code)["id"]
+    return code, task_id, _open(world, "gia", task_id)
+
+
+def _open(world: World, who: str, task_id: str) -> dict[str, Any]:
+    response = world.http.get(f"/app/tasks/{task_id}", headers=world.auth(who))
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _submit(
+    world: World, who: str, task_id: str, values: dict[str, Any], status: int = 200, **more: Any
+) -> dict[str, Any]:
+    response = world.http.post(
+        f"/app/tasks/{task_id}/submit",
+        json={"values": values, **more},
+        headers={**world.auth(who), "Idempotency-Key": str(uuid.uuid4())},
+    )
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+def _fall_back(world: World) -> int:
+    async def go() -> int:
+        async with Stack() as stack:
+            return (await barred.fall_back(await stack.ctx(world.slug)))["fell_back"]
+
+    return asyncio.run(go())
+
+
+def test_with_no_fallback_the_client_admin_sees_who_is_barred(world: World) -> None:
+    both = [{"department": d, "level": n, "scope": "own"} for d, n in (("legal", 3), ("budget", 1))]
+    world.patch("gia", memberships=both)
+    _, task_id, seen = _filed_by_gia(world)
+    assert seen["editable"] is False and seen["read_only_reason"].startswith(barred.WHY)
+    assert _fall_back(world) == 0
+    cause = world.cause("barred:legal__L3")
+    assert cause is not None and cause["label"].startswith(LEGAL_L3)
+    assert (cause["kind"], cause["department"], cause["level"]) == ("barred", "legal", 3)
+    assert [s["task_id"] for s in cause["steps"]] == [task_id]
+    refused = world.act("give", task_ids=[task_id], user_id=world.ids["gia"], reason="x").json()
+    assert refused["done"] == [] and "someone else must approve" in refused["refused"][0]["reason"]
+    given = world.act("give", task_ids=[task_id], user_id=world.ids["dana"], reason="Gia filed it")
+    assert given.json() == {"done": [task_id], "refused": []}
+    assert world.cause("barred:legal__L3") is None
+    _submit(world, "dana", task_id, {}, outcome="approve")
+
+
+def test_the_approval_of_the_only_supervisors_own_work_goes_to_the_fallback(world: World) -> None:
+    """The acceptance criterion, on the engine."""
+    _publish(world, {"department": "design", "level": 1})
+    code, task_id, seen = _filed_by_gia(world)
+    assert seen["read_only_reason"] == f"{barred.WHY}. It goes to Design · L1 within a minute"
+    assert _fall_back(world) == 1 and _fall_back(world) == 0
+    assert candidates(task_id) == (["design__L1", "legal__L3"], [])
+    assert world.cause("barred:legal__L3") is None
+    moved = world.reassigned(code)[-1]
+    assert (moved["to_name"], moved["reason"]) == ("Design · L1", barred.WHY)
+    assert _open(world, "gia", task_id)["read_only_reason"] == tasks.SELF_APPROVAL
+    assert world.task("dana", APPROVAL, code)["id"] == task_id
+    _submit(world, "dana", task_id, {}, outcome="approve")
+    assert engine_client("pilot").get(f"task/{task_id}").status_code == 404  # done
+
+
+def test_allowed_with_a_reason_only_while_nobody_else_can(world: World) -> None:
+    _publish(world, "allow_with_reason")
+    code, task_id, seen = _filed_by_gia(world)
+    assert seen["editable"] is True and seen["read_only_reason"] is None
+    comment = f"{APPROVAL.removeprefix('zm:')}_comment"
+    assert comment in seen["form"]["schema"]["required"]
+    assert world.cause("barred:legal__L3") is None
+    refused = _submit(world, "gia", task_id, {}, 422, outcome="approve")
+    assert [e["path"] for e in refused["errors"]] == [f"/{comment}"]
+    held = (("design", 1), ("legal", 3))
+    design, legal = ({"department": d, "level": n, "scope": "own"} for d, n in held)
+    world.patch("dana", memberships=[design, legal])  # someone else can now
+    assert _open(world, "gia", task_id)["read_only_reason"] == tasks.SELF_APPROVAL
+    _submit(world, "gia", task_id, {}, 403, outcome="approve", comment="Only me here")
+    world.patch("dana", memberships=[design])
+    _submit(world, "gia", task_id, {}, outcome="approve", comment="Only me here")
+    page = world.http.get(f"/app/cases/{code}", headers=world.auth("gia")).json()
+    [decided] = [d for d in page["history"] if d["task"] == APPROVAL.removeprefix("zm:")]
+    assert (decided["by_name"], decided["comment"]) == ("Gia", "Only me here")

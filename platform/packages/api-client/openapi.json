@@ -14871,15 +14871,17 @@
             "title": "Department"
           },
           "key": {
-            "description": "`group:<groups>`, `candidate:<people>`, `assignee:<person>` or `none`.",
+            "description": "`group:<groups>`, `candidate:<people>`, `assignee:<person>`, `barred:<groups or person>` or\n`none`.",
             "title": "Key",
             "type": "string"
           },
           "kind": {
+            "description": "`barred` (issue 503): an approval everyone who could take it did the work of, or has decided\npart of.",
             "enum": [
               "group",
               "candidate",
               "assignee",
+              "barred",
               "none"
             ],
             "title": "Kind",

@@ -2,8 +2,9 @@
 
 A step is out of reach when it is unassigned and offered only to groups no active person holds and
 to people who aren't active (a level nobody holds, everyone in it deactivated, a role without a
-holder, a department retired without a move, a named candidate who left), or when it is assigned to
-someone deactivated. Held groups are read from our database as `users.sync_user` mirrors them, so
+holder, a department retired without a move, a named candidate who left), when it is assigned to
+someone deactivated, or when it is an approval everyone who could take it is barred from (issue
+503, `zm_api.barred`). Held groups are read from our database as `users.sync_user` mirrors them, so
 the engine is asked only for the unassigned steps, those of them a held group reaches, the
 identity links of the rest, and the steps of deactivated people.
 
@@ -25,7 +26,7 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import escalate, notifications, org_moves, reassign, releases, tasks, users
+from zm_api import barred, escalate, notifications, org_moves, reassign, releases, tasks, users
 from zm_api.context import ClientContext
 from zm_api.errors import FieldError, UnprocessableContent
 from zm_api.operaton import Json
@@ -53,10 +54,13 @@ class UnreachableCause(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True)
 
     key: str
-    """`group:<groups>`, `candidate:<people>`, `assignee:<person>` or `none`."""
+    """`group:<groups>`, `candidate:<people>`, `assignee:<person>`, `barred:<groups or person>` or
+    `none`."""
     label: str
     """In words: "Audit · L1", "Role: Store manager", "Asha, who has left"."""
-    kind: Literal["group", "candidate", "assignee", "none"]
+    kind: Literal["group", "candidate", "assignee", "barred", "none"]
+    """`barred` (issue 503): an approval everyone who could take it did the work of, or has decided
+    part of."""
     department: str | None = None
     """Fix in People: the department and level to give someone; null for any other cause."""
     level: int | None = None
@@ -140,6 +144,12 @@ async def _out_of_reach(ctx: ClientContext) -> list[_Out]:
 async def _found(ctx: ClientContext) -> tuple[list[UnreachableCause], dict[str, tuple[_Out, Any]]]:
     """The causes, the longest wait first, and each listed step's (`_Out`, case) by task id."""
     out = await _out_of_reach(ctx)
+    listed_already = {o.task["id"] for o in out}
+    out += [
+        _Out(s.task, s.cause, ())
+        for s in await barred.stuck(ctx)
+        if s.task["id"] not in listed_already
+    ]
     if not out:
         return [], {}
     by_id = {o.task["id"]: o for o in out}
@@ -147,7 +157,7 @@ async def _found(ctx: ClientContext) -> tuple[list[UnreachableCause], dict[str, 
     people = {
         u
         for o in out
-        if o.key.startswith(("candidate:", "assignee:"))
+        if o.key.startswith(("candidate:", "assignee:", "barred:"))
         for p in o.key.partition(":")[2].split(",")
         if (u := tasks._person_uuid(p)) is not None
     }
@@ -162,8 +172,11 @@ async def _found(ctx: ClientContext) -> tuple[list[UnreachableCause], dict[str, 
         workflow = workflows[rows[0][1].release_version]
         kind, _, rest = key.partition(":")
         department = level = None
-        if kind == "group":
+        if kind == "barred" and rest.split(",")[0] in names:  # issue 503: it names people
+            label = f"{', '.join(names.get(p, 'someone') for p in rest.split(','))} {BARRED}"
+        elif kind in ("group", "barred"):
             label = " or ".join(escalate.group_label(workflow, g) for g in rest.split(","))
+            label += f" {BARRED}" if kind == "barred" else ""
             first = escalate.LEVEL_GROUP.fullmatch(rest.split(",")[0].partition("__r_")[0])
             if first:
                 department, level = first["department"], int(first["level"])
@@ -191,7 +204,7 @@ async def _found(ctx: ClientContext) -> tuple[list[UnreachableCause], dict[str, 
             UnreachableCause(
                 key=key,
                 label=label,
-                kind=kind if kind in ("group", "candidate", "assignee") else "none",
+                kind=kind if kind in ("group", "candidate", "assignee", "barred") else "none",
                 department=department,
                 level=level,
                 sites=len({s.case_code for s in steps}),
@@ -201,6 +214,9 @@ async def _found(ctx: ClientContext) -> tuple[list[UnreachableCause], dict[str, 
         )
     listed = {item.id: (by_id[item.id], case) for item, case, _ in found}
     return sorted(causes, key=lambda c: c.since), listed
+
+
+BARRED = "(did the work or has decided part of it)"
 
 
 async def causes(ctx: ClientContext) -> list[UnreachableCause]:

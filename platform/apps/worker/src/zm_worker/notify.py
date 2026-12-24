@@ -873,7 +873,9 @@ async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple
         for uid, email in await reminders.recipients_for(ctx, target):
             found.setdefault(uid, email)
 
-    if event["kind"] == "escalated":
+    # a step that fell back tells only whom it went to, as an escalation does (issue 503)
+    given = event["kind"] == "escalated" or bool(payload.get("group"))
+    if given:
         if payload.get("user"):
             await add({"user": payload["user"]})
         elif payload.get("group") and (target := reminders.group_target(payload["group"])):
@@ -884,7 +886,7 @@ async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple
     elif named := payload.get("users") or [payload.get("user") or payload.get("assignee")]:
         for user in filter(None, named):
             await add({"user": user})
-    if not found and event["task_id"] and event["kind"] not in ("escalated", *MOVES):
+    if not found and event["task_id"] and not given and event["kind"] not in MOVES:
         try:  # a task still open: its assignee, else its candidates
             task = await ctx.operaton.get_task(event["task_id"])
             for uid, email in await reminders.people(ctx, task):

@@ -1362,6 +1362,11 @@ class ApprovalChain(_Edit):
     this stage, as rejected: later stages decide with their run_if, so a vendor rejected at KYC
     doesn't stop the site work) or a task id of the same stage (sends it back there to rework).
     Needs allow_reject unless `reject_case` or `close_case`."""
+    if_all_barred: dict[str, Any] | Literal["allow_with_reason"] | None = None
+    """Nobody approves work they submitted, nor two steps of one chain. When that leaves nobody
+    (the level's only person did the work): `{"department", "level"}` or `{"role": <org role key>}`
+    gets the step too, `allow_with_reason` lets whoever did the work approve with a written reason.
+    Null: it waits until a client admin gives it to someone."""
 
 
 class SlaIn(_Edit):
@@ -2256,7 +2261,10 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
         approval = t.get("approval", {})
         for part, phrase in (
             (t["performer"], f"task {t['id']} (performer)"),
-            (approval.get("chain"), f"approval chain of {t['id']}"),
+            (
+                [approval.get("chain"), approval.get("if_all_barred")],
+                f"approval chain of {t['id']}",
+            ),
             ([t.get("sla"), approval.get("sla")], f"escalation of {t['id']}"),
             (t.get("skip_if"), f"skip rule of {t['id']}"),
             (t.get("route"), f"route of {t['id']}"),
@@ -3862,7 +3870,8 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
     at, task = _task(doc, a.task_id)
     if a.chain:
         old = task.get("approval") or {}
-        value = a.model_dump(exclude={"task_id", "send_back_to", "reject_reasons", "on_reject"})
+        rest = {"task_id", "send_back_to", "reject_reasons", "on_reject", "if_all_barred"}
+        value = a.model_dump(exclude=rest)
         value["chain"] = [_chain_step(c) for c in a.chain]
         # written always: a draft still at schema v2 migrates at publish, and a missing key would
         # become `allow_self: true` there (#217); only the owner turns separation of duties off
@@ -3875,6 +3884,8 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
             value["sla"] = sla  # replacing the chain keeps its SLA (#219)
         if sets := task.get("approval", {}).get("sets_status"):
             value["sets_status"] = sets  # and the statuses it sets (#231)
+        if a.if_all_barred is not None:  # issue 503
+            value["if_all_barred"] = a.if_all_barred
         if a.reject_reasons:
             value["reject_reasons"] = _reasons(a.reject_reasons)
         # written always, as `allow_self`: left out, it means `close_case` before schema v8

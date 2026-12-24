@@ -994,6 +994,10 @@ class Approval(_Model):
     """Approvers in order; each can approve, reject (if allowed) or send back."""
     allow_self: bool = False
     """Whoever submitted the task may approve it too (#217); off: separation of duties."""
+    if_all_barred: Literal["allow_with_reason"] | RoleApprover | DeptLevel | None = None
+    """Issue 503: when everyone who could take an approval step did the work themselves or decided
+    another step of it: a role or a level gets the step too, or `allow_with_reason` lets whoever did
+    the work decide with a written reason. Null: it waits for a client admin."""
     send_back_to: str | list[str] | None = None
     """Where Send back goes: a task of the stage (default: the approved task itself), or several
     (#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`)."""

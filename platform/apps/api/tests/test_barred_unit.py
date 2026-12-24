@@ -1,0 +1,313 @@
+"""Issue 503: an approval everyone who could take it is kept from, by separation of duties or
+because they decided it already. A level or a role gets it, or whoever did the work may approve
+with a reason; with nothing set the client admin hears of it, and the step says why."""
+
+import asyncio
+import uuid
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from zm_api import barred, errors, hooks, reassign, releases, tasks, unreachable
+from zm_api.errors import NotFound
+
+from .test_tasks_unit import _with_approval
+
+SAM, ANA, CFO = (uuid.UUID(int=n) for n in (1, 2, 3))
+NAMES = {SAM: "Sam", ANA: "Ana", CFO: "Cora"}
+T0 = datetime(2026, 12, 1, tzinfo=UTC)
+CHAIN = [{"approver": {"department": "bd", "level": 2}}]
+
+
+class Conn:
+    async def __aenter__(self) -> "Conn":
+        return self
+
+    async def __aexit__(self, *_: Any) -> None:
+        return None
+
+
+class Engine:
+    def __init__(self, task: dict[str, Any], groups: list[str]) -> None:
+        self.task, self.groups = task, groups
+        self.linked = 0
+
+    async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+        if "candidateGroups" in query:  # every group here has an active holder
+            return [self.task] if set(self.groups) & set(query["candidateGroups"]) else []
+        if query.get("unassigned") and self.task["assignee"]:
+            return []
+        return [self.task]
+
+    async def get_task(self, task_id: str) -> dict[str, Any]:
+        if task_id != self.task["id"]:
+            raise NotFound("No such task")
+        return self.task
+
+    async def identity_links(self, _id: str) -> list[dict[str, Any]]:
+        self.linked += 1
+        held = self.task["assignee"]
+        return [{"type": "candidate", "groupId": g} for g in self.groups] + (
+            [{"type": "assignee", "userId": held}] if held else []
+        )
+
+    async def add_candidate_group(self, _id: str, group: str) -> None:
+        self.groups.append(group)
+
+    async def hand(self, _id: str, user: str | None) -> None:
+        self.task["assignee"] = user
+
+
+class World:
+    """One case at the approval of what Sam submitted, by BD L2: Sam alone, unless `people` says
+    who else is active."""
+
+    def __init__(
+        self,
+        mp: pytest.MonkeyPatch,
+        if_all_barred: Any = None,
+        *,
+        people: dict[uuid.UUID, Any] | None = None,
+        chain: list[dict[str, Any]] = CHAIN,
+        history: list[tuple[str, uuid.UUID]] | None = None,
+        holder: uuid.UUID | None = None,
+        groups: list[str] | None = None,
+    ) -> None:
+        more = {} if if_all_barred is None else {"if_all_barred": if_all_barred}
+        self.wf, self.tid = _with_approval(chain, **more)
+        self.wf["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+        self.key = f"{self.tid}__appr_bd_L2" if chain is CHAIN else f"{self.tid}__appr_by_boss"
+        if chain is not CHAIN and "department" in chain[0]["approver"]:
+            self.key = f"{self.tid}__appr_bd_L2"
+        self.task = {
+            "id": "t",
+            "taskDefinitionKey": self.key,
+            "processDefinitionId": "p",
+            "assignee": str(holder) if holder else None,
+        }
+        self.engine = Engine(self.task, ["bd__L2"] if groups is None else groups)
+        everyone = {SAM: ({"bd": 2}, set())} | (people or {})
+        self.recorded: list[dict[str, Any]] = []
+        self.told: list[dict[str, Any]] = []
+        case = SimpleNamespace(
+            id=uuid.uuid4(), code="S-1", flow=self.wf["flows"][0]["key"], started_version=1,
+            release_version=1,
+        )  # fmt: skip
+        comment = {"type": "string", "title": "Comment"}
+        form = {
+            "schema": {
+                "properties": {f"zm:{self.key}_comment": comment},
+                "required": [f"zm:{self.key}_outcome"],
+            },
+            "layout": [],
+        }
+        release = SimpleNamespace(workflow=self.wf, forms={f"zm:{self.key}": form})
+        seen = [
+            {"task_def_key": k or self.tid, "submitted_by": by}
+            for k, by in (history or [("", SAM)])
+        ]
+        item = SimpleNamespace(
+            id="t", name="LOI: BD L2 approval", assignee_name=None, case_code="S-1", created=T0
+        )
+
+        def gives(value: Any) -> Any:
+            async def give(*_: Any, **__: Any) -> Any:
+                return value
+
+            return give
+
+        async def person(_conn: Any, who: uuid.UUID) -> tasks.Person:
+            levels, roles = everyone[who]
+            return tasks.Person(who, levels, frozenset(roles))
+
+        async def record(_conn: Any, view: Any, key: str, task_id: str, by: Any, **kw: Any) -> None:
+            self.recorded.append({"case": view.case.code, "key": key, "by": by, **kw})
+
+        async def tell(_conn: Any, *a: Any) -> None:
+            self.told.append({"to": a[-1]})
+
+        mp.setattr(tasks, "decisions", gives(seen))
+        mp.setattr(tasks, "decisions_of", gives({case.id: seen}))
+        mp.setattr(tasks, "person", person)
+        mp.setattr(tasks, "_items", gives([(item, case, {"department": "bd", "name": "BD"})]))
+        mp.setattr(tasks, "_workflows", gives({1: self.wf}))
+        mp.setattr(tasks, "_form_key", lambda t: f"zm:{self.key}")
+        mp.setattr(tasks, "binding", lambda form, *_: form)
+        mp.setattr(tasks, "visible_form", lambda form, *_: form)
+        mp.setattr(tasks, "hidden_fields", lambda *_: set())
+        mp.setattr(tasks, "names_of", gives({str(k): v for k, v in NAMES.items()}))
+        mp.setattr(releases, "release_for_task", gives(release))
+        mp.setattr(releases, "active_release", gives(None))
+        mp.setattr(reassign, "record", record)
+        mp.setattr(barred, "_tell", tell)
+        mp.setattr(hooks, "_system_user", gives(uuid.UUID(int=99)))
+        mp.setattr(
+            reassign,
+            "people",
+            gives(
+                {
+                    uid: (tasks.Candidate(str(uid), NAMES[uid], ""), levels, roles, {})
+                    for uid, (levels, roles) in everyone.items()
+                }
+            ),
+        )
+        db = SimpleNamespace(connect=Conn, begin=Conn)
+        client = SimpleNamespace(slug="pilot")
+        self.ctx: Any = SimpleNamespace(operaton=self.engine, db=db, client=client)
+
+    def view(self, who: uuid.UUID) -> tasks.TaskView:
+        return asyncio.run(tasks.open_task(self.ctx, who, "t"))
+
+    def pass_(self) -> int:
+        return asyncio.run(barred.fall_back(self.ctx))["fell_back"]
+
+
+ANA_L2 = {ANA: ({"bd": 2}, set())}
+CORA = {CFO: ({}, {"cfo"})}
+
+
+@pytest.mark.parametrize(
+    ("to", "group"),
+    [({"role": "cfo"}, "role__cfo"), ({"department": "legal", "level": 2}, "legal__L2")],
+)
+def test_the_only_supervisor_did_the_work_so_the_approval_goes_to_the_fallback(
+    monkeypatch: pytest.MonkeyPatch, to: dict[str, Any], group: str
+) -> None:
+    """The acceptance criterion, for a role and for a level."""
+    w = World(monkeypatch, to, people=CORA)
+    assert w.pass_() == 1
+    assert w.engine.groups == ["bd__L2", group]  # BD L2 keeps it: someone new there may take it
+    [row] = w.recorded
+    assert (row["by"], row["to_group"], row["kind"]) == (uuid.UUID(int=99), group, "admin")
+    assert row["reason"] == barred.WHY
+    assert w.pass_() == 0  # it has gone there
+    if "role" in to:
+        assert w.view(CFO).editable
+        # Sam still may not, and is told that someone else must
+        assert w.view(SAM).read_only_reason == tasks.SELF_APPROVAL
+
+
+def test_a_step_someone_else_can_still_do_stays_where_it_is(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = World(monkeypatch, {"role": "cfo"}, people=ANA_L2 | CORA)
+    assert w.pass_() == 0 and w.engine.groups == ["bd__L2"] and w.recorded == []
+    assert w.engine.linked == 0  # no level is wholly barred, so the engine isn't asked again
+    assert w.view(SAM).read_only_reason == tasks.SELF_APPROVAL
+
+
+def test_a_named_approver_who_did_the_work_hands_it_to_the_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chain = [{"approver": {"from_field": "boss"}}]
+    w = World(monkeypatch, {"role": "cfo"}, people=CORA, chain=chain, holder=SAM, groups=[])
+    assert w.pass_() == 1
+    assert w.task["assignee"] is None and w.engine.groups == ["role__cfo"]
+    assert w.recorded[0]["from_user"] == SAM
+
+
+def test_an_approval_several_must_give_falls_back_once_all_of_them_have(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 218: two of BD L2 must approve; Sam did the work and Ana gave the first."""
+    two = [{**CHAIN[0], "mode": "all", "of": 2}]
+    w = World(monkeypatch, {"role": "cfo"}, people=ANA_L2 | CORA, chain=two)
+    assert w.pass_() == 0
+    w = World(
+        monkeypatch,
+        {"role": "cfo"},
+        people=ANA_L2 | CORA,
+        chain=two,
+        history=[("", SAM), (w.key, ANA)],
+    )
+    assert w.pass_() == 1
+
+
+def test_a_held_case_waits_for_its_resume(monkeypatch: pytest.MonkeyPatch) -> None:
+    w = World(monkeypatch, {"role": "cfo"}, people=CORA)
+    w.task["suspended"] = True
+    assert w.pass_() == 0 and w.engine.groups == ["bd__L2"]
+
+
+def test_allow_with_a_reason_lets_them_approve_only_when_nobody_else_can(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = World(monkeypatch, "allow_with_reason")
+    view = w.view(SAM)
+    assert view.editable and view.read_only_reason is None and view.own_work
+    comment = f"zm:{w.key}_comment"
+    assert comment in view.form["schema"]["required"]  # the reason
+    assert view.form["schema"]["properties"][comment]["minLength"] == 1
+    assert w.pass_() == 0 and w.engine.groups == ["bd__L2"]
+    monkeypatch.setattr(unreachable, "held", _held({"bd__L1", "bd__L2"}))
+    assert asyncio.run(unreachable.causes(w.ctx)) == []  # someone can take it
+
+    w = World(monkeypatch, "allow_with_reason", people=ANA_L2)
+    view = w.view(SAM)
+    assert not view.editable and view.read_only_reason == tasks.SELF_APPROVAL
+    ana = w.view(ANA)  # she did none of it: no reason asked
+    assert ana.editable and not ana.own_work
+    assert comment not in ana.form["schema"]["required"]
+
+
+def test_the_refusal_before_the_engine_is_told_reads_the_step_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = World(monkeypatch, "allow_with_reason")
+    asyncio.run(tasks.refuse_self_approval(w.ctx, w.view(SAM), SAM))
+    w = World(monkeypatch)
+    with pytest.raises(errors.Forbidden, match="someone else must approve"):
+        asyncio.run(tasks.refuse_self_approval(w.ctx, w.view(SAM), SAM))
+
+
+def test_with_nothing_set_the_step_says_why_and_the_client_admin_hears_of_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = World(monkeypatch)
+    why = w.view(SAM).read_only_reason
+    assert why is not None and why.startswith(barred.WHY) and "client admin" in why
+    assert w.pass_() == 0
+    monkeypatch.setattr(unreachable, "held", _held({"bd__L1", "bd__L2"}))
+    [cause] = asyncio.run(unreachable.causes(w.ctx))
+    assert (cause.kind, cause.department, cause.level) == ("barred", "bd", 2)
+    assert cause.key == "barred:bd__L2" and "did the work" in cause.label
+    assert [s.task_id for s in cause.steps] == ["t"]
+
+
+def test_a_fallback_who_did_the_work_too_is_told_to_the_client_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = World(monkeypatch, {"role": "cfo"}, people={SAM: ({"bd": 2}, {"cfo"})})
+    assert w.pass_() == 1 and w.pass_() == 0
+    assert "client admin" in (w.view(SAM).read_only_reason or "")
+    monkeypatch.setattr(unreachable, "held", _held({"bd__L1", "bd__L2", "role__cfo"}))
+    [cause] = asyncio.run(unreachable.causes(w.ctx))
+    assert cause.key == "barred:bd__L2,role__cfo" and "Role: CFO" in cause.label
+
+
+def test_an_approval_of_named_people_who_all_did_the_work_is_found_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Named as candidates, with nobody's level wholly barred: Ana has Sam's."""
+    boss = [{"approver": {"from_field": "boss"}}]
+    w = World(monkeypatch, people=ANA_L2, chain=boss, groups=[])
+    links = [{"type": "candidate", "userId": str(SAM)}]
+    w.engine.identity_links = _async(links)  # type: ignore[method-assign]
+    [found] = asyncio.run(barred.stuck(w.ctx))
+    assert found.cause == f"barred:{SAM}"
+
+
+def _async(value: Any) -> Any:
+    async def give(*_: Any) -> Any:
+        return value
+
+    return give
+
+
+def _held(groups: set[str]) -> Any:
+    async def held(_conn: Any) -> Any:
+        return groups, {str(SAM)}, set()
+
+    return held

@@ -389,3 +389,47 @@ def test_email_names_what_the_worker_lacks_and_is_never_said_to_work() -> None:
     assert unset.rule == "email_unset" and "RESEND_API_KEY, EMAIL_FROM" in unset.message
     for said in ([], None):
         assert ready._email(said).rule == "email_unchecked"
+
+
+def alone(workflow: dict[str, Any], *people: Person, rehearsal: bool = False) -> list[str]:
+    return [g.message for g in ready.alone(workflow, [STARTER, *people], rehearsal=rehearsal)]
+
+
+def test_an_approval_whose_only_approver_may_do_the_work_is_warned_about() -> None:
+    """Issue 503: a department with too few people."""
+    legal2 = level("legal", 2)
+    or_above = task(level("legal", 1, or_above=True), legal2)
+    [said] = alone(doc(or_above), person(legal=1), person(legal=2))
+    assert "Legal L2" in said and "1 person" in said and 'step "Check"' in said
+    assert alone(doc(or_above), person(legal=2), person(legal=2)) == []  # one is left
+    # who does the work never approves it, so one approver is enough
+    assert alone(doc(task(level("legal", 1), legal2)), person(legal=1), person(legal=2)) == []
+    # a level above may approve too (issue 502)
+    above = task(level("legal", 1, or_above=True), level("legal", 2, or_above=True))
+    assert alone(doc(above), person(legal=2), person(legal=3)) == []
+    # someone the flow's policy lets take the step over counts as doing it (issue 501)
+    takes = {"by": [{"department": "legal", "level": 2}]}
+    [_] = alone(doc(task(level("legal", 1), legal2), reassign=takes), person(legal=2))
+
+
+def test_an_earlier_approver_counts_and_a_fallback_or_allowing_it_settles_it() -> None:
+    chain = doc(task(level("bd", 1), {"role": "cfo"}, level("legal", 2)))
+    one = person("cfo", legal=2)
+    assert len(alone(chain, one)) == 2  # each step bars them from the other
+    assert alone(chain, one, person("cfo"), person(legal=2)) == []
+    for setting in ({"if_all_barred": {"role": "cfo"}}, {"allow_self": True}):
+        chain["flows"][0]["stages"][0]["tasks"][0]["approval"] |= setting
+        assert alone(chain, one) == []
+        for key in setting:
+            del chain["flows"][0]["stages"][0]["tasks"][0]["approval"][key]
+
+
+def test_a_level_with_too_few_for_its_approval_is_named_once_live() -> None:
+    """Before Release `real_person` says so."""
+    two = {"approver": level("legal", 2), "mode": "all", "of": 2}
+    wanted = doc(task(level("bd", 1), two))
+    [said] = alone(wanted, person(legal=2))
+    assert "Legal L2 has 1 person" in said and "needs 2" in said
+    [nobody] = alone(wanted)
+    assert "Legal L2 has nobody" in nobody
+    assert alone(wanted, rehearsal=True) == []

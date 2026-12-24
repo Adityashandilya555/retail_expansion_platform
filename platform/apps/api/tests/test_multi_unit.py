@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import errors, tasks
+from zm_api import errors, reassign, tasks
 from zm_api.context import Resolver
 from zm_api.main import create_app
 from zm_api.operaton import OperatonError
@@ -78,6 +78,10 @@ def _open_fakes(
         async def __aexit__(self, *_: Any) -> None:
             return None
 
+    async def people(*_: Any) -> dict[uuid.UUID, Any]:  # someone else has the level too
+        return {who: (None, {"bd": 2}, set(), {}) for who in (me, uuid.uuid4())}
+
+    monkeypatch.setattr(reassign, "people", people)
     monkeypatch.setattr(tasks, "_items", _items)
     monkeypatch.setattr(tasks, "person", person)
     monkeypatch.setattr(tasks, "_form_key", lambda t: f"zm:{step}")

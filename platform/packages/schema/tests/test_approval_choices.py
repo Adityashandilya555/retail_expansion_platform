@@ -4,7 +4,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from zm_schema import validate
+from zm_schema import WorkflowV1, validate
+from zm_schema.semantics import roles_used
 
 QSR = Path(__file__).resolve().parents[2] / "templates" / "qsr" / "workflow.json"
 
@@ -94,3 +95,34 @@ def test_a_target_too_long_for_its_outcome_id_is_refused() -> None:
     t["approval"]["send_back_to"] = [t["id"]]
     errors = {e.path: e.message for e in validate(wf)}
     assert errors[f"{at}.send_back_to[0]"].endswith("53 characters at most")
+
+
+def test_who_approves_when_everyone_is_barred_is_a_level_a_role_or_allowing_it() -> None:
+    """Issue 503."""
+    wf, t, at = qsr()
+    legal = next(d["key"] for d in wf["org"]["departments"])
+    wf["org"]["roles"] = [
+        {"key": "cfo", "name": "CFO"},
+        {"key": "auditor", "name": "Auditor", "read_only": True},
+    ]
+    for ok in ("allow_with_reason", {"department": legal, "level": 1}, {"role": "cfo"}, None):
+        t["approval"]["if_all_barred"] = ok
+        assert validate(wf) == [], ok
+    for bad, path, said in (
+        ({"department": legal, "level": 9}, "level", "no level 9"),
+        ({"department": "nope", "level": 1}, "department", "nope"),
+        ({"role": "nope"}, "role", "is not in org.roles"),
+        ({"role": "auditor"}, "role", "is read-only"),
+    ):
+        t["approval"]["if_all_barred"] = bad
+        [error] = validate(wf)
+        assert error.path == f"{at}.if_all_barred.{path}" and said in error.message, bad
+    t["approval"]["if_all_barred"] = "anyone"
+    assert validate(wf)
+
+
+def test_the_fallback_role_counts_as_used() -> None:
+    wf, t, _ = qsr()
+    wf["org"]["roles"] = [{"key": "cfo", "name": "CFO"}]
+    t["approval"]["if_all_barred"] = {"role": "cfo"}
+    assert f"approval of {t['id']}" in roles_used(WorkflowV1.model_validate(wf))["cfo"]
