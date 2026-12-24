@@ -1974,6 +1974,20 @@ def semantic_errors(
                     (o.to, join(tp, "outcomes", oi, "to")) for oi, o in enumerate(t.outcomes)
                 ]
                 targets += [(r.to, join(tp, "route", ri, "to")) for ri, r in enumerate(t.route)]
+                for ri, r in enumerate(t.route):  # issue 496
+                    if r.outcome is not None:
+                        if r.outcome not in outcome_ids:
+                            err(
+                                join(tp, "route", ri, "outcome"),
+                                f"'{r.outcome}' is not an outcome of this task",
+                            )
+                    elif outcome_ids and rules:  # a live release ran with it ignored
+                        ids = ", ".join(o.id for o in t.outcomes)
+                        err(
+                            join(tp, "route", ri),
+                            "a task with decision buttons needs each route to say which button it"
+                            f" follows: set its `outcome` to one of {ids}, or remove the route",
+                        )
                 if t.approval and t.approval.send_back_to is not None:
                     back = t.approval.send_back_to
                     if isinstance(back, str):

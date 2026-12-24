@@ -1222,18 +1222,23 @@ class SkipIf(_Edit):
 
 
 class RouteIn(_Args):
+    model_config = ConfigDict(json_schema_extra=sandbox._all_required)
+
     when: dict[str, Any]
     """The rule, as a task's skip_if; it may also read the fields of the task's own form."""
     to: str
     """A task of the same stage, `@close` (ends the case) or `@end` (ends the stage)."""
     label: str
+    outcome: str | None = None
+    """On a task with decision buttons, the id of the button this route follows: it is tried only
+    once that button is chosen. Null on a task without buttons."""
 
 
 class Routes(_Edit):
     task_id: str
     routes: list[RouteIn]
     """Every route, in order, replacing any it has: the first whose rule holds wins, else the
-    next step. Empty removes them."""
+    next step (or where the chosen button leads). Empty removes them."""
 
 
 class ConditionTry(_Args):
@@ -3729,21 +3734,32 @@ def set_skip_if(doc: Doc, a: SkipIf) -> Patch:
 
 def set_routes(doc: Doc, a: Routes) -> Patch:
     at, task = _task(doc, a.task_id)
-    if a.routes and task.get("outcomes"):  # the compiler follows the outcomes, never both
+    buttons = [o["id"] for o in task.get("outcomes", [])]
+    if buttons and any(r.outcome not in buttons for r in a.routes):  # issue 496
         raise UnprocessableContent(
-            f"{a.task_id} has decision buttons, which say where it goes: set each one's `to` with"
-            " set_outcomes, or clear them first"
+            f"{a.task_id} has decision buttons, so each route follows one: set its `outcome` to"
+            f" one of {', '.join(buttons)}. Where a button always leads is its `to` (set_outcomes)"
         )
-    routes = [{"when": _rule(r.when), "to": r.to, "label": r.label} for r in a.routes]
+    if not buttons and any(r.outcome is not None for r in a.routes):
+        raise UnprocessableContent(
+            f"{a.task_id} has no decision buttons: leave `outcome` null, or add them first with"
+            " set_outcomes"
+        )
+    routes = [
+        {"when": _rule(r.when), "to": r.to, "label": r.label}
+        | ({"outcome": r.outcome} if r.outcome is not None else {})
+        for r in a.routes
+    ]
     return _set(at, task, {"route": routes})
 
 
 def set_outcomes(doc: Doc, a: Outcomes) -> Patch:
     at, task = _task(doc, a.task_id)
-    if a.outcomes and task.get("route"):  # they would be ignored from now on (set_routes)
+    kept_ids = {o.id for o in a.outcomes} or {None}  # no buttons: a route that follows none
+    if any(r.get("outcome") not in kept_ids for r in task.get("route", [])):  # issue 496
         raise UnprocessableContent(
-            f"{a.task_id} has routes, which decision buttons would switch off: clear them first"
-            " with set_routes"
+            f"{a.task_id} has routes that would follow none of these buttons: clear them first"
+            " with set_routes, then set them again, each with the `outcome` it follows"
         )
     value = a.model_dump(exclude_none=True)["outcomes"]
     kept = {o["id"]: o["sets_status"] for o in task.get("outcomes", []) if o.get("sets_status")}
@@ -6186,8 +6202,9 @@ TOOLS: dict[str, Tool] = {
     "set_routes": Tool(
         "Set where a task leads by rules, after it is submitted: each route jumps to a step that"
         " already exists in the stage, closes the case or ends the stage, past the task's own"
-        " approval steps if it has any; when no rule holds the next step follows. Not for a task"
-        " with decision buttons (set_outcomes says where those lead), and steps that run only in"
+        " approval steps if it has any; when no rule holds the next step follows. On a task with"
+        " decision buttons each route names the button it follows (`outcome`): once that is chosen"
+        " its rules decide, and when none holds the button's own `to`. Steps that run only in"
         " some cases are a decision (add_decision).",
         Routes,
         edit=set_routes,

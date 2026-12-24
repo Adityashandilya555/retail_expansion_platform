@@ -5027,11 +5027,30 @@ def test_set_skip_if_takes_a_total_is_checked_and_clears(held: SimpleNamespace) 
     assert "skip_if" not in task(held.doc, "nso_comms")
 
 
-def test_routes_and_decision_buttons_never_share_a_task(held: SimpleNamespace) -> None:
-    """The compiler follows a task's outcomes and ignores its routes: neither tool sets both."""
-    route = {"when": BIG, "to": "legal_agreement", "label": "x"}
-    said = refused(held, "set_routes", {"task_id": "legal_dd_verdict", "routes": [route]})
-    assert "decision buttons" in said and "set_outcomes" in said
+def test_a_route_on_a_task_with_decision_buttons_names_its_button(held: SimpleNamespace) -> None:
+    """Issue 496: a route follows one button; neither tool leaves one that follows none."""
+    route = {"when": BIG, "to": "legal_change_request", "label": "x"}
+    verdict = {"task_id": "legal_dd_verdict"}
+    for bad in (route, {**route, "outcome": None}, {**route, "outcome": "maybe"}):
+        said = refused(held, "set_routes", {**verdict, "routes": [bad]})
+        assert "decision buttons" in said and "`outcome`" in said and "positive, negative" in said
+    scoped = {**route, "outcome": "positive"}
+    done = call(held, "set_routes", sent("set_routes", {**verdict, "routes": [scoped]}))
+    assert done["ok"], done
+    assert task(held.doc, "legal_dd_verdict")["route"] == [scoped]
+    said = tools.sandbox.explain(held.doc, "store_launch")
+    assert "[Positive] if " in said and "[Positive] otherwise goes to Save agreement" in said
+    assert "[Negative] goes to" in said
+    # a button a route follows can't go, another can
+    keep = {"label": "V", "to": None, "comment_required": False}
+    gone = {**verdict, "outcomes": [{"id": "negative", **keep}]}
+    assert "none of these buttons" in refused(held, "set_outcomes", gone)
+    assert "none of these buttons" in refused(held, "set_outcomes", {**verdict, "outcomes": []})
+    left = {**verdict, "outcomes": [{"id": "positive", **keep}]}
+    assert call(held, "set_outcomes", sent("set_outcomes", left))["ok"]
+
+    said = refused(held, "set_routes", {"task_id": "legal_licensing", "routes": [scoped]})
+    assert "no decision buttons" in said and "set_outcomes" in said
     button = {"id": "ok", "label": "OK", "to": None, "comment_required": False}
     said = refused(held, "set_outcomes", {"task_id": "legal_licensing", "outcomes": [button]})
     assert "has routes" in said and "set_routes" in said

@@ -20,7 +20,19 @@ import pytest
 from zm_compiler import Release, compile
 from zm_schema import validate
 
-from .conftest import TWO_STAGE, cleaned, doc, milestones, template, two_tracks, watched
+from .conftest import (
+    BIG,
+    NO,
+    TWO_STAGE,
+    YES,
+    cleaned,
+    decided,
+    doc,
+    milestones,
+    template,
+    two_tracks,
+    watched,
+)
 
 pytestmark = pytest.mark.integration
 EVERY = Path(__file__).parent / "fixtures" / "every_construct.json"
@@ -253,6 +265,39 @@ def main_variable(rest: httpx.Client, main_id: str, name: str) -> list[Any]:
         "/history/variable-instance", params={"processInstanceId": main_id, "variableName": name}
     ).json()
     return [v["value"] for v in found]
+
+
+@pytest.mark.parametrize("one_button", [False, True])
+def test_a_button_then_its_routes_decide_where_a_case_goes(rest, deploy, one_button) -> None:
+    """Issue 496: Approved above 10 L opens finance_check; at 10 L, or with no amount, it goes on
+    to `sign`; Reject at 12 L closes the case, for no route of its follows."""
+    route = {"when": BIG, "to": "finance_check", "label": "Above 10 L", "outcome": "approve"}
+    buttons = [YES] if one_button else [YES, NO]
+    release = compile(doc(decided(buttons, [route])), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "route-after-a-button-test")
+
+    def decide(amount: int | None, outcome: str) -> tuple[str, str]:
+        business_key = f"RB-{uuid.uuid4().hex[:6]}"
+        variables = {
+            "initiator_groups": {"value": ",bd__L1,", "type": "String"},
+            "amount": {"value": amount, "type": "Null" if amount is None else "Long"},
+        }
+        started = rest.post(
+            f"/process-definition/key/{release.process_keys['store_launch']}/start",
+            json={"businessKey": business_key, "variables": variables},
+        )
+        assert started.status_code == 200, started.text
+        complete(rest, business_key, "bd_task")
+        complete(rest, business_key, "legal_review", legal_review_outcome=outcome)
+        return business_key, started.json()["id"]
+
+    for amount, opens in ((1200000, "finance_check"), (1000000, "sign"), (None, "sign")):
+        business_key, _ = decide(amount, "approve")
+        assert _open_keys(rest, business_key) == [opens], amount
+    if not one_button:
+        business_key, main_id = decide(1200000, "reject")
+        assert _open_keys(rest, business_key) == []
+        assert main_variable(rest, main_id, "case_status") == ["closed:legal"]
 
 
 def test_every_construct_deploys_and_runs(rest, deploy) -> None:

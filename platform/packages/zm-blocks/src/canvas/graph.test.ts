@@ -121,6 +121,15 @@ it("describes a step in words", () => {
   expect(said("rest")).toEqual({ "Done by": "The system", Waits: "For 3 days" });
 });
 
+it("names the button a route follows", () => {
+  const ask = { id: "ask", name: "Ask", performer: by, outcomes: [{ id: "yes", label: "Approved" }, { id: "no", label: "No", to: "@close" }], route: [{ when: { field: "rent", op: "gt", value: 5 }, to: "rest", label: "Over 10 L", outcome: "yes" }] };
+  const wf = read(edit(TASKS, [ask, ...tasks]));
+  const [flow] = wf.flows;
+  const step = steps(flow?.stages[0]?.tasks ?? []).find((s) => s.id === "ask");
+  if (!flow || !step) throw new Error("no step");
+  expect(Object.fromEntries(describeStep(wf, flow, step))["Can also go"]).toBe("Approved, Over 10 L: goes to “Rest”");
+});
+
 describe("diff", () => {
   const from = read(every);
   const against = (path: (string | number)[], value: unknown) => Object.fromEntries(diff(from, read(edit(path, value))));

@@ -975,6 +975,10 @@ class Route(_Model):
     when: Rule
     to: str
     label: Text
+    outcome: Id | None = None
+    """The decision button this route follows (issue 496): once it is chosen, its routes are tried
+    in order, and when none holds the case goes where the button leads. Required on a task with
+    `outcomes`, not allowed on one without."""
 
 
 class Task(_Model):

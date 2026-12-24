@@ -618,25 +618,33 @@ class _Check:
         ends: list[tuple[State, str]] = []
         for o in t.outcomes:
             took = self._result(st, OutcomeRule, {"outcome": {"task": t.id, "is": o.id}})
+            took = self._routed(t, p, took, run, o.id)
             if o.to is None:
                 ends.append((took, ""))
             elif o.to == "@end":
                 took = self._ended(took, run.stage, "completed")
                 run.ends.append((took, f"stage '{run.stage}' ends early at {name}"))
-            elif o.to != "@close":
+            elif not o.to.startswith("@"):  # the others end the case
                 self.jump(took, o.to, "in", name, f"'{o.label}'", run)
-        if not t.outcomes:  # with buttons, a route is never read
-            for i, r in enumerate(t.route):
-                at = join(p, "route", i, "when")
-                self.rule(st, r.when, at, f"the rule of route '{r.label}' of {name}")
-                self.jump(self.assume(st, r.when), r.to, "in", name, f"'{r.label}'", run)
-                st = self.assume(st, r.when, False)
-            ends.append((st, ""))
+        if not t.outcomes:
+            ends.append((self._routed(t, p, st, run, None), ""))
         # every button leads elsewhere: no case goes on, though the next steps may be jumped to
         st = _either(ends) if ends else replace(st, live=False)
         if t.approval is not None:
             st = self.approval(t, p, st, run)
         return st if skipped is None else _either([(st, ""), (skipped, f"{name} is skipped")])
+
+    def _routed(self, t: Task, p: str, st: State, run: _Run, button: str | None) -> State:
+        """The jumps of the routes that follow `button` (issue 496; None: a step with none), and the
+        case when none of them holds."""
+        for i, r in enumerate(t.route):
+            if r.outcome != button:
+                continue
+            at, name = join(p, "route", i, "when"), f"step '{t.id}'"
+            self.rule(st, r.when, at, f"the rule of route '{r.label}' of {name}")
+            self.jump(self.assume(st, r.when), r.to, "in", name, f"'{r.label}'", run)
+            st = self.assume(st, r.when, False)
+        return st
 
     def approval(self, t: Task, p: str, st: State, run: _Run) -> State:
         assert t.approval is not None

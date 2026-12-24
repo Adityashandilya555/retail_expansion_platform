@@ -178,6 +178,16 @@ def test_every_button_jumps_past_the_step() -> None:
     assert "step 'ask' goes to 'visit' ('Go')" in m
 
 
+def test_a_buttons_route_that_jumps_past_the_step() -> None:
+    """Issue 496: the button goes on, but one of its routes doesn't."""
+    ok = [{"id": "ok", "label": "Ok"}, {"id": "no", "label": "No", "to": "@close"}]
+    big = {"when": SKIP, "to": "visit", "label": "Big", "outcome": "ok"}
+    steps = [step("pick", "owner"), step("visit", performer=OWNER)]
+    assert errors(build([step("ask", outcomes=ok), *steps])) == []
+    [error] = errors(build([step("ask", outcomes=ok, route=[big]), *steps]))
+    assert "step 'visit'" in error and "'Big'" in error
+
+
 def test_a_route_that_jumps_past_the_step() -> None:
     first = step("ask", route=[{"when": SKIP, "to": "visit", "label": "Big"}])
     [m] = errors(build([first, step("pick", "owner"), step("visit", performer=OWNER)]))

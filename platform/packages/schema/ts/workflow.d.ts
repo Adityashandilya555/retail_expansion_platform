@@ -1094,6 +1094,12 @@ export interface Route {
     | LegacyRule;
   to: string;
   label: string;
+  /**
+   * The decision button this route follows (issue 496): once it is chosen, its routes are tried
+   * in order, and when none holds the case goes where the button leads. Required on a task with
+   * `outcomes`, not allowed on one without.
+   */
+  outcome?: string | null;
 }
 export interface PriorityRule {
   when:
