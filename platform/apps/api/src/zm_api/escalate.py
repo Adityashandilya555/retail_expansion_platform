@@ -341,8 +341,8 @@ async def _hand_on(
             want["userId"] |= {holder} if holder else set()
         try:
             await _offer(ctx, task_id, _but(want, had))  # first: never out of everyone's reach
-            await engine.hand(task_id, None)
             await _withdraw(ctx, task_id, _but(had, want))
+            await engine.hand(task_id, None)  # last: nobody it was taken from can claim it now
             await conn.rollback()  # nothing stays open from the engine calls
             async with conn.begin():
                 await reassign.end_questions(conn, view.case.id, [task_id], me)

@@ -56,6 +56,14 @@ class Conn:
         self.db.log.append((" ".join(text_.split()), params))
         return Result(next((r for k, r in self.db.answers.items() if k in text_), []))
 
+    async def commit(self) -> None: ...
+
+    async def rollback(self) -> None: ...
+
+    @asynccontextmanager
+    async def begin(self) -> Any:
+        yield self
+
 
 class Db:
     """Answers a statement by a fragment of its text, and keeps every one with its parameters."""
@@ -155,6 +163,7 @@ def view(
         form_key=key,
         form={"schema": {"properties": {"note": {}}}},
         hidden=frozenset(),
+        offered=frozenset({("finance__L1", None)}),
     )
 
 
@@ -316,6 +325,19 @@ def test_a_barred_approver_cannot_claim_the_step(
     with pytest.raises(Forbidden, match="someone else must approve"):
         run(delegation.claim(ctx_of(Db(), engine), ASHA, "t1"))
     assert engine.calls == []
+
+
+def test_a_claim_of_a_step_handed_over_meanwhile_is_409(
+    monkeypatch: pytest.MonkeyPatch, people: dict
+) -> None:
+    """Issue 506: Bob had the step open when an escalation took it from his group. His claim waits
+    for the hand-over's lock, then finds it offered to others."""
+    db, engine = Db(), Engine()
+    engine.links = [{"groupId": "role__cfo"}]
+    opens(monkeypatch, view(me=BOB))
+    with pytest.raises(Conflict, match="changed hands"):
+        run(delegation.claim(ctx_of(db, engine), BOB, "t1"))
+    assert engine.calls == [] and db.ran("pg_advisory_lock") and not db.ran("insert into")
 
 
 def test_a_claim_lost_to_someone_else_is_409(monkeypatch: pytest.MonkeyPatch, people: dict) -> None:

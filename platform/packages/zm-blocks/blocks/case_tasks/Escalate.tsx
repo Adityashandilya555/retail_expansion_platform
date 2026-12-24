@@ -32,7 +32,7 @@ const keyOf = (t: Target) => (typeof t === "string" ? t : "role" in t ? `role:${
  * The step stays open with whoever holds it and the target gets an "Escalation" task, unless the
  * flow lets the target do the step, too or alone (issue 506). Offered on a step whose flow lists
  * `escalate_to` (`can_escalate`); the targets load when the dialog opens. */
-export function EscalateForm({ task, busy, setBusy, done }: StepDialogForm) {
+export function EscalateForm({ task, busy, setBusy, done, beforeMove }: StepDialogForm) {
   const api = useBlocksApi();
   const [picked, setPicked] = useState<string | null>(null);
   const [reason, setReason] = useState("");
@@ -49,6 +49,8 @@ export function EscalateForm({ task, busy, setBusy, done }: StepDialogForm) {
     if (!target || !reason.trim()) return;
     setBusy(true);
     try {
+      // what was typed goes with the step: once it is handed on, its holder may no longer save
+      if (target.action !== "note" && beforeMove && !(await beforeMove([task.id]))) return notifyError("Save your answers, or reload, first.");
       const { data, error } = await api.POST("/app/tasks/{task_id}/escalate", {
         params: { path: { task_id: task.id } },
         body: { target: target.target, reason: reason.trim() },

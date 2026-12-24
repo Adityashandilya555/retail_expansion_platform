@@ -1636,6 +1636,13 @@ class TaskView:
     """Why a task the user is a candidate for is read-only to them: separation of duties (#217)."""
     unique: tuple[Rule, ...] = ()
     """The live release's unique rules that bind the case (#481)."""
+    offered: frozenset[tuple[str | None, str | None]] = frozenset()
+    """Who the task was offered to (`offered_to`) when it was opened; empty for its holder."""
+
+
+def offered_to(links: Iterable[Mapping[str, Any]]) -> frozenset[tuple[str | None, str | None]]:
+    """Identity links as (group, person) pairs, to tell whether they changed (issue 506)."""
+    return frozenset((x.get("groupId"), x.get("userId")) for x in links)
 
 
 def may_open(
@@ -1682,6 +1689,7 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     item, case, stage = found[0]
     candidates: set[str] = set()
     candidate_users: set[str] = set()
+    links: list[Json] = []
     asking = task.get("owner") == str(user_id) and task.get("delegationState") == "PENDING"
     release: ReleaseRow | None = None
     standing = None
@@ -1734,6 +1742,7 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
         item.assignee_name,
         reason,
         tuple(rules_for(active.workflow, case.flow)) if active is not None else (),
+        offered_to(links),
     )
 
 

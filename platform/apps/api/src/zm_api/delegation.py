@@ -73,7 +73,9 @@ class Held:
 
 async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     """Take the open step for me: 409 "With <name>" if someone else holds it, 403 if I couldn't
-    do it, 404 if I can't see it."""
+    do it, 404 if I can't see it. An escalation that hands the step on meanwhile (issue 506) comes
+    first or after, never in between: one claim or hand-over of a case at a time, and 409 when the
+    step is offered to others than when I looked."""
     view = await tasks.open_task(ctx, user_id, task_id)
     holder = view.task.get("assignee")
     if holder == str(user_id):
@@ -83,22 +85,25 @@ async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     # names takes it like its own people (issue 501)
     if not view.editable:
         raise Forbidden(view.read_only_reason or "You can't take this step")
-    try:
-        await ctx.operaton.claim(task_id, str(user_id))
-    except ApiError as e:
-        if tasks._claimed(e):
-            raise Conflict("Someone else has taken this step") from e
-        raise
-    async with ctx.db.begin() as conn:
-        await reassign.record(
-            conn,
-            view,
-            view.task["taskDefinitionKey"],
-            task_id,
-            user_id,
-            to_user=user_id,
-            kind="claim",
-        )
+    async with reassign.moving(ctx, view.case.id) as conn:
+        if tasks.offered_to(await ctx.operaton.identity_links(task_id)) != view.offered:
+            raise Conflict("This step changed hands just now. Look at it again")
+        try:
+            await ctx.operaton.claim(task_id, str(user_id))
+        except ApiError as e:
+            if tasks._claimed(e):
+                raise Conflict("Someone else has taken this step") from e
+            raise
+        async with conn.begin():
+            await reassign.record(
+                conn,
+                view,
+                view.task["taskDefinitionKey"],
+                task_id,
+                user_id,
+                to_user=user_id,
+                kind="claim",
+            )
     return Held(task_id, str(user_id), await _name(ctx, user_id))
 
 

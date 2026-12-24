@@ -362,6 +362,8 @@ def test_handing_over_makes_the_step_the_targets_alone(monkeypatch: pytest.Monke
     assert (out.action, out.task_id, out.target_label) == ("reassign", "t-1", "CFO")
     assert (engine.groups, engine.users) == ({"role__cfo"}, set())
     assert engine.task["assignee"] is None  # any holder of the role may take it
+    # let go last: until then its holder keeps it, so nobody it was taken from can claim it
+    assert engine.calls[-1] == ("hand",) and ("delete_group",) in engine.calls
     assert "correlate" not in [c[0] for c in engine.calls]  # no note opens beside it
     raised = {"groups": ["role__cfo"], "label": "CFO", "reason": "Too big for me"}
     assert ("escalated", ASHA, raised | {"action": "handover"}) in told
