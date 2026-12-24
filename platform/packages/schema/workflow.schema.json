@@ -1071,6 +1071,22 @@
           ],
           "default": null,
           "description": "With regions set: a `select` field whose option ids are the region keys; a regional\nholiday then moves only the deadlines of cases in that region. None: company-wide only."
+        },
+        "day_end": {
+          "default": "23:59",
+          "description": "Issue 515: when a deadline read from a date field ends on its day, in `timezone`, e.g.\n\"18:00\".",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
+        "date_on_day_off": {
+          "default": "next",
+          "description": "Issue 515: with `count: working`, where a deadline's date that is a day off goes: the working\nday after it, the one before, or nowhere.",
+          "enum": [
+            "next",
+            "previous",
+            "keep"
+          ],
+          "type": "string"
         }
       },
       "title": "Calendar",
@@ -1497,7 +1513,7 @@
       "additionalProperties": false,
       "properties": {
         "field": {
-          "description": "A `date` field: the task is due on that date.",
+          "description": "A `date` field: the task is due on that date, when the day ends (`Calendar.day_end`).",
           "type": "string"
         }
       },

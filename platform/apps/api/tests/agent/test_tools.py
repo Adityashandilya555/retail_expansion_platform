@@ -1424,7 +1424,13 @@ ARGS["import_fragment"] = {
 }
 # issue 257, last so the seeded fuzz draws the same faults for every other tool:
 # test_set_calendar_sets_the_working_week runs it
-CALENDAR = {"timezone": "Asia/Kolkata", "weekly_off": ["sat", "sun"], "region_field": None}
+CALENDAR = {
+    "timezone": "Asia/Kolkata",
+    "weekly_off": ["sat", "sun"],
+    "region_field": None,
+    "day_end": None,
+    "date_on_day_off": None,
+}
 ARGS["set_calendar"] = sent("set_calendar", CALENDAR)
 
 # Arguments the schema takes but the draft doesn't: each comes back ok=false, changing nothing.
@@ -1803,6 +1809,8 @@ def test_the_overview_and_the_diff_cover_the_calendar_and_the_organisation(
         "timezone": "Asia/Kolkata",
         "weekly_off": ["sun"],
         "region_field": None,
+        "day_end": "23:59",
+        "date_on_day_off": "next",
     }
     assert data["locale"] == {"currency": "INR", "number_format": "en-IN", "country": "IN"}
     held.doc["org"]["calendar"] = {"weekly_off": ["fri"]}  # a 6-day week
@@ -5039,6 +5047,11 @@ def test_set_calendar_sets_the_working_week(held: SimpleNamespace) -> None:
     assert call(held, "set_calendar", sent("set_calendar", CALENDAR))["ok"]
     want = {"timezone": "Asia/Kolkata", "weekly_off": ["sat", "sun"]}
     assert held.doc["org"]["calendar"] == want
+    ends = {"day_end": "18:00", "date_on_day_off": "previous"}  # issue 515
+    assert call(held, "set_calendar", sent("set_calendar", {**CALENDAR, **ends}))["ok"]
+    assert held.doc["org"]["calendar"] == {**want, **ends}
+    late = {**CALENDAR, "day_end": "24:00"}
+    assert call(held, "set_calendar", sent("set_calendar", late))["ok"] is False
     named = {**CALENDAR, "region_field": "nope"}
     assert call(held, "set_calendar", sent("set_calendar", named))["ok"] is False  # not a field
     bad = {**CALENDAR, "timezone": "Mars/Base"}

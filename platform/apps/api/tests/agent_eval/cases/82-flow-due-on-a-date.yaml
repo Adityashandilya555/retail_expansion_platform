@@ -1,0 +1,26 @@
+id: 82-flow-due-on-a-date
+area: flow
+mode: edit
+start:
+  template: matrix-retail
+turns:
+- Our working day ends at 6 pm and only Sunday is off. In Project, the step that marks the project
+  complete is due on the expected completion date, by the end of that day, counting working days.
+  When that date is a Sunday or a holiday, it is due on the working day before. Remind whoever has
+  it 2 working days ahead.
+expect:
+# issue 515: the day's end and the days off are the calendar's, the date is the step's
+- path: org.calendar.day_end
+  equals: '18:00'
+- path: org.calendar.date_on_day_off
+  equals: previous
+- path: _tasks[id=prj_complete].sla.due.field
+  equals: expected_completion
+- path: _tasks[id=prj_complete].sla.count
+  equals: working
+- path: _tasks[id=prj_complete].sla.remind
+  count: 1
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true
