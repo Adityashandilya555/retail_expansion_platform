@@ -49,7 +49,7 @@ from zm_api.errors import ApiError, Conflict, FormInvalid, NotFound, Unprocessab
 from zm_api.releases import ReleaseRow
 from zm_compiler.compile import GATE_TURN, milestone_flag, step_ref
 from zm_schema.conditions import rows_vars
-from zm_schema.models import after_keys, after_step, gated
+from zm_schema.models import after_keys, after_step, after_triggers, gated
 from zm_schema.uniques import Rule, fingerprint, rules_for
 
 _log = logging.getLogger(__name__)
@@ -314,7 +314,7 @@ def done_marks(workflow: Mapping[str, Any], flow_key: str, done: Collection[str]
     the steps in them that other stages wait for (#409), which count as done well."""
     stages = flow_stages(workflow, flow_key)
     out: dict[str, Any] = {f"m_{k}": "done" for k in done}
-    for e in (e for s in stages if gated(s) for e in s["after"]):
+    for e in (e for s in stages if gated(s) for e in after_triggers(s["after"])):
         out[GATE_TURN] = 0  # as the process's start sets it (issue 546)
         if after_step(e) and e["stage"] in done:
             out[milestone_flag(step_ref(e, workflow.get("schema_version")))] = "true"

@@ -549,3 +549,27 @@ def test_a_stage_skipped_for_an_unmet_trigger_filled_nothing() -> None:
     met = ended | {"after": ["s1"], "if_not_met": "skip"}
     assert len(errors(build(first, mid, ended))) == 1
     assert errors(build(first, mid, met)) == []
+
+
+@pytest.mark.parametrize(
+    ("fill", "at_least", "warned"),
+    [
+        (("s1",), 1, 1),  # s2 alone may have started it
+        (("s1", "s2"), 1, 1),
+        (("s1", "s2", "s3"), 1, 0),
+        (("s1", "s2"), 2, 0),  # any two of the three hold one that filled it
+        (("s1",), 2, 1),
+        (("s1",), 3, 0),
+    ],
+)
+def test_after_some_of_several_only_what_every_way_in_filled_is_there(
+    fill: tuple[str, ...], at_least: int, warned: int
+) -> None:
+    """Issue 547."""
+    some = [
+        {"tasks": [step(f"p{i}", "owner" if f"s{i}" in fill else "note")], "after": ["s0"]}
+        for i in (1, 2, 3)
+    ]
+    last = {"tasks": [step("last", performer=OWNER)],
+            "after": [{"any": ["s1", "s2", "s3"], "at_least": at_least}]}  # fmt: skip
+    assert len(errors(build([step("first")], *some, last))) == warned

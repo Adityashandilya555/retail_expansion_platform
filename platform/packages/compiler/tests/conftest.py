@@ -293,6 +293,27 @@ def triggers(if_not_met: Any = None, *, each: bool = False) -> dict[str, Any]:
     return data
 
 
+def some_of(at_least: int, if_not_met: Any = None, *, apart: bool = False) -> dict[str, Any]:
+    """Issue 547: `triggers`, but B starts after any `at_least` of A1 to A4. `apart`: each of the
+    four is approved by Legal L2, in a stage of its own that a reject ends."""
+    data = triggers(if_not_met)
+    stages = data["flows"][0]["stages"]
+    where = dict.fromkeys(("a1", "a2", "a3", "a4"), "a")
+    if apart:
+        lanes = stages.pop(0)["tasks"][0]["lanes"]
+        for [step] in lanes:
+            step["approval"] = lanes[1][0]["approval"]
+        stages[:0] = [
+            {"key": f"s{i}", "name": f"S{i}", "department": "legal", "tasks": lane}
+            for i, lane in enumerate(lanes, 1)
+        ]
+        where = {k: f"s{k[1]}" for k in where}
+    b = next(s for s in stages if s["key"] == "b")
+    b["after"] = [{"any": [{"stage": s, "step": k} for k, s in where.items()]}]
+    b["after"][0]["at_least"] = at_least
+    return data
+
+
 BIG = {"field": "amount", "op": "gt", "value": 1000000}
 YES = {"id": "approve", "label": "Approve"}
 NO = {"id": "reject", "label": "Reject", "to": "@close", "comment_required": True}

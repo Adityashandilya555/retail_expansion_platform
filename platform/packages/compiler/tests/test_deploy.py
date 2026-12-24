@@ -31,6 +31,7 @@ from .conftest import (
     decided,
     doc,
     milestones,
+    some_of,
     template,
     triggers,
     two_tracks,
@@ -2544,6 +2545,20 @@ def _approve(rest: httpx.Client, business_key: str, step: str, how: str = "appro
     complete(rest, business_key, appr, **{f"{appr}_outcome": how})
 
 
+def _send_approval(rest: httpx.Client, task: dict[str, Any]) -> int:
+    """An approval, sent again when it lost the lock, as the API does."""
+    name = f"{task['taskDefinitionKey']}_outcome"
+    for attempt in range(4):
+        time.sleep(0.05 * attempt)
+        done = rest.post(
+            f"/task/{task['id']}/complete",
+            json={"variables": _engine_variables({name: "approve"})},
+        )
+        if done.status_code == 204 or done.json()["code"] != 1:  # 1: lost the lock
+            break
+    return done.status_code
+
+
 def _keys(rest: httpx.Client, business_key: str, want: list[str]) -> None:
     found = eventually(lambda: _open_keys(rest, business_key), lambda k: k == want)
     assert found == want
@@ -2591,25 +2606,13 @@ def test_two_triggers_met_at_the_same_moment_open_one_stage(rest, deploy, apart)
     release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
     deploy(release, "trigger-test")
 
-    def send(task: dict[str, Any]) -> int:
-        name = f"{task['taskDefinitionKey']}_outcome"
-        for attempt in range(4):
-            time.sleep(0.05 * attempt)
-            done = rest.post(
-                f"/task/{task['id']}/complete",
-                json={"variables": _engine_variables({name: "approve"})},
-            )
-            if done.status_code == 204 or done.json()["code"] != 1:  # 1: lost the lock
-                break
-        return done.status_code
-
     for _ in range(8):
         business_key, _main = _start_multi(rest, release, skip_a1=False)
         for step in ("a1", "a2"):
             complete(rest, business_key, step)
         tasks = [_open(rest, business_key, f"{x}__appr_legal_L2", 1)[0] for x in ("a1", "a2")]
         with ThreadPoolExecutor(4) as pool:
-            sent = list(pool.map(send, tasks * 2))
+            sent = list(pool.map(lambda t: _send_approval(rest, t), tasks * 2))
         assert sent.count(204) == 2, sent
         _keys(rest, business_key, opened)
 
@@ -2760,6 +2763,78 @@ def test_a_trigger_on_a_whole_stage_needs_its_success(rest, deploy) -> None:
         if how == "reject":
             complete(rest, business_key, "site_survey")
             _status(rest, main_id, "completed")
+
+
+def test_two_of_four_triggers_open_the_stage_once(rest, deploy) -> None:
+    """Issue 547: A3, then A1 succeed: one B1, and A2 and A4 stay open; their end opens no more."""
+    business_key, main_id = _tr_case(rest, deploy, some_of(2, "skip"))
+    complete(rest, business_key, "a3")
+    time.sleep(1)
+    _keys(rest, business_key, ["a1", "a2", "a4"])
+    _approve(rest, business_key, "a1")
+    _keys(rest, business_key, ["a2", "a4", "b1"])
+    complete(rest, business_key, "b1")
+    _keys(rest, business_key, ["a2", "a4", "c1"])
+    _approve(rest, business_key, "a2")
+    complete(rest, business_key, "a4")
+    time.sleep(1)
+    _keys(rest, business_key, ["c1"])
+    complete(rest, business_key, "c1")
+    _status(rest, main_id, "completed")
+
+
+@pytest.mark.parametrize("how", ["skip", "start", "wait", "reject"])
+def test_too_few_triggers_left_are_answered_at_once(rest, deploy, how) -> None:
+    """Issue 547: three of the four rejected, `if_not_met` applies with the fourth still open."""
+    data = some_of(2, TITLE if how == "reject" else how, apart=True)
+    business_key, main_id = _tr_case(rest, deploy, data)
+    for step in ("a1", "a2"):
+        _approve(rest, business_key, step, "reject")
+    time.sleep(1)
+    _keys(rest, business_key, ["a3", "a4"])  # two are left: still possible
+    _approve(rest, business_key, "a3", "reject")
+    if how == "reject":
+        _status(rest, main_id, "rejected:b")
+        _keys(rest, business_key, [])
+        return
+    time.sleep(1)
+    _keys(rest, business_key, {"skip": ["a4", "c1"], "start": ["a4", "b1"], "wait": ["a4"]}[how])
+    _approve(rest, business_key, "a4")  # comes too late to change it
+    time.sleep(1)
+    _keys(rest, business_key, {"skip": ["c1"], "start": ["b1"], "wait": []}[how])
+
+
+def test_triggers_of_an_any_met_at_the_same_moment_open_one_stage(rest, deploy) -> None:
+    """Issue 547: all four approvals of four stages sent at once, with the API's retry of a lost
+    lock: one B1, for any one and for any two of them."""
+    for at_least in (1, 2):
+        release = compile(doc(some_of(at_least, "skip", apart=True)), f"t{uuid.uuid4().hex[:6]}")
+        deploy(release, "trigger-test")
+        for _ in range(5):
+            business_key, _main = _start_multi(rest, release, skip_a1=False)
+            steps = ("a1", "a2", "a3", "a4")
+            for step in steps:
+                complete(rest, business_key, step)
+            tasks = [_open(rest, business_key, f"{x}__appr_legal_L2", 1)[0] for x in steps]
+            with ThreadPoolExecutor(4) as pool:
+                sent = list(pool.map(lambda t: _send_approval(rest, t), tasks))
+            assert sent == [204] * 4
+            _keys(rest, business_key, ["b1"])
+            time.sleep(0.5)
+            _keys(rest, business_key, ["b1"])
+
+
+def test_one_trigger_and_any_of_two_others(rest, deploy) -> None:
+    """Issue 547, one level of nesting: all of (A1, any of (A2, A3))."""
+    data = some_of(1, "skip")
+    a1, *others = data["flows"][0]["stages"][1]["after"][0]["any"]
+    data["flows"][0]["stages"][1]["after"] = [a1, {"any": others[:2]}]
+    business_key, _ = _tr_case(rest, deploy, data)
+    complete(rest, business_key, "a3")
+    time.sleep(1)
+    _keys(rest, business_key, ["a1", "a2", "a4"])
+    _approve(rest, business_key, "a1")
+    _keys(rest, business_key, ["a2", "a4", "b1"])
 
 
 @pytest.mark.parametrize("how", ["skip", "reject"])

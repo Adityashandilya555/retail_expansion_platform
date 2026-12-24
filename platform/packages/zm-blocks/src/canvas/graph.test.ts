@@ -207,3 +207,24 @@ it("reads a milestone as its stage and names the step it waits for (issue 409)",
   expect(describeStage(wf, flow, fit).find(([k]) => k === "If that can't happen")?.[1]).toBe("The case is rejected: Not cleared");
   expect(describeStage(wf, flow, legal).find(([k]) => k === "Starts after")?.[1]).toBe("The start form");
 });
+
+it("issue 547: a stage says how many of its triggers are enough, and a change of that is a change", () => {
+  const stage = (key: string, name: string, after: unknown[] = []) => ({ key, name, department: "ops", after, tasks: [{ id: `${key}_do`, name: `Do ${name}`, performer: by }] });
+  const draft = (after: unknown[]) =>
+    read({
+      schema_version: 9,
+      org: { departments: [{ key: "ops", name: "Operations", levels: [{ n: 1, name: "Executive" }] }] },
+      flows: [{ key: "site", name: "Sites", case_label: "Site", start: { performers: [by], form: "" }, stages: [stage("legal", "Legal"), stage("design", "Design"), stage("tax", "Tax"), stage("fit", "Fit-out", after)] }],
+    });
+  const starts = (after: unknown[]) => {
+    const wf = draft(after);
+    const flow = wf.flows[0];
+    const fit = flow?.stages[3];
+    if (!flow || !fit) throw new Error("no stage");
+    return [fit.after, describeStage(wf, flow, fit).find(([k]) => k === "Starts after")?.[1]];
+  };
+  expect(starts(["legal", { any: ["tax", "design"] }])).toEqual([["legal", "tax", "design"], "Legal, any of (Tax, Design)"]);
+  expect(starts([{ any: [{ stage: "legal", step: "legal_do" }, "tax", "design"], at_least: 2 }])[1]).toBe("at least 2 of (Legal (Do Legal), Tax, Design)");
+  const marks = diff(draft(["legal", "design"]), draft([{ any: ["legal", "design"] }]));
+  expect(marks.get("site/fit")).toBe("changed");
+});

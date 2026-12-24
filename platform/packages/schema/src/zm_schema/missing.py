@@ -11,6 +11,7 @@ what it says it fills."""
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
@@ -23,6 +24,7 @@ from zm_schema.errors import Error, join
 from zm_schema.models import (
     AllOf,
     AnyOf,
+    AnyTrigger,
     Condition,
     CountCondition,
     Decision,
@@ -43,7 +45,6 @@ from zm_schema.models import (
     RuleOutputRule,
     RuleStep,
     Stage,
-    StageRef,
     StageRule,
     StartCaseStep,
     StartRule,
@@ -51,9 +52,12 @@ from zm_schema.models import (
     SubflowUse,
     Task,
     TimeoutTo,
+    Trigger,
     WaitStep,
     WorkflowV1,
     after_key,
+    after_keys,
+    after_words,
 )
 from zm_schema.semantics import Place, ancestors, stage_items, stage_tasks
 
@@ -763,11 +767,16 @@ class _Check:
     ) -> State:
         """The case once every one of `stages` is over. `rules`: the flow's own, for stages."""
         by_key = {s.key: (i, s) for i, s in enumerate(stages)}
-        order = {k: {after_key(a) for a in s.after} & set(by_key) for k, (_, s) in by_key.items()}
+        order = {k: set(after_keys(s.after)) & set(by_key) for k, (_, s) in by_key.items()}
+        # issue 547: a stage of an `any` may still run, or go on, beside the one waiting for it
+        sure = {
+            k: set(after_keys(a for a in s.after if not isinstance(a, AnyTrigger))) & set(by_key)
+            for k, (_, s) in by_key.items()
+        }
         before = {k: ancestors(order, k) for k in order}
         early = {r.opens.stage: r for r in rules if isinstance(r.opens, OpensStage)}
         # as compiled: a stage a rule may open waits for none, nor do those after it for its own
-        waits = {k: set() if k in early else deps for k, deps in order.items()}
+        waits = {k: set() if k in early else deps for k, deps in sure.items()}
         ended = {k: ancestors(waits, k) for k in order}
         changes = {k: self._stage_writes(s) for k, (_, s) in by_key.items()}
         came: dict[str, State] = {}
@@ -781,17 +790,12 @@ class _Check:
                 loud = frozenset[str]().union(*(changes[x] for x in beside))
                 after = [x for x in beside if x not in before[k]]
                 # a milestone's stage (#409) goes on: only what it started from is there
-                ends = [
-                    (came if isinstance(a, StepRef) else out)[after_key(a)]
-                    for a in s.after
-                    if after_key(a) in out
-                ]
+                ends = self._ends(s, came, out, out)
                 here = _together(ends) if ends else start
                 stir = frozenset[str]().union(*(changes[x] for x in after))
                 unmet = here.forget(stir)
                 if ends and s.if_not_met not in ("start", "wait"):  # it opens only once all are met
-                    here = _together([self._met(a, came, out, won) for a in s.after
-                                      if after_key(a) in out])  # fmt: skip
+                    here = _together(self._ends(s, came, out, won))
                 came[k] = here.forget(stir)
                 if k in early:
                     soon = self.early(early[k], start, [out[x] for x in by_key if x in before[k]])
@@ -809,12 +813,40 @@ class _Check:
                     skipped = self._ended(unmet, k, "skipped")
                     out[k] = _either([(out[k], ""), (skipped, f"stage '{k}' is skipped")])
                 self.noisy = outer
-        last = [st for k, st in out.items() if not any(k in deps for deps in order.values())]
+        last = [st for k, st in out.items() if not any(k in deps for deps in sure.values())]
         return _together(last) if last else start
+
+    def _ends(
+        self,
+        s: Stage | SubflowUse,
+        came: Mapping[str, State],
+        out: Mapping[str, State],
+        won: Mapping[str, State],
+    ) -> list[State]:
+        """The case at each entry of `s`'s `after`: once it is met, or with `out` as `won`, also
+        once it can't be. An `any` (issue 547) is met by whichever triggers are enough: only what
+        each such way fills is there."""
+        found = []
+        for a in s.after:
+            if not isinstance(a, AnyTrigger):
+                if after_key(a) in out:
+                    found.append(self._met(a, came, out, won))
+                continue
+            each = [(after_words(x), self._met(x, came, out, won))
+                    for x in a.any if after_key(x) in out]  # fmt: skip
+            few = {a.at_least} if won is not out else {a.at_least, len(a.any) - a.at_least + 1}
+            ways = [w for n in sorted(few) for w in itertools.combinations(each, n)]
+            if ways:
+                found.append(_either([
+                    (_together([st for _, st in w]),
+                     f"stage '{s.key}' starts after {' and '.join(x for x, _ in w)}")
+                    for w in ways
+                ]))  # fmt: skip
+        return found
 
     def _met(
         self,
-        entry: str | StageRef | StepRef,
+        entry: Trigger,
         came: Mapping[str, State],
         out: Mapping[str, State],
         won: Mapping[str, State],

@@ -758,3 +758,13 @@ def test_a_copied_flows_step_policy_reads_the_renamed_fields_stages_and_steps() 
     fragments._rename_policy(flow, maps)  # type: ignore[arg-type]
     assert policy["by"][0]["when"]["field"] == "x_amount"
     assert [x.get("stage") or x.get("step") for x in policy["exceptions"]] == ["x_legal", "x_sign"]
+
+
+def test_the_triggers_of_an_any_are_renamed_too() -> None:
+    """Issue 547."""
+    maps = SimpleNamespace(stages={"a": "a_2"}, tasks={"sign": "sign_2"})
+    entry = {"any": ["a", {"stage": "a", "step": "sign"}, "b"], "at_least": 2}
+    assert fragments._rename_after(entry, maps) == {
+        "any": ["a_2", {"stage": "a_2", "step": "sign_2"}, "b"],
+        "at_least": 2,
+    }

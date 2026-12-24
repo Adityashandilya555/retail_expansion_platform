@@ -616,6 +616,8 @@ def test_moving_a_milestone_stage_back_warns_about_a_stage_that_already_started(
     assert repair._milestone_notes(stages, "bd", {"fitout"}) == [said]  # before Legal too
     assert repair._milestone_notes(stages, "legal", set()) == []  # Fit-out hasn't started
     assert repair._milestone_notes(stages, "fitout", {"fitout"}) == []
+    stages[2]["after"] = [{"any": [ms, "bd"]}]  # issue 547
+    assert repair._milestone_notes(stages, "legal", {"fitout"}) == [said]
 
 
 def test_a_move_keeps_a_stage_beside_the_target_running() -> None:

@@ -5,7 +5,7 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 """
 
 import re
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 from typing import Any, Literal
 
@@ -20,6 +20,7 @@ from zm_schema.blocks import count_var, steps_in, sum_var
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import (
     PRIORITY_VALUES,
+    AnyTrigger,
     Breach,
     Broadcast,
     Condition,
@@ -53,17 +54,20 @@ from zm_schema.models import (
     Sla,
     Stage,
     StageItem,
-    StageRef,
     StartCaseStep,
     StepRef,
     SubflowUse,
     Task,
     TimeoutTo,
+    Trigger,
     WaitStep,
     Watch,
+    after_any,
     after_key,
+    after_keys,
     after_needs,
     after_step,
+    after_triggers,
     gated,
 )
 from zm_schema.rules import default_row
@@ -158,10 +162,21 @@ def step_ref(entry: Mapping[str, Any], version: Any) -> StepRef:
     return StepRef.model_validate({**entry, "needs": after_needs(entry, version)})
 
 
-def trigger_settled(entry: str | StageRef | StepRef) -> str:
+def _count(conditions: Iterable[str], n: int) -> str:
+    """The condition that at least `n` of `conditions` hold (issue 547)."""
+    of = list(conditions)
+    if n == 1 or n == len(of):
+        return f"({(' || ' if n == 1 else ' && ').join(of)})"
+    return f"({' + '.join(f'({c} ? 1 : 0)' for c in of)} >= {n})"
+
+
+def trigger_settled(entry: Trigger | AnyTrigger) -> str:
     """The condition that one `after` entry of a gated stage (#409) needs no more waiting: a stage
     has ended or was skipped; a step's mark is set, or else its stage has ended or was skipped
-    (the step was skipped, rejected or cancelled)."""
+    (the step was skipped, rejected or cancelled); an `any` (issue 547) is met, or too few of its
+    triggers are left."""
+    if isinstance(entry, AnyTrigger):
+        return f"({trigger_met(entry)} || {trigger_failed(entry)})"
     k = after_key(entry)
     ended = f"m_{k} == 'done' || m_{k} == 'skipped'"
     if not isinstance(entry, StepRef):
@@ -175,9 +190,11 @@ def _is(variable: str, value: str) -> str:
     return f"execution.getVariable('{variable}') == '{value}'"
 
 
-def trigger_met(entry: str | StageRef | StepRef) -> str:
+def trigger_met(entry: Trigger | AnyTrigger) -> str:
     """The condition that one `after` entry got what it needs (issue 546): the step's mark, or the
-    stage's completion; with `needs: ended`, `trigger_settled`."""
+    stage's completion; with `needs: ended`, `trigger_settled`; enough of an `any`'s."""
+    if isinstance(entry, AnyTrigger):
+        return _count(map(trigger_met, entry.any), entry.at_least)
     if not isinstance(entry, str) and entry.needs == "ended":
         return trigger_settled(entry)
     if isinstance(entry, StepRef):
@@ -186,11 +203,20 @@ def trigger_met(entry: str | StageRef | StepRef) -> str:
     return f"({_is(f'm_{k}', 'done')} && !({_is(f'{k}_result', 'rejected')}))"
 
 
-def trigger_failed(entry: str | StageRef | StepRef) -> str:
+def trigger_failed(entry: Trigger | AnyTrigger) -> str:
     """The condition that one `after` entry can no longer get what it needs (issue 546)."""
+    if isinstance(entry, AnyTrigger):
+        return _count(map(trigger_failed, entry.any), len(entry.any) - entry.at_least + 1)
     k = after_key(entry)
     over = f"({_is(f'm_{k}', 'done')} || {_is(f'm_{k}', 'skipped')})"
     return f"({over} && !{trigger_met(entry)})"
+
+
+def can_fail(entry: Trigger | AnyTrigger) -> bool:
+    """Whether an `after` entry can be out of reach at all: `needs: ended` never is."""
+    if isinstance(entry, AnyTrigger):
+        return sum(map(can_fail, entry.any)) > len(entry.any) - entry.at_least
+    return isinstance(entry, str) or entry.needs != "ended"
 
 
 def trigger_state(
@@ -199,6 +225,11 @@ def trigger_state(
     """`trigger_met` and `trigger_failed` read outside the engine: one `after` entry of a stored
     release (`version`: its `schema_version`) by the variables the case's main instance holds
     (`trigger_marks`)."""
+    if (some := after_any(entry)) is not None:
+        states = [trigger_state(x, held, version) for x in some[0]]
+        if states.count("met") >= some[1]:
+            return "met"
+        return "failed" if states.count("failed") > len(states) - some[1] else "open"
     k = after_key(entry)
     over = held.get(f"m_{k}") in ("done", "skipped")
     if after_step(entry):
@@ -212,6 +243,8 @@ def trigger_state(
 
 def trigger_marks(entry: str | Mapping[str, Any], version: Any) -> list[str]:
     """The variables `trigger_state` reads for an entry."""
+    if (some := after_any(entry)) is not None:
+        return list(dict.fromkeys(n for x in some[0] for n in trigger_marks(x, version)))
     k = after_key(entry)
     step = [milestone_flag(step_ref(entry, version))] if after_step(entry) else []
     return [f"m_{k}", f"{k}_result", *step]
@@ -226,10 +259,9 @@ def gate_condition(entry: Stage | SubflowUse) -> str:
         return " && ".join(map(trigger_settled, entry.after))
     met = " && ".join(map(trigger_met, entry.after))
     if isinstance(how, NotMetReject):
-        strict = [a for a in entry.after if isinstance(a, str) or a.needs != "ended"]
-        failed = [trigger_failed(a) for a in strict]
+        failed = [trigger_failed(a) for a in entry.after if can_fail(a)]
         return " || ".join([f"({met})", *failed])
-    if all(not isinstance(a, str) and a.needs == "ended" for a in entry.after):
+    if not any(map(can_fail, entry.after)):
         return met
     return f"{_is(go_flag(entry.key), 'true')} || ({met})"
 
@@ -626,7 +658,7 @@ class _Compiler:
         # #409, #546: a stage waiting for a step, or that says what a failed trigger does, leaves
         # the graph too, to a gate of its own
         gates = {s.key: s for s in stages if gated(s)}
-        watched = {after_key(a) for s in gates.values() for a in s.after}
+        watched = {k for s in gates.values() for k in after_keys(s.after)}
         preds = {s.key: [] if s.key in early or s.key in gates else [after_key(a) for a in s.after]
                  for s in stages}  # fmt: skip
         succs = {k: [s.key for s in stages if k in preds[s.key]] for k in preds}
@@ -877,7 +909,7 @@ class _Compiler:
         p = Proc(key, sub.name, startable=False)
         listeners = self.gate_start(sub.stages)
         if listeners:  # a use that runs again starts with the marks its last run left the case
-            names = {f"m_{after_key(a)}" for s in sub.stages if gated(s) for a in s.after}
+            names = {f"m_{k}" for s in sub.stages if gated(s) for k in after_keys(s.after)}
             listeners += [
                 ("start", f"${{execution.setVariable('{n}', null)}}") for n in sorted(names)
             ]
@@ -901,7 +933,7 @@ class _Compiler:
         self.stage_key, self.stage_dept = stage.key, stage.department
         self.milestones = {}
         for other in flow.stages if isinstance(flow, Flow) else []:
-            for a in other.after if isinstance(other, Stage) else []:
+            for a in after_triggers(other.after) if isinstance(other, Stage) else []:
                 if isinstance(a, StepRef) and a.stage == stage.key:
                     self.milestones.setdefault(a.step, []).append(a)
         skips = {t.id for t in _tasks(stage) if t.skip_if is not None}
@@ -1765,12 +1797,13 @@ def concurrent(
 ) -> dict[str, set[str]]:
     """#394: the stages (and sub-flow uses) of one unit each may run beside: neither waits for
     the other, as compiled (a stage in `early` waits for none of its `after`; one waiting for a
-    step, #409, runs beside that step's stage). Counting too many beside is safe: a drop of a
+    step, #409, runs beside that step's stage, and one waiting for an `any`, issue 547, beside
+    each stage in it). Counting too many beside is safe: a drop of a
     name the stage doesn't fill only keeps the case's own value."""
     preds = {
         s.key: set()
         if s.key in early
-        else {after_key(a) for a in s.after if not isinstance(a, StepRef)}
+        else {after_key(a) for a in s.after if not isinstance(a, StepRef | AnyTrigger)}
         for s in stages
     }
 

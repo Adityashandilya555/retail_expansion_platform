@@ -6,6 +6,8 @@ from typing import Any
 import pytest
 
 from zm_schema import WorkflowV1, validate
+from zm_schema.models import Stage, after_keys, after_words
+from zm_schema.reach import ancestors_ended
 
 DRAFT: dict[str, Any] = {
     "schema_version": 9,
@@ -240,3 +242,96 @@ def test_the_status_a_failed_trigger_sets_is_one_of_the_flows() -> None:
         {"key": "dropped", "label": "Dropped", "tone": "danger"},
     ]
     assert not any("sets_status" in e for e in errors(doc)), errors(doc)
+
+
+# --- issue 547: any one, or at least a number, of several triggers ------------------------------
+
+
+def with_design(doc: dict[str, Any]) -> dict[str, Any]:
+    """`doc` with a third stage beside Legal: Design, one step."""
+    who = {"department": "proj", "level": 1}
+    tasks = [{"id": "layout", "name": "Layout", "performer": who}]
+    doc["flows"][0]["stages"].insert(
+        2,
+        {"key": "design", "name": "Design", "department": "proj", "after": ["bd"], "tasks": tasks},
+    )
+    return doc
+
+
+def test_a_stage_may_start_after_some_of_several() -> None:
+    doc = with_design(draft())
+    stage = doc["flows"][0]["stages"][3]
+    for after in (
+        [{"any": [STEP, "design"]}],
+        [{"any": [STEP, {"stage": "legal", "step": "register"}, "design"], "at_least": 2}],
+        ["design", {"any": [STEP, {"stage": "legal", "step": "register"}]}],
+    ):
+        stage["after"] = after
+        assert errors(doc) == [], after
+    assert after_words(stage["after"][1]) == "any of (legal's sign_loi, legal's register)"
+    assert after_keys(stage["after"]) == ["design", "legal", "legal"]
+
+
+@pytest.mark.parametrize(
+    ("after", "at", "found"),
+    [
+        ([{"any": [STEP, "design"], "at_least": 3}], "after[0]", "at_least"),
+        ([{"any": [STEP, "design"], "at_least": 0}], "after[0]", "at_least"),
+        ([{"any": []}], "after[0]", ""),
+        ([{"any": [{"any": ["design"]}]}], "after[0]", ""),  # one level of nesting
+        ([{"any": [STEP, "nowhere"]}], "after[0].any[1]", "unknown stage 'nowhere'"),
+        ([{"any": ["design", {"stage": "legal", "step": "no"}]}], "after[0].any[1].step", "'no'"),
+        ([{"any": ["design", "design"]}], "after[0].any[1]", "already"),
+        (["design", {"any": [STEP, "design"]}], "after[1].any[1]", "already"),
+        (["legal", {"any": [STEP, "design"]}], "after[1].any[0]", "waits for all of it"),
+        ([{"any": ["design", "fitout"]}], "", "fitout"),  # itself: a cycle
+    ],
+)
+def test_some_of_several_is_checked_one_by_one(after: Any, at: str, found: str) -> None:
+    doc = with_design(draft())
+    doc["flows"][0]["stages"][3]["after"] = after
+    said = errors(doc)
+    assert any(at in e.split(": ")[0] and found in e for e in said), said
+
+
+def test_some_of_several_needs_an_answer_only_when_too_few_may_be_left() -> None:
+    doc = with_design(draft())
+    stages = doc["flows"][0]["stages"]
+    stages[3]["after"] = [{"any": [STEP, "design"]}]
+    stages[1]["tasks"][0]["skip_if"] = SKIP
+    assert errors(doc) == []  # Design is left
+    stages[3]["after"][0]["at_least"] = 2
+    assert unanswered(doc) == ["flows[0].stages[3].after[0]"]
+    del stages[3]["after"][0]["at_least"]
+    stages[2]["run_if"] = SKIP
+    [said] = errors(doc)
+    assert "any of step 'Sign LOI' of stage 'legal', stage 'design'" in said
+    assert "too few of which may succeed" in said
+    stages[3]["if_not_met"] = "skip"
+    assert errors(doc) == []
+
+
+def test_what_is_over_once_enough_of_several_are_met() -> None:
+    stages = {
+        k: Stage.model_validate(
+            {
+                "key": k,
+                "name": k,
+                "department": "bd",
+                "after": after,
+                "tasks": DRAFT["flows"][0]["stages"][0]["tasks"],
+            }
+        )
+        for k, after in {
+            "a": [],
+            "b": ["a"],
+            "c": ["a"],
+            "d": [],
+            "one": [{"any": ["b", "c"]}],
+            "two": [{"any": ["b", "c", "d"], "at_least": 2}],
+            "all": [{"any": ["b", "c"], "at_least": 2}, "d"],
+        }.items()
+    }
+    # `all` may also start or go on once one of b and c failed: only what both have behind them
+    ended = {k: ancestors_ended(stages, k, ()) for k in ("one", "two", "all")}
+    assert ended == {"one": {"a"}, "two": {"a"}, "all": {"a", "d"}}
