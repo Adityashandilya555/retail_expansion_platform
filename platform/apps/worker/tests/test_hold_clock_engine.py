@@ -17,7 +17,7 @@ import psycopg
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from zm_api import archives, case_controls, cases, pauses, tasks
+from zm_api import archives, case_controls, cases, endings, pauses, tasks
 from zm_api.errors import Conflict
 from zm_api.operaton import OperatonClient
 from zm_compiler import compile
@@ -269,6 +269,22 @@ def test_a_held_case_archived_for_four_of_the_ten_days_counts_them_once() -> Non
             assert abs(after[name] - was) < slack, (name, was, after[name])
         async with w.ctx.db.connect() as conn:
             [pause] = (await pauses.by_code(conn))[code]
+        assert pause.end is not None and abs(pause.end - pause.start - HELD) < timedelta(minutes=2)
+
+    asyncio.run(_with_case(workflow(None), check))
+
+
+def test_closing_a_held_case_ends_its_pause() -> None:
+    """Issue 526 with this one: a case closed on hold and reopened later isn't on hold any more."""
+
+    async def check(w: World) -> None:
+        await w.ten_days_on_hold()
+        code = w.case.code
+        await endings.end_case(w.ctx, code, "lease fell through", by=None, by_kind="owner")
+        assert await cases.status_of(w.ctx, w.case) == "closed"
+        async with w.ctx.db.connect() as conn:
+            [pause] = (await pauses.by_code(conn))[code]
+            assert await pauses.holds(conn, [w.case.id]) == {}
         assert pause.end is not None and abs(pause.end - pause.start - HELD) < timedelta(minutes=2)
 
     asyncio.run(_with_case(workflow(None), check))
