@@ -276,7 +276,7 @@ def _after(stages: list[Mapping[str, Any]], key: str) -> set[str]:
 
 def _edges(stage: Mapping[str, Any]) -> list[str]:
     """The stages that lead to `stage` in its process: none for one with its own gate (#409)."""
-    return [] if gated(stage) else after_keys(stage.get("after", []))
+    return [] if gated(stage) or stage.get("early") else after_keys(stage.get("after", []))
 
 
 def stage_tokens(
@@ -297,9 +297,9 @@ def stage_tokens(
     before = [f"call_{k}" for k in now]
     for s in stages:
         preds = after_keys(s.get("after", []))
-        if gated(s):  # #409: its own gate, state-based
+        if gated(s) or s.get("early"):  # #409, #394: its own gate, state-based
             if s["key"] in later:  # reads the marks of the stages done (set below)
-                before.append(f"after_{s['key']}")
+                before.append(f"{'early' if s.get('early') else 'after'}_{s['key']}")
             continue
         if len(preds) > 1 and s["key"] in later:
             before += [f"join_{s['key']}" for p in preds if p in done]
@@ -361,12 +361,14 @@ def flow_stages(workflow: Mapping[str, Any], flow_key: str) -> list[dict[str, An
     flow = next((f for f in workflow.get("flows", []) if f["key"] == flow_key), None)
     if flow is None:
         raise NotFound("No such flow")
+    early = {(r.get("opens") or {}).get("stage") for r in flow.get("start_rules") or []}
     return [
         {
             "key": s["key"],
             "name": s.get("name", s["key"]),
             "after": s.get("after", []),
             "if_not_met": s.get("if_not_met"),
+            "early": s["key"] in early,
         }
         for s in flow["stages"]
     ]

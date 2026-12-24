@@ -719,3 +719,56 @@ def test_a_milestone_needs_its_chain_to_have_approved(approval: str, earned: boo
     chain = [DONE, {"activityId": "sign_loi__appr_1", "endTime": "t", "canceled": False}]
     found = asyncio.run(migration.passed(History(chain, "signed", approval), "T-1", "k", [MS]))  # type: ignore[arg-type]
     assert found == ({"zm_ms_sign_loi__signed": "true"} if earned else {})
+
+
+# --- issue 546: what a stage does when its trigger failed -------------------------------------
+
+
+def test_the_preview_says_what_a_failed_trigger_does() -> None:
+    new = flow(["design", MS])
+    stage = new["flows"][0]["stages"][2]
+    failed = migration.Gates(["fitout"], {}, {"fitout": []}, {"fitout": [MS]})
+    said = {}
+    for how in ("skip", "wait", None, {"reason": "No LOI"}):
+        stage["if_not_met"] = how
+        [said[str(how)]] = migration.gate_notes(new, "f", failed)
+    why = "Legal's Sign LOI (signed) can't succeed any more: "
+    assert list(said.values()) == [
+        why + "Fit-out will be skipped",
+        why + "Fit-out will wait until someone starts it",
+        why + "Fit-out will wait until someone starts it",
+        why + "the move rejects the case",
+    ]
+    stage["if_not_met"] = "start"
+    assert migration.gate_notes(new, "f", failed) == [
+        "Fit-out opens on the move: it starts at once"
+    ]
+
+
+def test_a_gate_both_releases_have_still_gets_the_mark_of_a_new_step() -> None:
+    old, new = flow([MS]), flow([MS, {"stage": "legal", "step": "register"}])
+    row = lambda w: SimpleNamespace(workflow=w)  # noqa: E731
+    assert migration.new_triggers(row(old), row(old), "f") == {}  # type: ignore[arg-type]
+    assert list(migration.new_triggers(row(old), row(new), "f")) == ["fitout"]  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("did", "ended", "earned"), [(2, True, True), (1, True, False), (2, False, False)]
+)
+def test_a_step_in_a_for_each_earns_its_mark_once_every_item_did_it(
+    did: int, ended: bool, earned: bool
+) -> None:
+    class Loop(History):
+        async def history_activities(self, instance_id, kind):  # noqa: ANN001, ANN201
+            if instance_id != "lg":
+                return []
+            end = "t" if ended else None
+            return {
+                "multiInstanceBody": [{"activityId": "each#multiInstanceBody", "endTime": end}],
+                "subProcess": [{"id": f"i{n}", "activityId": "each"} for n in range(2)],
+            }.get(kind, [DONE | {"parentActivityInstanceId": f"i{n}"} for n in range(did)])
+
+    found = asyncio.run(
+        migration.passed(Loop([]), "T-1", "k", [MS], {"sign_loi": "each"})  # type: ignore[arg-type]
+    )
+    assert bool(found) is earned

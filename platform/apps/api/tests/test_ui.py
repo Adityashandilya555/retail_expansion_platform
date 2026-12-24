@@ -550,6 +550,12 @@ def test_a_stage_waiting_for_one_step_draws_an_arrow_named_for_it() -> None:
         ("legal", [], None),
         ("fit", ["legal"], {"legal": "Sign LOI"}),
     ]
+    # issue 546: two steps of one stage are one arrow, naming both
+    legal, fit = workflow["flows"][0]["stages"]
+    legal["tasks"].append({"id": "title", "name": "Title check"})
+    fit["after"].append({"stage": "legal", "step": "title"})
+    [_, both] = ui.ui_stages(workflow, workflow["flows"][0])
+    assert (both.after, both.milestones) == (["legal"], {"legal": "Sign LOI and Title check"})
 
 
 async def nobody(_conn: object, uid: uuid.UUID, me: tasks.Person) -> archives.Actor:

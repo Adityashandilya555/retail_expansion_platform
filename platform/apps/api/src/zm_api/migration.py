@@ -440,8 +440,8 @@ async def open_gates(
     tree = await operaton.activity_instances(main)
     found = await gates(operaton, old, new, flow_key, code, main, tree)
     first: dict[str, Any] = dict(found.flags)
-    if await operaton.variable(main, GATE_TURN) is None:
-        first[GATE_TURN] = 0  # as the process's start does
+    # raised, so a gate the case already waits at reads its new condition now (issue 546)
+    first[GATE_TURN] = int(await operaton.variable(main, GATE_TURN) or 0) + 1
     await operaton.set_variables(main, first)
     if not found.stages:
         return []

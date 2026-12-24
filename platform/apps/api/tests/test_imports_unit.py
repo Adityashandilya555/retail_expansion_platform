@@ -66,6 +66,28 @@ def test_a_stage_waiting_for_a_step_gets_a_token_at_its_gate() -> None:
     assert imports.stage_tokens(GATED, ["fit"]) == (["call_fit", "join_end"], ["bd", "legal"])
 
 
+def test_a_started_case_holds_the_marks_of_the_steps_behind_it() -> None:
+    """Issue 546: without its step's mark, the trigger of a stage still ahead would read as failed
+    and `if_not_met` would skip it, or reject the case."""
+    stages = [
+        {"key": "legal", "tasks": [{"id": "sign_loi"}]},
+        {"key": "design", "tasks": []},
+        {"key": "fit", "after": [GATED[2]["after"][0], "design"], "if_not_met": "skip"},
+        {"key": "open", "after": ["fit"], "if_not_met": "wait"},
+    ]
+    rule = {"key": "now", "opens": {"stage": "open"}}
+    workflow = {"flows": [{"key": "f", "stages": stages, "start_rules": [rule]}]}
+    before, done = imports.stage_tokens(imports.flow_stages(workflow, "f"), ["design"])
+    # each gate at the element its stage compiles to (#394: one a start rule opens has its own);
+    # no stage follows Legal, so the end waits for its token
+    assert before == ["call_design", "after_fit", "early_open", "join_end"] and done == ["legal"]
+    assert imports.done_marks(workflow, "f", done) == {
+        "m_legal": "done",
+        "zm_ms_sign_loi": "true",
+        "zm_gate": 0,
+    }
+
+
 STATUSES = {
     "LOI signed": imports.StatusMap(stages=["legal", "finance"]),
     "Legal": imports.StatusMap(stages=["legal"]),

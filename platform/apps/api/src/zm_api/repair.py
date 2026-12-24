@@ -354,6 +354,12 @@ async def plan(
                 for k in again
             ],
             *[_cancel(i, waiting) for i, _ in cut],
+            # its gate would start it a second time once its triggers are met (#409, #546)
+            *[
+                _cancel(str(a["id"]), waiting)
+                for a in tree.get("childActivityInstances", [])
+                if a.get("activityId") in (f"after_{stage}", f"early_{stage}")
+            ],
         ]
     cut_stages = {k for _, k in cut}
     notes: list[str] = []
