@@ -934,6 +934,7 @@ def test_check_validates_a_submission_without_recording_it(monkeypatch: pytest.M
         task={"id": "t1", "taskDefinitionKey": "legal_dd_checklist"},
         item=SimpleNamespace(item_key=None),
         form_key="legal_dd_checklist",
+        hidden=frozenset(),
         form=form(doc, "legal_dd_checklist"),
     )
     shown.release.forms["legal_dd_checklist"] = form(doc, "legal_dd_checklist")
