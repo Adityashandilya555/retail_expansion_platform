@@ -203,7 +203,16 @@ async def _stages(ctx: ClientContext, now: datetime, out: Counter[str], *, end: 
             if (
                 key
                 and label
-                and await notifications.set_case_status(conn, case["id"], key, label, at)
+                and await notifications.set_case_status(
+                    conn,
+                    case["id"],
+                    case["workflow"],
+                    case["flow_key"],
+                    key,
+                    label,
+                    at,
+                    stage["department"],
+                )
             ):
                 await notifications.emit(
                     conn,

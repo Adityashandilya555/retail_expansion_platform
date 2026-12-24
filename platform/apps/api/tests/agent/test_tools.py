@@ -1332,6 +1332,8 @@ KPI = {
     "stat": "mean",
     "visible_to": ["management"],
     "scope": None,
+    "status": None,
+    "status_of": None,
 }
 ARGS |= {  # S3-41: test_kpi_tools_add_update_and_remove runs them
     "add_kpi": sent("add_kpi", KPI),
@@ -4229,6 +4231,11 @@ def test_set_statuses_and_sets_status_and_notifications(held: SimpleNamespace) -
     )
     assert first["ok"], first
     assert first["summary"] == "Statuses of store_launch: in_design, vendor_changes"
+    # issue 465: which one shows; the default is not written, and one not given stays
+    given = {"flow": "store_launch", "statuses": flow()["statuses"]}
+    for sent_, kept in (("per_department",) * 2, (None, "per_department"), ("highest_rank", None)):
+        call(held, "set_statuses", sent("set_statuses", {**given, "status_from": sent_}))
+        assert flow().get("status_from") == kept
 
     def sets(target: Doc, key: str | None) -> Doc:
         return call(

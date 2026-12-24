@@ -263,6 +263,27 @@ test("S3-33: the business status shows beside the status pill, and only when the
   expect(screen.getByText("Open")).toBeDefined();
 });
 
+test("issue 465: a flow with a status per department shows each one's", async () => {
+  drawPage(header(), {
+    path: PATH,
+    ui: { ...sampleUi, flows: sampleUi.flows.map((f) => ({ ...f, status_from: "per_department" as const })) },
+    routes: {
+      "GET /app/cases/MX-0001": () =>
+        sampleCase({
+          status_key: "token",
+          status_label: "Token paid",
+          statuses: [
+            { department: "design", name: "Design", key: "drawings", label: "Drawings" },
+            { department: "finance", name: "Finance", key: "token", label: "Token paid" },
+          ],
+        }),
+    },
+  });
+  expect(await screen.findByLabelText("Business status: Design: Drawings")).toBeDefined();
+  expect(screen.getByLabelText("Business status: Finance: Token paid")).toBeDefined();
+  expect(screen.queryByText("Token paid")).toBeNull();
+});
+
 test("issue 220: withdraw asks for the reason the flow requires, and posts it", async () => {
   const user = userEvent.setup();
   const sent: unknown[] = [];

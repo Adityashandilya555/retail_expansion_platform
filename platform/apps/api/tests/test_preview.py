@@ -959,3 +959,33 @@ def test_a_person_field_limited_to_a_region_has_a_persona_per_region() -> None:
         if s.region
     ]
     assert regional == [(d, n, r) for d, n in (("bd", 1), ("design", 2)) for r in ("west", "east")]
+
+
+def test_mock_cases_have_the_statuses_their_steps_set(
+    api: TestClient, state: dict[str, Any]
+) -> None:
+    """Issue 465: the list, its filter and an `open` KPI, as live."""
+    flow = state["draft"]["flows"][0]
+    flow["statuses"] = [{"key": "started", "label": "Started"}, {"key": "done", "label": "Done"}]
+    for s in flow["stages"]:
+        s["sets_status"] = {"start": "started", "end": "done"}
+    whose = flow["stages"][0]["department"]
+    asked = {"label": "Done", "type": "open", "status": "done"}
+    state["draft"]["kpis"] += [
+        {"key": "main", **asked},
+        {"key": "own", **asked, "status_of": whose},
+    ]
+    seen = bearer(preview_token(**AS_MGMT_L2))
+
+    def codes(**query: str) -> set[str]:
+        params = {"status": "open", **query}
+        return {r["code"] for r in api.get("/app/cases", params=params, headers=seen).json()}
+
+    rows = api.get("/app/cases", params={"status": "open"}, headers=seen).json()
+    main = {r["code"] for r in rows if r["status_key"] == "done"}
+    done = (whose, "done")
+    own = {r["code"] for r in rows if done in {(s["department"], s["key"]) for s in r["statuses"]}}
+    assert main and own and codes(status_key="done") == main
+    assert codes(status_key="done", status_of=whose) == own
+    kpi = {k["key"]: k["value"] for k in api.get("/app/kpis?keys=main,own", headers=seen).json()}
+    assert kpi == {"main": len(main), "own": len(own)}

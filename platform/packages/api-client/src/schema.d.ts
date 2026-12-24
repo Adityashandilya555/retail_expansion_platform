@@ -988,7 +988,8 @@ export interface paths {
         /**
          * List Cases
          * @description Every case of the client (newest first, up to 500) with its stage states. `status` is the
-         *     lifecycle; `status_key` a business status of the flow (S3-33). Under a preview token (#42):
+         *     lifecycle; `status_key` a business status of the flow (S3-33): the case's main one, or with
+         *     `status_of` that department's (`*`: any department's, issue 465). Under a preview token (#42):
          *     mock cases of the draft (S3-42).
          */
         get: operations["list_cases_app_cases_get"];
@@ -5263,9 +5264,16 @@ export interface components {
             status_key?: string | null;
             /**
              * Status Label
-             * @description The business status the flow's `sets_status` last set (S3-33); null before any.
+             * @description The main business status, as the flow's `status_from` picks it (S3-33, issue 465); null
+             *     before any.
              */
             status_label?: string | null;
+            /**
+             * Statuses
+             * @description The last status each department's own work gave the case (issue 465).
+             * @default []
+             */
+            statuses: components["schemas"]["DepartmentStatusOut"][];
             /** Tasks */
             tasks: components["schemas"]["OpenTaskOut"][];
             /**
@@ -5407,9 +5415,16 @@ export interface components {
             status_key?: string | null;
             /**
              * Status Label
-             * @description The business status the flow's `sets_status` last set (S3-33); null before any.
+             * @description The main business status, as the flow's `status_from` picks it (S3-33, issue 465); null
+             *     before any.
              */
             status_label?: string | null;
+            /**
+             * Statuses
+             * @description The last status each department's own work gave the case (issue 465).
+             * @default []
+             */
+            statuses: components["schemas"]["DepartmentStatusOut"][];
             /**
              * Title
              * @description The case's first text start field (e.g. the site's name), else its code.
@@ -6338,6 +6353,20 @@ export interface components {
             /** Key */
             key: string;
             /** Name */
+            name: string;
+        };
+        /** DepartmentStatusOut */
+        DepartmentStatusOut: {
+            /** Department */
+            department: string;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /**
+             * Name
+             * @description The department's name.
+             */
             name: string;
         };
         /** DeptLevel */
@@ -10568,6 +10597,12 @@ export interface components {
             start_fields: components["schemas"]["UiField"][];
             start_form: components["schemas"]["FormOut"] | null;
             /**
+             * Status From
+             * @default highest_rank
+             * @enum {string}
+             */
+            status_from: "last_change" | "highest_rank" | "per_department";
+            /**
              * Statuses
              * @default []
              */
@@ -12849,6 +12884,7 @@ export interface operations {
                 flow?: string | null;
                 status?: ("open" | "closing" | "completed" | "closed" | "withdrawn") | null;
                 status_key?: string | null;
+                status_of?: string | null;
             };
             header?: never;
             path?: never;

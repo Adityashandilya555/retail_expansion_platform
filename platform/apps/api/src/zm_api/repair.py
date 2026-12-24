@@ -41,7 +41,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
-from zm_api import cases, tasks, uniques
+from zm_api import cases, notifications, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonError, variables
@@ -613,6 +613,8 @@ async def repair(
             raise UnprocessableContent(
                 f"The process engine refused the repair: {e.upstream_message or e.upstream_type}"
             ) from e
+        if found.action != "skip":
+            await notifications.rank_again(conn, case.id)
         row = await _record(conn, case, found, body, actor, kind)
     # #231: notify
     return RepairOut(id=row, case_code=case.code, process_instance_id=now)

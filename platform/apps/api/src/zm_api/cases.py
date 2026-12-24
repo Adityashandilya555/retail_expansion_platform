@@ -354,6 +354,45 @@ def task_name(workflow: Mapping[str, Any], task_def_key: str) -> str:
 # --- reads -----------------------------------------------------------------------------------
 
 _COLUMNS = tasks._CASE_COLUMNS
+_OF = (
+    "exists (select 1 from (select distinct on (department) department, key"
+    " from app.case_statuses where case_id = cases.id and department is not null"
+    " order by department, at desc, id desc) own where key = :sk and :so in ('*', department))"
+)
+"""SQL: the last status of department `:so` (`*`: of some department) is `:sk` (issue 465)."""
+
+
+@dataclass
+class DepartmentStatus:
+    department: str
+    name: str
+    """The department's, as the case's release calls it."""
+    key: str
+    label: str
+
+
+async def department_statuses(
+    conn: AsyncConnection, workflows: Mapping[UUID, Mapping[str, Any]]
+) -> dict[UUID, list[DepartmentStatus]]:
+    """Case → the last status each department's work gave it (issue 465); `workflows`: each case's
+    release's. A department the release doesn't have is left out."""
+    rows = await conn.execute(
+        text(
+            "select distinct on (case_id, department) case_id, department, key, label"
+            " from app.case_statuses where case_id = any(:ids) and department is not null"
+            " order by case_id, department, at desc, id desc"
+        ),
+        {"ids": list(workflows)},
+    )
+    found = {(r.case_id, r.department): r for r in rows}
+    return {
+        case: [
+            DepartmentStatus(d["key"], d["name"], r.key, r.label)
+            for d in workflow["org"]["departments"]
+            if (r := found.get((case, d["key"]))) is not None
+        ]
+        for case, workflow in workflows.items()
+    }
 
 
 @dataclass
@@ -370,7 +409,9 @@ class CaseRow:
     release_version: int
     status_key: str | None = None
     status_label: str | None = None
-    """The business status (#231): what the flow's `sets_status` last set."""
+    """The main business status (#231, issue 465)."""
+    statuses: list["DepartmentStatus"] = field(default_factory=list)
+    """Each department's own (issue 465), in the order the client lists them."""
     on_hold: bool = False
     """Held (issue 220): set while an open case's main instance has `case_on_hold`."""
     hidden: list[str] = field(default_factory=list)
@@ -456,6 +497,7 @@ async def list_cases(
     flow: str | None = None,
     status: CaseStatus | None = None,
     status_key: str | None = None,
+    status_of: str | None = None,
     *,
     archived: bool = False,
     junked: bool = False,
@@ -463,13 +505,14 @@ async def list_cases(
 ) -> tuple[list[CaseRow], bool]:
     """Cases, newest first: stages, task counts and the latest values, masked by level, of their
     start fields and of the fields the active release's pages name (issue 462); and whether more
-    matched than the 500-row cap. `?status=` and the user's scope (#56) are applied before the
-    cap, from the same history requests. `archived`: the archived ones instead (issue 555), last
-    archived first; else none of them. `junked`, with `archived`: those in Junk (issue 556), last
-    moved there first, else the archived ones that aren't. `among`: only the cases with these
-    codes. Who holds
-    the open steps (`holders`) takes one engine query and one of ours for every listed case, and
-    their names come with the fields' people."""
+    matched than the 500-row cap. `status_key`: those whose main business status it is, or with
+    `status_of` that department's own (`*`: any department's), issue 465. `?status=` and the
+    user's scope (#56) are applied before the cap, from the same history requests. `archived`: the
+    archived ones instead (issue 555), last archived first; else none of them. `junked`, with
+    `archived`: those in Junk (issue 556), last moved there first, else the archived ones that
+    aren't. `among`: only the cases with these codes. Who holds the open steps
+    (`holders`) takes one engine query and one of ours for every listed case, and their names come
+    with the fields' people."""
     latest = "junked_at desc, " if junked else "archived_at desc, " if archived else ""
     inbox = await tasks.list_tasks(ctx, user_id, "mine", archived=archived)
     async with ctx.db.connect() as conn:
@@ -490,7 +533,8 @@ async def list_cases(
                 await conn.execute(
                     text(
                         f"select {_COLUMNS} from app.cases where (cast(:f as text) is null"
-                        " or flow_key = :f) and (cast(:sk as text) is null or status_key = :sk)"
+                        " or flow_key = :f) and (cast(:sk as text) is null or case"
+                        f" when cast(:so as text) is null then status_key = :sk else {_OF} end)"
                         " and (archived_at is not null) = :archived"
                         " and (junked_at is not null) = :junked and deleting_at is null"
                         + ("" if among is None else " and code = any(:among)")
@@ -503,6 +547,7 @@ async def list_cases(
                     {
                         "f": flow,
                         "sk": status_key,
+                        "so": status_of,
                         "archived": archived,
                         "junked": junked,
                         "among": sorted(among or ()),
@@ -569,6 +614,9 @@ async def list_cases(
         values = await _latest_values(conn, [c.id for c in picked], asked)
         imported = await stage_imports(conn, [c.id for c in picked])
         still = await pauses.of_cases(conn, [c.id for c in picked])
+        given = await department_statuses(
+            conn, {c.id: workflows[c.release_version] for c in picked}
+        )
         ids = [
             tasks.person_ids(workflows[c.release_version].get("fields", {}), values.get(c.id, {}))
             for c in picked
@@ -639,6 +687,7 @@ async def list_cases(
                 release_version=c.release_version,
                 status_key=c.status_key,
                 status_label=c.status_label,
+                statuses=given[c.id],
                 on_hold=_held(variables),
                 hidden=hidden,
                 holders=holders.of_case(
@@ -1768,6 +1817,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 {"c": case.id},
             )
         ).all()
+        given = await department_statuses(conn, {case.id: release.workflow})
         repairs = (
             await conn.execute(
                 text(
@@ -1834,6 +1884,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
         release_version=case.release_version,
         status_key=case.status_key,
         status_label=case.status_label,
+        statuses=given[case.id],
         on_hold=_held(variables) and was_held,  # not the pause of its archive
         hidden=unseen,
     )

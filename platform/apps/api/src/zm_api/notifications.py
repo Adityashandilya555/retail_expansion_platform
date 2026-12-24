@@ -52,6 +52,25 @@ def status_label(workflow: Mapping[str, Any], flow_key: str, key: str) -> str | 
     return None if found is None else found["label"]
 
 
+def outranked_by(workflow: Mapping[str, Any], flow_key: str, key: str) -> list[str] | None:
+    """The statuses `key` doesn't replace as a case's main one: those of a higher rank, further down
+    the flow's `statuses` (issue 465); None when the last one set shows, whatever its rank."""
+    flow = tasks._flow(workflow, flow_key) or {}
+    if flow.get("status_from") == "last_change":
+        return None
+    order = [s["key"] for s in flow.get("statuses", [])]
+    return order[order.index(key) + 1 :] if key in order else []
+
+
+def department_of(workflow: Mapping[str, Any], flow_key: str, task_def_key: str) -> str | None:
+    """Whose work a task's status is about (issue 465): the department doing the task, whoever
+    approves it; for one a role or a person does, its stage's."""
+    task = _task(workflow, flow_key, task_def_key.partition("__appr_")[0])
+    stage = tasks.stage_of(workflow, task_def_key) or {}
+    own = ((task or {}).get("performer") or {}).get("department")
+    return own or stage.get("department")
+
+
 def _task(workflow: Mapping[str, Any], flow_key: str, task_id: str) -> dict[str, Any] | None:
     flow = tasks._flow(workflow, flow_key)
     if flow is None:
@@ -134,17 +153,46 @@ async def emit(
 
 
 async def set_case_status(
-    conn: AsyncConnection, case_id: UUID, key: str, label: str, at: datetime
+    conn: AsyncConnection,
+    case_id: UUID,
+    workflow: Mapping[str, Any],
+    flow_key: str,
+    key: str,
+    label: str,
+    at: datetime,
+    department: str | None,
 ) -> bool:
-    """Show the case as `label`, unless a newer status stands (`status_at` after `at`)."""
-    done = await conn.execute(
+    """`department`'s work gives the case the status `label`: whether what the case shows changed.
+    Its main status stays when a higher rank stands or, for `last_change`, a newer one
+    (`status_at` after `at`); a department's own is always its last (issue 465)."""
+    over = outranked_by(workflow, flow_key, key)
+    values = {"k": key, "l": label, "at": at, "c": case_id}
+    row = "insert into app.case_statuses (case_id, department, key, label, at)"
+    main = await conn.execute(
         text(
-            "update app.cases set status_key = :k, status_label = :l, status_at = :at"
-            " where id = :c and (status_at is null or status_at <= :at)"
+            "update app.cases set status_key = :k, status_label = :l,"
+            " status_at = greatest(status_at, :at) where id = :c and (status_at is null"
+            " or case when :ranked then status_key <> all(:over) else status_at <= :at end)"
         ),
-        {"k": key, "l": label, "at": at, "c": case_id},
+        values | {"ranked": over is not None, "over": over or []},
     )
-    return bool(done.rowcount)
+    if main.rowcount:
+        await conn.execute(
+            text(
+                f"{row} select id, null, status_key, status_label, status_at from app.cases"
+                " where id = :c"
+            ),
+            {"c": case_id},
+        )
+    if department is not None:
+        await conn.execute(text(f"{row} values (:c, :d, :k, :l, :at)"), values | {"d": department})
+    flow = tasks._flow(workflow, flow_key) or {}
+    return bool(main.rowcount) or flow.get("status_from") == "per_department"
+
+
+async def rank_again(conn: AsyncConnection, case_id: UUID) -> None:
+    """A repair moved or reopened the case: the next status shows, whatever its rank (issue 465)."""
+    await conn.execute(text("update app.cases set status_at = null where id = :c"), {"c": case_id})
 
 
 async def record_commit(
@@ -184,7 +232,16 @@ async def record_commit(
     if (
         found.status
         and label is not None
-        and await set_case_status(conn, case_id, found.status, label, at)
+        and await set_case_status(
+            conn,
+            case_id,
+            workflow,
+            flow_key,
+            found.status,
+            label,
+            at,
+            department_of(workflow, flow_key, task_def_key),
+        )
     ):
         kinds.append(f"status_changed:{found.status}")
     for kind in kinds:

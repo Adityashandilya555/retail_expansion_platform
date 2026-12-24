@@ -853,6 +853,32 @@ def test_kpi_flow_stages_and_audience_are_checked(two_flows: dict[str, Any]) -> 
     }
 
 
+def test_a_kpis_status_is_one_of_its_flow_and_whose_is_a_department(
+    two_flows: dict[str, Any],
+) -> None:
+    """Issue 465: only `open` and `overdue` say how things stand, so only they take a status."""
+    two_flows["flows"][0]["statuses"] = [{"key": "drawings", "label": "Drawings"}]
+    flow, other = (f["key"] for f in two_flows["flows"])
+    dept = two_flows["org"]["departments"][0]["key"]
+    two_flows["kpis"] = [
+        {"key": key, "label": "K", **more}
+        for key, more in {
+            "ok": {"type": "open", "status": "drawings", "status_of": dept, "flow": flow},
+            "main": {"type": "overdue", "status": "drawings"},
+            "count": {"type": "stage_duration", "status": "drawings"},
+            "other": {"type": "open", "status": "drawings", "flow": other},
+            "who": {"type": "open", "status": "drawings", "status_of": "ghosts"},
+            "alone": {"type": "open", "status_of": dept},
+        }.items()
+    ]
+    assert {e.path: e.message for e in validate(two_flows)} == {
+        "kpis[2].status": "a stage_duration KPI takes no 'status'",
+        "kpis[3].status": "unknown status 'drawings'",
+        "kpis[4].status_of": "unknown department 'ghosts'",
+        "kpis[5].status_of": "needs a 'status'",
+    }
+
+
 def test_working_day_sla_and_the_calendar(minimal: dict[str, Any]) -> None:
     """Issue 257: `count: working` counts days, so not weeks; the calendar's timezone, weekly
     offs and region field are checked; unset, the calendar is Asia/Kolkata with Sunday off."""

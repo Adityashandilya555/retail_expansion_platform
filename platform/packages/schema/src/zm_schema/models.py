@@ -1627,7 +1627,13 @@ class Flow(_Model):
     schedule: Schedule | None = None
     """Cases of this flow start by themselves, every period (issue 246)."""
     statuses: list[StatusDef] = []
-    """The business statuses a case of this flow passes through, set by `sets_status` (#231)."""
+    """The business statuses a case of this flow passes through, set by `sets_status` (#231), the
+    lowest rank first."""
+    status_from: Literal["last_change", "highest_rank", "per_department"] = "highest_rank"
+    """Which status a case shows when several departments set one (issue 465). `highest_rank`: the
+    one furthest down `statuses`; a lower one set later doesn't replace it, until a repair moves or
+    reopens the case. `last_change`: the last one set. `per_department`: the last one of each
+    department, side by side; its main status is the highest rank."""
     controls: FlowControls | None = None
     """Withdraw, hold and close a running case (issue 220, issue 526). Unset: none of them."""
     notify: list[NotifyRule] | None = None
@@ -1983,6 +1989,10 @@ class Kpi(_Model):
     """Stage key the measurement ends at (`count`, `duration`)."""
     flow: str | None = None
     """Only this flow's cases; null: every flow's."""
+    status: str | None = None
+    """`open` and `overdue` only: just the cases whose business status is this one (issue 465)."""
+    status_of: str | None = None
+    """Whose `status`: a department's key; null: the case's main status."""
     per: Literal["month", "week"] | None = None
     """A series of one point per month or week over the range; null: the value only."""
     compare: Literal["previous_period"] | None = None

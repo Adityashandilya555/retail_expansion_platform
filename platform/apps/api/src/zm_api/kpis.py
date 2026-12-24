@@ -93,6 +93,10 @@ class Facts:
     """When a case stood still while it ran: in no duration, and never overdue for it."""
     deleted: Sequence["Counted"] = ()
     """What is kept of cases deleted for good (issue 556): in `count` only, over every case."""
+    statuses: Mapping[tuple[str, str | None], Sequence[tuple[datetime, str]]] = field(
+        default_factory=dict
+    )
+    """(case, department) → each business status it got, oldest first; None: the main one's."""
 
     def kept(self, workflow: Mapping[str, Any]) -> "Facts":
         """Without the archived cases of the flows whose KPIs leave them out
@@ -114,6 +118,7 @@ class Facts:
             [c for c in self.cases if c.case in codes],
             [r for r in self.runs if r.case in codes],
             self.pauses,
+            statuses=self.statuses,
         )
 
 
@@ -236,6 +241,9 @@ class _Index:
     """(case, stage) → when the stage first started (skips aside)."""
     pauses: Mapping[str, Sequence[Pause]] = field(default_factory=dict)
     deleted: Sequence[Counted] = ()
+    statuses: Mapping[tuple[str, str | None], Sequence[tuple[datetime, str]]] = field(
+        default_factory=dict
+    )
 
     def ran(self, case: str, start: datetime, end: datetime) -> timedelta:
         """`start`..`end` without the time the case stood still."""
@@ -254,7 +262,7 @@ class _Index:
             if r.end_state != "skipped":
                 began[k] = min(began.get(k, r.started_at), r.started_at)
         deleted = [d for d in facts.deleted if flow in (None, d.flow)]
-        return cls(cases, runs, reached, began, facts.pauses, deleted)
+        return cls(cases, runs, reached, began, facts.pauses, deleted, facts.statuses)
 
 
 def _open_at(c: CaseSpan, t: datetime, pauses: Iterable[Pause] = ()) -> bool:
@@ -307,6 +315,9 @@ def measure(
         ]
         return _stat(spans, kpi.get("stat", "median"))
     running = {c.case for c in ix.cases if _open_at(c, hi, ix.pauses.get(c.case, ()))}
+    if wanted := kpi.get("status"):  # issue 465: the status it had at `hi`
+        given = {c: ix.statuses.get((c, kpi.get("status_of")), ()) for c in running}
+        running = {c for c in running if [k for at, k in given[c] if at <= hi][-1:] == [wanted]}
     if kind == "open":
         return len(running)
     # overdue: a running case with a stage run open at `hi` for longer than the stage's sla_days
@@ -492,11 +503,20 @@ async def load_facts(conn: AsyncConnection) -> Facts:
         )
     ).all()
     kept = await conn.execute(text("select flow_key, stage, at, n from app.deleted_counts"))
+    statuses: dict[tuple[str, str | None], list[tuple[datetime, str]]] = {}
+    for r in await conn.execute(
+        text(
+            "select c.code, s.department, s.at, s.key from app.case_statuses s"
+            " join app.cases c on c.id = s.case_id where c.deleting_at is null order by s.at, s.id"
+        )
+    ):
+        statuses.setdefault((r[0], r[1]), []).append((r[2], r[3]))
     return Facts(
         deleted=[Counted(r[0], r[1], r[2], r[3]) for r in kept],
         cases=[CaseSpan(r[0], r[1], r[2], r[3], r[4]) for r in spans],
         runs=[Run(r[0], r[1], r[2], r[3], r[4], r[5]) for r in runs],
         pauses=await pauses.by_code(conn),
+        statuses=statuses,
     )
 
 

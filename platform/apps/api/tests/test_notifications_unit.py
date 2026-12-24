@@ -2,10 +2,12 @@
 client's database (it answers the few statements the code issues); the rules are the real ones."""
 
 import asyncio
+import copy
+import functools
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -87,6 +89,7 @@ class Db:
 
     def __init__(self) -> None:
         self.case: dict[str, Any] = {"status_key": None, "status_label": None, "status_at": None}
+        self.statuses: list[tuple[str | None, str]] = []
         self.events: dict[str, dict[str, Any]] = {}
         self.committed: set[uuid.UUID] = set()
         self.task_key = "lc_signature"
@@ -114,10 +117,19 @@ class Db:
             return SimpleNamespace(one_or_none=lambda: row)
         if "update app.cases set status_key" in sql:
             old = self.case["status_at"]
-            ok = old is None or old <= p["at"]
+            ok = old is None or (
+                self.case["status_key"] not in p["over"] if p["ranked"] else old <= p["at"]
+            )
             if ok:
                 self.case.update(status_key=p["k"], status_label=p["l"], status_at=p["at"])
             return SimpleNamespace(rowcount=int(ok))
+        if "set status_at = null" in sql:
+            self.case["status_at"] = None
+            return None
+        if "insert into app.case_statuses" in sql:
+            main = "from app.cases" in sql
+            self.statuses.append((None, self.case["status_key"]) if main else (p["d"], p["k"]))
+            return None
         if "insert into app.events" in sql:
             new = p["dedupe"] not in self.events
             self.events.setdefault(p["dedupe"], {**p, "id": len(self.events) + 1})
@@ -248,15 +260,14 @@ def test_commit_twice_emits_once(monkeypatch: pytest.MonkeyPatch) -> None:
     assert asyncio.run(again()) is False
 
 
-def test_an_older_status_never_overwrites_a_newer_one() -> None:
+def test_an_older_status_never_overwrites_a_newer_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(WORKFLOW["flows"][0], "status_from", "last_change")
     db = Db()
     new, old = datetime(2026, 12, 5, 10, tzinfo=UTC), datetime(2026, 12, 5, 9, tzinfo=UTC)
+    given = functools.partial(notifications.set_case_status, cast(Any, db), CASE_ID, WORKFLOW, "f")
 
     async def go() -> list[bool]:
-        return [
-            await notifications.set_case_status(db, CASE_ID, "a", "A", new),  # type: ignore[arg-type]
-            await notifications.set_case_status(db, CASE_ID, "b", "B", old),  # type: ignore[arg-type]
-        ]
+        return [await given("a", "A", new, None), await given("b", "B", old, None)]
 
     assert asyncio.run(go()) == [True, False]
     assert db.case["status_key"] == "a"
@@ -355,3 +366,39 @@ def test_case_list_filters_by_status(monkeypatch: pytest.MonkeyPatch) -> None:
         asyncio.run(cases_mod.list_cases(ctx, RAJ, None, None, "vendor_changes"))  # type: ignore[arg-type]
     sql, params = seen[0]
     assert "status_key = :sk" in sql and params["sk"] == "vendor_changes"
+
+
+@pytest.mark.parametrize(
+    ("status_from", "main"),
+    [("highest_rank", "signed"), ("per_department", "signed"), ("last_change", "vendor_changes")],
+)
+def test_a_lower_status_set_later_shows_only_as_the_last_change(
+    monkeypatch: pytest.MonkeyPatch, status_from: str, main: str
+) -> None:
+    """Issue 465: `statuses` is the rank, and each department's own status is always its last."""
+    monkeypatch.setitem(WORKFLOW["flows"][0], "status_from", status_from)
+    db = Db()
+    commit_with(monkeypatch, db, "lc_signature", "sign")
+    later = commit_with(monkeypatch, db, "lc_signature", "changes")
+    assert db.case["status_key"] == main
+    assert db.statuses[-1] == ("bd", "vendor_changes")
+    # the notice goes when what the case shows changed
+    said = f"status_changed:vendor_changes:{later}" in db.events
+    assert said is (status_from != "highest_rank")
+    asyncio.run(notifications.rank_again(cast(Any, db), CASE_ID))  # moved back or reopened
+    commit_with(monkeypatch, db, "lc_signature", "changes")
+    assert db.case["status_key"] == "vendor_changes"
+
+
+def test_a_status_is_the_department_doing_the_work() -> None:
+    raw = copy.deepcopy(RAW)
+    raw["org"]["departments"].append(
+        {"key": "legal", "name": "Legal", "levels": [{"n": 1, "name": "Exec"}]}
+    )
+    sign, review = raw["flows"][0]["stages"][0]["tasks"]
+    sign["performer"] = {"department": "legal", "level": 1}
+    review["performer"] = {"initiator": True}
+    doc = WorkflowV1.model_validate(raw).model_dump(mode="json")
+    whose = functools.partial(notifications.department_of, doc, "f")
+    assert whose("lc_signature") == "legal"
+    assert whose("review") == whose(APPR_2) == "bd"  # no department does it: its stage's

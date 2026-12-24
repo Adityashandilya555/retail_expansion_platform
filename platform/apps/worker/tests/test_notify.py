@@ -165,10 +165,15 @@ class Db:
             return R(scalar_one_or_none=lambda: len(self.events))
         if "update app.cases set status_key" in sql:
             case = next(c for c in self.cases if c["id"] == p["c"])
-            ok = case["status_at"] is None or case["status_at"] <= p["at"]
+            newer = case["status_key"] not in p["over"] if p["ranked"] else None
+            ok = case["status_at"] is None or (
+                case["status_at"] <= p["at"] if newer is None else newer
+            )
             if ok:
                 case.update(status_key=p["k"], status_label=p["l"], status_at=p["at"])
             return R(rowcount=int(ok))
+        if "insert into app.case_statuses" in sql:
+            return R()
         if "from app.events where processed_at is null" in sql:
             rows = [e for e in self.events if e["processed_at"] is None]
             return R(mappings=lambda: iter(rows))
@@ -510,7 +515,7 @@ def test_email_off_still_gets_in_app() -> None:
 
 
 def test_stage_start_sets_status_unless_a_newer_api_status_exists() -> None:
-    db = Db()
+    db = Db(workflow(status_from="last_change"))
     db.cases.append(
         {**db.cases[0], "id": uuid.uuid4(), "code": "T-002", "process_instance_id": "p2"}
     )

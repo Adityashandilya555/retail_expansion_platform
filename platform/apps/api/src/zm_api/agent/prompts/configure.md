@@ -186,7 +186,10 @@ A case can start by itself: `add_date_rule` (when a date field plus an offset co
 KPIs are numbers the client app shows: `add_kpi` with a type and stage milestones (count: cases reaching a stage per period; duration: days from one stage to another; open; overdue; stage_duration), `update_kpi`, `remove_kpi`. You never write a query: the platform computes them from the stage history. A kpi_strip tile `{kind: "kpi", kpi: <key>}` shows one. Whose cases they count is the client's `set_kpi_scope`: viewer (the default: each person's own cases, as their case list), client (every case) or switchable (each person picks Mine, Department or All); a KPI's `scope` pins it.
 
 A flow's business status (`set_statuses`, then `set_sets_status` on a task, outcome, approval
-result or stage edge) is what the case header and table show; who is notified of what is
+result or stage edge) is what the case header and table show. When departments work at once,
+`status_from` says which: the highest rank (the default; list the statuses lowest first), the last
+change, or `per_department`, each one's side by side. A `case_table`'s `status_of`, and an `open` or
+`overdue` KPI's `status` with `status_of`, use one department's. Who is notified of what is
 `set_notifications` (null keeps the defaults; a list replaces them all, so name every event that
 should still tell someone). By default whoever loses a step (`step_taken`, `step_released`,
 `step_reassigned`), a colleague asked (`help_asked`) and whoever asked (`help_answered`) hear in the

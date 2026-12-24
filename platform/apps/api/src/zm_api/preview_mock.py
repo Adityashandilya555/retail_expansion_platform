@@ -30,7 +30,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from zm_api import cases, kpis, tasks
+from zm_api import cases, kpis, notifications, tasks
 from zm_compiler.forms import percent_checks
 from zm_schema import approvals as policy
 from zm_schema import group_id, picks, role_group
@@ -357,6 +357,16 @@ class MockTask:
     """Its candidate groups, as the engine holds them for its case."""
 
 
+@dataclass(frozen=True)
+class MockStatus:
+    """A business status the case was given: a department's, or its main one (None)."""
+
+    at: datetime
+    department: str | None
+    key: str
+    label: str
+
+
 @dataclass
 class MockCase:
     code: str
@@ -371,6 +381,7 @@ class MockCase:
     events: list[cases.Event] = field(default_factory=list)
     involved: frozenset[UUID] = frozenset()
     """Who started it, submitted in it or holds a step of it: an `own` scope's cases."""
+    statuses: list[MockStatus] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -673,6 +684,34 @@ def _activity(
     return sorted(events, key=lambda e: e.at), open_steps
 
 
+def _statuses(
+    workflow: Mapping[str, Any], flow: Mapping[str, Any], events: list[cases.Event]
+) -> list[MockStatus]:
+    """The statuses the case's activity set, by the live rule (issue 465): a step takes its first
+    outcome, an approval approves."""
+    out: list[MockStatus] = []
+    main: str | None = None
+    stages = {s["key"]: s for s in flow["stages"]}
+    first = {t["id"]: (t.get("outcomes") or [{}])[0].get("id") for t in tasks._flow_tasks(flow)}
+    for e in events:
+        if e.kind == "submitted" and e.task:
+            outcome = "approve" if "__appr_" in e.task else first.get(e.task)
+            key = notifications.effects(workflow, flow["key"], e.task, outcome).status
+            whose = notifications.department_of(workflow, flow["key"], e.task)
+        else:
+            stage = stages.get(e.stage or "") or {}
+            edge = {"stage_started": "start", "stage_done": "end"}.get(e.kind, "")
+            key, whose = (stage.get("sets_status") or {}).get(edge), stage.get("department")
+        label = notifications.status_label(workflow, flow["key"], key) if key else None
+        if key is None or label is None:
+            continue
+        if main not in (notifications.outranked_by(workflow, flow["key"], key) or ()):
+            main = key
+            out.append(MockStatus(e.at, None, key, label))
+        out.append(MockStatus(e.at, whose, key, label))
+    return out
+
+
 def _case(
     slug: str, seed: int, workflow: Mapping[str, Any], flow: Mapping[str, Any], i: int,
     group: dict[Group, list[Person]], now: datetime,
@@ -724,6 +763,7 @@ def _case(
         initiator=initiator,
         open=open_steps,
         events=[created_event, *events],
+        statuses=_statuses(workflow, flow, events),
         involved=frozenset(involved),
     )
 
@@ -740,7 +780,11 @@ def _facts(found: list[MockCase]) -> kpis.Facts:
             if s.started_at is not None:
                 end_state = {"done": "completed", "closed": "closed"}.get(s.state)
                 runs.append(kpis.Run(c.code, c.flow, s.key, s.started_at, s.ended_at, end_state))
-    return kpis.Facts(spans, runs)
+    statuses: dict[tuple[str, str | None], list[tuple[datetime, str]]] = {}
+    for c in found:
+        for x in c.statuses:
+            statuses.setdefault((c.code, x.department), []).append((x.at, x.key))
+    return kpis.Facts(spans, runs, statuses=statuses)
 
 
 def _make(

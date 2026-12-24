@@ -1812,8 +1812,17 @@
                 "type": "null"
               }
             ],
-            "description": "The business status the flow's `sets_status` last set (S3-33); null before any.",
+            "description": "The main business status, as the flow's `status_from` picks it (S3-33, issue 465); null\nbefore any.",
             "title": "Status Label"
+          },
+          "statuses": {
+            "default": [],
+            "description": "The last status each department's own work gave the case (issue 465).",
+            "items": {
+              "$ref": "#/components/schemas/DepartmentStatusOut"
+            },
+            "title": "Statuses",
+            "type": "array"
           },
           "tasks": {
             "items": {
@@ -2077,8 +2086,17 @@
                 "type": "null"
               }
             ],
-            "description": "The business status the flow's `sets_status` last set (S3-33); null before any.",
+            "description": "The main business status, as the flow's `status_from` picks it (S3-33, issue 465); null\nbefore any.",
             "title": "Status Label"
+          },
+          "statuses": {
+            "default": [],
+            "description": "The last status each department's own work gave the case (issue 465).",
+            "items": {
+              "$ref": "#/components/schemas/DepartmentStatusOut"
+            },
+            "title": "Statuses",
+            "type": "array"
           },
           "title": {
             "description": "The case's first text start field (e.g. the site's name), else its code.",
@@ -4382,6 +4400,35 @@
           "name"
         ],
         "title": "DepartmentRef",
+        "type": "object"
+      },
+      "DepartmentStatusOut": {
+        "properties": {
+          "department": {
+            "title": "Department",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "name": {
+            "description": "The department's name.",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "department",
+          "name",
+          "key",
+          "label"
+        ],
+        "title": "DepartmentStatusOut",
         "type": "object"
       },
       "DeptLevel": {
@@ -14444,6 +14491,16 @@
               }
             ]
           },
+          "status_from": {
+            "default": "highest_rank",
+            "enum": [
+              "last_change",
+              "highest_rank",
+              "per_department"
+            ],
+            "title": "Status From",
+            "type": "string"
+          },
           "statuses": {
             "default": [],
             "items": {
@@ -18191,7 +18248,7 @@
     },
     "/app/cases": {
       "get": {
-        "description": "Every case of the client (newest first, up to 500) with its stage states. `status` is the\nlifecycle; `status_key` a business status of the flow (S3-33). Under a preview token (#42):\nmock cases of the draft (S3-42).",
+        "description": "Every case of the client (newest first, up to 500) with its stage states. `status` is the\nlifecycle; `status_key` a business status of the flow (S3-33): the case's main one, or with\n`status_of` that department's (`*`: any department's, issue 465). Under a preview token (#42):\nmock cases of the draft (S3-42).",
         "operationId": "list_cases_app_cases_get",
         "parameters": [
           {
@@ -18247,6 +18304,22 @@
                 }
               ],
               "title": "Status Key"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status_of",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status Of"
             }
           }
         ],
