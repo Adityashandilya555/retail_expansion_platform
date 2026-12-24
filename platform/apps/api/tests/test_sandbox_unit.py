@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from xml.etree import ElementTree as ET
 
 import httpx
 import pytest
@@ -20,6 +21,7 @@ from zm_api.errors import BadRequest, ServiceUnavailable
 from zm_api.operaton import OperatonClient, OperatonError
 from zm_compiler import compile, event_message
 from zm_schema import migrate
+from zm_schema.paths import Run, paths
 from zm_schema.semantics import broadcast_message
 
 from .test_auto_move_unit import Recording
@@ -686,12 +688,18 @@ def test_explain_names_the_steps_and_reads_the_documents_version() -> None:
         "name": "Check the site",
         "performer": who,
         "outcomes": [{"id": "ok", "label": "Fine", "to": "sign"}],
-        "route": [{"when": {"outcome": {"task": "check", "is": "ok"}}, "to": "sign"}],
+        "route": [
+            {"when": {"outcome": {"task": "check", "is": "ok"}}, "to": "sign", "outcome": "ok"}
+        ],
         "approval": {"chain": [{"relative": "initiator", "up": 1}]},
     }
     lines = sandbox._items([task], fields, names, "", steps, 4)
-    assert "  [Fine] goes to Sign off" in lines
-    assert "  if Check the site chose ok: goes to Sign off" in lines
+    assert "  [Fine] if Check the site chose ok: goes to Sign off" in lines  # issue 496
+    assert "  [Fine] otherwise goes to Sign off" in lines
+    bare = {"id": "check", "name": "Check the site", "performer": who, "route": task["route"]}
+    assert "  if Check the site chose ok: goes to Sign off" in sandbox._items(
+        [bare], fields, names, "", steps, 4
+    )
     assert lines[-1].endswith("; not by whoever submitted it")
     old = sandbox._items([task], fields, names, "", steps, 2)  # before v3 the submitter could
     assert not old[-1].endswith("not by whoever submitted it")
@@ -1301,6 +1309,37 @@ def test_only_a_simulation_records_the_ways_and_a_draft_without_any_runs_as_it_i
     changed = [f for f in release.bpmn if release.bpmn[f] != recorded.bpmn[f]]
     assert len(changed) == 2  # each other file, DMN too, as compiled
     assert sandbox.with_ways(release, set()) == (release, [])
+
+
+def test_a_buttons_ways_are_numbered_as_the_compiler_writes_them() -> None:
+    """Issue 496: the gateway's nth way is the one the path numbered n is proved by."""
+    raw = copy.deepcopy(matrix_retail())
+    legal = next(s for s in raw["flows"][0]["stages"] if s["key"] == "legal")
+    step = next(t for t in legal["tasks"] if t["id"] == "legal_licensing")
+    route = step["route"][0]
+    step["outcomes"] = [
+        {"id": "stop", "label": "Stop", "to": "@close"},
+        {"id": "ok", "label": "Ok"},
+    ]
+    step["route"] = [route | {"outcome": "ok"}, route | {"outcome": "stop", "label": "Not yet"}]
+    draft = migrate(raw)
+    doc = draft.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    assert "legal_licensing_gw" in sandbox._gateways(doc)
+    release, _ = sandbox.with_ways(compile(draft, "pilot"), {"legal_licensing_gw"})
+    names = {}
+    for file, xml in release.bpmn.items():
+        for flow in ET.fromstring(xml).iter() if file.endswith(".bpmn") else ():
+            if flow.get("sourceRef") == "legal_licensing_gw":
+                [n] = re.findall(r"zm_way__legal_licensing_gw__(\d)", ET.tostring(flow, "unicode"))
+                names[f"legal_licensing_gw:{n}"] = flow.get("name")
+    routes = [p for p in paths(doc) if p.id.startswith("route:")]
+    took = {way: [p.id for p in routes if p.test(Run("", [], ways=[way]))] for way in names}
+    assert {names[way]: ids for way, ids in took.items()} == {
+        "Not yet": ["route:legal_licensing:1"],
+        "Stop": ["route:legal_licensing:stop:otherwise"],
+        "Some pending": ["route:legal_licensing:0"],
+        "Ok": ["route:legal_licensing:ok:otherwise"],
+    }
 
 
 def test_the_ways_read_back_name_the_gateway_and_the_flow_out_of_it() -> None:
