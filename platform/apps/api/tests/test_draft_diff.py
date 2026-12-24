@@ -424,3 +424,13 @@ def test_a_roles_reach_and_a_deadlines_start_read_as_words(controlled: dict[str,
     assert any("may do to a case they see" in x for x in lines["people"])
     [line] = lines["deadlines"]
     assert "counted from when it was created" in line
+
+
+def test_a_kpis_split_reads_as_a_split() -> None:
+    """Issue 457: `by` elsewhere says who may reassign."""
+    draft = template()
+    draft["kpis"].append({"key": "x", "label": "Rent", "type": "sum", "field": "monthly_rent"})
+    live = copy.deepcopy(draft)
+    draft["kpis"][-1]["by"] = {"field": "city"}
+    [line] = said(live, draft)["pages"]
+    assert line == "KPI “Rent”: split by: City (was not set)"
