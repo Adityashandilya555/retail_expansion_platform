@@ -47,7 +47,7 @@ from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, Unprocessab
 from zm_api.operaton import Json, OperatonError, variables
 from zm_compiler import process_key
 from zm_compiler.compile import subflow_process_key
-from zm_schema.models import after_keys
+from zm_schema.models import after_keys, after_step, gated
 
 _log = logging.getLogger(__name__)
 
@@ -197,9 +197,9 @@ def _joins(
     instruction), for every join a started stage feeds."""
     out: list[Json] = []
     for s in stages:
-        if any(not isinstance(a, str) for a in s.get("after", [])):
-            continue  # #409: a milestone's stage waits at a state-based gate, with no join
-        before = s.get("after", [])
+        if gated(s):
+            continue  # #409: it waits at a state-based gate of its own, with no join
+        before = after_keys(s.get("after", []))
         if len(before) < 2 or s["key"] in starts or not starts & set(before):
             continue
         out += [
@@ -211,24 +211,19 @@ def _joins(
 
 
 def _entry(stages: list[Mapping[str, Any]], early: set[str], key: str) -> str:
-    """Where a stage's branch starts: a stage waiting for a step (#409) or one a start rule may
-    start early (#394) waits at a gate of its own from the case's start; any other at its call."""
-    stage = next(s for s in stages if s["key"] == key)
-    if any(not isinstance(a, str) for a in stage.get("after", [])):
-        return f"after_{key}"
-    return f"early_{key}" if key in early else f"call_{key}"
+    """Where a stage's branch starts: a gated stage (#409, #546) or one a start rule may start
+    early (#394) waits at a gate of its own from the case's start; any other at its call."""
+    if key in early:
+        return f"early_{key}"
+    return f"after_{key}" if gated(next(s for s in stages if s["key"] == key)) else f"call_{key}"
 
 
 def _apart(stages: list[Mapping[str, Any]], early: set[str], stage: str) -> set[str]:
     """The stages the case won't reach again once it runs from `stage`: neither before it nor
-    after it as compiled. A stage gated on a step (#409) or one a start rule may start early
-    (#394) starts from the case's start, so no stage leads to it."""
+    after it as compiled. A gated stage (#409, #546) or one a start rule may start early (#394)
+    starts from the case's start, so no stage leads to it."""
     preds = {
-        s["key"]: (
-            set()
-            if s["key"] in early or any(not isinstance(a, str) for a in s.get("after", []))
-            else set(s.get("after", []))
-        )
+        s["key"]: (set() if s["key"] in early or gated(s) else set(after_keys(s.get("after", []))))
         for s in stages
     }
 
@@ -255,7 +250,7 @@ def _milestone_notes(stages: list[Mapping[str, Any]], stage: str, started: set[s
         f"{s['name']} has already started; moving {names[ms]} back won't stop it"
         for s in stages
         if s["key"] in started
-        for ms in dict.fromkeys(a["stage"] for a in s.get("after", []) if not isinstance(a, str))
+        for ms in dict.fromkeys(a["stage"] for a in s.get("after", []) if after_step(a))
         if stage == ms or stage in _before(stages, ms)
     ]
 
@@ -439,7 +434,7 @@ async def _plan_restart(
     notes = ["The other running stages keep running"] if on - {stage} else []
     # issue 410: as a move back to a milestone's stage says it
     stages = _entries(workflow, case.flow)
-    if any(not isinstance(a, str) for s in stages for a in s.get("after", [])):
+    if any(after_step(a) for s in stages for a in s.get("after", [])):
         notes += _milestone_notes(stages, stage, (on - {stage}) | await _done(ctx, case))
     return Plan(
         "move",

@@ -67,7 +67,7 @@ export function CaseActivity({ ui, page }: BlockProps) {
       const what = e.task_name ?? e.task;
       return e.outcome && e.outcome !== "close_case" ? `${BREACHES[e.outcome]} after SLA: ${what}` : `Closed after SLA: ${what}`;
     }
-    if (e.kind === "rejected") return rejectedText(e);
+    if (e.kind === "rejected") return rejectedText(e, c.stages);
     // issue 220: withdraw, hold and resume, with the reason when one was given
     if (e.kind === "flow_changed") return `${CONTROLS[e.kind]} ${e.reason ?? "another flow"}`; // issue 526: "Old to New, Legal: why"
     if (isControl(e.kind)) return `${CONTROLS[e.kind]}${e.reason ? `: ${e.reason}` : ""}`;

@@ -7,7 +7,7 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
-from typing import Literal
+from typing import Any, Literal
 
 from zm_compiler.bpmn import CompileError, End, Proc, set_var
 from zm_compiler.conditions import fields_read, juel
@@ -61,6 +61,8 @@ from zm_schema.models import (
     WaitStep,
     Watch,
     after_key,
+    after_needs,
+    after_step,
     gated,
 )
 from zm_schema.rules import default_row
@@ -178,6 +180,30 @@ def trigger_failed(entry: str | StageRef | StepRef) -> str:
     k = after_key(entry)
     over = f"({_is(f'm_{k}', 'done')} || {_is(f'm_{k}', 'skipped')})"
     return f"({over} && !{trigger_met(entry)})"
+
+
+def trigger_state(
+    entry: str | Mapping[str, Any], held: Mapping[str, Any], version: Any
+) -> Literal["met", "failed", "open"]:
+    """`trigger_met` and `trigger_failed` read outside the engine: one `after` entry of a stored
+    release (`version`: its `schema_version`) by the variables the case's main instance holds
+    (`trigger_marks`)."""
+    k = after_key(entry)
+    over = held.get(f"m_{k}") in ("done", "skipped")
+    if after_step(entry):
+        met = held.get(milestone_flag(StepRef.model_validate(entry))) == "true"
+    else:
+        met = held.get(f"m_{k}") == "done" and held.get(f"{k}_result") != "rejected"
+    if met or (over and after_needs(entry, version) == "ended"):
+        return "met"
+    return "failed" if over else "open"
+
+
+def trigger_marks(entry: str | Mapping[str, Any]) -> list[str]:
+    """The variables `trigger_state` reads for an entry."""
+    k = after_key(entry)
+    step = [milestone_flag(StepRef.model_validate(entry))] if after_step(entry) else []
+    return [f"m_{k}", f"{k}_result", *step]
 
 
 def gate_condition(entry: Stage | SubflowUse) -> str:
@@ -1360,9 +1386,11 @@ class _Compiler:
                 # counts once, however often it is redone; `for_each` resets both
                 own, n = _each_vars(flag)
                 steps = [
-                    f"{_is(own, 'false')} ? execution.setVariable('{n}', {n} + 1) : null",
-                    f"execution.setVariable('{own}', 'true')",
-                    f"{n} == nrOfInstances ? {steps[0]} : null",
+                    # a case moved here mid-way has no `own`: that item is never counted
+                    f"{_is(own, 'false')} ? execution.setVariable('{n}',"
+                    f" execution.getVariable('{n}') + 1) : null",
+                    f"{_is(own, 'false')} ? execution.setVariable('{own}', 'true') : null",
+                    f"execution.getVariable('{n}') == nrOfInstances ? {steps[0]} : null",
                 ]
             for step in steps:
                 if outcome is not None:

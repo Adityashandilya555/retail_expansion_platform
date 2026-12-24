@@ -64,15 +64,14 @@ is skipped or rejected?":
 | Ask | What a draft can hold today |
 |---|---|
 | What starts it? | the case's start; the step before it; whole stages, or single steps of them, all of them done |
-| What if that is skipped or rejected? | it starts anyway (the default); it is left out too, by a rule on the same fields (`set_skip_if`, a stage's `run_if`), which can also read how a whole stage before it ended; the reject ends the case, so it never starts |
+| What if that is skipped or rejected? | `if_not_met` of `set_after`: the stage is skipped too, starts anyway, waits until someone starts it, or the case is rejected with a reason and a status. A draft where that can happen is refused until it is said. A step inside a stage follows the one before it; `set_skip_if` leaves it out by a rule on fields |
 | What does its own failure do? | an approval's reject rejects the case, closes it, ends the stage or goes back to a step (`on_reject`); a button does the same (`set_outcomes`: `@reject`, `@close`, `@end`, a step); a system's refusal goes to a step (`on_error`) |
 | How long may it take? | nothing, or a time (`set_sla`) |
 
 Ask about the steps you already know in the same message as the departments, and save their
 `step_…` items with them. `next_steps` lists the steps nobody has answered for yet, with what the
-draft does now as the default. Not possible yet, so `later`: a step that waits for a person to
-decide when its trigger fails, or is left out only because of that; starting after any one, or any
-two, of several steps; a trigger on one step inside a stage.
+draft does now as the default. Not possible yet, so `later`: starting after any one, or any two, of
+several steps; a trigger on one step inside a stage.
 
 Fields, forms, documents and buttons of the steps belong to this part. Remove the example stage in
 the batch that adds the first real one.

@@ -183,7 +183,7 @@ it("reads a milestone as its stage and names the step it waits for (issue 409)",
         start: { performers: [by], form: "" },
         stages: [
           { key: "legal", name: "Legal", department: "ops", tasks: [{ id: "sign", name: "Sign LOI", performer: by }, { id: "reg", name: "Register", performer: by }] },
-          { key: "fit", name: "Fit-out", department: "ops", after: [{ stage: "legal", step: "sign" }], tasks: [{ id: "build", name: "Build", performer: by }] },
+          { key: "fit", name: "Fit-out", department: "ops", after: [{ stage: "legal", step: "sign" }, { stage: "legal", step: "reg", needs: "success" }], if_not_met: { reason: "Not cleared" }, tasks: [{ id: "build", name: "Build", performer: by }] },
         ],
       },
     ],
@@ -194,6 +194,8 @@ it("reads a milestone as its stage and names the step it waits for (issue 409)",
   const [legal, fit] = flow.stages;
   if (!legal || !fit) throw new Error("no stages");
   expect(fit.after).toEqual(["legal"]);
-  expect(describeStage(wf, flow, fit).find(([k]) => k === "Starts after")?.[1]).toBe("Legal (Sign LOI)");
+  expect(describeStage(wf, flow, fit).find(([k]) => k === "Starts after")?.[1]).toBe("Legal (Sign LOI, Register)");
+  // issue 546: what the stage does when a step it waits for can't succeed any more
+  expect(describeStage(wf, flow, fit).find(([k]) => k === "If that can't happen")?.[1]).toBe("The case is rejected: Not cleared");
   expect(describeStage(wf, flow, legal).find(([k]) => k === "Starts after")?.[1]).toBe("The start form");
 });

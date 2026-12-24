@@ -139,4 +139,4 @@ def test_a_step_in_a_for_each_is_marked_by_its_last_item() -> None:
     xml = unescape(compile(doc(triggers("skip", each=True)), "t").bpmn[
         "zm_t__store_launch__a.bpmn"].decode())  # fmt: skip
     assert "loopCounter == 0 ? execution.setVariable('zm_ms_a1__items', 0) : null" in xml
-    assert "zm_ms_a1__items == nrOfInstances ? " in xml
+    assert "execution.getVariable('zm_ms_a1__items') == nrOfInstances ? " in xml

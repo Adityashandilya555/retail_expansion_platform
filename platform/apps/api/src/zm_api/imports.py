@@ -25,7 +25,7 @@ import io
 import logging
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, Literal
@@ -47,8 +47,9 @@ from zm_api.auth import Membership
 from zm_api.context import ClientContext, ClientCtx, UserId, client_context
 from zm_api.errors import ApiError, Conflict, FormInvalid, NotFound, UnprocessableContent
 from zm_api.releases import ReleaseRow
+from zm_compiler.compile import GATE_TURN, milestone_flag
 from zm_schema.conditions import rows_vars
-from zm_schema.models import after_keys
+from zm_schema.models import StepRef, after_keys, after_step, gated
 from zm_schema.uniques import Rule, fingerprint, rules_for
 
 _log = logging.getLogger(__name__)
@@ -275,8 +276,7 @@ def _after(stages: list[Mapping[str, Any]], key: str) -> set[str]:
 
 def _edges(stage: Mapping[str, Any]) -> list[str]:
     """The stages that lead to `stage` in its process: none for one with its own gate (#409)."""
-    preds = stage.get("after", [])
-    return [] if any(not isinstance(p, str) for p in preds) else list(preds)
+    return [] if gated(stage) else after_keys(stage.get("after", []))
 
 
 def stage_tokens(
@@ -296,8 +296,8 @@ def stage_tokens(
     done = [s["key"] for s in stages if s["key"] not in now and s["key"] not in later]
     before = [f"call_{k}" for k in now]
     for s in stages:
-        preds = list(s.get("after", []))
-        if any(not isinstance(p, str) for p in preds):  # #409: its own gate, state-based
+        preds = after_keys(s.get("after", []))
+        if gated(s):  # #409: its own gate, state-based
             if s["key"] in later:  # reads the marks of the stages done (set below)
                 before.append(f"after_{s['key']}")
             continue
@@ -307,6 +307,18 @@ def stage_tokens(
     if len(sinks) > 1 and any(k in now or k in later for k in sinks):
         before += ["join_end" for k in sinks if k in done]
     return before, done
+
+
+def done_marks(workflow: Mapping[str, Any], flow_key: str, done: Collection[str]) -> dict[str, Any]:
+    """What a case started past its first stages holds of those `done`: their marks, and those of
+    the steps in them that other stages wait for (#409), which count as done well."""
+    stages = flow_stages(workflow, flow_key)
+    out: dict[str, Any] = {f"m_{k}": "done" for k in done}
+    for e in (e for s in stages if gated(s) for e in s["after"]):
+        out[GATE_TURN] = 0  # as the process's start sets it (issue 546)
+        if after_step(e) and e["stage"] in done:
+            out[milestone_flag(StepRef.model_validate(e))] = "true"
+    return out
 
 
 def case_fields(workflow: Mapping[str, Any], required: Iterable[str] = ()) -> list[ImportField]:
@@ -350,7 +362,12 @@ def flow_stages(workflow: Mapping[str, Any], flow_key: str) -> list[dict[str, An
     if flow is None:
         raise NotFound("No such flow")
     return [
-        {"key": s["key"], "name": s.get("name", s["key"]), "after": s.get("after", [])}
+        {
+            "key": s["key"],
+            "name": s.get("name", s["key"]),
+            "after": s.get("after", []),
+            "if_not_met": s.get("if_not_met"),
+        }
         for s in flow["stages"]
     ]
 
@@ -1127,7 +1144,7 @@ async def start_imported(
             encode=tasks.encodes_lists(release.workflow),
             counts=tasks.count_names(release.workflow),
         ),
-        **{f"m_{k}": "done" for k in p.done},
+        **done_marks(release.workflow, flow_key, p.done),
         "initiator": str(importer.id),
         "initiator_groups": tasks.initiator_groups(importer.groups),
     }

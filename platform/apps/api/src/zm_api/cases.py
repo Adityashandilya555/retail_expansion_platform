@@ -155,7 +155,8 @@ def stage_states(
     `imported` (S3-59): the stages a site imported from a sheet had finished before it came in,
     with the sheet's start and end dates: done, though the engine never ran them."""
     status = str(variables.get("case_status") or "")
-    # issue 247: while its cleanup runs, a closing case's stages read as once it closed
+    # issue 247: while its cleanup runs, a closing case's stages read as once it closed. One its
+    # trigger rejected (issue 546) reads `rejected` though it never ran
     ending, _, at = status.partition(":")
     closing = at if ending in ("closed", "closing", "rejected", "rejecting") else None
     later = _after(stages, closing) if closing else set()
@@ -1212,7 +1213,8 @@ class Event:
     # the SLA made (issue 463) has nobody in `by`, and no `to_name` when the viewer may not know;
     # `broadcast` names the broadcast in `label` and the stage it opened in
     # issue 552: `rejected`, a decision (or an approval's breach, with nobody in `by`) that
-    # rejected the case: its step, the picked reason in `label`, the comment in `reason`
+    # rejected the case: its step, the picked reason in `label`, the comment in `reason`; with no
+    # step, a stage's trigger that failed (issue 546), its `if_not_met`'s words in `reason`
     # #367: `settled`, the owner's choice for a case moved with changed decisions: `action` keep or
     # reopen, `label` the release it moved to, `stage` the one reopened, `reason` how that went
 
@@ -1274,6 +1276,35 @@ def settled_events(moves: Iterable[Any]) -> list[Event]:
         )
         for m in moves
     ]
+
+
+def trigger_rejection(
+    workflow: Mapping[str, Any],
+    flow_key: str,
+    variables: Mapping[str, Any],
+    activities: list[Json],
+) -> list[Event]:
+    """Issue 546: a stage's failed trigger rejected the case (its `if_not_met`): why, with no step
+    and nobody in `by`. Told from a step's own reject by the stage never having run."""
+    status = str(variables.get("case_status") or "")
+    ending, _, stage = status.partition(":")
+    if ending not in ("rejected", "rejecting") or not activities:
+        return []
+    flow = next((f for f in workflow["flows"] if f["key"] == flow_key), {"stages": []})
+    subflows = workflow.get("subflows") or {}
+    ran = {str(a.get("activityId")) for a in activities}
+    for s in flow["stages"]:
+        inner = subflows.get(s["use"], {}).get("stages", []) if "use" in s else []
+        # a sub-flow's own use that never ran rejects as its first stage
+        for x, named in [
+            (s, inner[0]["key"] if inner else s["key"]),
+            *((i, i["key"]) for i in inner),
+        ]:
+            how = x.get("if_not_met")
+            if named == stage and isinstance(how, dict) and f"call_{x['key']}" not in ran:
+                at = max(time_of(a.get("endTime") or a["startTime"]) for a in activities)
+                return [Event("rejected", at, stage=stage, reason=how["reason"])]
+    return []
 
 
 def events(
@@ -2033,6 +2064,7 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 )
             ]
             + breaches
+            + trigger_rejection(workflow, case.flow, variables, activities)
             + [
                 # who held the step and who holds it is the person field's value: only for a
                 # user who may see that field (the timeline carries no hidden value)

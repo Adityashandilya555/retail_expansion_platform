@@ -108,9 +108,11 @@ from zm_schema.models import (
     FieldType,
     Icon,
     Id,
+    IfNotMet,
     NotifyRule,
     RuleTable,
     StatusDef,
+    TriggerNeeds,
     Unit,
     after_keys,
     after_words,
@@ -847,7 +849,8 @@ class NewStage(_Edit):
     name: str
     department: str
     after: list[str] = []
-    """Stage keys that must finish first; empty = it starts with the case."""
+    """Stage keys that must finish first; empty = it starts with the case. When one can be skipped
+    or end rejected, say what happens then: `set_after` in the same batch."""
     tasks: list[NewTask] = []
     """In order. Empty = none yet: a draft may hold it, Publish needs at least one step."""
     icon: Icon
@@ -963,6 +966,9 @@ class SubflowStage(_Args):
     department: str
     after: list[str] = []
     """Keys of stages of this sub-flow that must finish first; empty = it starts with the flow."""
+    if_not_met: IfNotMet | None = None
+    """What happens when a stage in `after` ends rejected or is skipped (asked for when it can be):
+    see `set_after`."""
     tasks: list[NewTask] = []
     """In order. Empty = none yet: a draft may hold it, Publish needs at least one step."""
 
@@ -1002,16 +1008,23 @@ class SubflowUseIn(_Edit):
     """What the flow's other stages put in `after` to run after the sub-flow."""
     after: list[str] = []
     """Stages of the flow that must finish before the sub-flow starts; empty = none."""
+    if_not_met: IfNotMet | None = None
+    """What happens when a stage in `after` ends rejected or is skipped (asked for when it can be):
+    see `set_after`."""
 
 
 class AfterStep(_Args):
-    """A milestone (#409): one step of another stage of the flow."""
+    """A milestone (#409): one step of another stage of the flow; or that whole stage."""
 
     stage: str
-    step: str
-    """A task of that stage: this stage starts once it has gone its normal way on (approved)."""
+    step: str | None = None
+    """A task of that stage: this stage starts once it has gone its normal way on (approved).
+    Null: the whole stage."""
     outcome: str | None = None
     """Only when this outcome of the step was chosen; null: any way on."""
+    needs: TriggerNeeds = "success"
+    """`success`: the step was done and approved, the whole stage completed. `ended`: also once the
+    stage is over without it (skipped, rejected)."""
 
 
 class StageAfter(_Edit):
@@ -1020,9 +1033,15 @@ class StageAfter(_Edit):
     stage: str
     after: list[str | AfterStep]
     """What must happen first, all of it (several = they run in parallel); empty = none. A stage
-    key: that stage has finished. A step: only that step of the stage, e.g. Fit-out once Legal's
-    LOI is signed, while the rest of Legal goes on; it starts at the latest when that stage ends
-    (the step skipped or rejected). The stage then can't read what that stage fills."""
+    key: that stage completed. A step: only that step of the stage, e.g. Fit-out once Legal's
+    LOI is signed, while the rest of Legal goes on. The stage then can't read what that stage
+    fills."""
+    if_not_met: IfNotMet | None = None
+    """What happens when one of them can't be any more (the step skipped or rejected, the stage
+    skipped or ended by a reject): `skip` this stage, `start` it anyway, `wait` until someone starts
+    it (Needs attention), or `{reason, sets_status}`: reject the case, with why and a business
+    status. Asked for when that can happen: the client decides it, so ask. Null keeps what the
+    stage has."""
 
 
 class TaskIn(_Edit):
@@ -3014,6 +3033,8 @@ def use_subflow(doc: Doc, a: SubflowUseIn) -> Patch:
     fi = _flow(doc, a.flow)
     _subflow(doc, a.subflow)
     value = {"use": a.subflow, "key": a.key, "after": a.after}
+    if a.if_not_met is not None:
+        value["if_not_met"] = a.model_dump(exclude_none=True)["if_not_met"]
     return [{"op": "add", "path": _ptr("flows", fi, "stages", "-"), "value": value}]
 
 
@@ -3042,8 +3063,24 @@ def _use_unused(_: Doc, after: Doc, a: SubflowUseRef) -> None:
 
 
 def set_after(doc: Doc, a: StageAfter) -> Patch:
-    value = [x if isinstance(x, str) else x.model_dump(exclude_none=True) for x in a.after]
-    return [{"op": "add", "path": f"{_stage(doc, a.flow, a.stage)}/after", "value": value}]
+    at = _stage(doc, a.flow, a.stage)
+    patch: Patch = [{"op": "add", "path": f"{at}/after", "value": [_after(x) for x in a.after]}]
+    how = a.model_dump(exclude_none=True).get("if_not_met")
+    if how is not None:
+        patch.append({"op": "add", "path": f"{at}/if_not_met", "value": how})
+    elif not a.after and "if_not_met" in JsonPointer(at).resolve(doc):  # nothing to fail
+        patch.append({"op": "remove", "path": f"{at}/if_not_met"})
+    return patch
+
+
+def _after(entry: str | AfterStep) -> Any:
+    """An `after` entry as the draft holds it: what it needs only when it isn't the default."""
+    if isinstance(entry, str):
+        return entry
+    if entry.step is None and entry.outcome is not None:
+        raise UnprocessableContent("An outcome is a step's: name the step too")
+    value = entry.model_dump(exclude_defaults=True)
+    return entry.stage if value.keys() == {"stage"} else value
 
 
 def add_task(doc: Doc, a: TaskIn) -> Patch:
@@ -4470,6 +4507,7 @@ def overview(doc: Doc) -> Doc:
                 ],
                 "stages": [
                     {"use": s["use"], "key": s["key"], "after": s.get("after", [])}
+                    | ({"if_not_met": s["if_not_met"]} if "if_not_met" in s else {})
                     if "use" in s
                     else _stage_brief(s)
                     for s in f["stages"]
@@ -4532,6 +4570,7 @@ def _stage_brief(s: Doc) -> Doc:
         "name": s["name"],
         "department": s["department"],
         "after": s.get("after", []),
+        **({"if_not_met": s["if_not_met"]} if "if_not_met" in s else {}),
         "tasks": _items_brief(s["tasks"]),
     }
 
@@ -5837,16 +5876,15 @@ TOOLS: dict[str, Tool] = {
         strict=False,
     ),
     "set_after": Tool(
-        "Set what must happen before a stage starts: whole stages, or one step of another stage.",
+        "Set what must happen before a stage starts: whole stages, or one step of another stage;"
+        " and what happens to it when that can't happen any more (`if_not_met`).",
         StageAfter,
         edit=set_after,
         summary=lambda a: (
             f"{a.stage} starts after: "
-            + (
-                ", ".join(after_words(x if isinstance(x, str) else x.model_dump()) for x in a.after)
-                or "the start"
-            )
+            + (", ".join(map(after_words, map(_after, a.after))) or "the start")
         ),
+        strict=False,
     ),
     "add_task": Tool(
         "Add a task to a stage.",

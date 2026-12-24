@@ -243,6 +243,7 @@ class Engine:
         self.handed: list[tuple[str, str | None]] = []
         self.completed: list[dict[str, Any]] = []
         self.caught: list[dict[str, Any]] = []
+        self.unmet: list[dict[str, Any]] = []
         self.open: dict[str, dict[str, Any]] = {}
 
     async def history_tasks_started_after(self, at: datetime) -> list[dict[str, Any]]:
@@ -255,6 +256,8 @@ class Engine:
             return self.completed
         if kw.get("activity_type") == "boundaryError":
             return self.caught
+        if kw.get("activity_type") == "intermediateNoneThrowEvent":
+            return self.unmet
         return self.finished
 
     async def history_ended_externally_after(self, at: datetime) -> list[dict[str, Any]]:
@@ -613,6 +616,35 @@ def test_a_rejected_case_tells_the_people_its_flow_names_once() -> None:
     name = db.workflow["flows"][0]["stages"][0]["name"]
     told = [(n["user"], n["title"]) for n in db.notifications]
     assert told == [(CFO, f"T-001 was rejected in {name}")]
+
+
+def test_a_case_its_failed_trigger_rejected_says_why_and_shows_its_status() -> None:
+    """Issue 546: the `unmet_<stage>` event is the reject, with the stage's reason and business
+    status; the `rejected_` boundary a sub-flow's then passes through adds nothing."""
+    wf = copy.deepcopy(RAW)
+    flow = wf["flows"][0]
+    flow["statuses"] = [{"key": "dropped", "label": "Dropped"}]
+    [first] = flow["stages"]
+    stage = {"key": "next", "name": "Next", "department": "bd", "tasks": [], "after": ["s"]}
+    stage["if_not_met"] = {"reason": "Not cleared", "sets_status": "dropped"}
+    flow["stages"].append(stage)
+    db = Db(
+        WorkflowV1.model_validate(wf, context={"structural_only": True}).model_dump(mode="json")
+    )
+    engine = Engine()
+    ids = {"rootProcessInstanceId": "p1", "processInstanceId": "p1", "endTime": stamp(NOW)}
+    engine.unmet = [
+        {"id": "u1", "activityId": f"unmet_{stage['key']}", **ids},
+        {"id": "u2", "activityId": "another_event", **ids},
+    ]
+    engine.caught = [{"id": "b1", "activityId": f"rejected_{first['key']}", **ids}]
+    cycle(db, engine)
+    cycle(db, engine, NOW + timedelta(minutes=1))
+    assert [(e["kind"], e["stage"]) for e in db.events] == [
+        ("case_rejected", stage["key"]),
+        ("status_changed:dropped", stage["key"]),
+    ]
+    assert db.events[0]["payload"] == {"reason": "Not cleared"}
 
 
 def test_a_fired_watch_notifies_whom_it_names_once() -> None:

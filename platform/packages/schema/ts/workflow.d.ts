@@ -1,10 +1,10 @@
 /* Generated from workflow.schema.json by json-schema-to-typescript. Do not edit: run `uv run zm-schema export && pnpm --filter @zm/schema gen`. */
 
 /**
- * One client's `workflow.json` (the class keeps its v1 name; documents are schema v7).
+ * One client's `workflow.json` (the class keeps its v1 name; documents are schema v9).
  */
 export interface WorkflowV1 {
-  schema_version: 8;
+  schema_version: 9;
   org: Org;
   /**
    * @minItems 1
@@ -701,10 +701,19 @@ export interface Stage {
     | null;
   department: string;
   /**
-   * Stage keys of the same flow that must finish first; several = parallel join. A `StepRef`
-   * (#409) waits only for one step of that stage.
+   * What must happen first, all of it. A stage key: that stage of the same flow completed
+   * (`{stage, needs: ended}`: it is over, however it went). A `StepRef` (#409) waits only for one
+   * step of that stage.
    */
-  after?: (string | StepRef)[];
+  after?: (string | StageRef | StepRef)[];
+  /**
+   * What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was
+   * skipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is
+   * over or its trigger met; the stages after it follow their own triggers. `start`: it starts
+   * anyway. `wait`: it waits, on Needs attention, until someone starts it or the trigger is met
+   * after all. `{reason, sets_status}`: the case is rejected. Required when a trigger can fail.
+   */
+  if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
   /**
    * Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none.
    */
@@ -749,15 +758,45 @@ export interface Stage {
   cleanup?: Task[];
 }
 /**
+ * A whole stage in another's `after`, saying what it needs (issue 546); its bare key is the
+ * same as `needs: success`.
+ */
+export interface StageRef {
+  stage: string;
+  /**
+   * `success`: the stage completed. `ended`: it is over, however it went (completed, rejected
+   * or skipped).
+   */
+  needs?: "success" | "ended";
+}
+/**
  * A milestone (#409): a step of another stage of the flow, in a stage's `after`. The stage
  * starts once the step has gone its normal way on (its approval chain passed); with `outcome`,
- * only when that outcome was chosen. Or once the step's stage has ended or was skipped: a
- * skipped, rejected or closed step doesn't hold the stage up for good.
+ * only when that outcome was chosen. A step in a for-each: once every item's has. When that can
+ * no longer happen, the waiting stage's `if_not_met` says what does (issue 546).
  */
 export interface StepRef {
   stage: string;
   step: string;
   outcome?: string | null;
+  /**
+   * `ended`: the stage also starts once the step's stage is over without it: a skipped or
+   * rejected step holds nothing up.
+   */
+  needs?: "success" | "ended";
+}
+/**
+ * Reject the case when a trigger can no longer be met (issue 546).
+ */
+export interface NotMetReject {
+  /**
+   * Why, as the case's people read it, e.g. "Legal didn't clear the title".
+   */
+  reason: string;
+  /**
+   * A key of the flow's `statuses` the case then shows.
+   */
+  sets_status?: string | null;
 }
 export interface Task {
   id: string;
@@ -1407,9 +1446,13 @@ export interface SubflowUse {
    */
   key: string;
   /**
-   * Stage keys of the flow that must finish before the sub-flow starts.
+   * The stages of the flow that must complete before the sub-flow starts; as a stage's.
    */
-  after?: string[];
+  after?: (string | StageRef)[];
+  /**
+   * As a stage's.
+   */
+  if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
 }
 /**
  * Who may see, take, reassign and release a step that isn't theirs (issues 232 and 501).

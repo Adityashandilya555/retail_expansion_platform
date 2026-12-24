@@ -176,6 +176,12 @@ test("issue 552: a rejected case reads where and why, with or without a reason",
   expect(titles(await items()).sort()).toEqual(["Rejected at Title check", "Rejected at Title check: Title not clear. Two owners"]);
 });
 
+test("issue 546: a case rejected because a stage can't start any more reads which stage and why", async () => {
+  const events = [{ kind: "rejected", at: "2026-12-20T09:00:00Z", stage: "legal", reason: "Title not cleared" }];
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ events: events as never }) } });
+  expect(titles(await items())).toEqual(["Rejected before Legal: Title not cleared"]);
+});
+
 test("issue 245: a connector's step says how it ended, not that someone submitted it", async () => {
   const at = "2026-12-13T09:00:00Z";
   const step = { kind: "submitted", at, stage: "legal", task: "create_vendor", task_name: "Create vendor", by: "u-sys", by_name: "System" };

@@ -48,6 +48,7 @@ from zm_api import (
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError, NotFound
 from zm_api.operaton import OperatonError, time_of
+from zm_compiler.compile import UNMET
 from zm_schema import approvals as policy
 from zm_schema import flat_stages, group_id, role_group
 from zm_schema.models import Escalation, Sla
@@ -250,7 +251,8 @@ def _watch(flow: Mapping[str, Any], workflow: Mapping[str, Any], key: str) -> di
 async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
     """The main process's `completed_end` event finished; its withdraw event's end (issue 220);
     a main instance deleted from outside; a stage's `rejected_<stage>` boundary, which fires as the
-    case is rejected (issue 552), before any cleanup."""
+    case is rejected (issue 552), before any cleanup, or the `unmet_<stage>` event before it, when
+    a stage's failed trigger rejects it (issue 546)."""
     since = await _since(ctx, "case_completed", now)
     done = await ctx.operaton.history_activities_after(
         finished_after=since, activity_type="noneEndEvent", activity_id="completed_end"
@@ -260,9 +262,17 @@ async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
     pulled = await ctx.operaton.history_activities_after(
         finished_after=withdrawn_since, activity_type="noneEndEvent", activity_id="withdraw_end"
     )
+    rejected_since = await _since(ctx, "case_rejected", now)
     caught = await ctx.operaton.history_activities_after(
-        finished_after=await _since(ctx, "case_rejected", now), activity_type="boundaryError"
+        finished_after=rejected_since, activity_type="boundaryError"
     )
+    unmet = [
+        a
+        for a in await ctx.operaton.history_activities_after(
+            finished_after=rejected_since, activity_type="intermediateNoneThrowEvent"
+        )
+        if a["activityId"].startswith(UNMET) and not a.get("canceled")
+    ]
     rejected = [
         a
         for a in caught
@@ -272,31 +282,67 @@ async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
     ]
     cases = await _cases(
         ctx,
-        {a["rootProcessInstanceId"] for a in [*done, *pulled, *rejected]} | {i["id"] for i in gone},
+        {a["rootProcessInstanceId"] for a in [*done, *pulled, *rejected, *unmet]}
+        | {i["id"] for i in gone},
     )
     async with ctx.db.begin() as conn:
         for kind, rows, root, end in (
             ("case_completed", done, "rootProcessInstanceId", "endTime"),
             ("case_withdrawn", gone, "id", "endTime"),
             ("case_withdrawn", pulled, "rootProcessInstanceId", "endTime"),
+            # before `rejected`: a sub-flow's passes a `rejected_` boundary too, with no reason
+            ("case_rejected", unmet, "rootProcessInstanceId", "endTime"),
             ("case_rejected", rejected, "rootProcessInstanceId", "endTime"),
         ):
             for row in rows:
                 case = cases.get(row[root])
                 if case is None or (root == "id" and row["id"] != row[root]):
                     continue
-                if await notifications.emit(
+                at = time_of(row[end]) if row.get(end) else None
+                stage, how = None, {}
+                if rows is unmet:
+                    stage = row["activityId"].removeprefix(UNMET)
+                    how = _if_not_met(case, stage)
+                elif rows is rejected:
+                    stage = row["activityId"].removeprefix("rejected_")
+                if not await notifications.emit(
                     conn,
                     kind,
                     case["id"],
                     f"{kind}:{case['id']}:{row[root]}",  # a reopened case ends again
-                    stage=row["activityId"].removeprefix("rejected_")
-                    if kind == "case_rejected"
-                    else None,
-                    payload={"reason": row.get("deleteReason")},
-                    at=time_of(row[end]) if row.get(end) else None,
+                    stage=stage,
+                    payload={"reason": how.get("reason") or row.get("deleteReason")},
+                    at=at,
                 ):
+                    continue
+                out["events"] += 1
+                key = how.get("sets_status")
+                label = key and notifications.status_label(case["workflow"], case["flow_key"], key)
+                if (
+                    key
+                    and label
+                    and at
+                    and await notifications.set_case_status(conn, case["id"], key, label, at)
+                ):
+                    await notifications.emit(
+                        conn,
+                        f"status_changed:{key}",
+                        case["id"],
+                        f"status_changed:{key}:{kind}:{row['id']}",
+                        stage=stage,
+                        at=at,
+                    )
                     out["events"] += 1
+
+
+def _if_not_met(case: Mapping[str, Any], stage: str) -> Mapping[str, Any]:
+    """The `if_not_met` that rejected a case (issue 546): its reason and status, or {}."""
+    workflow = case["workflow"] or {}
+    flow = tasks._flow(workflow, case["flow_key"]) or {}
+    raw = next((f for f in workflow.get("flows", []) if f["key"] == case["flow_key"]), {})
+    entries = [*raw.get("stages", []), *flow.get("stages", [])]  # a sub-flow's use, its stages
+    found = next((s for s in entries if s["key"] == stage), {}).get("if_not_met")
+    return found if isinstance(found, dict) else {}
 
 
 async def _target_users(

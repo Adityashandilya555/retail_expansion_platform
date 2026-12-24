@@ -33,10 +33,12 @@ export const STATUS: Record<CaseRow["status"], [StatusTone, string]> = {
 };
 
 type CaseEvent = CaseDetail["events"][number];
-/** Why a case was rejected (issue 552): "Rejected at Title check: Title not clear. Two owners". */
-export const rejectedText = (e: CaseEvent) => {
+/** Why a case was rejected (issue 552): "Rejected at Title check: Title not clear. Two owners"; with no step (issue 546),
+ * by a stage that can't start any more: "Rejected before Design: Title not clear". */
+export const rejectedText = (e: CaseEvent, stages: { key: string; name: string }[] = []) => {
   const why = [e.label, e.reason].filter(Boolean).join(". ");
-  return `Rejected at ${e.task_name ?? e.task}${why ? `: ${why}` : ""}`;
+  const before = stages.find((s) => s.key === e.stage)?.name ?? e.stage;
+  return `Rejected ${e.task ? `at ${e.task_name ?? e.task}` : `before ${before}`}${why ? `: ${why}` : ""}`;
 };
 
 export const trackerStages = (stages: StageOut[], flow?: Flow): Stage[] =>

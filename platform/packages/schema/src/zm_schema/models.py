@@ -1434,6 +1434,16 @@ def after_step(entry: "str | StageRef | StepRef | Mapping[str, Any]") -> bool:
     return isinstance(entry, StepRef) or (isinstance(entry, Mapping) and "step" in entry)
 
 
+def after_needs(entry: "str | Mapping[str, Any]", version: Any) -> TriggerNeeds:
+    """What an `after` entry of a stored release needs, by the release's `schema_version`: until
+    v9 (issue 546) every trigger was met by its stage's end too."""
+    if not isinstance(version, int) or version < 9:
+        return "ended"
+    if isinstance(entry, str):
+        return "success"
+    return "ended" if entry.get("needs") == "ended" else "success"
+
+
 def after_words(entry: "str | StageRef | StepRef | Mapping[str, Any]") -> str:
     """An `after` entry in words: the stage key, or a milestone's "legal's sign_loi (signed)";
     `needs: ended` as "legal (however it ends)"."""

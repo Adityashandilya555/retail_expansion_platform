@@ -213,6 +213,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/attention/{instance}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Start
+         * @description Start a stage whose trigger can't be met any more (issue 546). `instance` is the item's
+         *     id.
+         */
+        post: operations["post_start_app_admin_attention__instance__start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/broadcasts": {
         parameters: {
             query?: never;
@@ -2943,6 +2964,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/attention/{instance}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Owner Start
+         * @description Start a stage whose trigger can't be met any more, for the client.
+         */
+        post: operations["owner_start_owner_clients__client_id__attention__instance__start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/broadcasts": {
         parameters: {
             query?: never;
@@ -4779,11 +4820,13 @@ export interface components {
             /**
              * Kind
              * @description `unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the
-             *     submission's. Retry saves them again.
+             *     submission's. Retry saves them again. `waiting` (issue 546): the stage's trigger can't be met
+             *     any more and someone has to start it; `id` is the process instance that waits, `start` the
+             *     stage.
              * @default incident
              * @enum {string}
              */
-            kind: "incident" | "unsaved";
+            kind: "incident" | "unsaved" | "waiting";
             /**
              * Message
              * @description Why. Null for a client admin when the reason is the engine's own, which can carry
@@ -4800,6 +4843,11 @@ export interface components {
              * @description The stage's name.
              */
             stage: string | null;
+            /**
+             * Start
+             * @description `waiting`: the key of the stage to start with `POST …/attention/{id}/start`.
+             */
+            start?: string | null;
             /**
              * Step
              * @description The step's name; null when the stage itself couldn't start.
@@ -6752,6 +6800,7 @@ export interface components {
              * Kind
              * @description `stage_closed`: the case was closed in the stage, or the close cut it short. `rejected`
              *     (issue 552): `task_name` rejected the case; `label` the reason picked, `reason` the comment.
+             *     With no task (issue 546), what `stage` waits for could no longer happen: `reason` says why.
              * @enum {string}
              */
             kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "rejected" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered";
@@ -9956,6 +10005,11 @@ export interface components {
             /** Step Id */
             step_id: string;
         };
+        /** StartIn */
+        StartIn: {
+            /** Stage */
+            stage: string;
+        };
         /** StartingOut */
         StartingOut: {
             /** Name */
@@ -11428,6 +11482,39 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_start_app_admin_attention__instance__start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instance: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartIn"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             204: {
@@ -16175,6 +16262,40 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    owner_start_owner_clients__client_id__attention__instance__start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                instance: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartIn"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             204: {

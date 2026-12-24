@@ -43,7 +43,7 @@ from zm_schema import flat_stages
 from zm_schema.blocks import stage_steps, steps_in, tasks_in
 from zm_schema.conditions import engine_value
 from zm_schema.connectors import input_fields
-from zm_schema.models import StepRef, after_words
+from zm_schema.models import StepRef, after_step, after_words
 from zm_schema.paths import Run
 from zm_schema.reach import trigger_id
 from zm_schema.semantics import BROADCAST_PREFIX, broadcast_message
@@ -442,9 +442,14 @@ class _Case:
             (st["key"], StepRef.model_validate(a))
             for st in own["stages"]
             for a in st.get("after") or []
-            if isinstance(a, dict)
+            if after_step(a)
         ]
         """The step triggers (#409) whose stage hasn't started yet."""
+        self.skips = {
+            st["key"] for st in own["stages"] if st.get("if_not_met") in ("skip", "start")
+        }
+        """The stages a failed trigger skips or starts; another waits, or rejects the case (issue
+        546): it never starts."""
         self.triggers: list[str] = []
 
     def check_budget(self) -> None:
@@ -468,7 +473,10 @@ class _Case:
         found = await self.engine.history_variables([self.main_id], sorted(names))
         held = {v["name"]: v.get("value") for v in found}
         for key, ref in list(self.pending):
-            if held.get(f"m_{key}") is None:
+            over = held.get(f"m_{ref.stage}") in ("done", "skipped")
+            if held.get(f"m_{key}") is None and (
+                key in self.skips or not over or held.get(milestone_flag(ref)) == "true"
+            ):
                 continue
             self.pending.remove((key, ref))
             done, other = held.get(milestone_flag(ref)) == "true", held.get(f"m_{ref.stage}")
@@ -1132,6 +1140,8 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
         after = [after_words(a) for a in st.get("after") or []]
         head = f"Stage {st['name']} ({names.get(st['department'], st['department'])})"
         head += f", after {', '.join(after)}" if after else ", from the start"
+        if after and (how := st.get("if_not_met")):  # issue 546
+            head += f" (if that can't happen: {_not_met(how)})"
         if st.get("sla_days"):
             head += f", due in {st['sla_days']} days"
         if st.get("run_if"):
@@ -1147,6 +1157,17 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
     for w in flow.get("watch") or []:
         lines += _watch(w, fields, names, "", steps, version)
     return "\n".join(lines)
+
+
+def _not_met(how: str | Mapping[str, Any]) -> str:
+    """A stage's `if_not_met` (issue 546) in words."""
+    if isinstance(how, Mapping):
+        return f'the case is rejected, "{how["reason"]}"'
+    return {
+        "skip": "it is skipped",
+        "start": "it starts anyway",
+        "wait": "it waits until someone starts it",
+    }[how]
 
 
 def _step_policy(

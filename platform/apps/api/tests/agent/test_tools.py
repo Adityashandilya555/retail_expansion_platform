@@ -5235,6 +5235,41 @@ def test_watch_event_and_broadcast_paths_have_scripts_and_a_run_proves_them(
     assert not {"watch:bud_high", "event:signed", "broadcast:store_launch:fssai:legal"} & left
 
 
+def test_set_after_says_what_each_trigger_needs_and_what_happens_if_it_cant_be(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 546: a stage that can end rejected is refused until the stage after it says what it
+    does then; `if_not_met` stays when it isn't sent, and goes with the last trigger."""
+
+    def after(*entries: Any, **more: Any) -> Doc:
+        args = {"flow": "store_launch", "stage": "project", "after": list(entries), **more}
+        return call(held, "set_after", sent("set_after", args))
+
+    def project() -> Doc:
+        return {k: v for k, v in stage(held.doc, "project").items() if k in ("after", "if_not_met")}
+
+    ends = sent("add_watch", _exit_args("stage"))
+    refusal = call(held, "add_watch", ends)
+    assert not refusal["ok"] and "pe_budget" in str(refusal["errors"])
+    assert "if_not_met" in str(refusal["errors"])
+    how = {"reason": "No budget", "sets_status": None}
+    assert after("pe_budget", if_not_met=how)["ok"]
+    assert project() == {"after": ["pe_budget"], "if_not_met": {"reason": "No budget"}}
+    assert call(held, "add_watch", ends)["ok"]
+    assert after({"stage": "pe_budget"})["ok"]
+    assert project() == {"after": ["pe_budget"], "if_not_met": {"reason": "No budget"}}
+    shown = next(
+        s
+        for s in call(held, "get_overview", {})["data"]["flows"][0]["stages"]
+        if s["key"] == "project"
+    )
+    assert shown["if_not_met"] == {"reason": "No budget"}
+    assert after({"stage": "pe_budget", "needs": "ended"}, if_not_met="skip")["ok"]
+    assert project()["after"] == [{"stage": "pe_budget", "needs": "ended"}]
+    assert "name the step too" in str(after({"stage": "pe_budget", "outcome": "approve"}))
+    assert after()["ok"] and project() == {"after": []}
+
+
 def test_every_way_through_is_listed_until_a_run_takes_it(
     held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -5251,7 +5286,15 @@ def test_every_way_through_is_listed_until_a_run_takes_it(
             "add_task",
             {"flow": "store_launch", "stage": "store_design", "before": None, "task": boq},
         ),
-        ("set_after", {"flow": "store_launch", "stage": "capex", "after": ["statutory", ref]}),
+        (
+            "set_after",
+            {
+                "flow": "store_launch",
+                "stage": "capex",
+                "after": ["statutory", ref],
+                "if_not_met": "start",
+            },
+        ),
         ("set_skip_if", {"task_id": "qsr_layout_review", "condition": drive}),
     ]:
         result = call(held, tool, sent(tool, args))
@@ -5936,10 +5979,18 @@ def _exit_args(ends: str | None, **more: Any) -> Doc:
     } | more
 
 
+def _project_waits(held: SimpleNamespace) -> None:
+    """Issue 546: Budget may end rejected, so the stage after it says what it needs."""
+    after = [{"stage": "pe_budget", "needs": "ended"}]
+    args = {"flow": "store_launch", "stage": "project", "after": after}
+    assert call(held, "set_after", sent("set_after", args))["ok"]
+
+
 @pytest.mark.parametrize(("ends", "then"), [("case", "close_case"), ("stage", "end_stage")])
 def test_add_watch_can_end_the_case_or_the_stage(
     held: SimpleNamespace, ends: str, then: str
 ) -> None:
+    _project_waits(held)
     result = call(held, "add_watch", sent("add_watch", _exit_args(ends)))
     assert result["ok"], result
     [watch] = [w for w in stage(held.doc, "pe_budget")["watch"] if w["key"] == "civil_gone"]
@@ -5954,6 +6005,7 @@ def test_a_watch_with_ends_and_a_step_is_refused(held: SimpleNamespace) -> None:
 
 def test_update_watch_turns_a_step_into_an_exit(held: SimpleNamespace) -> None:
     _watching(held.doc)
+    _project_waits(held)
     args = _exit_args("stage", key="civil_high", when=None, repeat=None)
     assert call(held, "update_watch", sent("update_watch", args))["ok"]
     assert stage(held.doc, "pe_budget")["watch"][0]["then"] == {"end_stage": True}
