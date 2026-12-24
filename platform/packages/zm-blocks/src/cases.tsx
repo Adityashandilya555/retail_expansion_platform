@@ -27,8 +27,16 @@ export const STATUS: Record<CaseRow["status"], [StatusTone, string]> = {
   open: ["open", "Open"],
   closing: ["warning", "Closing (cleanup)"],
   completed: ["done", "Completed"],
+  rejected: ["closed", "Rejected"],
   closed: ["closed", "Closed"],
   withdrawn: ["closed", "Withdrawn"],
+};
+
+type CaseEvent = CaseDetail["events"][number];
+/** Why a case was rejected (issue 552): "Rejected at Title check: Title not clear. Two owners". */
+export const rejectedText = (e: CaseEvent) => {
+  const why = [e.label, e.reason].filter(Boolean).join(". ");
+  return `Rejected at ${e.task_name ?? e.task}${why ? `: ${why}` : ""}`;
 };
 
 export const trackerStages = (stages: StageOut[], flow?: Flow): Stage[] =>
@@ -52,16 +60,24 @@ export function runsOf<T extends Grouped>(stages: T[]): { via: string | null; na
   return runs;
 }
 
-/** The stage a case is in: its open one, else the last one that ran (a skipped stage never ran). */
-export const currentStage = (stages: StageOut[]): StageOut | undefined =>
-  stages.find((s) => s.state === "open") ?? stages.findLast((s) => s.state !== "queued" && s.state !== "skipped");
+type Placed = { stages: StageOut[]; status: CaseRow["status"] };
+
+/** The rejected stage that ended last: a stage beside it may have ended rejected earlier, alone (`end_stage`). */
+const lastRejected = (stages: StageOut[]): StageOut | undefined =>
+  stages.filter((s) => s.state === "rejected").sort((a, b) => Date.parse(a.ended_at ?? "0") - Date.parse(b.ended_at ?? "0")).at(-1);
+
+/** The stage a case is in: its open one, else the one that rejected the case (issue 552: the stages beside it closed
+ * with it), else the last one that ran (a skipped stage never ran). */
+export const currentStage = ({ stages, status }: Placed): StageOut | undefined =>
+  stages.find((s) => s.state === "open") ??
+  (status === "rejected" ? lastRejected(stages) : undefined) ?? stages.findLast((s) => s.state !== "queued" && s.state !== "skipped");
 
 /** The stages the case is in: every open one (parallel lanes too), else its current stage (where
  * it last ran). case_table's stage counts and stage filter read these, so a case open in two lanes
  * counts under both. */
-export function stagesOf(stages: StageOut[]): string[] {
-  const open = stages.filter((s) => s.state === "open").map((s) => s.key);
-  return open.length > 0 ? open : [currentStage(stages)?.key ?? ""];
+export function stagesOf(c: Placed): string[] {
+  const open = c.stages.filter((s) => s.state === "open").map((s) => s.key);
+  return open.length > 0 ? open : [currentStage(c)?.key ?? ""];
 }
 
 /** A value as text: Yes/No, a file's name, an em dash when empty. */
@@ -224,7 +240,7 @@ export function overdueStage(c: CaseRow, flow: Flow, stage?: string): StageOut |
 }
 
 /** The stage case_table's "Days in stage" counts: the overdue one if any, else the current one. */
-export const ageStage = (c: CaseRow, flow: Flow): StageOut | undefined => overdueStage(c, flow) ?? currentStage(c.stages);
+export const ageStage = (c: CaseRow, flow: Flow): StageOut | undefined => overdueStage(c, flow) ?? currentStage(c);
 
 /** What a stage is called where room is short (a pill, a tab, a metric card). */
 export const shortName = (flow: Flow, key: string): string => {
@@ -241,7 +257,7 @@ export function CaseStatus({ c, flow }: { c: CaseRow; flow: Flow }) {
 
 /** A case_table's `stages` scope: cases whose current stage is one of them (all without one). */
 export const inTableScope = (c: CaseRow, stages: readonly string[] | undefined): boolean =>
-  !stages || stages.includes(currentStage(c.stages)?.key ?? "");
+  !stages || stages.includes(currentStage(c)?.key ?? "");
 
 /** The `stages` of the page's case_table over `flow` (the table a picked tile filters), so a tile
  * counts exactly the rows the table shows once picked. */
@@ -284,14 +300,15 @@ export function useKpis(keys: readonly string[], view?: KpiView) {
   });
 }
 
-/** case_table's tab kinds (S3-36): the tile kinds plus `closed`, cases closed early. */
-export const TAB_KINDS = [...TILE_KINDS, "closed"] as const;
+/** case_table's tab kinds (S3-36): the tile kinds plus `rejected` (issue 552) and `closed`, cases ended early. */
+export const TAB_KINDS = [...TILE_KINDS, "rejected", "closed"] as const;
 /** A case_table tab (S3-36), as its v2 manifest allows it. */
 export type Tab = { kind: (typeof TAB_KINDS)[number]; stage?: string; label?: string };
-/** What case_table shows without `tabs`: Active, Completed, Closed. */
+/** What case_table shows without `tabs`: Active, Completed, Rejected, Closed. */
 export const DEFAULT_TABS: Tab[] = [
   { kind: "open_cases", label: "Active" },
   { kind: "done", label: "Completed" },
+  { kind: "rejected", label: "Rejected" },
   { kind: "closed", label: "Closed" },
 ];
 
@@ -306,13 +323,15 @@ export function tileOf(key: string | null): Tile | null {
 /** Whether a tile (or a case_table tab) counts the case; case_table shows exactly these cases while
  * the tile is picked. `stage` narrows a tile to cases in that stage; for `done`, to cases past it;
  * for `closed`, to closed cases closed in it (the close's stage, or one the close cancelled while it
- * ran), the plain Closed tab's cases narrowed to that stage. A stage `rejected` with
- * `on_reject: end_stage` doesn't count: only that stage ended and the case goes on (issue 216). */
+ * ran), the plain Closed tab's cases narrowed to that stage; `rejected` the
+ * same of the rejected cases. A stage `rejected` with `on_reject: end_stage` doesn't count: only that stage ended and the case goes on (issue 216). */
 export function inTile(t: Tile | Tab, c: CaseRow, flow: Flow): boolean {
   const at = (state: StageOut["state"]) => c.stages.some((s) => s.key === t.stage && s.state === state);
   switch (t.kind) {
     case "closed":
       return c.status === "closed" && (!t.stage || at("closed"));
+    case "rejected":
+      return c.status === "rejected" && (!t.stage || at("rejected") || at("closed"));
     case "open_cases":
     case "in_stage":
       return t.stage ? at("open") : c.status === "open";

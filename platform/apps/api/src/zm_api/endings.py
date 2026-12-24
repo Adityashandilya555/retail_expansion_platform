@@ -149,6 +149,11 @@ async def _status(ctx: ClientContext, case: tasks.Case) -> str:
     return str(by.get("case_status") or "open")
 
 
+def _closing(status: str) -> bool:
+    """Its clean-up runs, after a close, a reject (issue 552) or a withdraw."""
+    return cases.case_status({"case_status": status}) == "closing"
+
+
 def _cleaning(tree: Mapping[str, Any]) -> bool:
     return any(
         str(c.get("activityId", "")).startswith(CLEANUP) or _cleaning(c)
@@ -222,7 +227,7 @@ async def preview(ctx: ClientContext, actor: UUID, kind: Kind, code: str) -> Clo
         tree = await ctx.operaton.activity_instances(case.process_instance_id)
     except NotFound:
         raise Conflict(ENDED) from None
-    cleaning = _cleaning(tree) or (await _status(ctx, case)).startswith("closing")
+    cleaning = _cleaning(tree) or _closing(await _status(ctx, case))
     found = await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
     clean = Counter(s["name"] for s in ([] if cleaning else await _to_clean(ctx, case, workflow)))
     return ClosePreviewOut(
@@ -265,7 +270,7 @@ async def end_case(
             tree: Json | None = await ctx.operaton.activity_instances(case.process_instance_id)
         except NotFound:
             tree = None
-        cleaning = tree is not None and (_cleaning(tree) or status.startswith("closing"))
+        cleaning = tree is not None and (_cleaning(tree) or _closing(status))
         # an earlier close reached the engine and its record was lost
         lost = status == CLOSED and not await _recorded(conn, case)
         if tree is None and not lost:

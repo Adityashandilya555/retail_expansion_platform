@@ -62,7 +62,7 @@ def section(*fields: str) -> dict[str, Any]:
 
 def workflow(rules: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     doc: dict[str, Any] = {
-        "schema_version": 7,
+        "schema_version": 8,
         "org": {
             "departments": [
                 {
@@ -418,13 +418,13 @@ def test_only_the_states_a_rule_counts_hold_a_value(world: World) -> None:
     code = world.start(ca_code="D1")["code"]
     vault_sql("qsr", "delete from app.cases where code = %s", code)  # deleted for good
     second = world.start(ca_code="D1")["code"]
-    # closed by a reject: the default rule still counts it
+    # rejected (issue 552): the default rule still counts it
     world.submit("asha", world.task("asha", second), values={"ca_code": "D1"})
     world.submit("head", world.task("head", second), outcome="reject", comment="No")
-    closed = eventually(
-        lambda: world.call("admin", "GET", f"/app/cases/{second}", 200)["status"] == "closed"
+    rejected = eventually(
+        lambda: world.call("admin", "GET", f"/app/cases/{second}", 200)["status"] == "rejected"
     )
-    assert closed
+    assert rejected
     world.start(422, ca_code="D1")
     # a rule that counts open and completed cases only lets it go
     world.publish([{"key": "ca", "fields": ["ca_code"], "counts": ["open", "completed"]}])
@@ -719,7 +719,7 @@ def test_a_closed_case_is_reopened_with_its_value_unless_another_took_it(world: 
         world.submit("asha", world.task("asha", code), values={"ca_code": ca})
         world.submit("head", world.task("head", code), outcome="reject", comment="No")
         assert eventually(
-            lambda: world.call("admin", "GET", f"/app/cases/{code}", 200)["status"] == "closed"
+            lambda: world.call("admin", "GET", f"/app/cases/{code}", 200)["status"] == "rejected"
         )
         return code
 

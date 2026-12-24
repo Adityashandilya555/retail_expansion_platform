@@ -250,13 +250,14 @@ const mixed = [...sampleCases, finished, skippedDesign, closedAtLegal];
 // each tab's name is its own text, label and count ("Active 3"): what it shows is what it's called
 const tabs = () => screen.getAllByRole("tab").map((t) => [t.textContent?.replace(/\s+/g, " ").trim(), t.getAttribute("aria-selected")]);
 
-test("S3-36: default tabs Active, Completed and Closed carry their counts; Active is picked", async () => {
+test("S3-36: default tabs Active, Completed, Rejected and Closed carry their counts; Active is picked", async () => {
   drawPage(sitesPage(SITES), { path: "/app/sites", routes: { "GET /app/cases": () => mixed } });
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("Indiranagar");
   expect(tabs()).toEqual([
     ["Active 3", "true"],
     ["Completed 2", "false"],
+    ["Rejected 0", "false"],
     ["Closed 1", "false"],
   ]);
   expect(codes(table)).toEqual(["MX-0001", "MX-0002", "MX-0003"]);
@@ -323,6 +324,35 @@ test("S3-36: an in_stage tab counts the cases open in its stage; a closed tab wi
   expect(codes(table)).toEqual(["MX-0006"]);
 });
 
+test("issue 552: a rejected case has its own tab and status; a page without that tab keeps it under Closed", async () => {
+  const rejectedAtLegal = { ...as(MX1, "rejected", "done", "rejected", "closed"), code: "MX-0010", title: "Hennur" };
+  const rows = [...mixed, rejectedAtLegal];
+  drawPage(sitesPage(SITES), { path: "/app/sites?tab=rejected", routes: { "GET /app/cases": () => rows } });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-0010");
+  expect(codes(table)).toEqual(["MX-0010"]);
+  expect(cells(table)[0]?.at(-1)).toBe("Rejected");
+  expect(cells(table)[0]?.at(3)).toMatch(/^Legal/); // the stage that rejected it, not Design, which closed with it
+  expect(screen.getByRole("tab", { name: "Closed 1" })).toBeDefined();
+  cleanup();
+
+  // Design ended rejected earlier, alone (`end_stage`); Legal then rejected the case
+  const ended = ["2026-12-01T09:00:00Z", "2026-12-05T09:00:00Z", "2026-12-03T09:00:00Z"];
+  const both = as(MX1, "rejected", "done", "rejected", "rejected");
+  const beside = { ...both, stages: both.stages.map((s, i) => ({ ...s, ended_at: ended[i] ?? null })) };
+  drawPage(sitesPage(SITES), { path: "/app/sites?tab=rejected", routes: { "GET /app/cases": () => [beside] } });
+  const two = await screen.findByRole("table", { name: "Sites" });
+  await within(two).findByText("Indiranagar");
+  expect(cells(two)[0]?.at(3)).toMatch(/^Legal/);
+  cleanup();
+
+  const tabsBefore = [{ kind: "open_cases" }, { kind: "closed" }];
+  drawPage(sitesPage({ ...SITES, tabs: tabsBefore }), { path: "/app/sites?tab=closed", routes: { "GET /app/cases": () => rows } });
+  const old = await screen.findByRole("table", { name: "Sites" });
+  await within(old).findByText("MX-0010");
+  expect(codes(old)).toEqual(["MX-0006", "MX-0010"]);
+});
+
 test("S3-36: a case open in two parallel stages counts and filters under both chips", async () => {
   const parallel = { ...as(MX1, "open", "done", "open", "open"), code: "MX-0009", title: "Yelahanka" };
   drawPage(sitesPage(SITES), { path: "/app/sites", routes: { "GET /app/cases": () => [...sampleCases, parallel] } });
@@ -346,7 +376,7 @@ test("S3-36: a picked kpi_strip tile takes over from the tabs; a tab takes back 
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("MX-0004");
   expect(codes(table)).toEqual(["MX-0004", "MX-0005"]);
-  expect(tabs().map(([, on]) => on)).toEqual(["false", "false", "false"]);
+  expect(tabs().map(([, on]) => on)).toEqual(["false", "false", "false", "false"]);
   await userEvent.setup().click(screen.getByRole("tab", { name: "Closed 1" }));
   expect(location()).toBe("/app/sites?tab=closed");
   expect(codes(table)).toEqual(["MX-0006"]);
@@ -372,13 +402,14 @@ const longCases: Row[] = HELD.flatMap(([at, n]) =>
   })),
 );
 
-test("S3-36: 14 stages and 30 cases in 6: tabs Active 30, Completed 0, Closed 0 and a Stage dropdown of those 6, no chips", async () => {
+test("S3-36: 14 stages and 30 cases in 6: tabs Active 30, the others 0, and a Stage dropdown of those 6, no chips", async () => {
   drawPage(sitesPage(SITES), { path: "/app/sites", routes: { "GET /app/cases": () => longCases }, ui: longUi });
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("MX-2-0");
   expect(tabs()).toEqual([
     ["Active 30", "true"],
     ["Completed 0", "false"],
+    ["Rejected 0", "false"],
     ["Closed 0", "false"],
   ]);
   expect(screen.queryAllByRole("checkbox")).toEqual([]);
