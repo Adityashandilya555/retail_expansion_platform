@@ -39,10 +39,12 @@ function ScopeSwitch({ kpis, view, onChange }: { kpis: KpiValue[] | undefined; v
 export function KpiStrip({ props, ui, page }: BlockProps) {
   const { flow, tiles, view: look } = props as Props;
   const [params, setParams] = useSearchParams();
-  const [view, setView] = useState<KpiView | undefined>(kpiTileOf(params.get("kpi"))?.view); // a link's own
+  const picked = params.get("kpi");
+  const asked = kpiTileOf(picked);
+  const shown = tiles.some((t) => isKpi(t) && t.kpi === asked?.kpi) ? asked : null; // this strip's, not another's
+  const [view, setView] = useState<KpiView | undefined>(shown?.view); // a link's own
   const { metrics, kpis, failed } = useMetrics(ui, page, flow, tiles, view);
   if (failed) return <Failed message="Couldn't load the figures." onRetry={failed.retry} />;
-  const picked = params.get("kpi");
   const pick = (key: string) =>
     setParams(
       (p) => {
@@ -55,7 +57,7 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
     );
   const switchView = (to: KpiView) => {
     setView(to);
-    const shown = kpiTileOf(picked); // a picked KPI lists the cases of the view it now counts
+    // a picked KPI lists the cases of the view it now counts
     if (shown) setParams((p) => (p.set("kpi", kpiTileKey(shown.kpi, to)), p), { replace: true });
   };
   return (

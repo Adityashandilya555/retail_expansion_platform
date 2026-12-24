@@ -993,6 +993,26 @@ def test_a_count_names_a_reason_and_a_value_its_flow_has(two_flows: dict[str, An
     }
 
 
+def test_a_kpi_reads_a_field_only_a_connector_or_a_broadcast_fills(
+    two_flows: dict[str, Any],
+) -> None:
+    """Issue 457: they are saved with the case as any other."""
+    flow = two_flows["flows"][0]
+    two_flows["fields"]["quote"] = {"type": "currency", "label": "Quote"}
+    form = copy.deepcopy(two_flows["forms"][flow["start"]["form"]])
+    form["sections"] = [{**form["sections"][0], "rows": [[{"field": "quote"}]]}]
+    two_flows["forms"]["reply"] = form
+    kpi = {"key": "q", "label": "Quotes", "type": "sum", "field": "quote", "flow": flow["key"]}
+    two_flows["kpis"] = [kpi]
+    refused = f"'quote' is not a number filled in '{flow['key']}'"
+    assert refused in [e.message for e in validate(two_flows)]
+    performer = {"department": two_flows["org"]["departments"][0]["key"], "level": 1}
+    own = flow["stages"][0]["key"]
+    step = {"id": "reply_step", "name": "Reply", "performer": performer, "form": "reply"}
+    flow["broadcasts"] = [{"key": "ask", "label": "Ask", "step": step, "stages": [own]}]
+    assert refused not in [e.message for e in validate(two_flows)]
+
+
 def test_working_day_sla_and_the_calendar(minimal: dict[str, Any]) -> None:
     """Issue 257: `count: working` counts days, so not weeks; the calendar's timezone, weekly
     offs and region field are checked; unset, the calendar is Asia/Kolkata with Sunday off."""

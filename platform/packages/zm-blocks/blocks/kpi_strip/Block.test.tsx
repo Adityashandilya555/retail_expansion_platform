@@ -242,13 +242,16 @@ test("issue 457: a sum shows its amount in lakhs, its change, and the split unde
   const token = { key: "token", label: "Token outstanding", type: "sum", unit: "currency", field_unit: null, value: 600000, previous: 500000, series: [], stages: [], groups, ...MINE };
   const area = { ...token, key: "area", label: "Area", type: "average", unit: "number", field_unit: "sq_ft", value: 1250, previous: null, groups: [] };
   const margin = { ...area, key: "margin", label: "Margin", unit: "percent", field_unit: null, value: 12.5, previous: 15 };
-  const values = [token, area, margin];
+  const rent = { ...token, key: "rent", label: "Rent", type: "average", value: 45250.75, previous: 44000.5, groups: [] };
+  const values = [token, area, margin, rent];
   drawPage(stripOnly(values.map((v) => ({ kind: "kpi", kpi: v.key }))), { routes: { "GET /app/kpis": () => values } });
   await waitFor(() => expect(card(/^Token outstanding$/).textContent).toContain("₹6L"));
   expect(card(/^Token outstanding$/).textContent).toContain("+₹1L vs the period before");
   const split = within(screen.getByRole("list", { name: "Token outstanding, split" })).getAllByRole("listitem");
   expect(split.map((i) => i.textContent)).toEqual(["Legal₹5L", "No department₹1L"]);
   expect(card(/^Area$/).textContent).toContain("1,250 sq ft");
+  expect(card(/^Rent$/).textContent).toContain("₹45,250.75"); // written in full, so all of it
+  expect(card(/^Rent$/).textContent).toContain("+₹1,250.25 vs");
   expect(card(/^Margin$/).textContent).toContain("12.5 %");
   expect(card(/^Margin$/).textContent).toContain("−2.5 % vs");
   expect(screen.getAllByRole("list")).toHaveLength(1); // only the KPI that is split
@@ -292,6 +295,22 @@ test("issue 458: the list says how many counted cases it doesn't show, and follo
   await userEvent.setup().click(screen.getByText("Mine"));
   expect(location()).toBe("/app/legal?kpi=kpi.for_legal.mine");
   await waitFor(() => expect(calls.map((c) => `${query(c).get("scope")} ${query(c).get("cases")}`)).toContain("mine true"));
+});
+
+test("issue 458: with two strips on a page, switching one leaves the other's picked KPI as it is", async () => {
+  const other = { ...REJECTED, key: "for_cost", label: "Rejected for cost" };
+  const page = legalPage(REJECTED_TILES);
+  page.regions.main.unshift({ block: "kpi_strip", props: { tiles: [{ kind: "kpi", kpi: "for_cost" }, KPI_TILES[1]] } });
+  const both = [REJECTED, other].map((k) => ({ ...k, scopes: ["mine", "department", "client"], cases: ["MX-0001", "MX-0003"], others: 0 }));
+  drawPage(page, {
+    path: "/app/legal?kpi=kpi.for_legal.client",
+    routes: { ...routes, "GET /app/kpis": (r: Request) => both.filter((k) => query(r).get("keys")?.split(",").includes(k.key)).map((k) => ({ ...k, scope: query(r).get("scope") ?? "mine", departments: ["Legal"] })) },
+  });
+  await shows("2", /^Rejected for cost/);
+  await userEvent.setup().click(screen.getAllByText("Department")[1]);
+  await waitFor(() => expect(screen.getByText("Legal sites")).toBeTruthy()); // the second strip's figure
+  expect(location()).toBe("/app/legal?kpi=kpi.for_legal.client");
+  expect(tile(/^Rejected for Legal/).getAttribute("aria-pressed")).toBe("true");
 });
 
 test("issue 458: without a table to list them, or in a link to a figure the user may not see, nothing is filtered", async () => {

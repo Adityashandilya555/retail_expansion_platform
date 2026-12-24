@@ -39,7 +39,8 @@ class KpiStageValue(_Model):
 
 class KpiGroupValue(_Model):
     key: str | None
-    """The department, status or option; null for the cases of none."""
+    """The department's or the option's key, a status's label (its key is its flow's own); null for
+    the cases of none."""
     label: str
     value: float
 
@@ -121,6 +122,38 @@ async def _mine(ctx: ClientContext, uid: UUID, levels: Mapping[str, int]) -> fro
     inbox = await tasks.list_tasks(ctx, uid, "mine", archived=True)
     who = await cases.viewer(ctx, uid, levels, inbox, archived=None)
     return None if who.scope == "all" else who.seen
+
+
+def _hidden(release: releases.ReleaseRow, levels: Mapping[str, int]) -> dict[str, set[str]]:
+    """By flow, the fields a case on the release hides from the user, as its page does."""
+    return {
+        f["key"]: cases.unseen_fields(
+            release.forms.get(f"start:{f['key']}"), release.workflow, levels
+        )
+        for f in release.workflow["flows"]
+    }
+
+
+async def _as_seen(
+    ctx: ClientContext, facts: kpis.Facts, live: int, levels: Mapping[str, int]
+) -> kpis.Facts:
+    """The facts without the values a case's own release hides from the user, where the live one
+    shows them (`_hidden` leaves out the KPIs whose fields that one hides)."""
+    filled = {code for code, _ in facts.values}
+    on = {(c.release, c.flow) for c in facts.cases if c.case in filled}
+    older = {v for v, _ in on if v not in (None, live)}
+    if not older:
+        return facts
+    async with ctx.db.connect() as conn:
+        workflows = await tasks._workflows(conn, older)
+        starts = await cases._start_forms(conn, older)
+    return facts.without(
+        {
+            (v, flow): cases.unseen_fields(starts.get((v, flow)), workflows[v], levels)
+            for v, flow in on
+            if v in older
+        }
+    )
 
 
 def _names(workflow: Mapping[str, Any], levels: Mapping[str, int]) -> list[str]:
@@ -207,9 +240,10 @@ async def get_kpis(
     ] = False,
 ) -> list[KpiValue]:
     """The active release's KPIs the user may see (each KPI's `visible_to`; without one, every
-    user; one that reads a field, only who sees the field), those named in `keys` only when given,
-    over `range`: `12m` is this month and the 11 before, `8w` this week and the 7 before (a KPI's
-    own `range` wins, but for its series), months and weeks in `tz`, else the client's
+    user; one that reads a field, only who sees the field, and without the cases whose own release
+    hides it from them), those named in `keys` only when given, over `range`: `12m` is this month
+    and the 11 before, `8w` this week and the 7 before (a KPI's own `range` wins, but for its
+    series), months and weeks in `tz`, else the client's
     (`org.calendar.timezone`, DEFAULT_TIMEZONE unset). Over whose cases (`scope`) is what the
     client's `kpi_scope` allows, 403 otherwise: `viewer` (the default), `mine` only, the cases the
     user's scope admits (S3-D4), as their case list; `client`, every case only; `switchable`, any of
@@ -226,7 +260,7 @@ async def get_kpis(
         wf, levels = view.workflow, view.levels
         zone = asked_zone or _zone(timezone_of(wf))
         asked = _asked(wf, scope_)
-        hidden = tasks.hidden_fields(wf, levels)
+        hidden = _hidden(view.release, levels)
         shown = kpis.visible(wf.get("kpis", []), levels, wanted, view.person.roles, hidden)
         made_up = preview.kpi_facts(view)
         held = preview.holdings(view)
@@ -246,7 +280,7 @@ async def get_kpis(
     wf = release.workflow
     zone = asked_zone or _zone(timezone_of(wf))
     asked = _asked(wf, scope_)
-    hidden = tasks.hidden_fields(wf, me.levels)
+    hidden = _hidden(release, me.levels)
     shown = kpis.visible(wf.get("kpis", []), me.levels, wanted, me.roles, hidden)
     if not shown:
         return []
@@ -261,6 +295,8 @@ async def get_kpis(
     # the client's facts, unscoped, are all that is kept: each user's cut is made here
     read = " ".join([ctx.client.slug, *fields, *(["+decisions"] if decisions else [])])
     every = (await kpis.facts(read, load)).kept(wf)
+    if kpis.reads(shown):
+        every = await _as_seen(ctx, every, release.version, me.levels)
 
     async def live_mine() -> frozenset[str] | None:
         return await _mine(ctx, uid, me.levels)

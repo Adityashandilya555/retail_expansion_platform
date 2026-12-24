@@ -87,6 +87,8 @@ class CaseSpan:
     """The stage of the decision that rejected or closed it (issue 458), with the reason picked."""
     reason: str | None = None
     reason_label: str | None = None
+    release: int | None = None
+    """The release it is on."""
 
 
 @dataclass(frozen=True)
@@ -126,6 +128,14 @@ class Facts:
         gone = {c.case for c in self.cases if c.archived_at is not None and c.flow in out}
         left = self.only({c.case for c in self.cases} - gone) if gone else self
         return replace(left, deleted=[d for d in self.deleted if d.flow not in out])
+
+    def without(self, unseen: Mapping[tuple[int | None, str], AbstractSet[str]]) -> "Facts":
+        """Without the values `unseen` names for a case's release and flow: as if never filled."""
+        kept = {c.case: unseen.get((c.release, c.flow), frozenset()) for c in self.cases}
+        return replace(
+            self,
+            values={k: v for k, v in self.values.items() if k[1] not in kept.get(k[0], ())},
+        )
 
     def only(self, codes: Collection[str]) -> "Facts":
         """The facts of these cases only: a restricted scope's. A deleted case is nobody's."""
@@ -385,14 +395,18 @@ def split(
     if by == "department":
         none = "No department"
         names = {d["key"]: d["name"] for d in workflow["org"]["departments"]}
-        owner = {s["key"]: s.get("department") for s in stage_list(workflow, kpi.get("flow"))}
+        owner = {
+            (f["key"], s["key"]): s.get("department")
+            for f in tasks.flat_flows(workflow)
+            for s in f["stages"]
+        }
         groups = {}
         for r in ix.runs:
             now = r.started_at < hi and (r.ended_at is None or r.ended_at >= hi)
-            if now and r.end_state != "skipped" and (d := owner.get(r.stage)):
+            if now and r.end_state != "skipped" and (d := owner.get((r.flow, r.stage))):
                 groups.setdefault(r.case, set()).add(d)
         if kpi["type"] in ENDINGS:  # it is in no stage any more: whose decision ended it
-            decided = {c: owner.get(s.ended_in or "") for c, s in spans.items()}
+            decided = {c: owner.get((s.flow, s.ended_in or "")) for c, s in spans.items()}
             groups = {c: {d} for c, d in decided.items() if d}
     elif by == "reason":
         none = "No reason"
@@ -400,9 +414,15 @@ def split(
         groups = {c: {s.reason} for c, s in spans.items() if s.reason}
     elif by == "status":
         none = "No status"
-        flows = [f for f in workflow["flows"] if kpi.get("flow") in (None, f["key"])]
-        names = {s["key"]: s["label"] for f in flows for s in f.get("statuses") or []}
-        groups = {c: {s.status} for c, s in spans.items() if s.status}
+        names = {}  # grouped by label: two flows may use one key for different statuses
+        called = {
+            (f["key"], s["key"]): s["label"]
+            for f in workflow["flows"]
+            for s in f.get("statuses") or []
+        }
+        groups = {
+            c: {called.get((s.flow, s.status), s.status)} for c, s in spans.items() if s.status
+        }
     else:
         none = "Not filled in"
         options = workflow["fields"][by["field"]].get("options") or []
@@ -605,18 +625,24 @@ def visible(
     levels: Mapping[str, int],
     keys: Sequence[str] | None,
     roles: Iterable[str] = (),
-    hidden: AbstractSet[str] = frozenset(),
+    hidden: Mapping[str, AbstractSet[str]] | None = None,
 ) -> list[Mapping[str, Any]]:
     """The KPIs the user may see (their `visible_to`), those of `keys` only (in that order) when
     given; a key the release hasn't, or the user may not see, is left out. A KPI without
     `visible_to` goes to every user: which pages show it isn't checked (it says nothing a page
     the user can't open would, over their own cases). `roles`: the role keys they hold (#510).
-    `hidden`: the fields they never see (`tasks.hidden_fields`): a KPI reading one is left out."""
+    `hidden`: by flow, the fields a case hides from them (`cases.unseen_fields`): a KPI over the
+    flow that reads one is left out."""
+
+    def reads_hidden(k: Mapping[str, Any]) -> bool:
+        mine = reads([k])
+        return any(mine & h for flow, h in (hidden or {}).items() if k.get("flow") in (None, flow))
+
     held = frozenset(roles)
     shown = {
         k["key"]: k
         for k in kpis
-        if audience.admits(k.get("visible_to"), levels, held) and not reads([k]) & hidden
+        if audience.admits(k.get("visible_to"), levels, held) and not reads_hidden(k)
     }
     if keys is None:
         return list(shown.values())
@@ -649,7 +675,7 @@ async def load_facts(
         await conn.execute(
             text(
                 "select c.code, v.flow_key, c.created_at, v.ended_at, c.archived_at, c.status_key,"
-                " v.end_state"
+                " v.end_state, c.release_version"
                 " from app.wh_v1_cases('-infinity') v join app.cases c on c.id = v.case_id"
                 " where c.deleting_at is null"
             )
@@ -668,7 +694,7 @@ async def load_facts(
         )
         for code, key, at, value in filled:
             values.setdefault((code, key), []).append((at, value))
-    cases = [CaseSpan(r[0], r[1], r[2], r[3], r[4], r[5], r[6]) for r in spans]
+    cases = [CaseSpan(r[0], r[1], r[2], r[3], r[4], r[5], r[6], release=r[7]) for r in spans]
     if decisions:
         cases = await _decided(conn, cases)
     return Facts(

@@ -31,7 +31,8 @@ type Change = { text: string; up: boolean | null; good: boolean | null };
 /** How a figure is written: short (₹6L, 12.5), an amount in the thousands in full (₹45,000, 1,250), days to one decimal. */
 function written(value: number, unit: KpiValue["unit"] | undefined) {
   const thousands = (unit === "currency" || unit === "number") && Math.abs(value) >= 1000 && Math.abs(value) < 100000;
-  return { currency: unit === "currency", decimals: unit === "days" ? 1 : 0, compact: unit !== "days" && !thousands };
+  const decimals = unit === "days" ? 1 : thousands && !Number.isInteger(value) ? 2 : 0;
+  return { currency: unit === "currency", decimals, compact: unit !== "days" && !thousands };
 }
 
 /** Null without a previous value. More finished is good, more days or more overdue isn't, and more open, or more of an
@@ -39,7 +40,8 @@ function written(value: number, unit: KpiValue["unit"] | undefined) {
 function change(k: KpiValue): Change | null {
   if (k.previous == null) return null;
   const amount = k.type === "sum" || k.type === "average";
-  const d = Math.round((k.value - k.previous) * 10) / 10;
+  const to = amount ? 100 : 10; // an amount to the paisa, as the API rounds it
+  const d = Math.round((k.value - k.previous) * to) / to;
   const size = amount ? formatNum(Math.abs(d), written(d, k.unit)) : Math.abs(d);
   const good = d === 0 || amount || k.type === "open" ? null : (k.type === "count") === d > 0;
   return { text: `${d > 0 ? "+" : d < 0 ? "−" : "±"}${size}${k.unit === "percent" ? " %" : ""}`, up: d === 0 ? null : d > 0, good };

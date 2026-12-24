@@ -3033,7 +3033,7 @@ def semantic_errors(
             if getattr(k, name) is not None and not takes:
                 err(join(kp, name), f"a {k.type} KPI takes no '{name}'")
                 return
-        filled = {s.field for e in doc.events for s in e.sets}.union(*map(flow_fields, flows))
+        filled = {s.field for e in doc.events for s in e.sets}.union(*map(flow_fills, flows))
         where = f"in '{k.flow}'" if k.flow else "by any flow"
         f = doc.fields.get(k.field or "")
         if k.type in AMOUNTS and k.field is None:
