@@ -31,6 +31,7 @@ from uuid import UUID
 import sentry_sdk
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import connections, hooks, tasks
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
@@ -180,9 +181,6 @@ async def _values(ctx: ClientContext, parent: Parent, mapping: Mapping[str, str]
 async def _in_chain(ctx: ClientContext, parent: Parent, flow: str) -> int:
     """How many cases of `flow` are in the chain that opened the parent, itself included (issue
     487): by steps, date rules and schedules. A case deleted for good ends the chain."""
-    # ponytail: a crash between opening a case and `_record` lets the ring go one case past its
-    # limit; the retry writes the link, and the next one counts it. Link in `start_case` if one
-    # case too many ever matters
     async with ctx.db.connect() as conn:
         return (
             await conn.execute(
@@ -202,7 +200,7 @@ async def _in_chain(ctx: ClientContext, parent: Parent, flow: str) -> int:
 
 
 async def _record(
-    ctx: ClientContext,
+    conn: AsyncConnection,
     parent: Parent,
     child: UUID | None,
     step: str,
@@ -210,23 +208,22 @@ async def _record(
     wait: bool,
 ) -> None:
     """`child` None: the step was at its limit; what waits for a case hears `withdrawn`."""
-    async with ctx.db.begin() as conn:
-        await conn.execute(
-            text(
-                "insert into app.case_links (parent_case_id, child_case_id, step,"
-                " parent_instance_id, external_task_id, wait, result)"
-                " values (:p, :c, :s, :i, :t, :w, :r) on conflict (external_task_id) do nothing"
-            ),
-            {
-                "p": parent.id,
-                "c": child,
-                "s": step,
-                "i": task["processInstanceId"],
-                "t": task["id"],
-                "w": wait,
-                "r": None if child else "withdrawn",
-            },
-        )
+    await conn.execute(
+        text(
+            "insert into app.case_links (parent_case_id, child_case_id, step,"
+            " parent_instance_id, external_task_id, wait, result)"
+            " values (:p, :c, :s, :i, :t, :w, :r) on conflict (external_task_id) do nothing"
+        ),
+        {
+            "p": parent.id,
+            "c": child,
+            "s": step,
+            "i": task["processInstanceId"],
+            "t": task["id"],
+            "w": wait,
+            "r": None if child else "withdrawn",
+        },
+    )
 
 
 # --- the start-case step -----------------------------------------------------------------------
@@ -248,21 +245,30 @@ async def handle_start_case(ctx: ClientContext, task: Mapping[str, Any]) -> str:
             spec = find_step(parent.workflow, parent.flow, step)
             if spec is None:
                 raise Refused(f"The step '{step}' is not in the case's release")
+
+            async def link(conn: AsyncConnection, opened: UUID | None) -> None:
+                await _record(conn, parent, opened, step, task, bool(spec.get("wait")))
+
             limit = spec.get("limit")
-            opened = None
+            opened, linked = None, False
             if limit is not None and await _in_chain(ctx, parent, spec["flow"]) >= limit:
                 outcome, child = "limited", "deleted"  # as `_linked_child` reads it back
             else:
-                case, _ = await tasks.start_case(
+                # linked in the transaction that saves it: its own steps, which may run at once,
+                # find who opened it when they count the chain
+                case, linked = await tasks.start_case(
                     ctx,
                     await _initiator(ctx, parent),
                     spec["flow"],
                     await _values(ctx, parent, spec.get("map") or {}),
                     start_key=f"{LINK_KEY}{task['id']}",
                     check_starter=False,  # the flow's author wired the step: that is the permission
+                    record=link,
                 )
                 child = opened = case.id
-            await _record(ctx, parent, opened, step, task, bool(spec.get("wait")))
+            if not linked:
+                async with ctx.db.begin() as conn:
+                    await link(conn, opened)
         await ctx.operaton.complete_external(task["id"], WORKER_ID, {f"{step}_child": str(child)})
         return outcome
     except Exception as e:

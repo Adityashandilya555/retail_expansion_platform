@@ -83,13 +83,16 @@ class World:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.engine = Engine()
-        self.ctx = SimpleNamespace(operaton=self.engine, client=SimpleNamespace(slug="pilot"))
+        self.ctx = SimpleNamespace(
+            operaton=self.engine, client=SimpleNamespace(slug="pilot"), db=Db()
+        )
         self.links: dict[str, uuid.UUID] = {}
         self.starts: list[dict[str, Any]] = []
         self.children: dict[str, uuid.UUID] = {}  # start key -> child
         self.submitter: uuid.UUID | None = None
         self.fail: Exception | None = None
         self.chain = 0
+        self.linked_as_saved: list[bool] = []
 
         async def linked(ctx: Any, task_id: str) -> uuid.UUID | None:
             return self.links.get(task_id)
@@ -114,8 +117,12 @@ class World:
             if self.fail:
                 raise self.fail
             self.starts.append({"user": user, "flow": flow, "values": vals, **kw})
+            new = kw["start_key"] not in self.children
             child = self.children.setdefault(kw["start_key"], uuid.uuid4())
-            return SimpleNamespace(id=child), len(self.starts) == len(self.children)
+            if new:  # in the transaction that saves the case
+                await kw["record"](None, child)
+                self.linked_as_saved.append(child in self.links.values())
+            return SimpleNamespace(id=child), new
 
         for name, fn in {
             "_linked_child": linked,
@@ -154,10 +161,27 @@ def test_a_refetch_after_an_expired_lock_starts_one_child(world: World) -> None:
     assert world.starts[0]["flow"] == "vendor"
     (first, second) = world.engine.completed
     assert first == second and first[1] == {"open_vendor_child": str(world.children["zm-link:t1"])}
-    # a crash between the start and the link: the start key still finds the one child
+    # a case saved without its link (by a worker from before #612): the start key still finds the
+    # one child, and it is linked now
     world.links.clear()
     world.handle()
     assert len(world.children) == 1
+    assert world.links == {"t1": world.children["zm-link:t1"]}
+
+
+def test_a_case_is_never_saved_without_who_opened_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Greptile on #612: the child runs at once, so its own steps count the chain before this one
+    is done. The link is saved with it, and a crash right after leaves none out."""
+
+    async def crash(*_: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(world.engine, "complete_external", crash)
+    with pytest.raises(KeyboardInterrupt):
+        world.handle()
+    assert world.linked_as_saved == [True]
 
 
 def test_at_its_limit_a_step_opens_no_case_and_the_case_goes_on(
@@ -353,7 +377,7 @@ def test_a_link_is_recorded_once_per_external_task() -> None:
     db = Db()
     child = uuid.uuid4()
     task = {"id": "t1", "processInstanceId": "stage-1"}
-    asyncio.run(ext._record(_ctx(db), PARENT, child, "open_vendor", task, True))
+    asyncio.run(ext._record(db, PARENT, child, "open_vendor", task, True))
     sql, params = db.statements[0]
     assert "on conflict (external_task_id) do nothing" in sql
     assert params["c"] == child and params["t"] == "t1" and params["w"] is True
@@ -559,7 +583,8 @@ def test_the_chain_counts_every_way_a_case_was_opened() -> None:
         try:
             cases = [ext.Parent(p, user, "", {}) for p in parents]
             task = {"id": f"t-{tag}", "processInstanceId": "s"}
-            await ext._record(ctx, cases[-1], None, "open_vendor", task, True)
+            async with db.begin() as conn:
+                await ext._record(conn, cases[-1], None, "open_vendor", task, True)
             counts = [await ext._in_chain(ctx, c, "site") for c in cases]
             return counts, await ext._linked_child(ctx, f"t-{tag}")
         finally:

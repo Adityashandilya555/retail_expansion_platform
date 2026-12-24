@@ -540,6 +540,67 @@ def test_a_route_no_case_takes_is_no_loop() -> None:
     assert endless(d) == [ROUTE.format(1, 0)]
 
 
+def test_a_loop_is_only_one_when_some_case_can_go_round_it_for_good() -> None:
+    """An error that stops a publish: when no case is found that goes round, it isn't said."""
+    big, small = over(9), over(5, "lte")
+    on = {"when": small, "to": "t", "label": "Small"}
+    loop = [task("a"), task("t", route=back(big)), task("z")]
+    assert endless(doc(stage("s", *loop))) == [ROUTE.format(1, 0)]
+    # only a small amount gets to `t`, and only a big one is sent back
+    other = {"when": over(5), "to": "z", "label": "Big"}
+    assert endless(doc(stage("s", task("a", route=[other]), *loop[1:]))) == []
+    d = doc(stage("s", task("a", route=[on, other]), *loop[1:]))
+    assert endless(d) == []
+    # a big one never leaves the stage before
+    closes = {"key": "w", "when": over(5), "then": {"close_case": True}}
+    d = doc(stage("b", task("f"), watch=[closes]), stage("s", *loop, after=["b"]))
+    assert endless(d) == []
+    d["flows"][0]["stages"][0]["watch"][0]["when"] = over(50)
+    assert endless(d) == ["flows[0].stages[1].tasks[1].route[0].to"]
+    # or its result keeps a big one out of this one
+    d["flows"][0]["stages"][0] |= {"watch": [], "run_if": big}
+    d["flows"][0]["stages"][1]["run_if"] = {"stage": "b", "is": "skipped"}
+    assert endless(d) == []
+    d["flows"][0]["stages"][1]["run_if"]["is"] = "completed"
+    assert endless(d) == ["flows[0].stages[1].tasks[1].route[0].to"]
+    # sent back, it takes a way out that was not on its way there
+    out = task("a", route=[{"when": big, "to": "z", "label": "Out"}])
+    first = task("f", route=[{"when": over(0, "gte"), "to": "t", "label": "On"}])
+    assert endless(doc(stage("s", first, out, *loop[1:]))) == []
+    out["route"][0]["when"] = over(99)
+    assert endless(doc(stage("s", first, out, *loop[1:]))) == [ROUTE.format(2, 0)]
+    # a watch on the same amount ends it at once
+    for then in ({"end_stage": True}, {"close_case": True}):
+        watch = [{"key": "w", "when": over(5), "then": then}]
+        assert endless(doc(stage("s", *loop, watch=watch))) == []
+
+
+def test_a_loop_on_an_answer_no_form_takes_is_left_alone() -> None:
+    def draft(when: Any, **field: Any) -> dict[str, Any]:
+        d = doc(stage("s", task("a"), task("t", route=back(when)), task("z")))
+        d["fields"]["xx"] = {"label": "X", "required": True, **field}
+        d["forms"]["start"]["sections"][0]["rows"].append([{"field": "xx"}])
+        return d
+
+    yes = [ROUTE.format(1, 0)]
+    rate = {"field": "xx", "op": "gt", "value": 100}
+    assert endless(draft(rate, type="percent")) == []
+    assert endless(draft({**rate, "value": 90}, type="percent")) == yes
+    code = {"field": "xx", "op": "eq", "value": "abc"}
+    assert endless(draft(code, type="text", validate={"pattern": "[A-Z]+"})) == []
+    assert endless(draft(code, type="text")) == yes
+    options = [{"id": "a", "label": "A"}]
+    no_a = {"not": {"field": "xx", "op": "contains", "value": "a"}}
+    assert endless(draft(no_a, type="multi_select", options=options)) == []
+    options = [*options, {"id": "b", "label": "B"}]
+    assert endless(draft(no_a, type="multi_select", options=options)) == yes
+    # a total can't be followed, nor a field that some cases aren't asked for
+    total = {"sum": "xx", "op": "gt", "value": 9}
+    assert endless(draft(total, type="line_items")) == []
+    asked = {"visible_if": over(5, "lt")}
+    assert endless(draft({**rate, "value": 90}, type="percent", **asked)) == []
+
+
 def test_a_watch_that_ends_the_stage_is_a_way_out() -> None:
     """Greptile on #612: when it reads what the loop fills. To close the case never gets on."""
     later = {"field": "later", "op": "gt", "value": 9}
