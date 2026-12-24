@@ -366,7 +366,7 @@ async def change_flow(
                 business_key=code,
                 values={
                     **await _start_values(ctx, release, flow, values, old),
-                    **{f"m_{k}": "done" for k in finished},
+                    **imports.done_marks(release.workflow, flow_key, finished),
                     "case_status": "open",
                     "stage": names[stage],
                 },

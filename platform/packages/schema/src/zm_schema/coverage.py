@@ -818,8 +818,8 @@ def reaches_nobody(
     # but those that clean up after a stage
     flow["start"]["form"] = "zm_started"
     flow["stages"] = [
-        {**{k: s["key"] for k in ("key", "name", "department")}, "after": s.get("after", [])}
-        | {"tasks": [], "cleanup": s.get("cleanup", [])}
+        {**{k: s["key"] for k in ("key", "name", "department")}, "tasks": []}
+        | {k: s[k] for k in ("after", "if_not_met", "cleanup") if k in s}
         if s["key"] in done
         else s
         for s in flow["stages"]

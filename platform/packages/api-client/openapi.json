@@ -845,10 +845,11 @@
           },
           "kind": {
             "default": "incident",
-            "description": "`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the\nsubmission's. Retry saves them again.",
+            "description": "`unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the\nsubmission's. Retry saves them again. `waiting` (issue 546): the stage's trigger can't be met\nany more and someone has to start it; `id` is the process instance that waits, `start` the\nstage.",
             "enum": [
               "incident",
-              "unsaved"
+              "unsaved",
+              "waiting"
             ],
             "title": "Kind",
             "type": "string"
@@ -881,6 +882,18 @@
             ],
             "description": "The stage's name.",
             "title": "Stage"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`waiting`: the key of the stage to start with `POST \u2026/attention/{id}/start`.",
+            "title": "Start"
           },
           "step": {
             "anyOf": [
@@ -5357,7 +5370,7 @@
             "title": "From Name"
           },
           "kind": {
-            "description": "`stage_closed`: the case was closed in the stage, or the close cut it short. `rejected`\n(issue 552): `task_name` rejected the case; `label` the reason picked, `reason` the comment.\n`deadline_notice` (issue 516): a deadline told `to_name` that `task_name` is still open.",
+            "description": "`stage_closed`: the case was closed in the stage, or the close cut it short. `rejected`\n(issue 552): `task_name` rejected the case; `label` the reason picked, `reason` the comment.\nWith no task (issue 546), what `stage` waits for could no longer happen: `reason` says why.\n`deadline_notice` (issue 516): a deadline told `to_name` that `task_name` is still open.",
             "enum": [
               "created",
               "stage_started",
@@ -13037,6 +13050,21 @@
         "title": "StandInRun",
         "type": "object"
       },
+      "StartIn": {
+        "additionalProperties": false,
+        "properties": {
+          "stage": {
+            "maxLength": 64,
+            "title": "Stage",
+            "type": "string"
+          }
+        },
+        "required": [
+          "stage"
+        ],
+        "title": "StartIn",
+        "type": "object"
+      },
       "StartingOut": {
         "properties": {
           "name": {
@@ -16273,6 +16301,53 @@
           }
         },
         "summary": "Post Retry",
+        "tags": [
+          "app"
+        ]
+      }
+    },
+    "/app/admin/attention/{instance}/start": {
+      "post": {
+        "description": "Start a stage whose trigger can't be met any more (issue 546). `instance` is the item's\nid.",
+        "operationId": "post_start_app_admin_attention__instance__start_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "instance",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Instance",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Post Start",
         "tags": [
           "app"
         ]
@@ -23468,6 +23543,63 @@
           }
         },
         "summary": "Owner Retry",
+        "tags": [
+          "owner"
+        ]
+      }
+    },
+    "/owner/clients/{client_id}/attention/{instance}/start": {
+      "post": {
+        "description": "Start a stage whose trigger can't be met any more, for the client.",
+        "operationId": "owner_start_owner_clients__client_id__attention__instance__start_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "client_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Client Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "instance",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "title": "Instance",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StartIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Problem details (RFC 9457)"
+          }
+        },
+        "summary": "Owner Start",
         "tags": [
           "owner"
         ]

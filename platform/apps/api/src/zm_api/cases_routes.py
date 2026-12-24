@@ -194,6 +194,7 @@ class EventOut(_Model):
     kind: cases.EventKind
     """`stage_closed`: the case was closed in the stage, or the close cut it short. `rejected`
     (issue 552): `task_name` rejected the case; `label` the reason picked, `reason` the comment.
+    With no task (issue 546), what `stage` waits for could no longer happen: `reason` says why.
     `deadline_notice` (issue 516): a deadline told `to_name` that `task_name` is still open."""
     at: datetime
     stage: str | None = None

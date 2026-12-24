@@ -33,10 +33,10 @@ def build(*stages: Any, start: str = "size", **changed: Any) -> Doc:
     whole = []
     for i, st in enumerate(stages):
         base = {"key": f"s{i}", "name": f"S{i}", "department": "bd"}
-        base |= {"after": [f"s{i - 1}"]} if i else {}
+        base |= {"after": [{"stage": f"s{i - 1}", "needs": "ended"}]} if i else {}
         whole.append(base | (st if isinstance(st, dict) else {"tasks": st}))
     return {
-        "schema_version": 8,
+        "schema_version": 9,
         "org": {
             "departments": [
                 {
@@ -574,3 +574,40 @@ def test_an_approver_named_by_a_field_counts_as_a_holder() -> None:
     for links, found in ((chain, {}), (sure, {"owner": ["Visit"]})):
         doc = build([step("allot", "owner")], [step("visit", "note", approval={"chain": links})])
         assert placed(doc, {"s0"}) == found
+
+
+@pytest.mark.parametrize(
+    "entry, unmet, warned",
+    [
+        ({"stage": "s0", "step": "pick"}, "skip", 1),  # sent, but its stage may still run
+        ({"stage": "s0", "step": "pick"}, "start", 1),
+        ({"stage": "s0", "step": "pick"}, "wait", 1),  # someone may start it without
+        ({"stage": "s0", "step": "pick", "needs": "ended"}, None, 1),
+        ("s0", {"reason": "No owner"}, 0),
+        ("s0", "start", 1),
+        ({"stage": "s0", "needs": "ended"}, None, 1),
+    ],
+)
+def test_what_a_stage_can_read_once_its_trigger_is_met(entry: Any, unmet: Any, warned: int) -> None:
+    """Issue 546: a whole stage that completed handed over what it filled. A step's stage does so
+    only when it ends, so the step's own form can't be read yet, even on success."""
+    chain = {"chain": [{"approver": {"department": "bd", "level": 2}}], "on_reject": "end_stage"}
+    pick = (
+        [step("pick", "owner", skip_if=SKIP)]
+        if isinstance(entry, dict) and "step" in entry
+        else [step("check", approval=chain), step("pick", "owner")]
+    )
+    last = {"tasks": [step("last", performer=OWNER)], "after": [entry]}
+    doc = build(pick, last | ({"if_not_met": unmet} if unmet else {}))
+    assert len(errors(doc)) == warned
+
+
+def test_a_stage_skipped_for_an_unmet_trigger_filled_nothing() -> None:
+    """Issue 546: what the skipped stage would have filled may be missing after it."""
+    first = [step("check", skip_if=SKIP)]
+    mid = {"tasks": [step("pick", "owner")], "after": [{"stage": "s0", "step": "check"}],
+           "if_not_met": "skip"}  # fmt: skip
+    ended = {"tasks": [step("last", performer=OWNER)], "after": [{"stage": "s1", "needs": "ended"}]}
+    met = ended | {"after": ["s1"], "if_not_met": "skip"}
+    assert len(errors(build(first, mid, ended))) == 1
+    assert errors(build(first, mid, met)) == []

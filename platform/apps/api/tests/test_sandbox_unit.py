@@ -1135,7 +1135,7 @@ def eventful(**wait: Any) -> dict[str, Any]:
     levels = [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Sup"}]
     rows = lambda *f: [[{"field": x}] for x in f]  # noqa: E731
     return {
-        "schema_version": 8,
+        "schema_version": 9,
         "org": {
             "departments": [
                 {"key": "bd", "name": "BD", "levels": levels},
@@ -1364,6 +1364,7 @@ def test_the_ways_read_back_name_the_gateway_and_the_flow_out_of_it() -> None:
         # both at once: which of the two let it start can't be told
         ([{"m_b": "in progress", "flag": "true", "m_a": "done"}], None),
         ([{"m_b": None, "flag": "true", "m_a": "in progress"}], None),  # waits for more
+        ([{"m_b": None, "flag": None, "m_a": "done"}], "not_met"),  # issue 546: waits for someone
     ],
 )
 def test_a_trigger_is_read_as_its_stage_starts(seen: list[dict], want: str | None) -> None:
