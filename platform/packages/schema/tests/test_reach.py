@@ -576,6 +576,8 @@ def test_a_loop_is_only_one_when_some_case_can_go_round_it_for_good() -> None:
 
 
 def test_a_loop_on_an_answer_no_form_takes_is_left_alone() -> None:
+    from zm_schema import validate
+
     def draft(when: Any, **field: Any) -> dict[str, Any]:
         d = doc(stage("s", task("a"), task("t", route=back(when)), task("z")))
         d["fields"]["xx"] = {"label": "X", "required": True, **field}
@@ -588,6 +590,10 @@ def test_a_loop_on_an_answer_no_form_takes_is_left_alone() -> None:
     assert endless(draft({**rate, "value": 90}, type="percent")) == yes
     code = {"field": "xx", "op": "eq", "value": "abc"}
     assert endless(draft(code, type="text", validate={"pattern": "[A-Z]+"})) == []
+    for bad in ("[", "(a+)+b"):  # validation names it: it neither stops this check nor holds it up
+        slow = {**code, "value": "a" * 40}
+        found = validate(draft(slow, type="text", validate={"pattern": bad}))
+        assert [e.path for e in found] == ["fields.xx.validate.pattern"]
     assert endless(draft(code, type="text")) == yes
     options = [{"id": "a", "label": "A"}]
     no_a = {"not": {"field": "xx", "op": "contains", "value": "a"}}

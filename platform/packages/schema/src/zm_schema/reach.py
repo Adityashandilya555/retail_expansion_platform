@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import itertools
 import math
-import re
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
@@ -1024,13 +1023,9 @@ class _Trip:
             high = checks.max if checks and checks.max is not None else 100
             out = [v for v in out if low <= v <= high]
         elif f.type in TEXT and checks:
-            least, most, form = checks.min_length or 0, checks.max_length, checks.pattern
-            out = [
-                v
-                for v in out
-                if least <= len(v) <= (most or len(v))
-                and (form is None or re.fullmatch(form, v, re.ASCII))
-            ]
+            least, most = checks.min_length or 0, checks.max_length
+            # a pattern isn't run: this one may be broken, or take for ever
+            out = [v for v in out if least <= len(v) <= (most or len(v)) and not checks.pattern]
         elif f.type in LIST:  # "…" stands for an option no rule names
             real = [o.id for o in f.options or []]
             spare = next((o for o in real if o not in _literals(self.tests, name)), None)
