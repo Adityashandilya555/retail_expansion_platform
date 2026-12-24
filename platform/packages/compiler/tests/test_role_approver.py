@@ -92,3 +92,50 @@ def test_ids_names_and_uses_of_a_role_step() -> None:
     ]
     assert step_name(data, "Capex", chain[1]) == "Capex: Business admin approval"
     assert roles_used(doc(data)) == {"business_admin": ["approval of bd_task"]}
+
+
+def own_deadlines() -> dict[str, Any]:
+    """Issue 519: Business admin, then Legal L3, the top; each late step goes to its own target."""
+    data = role_chain(
+        {
+            "approver": {"role": "business_admin"},
+            "sla": {
+                "due": "P1D",
+                "escalate": [
+                    {"after": "P1D", "to": {"department": "bd", "level": 2}, "action": "reassign"}
+                ],
+            },
+        },
+        {
+            "approver": {"department": "legal", "level": 3},
+            "sla": {
+                "due": "P5D",
+                "escalate": [
+                    {"after": "P2D", "to": "next_level", "top_level_to": {"role": "cfo"}},
+                ],
+                "on_breach": {"after": "P9D", "do": "reject"},
+            },
+        },
+        sla={"due": "P3D"},
+    )
+    data["schema_version"] = 9  # times count from the due date
+    data["org"]["roles"].append({"key": "cfo", "name": "CFO"})
+    legal = next(d for d in data["org"]["departments"] if d["key"] == "legal")
+    legal["levels"] = [{"n": n, "name": f"L{n}"} for n in (1, 2, 3)]
+    return data
+
+
+def test_each_approval_step_runs_its_own_deadline() -> None:
+    data = own_deadlines()
+    assert validate(data) == []
+    xml = compile(doc(data), "t").bpmn["zm_t__store_launch__bd.bpmn"]
+    steps = {k.removeprefix("bd_task__appr_"): v for k, v in _tasks(xml).items() if "appr" in k}
+    due = {k: v.get(OP + "dueDate") for k, v in steps.items()}
+    assert due == {"bd_L2": "P3D", "role_business_admin": "P1D", "legal_L3": "P5D"}
+    said = {k: ET.tostring(v).decode() for k, v in steps.items()}
+    assert "addCandidateGroup" not in said["bd_L2"]
+    admin, top = said["role_business_admin"], said["legal_L3"]
+    assert ">P2D<" in admin and "addCandidateGroup('bd__L2')" in admin
+    assert "deleteCandidateGroup('role__business_admin')" in admin and "cfo" not in admin
+    assert ">P7D<" in top and "addCandidateGroup('role__cfo')" in top and "L4" not in top
+    assert xml.count(b"_breach_timer") == 1 and b'id="bd_task__appr_legal_L3_breach"' in xml
