@@ -66,6 +66,7 @@ from zm_schema.models import (
     ListSource,
     ManagerApprover,
     NotOf,
+    OpensStage,
     OpensStep,
     OutcomeRule,
     Page,
@@ -3033,23 +3034,32 @@ def watch_warnings(doc: WorkflowV1) -> list[Error]:
 
 
 def start_rule_warnings(doc: WorkflowV1) -> list[Error]:
-    """#394: a stage a start rule may start early reads fields only the stages before it fill:
-    started early, it may find them empty. Advice, not an error."""
+    """Advice, not an error, on a stage a start rule may start early. #394: it reads fields only
+    the stages before it fill, so it may find them empty. Issue 551: a later stage waits for the
+    held-up work only through it, so once it is done that stage opens with the work still open."""
     out: list[Error] = []
     for fi, flow in enumerate(doc.flows):
         stages = {st.key: st for st in flow.stages if isinstance(st, Stage)}
+        after = {st.key: [after_key(a) for a in st.after] for st in flow.stages}
+        early = {r.opens.stage for r in flow.start_rules if isinstance(r.opens, OpensStage)}
+
+        def before(key: str, stop: set[str], after: dict[str, list[str]] = after) -> set[str]:
+            """The stages done when `key` opens, if one of `stop` may have started early."""
+            found: set[str] = set()
+            todo = [key]
+            while todo:
+                new = [a for a in after[todo.pop()] if a in after and a not in found]
+                found |= set(new)
+                todo += [a for a in new if a not in stop]
+            return found
+
         for ri, r in enumerate(flow.start_rules):
             st = stages.get(getattr(r.opens, "stage", ""))
             if st is None:
                 continue
-            before: set[str] = set()
-            todo = [after_key(a) for a in st.after]
-            while todo:
-                k = todo.pop()
-                if k in stages and k not in before:
-                    before.add(k)
-                    todo += [after_key(a) for a in stages[k].after]
-            fills = set().union(*(stage_fills(doc, stages[k]) for k in before))
+            at = join("flows", fi, "start_rules", ri, "opens.stage")
+            held = before(st.key, set())
+            fills = set().union(*(stage_fills(doc, stages[k]) for k in held if k in stages))
             reads = _reads(st.model_dump(by_alias=True, exclude_none=True), doc)
             late = (reads & fills) - stage_fills(doc, st)
             for key in sorted(late):
@@ -3057,8 +3067,29 @@ def start_rule_warnings(doc: WorkflowV1) -> list[Error]:
                     f"stage '{st.key}' can start before '{key}' is filled (by a stage before it):"
                     " started early, it finds it empty"
                 )
-                out.append(Error(join("flows", fi, "start_rules", ri, "opens.stage"), msg))
+                out.append(Error(at, msg))
+            too_soon: dict[tuple[str, ...], list[str]] = {}  # the work missed: who misses it
+            for k in after:
+                if st.key not in before(k, set()):
+                    continue
+                missed = held - before(k, early)
+                # waiting for the last of them is waiting for those before it too
+                last = missed.difference(*(before(m, early) for m in missed))
+                if last:
+                    too_soon.setdefault(tuple(x for x in after if x in last), []).append(k)
+            for work, later in too_soon.items():
+                first = [k for k in later if not before(k, set()) & set(later)]
+                msg = (
+                    f"started early, stage '{st.key}' lets {_quoted(later)} open without waiting"
+                    f" for {_quoted(work)}: if that is too soon, add {_quoted(work)} to the"
+                    f" `after` of {_quoted(first)}"
+                )
+                out.append(Error(at, msg))
     return out
+
+
+def _quoted(keys: Iterable[str]) -> str:
+    return ", ".join(f"'{k}'" for k in keys)
 
 
 FIELD_REFS = ("field", "from_field", "people_from_field", "region_from", "for_each", "sum", "count")

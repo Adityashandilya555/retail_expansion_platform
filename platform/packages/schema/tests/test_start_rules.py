@@ -161,3 +161,54 @@ def test_the_early_read_warning_sees_a_rule_tables_inputs_and_a_from_field_perfo
     model = WorkflowV1.model_validate(doc)
     warned = sorted(w.message.split("'")[3] for w in start_rule_warnings(model))
     assert warned == ["noc_no", "owner"]
+
+
+def after(early: list[str], **stages: list[Any]) -> list[str]:
+    """The warnings of a flow of one-step stages, each with its `after`; those in `early` have a
+    start rule."""
+    doc = draft(*(STAGE_RULE | {"key": f"{s}_now", "opens": {"stage": s}} for s in early))
+    flow = doc["flows"][0]
+    flow["broadcasts"] = []
+    flow["stages"] = [
+        {"key": key, "name": key, "department": "bd", "after": waits, "tasks": [
+            {"id": f"{key}_step", "name": key, "performer": {"department": "bd", "level": 1}}]}
+        for key, waits in stages.items()
+    ]  # fmt: skip
+    for rule in flow["start_rules"]:
+        rule["while_pending"] = []
+    assert errors(doc) == []
+    return [f"{w.path}: {w.message}" for w in start_rule_warnings(WorkflowV1.model_validate(doc))]
+
+
+def test_an_early_start_that_lets_a_later_stage_open_too_soon_is_warned() -> None:
+    """Issue 551: c waits only for b, so b started early opens c while a is still open."""
+    assert after(["b"], a=[], b=["a"], c=["b"]) == [
+        "flows[0].start_rules[0].opens.stage: started early, stage 'b' lets 'c' open without"
+        " waiting for 'a': if that is too soon, add 'a' to the `after` of 'c'"
+    ]
+
+
+@pytest.mark.parametrize(
+    "stages",
+    [
+        {"a": [], "b": ["a"], "c": ["a", "b"]},  # it names both
+        {"a": [], "b": ["a"], "x": ["a"], "c": ["b", "x"]},  # through a third stage
+        {"a": [], "b": ["a"], "c": ["b", {"stage": "a", "step": "a_step"}]},  # its author's choice
+        {"a": [], "b": ["a"], "c": ["a"]},  # not after b at all
+    ],
+)
+def test_a_later_stage_that_waits_for_the_held_up_work_itself_isnt_warned(
+    stages: dict[str, list[Any]],
+) -> None:
+    assert after(["b"], **stages) == []
+
+
+def test_the_warning_names_every_later_stage_and_only_the_work_each_misses() -> None:
+    [warning] = after(["b"], z=[], a=["z"], x=["z"], b=["a", "x"], c=["b", "x"], d=["c"])
+    assert "stage 'b' lets 'c', 'd' open without waiting for 'a':" in warning
+
+
+def test_two_early_starts_that_open_a_later_stage_together_are_both_warned() -> None:
+    """Each alone leaves d closed: the other of its two stages still waits for a."""
+    found = after(["b", "c"], a=[], b=["a"], c=["a"], d=["b", "c"])
+    assert ["stage 'b' lets 'd'" in found[0], "stage 'c' lets 'd'" in found[1]] == [True, True]
