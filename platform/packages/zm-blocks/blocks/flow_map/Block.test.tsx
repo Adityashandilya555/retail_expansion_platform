@@ -30,13 +30,13 @@ test("columns follow `after`: parallel stages share one, in flow order", () => {
 test("on a department page each stage counts its open cases", async () => {
   drawPage(home, { path: "/app/home", routes: { "GET /app/cases": () => sampleCases } });
   await screen.findAllByText("1 open", { exact: false });
-  expect(await stages()).toEqual(["BD qualification: 1 open", "Legal, after BD qualification: 1 open", "Design, after Sign LOI in Legal and DD checklist in Legal: 1 open"]);
+  expect(await stages()).toEqual(["BD qualification: 1 open", "Legal, after BD qualification completed: 1 open", "Design, after Sign LOI in Legal approved and DD checklist in Legal done: 1 open"]);
 });
 
 test("on a case page each stage says the case's state there", async () => {
   drawPage(casePage({ overview: [{ block: "flow_map", props: {} }] }), { path: "/app/cases/MX-0001", routes: { "GET /app/cases/MX-0001": () => sampleCase() } });
   await screen.findAllByText("Done");
-  expect(await stages()).toEqual(["BD qualification: Done", "Legal, after BD qualification: In progress", "Design, after Sign LOI in Legal (done) and DD checklist in Legal: Not started"]);
+  expect(await stages()).toEqual(["BD qualification: Done", "Legal, after BD qualification completed: In progress", "Design, after Sign LOI in Legal approved (done) and DD checklist in Legal done (waiting): Not started"]);
 });
 
 test("on a phone the map keeps a readable size and scrolls sideways, by keys too", async () => {
@@ -61,11 +61,11 @@ test("S3-54: a sub-flow's stages carry its name", async () => {
   if (!flow) throw new Error("no flow");
   const ui = {
     ...sampleUi,
-    flows: [{ ...flow, stages: [{ key: "a", name: "A", department: "bd", after: [] }, { key: "b", name: "B", department: "bd", after: ["a"], triggers: [{ needs: "completed", waits_for: "A", stages: ["a"], any: [] }], via: "kyc_step", via_name: "KYC" }] }],
+    flows: [{ ...flow, stages: [{ key: "a", name: "A", department: "bd", after: [] }, { key: "b", name: "B", department: "bd", after: ["a"], triggers: [{ needs: "completed", waits_for: "A", full: "A completed", stages: ["a"], any: [] }], via: "kyc_step", via_name: "KYC" }] }],
   };
   drawPage(home, { path: "/app/home", ui, routes: { "GET /app/cases": () => sampleCases } });
   await screen.findAllByText("0 open", { exact: false });
-  expect(await stages()).toEqual(["A: 0 open", "KYC: B, after A: 0 open"]);
+  expect(await stages()).toEqual(["A: 0 open", "KYC: B, after A completed: 0 open"]);
 });
 
 test("issue 549: an arrow per trigger, saying what it needs, and ticked once it is met", () => {
@@ -82,7 +82,7 @@ test("issue 549: an arrow per trigger, saying what it needs, and ticked once it 
     { from: "legal", to: "design", label: "DD checklist done", state: "open", shift: 18 },
   ]);
   // issue 547: of several some are enough; a sub-flow among them has an arrow from each of its last stages
-  const some = { needs: "any of 2", waits_for: "any of (Sign LOI in Legal, KYC)", stages: [], any: [loi, { needs: "completed", waits_for: "KYC", stages: ["bd_qualification", "legal"], any: [] }] };
+  const some = { needs: "any of 2", waits_for: "any of (Sign LOI in Legal, KYC)", full: "any of 2", stages: [], any: [loi, { needs: "completed", waits_for: "KYC", full: "KYC completed", stages: ["bd_qualification", "legal"], any: [] }] };
   expect(drawn([some]).map((a) => [a.from, a.label])).toEqual([
     ["legal", "any of 2: Sign LOI approved"],
     ["bd_qualification", "any of 2: completed"],
@@ -95,5 +95,17 @@ test("issue 549: a trigger that can't be met any more says so", async () => {
   const stages549 = sample.stages.map((s) => ({ ...s, triggers: s.triggers?.map((t) => ({ ...t, state: "failed" as const })) }));
   drawPage(casePage({ overview: [{ block: "flow_map", props: {} }] }), { path: "/app/cases/MX-0001", routes: { "GET /app/cases/MX-0001": () => ({ ...sample, stages: stages549 }) } });
   await screen.findAllByText("Done");
-  expect((await stages()).at(-1)).toBe("Design, after Sign LOI in Legal (can't happen any more) and DD checklist in Legal (can't happen any more): Not started");
+  expect((await stages()).at(-1)).toBe("Design, after Sign LOI in Legal approved (can't happen any more) and DD checklist in Legal done (can't happen any more): Not started");
+});
+
+test("PR 629's review: a screen reader hears what each of several triggers needs", async () => {
+  const [flow] = sampleUi.flows;
+  const [bd, legal, design] = flow?.stages ?? [];
+  if (!flow || !bd || !legal || !design) throw new Error("no stages");
+  const one = { needs: "", waits_for: "", stages: ["legal"], any: [] };
+  const some = { ...one, full: "any of 2", stages: [], any: [{ ...one, full: 'Title check in Legal answered "Clear"' }, { ...one, full: "Legal over, however it ends" }] };
+  const ui = { ...sampleUi, flows: [{ ...flow, stages: [bd, legal, { ...design, triggers: [some] }] }] };
+  drawPage(home, { path: "/app/home", ui, routes: { "GET /app/cases": () => sampleCases } });
+  await screen.findAllByText("1 open", { exact: false });
+  expect((await stages()).at(-1)).toBe('Design, after any of 2 (Title check in Legal answered "Clear", Legal over, however it ends): 1 open');
 });

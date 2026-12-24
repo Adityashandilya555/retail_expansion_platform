@@ -1,11 +1,14 @@
 """Issue 549: what a stage waits for, in words and as a case stands. The 4-and-5 example: Department
 A has steps A1 to A4, and B starts once A1 and A2 are approved."""
 
+import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from zm_api import cases, sandbox, triggers
+from zm_schema import flat_stages
 
 A1, A2 = ({"stage": "a", "step": k} for k in ("a1", "a2"))
 BD = {"department": "bd", "level": 1}
@@ -101,3 +104,63 @@ def test_a_sub_flows_own_triggers_read_its_stages_states(state: Any, found: str)
     now = [stage("a", state, "vendor"), stage("b", "queued", "vendor")]
     [_, b] = cases.with_triggers(now, {"m_vendor": "in progress"}, wf, wf["flows"][0])
     assert [t.state for t in b.triggers or []] == [found]
+
+
+VENDOR = {"use": "kyc", "key": "vendor"}
+
+
+@pytest.mark.parametrize(
+    ("run", "held", "found"),
+    [
+        ({"endTime": "t"}, {}, "met"),
+        ({}, {}, "open"),
+        ({"endTime": "t", "canceled": True}, {}, "open"),
+        ({"endTime": "t"}, {"m_vendor": "skipped"}, "failed"),  # its mark says more than the call
+        (None, {}, "open"),
+    ],
+)
+def test_a_finished_sub_flow_is_met_without_a_mark(run: Any, held: Any, found: str) -> None:
+    """The compiler gives a use a mark only where a gate waits for it (PR 629's review)."""
+    wf = workflow("vendor")
+    [a, b] = wf["flows"][0]["stages"]
+    wf["subflows"] = {"kyc": {"name": "KYC", "stages": [a]}}
+    flow = wf["flows"][0] | {"stages": [VENDOR, b]}
+    calls = [] if run is None else [{"activityId": "call_vendor", **run}]
+    now = asyncio.run(cases.with_sub_flow_marks(SimpleNamespace(), held, calls, wf, flow))  # type: ignore
+    [_, last] = cases.with_triggers(
+        [stage("a", "open", "vendor"), stage("b", "queued")], now, wf, flow
+    )
+    assert [t.state for t in last.triggers or []] == [found]
+
+
+def test_a_running_sub_flows_marks_come_from_its_own_instance() -> None:
+    wf = workflow("a")
+    wf["subflows"] = {"kyc": {"name": "KYC", "stages": wf["flows"][0]["stages"]}}
+    flow = wf["flows"][0] | {"stages": [VENDOR]}
+    asked: list[Any] = []
+
+    async def history_variables(ids: list[str], names: list[str]) -> list[dict[str, Any]]:
+        asked.append((ids, names))
+        return [{"name": "m_a", "value": "skipped"}]
+
+    ctx: Any = SimpleNamespace(operaton=SimpleNamespace(history_variables=history_variables))
+    calls = [{"activityId": "call_vendor", "calledProcessInstanceId": "k", "endTime": None}]
+    held = asyncio.run(cases.with_sub_flow_marks(ctx, {}, calls, wf, flow))
+    assert asked == [(["k"], ["a_result", "b_result", "m_a", "m_b"])]
+    now = cases.stage_states(flat_stages(wf, flow), held, calls)
+    assert [s.state for s in now] == ["skipped", "queued"]
+    [_, b] = cases.with_triggers(now, held, wf, flow)
+    assert [t.state for t in b.triggers or []] == ["failed"]
+
+
+def test_a_trigger_in_full_says_where_and_what_it_needs() -> None:
+    some = {"any": [A1, {"stage": "a", "step": "a3", "outcome": "ok", "needs": "ended"}, "a"]}
+    wf = workflow(A1, "a", {"stage": "a", "needs": "ended"}, some)
+    [one, whole, late, of] = triggers.of_flow(wf, wf["flows"][0])["b"]
+    assert [one.full, whole.full, late.full, of.full] == [
+        "A1 in A approved",
+        "A completed",
+        "A over, however it ends",
+        "any of 3",
+    ]
+    assert of.any[1].full == 'A3 in A answered "Fine", or A over'

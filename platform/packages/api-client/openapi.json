@@ -14373,6 +14373,10 @@
             "title": "Any",
             "type": "array"
           },
+          "full": {
+            "title": "Full",
+            "type": "string"
+          },
           "needs": {
             "title": "Needs",
             "type": "string"
@@ -14408,7 +14412,8 @@
         },
         "required": [
           "needs",
-          "waits_for"
+          "waits_for",
+          "full"
         ],
         "title": "TriggerOut",
         "type": "object"

@@ -2,6 +2,7 @@
 `x-zm-options` and `x-zm-layout`; the API validates submissions against the same schema.
 """
 
+from collections.abc import Sequence
 from typing import Any
 
 from zm_compiler.release import FormSpec
@@ -223,6 +224,7 @@ def build_form(
     outcome_var: str | None = None,
     outcomes: list[Outcome] | None = None,
     show: list[str] | None = None,
+    unfilled: Sequence[str] = (),
 ) -> FormSpec:
     props: dict[str, Any] = {}
     required: list[str] = []
@@ -285,6 +287,8 @@ def build_form(
     schema["x-zm-layout"] = layout
     if show:
         schema["x-zm-show"] = list(show)
+        if late := [f for f in show if f in unfilled]:  # issue 483
+            schema["x-zm-show-unfilled"] = late
     if info:
         schema["x-zm-info"] = info
     return FormSpec(schema=schema, layout=layout)

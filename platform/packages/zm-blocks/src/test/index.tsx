@@ -56,7 +56,7 @@ export const sampleStartForm: FormOut = {
   layout: START_LAYOUT,
 };
 
-const trigger = (needs: string, waits_for: string, stage: string) => ({ needs, waits_for, stages: [stage], any: [] });
+const trigger = (needs: string, waits_for: string, stage: string) => ({ needs, waits_for, full: `${waits_for} ${needs.split(" ").at(-1)}`, stages: [stage], any: [] });
 /** Design starts once two of Legal's steps are done (issue 549). */
 const DESIGN = [trigger("Sign LOI approved", "Sign LOI in Legal", "legal"), trigger("DD checklist done", "DD checklist in Legal", "legal")];
 

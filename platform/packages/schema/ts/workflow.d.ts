@@ -727,6 +727,8 @@ export interface Stage {
    * after it follow their own triggers. `start`: it starts anyway. `wait`: it waits, on Needs
    * attention, until someone starts it or the trigger is met after all. `{reason, sets_status}`: the
    * case is rejected. Required when a trigger can fail.
+   * A `run_if` that doesn't hold once the triggers are met counts as not met too (issue 483); only
+   * with `start` it skips the stage, as without an `if_not_met`.
    */
   if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
   /**
@@ -739,7 +741,8 @@ export interface Stage {
   sla_days?: number | null;
   /**
    * The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its
-   * successors go on. Null: always.
+   * successors go on, unless `if_not_met` says to wait or to reject the case. It reads what the
+   * steps in `after` filled and decided. Null: always.
    */
   run_if?:
     | (
@@ -900,6 +903,12 @@ export interface Task {
    * Read-only fields from earlier steps shown on this task.
    */
   show?: string[];
+  /**
+   * Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage
+   * still running beside (issue 483): each reads "Not filled yet" until it is. Without this,
+   * `show` takes only fields filled before.
+   */
+  show_unfilled?: string[];
   outcomes?: Outcome[];
   approval?: Approval | null;
   skip_if?:
@@ -1909,6 +1918,12 @@ export interface Task1 {
    * Read-only fields from earlier steps shown on this task.
    */
   show?: string[];
+  /**
+   * Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage
+   * still running beside (issue 483): each reads "Not filled yet" until it is. Without this,
+   * `show` takes only fields filled before.
+   */
+  show_unfilled?: string[];
   outcomes?: Outcome[];
   approval?: Approval | null;
   skip_if?:

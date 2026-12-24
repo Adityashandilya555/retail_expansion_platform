@@ -63,6 +63,12 @@ export function arrows(flow: Flow): Arrow[] {
   );
 }
 
+type Trigger = NonNullable<Flow["stages"][number]["triggers"]>[number];
+const SO_FAR_SAID = { met: " (done)", open: " (waiting)", failed: " (can't happen any more)" };
+/** A trigger as the arrows say it, for a screen reader: where, what it needs and how far the case is. */
+const inFull = (t: Trigger): string =>
+  `${t.full}${t.any?.length ? ` (${t.any.map(inFull).join(", ")})` : ""}${t.state ? SO_FAR_SAID[t.state] : ""}`;
+
 const MET = `var(--mantine-color-${TONE_COLORS.success}-text)`;
 type ArrowEdge = Edge<Arrow & { gap: number }>;
 /** A curve to its own place before the stage, where its words are, then into the stage. */
@@ -220,7 +226,7 @@ function StageMap({ flow, note, tint }: { flow: Flow; note: (key: string) => str
       <VisuallyHidden>
         <ol aria-label={`${flow.name} stages`}>
           {flow.stages.map((s) => {
-            const before = (s.triggers ?? []).map((t) => `${t.waits_for}${t.state === "met" ? " (done)" : t.state === "failed" ? " (can't happen any more)" : ""}`);
+            const before = (s.triggers ?? []).map(inFull);
             return (
               <li key={s.key}>
                 {s.via_name && `${s.via_name}: `}

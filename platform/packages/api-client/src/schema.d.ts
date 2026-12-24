@@ -10599,6 +10599,8 @@ export interface components {
              * @default []
              */
             any: components["schemas"]["TriggerOut"][];
+            /** Full */
+            full: string;
             /** Needs */
             needs: string;
             /**

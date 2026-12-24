@@ -24,6 +24,9 @@ class TriggerOut(BaseModel):
     several of which some are enough, "any of 3"."""
     waits_for: str
     """What is waited for: "Sign LOI in Legal", "Legal", "any of (Legal, Finance)"."""
+    full: str
+    """Both, for a reader who doesn't see the arrow: "Sign LOI in Legal approved"; as `needs` with
+    `any`."""
     stages: list[str] = []
     """The stage it is in; for a sub-flow its last ones, all of them needed. Empty with `any`."""
     any: "list[TriggerOut]" = []
@@ -83,13 +86,16 @@ def of_flow(
             of = [out(x) for x in some[0]]
             enough = enough_words(some[1])
             named = f"{enough} ({', '.join(t.waits_for for t in of)})"
-            return TriggerOut(needs=f"{enough} {len(of)}", waits_for=named, any=of, state=state)
+            count = f"{enough} {len(of)}"
+            return TriggerOut(needs=count, waits_for=named, full=count, any=of, state=state)
         what, verb = _said(entry, places, version)
         key = after_key(entry)
-        if not after_step(entry):
-            return TriggerOut(needs=verb, waits_for=what, stages=ends(key), state=state)
-        name = f"{what} in {places.get(key, {}).get('name', key)}"
-        return TriggerOut(needs=f"{what} {verb}", waits_for=name, stages=ends(key), state=state)
+        needs, name = verb, what
+        if after_step(entry):
+            needs = f"{what} {verb}"
+            name = f"{what} in {places.get(key, {}).get('name', key)}"
+        full = f"{name} {verb}"
+        return TriggerOut(needs=needs, waits_for=name, full=full, stages=ends(key), state=state)
 
     return {k: [out(e) for e in after] for k, after in entries(workflow, flow).items()}
 
@@ -99,6 +105,15 @@ def marks(workflow: Mapping[str, Any], flow: Mapping[str, Any]) -> set[str]:
     version = workflow.get("schema_version")
     found = entries(workflow, flow).values()
     return {n for after in found for e in after for n in trigger_marks(e, version)}
+
+
+CONDITION = TriggerOut(
+    needs="its condition",
+    waits_for="its condition to be met",
+    full="its condition met",
+    state="open",
+)
+"""What a stage waits for once its triggers are met and its `run_if` doesn't hold (issue 483)."""
 
 
 def sentence(
