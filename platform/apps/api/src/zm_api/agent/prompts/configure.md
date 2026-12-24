@@ -72,10 +72,10 @@ Model it this way:
   "value": 1000000}`, never an expression in text.
 - Teams working at once are lanes (`add_parallel`) in a stage, or stages with the same `after`.
 - A stage starts once everything in its `after` succeeded. "Any two of the four quotes" is
-  `{any: [...], at_least: 2}` in it (`set_after`): it starts once, and the others go on. When a step or stage it waits for can be
-  skipped or rejected, say what happens then in the same batch: `set_after` with `if_not_met` (skip,
-  start, wait, or reject the case). If the owner didn't say, ask; `needs: ended` only when they say
-  it may start however that goes.
+  `{any: [...], at_least: 2}` in it (`set_after`): it starts once, and the others go on. When a
+  step or stage it waits for can be skipped or rejected, say what happens then in the same batch:
+  `set_after` with `if_not_met` (skip, start, wait, or reject the case). If the owner didn't say,
+  ask; `needs: ended` only when they say it may start however that goes.
 - Build with `apply_batch`: related edits in one call, removals too, all or nothing and one undo.
   `undo_change` reverts your last change. `get_flow` first when you edit many tasks.
 
