@@ -1262,3 +1262,13 @@ def test_a_handover_tells_the_first_holder(sees_the_case: dict[str, bool]) -> No
             (BEN, "Reassigned after its SLA: Check (T-001)"),
         ]
     )
+
+
+def test_a_reopened_steps_notice_names_it_and_why() -> None:
+    """Issue 550."""
+    did = {"of": "A1 in Legal", "reason": "Wrong rent"}
+    event = {"kind": "step_reopened", "task_key": "check", "stage": None}
+    case = {"code": "T-001", "flow_key": "f"}
+    for how, says in notify.REOPENED.items():
+        said = notify.title(workflow(), case, {**event, "payload": did | {"how": how}}, EXEC)
+        assert said == f"A1 in Legal was reopened: Wrong rent. Check (T-001) {says}"

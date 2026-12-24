@@ -1031,6 +1031,10 @@ class Task(_Model):
     form: str | None = None
     show: list[str] = []
     """Read-only fields from earlier steps shown on this task."""
+    show_unfilled: list[str] = []
+    """Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage
+    still running beside (issue 483): each reads "Not filled yet" until it is. Without this,
+    `show` takes only fields filled before."""
     outcomes: list[Outcome] = []
     approval: Approval | None = None
     skip_if: Rule | None = None
@@ -1610,14 +1614,17 @@ class Stage(_Model):
     over or its trigger met (an `any`: as soon as it is met, or too few of it are left); the stages
     after it follow their own triggers. `start`: it starts anyway. `wait`: it waits, on Needs
     attention, until someone starts it or the trigger is met after all. `{reason, sets_status}`: the
-    case is rejected. Required when a trigger can fail."""
+    case is rejected. Required when a trigger can fail.
+    A `run_if` that doesn't hold once the triggers are met counts as not met too (issue 483); only
+    with `start` it skips the stage, as without an `if_not_met`."""
     tasks: list[StageItem]
     """Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none."""
     sla_days: Annotated[int, Field(ge=1)] | None = None
     """Days a case may spend in this stage; longer shows it as overdue (S2-29)."""
     run_if: Condition | None = None
     """The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its
-    successors go on. Null: always."""
+    successors go on, unless `if_not_met` says to wait or to reject the case. It reads what the
+    steps in `after` filled and decided. Null: always."""
     sets_status: StageStatuses | None = None
     watch: list[Watch] = []
     """Watch rules while this stage runs (issue 249)."""

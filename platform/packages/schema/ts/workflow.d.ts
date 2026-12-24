@@ -727,6 +727,8 @@ export interface Stage {
    * after it follow their own triggers. `start`: it starts anyway. `wait`: it waits, on Needs
    * attention, until someone starts it or the trigger is met after all. `{reason, sets_status}`: the
    * case is rejected. Required when a trigger can fail.
+   * A `run_if` that doesn't hold once the triggers are met counts as not met too (issue 483); only
+   * with `start` it skips the stage, as without an `if_not_met`.
    */
   if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
   /**
@@ -739,7 +741,8 @@ export interface Stage {
   sla_days?: number | null;
   /**
    * The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its
-   * successors go on. Null: always.
+   * successors go on, unless `if_not_met` says to wait or to reject the case. It reads what the
+   * steps in `after` filled and decided. Null: always.
    */
   run_if?:
     | (
@@ -783,6 +786,12 @@ export interface StageRef {
    * or skipped).
    */
   needs?: "success" | "ended";
+  /**
+   * What a repair back to that stage does to this one, once started (issue 550). Null: this
+   * stage is cancelled and runs again after it; one with a gate of its own (it waits for a step or
+   * an `any`, or has `if_not_met`) keeps going, as `keep_going`.
+   */
+  if_reopened?: ("keep_going" | "pause" | "restart") | null;
 }
 /**
  * A milestone (#409): a step of another stage of the flow, in a stage's `after`. The stage
@@ -799,6 +808,10 @@ export interface StepRef {
    * rejected step holds nothing up.
    */
   needs?: "success" | "ended";
+  /**
+   * What reopening that step does to this stage, once started (issue 550); null: `keep_going`.
+   */
+  if_reopened?: ("keep_going" | "pause" | "restart") | null;
 }
 /**
  * Several triggers in an `after`, of which some are enough (issue 547): `{any: [a, b]}`, any
@@ -900,6 +913,12 @@ export interface Task {
    * Read-only fields from earlier steps shown on this task.
    */
   show?: string[];
+  /**
+   * Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage
+   * still running beside (issue 483): each reads "Not filled yet" until it is. Without this,
+   * `show` takes only fields filled before.
+   */
+  show_unfilled?: string[];
   outcomes?: Outcome[];
   approval?: Approval | null;
   skip_if?:
@@ -1001,6 +1020,12 @@ export interface Approval {
    * `{to: <task>}` sends it back to a task of the stage.
    */
   on_reject?: ("reject_case" | "close_case" | "end_stage") | RejectTo;
+  /**
+   * What happens to an approval already given when a repair reopens the step, or an earlier one
+   * it follows (issue 550): `re_approve` asks for it again; `keep` lets it stand. A repair of the
+   * whole stage always asks again.
+   */
+  if_reopened?: "re_approve" | "keep";
   /**
    * Applies to every approval step of the chain (#219).
    */
@@ -1909,6 +1934,12 @@ export interface Task1 {
    * Read-only fields from earlier steps shown on this task.
    */
   show?: string[];
+  /**
+   * Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage
+   * still running beside (issue 483): each reads "Not filled yet" until it is. Without this,
+   * `show` takes only fields filled before.
+   */
+  show_unfilled?: string[];
   outcomes?: Outcome[];
   approval?: Approval | null;
   skip_if?:

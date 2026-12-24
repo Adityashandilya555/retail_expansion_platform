@@ -53,7 +53,7 @@ from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonError, variables
 from zm_compiler import process_key
-from zm_compiler.compile import kept_flag, subflow_process_key
+from zm_compiler.compile import kept_flag, subflow_process_key, unruled_node
 from zm_schema import flat_stages
 from zm_schema.blocks import tasks_in
 from zm_schema.models import after_keys, gated
@@ -237,6 +237,11 @@ def _onward(stages: list[Mapping[str, Any]], early: set[str], keys: set[str]) ->
     return found
 
 
+def _gate_nodes(stage: str) -> set[str]:
+    """Where a stage that hasn't started can wait: at its gate, or past it for its `run_if`."""
+    return {f"after_{stage}", f"early_{stage}", unruled_node(stage)}
+
+
 def _joins(
     stages: list[Mapping[str, Any]],
     early: set[str],
@@ -255,7 +260,7 @@ def _joins(
     there: dict[str, list[str]] = {}
     for a in tree.get("childActivityInstances", []):
         there.setdefault(str(a.get("activityId")), []).append(str(a["id"]))
-    at_gate = {k for k in preds if there.get(f"after_{k}") or there.get(f"early_{k}")}
+    at_gate = {k for k in preds if _gate_nodes(k) & there.keys()}
     coming = _onward(stages, early, starts | standing | at_gate)
     moved = _onward(stages, early, starts)
     last = {k for k in preds if not any(k in p for p in preds.values())}
@@ -339,18 +344,26 @@ def _again(
     stages: list[Mapping[str, Any]],
     early: set[str],
     running: list[tuple[str, str]],
-    waiting: set[str],
+    tree: Mapping[str, Any],
 ) -> tuple[list[tuple[str, str]], list[Json]]:
     """The stage runs `redo` starts again (their triggers say `restart`), and how: each back at its
-    own gate, where it waits until they are met again."""
+    own gate, where it waits until they are met again. One past its gate, whose `run_if` it waits
+    for (issue 483), goes back there too."""
     keys = {e.stage for e in redo.effects if e.how == "restart"}
     cut = [r for r in running if r[1] in keys]
+    waiting = _waiting(tree)
+    nodes = {unruled_node(e.stage): e.stage for e in redo.effects if e.how == "waits"}
+    past = [
+        (str(a["id"]), nodes[a["activityId"]])
+        for a in tree.get("childActivityInstances", [])
+        if a.get("activityId") in nodes
+    ]
     return cut, [
         *[
             {"type": "startBeforeActivity", "activityId": _entry(stages, early, k)}
-            for k in dict.fromkeys(k for _, k in cut)
+            for k in dict.fromkeys(k for _, k in [*cut, *past])
         ],
-        *[_cancel(i, waiting) for i, _ in cut],
+        *[_cancel(i, waiting) for i, _ in [*cut, *past]],
     ]
 
 
@@ -498,7 +511,7 @@ async def plan(
         done, left = await _done(ctx, case), on - {k for _, k in cut}
         started = sorted(_onward(stages, early, set(starts)) - left)
         redo = await _redo(ctx, case, workflow, {}, set(started), left, done - left)
-        more, restarts = _again(redo, stages, early, running, waiting)
+        more, restarts = _again(redo, stages, early, running, tree)
         cut, left = [*cut, *more], left - {k for _, k in more}
         instructions = [  # start first: above
             _start(stage),
@@ -512,7 +525,7 @@ async def plan(
             *[
                 _cancel(str(a["id"]), waiting)
                 for a in tree.get("childActivityInstances", [])
-                if a.get("activityId") in (f"after_{stage}", f"early_{stage}")
+                if a.get("activityId") in _gate_nodes(stage)
             ],
         ]
         # a skip continues through the join itself, as the stage finishing does
@@ -563,7 +576,7 @@ async def _plan_step(
             raise Conflict("The case is on hold: resume it before you reopen a step")
     key = found.get("via") or stage
     tree = await ctx.operaton.activity_instances(case.process_instance_id)
-    running, waiting = _running(tree), _waiting(tree)
+    running = _running(tree)
     name = found.get("name", stage)
     mine = await _processes(ctx, case, workflow, found)
     if key not in {k for _, k in running} or not mine:
@@ -594,7 +607,7 @@ async def _plan_step(
     redo = await _redo(
         ctx, case, workflow, {} if found.get("via") else {stage: again}, set(), on, done - on
     )
-    cut, restarts = _again(redo, _entries(workflow, case.flow), _early(flow), running, waiting)
+    cut, restarts = _again(redo, _entries(workflow, case.flow), _early(flow), running, tree)
     by_stage = _by_stage(workflow, open_tasks)
     cancelled, cancels = _cancelled(cut, by_stage)
     names = [t["name"] for t in plan.again]
@@ -676,7 +689,7 @@ async def _plan_restart(
     stages = _entries(workflow, case.flow)
     done = await _done(ctx, case) if any(map(gated, stages)) else set[str]()
     redo = await _redo(ctx, case, workflow, {}, {stage}, others, done - others)
-    cut, restarts = _again(redo, stages, _early(flow), running, _waiting(main))
+    cut, restarts = _again(redo, stages, _early(flow), running, main)
     cancelled, cancels = _cancelled(cut, by_stage)
     notes = ["The other running stages keep running"] if others - {k for _, k in cut} else []
     notes += [e.words for e in redo.effects]
@@ -978,7 +991,7 @@ def _paused_instead(found: Plan) -> Plan:
     def pause(e: rework.Effect) -> rework.Effect:
         return replace(e, how="pause") if e.how == "restart" else e
 
-    lost = [e for e in found.redo.effects if e.how == "restart"]
+    lost = [e for e in found.redo.effects if e.how in ("restart", "waits")]
     paused = [{"stage": e.stage, "after": e.after} for e in lost]
     started = [k for k in found.effects.get("started", []) if k not in {e.stage for e in lost}]
     return replace(

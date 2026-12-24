@@ -205,6 +205,15 @@
           "default": "reject_case",
           "description": "What a reject does (#216): `reject_case` (issue 552; the default since v8, `close_case`\nbefore) ends the whole case as rejected; `close_case` ends it as closed, a neutral stop;\n`end_stage` ends this stage with the result `rejected` (later stages decide with `run_if`);\n`{to: <task>}` sends it back to a task of the stage."
         },
+        "if_reopened": {
+          "default": "re_approve",
+          "description": "What happens to an approval already given when a repair reopens the step, or an earlier one\nit follows (issue 550): `re_approve` asks for it again; `keep` lets it stand. A repair of the\nwhole stage always asks again.",
+          "enum": [
+            "re_approve",
+            "keep"
+          ],
+          "type": "string"
+        },
         "sla": {
           "anyOf": [
             {
@@ -5776,7 +5785,7 @@
             }
           ],
           "default": null,
-          "description": "What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was\nskipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is\nover or its trigger met (an `any`: as soon as it is met, or too few of it are left); the stages\nafter it follow their own triggers. `start`: it starts anyway. `wait`: it waits, on Needs\nattention, until someone starts it or the trigger is met after all. `{reason, sets_status}`: the\ncase is rejected. Required when a trigger can fail."
+          "description": "What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was\nskipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is\nover or its trigger met (an `any`: as soon as it is met, or too few of it are left); the stages\nafter it follow their own triggers. `start`: it starts anyway. `wait`: it waits, on Needs\nattention, until someone starts it or the trigger is met after all. `{reason, sets_status}`: the\ncase is rejected. Required when a trigger can fail.\nA `run_if` that doesn't hold once the triggers are met counts as not met too (issue 483); only\nwith `start` it skips the stage, as without an `if_not_met`."
         },
         "tasks": {
           "description": "Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none.",
@@ -5870,7 +5879,7 @@
             }
           ],
           "default": null,
-          "description": "The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its\nsuccessors go on. Null: always."
+          "description": "The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its\nsuccessors go on, unless `if_not_met` says to wait or to reject the case. It reads what the\nsteps in `after` filled and decided. Null: always."
         },
         "sets_status": {
           "anyOf": [
@@ -5925,6 +5934,23 @@
             "ended"
           ],
           "type": "string"
+        },
+        "if_reopened": {
+          "anyOf": [
+            {
+              "enum": [
+                "keep_going",
+                "pause",
+                "restart"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What a repair back to that stage does to this one, once started (issue 550). Null: this\nstage is cancelled and runs again after it; one with a gate of its own (it waits for a step or\nan `any`, or has `if_not_met`) keeps going, as `keep_going`."
         }
       },
       "required": [
@@ -6273,6 +6299,23 @@
             "ended"
           ],
           "type": "string"
+        },
+        "if_reopened": {
+          "anyOf": [
+            {
+              "enum": [
+                "keep_going",
+                "pause",
+                "restart"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What reopening that step does to this stage, once started (issue 550); null: `keep_going`."
         }
       },
       "required": [
@@ -6464,6 +6507,14 @@
         "show": {
           "default": [],
           "description": "Read-only fields from earlier steps shown on this task.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "show_unfilled": {
+          "default": [],
+          "description": "Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage\nstill running beside (issue 483): each reads \"Not filled yet\" until it is. Without this,\n`show` takes only fields filled before.",
           "items": {
             "type": "string"
           },

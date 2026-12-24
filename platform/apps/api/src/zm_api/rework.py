@@ -59,17 +59,6 @@ def _path(items: list[Any], step: str) -> list[tuple[list[Any], int]] | None:
     return None
 
 
-def reopenable(stage: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The stage's tasks a repair can reopen one by one: those of its own way, none in a
-    for-each."""
-    out = []
-    for t in tasks_in(stage.get("tasks")):
-        path = _path(stage["tasks"], t["id"]) or []
-        if path and not any("for_each" in seq[i] for seq, i in path):
-            out.append(t)
-    return out
-
-
 def _ids(item: Mapping[str, Any]) -> set[str]:
     """The activities of the stage's process a step or block can be at."""
     if is_block(item):
@@ -283,7 +272,8 @@ def redo(
                 whole.add(k)
                 again = True
         if not again:
-            back |= {go_flag(k) for k, e in found.items() if e.how == "restart"}
+            for k in (k for k, e in found.items() if e.how == "restart"):
+                back |= {go_flag(k), f"m_{k}", f"{k}_result"}  # as one that never started
             return Redo(list(found.values()), sorted(back))
 
 

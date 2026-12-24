@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from zm_schema import WorkflowV1, validate
-from zm_schema.models import Stage, after_keys, after_words
+from zm_schema.models import Stage, after_keys, after_words, gated
 from zm_schema.reach import ancestors_ended
 
 DRAFT: dict[str, Any] = {
@@ -123,15 +123,91 @@ def test_a_milestone_counts_in_the_stage_order() -> None:
     assert any("stage order has a cycle" in e for e in errors(doc))
 
 
-def test_the_milestone_stages_fields_arent_filled_before_but_its_ancestors_are() -> None:
+def test_what_a_step_fills_counts_once_it_has_gone_on() -> None:
+    """Issue 483: B1 starts after A1 and shows its field, while a later step's isn't there yet."""
     doc = draft()
-    fitout(doc)["tasks"][0]["show"] = ["bd_note", "site_name"]
-    assert errors(doc) == []  # BD ended before Legal started
-    fitout(doc)["tasks"][0]["show"] = ["loi_no"]  # filled before the milestone, but in Legal
-    found = errors(doc)
-    assert any(e.startswith("flows[0].stages[2].tasks[0].show") for e in found), found
-    doc["flows"][0]["stages"][2]["after"] = ["legal"]  # the whole of Legal: filled
+    build = fitout(doc)["tasks"][0]
+    build["show"] = ["bd_note", "site_name", "loi_no"]
     assert errors(doc) == []
+    build["show"].append("reg_no")  # Register is no trigger
+    [found] = errors(doc)
+    assert found.startswith("flows[0].stages[2].tasks[0].show[3]") and "`show_unfilled`" in found
+    build["show_unfilled"] = ["reg_no"]
+    assert errors(doc) == []
+
+
+def test_only_a_field_some_step_fills_can_be_shown_unfilled() -> None:
+    doc = draft()
+    doc["fields"]["nowhere"] = {"type": "text", "label": "Nowhere"}
+    fitout(doc)["tasks"][0] |= {"show": ["nowhere"], "show_unfilled": ["nowhere", "reg_no"]}
+    found = errors(doc)
+    assert any("no step of the flow fills field 'nowhere'" in e for e in found), found
+    assert any("show_unfilled[1]: 'reg_no' is not in `show`" in e for e in found), found
+
+
+def test_a_rule_reads_what_the_trigger_filled_and_decided() -> None:
+    doc = draft()
+    signed = {"outcome": {"task": "sign_loi", "is": "signed"}}
+    loi = {"field": "loi_no", "op": "is_set"}
+    fitout(doc)["run_if"] = {"all": [signed, loi]}
+    fitout(doc)["tasks"][0]["skip_if"] = {"not": signed}
+    assert errors(doc) == []
+    fitout(doc)["run_if"] = {"field": "reg_no", "op": "is_set"}
+    assert any("run_if.field: 'reg_no' is filled after this point" in e for e in errors(doc))
+
+
+@pytest.mark.parametrize(
+    "stage",
+    [
+        {"after": [{"stage": "legal", "step": "sign_loi", "needs": "ended"}]},
+        {"if_not_met": "start"},
+        {"if_not_met": "wait"},
+    ],
+)
+def test_a_stage_that_may_start_without_the_step_cant_count_on_it(stage: dict[str, Any]) -> None:
+    doc = draft()
+    fitout(doc).update(stage)
+    fitout(doc)["tasks"][0]["show"] = ["loi_no"]
+    assert any("'loi_no' is not filled by an earlier step" in e for e in errors(doc))
+    fitout(doc)["tasks"][0]["show_unfilled"] = ["loi_no"]
+    assert errors(doc) == []
+
+
+def test_the_rule_of_a_stage_that_waits_may_read_the_trigger() -> None:
+    """Started by hand, it doesn't ask its rule."""
+    doc = draft()
+    fitout(doc).update({"if_not_met": "wait", "run_if": {"field": "loi_no", "op": "is_set"}})
+    assert errors(doc) == []
+    fitout(doc)["if_not_met"] = "start"
+    assert any("run_if.field: 'loi_no' is filled after" in e for e in errors(doc))
+
+
+def test_a_stage_after_that_one_reads_it_too_wherever_it_is_listed() -> None:
+    doc = draft()
+    snag = {"key": "snag", "name": "Snag", "department": "proj", "after": ["fitout"],
+            "tasks": [{"id": "snags", "name": "Snags", "show": ["loi_no"],
+                       "performer": {"department": "proj", "level": 1}}]}  # fmt: skip
+    doc["flows"][0]["stages"].insert(0, snag)
+    assert errors(doc) == []
+    snag["tasks"][0]["show"] = ["reg_no"]
+    assert any("'reg_no' is not filled by an earlier step" in e for e in errors(doc))
+
+
+def test_a_trigger_in_a_for_each_counts_only_what_was_filled_before_the_block() -> None:
+    doc = draft()
+    doc["fields"]["markets"] = {"type": "multi_select", "label": "Markets", "required": True,
+                                "options": [{"id": "n", "label": "N"}]}  # fmt: skip
+    doc["forms"]["start"]["sections"][0]["rows"].append([{"field": "markets"}])
+    legal = doc["flows"][0]["stages"][1]
+    first = {"id": "draw", "name": "Draw", "form": "reg",
+             "performer": {"department": "legal", "level": 1}}  # fmt: skip
+    legal["tasks"] = [first, {"key": "each", "for_each": "markets", "steps": legal["tasks"][:1]}]
+    fitout(doc)["if_not_met"] = "skip"
+    build = fitout(doc)["tasks"][0]
+    build["show"] = ["reg_no"]
+    assert errors(doc) == []
+    build["show"] = ["loi_no"]  # one per market
+    assert any("'loi_no' is not filled by an earlier step" in e for e in errors(doc))
 
 
 def test_a_dependent_stage_cant_read_the_milestone_stages_result() -> None:
@@ -350,3 +426,24 @@ def test_a_step_may_be_needed_beside_a_choice_of_whole_stages() -> None:
     for after in ([{"any": ["legal", STEP]}], ["legal", {"any": [STEP, "design"]}]):
         fit["after"] = after
         assert any("'legal' is in `after` already" in e for e in errors(doc)), after
+
+
+def test_what_a_repair_does_to_work_started_on_the_step() -> None:
+    """Issue 550: `if_reopened` on a trigger; not where a repair can't move back."""
+    doc = draft()
+    for how in ("keep_going", "pause", "restart"):
+        fitout(doc)["after"] = [STEP | {"if_reopened": how}]
+        assert errors(doc) == [], how
+    assert after_words(STEP | {"if_reopened": "pause"}) == "legal's sign_loi (pause if reopened)"
+    # a plain trigger with it waits at a gate of its own
+    assert gated({"key": "x", "after": [{"stage": "legal", "if_reopened": "restart"}]})
+    assert not gated({"key": "x", "after": [{"stage": "legal"}]})
+    fitout(doc)["after"] = [STEP | {"if_reopened": "stop"}]
+    assert errors(doc)
+    doc = draft()
+    stages = doc["flows"][0]["stages"]
+    inner = copy.deepcopy(stages[1:])
+    inner[0]["after"], inner[1]["after"] = [], [{"stage": "legal", "if_reopened": "pause"}]
+    doc["subflows"] = {"ops": {"name": "Ops", "stages": inner}}
+    doc["flows"][0]["stages"] = [stages[0], {"use": "ops", "key": "ops_use", "after": ["bd"]}]
+    assert any("leave `if_reopened` out" in e for e in errors(doc))

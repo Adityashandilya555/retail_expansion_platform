@@ -1153,7 +1153,9 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
         if st.get("sla_days"):
             head += f", due in {st['sla_days']} days"
         if st.get("run_if"):
-            head += f", only if {rule_words(st['run_if'], fields, names)} (else skipped)"
+            how = st.get("if_not_met") if after else None  # issue 483
+            other = _not_met(how) if how == "wait" or isinstance(how, dict) else "skipped"
+            head += f", only if {rule_words(st['run_if'], fields, names)} (else {other})"
         lines.append(head + ":")
         lines += _items(st["tasks"], fields, names, "  ", steps, version)
         for w in st.get("watch") or []:

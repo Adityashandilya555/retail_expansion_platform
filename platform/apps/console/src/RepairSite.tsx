@@ -19,7 +19,7 @@ export async function invalidateSites(queries: QueryClient, clientId: string): P
 type RepairAction = "move" | "skip" | "step" | "reopen";
 const REPAIRS: Record<RepairAction, string> = { move: "Move to stage", skip: "Skip stage", step: "Reopen a step", reopen: "Reopen" };
 
-/** repair a case as an owner (always allowed): move it to a stage, skip one, reopen a closed one. The stages are
+/** repair a case as an owner (always allowed): move it to a stage, skip one, reopen one step, reopen a closed one. The stages are
  * those of the case's own release (not the draft's), so any case can be repaired, closed or on the active release. */
 export function RepairSite({ clientId, code, label = "Repair", disabled = false }: { clientId: string; code: string; label?: string; disabled?: boolean }) {
   const queries = useQueryClient();

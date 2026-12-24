@@ -309,6 +309,41 @@ def test_a_stage_that_has_not_started_waits_again(start: Any) -> None:
     assert c.finish().count("b1") == 1
 
 
+def test_a_stage_waiting_for_its_rule_goes_back_to_its_gate(start: Any) -> None:
+    """Issue 483: B's trigger is met and its `run_if` isn't. Reopening A1 takes the trigger back,
+    so B may not start on its rule alone; and it starts once, on A1's new answer."""
+    d = doc()
+    d["fields"]["score"] = {"type": "number", "label": "Score"}
+    d["forms"]["a1"] = {"sections": [{"key": "s", "title": "S", "rows": [[{"field": "score"}]]}]}
+    stages = d["flows"][0]["stages"]
+    stages[0]["tasks"][0]["lanes"][0][0]["form"] = "a1"
+    stages[1] |= {"if_not_met": "wait", "run_if": {"field": "score", "op": "gt", "value": 50}}
+    c = start(d)
+
+    def score(value: int) -> None:
+        body = {"variables": {"score": {"value": value, "type": "Integer"}}}
+        c.rest.post(f"/task/{c.ids()['a1']}/complete", json=body).raise_for_status()
+
+    def at_rule() -> int:
+        params = {"processInstanceIds": c.main, "activityIdIn": "unruled_b"}
+        return len(c.rest.get("/process-instance", params=params).json())
+
+    c.opens("a1", "a3", "a4", "a4")
+    score(10)
+    c.done(A1_OK)
+    c.opens("a2", "a3", "a4", "a4")
+    assert eventually(at_rule) == 1
+    assert any(n.startswith("B hasn't started") for n in c.do("step", "a", "a1").notes)
+    assert at_rule() == 0
+    path = f"/process-instance/{c.main}/variables/score"
+    c.rest.put(path, json={"value": 90, "type": "Integer"}).raise_for_status()
+    c.opens("a1", "a3", "a4", "a4")  # the rule holds now, the trigger doesn't
+    score(80)
+    c.done(A1_OK)
+    c.opens("a2", "a3", "a4", "a4", "b1")
+    assert c.finish().count("b1") == 1
+
+
 def test_a_step_reopens_from_its_approval_the_join_and_past_it(start: Any) -> None:
     c = start(doc())
     c.done("a1")

@@ -30,24 +30,16 @@ from .test_repair_apart_integration import begin
 pytestmark = pytest.mark.integration
 
 
-@pytest.fixture
-def waits(rest: httpx.Client) -> Iterator[SimpleNamespace]:  # noqa: F811
-    """Fit-out after Design and Legal's signed LOI, waiting for someone when it isn't signed."""
-    yield from releases(rest, draft(True, if_not_met="wait"), draft(True, if_not_met="wait"))
-
-
-def test_a_stage_whose_trigger_failed_needs_attention_and_starts_by_hand_once(
-    waits: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    key = begin(waits, waits.old, ("design_task", {}))
-    slug = waits.old.process_keys["store_launch"].removeprefix("zm_").split("__")[0]
+def engine_of(w: SimpleNamespace, key: str, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """Runs a call with a client context on the real engine, where `key` is the only case."""
+    slug = w.old.process_keys["store_launch"].removeprefix("zm_").split("__")[0]
     case = SimpleNamespace(code=key, flow="store_launch", release_version=1, archived_at=None)
 
     async def by_code(conn: Any, codes: Any) -> dict[str, Any]:
         return {key: case} if key in codes else {}
 
     async def workflows(conn: Any, versions: Any) -> dict[int, Any]:
-        return {1: waits.old.workflow}
+        return {1: w.old.workflow}
 
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)
     monkeypatch.setattr(tasks, "_workflows", workflows)
@@ -72,6 +64,45 @@ def test_a_stage_whose_trigger_failed_needs_attention_and_starts_by_hand_once(
                 await engine.aclose()
 
         return asyncio.run(run())
+
+    return on_engine
+
+
+@pytest.fixture
+def waits(rest: httpx.Client) -> Iterator[SimpleNamespace]:  # noqa: F811
+    """Fit-out after Design and Legal's signed LOI, waiting for someone when it isn't signed."""
+    yield from releases(rest, draft(True, if_not_met="wait"), draft(True, if_not_met="wait"))
+
+
+@pytest.fixture
+def ruled(rest: httpx.Client) -> Iterator[SimpleNamespace]:  # noqa: F811
+    """As `waits`, and Fit-out's own rule never holds once the LOI is signed (issue 483)."""
+    doc = draft(True, if_not_met="wait")
+    held = {"outcome": {"task": "sign_loi", "is": "hold"}}
+    next(s for s in doc["flows"][0]["stages"] if s["key"] == "fitout")["run_if"] = held
+    yield from releases(rest, doc, doc)
+
+
+def test_a_stage_whose_rule_does_not_hold_needs_attention_and_starts_by_hand(
+    ruled: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = begin(ruled, ruled.old, ("design_task", {}))
+    on_engine = engine_of(ruled, key, monkeypatch)
+    assert on_engine(attention.waiting_items) == []
+    complete(ruled.rest, key, "sign_loi", sign_loi_outcome="signed")
+    [item] = eventually(lambda: on_engine(attention.waiting_items))
+    assert (item.start, item.message) == ("fitout", "The condition it runs on isn't met")
+    on_engine(lambda c: attention.start_waiting(c, ruled.main, "fitout", "an admin"))
+    eventually(lambda: open_keys(ruled.rest, key), lambda k: "build" in k)
+    assert sorted(open_keys(ruled.rest, key)) == ["build", "register"]
+    assert on_engine(attention.waiting_items) == []
+
+
+def test_a_stage_whose_trigger_failed_needs_attention_and_starts_by_hand_once(
+    waits: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = begin(waits, waits.old, ("design_task", {}))
+    on_engine = engine_of(waits, key, monkeypatch)
 
     def start(c: Any) -> Any:
         return attention.start_waiting(c, waits.main, "fitout", "an admin")

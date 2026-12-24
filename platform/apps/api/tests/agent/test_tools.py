@@ -2011,6 +2011,24 @@ def test_a_malformed_flow_key_keeps_validate_draft_and_next_steps_answering(
     assert steps["gaps"][0]["severity"] == "error"
 
 
+def test_show_unfilled_shows_what_a_step_still_open_may_fill(held: SimpleNamespace) -> None:
+    """Issue 483: Legal and Finance run at once."""
+    late = {"task_id": "fin_ca_entry", "show": ["loi_file", "dd_notes"], "show_unfilled": []}
+    refused = call(held, "set_show", sent("set_show", late))
+    assert not refused["ok"] and "show_unfilled" in json.dumps(refused)
+    late["show_unfilled"] = ["dd_notes"]
+    assert call(held, "set_show", sent("set_show", late))["ok"]
+    assert task(held.doc, "fin_ca_entry")["show_unfilled"] == ["dd_notes"]
+    # another edit of the step keeps the mark while the field is shown, and drops it with it
+    now = task(held.doc, "fin_ca_entry")
+    args = {**ARGS["update_task"], **{k: now[k] for k in ("name", "performer", "form")}}
+    args |= {"task_id": "fin_ca_entry", "show": now["show"]}
+    assert call(held, "update_task", args)["ok"]
+    assert task(held.doc, "fin_ca_entry")["show_unfilled"] == ["dd_notes"]
+    assert call(held, "update_task", {**args, "show": ["loi_file"]})["ok"]
+    assert "show_unfilled" not in task(held.doc, "fin_ca_entry")
+
+
 def test_update_task_sets_every_value_so_a_form_or_shown_fields_can_be_cleared(
     held: SimpleNamespace,
 ) -> None:
@@ -5424,6 +5442,20 @@ def test_set_after_says_what_each_trigger_needs_and_what_happens_if_it_cant_be(
     none = {"flow": "store_launch", "stage": "extra", "after": []}
     assert call(held, "set_after", sent("set_after", none))["ok"]
     assert stage(held.doc, "extra")["after"] == [] and "if_not_met" not in stage(held.doc, "extra")
+
+
+def test_what_a_reopened_step_does_is_said_on_the_trigger_and_the_approval(
+    held: SimpleNamespace,
+) -> None:
+    """Issue 550: `set_after` takes `if_reopened`; a new chain keeps the approval's."""
+    on = {"stage": "pe_budget", "if_reopened": "pause"}
+    args = {"flow": "store_launch", "stage": "project", "after": [on]}
+    assert call(held, "set_after", sent("set_after", args))["ok"]
+    assert stage(held.doc, "project")["after"] == [on]
+    chain = ARGS["set_approval_chain"]
+    assert call(held, "set_approval_chain", {**chain, "if_reopened": "keep"})["ok"]
+    assert call(held, "set_approval_chain", sent("set_approval_chain", chain))["ok"]
+    assert task(held.doc, chain["task_id"])["approval"]["if_reopened"] == "keep"
 
 
 def test_every_way_through_is_listed_until_a_run_takes_it(

@@ -818,6 +818,25 @@ SOLUTIONS: dict[str, Calls] = {
             },
         ),
     ],
+    # issue 483: Capex budget reads what its trigger filled, and Legal's number when it comes
+    "76-flow-read-the-triggers-values": [
+        (
+            "set_show",
+            {
+                "task_id": "qsr_capex",
+                "show": ["fssai_no", "monthly_rent", "layout_file"],
+                "show_unfilled": ["fssai_no"],
+            },
+        ),
+        (
+            "set_after",
+            {
+                "flow": STORE,
+                "stage": "capex",
+                "after": [{"stage": "store_design", "step": "qsr_layout"}],
+            },
+        ),
+    ],
     # issue 516: a deadline tells two people, then rejects the store
     # issue 547: Launch plan starts after any two of the three
     "77-flow-any-two-of-three": [
@@ -851,6 +870,15 @@ SOLUTIONS: dict[str, Calls] = {
                     },
                 ],
             },
+        ),
+    ],
+    # issue 550: the design reopened pauses Capex budget; Legal's approvals stand
+    "83-flow-if-a-step-is-reopened": [
+        waits(STORE, "capex", "statutory", {"stage": "store_design", "if_reopened": "pause"}),
+        (
+            "set_approval_chain",
+            approve("qsr_licences", by("legal", 2), by("legal", 3), on_reject="reject_case")[1]
+            | {"send_back_to": ["qsr_licences"], "if_reopened": "keep"},
         ),
     ],
     "75-flow-deadline-actions": [

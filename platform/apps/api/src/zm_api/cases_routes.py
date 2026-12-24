@@ -211,7 +211,9 @@ class EventOut(_Model):
     asked (issue 500). `escalated`: whom it went to, by hand or, with nobody in `by`, by its SLA
     (issue 463); null when a field the user may not see names that person."""
     action: (
-        Literal["move", "skip", "reopen", "keep", "filled", "waived", "later_steps", "handover"]
+        Literal[
+            "move", "skip", "reopen", "step", "keep", "filled", "waived", "later_steps", "handover"
+        ]
         | None
     ) = None
     """`repaired`: what was done; `stage` is its target. `settled` (issue 367): the owner's choice
