@@ -406,7 +406,12 @@ def test_a_full_pass_copies_a_row_a_lagging_clock_put_behind_the_watermark(world
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("status", "end_state"),
-    [("rejected:legal", "rejected"), ("closed:legal", "closed"), ("withdrawn", "closed")],
+    [
+        ("rejected:legal", "rejected"),
+        ("closed:legal", "closed"),
+        ("closed", "closed"),  # a person closed it (#526)
+        ("withdrawn", "closed"),
+    ],
 )
 def test_the_copy_says_how_a_case_ended(world: World, status: str, end_state: str) -> None:
     """Issue 552: each ends at an end event, so Operaton calls the process COMPLETED;

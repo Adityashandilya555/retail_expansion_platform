@@ -30,12 +30,13 @@ const task = (over: Partial<TaskItem> = {}): TaskItem => ({
 });
 
 /** Stubs `GET /app/tasks`; returns the query strings it was called with. */
-function tasksApi(answer: (query: URLSearchParams) => Response | Promise<Response>): string[] {
+function tasksApi(answer: (query: URLSearchParams) => Response | Promise<Response>, taken: unknown[] = []): string[] {
   const queries: string[] = [];
   vi.stubGlobal(
     "fetch",
     vi.fn(async (request: Request) => {
       const url = new URL(request.url);
+      if (url.pathname === "/app/tasks/taken") return json(taken); // issue 500
       if (`${request.method} ${url.pathname}` !== "GET /app/tasks") return problem(404);
       queries.push(url.searchParams.toString());
       return answer(url.searchParams);
@@ -300,4 +301,25 @@ test("issue 424: missing details sit beside the steps, marked apart, and open th
   await expectNoAxeViolations();
   await userEvent.setup().click(within(site).getByText("Fire NOC number"));
   expect(screen.getByTestId("location").textContent).toBe("/app/missing-details/md-1");
+});
+
+test("issue 500: steps taken from me are listed under my work with who has them, as text and not as links", async () => {
+  const lost = { task_id: "t9", name: "Vendor visit", item: "Store 2", case_code: "MX-0002", flow: "store_launch", stage: "legal", by_name: "Ravi" };
+  tasksApi(() => json([task()]), [lost, { ...lost, task_id: "t8", item: null, by_name: null }]);
+  draw({ scope: "mine" });
+  const list = await screen.findByRole("list", { name: "Taken by others" });
+  expect(within(list).getAllByRole("listitem").map((i) => i.textContent)).toEqual([
+    "MX-0002 · Vendor visit · Store 2Taken by Ravi",
+    "MX-0002 · Vendor visitTaken by someone else",
+  ]);
+  expect(within(list).queryByRole("link")).toBeNull();
+  expect(within(list).queryByRole("button")).toBeNull();
+  await expectNoAxeViolations(document.body);
+});
+
+test("issue 500: an inbox with nothing taken shows no list", async () => {
+  tasksApi(() => json([task()]), []);
+  draw({ scope: "mine" });
+  await screen.findByRole("table");
+  expect(screen.queryByRole("list", { name: "Taken by others" })).toBeNull();
 });

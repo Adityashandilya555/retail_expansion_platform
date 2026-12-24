@@ -1,7 +1,8 @@
 -- 0059: the case fact says how the case ended (issue 552): `rejected`, `closed` or `completed`. A
 -- case that rejects, closes or withdraws ends at an end event, which Operaton records as COMPLETED,
 -- so 0017 read all of them as `completed`; the main process's `case_status` says which. A withdrawn
--- case reads `closed`, as one ended from outside does. Rows already copied to the platform change
+-- case reads `closed`, as one ended from outside does, and so does one a person closed (a bare
+-- `closed`, 0052). Rows already copied to the platform change
 -- only when their case does. Same name, columns and grants as 0017.
 create or replace function app.wh_v1_cases(since timestamptz)
 returns table (
@@ -28,7 +29,7 @@ begin
       case
         when p.end_time_ is null then null
         when cs.v like 'rejected:%' then 'rejected'
-        when cs.v like 'closed:%' or cs.v = 'withdrawn' then 'closed'
+        when cs.v like 'closed:%' or cs.v in ('closed', 'withdrawn') then 'closed'
         when p.state_ = 'COMPLETED' then 'completed'
         when p.state_ in ('EXTERNALLY_TERMINATED', 'INTERNALLY_TERMINATED') then 'closed'
       end,

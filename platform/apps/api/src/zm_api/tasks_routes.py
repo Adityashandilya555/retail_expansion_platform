@@ -1,14 +1,26 @@
 """`/app/cases` and `/app/tasks` (#26): the HTTP side of `zm_api.tasks`."""
 
+from collections.abc import Mapping
 from datetime import datetime
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
-from fastapi import Header, Response
-from pydantic import BaseModel, ConfigDict, Field
+from fastapi import Header, Query, Response
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from zm_api import approvals, delegation, preview, reassign, releases, tasks
-from zm_api import scope as case_scope
+from zm_api import (
+    approvals,
+    corrections,
+    delegation,
+    preview,
+    reassign,
+    returned,
+    step_drafts,
+    taken,
+    tasks,
+    uniques,
+)
+from zm_api import missing_details as missing
 from zm_api.context import ClientCtx, Preview, UserId, Viewer, client_router
 from zm_api.errors import BadRequest
 
@@ -103,11 +115,24 @@ class ApprovalOut(_Model):
     send_back_targets: list[SendBackTargetOut]
 
 
+class ClashOut(_Model):
+    """A unique value of this case (issue 481) another case held first, on a rule that warns."""
+
+    label: str
+    """The rule's name, e.g. "CA code"."""
+    message: str
+    """Names the other case only when the user may see it."""
+    accepted_by: str | None = None
+    accepted_reason: str | None = None
+    accepted_at: datetime | None = None
+    """Null: whoever approves this step must accept it, with a reason."""
+
+
 class TaskDetail(_Model):
     task: TaskItem
     case: CaseOut
     editable: bool
-    """False when the user may only read the task (level 2+ in its department)."""
+    """False when the user may only read the task: someone else's the flow's policy shows them."""
     read_only_reason: str | None = None
     """Why a step the user is a candidate for is read-only to them: separation of duties."""
     form: FormOut
@@ -123,12 +148,23 @@ class TaskDetail(_Model):
     339. A field without one is left out."""
     prefill: dict[str, Any] = {}
     """Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
-    rows the case recorded for that field, when the user may see it."""
+    rows the case recorded for that field, when the user may see it. Over them, on a step that came
+    back, its earlier answers (issue 474), and over those the ones saved since."""
     approval: ApprovalOut | None = None
     """Only on an approval step (#52)."""
+    clashes: list[ClashOut] = []
+    """On an approval step only: approving needs `clash_reason` while one isn't accepted."""
     delegation: "DelegationOut | None" = None
     """The colleague asked about this step and their answers, for whoever asked or was asked
     (S3-34); the form is prefilled from the answers."""
+    draft: "StepDraftOut | None" = None
+    """The answers saved for this step so far (issue 478), when the user may know of them; the form
+    is prefilled from them."""
+    earlier: "EarlierOut | None" = None
+    """On a step that came back (issue 474): the submission its form opens with. On an approval
+    step: what was submitted the round before, to compare."""
+    returned: "ReturnedOut | None" = None
+    """Who sent the step back (issue 474), when it was a person."""
     saving: bool = False
     """True while an earlier step's details are still being saved (issue 446): the step waits for
     them (`editable` is false and `read_only_reason` says so), instead of a form missing them."""
@@ -142,13 +178,95 @@ class SubmitIn(_Model):
     reason: str | None = None
     """A rejection's reason id, when the approval lists reasons (#52): required then, and only
     with `reject`."""
+    clash_reason: Annotated[
+        str | None, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)
+    ] = None
+    """Why another case may hold the same value too (issue 481): to approve a case with a clash."""
+    draft_version: int | None = None
+    """The version of the step's draft the form shows, 0 without one (issue 478): 409
+    `draft_changed` when newer answers were saved since. Left out: not compared."""
 
 
 class DelegationOut(_Model):
     by_name: str
     """The colleague asked."""
     values: dict[str, Any] | None
+    """What they filled in; null until they answer."""
     resolved_at: datetime | None
+    fields: list[str] | None = None
+    """The fields they were asked for (issue 554); null: any."""
+    kind: str = "ask"
+    """`away`: a cover, who does the whole step, its decision too; else asked to help."""
+    filled: list[str] = []
+    """The labels of what they filled in."""
+    missing: list[str] = []
+    """Once they answered: the labels of the fields the step still needs before its submit."""
+
+
+class EarlierOut(_Model):
+    by_name: str
+    """Who submitted it."""
+    at: datetime
+    latest: bool = False
+    """The form opens with the case's latest values instead (`on_return`)."""
+    form: FormOut | None = None
+    """Only on an approval step: the approved step's form as this user sees it, to draw `values`
+    read-only."""
+    values: dict[str, Any] = {}
+    """Only with `form`: people by name, without what is hidden from this user."""
+
+
+class ReturnedOut(_Model):
+    by_name: str
+    at: datetime
+    comment: str | None
+    """What they wrote, as the case's history shows it."""
+
+
+class SavedFieldOut(_Model):
+    by: UUID
+    by_name: str
+    at: datetime
+
+
+class DraftFileOut(_Model):
+    id: UUID
+    """For `GET /app/files/{id}/download`."""
+    field: str
+    name: str
+    uploaded_by_name: str
+
+
+class StepDraftOut(_Model):
+    version: int
+    """Send it with the next save; another save in between makes that one 409."""
+    visible: bool
+    """False: answers are saved, and taking the step shows them."""
+    saved_at: datetime | None
+    saved_by_name: str | None
+    fields: dict[str, SavedFieldOut]
+    """Who saved each field last, and when."""
+    files: list[DraftFileOut]
+    """The draft's uploads nobody has submitted yet."""
+
+
+class StepDraftIn(_Model):
+    values: dict[str, Any]
+    """The fields that changed since the last save; null clears one. A field left out keeps what was
+    saved."""
+    version: int = Field(ge=0)
+    """The draft's version this save is based on; 0 when nothing was saved yet."""
+
+
+def _draft_out(found: step_drafts.Shown) -> StepDraftOut:
+    return StepDraftOut(
+        version=found.version,
+        visible=found.visible,
+        saved_at=found.saved_at,
+        saved_by_name=found.saved_by_name,
+        fields={k: SavedFieldOut(**f.__dict__) for k, f in (found.fields or {}).items()},
+        files=[DraftFileOut(**f.__dict__) for f in found.files],
+    )
 
 
 class SubmitOut(_Model):
@@ -173,10 +291,14 @@ class PersonOut(_Model):
 
 class PeopleOut(_Model):
     department: str | None
-    """The name of the department whose active members may be picked; null when anyone active
-    may. With `people` empty, nobody there can be picked yet."""
+    """Whose active members may be picked, by name: a department, or each department and role
+    the field lists ("Design or CFO"); null when anyone active may, or by region alone. With
+    `people` empty, nobody there can be picked yet."""
     people: list[PersonOut]
     """By name."""
+    waits_for: str | None = None
+    """The label of the field that says the case's region, while it is empty and the list needs
+    it: people limited to the case's region are left out until it is filled."""
 
 
 def _task(item: tasks.TaskItem) -> TaskItem:
@@ -214,35 +336,39 @@ async def list_tasks(
     flow: str | None = None,
     case: str | None = None,
 ) -> list[TaskItem]:
-    """`mine`: the user's tasks and their groups' unclaimed ones. `team` (level 2+): every task
-    of their departments. `flow` and `case` (a case code) narrow the list. Under a preview token
-    (#42): the draft's tasks for the role, on made-up cases."""
+    """`mine`: the user's tasks and their groups' unclaimed ones. `team`: the others' steps each
+    flow's policy lets them see on the cases they see, by default every task of the departments
+    they are level 2 or above in; 403 for someone no policy names. `flow` and `case` (a
+    case code) narrow the list. Under a preview token (#42): the draft's tasks for the role, on
+    made-up cases."""
     if isinstance(uid, Preview):
         view = await preview.open_view(ctx, uid)
         return [_task(t) for t in preview.list_tasks(view, scope, flow, case)]
-    found = await tasks.list_tasks(ctx, uid, scope, flow, case)
-    if scope == "team":  # only what opening it would show (#56): its case in their scope
-        async with ctx.db.connect() as conn:
-            me = await tasks.person(conn, uid)
-            who = await case_scope.viewer(conn, uid, me.levels, ())
-            active = await releases.active_release(conn)
-        if who.scope != "all":
-            inbox = {t.case_code for t in await tasks.list_tasks(ctx, uid, "mine", flow, case)}
-            # a team task's stage is open, so its department counts as reached: kept where their
-            # level there reaches department-wide (a mixed-level lead: Ops L2 `department` but
-            # Legal L2 `own` sees Ops' team tasks, and only their own cases' in Legal)
-            departments = {
-                st["key"]: st["department"]
-                for fl in (tasks.flat_flows(active.workflow) if active else [])
-                for st in fl["stages"]
-            }
-            found = [
-                t
-                for t in found
-                if t.case_code in who.own | inbox
-                or departments.get(t.stage or "") in who.departments
-            ]
-    return [_task(t) for t in found]
+    return [_task(t) for t in await tasks.list_tasks(ctx, uid, scope, flow, case)]
+
+
+class TakenOut(_Model):
+    task_id: str
+    name: str
+    item: str | None
+    """The item it is for inside a for-each block; null outside one."""
+    case_code: str
+    flow: str
+    stage: str | None
+    by_name: str | None
+    """Who has it; null when the user may not see who."""
+
+
+@routes.get("/tasks/taken")
+async def taken_steps(ctx: ClientCtx, uid: Viewer, case: str | None = None) -> list[TakenOut]:
+    """Open steps someone else has now, as "Taken by <name>" (issue 500): those the user held
+    before and, with `case` (a case code they see), those offered to them. A status only, as the
+    flow's `taken_visible_to` allows: it opens nothing the user couldn't open."""
+    if isinstance(uid, Preview):
+        found = preview.taken_steps(await preview.open_view(ctx, uid), case)
+    else:
+        found = await taken.find(ctx, uid, case)
+    return [TakenOut(**t.__dict__) for t in found]
 
 
 @routes.get("/tasks/{task_id}")
@@ -255,6 +381,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         view = await tasks.open_task(ctx, uid, task_id)  # 404 outside the user's scope (#56)
     # issue 446: an earlier step's values aren't written yet: the step waits for them
     saving = made_up is None and view.editable and await tasks.unsaved(ctx, view.case.id, task_id)
+    editable = view.editable and not saving
     # the task's release's rules and the active one's (#56), read once with the task
     hidden = (
         view.hidden
@@ -280,12 +407,20 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     if seeds and made_up is None:
         found = await tasks.shown_values(ctx, view.case.id, sorted(set(seeds.values())), defs)
         prefill = {k: found[src] for k, src in seeds.items() if isinstance(found.get(src), list)}
-    asked = None
+    asked = draft = None
+    came = returned.Returned()
     if made_up is None:
+        came = await returned.for_view(ctx, uid, view)
+        prefill |= came.answers
         asked = await delegation.for_task(ctx, uid, view.task["id"])
         if asked is not None and asked.values:
             props = view.form["schema"].get("properties", {})
             prefill |= {k: v for k, v in asked.values.items() if k in props and k not in hidden}
+        draft = await step_drafts.for_view(ctx, uid, view)
+        if draft is not None:  # issue 478: over both, a cleared field stays cleared
+            prefill = {k: v for k, v in (prefill | draft.values).items() if v is not None}
+        if not view.editable or (draft is not None and not draft.visible):  # read-only: by name
+            prefill = await returned.named(ctx, view, prefill)
     # the form key is the step id (`zm:<id>`; preview tasks carry only that)
     step = approvals.step_of(view.release.workflow, view.form_key)
     approval = None
@@ -309,20 +444,48 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
             reasons=[ReasonOut(**r) for r in step.reasons],
             send_back_targets=[SendBackTargetOut(**t) for t in step.targets()],
         )
+    clashes = []
+    if step is not None and made_up is None and view.unique and isinstance(uid, UUID):
+        clashes = [
+            ClashOut(
+                label=c.label,
+                message=c.message,
+                accepted_by=c.accepted_by,
+                accepted_reason=c.accepted_reason,
+                accepted_at=c.accepted_at,
+            )
+            for c in await uniques.clashes_for(ctx, uid, view.unique, view.case.id)
+        ]
     return TaskDetail(
         task=_task(view.item),
         case=CaseOut(**view.case.__dict__),
-        editable=view.editable and not saving,
+        editable=editable,
         read_only_reason=tasks.UNSAVED if saving else view.read_only_reason,
-        form=FormOut(**view.form),
+        form=FormOut(**(uniques.marked(view.form, view.unique) if editable else view.form)),
         show=show,
         show_labels=tasks.field_labels(view.release.workflow, fields),
         show_types=tasks.field_types(view.release.workflow, fields),
         show_units=tasks.field_units(view.release.workflow, fields),
         prefill=prefill,
         approval=approval,
-        delegation=DelegationOut(**asked.__dict__) if asked is not None else None,
+        clashes=clashes,
+        delegation=_delegation_out(asked, view, prefill) if asked is not None else None,
+        draft=_draft_out(draft) if draft is not None else None,
+        earlier=EarlierOut(**came.earlier.__dict__) if came.earlier else None,
+        returned=ReturnedOut(**came.by.__dict__) if came.by else None,
         saving=saving,
+    )
+
+
+def _delegation_out(
+    asked: delegation.Delegation, view: tasks.TaskView, prefill: Mapping[str, Any]
+) -> DelegationOut:
+    props = view.form["schema"].get("properties", {})
+    done = asked.resolved_at is not None and asked.values is not None
+    return DelegationOut(
+        **asked.__dict__,
+        filled=[p.get("title") or k for k, p in props.items() if k in (asked.values or {})],
+        missing=tasks.still_missing(view.form, prefill) if done else [],
     )
 
 
@@ -333,22 +496,44 @@ async def people_to_pick(
     uid: UserId,
     task_id: str | None = None,
     flow: str | None = None,
+    missing_details: UUID | None = None,
+    case_code: str | None = None,
+    typed: Annotated[list[str] | None, Query()] = None,
 ) -> PeopleOut:
     """Who may be picked for a `user` field, by name: on an open task the user may submit
-    (`task_id`, by the task's own release) or on the start form of a flow they may start
-    (`flow`); send exactly one. The active members of the department of the earliest stage, in
-    the flow's order, that holds a step the field assigns, or anyone active when it assigns none.
+    (`task_id`, by the task's own release), on the start form of a flow they may start (`flow`),
+    in a request for missing details asked of them (`missing_details`), or as a correction of a
+    case's value they may correct (`case_code`); send exactly one. Those the field's `pick_from`
+    names; without one the active members of the department of the earliest stage, in the flow's
+    order, that holds a step the field assigns, or anyone active when it assigns none.
+    `typed` (`<field>:<value>`, repeated) is what the form holds now of the fields that say the
+    case's region: a region field's option (empty when cleared), or a lookup's pick.
     Any other task, flow or field: 404."""
-    if task_id is not None and flow is None:
-        found = await tasks.people_for_task(ctx, uid, task_id, field)
-    elif flow is not None and task_id is None:
-        found = await tasks.people_for_start(ctx, uid, flow, field)
+    if [task_id, flow, missing_details, case_code].count(None) != 3:
+        raise BadRequest("Send exactly one of task_id, flow, missing_details and case_code")
+    now = {k: v for k, _, v in (x.partition(":") for x in typed or [])}
+    if task_id is not None:
+        found = await tasks.people_for_task(ctx, uid, task_id, field, now)
+    elif flow is not None:
+        found = await tasks.people_for_start(ctx, uid, flow, field, now)
+    elif missing_details is not None:
+        found = await missing.people(ctx, uid, missing_details, field, now)
     else:
-        raise BadRequest("Send exactly one of task_id or flow")
+        found = await corrections.people(ctx, uid, str(case_code), field)
     return PeopleOut(
         department=found.department,
         people=[PersonOut(id=UUID(p.id), name=p.name, email=p.email) for p in found.people],
+        waits_for=found.waits_for,
     )
+
+
+@routes.patch("/tasks/{task_id}/draft")
+async def save_draft(task_id: str, body: StepDraftIn, ctx: ClientCtx, uid: UserId) -> StepDraftOut:
+    """Save the answers of the step I hold, as far as they go: they stay with the step whoever
+    holds it next, and count for nothing until it is submitted. Only the changed fields, with the
+    `version` last read: 409 `draft_changed` when someone saved in between (read the task again),
+    409 while nobody or someone else holds the step."""
+    return _draft_out(await step_drafts.save(ctx, uid, task_id, body.values, body.version))
 
 
 @routes.post("/tasks/{task_id}/submit")
@@ -385,7 +570,9 @@ async def submit_task(
         outcome=body.outcome,
         comment=body.comment,
         reason=body.reason,
+        clash_reason=body.clash_reason,
         idempotency_key=idempotency_key,
+        draft_version=body.draft_version,
     )
     taken = sub.status == "completed"
     if taken:
@@ -406,6 +593,19 @@ class ReassignIn(_Model):
     """Send the step back to its group (not for a step assigned from a person field)."""
     reason: str | None = None
     """Required unless the flow's policy says otherwise."""
+    task_ids: list[str] | None = Field(default=None, max_length=49)
+    """Other open steps to move with this one, of this case or another (issue 499). Without it
+    only this step moves."""
+    later_steps: bool | None = None
+    """Also change the person field the steps are assigned from, so the later steps it assigns go
+    to them too. Off, the field stays as it is."""
+
+
+class NotMovedOut(_Model):
+    task_id: str
+    name: str
+    case_code: str
+    reason: str
 
 
 class ReassignOut(_Model):
@@ -413,14 +613,17 @@ class ReassignOut(_Model):
     assignee: UUID | None
     """Null: it went back to its group."""
     assignee_name: str | None
+    moved: list[str]
+    """Every step that moved, this one first."""
+    not_moved: list[NotMovedOut]
+    """Steps of other cases that failed after this one had moved, and why."""
 
 
 class CandidatesOut(PeopleOut):
     holder_name: str | None
     """Who holds the step now, whatever their status; null if nobody does."""
     moves_field: bool
-    """True: the field changes for the whole case, so its later steps (and the holder's other
-    open ones) follow. False: only this step moves."""
+    """True: I may also change who gets the later steps from its person field (`later_steps`)."""
     reason_required: bool = True
     """The flow's policy asks for a reason."""
     has_group: bool = False
@@ -442,22 +645,35 @@ async def reassign_candidates(task_id: str, ctx: ClientCtx, uid: UserId) -> Cand
         moves_field=found.moves_field,
         reason_required=found.reason_required,
         has_group=found.has_group,
+        waits_for=found.pickable.waits_for,
     )
 
 
 @routes.post("/tasks/{task_id}/assignee")
 async def reassign_task(task_id: str, body: ReassignIn, ctx: ClientCtx, uid: UserId) -> ReassignOut:
     """Hand an open step to someone else, or back to its group (`to_group`): it leaves the
-    current person's inbox and the case's activity records who did it and why. A step assigned
-    from a person field also changes the field (so the later steps it assigns follow). Someone
-    who couldn't do it is 422; access as for the candidates."""
+    current person's inbox and the case's activity records who did it and why. Only this step
+    moves, and the steps in `task_ids`; `later_steps` also changes the person field it comes from.
+    Someone who couldn't do it is 422; access as for the candidates. Each step is checked on its
+    own before any moves: if one of several can't, nothing moves and the 422 names it (one I can't
+    see is a 404 that names none). Cases then move one by one; `not_moved` lists what a later one
+    left behind."""
     done = await reassign.reassign(
-        ctx, uid, task_id, body.user_id, to_group=bool(body.to_group), reason=body.reason
+        ctx,
+        uid,
+        task_id,
+        body.user_id,
+        to_group=bool(body.to_group),
+        reason=body.reason,
+        others=body.task_ids or [],
+        later_steps=bool(body.later_steps),
     )
     return ReassignOut(
         task_id=done.task_id,
         assignee=UUID(done.assignee) if done.assignee else None,
         assignee_name=done.assignee_name,
+        moved=done.moved,
+        not_moved=[NotMovedOut(**n.__dict__) for n in done.not_moved],
     )
 
 
@@ -500,13 +716,15 @@ async def unclaim_task(task_id: str, ctx: ClientCtx, uid: UserId) -> HeldOut:
 class DelegateIn(_Model):
     to: UUID
     reason: str | None = None
+    fields: list[str] | None = None
+    """The form's fields I need from them (issue 554); none: any."""
 
 
 @routes.post("/tasks/{task_id}/delegate")
 async def delegate_task(task_id: str, body: DelegateIn, ctx: ClientCtx, uid: UserId) -> HeldOut:
     """Ask a colleague to help with the step I hold: they get the task, I stay its owner and
     submit it after their answer."""
-    done = await delegation.delegate(ctx, uid, task_id, body.to, body.reason)
+    done = await delegation.delegate(ctx, uid, task_id, body.to, body.reason, body.fields or ())
     return HeldOut(
         task_id=done.task_id, assignee=UUID(done.assignee), assignee_name=done.assignee_name
     )
@@ -523,13 +741,15 @@ async def colleagues(task_id: str, ctx: ClientCtx, uid: UserId) -> list[PersonOu
 class TeamTaskOut(TaskItem):
     age_hours: int
     """How long the step has been open."""
+    can_take: bool = False
+    """Nobody holds it and the flow's policy lets me take it (issue 501)."""
 
 
 @routes.get("/team/tasks")
 async def team_tasks(ctx: ClientCtx, uid: UserId) -> list[TeamTaskOut]:
-    """The open steps of the departments where I am above level 1 and may reassign, with their
-    holder, age and stage."""
+    """Exactly the open steps the flows' policies let me reassign, on the cases I see, with their
+    holder, age and stage; 403 for someone below level 2 whom no policy names (issue 501)."""
     return [
-        TeamTaskOut(**t.item.__dict__, age_hours=t.age_hours)
+        TeamTaskOut(**t.item.__dict__, age_hours=t.age_hours, can_take=t.can_take)
         for t in await delegation.team_tasks(ctx, uid)
     ]

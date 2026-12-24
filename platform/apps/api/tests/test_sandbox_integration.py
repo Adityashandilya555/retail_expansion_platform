@@ -380,17 +380,7 @@ def walk(draft: dict[str, Any], *moves: dict[str, Any]) -> tuple[sandbox.Trace, 
             await engine.aclose()
 
     trace = asyncio.run(run())
-    proved = paths.taken(
-        draft,
-        paths.Run(
-            flow="store_launch",
-            activities=trace.activities,
-            outcomes=[(s.task, s.outcome) for s in trace.steps],
-            case_status=trace.case_status,
-            ended=trace.ended,
-            broadcasts=trace.broadcasts,
-        ),
-    )
+    proved = paths.taken(draft, sandbox.run_of("store_launch", trace))
     assert deployments_left() == []
     return trace, proved
 

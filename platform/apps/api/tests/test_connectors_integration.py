@@ -17,12 +17,13 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
+from zm_api import outbound
 from zm_api.context import PlatformRegistry, Resolver
 from zm_api.main import create_app
 from zm_api.publish import publish
 from zm_api.releases import cache_clear
 from zm_api.users import seed_users
-from zm_worker import connectors, external_tasks
+from zm_worker import external_tasks
 from zm_worker.provision.supabase import ensure_bucket
 
 from .conftest import bearer, eventually, token, with_flow_pages
@@ -61,6 +62,7 @@ WORKFLOW: dict[str, Any] = {
             "case_label": "Vendor",
             "case_code": {"pattern": "V-{seq:4}"},
             "start": {"performers": [ANY], "form": "start"},
+            "controls": {"archive": {"open": True}},
             "stages": [
                 {
                     "key": "setup",
@@ -129,7 +131,7 @@ def env(monkeypatch: pytest.MonkeyPatch) -> None:
         assert host == "erp.example.com"
         return IP
 
-    monkeypatch.setattr(connectors, "address_of", public)
+    monkeypatch.setattr(outbound, "address_of", public)
 
 
 @pytest.fixture(scope="module")
@@ -296,6 +298,40 @@ def test_a_refusal_goes_to_a_person_and_the_next_answer_is_saved(
         ("Create vendor", "done"),
         ("Write the letter", "done"),
     ]
+
+
+def test_an_answer_that_comes_once_the_case_is_archived_waits_for_the_restore(
+    world: World, erp: respx.Router
+) -> None:
+    """Issue 555: nothing of an archived case changes, and the step runs again after it."""
+    code = start(world, "Jasmine")
+
+    def control(kind: str) -> None:
+        body = {"reason": "Not now"}
+        at = f"/app/cases/{code}/{kind}"
+        done = world.http.post(at, json=body, headers=world.auth("legal1"))
+        assert done.status_code == 200, done.text
+
+    def answer(_: httpx.Request) -> httpx.Response:
+        control("archive")
+        return httpx.Response(200, json={"vendor": {"code": "V-1"}})
+
+    vendors = erp.post(ERP)
+    vendors.side_effect = answer
+    world.do("legal1", "gst", code, values={"gstin": "27AAPFU0939F1ZV"})
+    until(world, "away")
+    assert saved(code) == [] and work(world) == Counter()
+
+    control("restore")
+    with engine_client() as op:
+        (task,) = op.get("external-task", params={"topicName": "zm.http_post"}).json()
+        assert task["retries"] is None  # as if it had never been tried
+        op.post(f"external-task/{task['id']}/unlock").raise_for_status()  # its 5 minutes are over
+    vendors.side_effect = None
+    vendors.respond(200, json={"vendor": {"code": "V-2"}})
+    until(world, "ran")
+    assert [s[2] for s in saved(code)] == ["done"]
+    until(world, "ran")  # the letter
 
 
 def test_an_outage_needs_attention_and_a_person_can_do_the_step(

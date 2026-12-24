@@ -88,7 +88,9 @@ function Workflow() {
 
 /** The fixture API; a submitted DD checklist leaves MX-0001's tasks and joins its history. */
 function demoApi() {
-  let mx1 = sampleCase();
+  // a Finance step beside it, which Legal can only read (issue 463)
+  const finance = { state: "taken" as const, departments: [{ key: "finance", name: "Finance" }], user_id: "u-f1", name: "Finance Executive" };
+  let mx1 = sampleCase({ open_steps: [{ name: "Pay the deposit", holder: finance, own_department: false, due: "2026-10-30T12:30:00Z", due_hidden: false }] });
   const others = Object.fromEntries(
     sampleCases.slice(1).map((c) => [`GET /app/cases/${c.code}`, () => sampleCase({ ...c, tasks: [], history: [] })]),
   );

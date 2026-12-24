@@ -188,7 +188,7 @@ test("Edit with assistant opens the client's Configure tab with the request in t
       }),
     [`GET /owner/clients/${PILOT}/draft`]: () => json({ workflow: { schema_version: 1, apps: { theme: "quartz" } }, template_key: "matrix-retail", base_version: 1, updated_at: AT, updated_by: null }),
     [`GET /owner/clients/${PILOT}/draft/validate`]: () => json([]),
-    [`GET /owner/clients/${PILOT}/draft/diff`]: () => json({ stages: NONE, tasks: NONE, fields: NONE, rules: NONE, brief: NONE, blocks: [], theme: null, accent: null }),
+    [`GET /owner/clients/${PILOT}/draft/diff`]: () => json({ groups: [], stages: NONE, tasks: NONE, fields: NONE, rules: NONE, brief: NONE, blocks: [], theme: null, accent: null }),
     [`GET /owner/clients/${PILOT}/draft/changes`]: () => json([]),
     [`GET /owner/clients/${PILOT}/agent/conversations`]: () => json([]),
   });

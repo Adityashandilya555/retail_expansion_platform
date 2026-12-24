@@ -7,7 +7,7 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "sections": { "type": "array", "items": { "type": "string" } }
+      "sections": { "type": "array", "items": { "type": "string", "x-zm-holds": "start_section", "x-zm-or": ["_other"] } }
     }
   }
 }

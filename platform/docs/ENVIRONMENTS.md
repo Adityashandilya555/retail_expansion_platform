@@ -24,16 +24,32 @@ Production runs on subdomains of `retailexpansion.in` (#182), so the client app,
 - Vercel (`zm-web`, `zm-console`): `VITE_API_BASE_URL=https://api.retailexpansion.in`, `VITE_WEB_URL=https://platform.retailexpansion.in`.
 - Railway `api`: `CORS_ALLOWED_ORIGINS=https://platform.retailexpansion.in,https://console.retailexpansion.in`, `CLIENT_APP_BASE_URL=https://platform.retailexpansion.in` (invite links, reminder emails), `CONSOLE_BASE_URL=https://console.retailexpansion.in` (`/mcp`'s `preview_link`).
 
+## The sandbox engine
+Railway `sandbox-operaton` (#531) is the engine drafts are proved on (`check_publish`, `simulate_case`, `test_rule_table`, and Publish's own check). One per environment:
+- **Same image as the clients' engines** (`OPERATON_IMAGE`; upgrade it first), private network only, no domain, no volume. Its database is in memory (H2), so a restart empties it; it never holds client data.
+- **Its name isn't `operaton-<slug>`**, so no client's engine can be mistaken for it.
+- **Its variables** are `operaton-sandbox`'s in `docker-compose.yml`, plus `PORT=8080` and a generated `ZM_ADMIN_USER_PASSWORD`.
+- **Railway `api`:** `SANDBOX_OPERATON_URL=http://sandbox-operaton.railway.internal:8080/engine-rest`; `SANDBOX_OPERATON_USER` and `SANDBOX_OPERATON_PASSWORD` are references to the service's `ZM_ADMIN_USER_ID` and `ZM_ADMIN_USER_PASSWORD`.
+
 ## Rules
 - **Nothing is shared between test and production:** not `JWT_SECRET`, not `SECRETS_ENCRYPTION_KEY`, and not a Supabase project. A token from one is refused by the other (401). A sealed secret from one can't be opened by the other.
 - **Same names, different values:** the variables are the same in both Railway environments. In `.railway/railway.ts` they are `preserve()`, so each environment keeps its own values.
 - **Branch tracking comes from the file:** `.railway/railway.ts` sets each environment's branch (`ctx.isEnvironment("production") ? "release" : "main"`; it compares the environment **name**, case-sensitive). Apply it once per environment, **from the branch that environment tracks**:
   - production: only from a clean checkout of `origin/release`. Applying from `main` would push unpromoted config, such as `OPERATON_IMAGE`, `preDeploy` or watch patterns;
   - test: from `main`.
+- **Only what passed CI deploys (#560).** Railway's `api` and `worker` wait for the GitHub Actions runs of the commit on `main`. A failed run keeps the running version, and so does one still going after two hours. `railway.ts` sets it for a service that tracks `main`. While production still tracks `main`, turn it on by hand: Railway → `zm-platform` → `production` → `api`, then `worker` → Settings → Source → **Wait for CI**. Don't run `config apply` on production for it before `release` exists. `release` doesn't wait: no workflow runs on a push there, and the promotion PR has tested the commit.
+- **Starter templates deploy with the code (#560).** The api's pre-deploy runs `zm-api templates sync` last, once the migrations and `compat-live` have passed, so a new client starts from the current ones and a build those refuse changes none. A build that passes them and then fails its health check does leave its templates behind: until the next deploy, the running version offers them. A template folder that is removed or renamed keeps its old row, which is still offered: delete it by hand (`delete from platform.templates where key = '<old key>' and origin = 'disk'`). Nobody runs the sync by hand, except once for a new environment (below). Railway reads the pre-deploy commands from `railway.ts` only at `config apply`. While production still tracks `main`, add the step by hand, which leaves its source branch alone: Railway → `zm-platform` → `production` → `api` → Settings → Deploy → Pre-deploy Command → add a step **after** `python -m zm_worker compat-live`: `python -m zm_api.cli templates sync`. Leave the other steps as they are, check that the staged change lists only this one, and deploy it. The first `config apply` from `release` then finds the same commands.
 - **Promotion needs a second person.** `release` requires 1 approving review, and GitHub doesn't count a PR author's own approval. Nobody can bypass it, not even the repo admin. So every promotion and hotfix needs another collaborator's review. That's intended: it's the "checked on test by someone else" step.
 - **Each worker provisions only its own environment:** Railway provides `RAILWAY_ENVIRONMENT_ID`, and the worker looks a client's engine up in its own environment only. A test client's `operaton-<slug>` is created only in `test`.
 - **A client slug belongs to one environment.** Railway services belong to the project, and only their instances are per environment. So a slug already used in the other environment stops provisioning with a "needs human" message instead of sharing the service. Rehearse demos on test under their own slugs, and don't give production clients slugs starting with `test-`: production's `zm-` + `test-x` is the same Supabase name as test's `zm-test-` + `x`.
 - **Demo rehearsals run on test first** (S1-16, S2-20).
+
+## Email
+The worker sends invites, notices and e-mail steps through Resend. Until this is done, the console says "Email isn't set up" on every client page (#472). HUMAN, once per environment:
+1. resend.com → Domains → Add Domain: the domain that sends, e.g. `mail.retailexpansion.in`. Add the DNS records it lists at the DNS host, then Verify.
+2. resend.com → API Keys → Create API Key: permission "Sending access", limited to that domain.
+3. Railway → `zm-platform` → the environment → `worker` → Variables: set `RESEND_API_KEY` to the key and `EMAIL_FROM` to e.g. `Z-Matrix <noreply@mail.retailexpansion.in>`, then deploy. `CLIENT_APP_BASE_URL` must be set there too.
+4. The notice goes away within a pass or two of the worker (a minute each). What was waiting on live clients is sent then, so read "Unsent mail" first. Check with a real address: invite someone to a live client. A client in rehearsal never emails anyone.
 
 ## Promotion: test → production
 1. Merge to `main` as usual. Test redeploys: Railway `api`/`worker` for their watch paths, and the Vercel Preview of `main`.

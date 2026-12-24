@@ -68,12 +68,13 @@ test("S3-12: a reassignment reads from and to whom, or only that it moved when t
           events: [
             { ...moved, from_name: "Asha Rao", to_name: "Ravi Kumar" },
             { ...moved, at: "2026-10-22T09:00:00Z", from_name: null, to_name: null },
+            { ...moved, at: "2026-10-23T09:00:00Z", from_name: "Ravi Kumar", to_name: "Asha Rao", action: "later_steps" as const, reason: "back" }, // issue 499
           ],
         }),
     },
   });
   const found = await items();
-  expect(titles(found)).toEqual(["Site recce reassigned from Asha Rao to Ravi Kumar", "Site recce reassigned"]);
+  expect(titles(found)).toEqual(["Site recce reassigned from Asha Rao to Ravi Kumar", "Site recce reassigned", "Site recce reassigned from Ravi Kumar to Asha Rao, later steps too: back"]);
   expect(found[0]?.textContent).toContain("Design Lead");
 });
 
@@ -206,6 +207,40 @@ test("issue 248: an escalation names its step, target, actor and reason; a broad
   ]);
 });
 
+test("issue 500: a question to a colleague says who was asked and whose was answered; the line under it, by whom and when", async () => {
+  const step = { stage: "legal", task: "legal_dd_checklist", task_name: "Fill DD checklist" };
+  const asked = sampleCase({
+    events: [
+      { kind: "help_asked", at: "2026-10-19T09:00:00Z", ...step, by: "u-a", by_name: "Asha", to_name: "Bina" },
+      { kind: "help_answered", at: "2026-10-19T10:00:00Z", ...step, by: "u-b", by_name: "Bina", to_name: "Asha" },
+      // the asker is a hidden person field's value
+      { kind: "help_answered", at: "2026-10-19T11:00:00Z", ...step, by: "u-b", by_name: "Bina", to_name: null },
+    ],
+  });
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => asked } });
+  const lines = await items();
+  expect(titles(lines)).toEqual([
+    "Fill DD checklist: Bina asked to help",
+    "Fill DD checklist: Asha's question answered",
+    "Fill DD checklist: question answered",
+  ]);
+  expect(lines[0]?.textContent).toContain("Asha · ");
+  expect(lines[1]?.textContent).toContain("Bina · ");
+});
+
+test("issue 463: an automatic escalation says to whom, unless the viewer may not know", async () => {
+  const late = { kind: "escalated" as const, at: "2026-10-19T21:30:00Z", stage: "legal", task: "legal_dd_checklist", task_name: "Fill DD checklist" };
+  const events = [{ ...late, to_name: "Legal · L2" }, { ...late, to_name: "Legal · L3", action: "handover" as const }, late];
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => sampleCase({ events }) } });
+  const found = await items();
+  expect(titles(found)).toEqual([
+    "Fill DD checklist escalated automatically to Legal · L2",
+    "Fill DD checklist handed over automatically to Legal · L3",
+    "Fill DD checklist escalated automatically",
+  ]);
+  expect(found[0]?.querySelector("time")?.dateTime).toBe(late.at);
+});
+
 test("issue 367 review: a move's settled decisions read as kept, or as the stage reopened and how it went", async () => {
   const settled = { kind: "settled" as const, by: "o-1", by_name: "Owner", label: "v3", stage: "legal" };
   drawPage(activityPage, {
@@ -247,4 +282,37 @@ test("issue 424: missing details read as filled in, or as waived by whom and why
     },
   });
   expect(titles(await items())).toEqual(["Missing details filled in: Fire NOC number", "Trade licence number waived by Asha: Not needed in this state"]);
+});
+
+test("issue 526: a close says why, and a move to another flow where from and to", async () => {
+  const ended = sampleCase({
+    events: [
+      { kind: "flow_changed", at: "2026-10-18T09:00:00Z", by: "o", by_name: "Owner", reason: "Old to Launch, Legal: one process now" },
+      { kind: "closed", at: "2026-10-19T09:00:00Z", by: "o", by_name: "Owner", reason: "Landlord backed out" },
+    ],
+  });
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => ended } });
+  expect(titles(await items())).toEqual(["Moved from Old to Launch, Legal: one process now", "Closed: Landlord backed out"]);
+});
+
+test("issue 555: archived and restored, with the reason", async () => {
+  const back = sampleCase({
+    events: [
+      { kind: "archived", at: "2026-10-18T09:00:00Z", by: "o", by_name: "Boss", reason: "Opened twice" },
+      { kind: "restored", at: "2026-10-19T09:00:00Z", by: "o", by_name: "Boss", reason: null },
+    ],
+  });
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => back } });
+  expect(titles(await items())).toEqual(["Archived: Opened twice", "Restored"]);
+});
+
+test("issue 556: moved to Junk and taken out, with the reason", async () => {
+  const back = sampleCase({
+    events: [
+      { kind: "junked", at: "2026-10-18T09:00:00Z", by: "o", by_name: "Boss", reason: "Opened twice" },
+      { kind: "unjunked", at: "2026-10-19T09:00:00Z", by: "o", by_name: "Boss", reason: null },
+    ],
+  });
+  drawPage(activityPage, { path: PATH, routes: { "GET /app/cases/MX-0001": () => back } });
+  expect(titles(await items())).toEqual(["Moved to Junk: Opened twice", "Taken out of Junk"]);
 });

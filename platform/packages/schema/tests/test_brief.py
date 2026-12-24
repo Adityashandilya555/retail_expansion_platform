@@ -62,7 +62,8 @@ def test_a_v5_draft_and_its_v6_with_a_brief_compile_byte_for_byte_alike(key: str
 def test_each_template_upgrades_from_v5_and_passes_coverage(key: str) -> None:
     doc = upgrade(v5(template(key)))
     assert validate(doc) == []
-    assert [g for g in coverage(doc) if g.severity == "error"] == []
+    # an older draft says nothing of what the client needs (issue 539); nothing else is missing
+    assert [g.rule for g in coverage(doc) if g.severity == "error"] == ["brief_empty"]
 
 
 def test_an_open_item_is_an_error_gap_naming_it() -> None:

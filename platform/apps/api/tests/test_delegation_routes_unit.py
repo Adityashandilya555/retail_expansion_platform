@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import delegation, reassign, tasks
+from zm_api import delegation, reassign, returned, step_drafts, tasks
 from zm_api.context import Resolver
 from zm_api.main import create_app
 from zm_api.registry import Client
@@ -50,9 +50,9 @@ def test_claim_unclaim_and_delegate_answer_who_holds_the_step(
         return delegation.Held(task_id, None, None)
 
     async def delegate(
-        ctx: Any, uid: uuid.UUID, task_id: str, to: uuid.UUID, reason: str | None
+        ctx: Any, uid: uuid.UUID, task_id: str, to: uuid.UUID, reason: str | None, fields: Any
     ) -> delegation.Delegated:
-        assert reason == "help"
+        assert reason == "help" and list(fields) == ["note"]
         return delegation.Delegated(task_id, str(to), "Bob")
 
     monkeypatch.setattr(delegation, "claim", claim)
@@ -62,7 +62,7 @@ def test_claim_unclaim_and_delegate_answer_who_holds_the_step(
     claimed = api.post("/app/tasks/t1/claim", headers=user).json()
     assert claimed["assignee_name"] == "Asha" and claimed["task_id"] == "t1"
     assert api.post("/app/tasks/t1/unclaim", headers=user).json()["assignee"] is None
-    body = {"to": str(BOB), "reason": "help"}
+    body = {"to": str(BOB), "reason": "help", "fields": ["note"]}
     asked = api.post("/app/tasks/t1/delegate", json=body, headers=user).json()
     assert (asked["assignee"], asked["assignee_name"]) == (str(BOB), "Bob")
 
@@ -74,7 +74,11 @@ def test_reassign_takes_a_person_or_the_group_and_a_reason(
 
     async def reassign_(ctx: Any, by: Any, task_id: str, to: Any, **kw: Any) -> reassign.Reassigned:
         seen.append((to, kw))
-        return reassign.Reassigned(task_id, str(to) if to else None, "Bob" if to else None)
+        left = [reassign.NotMoved("t3", "Pay", "SP-2", "gone")] if kw["others"] else []
+        moved = [task_id, *kw["others"]]
+        return reassign.Reassigned(
+            task_id, str(to) if to else None, "Bob" if to else None, moved, left
+        )
 
     async def candidates(ctx: Any, uid: Any, task_id: str) -> reassign.Candidates:
         pickable = tasks.Pickable("Finance", [tasks.Candidate(str(BOB), "Bob", "b@x")])
@@ -87,11 +91,19 @@ def test_reassign_takes_a_person_or_the_group_and_a_reason(
         "/app/tasks/t1/assignee", json={"user_id": str(BOB), "reason": "x"}, headers=user
     )
     assert first.json()["assignee"] == str(BOB)
+    body = {"user_id": str(BOB), "reason": "x", "task_ids": ["t2"], "later_steps": True}
+    more = api.post("/app/tasks/t1/assignee", json=body, headers=user).json()
+    assert more["moved"] == ["t1", "t2"]
+    assert more["not_moved"] == [
+        {"task_id": "t3", "name": "Pay", "case_code": "SP-2", "reason": "gone"}
+    ]
     back = api.post("/app/tasks/t1/assignee", json={"to_group": True, "reason": "x"}, headers=user)
     assert back.json()["assignee"] is None
+    alone = {"reason": "x", "others": [], "later_steps": False}  # issue 499: the safe default
     assert seen == [
-        (BOB, {"to_group": False, "reason": "x"}),
-        (None, {"to_group": True, "reason": "x"}),
+        (BOB, {"to_group": False, **alone}),
+        (BOB, {"to_group": False, "reason": "x", "others": ["t2"], "later_steps": True}),
+        (None, {"to_group": True, **alone}),
     ]
     found = api.get("/app/tasks/t1/assignee/candidates", headers=user).json()
     assert found["reason_required"] is False and found["has_group"] is True
@@ -178,7 +190,18 @@ def test_the_task_detail_carries_the_delegation_and_prefills_the_owners_form(
     async def shown(ctx: Any, case_id: Any, fields: Any, defs: Any) -> dict:
         return {}
 
+    saved: list[step_drafts.Shown | None] = [None]
+    came = [returned.Returned()]
+
+    async def earlier(*_: Any) -> returned.Returned:
+        return came[0]
+
+    async def for_view(*_: Any) -> step_drafts.Shown | None:
+        return saved[0]
+
     monkeypatch.setattr(delegation, "for_task", for_task)
+    monkeypatch.setattr(step_drafts, "for_view", for_view)
+    monkeypatch.setattr(returned, "for_view", earlier)
     monkeypatch.setattr(tasks, "shown_values", shown)
     item = tasks.TaskItem(
         id="t1",
@@ -220,6 +243,31 @@ def test_the_task_detail_carries_the_delegation_and_prefills_the_owners_form(
     detail = api.get("/app/tasks/t1", headers=bearer(token())).json()
     assert detail["prefill"] == {"note": "ok"}  # not a field of the form, not a hidden one
     assert detail["delegation"]["by_name"] == "Bob"
+    assert detail["draft"] is None
+    assert (detail["earlier"], detail["returned"]) == (None, None)
+
+    # issue 478: what was saved since is over the answer, and a field cleared by hand stays empty
+    saved[0] = step_drafts.Shown(3, True, {"note": "better"}, when, "Asha")
+    detail = api.get("/app/tasks/t1", headers=bearer(token())).json()
+    assert detail["prefill"] == {"note": "better"}
+    assert (detail["draft"]["version"], detail["draft"]["saved_by_name"]) == (3, "Asha")
+    saved[0] = step_drafts.Shown(4, True, {"note": None}, when, "Asha")
+    assert api.get("/app/tasks/t1", headers=bearer(token())).json()["prefill"] == {}
+
+    # issue 474: a step that came back opens with its earlier answers, under both
+    came[0] = returned.Returned(
+        {"note": "first", "extra": "kept"},
+        returned.Earlier("Asha", when),
+        returned.By("Sup", when, "Wrong amount"),
+    )
+    detail = api.get("/app/tasks/t1", headers=bearer(token())).json()
+    assert detail["prefill"] == {"extra": "kept"}  # cleared since: it stays cleared
+    assert (detail["earlier"]["by_name"], detail["earlier"]["form"]) == ("Asha", None)
+    assert (detail["returned"]["by_name"], detail["returned"]["comment"]) == ("Sup", "Wrong amount")
+    saved[0] = None
+    detail = api.get("/app/tasks/t1", headers=bearer(token())).json()
+    assert detail["prefill"] == {"note": "ok", "extra": "kept"}
+    assert detail["draft"] is None  # what the form opens with isn't a draft
 
 
 def test_the_colleagues_route_lists_people_by_name(

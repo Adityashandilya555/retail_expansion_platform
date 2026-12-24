@@ -14,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
-from zm_api import missing_details, reassign, unreachable
+from zm_api import cases, missing_details, reassign, tasks, unreachable
 from zm_api.errors import NotFound
 from zm_schema import WorkflowV1
 from zm_worker import notify
@@ -108,6 +108,7 @@ class Db:
         }  # a worker that has run before
         self.events: list[dict[str, Any]] = []
         self.notifications: list[dict[str, Any]] = []
+        self.question: Any = None  # a task's open question to a colleague
 
     def connect(self) -> "Db":
         return self
@@ -136,6 +137,13 @@ class Db:
             return R(mappings=lambda: iter(r for r in rows if r["root"] in p["roots"]))
         if "from app.releases where version" in sql:
             return iter([R(version=1, workflow=self.workflow)])
+        if "select count(*) from app.events" in sql:
+            who = [
+                (e["task_id"], e["payload"].get("group"), e["payload"].get("user"))
+                for e in self.events
+                if e["kind"] == "escalated"
+            ]
+            return R(scalar_one=lambda: who.count((p["t"], p["g"], p["u"])))
         if "insert into app.events" in sql:
             if any(e["dedupe"] == p["dedupe"] for e in self.events):
                 return R(scalar_one_or_none=lambda: None)
@@ -164,7 +172,7 @@ class Db:
         if "from app.events where processed_at is null" in sql:
             rows = [e for e in self.events if e["processed_at"] is None]
             return R(mappings=lambda: iter(rows))
-        if "from app.cases where id = any" in sql:
+        if "from app.cases where archived_at is null and id = any" in sql:
             return R(mappings=lambda: iter(c for c in self.cases if c["id"] in p["ids"]))
         if "update app.events set processed_at" in sql:
             next(e for e in self.events if e["id"] == p["id"])["processed_at"] = NOW
@@ -180,6 +188,17 @@ class Db:
             return R(
                 all=lambda: [(p["a"], self.users[p["a"]]["email"])] if p["a"] in self.users else []
             )
+        if "select id, name from app.users" in sql:
+            named = [R(id=u, name=v["email"].split("@")[0].title()) for u, v in self.users.items()]
+            return iter(r for r in named if r.id in map(str, p["ids"]))
+        if "select owner, delegate from app.task_delegations" in sql:
+            return R(first=lambda: self.question)
+        if "update app.task_delegations" in sql:
+            ended, self.question = self.question, None
+            row = R(
+                operaton_task_id="t1", task_def_key="check", delegate=ended.delegate, kind="ask"
+            )
+            return R(all=lambda: [row])
         if "insert into app.notifications" in sql:
             key = (p["event"], p["user"], p["channel"])
             if all((n["event"], n["user"], n["channel"]) != key for n in self.notifications):
@@ -206,7 +225,8 @@ class Db:
                     rows.append({**n, "email": user["email"], "pref": user["prefs"]})
             return R(mappings=lambda: iter(rows))
         if "set sent_at = null" in sql:
-            next(n for n in self.notifications if n["id"] == p["id"])["sent_at"] = None
+            row = next(n for n in self.notifications if n["id"] == p["id"])
+            row.update(sent_at=None, send_error=p["why"])
             return R()
         raise AssertionError(sql)
 
@@ -219,6 +239,8 @@ class Engine:
         self.started: list[dict[str, Any]] = []
         self.finished: list[dict[str, Any]] = []
         self.links: list[dict[str, Any]] = []
+        self.dropped: list[dict[str, Any]] = []
+        self.handed: list[tuple[str, str | None]] = []
         self.completed: list[dict[str, Any]] = []
         self.caught: list[dict[str, Any]] = []
         self.open: dict[str, dict[str, Any]] = {}
@@ -238,8 +260,10 @@ class Engine:
     async def history_ended_externally_after(self, at: datetime) -> list[dict[str, Any]]:
         return []
 
-    async def identity_link_log_after(self, at: datetime) -> list[dict[str, Any]]:
-        return self.links
+    async def identity_link_log_after(
+        self, at: datetime, operation: str = "add"
+    ) -> list[dict[str, Any]]:
+        return self.links if operation == "add" else self.dropped
 
     async def history_task(self, task_id: str) -> list[dict[str, Any]]:
         return [t for t in self.tasks if t["id"] == task_id]
@@ -254,6 +278,9 @@ class Engine:
 
     async def identity_links(self, task_id: str) -> list[dict[str, Any]]:
         return []
+
+    async def hand(self, task_id: str, user_id: str | None) -> None:
+        self.handed.append((task_id, user_id))
 
 
 def stamp(at: datetime) -> str:
@@ -274,13 +301,18 @@ def hist_task(task_id: str = "t1", **kw: Any) -> dict[str, Any]:
 
 
 def cycle(
-    db: Db, engine: Engine, now: datetime = NOW, mail: bool = True, stage: str = "live"
+    db: Db,
+    engine: Engine,
+    now: datetime = NOW,
+    mail: bool = True,
+    stage: str = "live",
+    answer: tuple[int, dict[str, Any]] = (200, {"id": "e"}),
 ) -> tuple[Counter[str], list[httpx.Request]]:
     sent: list[httpx.Request] = []
 
     def sink(request: httpx.Request) -> httpx.Response:
         sent.append(request)
-        return httpx.Response(200, json={"id": "e"})
+        return httpx.Response(answer[0], json=answer[1])
 
     async def go() -> Counter[str]:
         ctx = SimpleNamespace(db=db, operaton=engine, client=SimpleNamespace(slug="p", stage=stage))
@@ -351,9 +383,53 @@ def test_escalation_to_role_cfo_notifies_the_cfo_in_app() -> None:
     cycle(db, engine)
     escalations = [e for e in db.events if e["kind"] == "escalated"]  # (and the task's own start)
     assert [e["dedupe"] for e in escalations] == ["escalated:t1:L9"]
+    # issue 463: what the case's activity reads: when, which step, to whom
+    (raised,) = escalations
+    assert raised["at"] == NOW - timedelta(minutes=5) and raised["task_key"] == "check"
+    assert (raised["payload"]["group"], raised["payload"]["action"]) == ("role__cfo", None)
     assert [(n["user"], n["channel"]) for n in db.notifications] == [(CFO, "in_app")]
     cycle(db, engine, NOW + timedelta(minutes=1))  # the overlap re-reads it: nothing new
     assert db.kinds().count("escalated") == 1 and len(db.notifications) == 1
+
+
+def test_an_escalation_that_gives_the_step_away_is_recorded_as_a_handover() -> None:
+    """Issue 463: `action: reassign`, to a group and to the person who started the case."""
+    wf = workflow()
+    sla = wf["flows"][0]["stages"][0]["tasks"][0]["sla"]
+    (late,) = sla["escalate"]
+    sla["escalate"] = [{**late, "action": "reassign"}, {**late, "to": "initiator"}]
+    db, engine = Db(wf), Engine()
+    engine.tasks = [hist_task()]
+    link = {"taskId": "t1", "assignerId": None, "time": stamp(NOW - timedelta(minutes=5))}
+    engine.links = [
+        {**link, "id": "L1", "type": "candidate", "groupId": "role__cfo"},
+        {**link, "id": "L2", "type": "candidate", "userId": ANA},
+    ]
+    cycle(db, engine)
+    raised = [e["payload"] for e in db.events if e["kind"] == "escalated"]
+    assert [(p["group"], p["user"], p["action"]) for p in raised] == [
+        ("role__cfo", None, "handover"),
+        (None, ANA, None),
+    ]
+
+
+def test_the_same_target_added_first_and_handed_the_step_later() -> None:
+    """Issue 463: listed in either order, the timer that fires second hands it over."""
+    wf = workflow()
+    sla = wf["flows"][0]["stages"][0]["tasks"][0]["sla"]
+    sla["escalate"] = [
+        {"after": "P3D", "to": {"role": "cfo"}, "action": "reassign"},
+        {"after": "PT24H", "to": {"role": "cfo"}},
+    ]
+    db, engine = Db(wf), Engine()
+    engine.tasks = [hist_task()]
+    link = {"type": "candidate", "groupId": "role__cfo", "taskId": "t1", "assignerId": None}
+    engine.links = [{**link, "id": "L1", "time": stamp(NOW - timedelta(minutes=5))}]
+    cycle(db, engine)
+    engine.links.append({**link, "id": "L2", "time": stamp(NOW - timedelta(seconds=30))})
+    cycle(db, engine)
+    raised = [e["payload"]["action"] for e in db.events if e["kind"] == "escalated"]
+    assert raised == [None, "handover"]
 
 
 def test_a_rehearsal_suppresses_mail_and_keeps_in_app() -> None:
@@ -381,6 +457,35 @@ def test_a_rehearsal_lists_no_mail_for_someone_who_switched_it_off() -> None:
     out, sent = cycle(db, Engine(), stage="rehearsal")
     assert sent == [] and out["email_suppressed"] == 0 and out["email_skipped"] == 1
     assert (db.notifications[0]["sent_at"], db.notifications[0]["suppressed_at"]) == (NOW, None)
+
+
+def test_a_rehearsals_outbox_fills_without_a_sender() -> None:
+    """#472: what would have gone doesn't depend on email being set up."""
+    db = Db()
+    seed(db, "approved", actor=BEN)
+    out, _ = cycle(db, Engine(), mail=False, stage="rehearsal")
+    assert out["email_suppressed"] == 1 and db.notifications[0]["suppressed_at"] == NOW
+
+
+def test_a_live_clients_mail_waits_without_a_sender() -> None:
+    db = Db()
+    seed(db, "approved", actor=BEN)
+    cycle(db, Engine(), mail=False)
+    assert db.notifications[0]["sent_at"] is None
+
+
+def test_a_refused_mail_keeps_the_reason_and_goes_out_later() -> None:
+    db = Db()
+    seed(db, "approved", actor=BEN)
+    refusal = (403, {"message": "The x.test domain is not verified"})
+    out, _ = cycle(db, Engine(), answer=refusal)
+    assert out["email_failed"] == 1
+    assert (db.notifications[0]["sent_at"], db.notifications[0]["send_error"]) == (
+        None,
+        "The mail service answered 403: The x.test domain is not verified",
+    )
+    out, _ = cycle(db, Engine(), NOW + timedelta(minutes=1))
+    assert out["emailed"] == 1 and db.notifications[0]["sent_at"] == NOW
 
 
 def test_a_live_client_mails_as_before() -> None:
@@ -597,3 +702,227 @@ def test_a_withdrawn_question_reaches_only_the_colleague_in_the_bell() -> None:
     cycle(db, Engine())
     assert [(n["user"], n["channel"]) for n in db.notifications] == [(CFO, "in_app")]
     assert all("No longer needed" in n["title"] for n in db.notifications)
+
+
+# --- issue 500: whoever a take, release, reassign or question happened to ------------------------
+
+
+@pytest.fixture
+def sees_the_case(monkeypatch: pytest.MonkeyPatch) -> dict[str, bool]:
+    """Who the case is in scope for (everyone, unless said), without the scope's own reads."""
+    seen: dict[str, bool] = {}
+
+    async def by_code(conn: Any, codes: list[str]) -> dict[str, Any]:
+        return {c: SimpleNamespace(code=c) for c in codes}
+
+    async def person(conn: Any, user_id: uuid.UUID) -> Any:
+        return SimpleNamespace(levels={})
+
+    async def visible(ctx: Any, user_id: uuid.UUID, case: Any, levels: Any) -> bool:
+        return seen.get(str(user_id), True)
+
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(tasks, "person", person)
+    monkeypatch.setattr(cases, "visible", visible)
+    return seen
+
+
+def told(db: Db) -> list[tuple[str, str, str]]:
+    return [(n["user"], n["channel"], n["title"]) for n in db.notifications]
+
+
+def test_whoever_lost_a_step_or_was_asked_or_answered_hears_by_default(
+    sees_the_case: dict[str, bool],
+) -> None:
+    db = Db()
+    where: dict[str, Any] = {"task_id": "t1", "task_key": "check", "actor": BEN}
+    seed(db, "step_taken", payload={"user": EXEC, "to": BEN}, **where)
+    seed(db, "step_released", payload={"user": EXEC, "to": None}, **where)
+    seed(db, "step_reassigned", payload={"user": EXEC, "to": CFO}, **where)
+    seed(db, "help_asked", payload={"user": CFO}, **where)
+    seed(db, "help_answered", payload={"user": EXEC}, **where)
+    cycle(db, Engine())
+    assert told(db) == [
+        (EXEC, "in_app", "Taken by Ben: Check (T-001)"),
+        (EXEC, "in_app", "Released by Ben: Check (T-001)"),
+        (EXEC, "in_app", "Reassigned by Ben: Check (T-001)"),
+        (CFO, "in_app", "Help asked by Ben: Check (T-001)"),
+        (EXEC, "in_app", "Answered by Ben: Check (T-001)"),
+    ]
+
+
+def test_nobody_hears_of_their_own_act_or_of_a_step_nobody_held() -> None:
+    db = Db()
+    engine = Engine()
+    engine.open["t1"] = {"id": "t1", "assignee": EXEC}  # who has it now is not who lost it
+    seed(db, "step_released", task_id="t1", actor=EXEC, payload={"user": EXEC, "to": None})
+    seed(db, "step_taken", task_id="t1", actor=EXEC, payload={"user": None, "to": EXEC})
+    cycle(db, engine)
+    assert db.notifications == []
+
+
+def test_a_flow_switches_each_event_off_or_sends_it_elsewhere(
+    sees_the_case: dict[str, bool],
+) -> None:
+    """The event stays in the outbox, processed: only the notice is off."""
+    db = Db(workflow(notify=[{"on": "step_released", "to": {"role": "cfo"}, "channel": "email"}]))
+    for kind in ("step_taken", "step_released"):
+        seed(db, kind, task_key="check", actor=BEN, payload={"user": EXEC, "to": None})
+    cycle(db, Engine())
+    assert told(db) == [(CFO, "email", "Released by Ben: Check (T-001)")]
+    assert all(e["processed_at"] for e in db.events)
+
+
+def test_one_act_is_one_notice_to_its_new_holder(sees_the_case: dict[str, bool]) -> None:
+    """A rule tells the level of a reassignment: its member who got the step has `task_assigned`
+    already; without that rule they are told like the rest."""
+    level = {"on": "step_reassigned", "to": {"department": "bd", "level": 1}, "channel": "in_app"}
+    assigned = {"on": "task_assigned", "to": "performer", "channel": "in_app"}
+    for rules, expected in (([level, assigned], []), ([level], [EXEC])):
+        db = Db(workflow(notify=rules))
+        seed(db, "step_reassigned", actor=BEN, payload={"user": CFO, "to": EXEC})
+        cycle(db, Engine())
+        assert [n["user"] for n in db.notifications] == expected
+
+
+def test_who_lost_the_case_with_the_step_is_sent_to_their_inbox(
+    sees_the_case: dict[str, bool],
+) -> None:
+    sees_the_case[EXEC] = False
+    db = Db()
+    seed(db, "step_taken", actor=BEN, payload={"user": EXEC, "to": BEN})
+    seed(db, "step_taken", actor=BEN, payload={"user": CFO, "to": BEN})
+    cycle(db, Engine())
+    assert {n["user"]: n["link"] for n in db.notifications} == {
+        EXEC: "/app",
+        CFO: "/app/cases/T-001",
+    }
+
+
+def test_a_notice_never_names_a_holder_who_is_a_restricted_fields_value() -> None:
+    wf = workflow()
+    wf["fields"]["who"] = {"type": "user", "label": "Who"}
+    wf["flows"][0]["stages"][0]["tasks"][0]["performer"] = {"from_field": "who"}
+    case = {"code": "T-001", "flow_key": "f"}
+    event = {
+        "kind": "step_taken",
+        "task_key": "check",
+        "payload": {"user": EXEC},
+        "stage": None,
+        "by_name": "Ben",
+    }
+    assert notify.title(wf, case, event, EXEC) == "Taken by Ben: Check (T-001)"
+    wf["forms"]["start"]["sections"][0] |= {
+        "visible_to": ["bd"],
+        "rows": [[{"field": "who"}]],
+    }
+    assert "who" in tasks.hidden_fields(wf, {})
+    assert notify.title(wf, case, event, EXEC) == "Taken: Check (T-001)"
+    asked = {**event, "kind": "help_asked"}  # the colleague asked knows who asked them
+    assert notify.title(wf, case, asked, EXEC) == "Help asked by Ben: Check (T-001)"
+    assert notify.title(wf, case, asked, CFO) == "Help asked: Check (T-001)"
+
+
+def test_nor_an_approver_a_restricted_field_decides() -> None:
+    wf = workflow()
+    wf["fields"]["who"] = {"type": "user", "label": "Who"}
+    wf["forms"]["start"]["sections"][0] |= {"visible_to": ["bd"], "rows": [[{"field": "who"}]]}
+    (step,) = wf["flows"][0]["stages"][0]["tasks"]
+    event = {
+        "kind": "step_taken",
+        "task_key": "check__appr_1",
+        "payload": {"user": EXEC, "name": "Check"},
+        "stage": None,
+        "by_name": "Ben",
+    }
+    case = {"code": "T-001", "flow_key": "f"}
+    for approver, said in (
+        ({"department": "bd", "level": 2}, "Taken by Ben: Check (T-001)"),
+        ({"from_field": "who"}, "Taken: Check (T-001)"),
+        ({"manager_of": "who", "up": 1}, "Taken: Check (T-001)"),
+    ):
+        step["approval"] = {"chain": [{"approver": approver}], "on_reject": "close_case"}
+        (event["task_key"],) = notify.approvals.step_ids(step)
+        assert notify.title(wf, case, event, EXEC) == said
+
+
+def reassigning(engine: Engine, holder: str) -> Db:
+    """An SLA that hands the CFO the step `holder` had: the engine's log says who lost it."""
+    db = Db()
+    (step,) = db.workflow["flows"][0]["stages"][0]["tasks"]
+    step["sla"]["escalate"][0]["action"] = "reassign"
+    at = stamp(NOW - timedelta(minutes=5))
+    engine.tasks = [hist_task()]
+    link = {"id": "D1", "type": "assignee", "taskId": "t1", "userId": holder, "assignerId": None}
+    engine.dropped = [
+        {**link, "time": at},
+        {**link, "id": "D2", "assignerId": "zm-service", "time": at},  # the API's own change
+        {**link, "id": "D3", "type": "candidate", "time": at},
+    ]
+    engine.links = [
+        {
+            **link,
+            "id": "L9",
+            "type": "candidate",
+            "userId": None,
+            "groupId": "role__cfo",
+            "time": at,
+        }
+    ]
+    return db
+
+
+def test_an_sla_that_reassigns_tells_who_lost_the_step_once(
+    sees_the_case: dict[str, bool],
+) -> None:
+    engine = Engine()
+    db = reassigning(engine, EXEC)
+    cycle(db, engine)
+    cycle(db, engine, NOW + timedelta(minutes=1))  # the overlap re-reads the log
+    assert sorted(told(db)) == sorted(
+        [
+            (EXEC, "in_app", "Reassigned after its SLA: Check (T-001)"),
+            (CFO, "in_app", "Escalated to you: Check (T-001)"),
+        ]
+    )
+    # and someone it was both taken from and escalated to hears once
+    engine = Engine()
+    db = reassigning(engine, CFO)
+    cycle(db, engine)
+    assert told(db) == [(CFO, "in_app", "Escalated to you: Check (T-001)")]
+
+
+def test_a_holder_a_later_escalation_would_give_it_back_to_is_told_too(
+    sees_the_case: dict[str, bool],
+) -> None:
+    engine = Engine()
+    db = reassigning(engine, ANA)
+    (step,) = db.workflow["flows"][0]["stages"][0]["tasks"]
+    step["sla"]["escalate"].append({"after": "P9D", "to": "initiator", "action": "reassign"})
+    cycle(db, engine)
+    assert (ANA, "in_app", "Reassigned after its SLA: Check (T-001)") in told(db)
+
+
+def test_an_sla_that_reassigns_ends_an_open_question(sees_the_case: dict[str, bool]) -> None:
+    """Exec asked Ben, so Ben is the engine's assignee: Exec lost the step, Ben's help is no longer
+    needed, and the engine waits for no answer."""
+    engine = Engine()
+    db = reassigning(engine, BEN)
+    db.question = SimpleNamespace(owner=uuid.UUID(EXEC), delegate=uuid.UUID(BEN))
+    engine.open["t1"] = {"id": "t1", "owner": EXEC, "delegationState": "PENDING", "assignee": None}
+    cycle(db, engine)
+    assert engine.handed == [("t1", None)] and db.question is None
+    assert {(u, t) for u, _, t in told(db)} == {
+        (BEN, "No longer needed: Check (T-001) changed hands"),
+        (EXEC, "Reassigned after its SLA: Check (T-001)"),
+        (CFO, "Escalated to you: Check (T-001)"),
+    }
+
+
+def test_an_sla_that_only_adds_people_takes_the_step_from_nobody() -> None:
+    engine = Engine()
+    db = reassigning(engine, EXEC)
+    (step,) = db.workflow["flows"][0]["stages"][0]["tasks"]
+    step["sla"]["escalate"][0]["action"] = "add"
+    cycle(db, engine)
+    assert "step_reassigned" not in db.kinds()

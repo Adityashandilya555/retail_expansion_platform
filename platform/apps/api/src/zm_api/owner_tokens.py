@@ -35,6 +35,10 @@ class TokenOwner:
     owner_id: UUID
     email: str
     token_id: UUID | None = None
+    name: str = "an assistant"
+    """The token's or signed-in assistant's name: who a proposal came through (issue 559)."""
+    may_create_clients: bool = False
+    """It may create a client without an owner confirming it; only the console turns it on."""
 
 
 class OwnerTokenIn(BaseModel):
@@ -47,6 +51,12 @@ class OwnerTokenOut(BaseModel):
     name: str
     created_at: datetime
     last_used_at: datetime | None
+    may_create_clients: bool = False
+    """It may create a client without asking (issue 559); off until the owner turns it on."""
+
+
+class MayCreateIn(BaseModel):
+    may_create_clients: bool
 
 
 class NewOwnerToken(OwnerTokenOut):
@@ -58,7 +68,7 @@ def _sha(raw: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-_COLUMNS = "id, name, created_at, last_used_at"
+_COLUMNS = "id, name, created_at, last_used_at, may_create_clients"
 
 
 async def create(conn: AsyncConnection, owner_id: UUID, name: str) -> NewOwnerToken:
@@ -117,7 +127,8 @@ async def verify(conn: AsyncConnection, raw: str) -> TokenOwner | None:
     row = (
         await conn.execute(
             text(
-                "select t.id, o.id, o.email::text from platform.owner_tokens t"
+                "select t.id, o.id, o.email::text, t.name, t.may_create_clients"
+                " from platform.owner_tokens t"
                 " join platform.owners o on o.id = t.owner_id"
                 " where t.token_hash = :hash and t.revoked_at is null and o.status = 'active'"
             ),
@@ -133,7 +144,7 @@ async def verify(conn: AsyncConnection, raw: str) -> TokenOwner | None:
         ),
         {"id": row[0]},
     )
-    return TokenOwner(row[1], row[2], row[0])
+    return TokenOwner(row[1], row[2], row[0], row[3], row[4])
 
 
 async def listed(conn: AsyncConnection, owner_id: UUID) -> list[OwnerTokenOut]:
@@ -184,6 +195,29 @@ async def create_token(
     response.headers["Cache-Control"] = "no-store"
     async with request.app.state.platform.engine().begin() as conn:
         return await create(conn, owner.owner_id, body.name)
+
+
+@routes.patch("/tokens/{token_id}", status_code=204)
+async def set_token_right(
+    token_id: UUID, body: MayCreateIn, request: Request, owner: OwnerCtx
+) -> None:
+    """Whether one of the calling owner's tokens may create clients without asking (issue 559).
+    Only here, signed in to the console: a token can't reach this route. 404 for another owner's."""
+    async with request.app.state.platform.engine().begin() as conn:
+        found = await conn.execute(
+            text(
+                "update platform.owner_tokens set may_create_clients = :may"
+                " where id = :id and owner_id = :owner and revoked_at is null returning id"
+            ),
+            {"may": body.may_create_clients, "id": token_id, "owner": owner.owner_id},
+        )
+        if found.first() is None:
+            raise NotFound("No such token")
+    _log.info(
+        "owner token may%s create clients",
+        "" if body.may_create_clients else " not",
+        extra={"owner": str(owner.owner_id), "token_id": str(token_id)},
+    )
 
 
 @routes.delete("/tokens/{token_id}", status_code=204)

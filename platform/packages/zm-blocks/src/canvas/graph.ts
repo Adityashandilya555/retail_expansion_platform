@@ -1,7 +1,7 @@
 // workflow.json → what the canvas draws, and what differs between two versions. No React here.
 
 export type Performer = { department?: string; level?: number; or_above?: boolean; initiator?: boolean; role?: string; from_field?: string; people_from_field?: string };
-type Approver = { department?: string; level?: number; region_from?: string; relative?: string; up?: number; from_field?: string; manager_of?: string; rule?: string; role?: string };
+type Approver = { department?: string; level?: number; or_above?: boolean; region_from?: string; relative?: string; up?: number; from_field?: string; manager_of?: string; rule?: string; role?: string };
 type Outcome = { id: string; label: string; to?: string; comment_required?: boolean };
 type Jump = { to: string };
 export type Step = {
@@ -114,7 +114,7 @@ function approver(wf: Workflow, a: Approver): string {
   if (a.from_field) return `The person in “${fieldName(wf, a.from_field)}”`;
   if (a.rule) return `Whoever “${wf.rules[a.rule]?.name ?? a.rule}” picks`;
   if (a.role) return roleName(wf, a.role);
-  return levelName(wf, a) + (a.region_from ? ` for the case's ${fieldName(wf, a.region_from)}` : "");
+  return levelName(wf, a) + (a.or_above ? " or above" : "") + (a.region_from ? ` for the case's ${fieldName(wf, a.region_from)}` : "");
 }
 const fieldsOf = (wf: Workflow, form?: string) => (form ? (wf.forms[form]?.sections ?? []).flatMap((s) => (s.rows ?? []).flat().map((c) => c.field)) : []);
 export function parts(wf: Workflow, s: Step) {
@@ -448,10 +448,10 @@ export function layout(wf: Workflow, level: Level, open: Set<string>, changes: D
         own.push({ id: `over${s.from}>${s.to}`, from: s.from, to: s.to, label: s.label, kind: "over", lift: 34 + r * 32 });
       }
       const head = 44 + (rows.length ? 34 + rows.length * 32 : 24);
-      const [w, h] = [seq.right + 40, head + (seq.bottom - seq.top) + 20];
+      const [w, h] = [Math.max(seq.right, 40 + TILE) + 40, head + (seq.bottom - seq.top) + 20];
       const shift = head - seq.top;
       for (const b of inner) b.y += shift;
-      return { stage, sid, w, h, axis: shift, boxes: [{ id: sid, kind: "frame", x: 0, y: 0, w, h, data: { ...data, title: stage.name } } as Box, ...inner], links: own, heads: seq.heads, tails: seq.tails.length ? seq.tails : [{ id: sid }] };
+      return { stage, sid, w, h, axis: shift, boxes: [{ id: sid, kind: "frame", x: 0, y: 0, w, h, data: { ...data, title: stage.name } } as Box, ...inner], links: own, heads: seq.heads.length ? seq.heads : [{ id: sid }], tails: seq.tails.length ? seq.tails : [{ id: sid }] };
     });
 
     const columns = Math.max(0, ...columnOf.values());

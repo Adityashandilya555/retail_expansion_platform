@@ -233,6 +233,9 @@ def test_child_status_maps_to_completed_rejected_withdrawn() -> None:
     assert ext.child_result("EXTERNALLY_TERMINATED", "open") == "withdrawn"
     assert ext.child_result("EXTERNALLY_TERMINATED", None) == "withdrawn"
     assert ext.child_result("COMPLETED", "withdrawn") == "withdrawn"
+    # closed by a person (#526), at once or after its clean-up
+    assert ext.child_result("EXTERNALLY_TERMINATED", "closed") == "withdrawn"
+    assert ext.child_result("COMPLETED", "closed") == "withdrawn"
     assert ext.child_result("INTERNALLY_TERMINATED", None) is None
 
 
@@ -289,7 +292,7 @@ def _ctx(db: Db, engine: Engine | None = None) -> Any:
 
 
 def test_the_link_lookups_read_the_clients_store() -> None:
-    child = uuid.uuid4()
+    child = str(uuid.uuid4())
     assert asyncio.run(ext._linked_child(_ctx(Db([child])), "t1")) == child
     assert asyncio.run(ext._linked_child(_ctx(Db()), "t1")) is None
     assert asyncio.run(ext._parent(_ctx(Db()), "MX-1")) is None
@@ -412,7 +415,8 @@ def test_the_pending_query_takes_every_unresulted_link_and_the_unsent_waiting_on
     db = Db()
     asyncio.run(ext.notify_waiting(_ctx(db)))
     sql = db.statements[0][0]
-    assert "l.result is null or (l.wait and l.notified_at is null)" in sql
+    assert "l.result is null and c.deleting_at is null" in sql
+    assert "l.result is not null and l.wait and l.notified_at is null" in sql
 
 
 def test_a_pass_runs_the_handler_of_each_task_then_the_waiting_links(

@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from zm_api import cases, corrections, field_history, lookups, tasks
+from zm_api import cases, corrections, field_history, holders, lookups, tasks, team
 from zm_api.errors import FieldError, Forbidden, FormInvalid, NotFound, UnprocessableContent
 
 CASE = tasks.Case(
@@ -154,7 +154,7 @@ class FakeConn:
             return Result([SimpleNamespace(field=k, value=v) for k, v in self.db.values.items()])
         if "for update" in sql:
             self.db.locked = True
-            return Result([])
+            return Result([None])  # not archived (#555)
         if "limit 1" in sql:
             return _Rows([self.db.fresh.get(params["f"], self.db.values.get(params["f"]))])
         if "insert into app.case_values" in sql:
@@ -258,7 +258,7 @@ def world(
     async def instances(conn: Any, case: Any) -> list[str]:
         return ["pi-1"]
 
-    async def people_for(ctx: Any, flow: Any, form: Any) -> dict[str, set[str]]:
+    async def people_for(ctx: Any, flow: Any, form: Any, *_: Any) -> dict[str, set[str]]:
         return {f: people or set() for f in tasks.user_fields(form)}
 
     monkeypatch.setattr(tasks, "people_for", people_for)
@@ -540,7 +540,7 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
     from datetime import UTC, datetime
 
     wf = workflow()
-    wf["org"] = {"departments": [{"key": "management", "levels": [{"n": 1}]}]}
+    wf["org"] = {"departments": [{"key": "management", "name": "Management", "levels": [{"n": 1}]}]}
     wf["flows"][0] |= {"name": "Flow", "case_label": "Site", "start": {"form": "s"}}
     for st in wf["flows"][0]["stages"]:
         st["name"] = st["key"]
@@ -585,19 +585,43 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         "case_stage_imports": [],
         "case_controls": [],
         "case_escalations": [],
+        "from app.events": [  # issue 463: what the SLA escalated by itself
+            SimpleNamespace(
+                task_key="gone", at=at, to_group="legal__L2", action="handover", to_name=None
+            )
+        ],
         "case_broadcasts": [],
         "from app.missing_details d": [],  # #424
+        "from app.task_delegations d": [],  # issue 500
         "from app.submissions": [],
-        "task_reassignments": [],
+        "task_reassignments": [
+            SimpleNamespace(
+                task_def_key="fill",
+                field=field,
+                at=at,
+                by_user=ASHA,
+                reason="cover",
+                by_name="Asha",
+                from_name="Asha",
+                to_name="Bob",
+                to_group=None,
+                by_kind="client",
+                later=later,
+            )
+            for field, later in (("owner", True), ("owner", False), ("secret", True))
+        ],
         "from app.cases c": [SimpleNamespace(created_by=ASHA, name="Asha")],
         "active and version": [],
+        "select distinct on (field)": [],
     }
 
     class Conn:
         async def execute(self, stmt: Any, params: Any = None) -> _Rows:
             sql = str(stmt)
             if "from app.releases where version" in sql:
-                return _Rows([SimpleNamespace(version=1, workflow=wf, forms={}, active=True)])
+                return _Rows(
+                    [SimpleNamespace(version=1, workflow=wf, forms={}, ui={}, active=True)]
+                )
             return _Rows(next(v for k, v in answers.items() if k in sql))
 
     class Db:
@@ -617,14 +641,14 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
     async def viewer(*_: Any) -> Any:
         return SimpleNamespace(admits=lambda code: True)
 
-    async def values(conn: Any, ids: Any) -> dict:
+    async def values(conn: Any, ids: Any, fields: Any) -> dict:
         return {}
 
     async def names(conn: Any, ids: Any) -> dict:
         return {}
 
-    async def counts(ctx: Any, codes: Any) -> dict:
-        return {}
+    async def no_steps(*_: Any) -> list:
+        return []  # test_holders.py
 
     async def instances(conn: Any, case: Any) -> list[str]:
         return ["pi-1"]
@@ -635,8 +659,8 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
     monkeypatch.setattr(tasks, "_cases_by_code", by_code)
     monkeypatch.setattr(tasks, "names_of", names)
     monkeypatch.setattr(cases, "viewer", viewer)
-    monkeypatch.setattr(cases, "_start_values", values)
-    monkeypatch.setattr(cases, "_task_counts", counts)
+    monkeypatch.setattr(cases, "_latest_values", values)
+    monkeypatch.setattr(holders, "lines", no_steps)
     monkeypatch.setattr(cases, "instances", instances)
     monkeypatch.setattr(tasks, "hidden_fields", lambda w, levels: {"secret"})
 
@@ -649,6 +673,11 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         return None, None, []  # started automatically (issue 246): no
 
     monkeypatch.setattr(cases, "auto_links", no_auto)
+
+    async def no_team(*_: Any, **__: Any) -> None:
+        return None  # nobody's lead, and no policy names them (issue 501)
+
+    monkeypatch.setattr(team, "find", no_team)
     ctx: Any = SimpleNamespace(db=Db(), operaton=Engine())
     detail = asyncio.run(cases.get_case(ctx, ASHA, "MX-0001"))
     assert detail.can_correct is True and detail.can_repair is False
@@ -658,6 +687,12 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
         ("rent", "Rent", 2, 3, "again", "Owner"),
         ("secret", "secret", None, None, "r", "Asha"),  # hidden from the viewer: no values
     ]
+    # issue 499: a line says when the later steps follow too, unless the field is hidden
+    moved = [(e.to_name, e.action) for e in detail.events if e.kind == "reassigned"]
+    assert moved == [("Bob", "later_steps"), ("Bob", None), (None, None)]
+    (raised,) = [e for e in detail.events if e.kind == "escalated"]
+    assert (raised.at, raised.task, raised.action, raised.by) == (at, "gone", "handover", None)
+    assert raised.to_name == "legal · L2"
 
 
 def test_a_user_field_goes_through_the_people_check(monkeypatch: pytest.MonkeyPatch) -> None:

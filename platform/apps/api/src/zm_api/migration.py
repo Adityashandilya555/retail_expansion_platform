@@ -568,7 +568,7 @@ class _Case:
 async def _cases(conn: AsyncConnection, below: int, codes: Iterable[str] | None) -> list[_Case]:
     sql = (
         "select id, code, flow_key as flow, release_version, started_version,"
-        " process_instance_id from app.cases where release_version < :v"
+        " process_instance_id from app.cases where release_version < :v and deleting_at is null"
     )
     params: dict[str, Any] = {"v": below}
     if codes is not None:
@@ -894,9 +894,8 @@ async def _assess(
     # stage's own process, which hands it to the case's only when the stage ends
     if any(s.get("cleanup") for s in flow.get("stages", [])):  # issue 247
         status = str(await operaton.variable(case.process_instance_id, "case_status") or "")
-        if status.startswith(
-            ("closing", "rejecting")
-        ):  # its compensation is under way: nothing to map it to
+        # its compensation is under way: nothing to map it to (`closed`: a person closed it, #526)
+        if status.startswith(("clos", "rejecting")):
             out.block(
                 "finishes",
                 "It is closing; it ends once its cleanup is done",

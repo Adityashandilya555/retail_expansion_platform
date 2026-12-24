@@ -2,11 +2,12 @@
 `packages/zm-blocks/catalogue.json` and names the page and the region."""
 
 import copy
+import json
 from typing import Any
 
 import pytest
 
-from zm_schema import WorkflowV1, catalogue, validate
+from zm_schema import WorkflowV1, catalogue, page_names, validate
 from zm_schema.semantics import page_warnings
 
 
@@ -90,7 +91,7 @@ def test_s3_40_presentation_blocks_name_stages_and_kpis_of_the_document(
             "main": [
                 {"block": "trend_chart", "props": {"measure": {"stage_done": "gone"}}},
                 {"block": "trend_chart", "props": {"measure": {"kpi": "nope"}}},
-                {"block": "case_table", "props": {"view": "cards", "subtitle_fields": ["x"]}},
+                {"block": "case_table", "props": {"subtitle_fields": ["site_name"]}},
             ],
         },
     }
@@ -300,6 +301,219 @@ def test_props_of_any_registered_version_pass(
         "apps.pages[0].regions.main[2].props: page 'home', region 'main': block 'task_inbox':"
         " Additional properties are not allowed ('scope' was unexpected)",
     ]
+
+
+# --- names in block props (issue 469) --------------------------------------------------------
+
+
+def named(doc: dict[str, Any], block: str, props: dict[str, Any], **page: Any) -> list[str]:
+    """What validation says of one block's props, without the page's own prefix."""
+    region = next(
+        r["key"]
+        for r in catalogue.load()["layouts"][page.get("layout", "standard")]["regions"]
+        if block in r["allowed_blocks"]
+    )
+    placed = {"regions": {region: [{"block": block, "props": props}]}}
+    found = errors(doc, {"key": "p", "layout": "standard", **page, **placed})
+    prefix = f"apps.pages[0].regions.{region}[0].props."
+    return [e.removeprefix(prefix).replace(f"page 'p', region '{region}': ", "") for e in found]
+
+
+@pytest.fixture
+def launch(minimal: dict[str, Any]) -> dict[str, Any]:
+    """`minimal` with a CA code and an opening date on the start form, and a second flow."""
+    minimal["fields"] |= {
+        "ca_code": {"type": "text", "label": "CA code"},
+        "opens_on": {"type": "date", "label": "Opens on"},
+    }
+    form = minimal["forms"][minimal["flows"][0]["start"]["form"]]
+    form["sections"][0]["rows"] += [[{"field": "ca_code"}], [{"field": "opens_on"}]]
+    minimal["forms"]["visit"] = {
+        "sections": [{"key": "visit", "title": "Visit", "rows": [[{"field": "opens_on"}]]}]
+    }
+    visit = copy.deepcopy(minimal["flows"][0]) | {"key": "visit", "name": "Visit"}
+    visit["start"]["form"] = "visit"
+    visit["case_code"] = {"pattern": "V-{seq:4}"}
+    visit["stages"] = [
+        {
+            "key": "visiting",
+            "name": "Visiting",
+            "department": visit["stages"][0]["department"],
+            "tasks": [
+                {
+                    "id": "visit_do",
+                    "name": "Visit",
+                    "performer": {
+                        "department": visit["stages"][0]["department"],
+                        "level": 1,
+                    },
+                }
+            ],
+        }
+    ]
+    minimal["flows"].append(visit)
+    assert validate(minimal) == []
+    return minimal
+
+
+FIELD = "a field of flow 'site_launch'"
+
+
+def test_a_misspelt_column_is_refused_with_the_block_and_the_nearest_name(
+    launch: dict[str, Any],
+) -> None:
+    props = {"columns": ["code", "title", "status_label", "ca_code"]}
+    assert named(launch, "case_table", props) == []
+    assert named(launch, "case_table", {"columns": ["code", "ca_cod"]}) == [
+        f"columns[1]: block 'case_table': 'ca_cod' is not {FIELD}; did you mean 'ca_code'?"
+    ]
+    # a built-in column is suggested too; nothing near is said when nothing is
+    assert named(launch, "case_table", {"columns": ["Statuss", "zzz"]}) == [
+        f"columns[0]: block 'case_table': 'Statuss' is not {FIELD}; did you mean 'status'?",
+        f"columns[1]: block 'case_table': 'zzz' is not {FIELD}",
+    ]
+
+
+def test_a_list_and_a_header_take_any_field_the_flow_fills(launch: dict[str, Any]) -> None:
+    """Issue 462: one only a later step fills too, but not one only another flow fills."""
+    launch["fields"]["fit_out"] = {"type": "text", "label": "Fit out"}
+    launch["forms"]["visit_form"] = {
+        "sections": [{"key": "v", "title": "V", "rows": [[{"field": "fit_out"}]]}]
+    }
+    launch["flows"][1]["stages"][0]["tasks"][0]["form"] = "visit_form"
+    table = {"columns": ["fit_out"], "subtitle_fields": ["fit_out"], "filters": ["fit_out"]}
+    assert named(launch, "case_table", {"flow": "visit", **table}) == []
+    header = {"title_field": "fit_out", "fields": ["fit_out"]}
+    assert named(launch, "case_header", header, layout="case", flow="visit") == []
+    assert named(launch, "case_table", {"columns": ["fit_out"]}) == [
+        f"columns[0]: block 'case_table': 'fit_out' is not {FIELD}"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("block", "props", "page", "said"),
+    [
+        ("case_table", {"subtitle_fields": ["code"]}, {}, f"'code' is not {FIELD}"),
+        ("case_table", {"filters": ["ca_cod"]}, {}, f"'ca_cod' is not {FIELD}"),
+        ("case_table", {"flow": "visit", "columns": ["ca_code"]}, {}, "field of flow 'visit'"),
+        ("case_header", {"title_field": "ca_cod"}, {"flow": "site_launch"}, "'ca_code'?"),
+        ("case_header", {"fields": ["ca_code"]}, {"flow": "visit"}, "field of flow 'visit'"),
+        ("case_fields", {"sections": ["nope"]}, {"flow": "visit"}, "is not a section on the start"),
+        ("document_checklist", {"fields": ["ca_code"]}, {"flow": "visit"}, "not a document field"),
+        (
+            "trend_chart",
+            {"measure": {"started": True}, "planned_field": "ca_code"},
+            {},
+            "'ca_code' is not a date field on the start form",
+        ),
+        ("activity_feed", {"flow": "vist"}, {}, "'vist' is not a flow; did you mean 'visit'?"),
+        ("flow_map", {"flow": "vist"}, {}, "'vist' is not a flow"),
+        ("stage_pipeline", {"flow": "vist"}, {}, "'vist' is not a flow"),
+        ("task_inbox", {"flow": "vist"}, {}, "'vist' is not a flow"),
+    ],
+)
+def test_every_kind_of_name_is_checked_in_the_blocks_own_flow(
+    launch: dict[str, Any], block: str, props: dict[str, Any], page: dict[str, Any], said: str
+) -> None:
+    page = {"layout": "case", **page} if "flow" in page else page
+    found = named(launch, block, props, **page)
+    assert len(found) == 1 and said in found[0], found
+
+
+def test_names_that_exist_pass(launch: dict[str, Any]) -> None:
+    case = {"layout": "case", "flow": "visit"}
+    # `_other` is where the case page lists values its form no longer places
+    assert named(launch, "case_fields", {"sections": ["visit", "_other"]}, **case) == []
+    planned = {"measure": {"started": True}, "planned_field": "opens_on"}
+    assert named(launch, "trend_chart", planned) == []
+    slot = {"type": "document", "label": "Photo", "document": {"accept": ["jpg"]}}
+    launch["fields"]["photo"] = slot
+    launch["forms"]["step"] = {
+        "sections": [{"key": "s", "title": "S", "rows": [[{"field": "photo"}]]}]
+    }
+    launch["flows"][1]["stages"][0]["tasks"][0]["form"] = "step"
+    assert named(launch, "document_checklist", {"fields": ["photo"]}, **case) == []  # a step's
+
+
+def test_a_wrong_flow_or_start_form_is_said_once_not_for_every_name_in_it(
+    launch: dict[str, Any],
+) -> None:
+    props = {"flow": "vist", "columns": ["ca_cod"], "stages": ["gone"]}
+    assert named(launch, "case_table", props) == [
+        "flow: block 'case_table': 'vist' is not a flow; did you mean 'visit'?"
+    ]
+    page = {"key": "p", "layout": "case", "flow": "vist"}
+    page["regions"] = {"header": [{"block": "case_header", "props": {"fields": ["ca_cod"]}}]}
+    assert errors(launch, page) == [
+        "apps.pages[0].flow: unknown flow 'vist'; did you mean 'visit'?"
+    ]
+    launch["flows"][0]["start"]["form"] = "gone"
+    found = named(launch, "case_table", {"columns": ["ca_code"]})
+    assert found and not [e for e in found if e.startswith("columns")]
+
+
+def test_a_live_release_with_a_wrong_name_still_passes(launch: dict[str, Any]) -> None:
+    """`rules=False`, the deploy gate: the page draws, with an empty column."""
+    assert named(launch, "case_table", {"columns": ["ca_cod"]})
+    assert validate(launch, rules=False) == []
+
+
+def test_statuses_and_lists_are_checked_once_a_block_names_them(
+    launch: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No block takes one yet: a new one is checked by what its manifest declares."""
+    ui = copy.deepcopy(catalogue.load())
+    ui["blocks"]["board"] = {
+        "1": {
+            "version": 1,
+            "props": {
+                "type": "object",
+                "properties": {
+                    "status": {"type": "string", "x-zm-holds": "status"},
+                    "list": {"type": "string", "x-zm-holds": "list"},
+                    "note": {"type": "string", "x-zm-holds": "text"},
+                },
+            },
+        }
+    }
+    for region in ui["layouts"]["standard"]["regions"]:
+        region["allowed_blocks"].append("board")
+    monkeypatch.setattr(catalogue, "load", lambda: ui)
+    launch["flows"][0]["statuses"] = [{"key": "with_vendor", "label": "With the vendor"}]
+    column = {"key": "city", "label": "City", "type": "text"}
+    launch["lists"] = [{"key": "cities", "label": "Cities", "columns": [column]}]
+    fits = {"status": "with_vendor", "list": "cities", "note": "anything"}
+    assert named(launch, "board", fits) == []
+    assert named(launch, "board", {"status": "with_vendr", "list": "citys"}) == [
+        "status: block 'board': 'with_vendr' is not a status of flow 'site_launch'; did you mean"
+        " 'with_vendor'?",
+        "list: block 'board': 'citys' is not a list; did you mean 'cities'?",
+    ]
+
+
+def test_a_name_inside_all_of_or_a_condition_is_checked_too() -> None:
+    held = {"type": "string", "x-zm-holds": "list"}
+    schema = {
+        "properties": {"kind": {"enum": ["a", "b"]}},
+        "allOf": [{"properties": {"every": held}}],
+        "if": {"properties": {"kind": {"const": "a"}}},
+        "then": {"properties": {"one": held}},
+        "else": {"properties": {"other": held}},
+    }
+    values = {"every": "x", "one": "x", "other": "x"}
+
+    def found(kind: str) -> list[Any]:
+        return [n.at for n in page_names._walk(schema, {"kind": kind, **values}, ())]
+
+    assert found("a") == [("every",), ("one",)]
+    assert found("b") == [("every",), ("other",)]
+
+
+def test_validation_knows_every_kind_a_manifest_can_declare() -> None:
+    meta = json.loads((catalogue.CATALOGUE_FILE.parent / "manifest.schema.json").read_text())
+    kinds = set(meta["$defs"]["holds"]["enum"]) - {"text"}
+    assert kinds == page_names.IN_DOC.keys() | page_names.IN_FLOW.keys()
+    assert page_names.FIELDS < kinds
 
 
 # --- page warnings (S3-43): advice for a page that doesn't look finished ---------------------

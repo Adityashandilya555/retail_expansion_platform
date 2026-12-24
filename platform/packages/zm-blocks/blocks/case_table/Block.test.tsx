@@ -113,6 +113,16 @@ test("five days in Legal is not overdue", async () => {
   vi.useRealTimers();
 });
 
+test("issue 555: the days a site was archived while it ran are not in its days in stage, nor overdue", async () => {
+  vi.useFakeTimers({ now: new Date("2026-11-01T09:00:00Z"), toFake: ["Date"] }); // 12 days in Legal, 10 of them away
+  const away = sampleCases.map((c) => ({ ...c, stages: c.stages.map((s) => (s.state === "open" ? { ...s, paused_seconds: 10 * 86_400 } : s)) }));
+  drawPage(sitesPage({ columns: ["code", "age", "status"], stages: ["legal"] }), { routes: { "GET /app/cases": () => away }, ui: legalSla5 });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-0001");
+  expect(cells(table)).toEqual([["MX-0001", "2", "Open"]]);
+  vi.useRealTimers();
+});
+
 test("parallel stages: a late second open stage is overdue, named in the pill, and Days in stage counts it", async () => {
   vi.useFakeTimers({ now: new Date("2026-10-26T09:00:01Z"), toFake: ["Date"] });
   const [first] = sampleCases;
@@ -375,7 +385,7 @@ const longCases: Row[] = HELD.flatMap(([at, n]) =>
     ...MX1,
     code: `MX-${at}-${j}`,
     title: `Site ${at}.${j}`,
-    stages: LONG.map((s, i) => ({ ...s, state: (i + 1 < at ? "done" : i + 1 === at ? "open" : "queued") as State, started_at: null, ended_at: null })),
+    stages: LONG.map((s, i) => ({ ...s, state: (i + 1 < at ? "done" : i + 1 === at ? "open" : "queued") as State, started_at: null, ended_at: null, paused_seconds: 0 })),
   })),
 );
 
@@ -405,7 +415,7 @@ test("S3-36: the Stage dropdown lists a parallel stage held only by cases open i
     ...MX1,
     code: "MX-P",
     title: "Parallel",
-    stages: LONG.map((s, i) => ({ ...s, state: (i === 0 ? "done" : i === 1 || i === 6 ? "open" : "queued") as State, started_at: null, ended_at: null })),
+    stages: LONG.map((s, i) => ({ ...s, state: (i === 0 ? "done" : i === 1 || i === 6 ? "open" : "queued") as State, started_at: null, ended_at: null, paused_seconds: 0 })),
   };
   drawPage(sitesPage(SITES), { path: "/app/sites", routes: { "GET /app/cases": () => [...longCases, parallel] }, ui: longUi });
   const table = await screen.findByRole("table", { name: "Sites" });
@@ -475,4 +485,149 @@ test("without filters there is no field dropdown (v1 to v3 pages draw as before)
   drawPage(sitesPage(SITES), { path: "/app/sites", routes });
   await within(await screen.findByRole("table", { name: "Sites" })).findByText("Indiranagar");
   expect(screen.queryByPlaceholderText("Any city")).toBeNull();
+});
+
+// --- any field of the flow (issue 462): the CA code Finance fills in a later step ---------------
+
+const withCaCode = (): AppUi => ({
+  ...sampleUi,
+  flows: sampleUi.flows.map((f) => ({
+    ...f,
+    step_fields: [
+      { key: "ca_code", label: "CA code", type: "text" },
+      { key: "ca_amount", label: "CA amount", type: "currency" },
+    ],
+  })),
+});
+const CA = { ...SITES, columns: ["code", "ca_code", "ca_amount"], filters: ["ca_code"] };
+const filled = [
+  { ca_code: "CA-20", ca_amount: 120000 },
+  {},
+  { ca_code: "CA-07", ca_amount: 90000 },
+];
+const caRoutes = { "GET /app/cases": () => sampleCases.map((c, i) => ({ ...c, fields: { ...c.fields, ...filled[i] } })) };
+/** What the API answers someone below the level that may see the CA code: no value, only that it is hidden. */
+const hiddenRoutes = { "GET /app/cases": () => sampleCases.map((c) => ({ ...c, hidden: ["ca_code"] })) };
+
+test("issue 462: a later step's field is a column with its label, sorts by its value and is searched", async () => {
+  drawPage(sitesPage(CA), { path: "/app/sites", routes: caRoutes, ui: withCaCode() });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("CA-20");
+  expect(headers(table)).toEqual(["Code", "CA code", "CA amount"]);
+  expect(cells(table)[1]).toEqual(["MX-0002", "—", "—"]); // Finance hasn't filled it yet
+  const user = userEvent.setup();
+  await user.click(within(table).getByRole("button", { name: "CA amount" }));
+  expect(codes(table)).toEqual(["MX-0002", "MX-0003", "MX-0001"]); // by number: none, 90,000, 1,20,000
+  const search = screen.getByRole("searchbox", { name: "Search sites" });
+  await user.type(search, "ca-07");
+  expect(codes(table)).toEqual(["MX-0003"]);
+  await user.clear(search);
+  await user.type(search, "120000"); // as typed, though it reads 1,20,000
+  expect(codes(table)).toEqual(["MX-0001"]);
+  await user.clear(search);
+  await user.type(search, "—"); // an empty value matches nothing
+  expect(table.textContent).toContain("No sites here");
+});
+
+test("issue 462: the search doesn't look in a field the page doesn't show", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes: caRoutes, ui: withCaCode() });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  await userEvent.setup().type(screen.getByRole("searchbox", { name: "Search sites" }), "ca-07");
+  expect(table.textContent).toContain("No sites here");
+});
+
+test("issue 462: a unique field is searched though the page doesn't show it, by the text people read", async () => {
+  const unique_fields = [
+    { key: "ca_code", label: "CA code", type: "text" },
+    { key: "vendor", label: "Vendor", type: "select", options: [{ id: "v9", label: "Acme Power" }] },
+  ];
+  const ui = { ...sampleUi, flows: sampleUi.flows.map((f) => ({ ...f, unique_fields })) };
+  const rows = sampleCases.map((c, i) => ({ ...c, fields: { ...c.fields, ...filled[i], ...(i === 1 && { vendor: "v9" }) } }));
+  drawPage(sitesPage(SITES), { path: "/app/sites", routes: { "GET /app/cases": () => rows }, ui });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  expect(headers(table)).toEqual(["Code", "Site name", "City", "Stage", "Status"]);
+  const user = userEvent.setup();
+  const search = screen.getByRole("searchbox", { name: "Search sites" });
+  await user.type(search, "ca-07");
+  expect(codes(table)).toEqual(["MX-0003"]);
+  await user.clear(search);
+  await user.type(search, "acme");
+  expect(codes(table)).toEqual(["MX-0002"]);
+});
+
+test("issue 462: a field hidden from the user reads Hidden, and can't be sorted, searched or filtered by", async () => {
+  // a link with a filter on it is ignored: an empty list would answer "is it this one?"
+  drawPage(sitesPage(CA), { path: "/app/sites?f_ca_code=CA-20", routes: hiddenRoutes, ui: withCaCode() });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  expect(await within(table).findAllByText("Hidden")).toHaveLength(3);
+  expect(codes(table)).toEqual(["MX-0001", "MX-0002", "MX-0003"]);
+  expect(screen.queryByRole("combobox", { name: "CA code" })).toBeNull();
+  expect(within(table).queryByRole("button", { name: "CA code" })).toBeNull();
+  expect(within(table).getByRole("columnheader", { name: "CA code" })).toBeDefined();
+  for (const term of ["ca-20", "hidden"]) {
+    const search = screen.getByRole("searchbox", { name: "Search sites" });
+    await userEvent.setup().clear(search);
+    await userEvent.setup().type(search, term);
+    expect(table.textContent).toContain("No sites here");
+  }
+});
+
+// --- who holds each open step (issue 460) ----------------------------------------------------------
+
+const design = { key: "design", name: "Design" };
+const finance = { key: "finance", name: "Finance" };
+const taken = (id: string, name: string, department: typeof design) => ({ state: "taken" as const, user_id: id, name, departments: [department] });
+const waiting = (group: string, department: typeof design) => ({ state: "not_taken" as const, group, departments: [department] });
+const WHO = [
+  [taken("u-asha", "Asha", design), waiting("Finance · L1", finance)],
+  [waiting("Design · L1", design), taken("u-bina", "Bina", finance)],
+  [{ state: "hidden" as const, departments: [design] }],
+];
+const heldRoutes = { "GET /app/cases": () => sampleCases.map((c, i) => ({ ...c, holders: WHO[i] ?? [] })) };
+const WITH = { ...SITES, columns: ["code", "holders"] };
+const choose = async (label: string, option: string) => {
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("combobox", { name: label }));
+  await user.click(await screen.findByRole("option", { name: option }));
+};
+
+test("issue 460: the holders column names who has each open step, or the group while nobody has", async () => {
+  drawPage(sitesPage(WITH), { path: "/app/sites", routes: heldRoutes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  expect(await within(table).findByText("Asha")).toBeDefined();
+  expect(within(table).getByText("Finance · L1 (not taken)")).toBeDefined();
+  expect(within(table).getByText("Hidden")).toBeDefined();
+  expect(headers(table)).toEqual(["Code", "Held by"]);
+  await expectNoAxeViolations();
+});
+
+test("issue 460: Design and Not taken lists only the sites with an untaken Design step", async () => {
+  drawPage(sitesPage(WITH), { path: "/app/sites", routes: heldRoutes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Asha");
+  await choose("Department", "Design");
+  expect(codes(table)).toEqual(["MX-0001", "MX-0002", "MX-0003"]);
+  await choose("Held by", "Not taken");
+  // not MX-0001: its Design step is Asha's, though its Finance step waits; not MX-0003: that one is hidden
+  expect(codes(table)).toEqual(["MX-0002"]);
+  expect(location()).toBe("/app/sites?department=design&holder=none");
+});
+
+test("issue 460: by person, from the URL; a hidden holder is no option and matches nobody", async () => {
+  drawPage(sitesPage(WITH), { path: "/app/sites?holder=u-bina", routes: heldRoutes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Bina");
+  expect(codes(table)).toEqual(["MX-0002"]);
+  await userEvent.setup().click(screen.getByRole("combobox", { name: "Held by" }));
+  expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual(["Not taken", "Asha", "Bina"]);
+});
+
+test("issue 460: without the column there are no holder filters, and the URL's are ignored", async () => {
+  drawPage(sitesPage(SITES), { path: "/app/sites?department=design&holder=none", routes: heldRoutes });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("Indiranagar");
+  expect(codes(table)).toHaveLength(3);
+  expect(screen.queryByRole("combobox", { name: "Held by" })).toBeNull();
 });

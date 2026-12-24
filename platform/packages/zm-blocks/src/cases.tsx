@@ -14,6 +14,7 @@ import type { AppUi, UiPage } from "./registry";
 export type CaseRow = components["schemas"]["CaseRow"];
 export type CaseDetail = components["schemas"]["CaseDetail"];
 type StageOut = components["schemas"]["StageOut"];
+export type Holder = components["schemas"]["HolderOut"];
 type Flow = AppUi["flows"][number];
 export type FlowOf = Flow | undefined;
 
@@ -88,21 +89,44 @@ export function display(value: unknown): string {
   return String(value);
 }
 
-/** A start field as the flow lists it: its type, options and unit, which every viewer gets (issue 346); the start
+/** A field a list, card or case header may show: a start field, or one a later step fills that the release's pages
+ * name (issue 462). Else a unique field, which a list only searches. */
+export const fieldOf = (flow: Flow | undefined, key: string) =>
+  flow?.start_fields.find((f) => f.key === key) ?? flow?.step_fields?.find((f) => f.key === key) ?? flow?.unique_fields?.find((f) => f.key === key);
+
+/** Whether the user may not see the field on this case (issue 462): the API sent no value and says so, whether or
+ * not the case has one. */
+export const isHidden = (c: CaseRow, key: string): boolean => c.hidden?.includes(key) ?? false;
+
+/** What stands for a value the user may not see. */
+export const HiddenValue = () => (
+  <Text component="span" size="sm" c="dimmed" fs="italic">
+    Hidden
+  </Text>
+);
+
+/** Who holds an open step, in words (issue 460): the person, or the group it waits for while nobody has taken it. */
+export function holderText(h: Holder): string {
+  if (h.state === "hidden") return "Hidden";
+  if (h.state === "taken") return h.name ?? "Unknown person";
+  return h.group ? `${h.group} (not taken)` : "Not taken";
+}
+
+/** A field as the flow lists it: its type, options and unit, which every viewer gets (issue 346); the start
  * form itself only comes to those who may start the flow. */
-function startFieldOf(flow: Flow | undefined, key: string): FieldSchema | undefined {
-  const f = flow?.start_fields.find((x) => x.key === key);
+function listedField(flow: Flow | undefined, key: string): FieldSchema | undefined {
+  const f = fieldOf(flow, key);
   if (!f) return undefined;
   return { "x-zm-type": f.type, ...(f.options && { "x-zm-options": f.options }), ...(f.unit && { "x-zm-unit": f.unit }) };
 }
 
 /** The field's schema: `property` when the caller has it (a step form's field), else the start form's, else the flow's
- * start field (a viewer who may not start the flow, issue 346), else just its workflow `type` and `unit` (a value
+ * listed field (a viewer who may not start the flow, issue 346; a step's field, issue 462), else just its workflow `type` and `unit` (a value
  * from a release before the API sent properties, a computed field: issue 339). */
 const propertyOf = (flow: Flow | undefined, key: string, property?: FieldSchema | null, type?: string | null, unit?: string | null): FieldSchema | undefined =>
   property ??
   (flow?.start_form?.schema as { properties?: Record<string, FieldSchema> } | undefined)?.properties?.[key] ??
-  startFieldOf(flow, key) ??
+  listedField(flow, key) ??
   (type ? { "x-zm-type": type, ...(unit && { "x-zm-unit": unit }) } : undefined);
 
 /** A start field's value as people read it: a select's option label (the start form's
@@ -202,8 +226,8 @@ export function useCases(flow: string | undefined, status?: string | null, enabl
   });
 }
 
-/** Whole days since `at`. */
-export const daysSince = (at: string) => Math.floor((Date.now() - Date.parse(at)) / 86_400_000);
+/** Whole days since `at`, without the seconds the case stood still (archived while it ran, issue 555). */
+export const daysSince = (at: string, paused = 0) => Math.floor((Date.now() - Date.parse(at) - paused * 1000) / 86_400_000);
 
 /** The open stage the case has run longer than its `sla_days` (S2-29), checking every open stage
  * (parallel ones too) or only `stage` when given; the first such in flow order. The kpi_strip
@@ -211,7 +235,7 @@ export const daysSince = (at: string) => Math.floor((Date.now() - Date.parse(at)
 export function overdueStage(c: CaseRow, flow: Flow, stage?: string): StageOut | undefined {
   return c.stages.find((s) => {
     const sla = flow.stages.find((f) => f.key === s.key)?.sla_days;
-    return s.state === "open" && (!stage || s.key === stage) && !!sla && !!s.started_at && daysSince(s.started_at) > sla;
+    return s.state === "open" && (!stage || s.key === stage) && !!sla && !!s.started_at && daysSince(s.started_at, s.paused_seconds) > sla;
   });
 }
 

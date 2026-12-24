@@ -131,7 +131,8 @@ def dated_slas(doc: dict[str, Any]) -> dict[str, Any]:
 
 def _v7_to_v8(doc: dict[str, Any]) -> dict[str, Any]:
     """Issue 552: an approval's reject left out rejects the case; it closed it before, and an
-    older document's still does."""
+    older document's still does. A unique rule that counts closed cases counts the rejected ones,
+    which were closed before."""
     doc = copy.deepcopy(doc)
 
     def walk(node: Any) -> None:
@@ -141,6 +142,10 @@ def _v7_to_v8(doc: dict[str, Any]) -> dict[str, Any]:
         approval = node.get("approval") if isinstance(node, dict) else None
         if isinstance(approval, dict) and approval.get("allow_reject", True):
             approval.setdefault("on_reject", "close_case")
+        for rule in (node.get("unique") if isinstance(node, dict) else None) or []:
+            counts = rule.get("counts") if isinstance(rule, dict) else None
+            if isinstance(counts, list) and "closed" in counts and "rejected" not in counts:
+                counts.insert(counts.index("closed"), "rejected")
 
     walk([doc.get("flows") or [], doc.get("subflows") or {}])
     return doc
@@ -190,7 +195,7 @@ def upgrade(doc: dict[str, Any]) -> dict[str, Any]:
     return doc
 
 
-def migrate(doc: dict[str, Any], *, rules: bool = True) -> WorkflowV1:
+def migrate(doc: dict[str, Any], *, rules: bool = True, draft: bool = False) -> WorkflowV1:
     """Upgrade and validate; raises `SchemaVersionError` or pydantic's `ValidationError`.
-    `rules=False`: see `zm_schema.validate`."""
-    return WorkflowV1.model_validate(upgrade(doc), context={"rules": rules})
+    `rules=False`, `draft=True`: see `zm_schema.validate`."""
+    return WorkflowV1.model_validate(upgrade(doc), context={"rules": rules, "draft": draft})

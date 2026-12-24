@@ -43,14 +43,19 @@ CASE_TABLES = (
     "case_instances",
     "case_links",
     "case_controls",
+    "case_pauses",
+    "case_deletions",  # #556, its log lines too
+    "deleted_counts",
     "case_escalations",
     "case_broadcasts",
     "case_stage_imports",
     "comments",
     "value_corrections",
     "task_delegations",
+    "step_drafts",
     "task_reassignments",
     "files",
+    "unique_values",  # #481: before the submissions they name
     "case_values",
     "missing_details",  # #424: after the values that name them
     "submissions",

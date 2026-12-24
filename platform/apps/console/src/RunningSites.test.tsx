@@ -452,3 +452,26 @@ test("#367: a finished move says how each site's changed decisions were settled"
   expect(within(list).getByText("MX-0014: kept (Decision changed: was Finance L3, now Otherwise)")).toBeDefined();
   await expectNoAxeViolations(document.body);
 });
+
+test("issue 526: an owner closes any case by its code, with a reason, skipping its clean-up when they say so", async () => {
+  const { sent, user } = draw({
+    "GET /cases/MX-0012/close/preview": () => json({ tasks: ["Sign agreement"], cleanup: ["Legal"], cleaning: false, linked: 1 }),
+    "POST /cases/MX-0012/close": () => json({ code: "MX-0012", status: "closed" }),
+  });
+  const button = (await screen.findByRole("button", { name: "Close this case" })) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  await user.type(screen.getByLabelText("Case code"), "MX-0012");
+  await user.click(screen.getByRole("button", { name: "Close this case" }));
+  const dialog = await screen.findByRole("dialog", { name: "Close MX-0012" });
+  expect(await within(dialog).findByText("Sign agreement")).toBeDefined();
+  expect(within(dialog).getByText("Clean-up steps run first, for: Legal.")).toBeDefined();
+  expect(within(dialog).getByText("1 case it opened goes on.")).toBeDefined();
+  const confirm = within(dialog).getByRole("button", { name: "Close case" }) as HTMLButtonElement;
+  expect(confirm.disabled).toBe(true); // no reason yet
+  await user.click(within(dialog).getByRole("checkbox", { name: "Skip the clean-up steps and close now" }));
+  await user.type(within(dialog).getByLabelText(/Reason/), "Landlord backed out");
+  await expectNoAxeViolations(document.body);
+  await user.click(confirm);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(sent.find((r) => r.method === "POST")?.body).toEqual({ reason: "Landlord backed out", skip_cleanup: true });
+});

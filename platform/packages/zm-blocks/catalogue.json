@@ -102,7 +102,8 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "limit": {
               "type": "integer",
@@ -160,7 +161,11 @@
             "sections": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "start_section",
+                "x-zm-or": [
+                  "_other"
+                ]
               }
             }
           }
@@ -171,7 +176,7 @@
       "1": {
         "name": "case_header",
         "version": 1,
-        "description": "The top of a case page: the code, the title (the start field `title_field`, else the case's own title), its status and the business status the flow's steps set (when there is one), the start fields in `fields`, and the full stage tracker with a text label for every stage.",
+        "description": "The top of a case page: the code, the title (the field `title_field`, else the case's own title), its status and the business status the flow's steps set (when there is one), the fields in `fields` (each any field of the flow, also one a later step fills, e.g. the CA code: its latest saved value, or Hidden to people below the level that may see it), and the full stage tracker with a text label for every stage.",
         "regions": [
           "header"
         ],
@@ -180,12 +185,14 @@
           "additionalProperties": false,
           "properties": {
             "title_field": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "field"
             },
             "fields": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field"
               }
             }
           }
@@ -205,18 +212,31 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "columns": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field",
+                "x-zm-or": [
+                  "code",
+                  "title",
+                  "stage",
+                  "status",
+                  "age",
+                  "open_tasks",
+                  "my_tasks",
+                  "status_label"
+                ]
               }
             },
             "stages": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "stage"
               }
             }
           }
@@ -234,18 +254,31 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "columns": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field",
+                "x-zm-or": [
+                  "code",
+                  "title",
+                  "stage",
+                  "status",
+                  "age",
+                  "open_tasks",
+                  "my_tasks",
+                  "status_label"
+                ]
               }
             },
             "stages": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "stage"
               }
             },
             "tabs": {
@@ -270,10 +303,12 @@
                     ]
                   },
                   "stage": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "stage"
                   },
                   "label": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "text"
                   }
                 },
                 "if": {
@@ -305,18 +340,31 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "columns": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field",
+                "x-zm-or": [
+                  "code",
+                  "title",
+                  "stage",
+                  "status",
+                  "age",
+                  "open_tasks",
+                  "my_tasks",
+                  "status_label"
+                ]
               }
             },
             "stages": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "stage"
               }
             },
             "tabs": {
@@ -341,10 +389,12 @@
                     ]
                   },
                   "stage": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "stage"
                   },
                   "label": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "text"
                   }
                 },
                 "if": {
@@ -370,7 +420,8 @@
             "subtitle_fields": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field"
               }
             }
           }
@@ -379,7 +430,7 @@
       "4": {
         "name": "case_table",
         "version": 4,
-        "description": "The cases of a flow, e.g. the Sites list: tabs with counts, a stage filter, search, status, days in the current stage and a mini stage tracker. `tabs` (1 to 6; default Active = `open_cases`, Completed = `done`, Rejected = `rejected`, Closed = `closed`) split the cases the way kpi_strip tiles count them: `open_cases`, `in_stage` (needs `stage`), `awaiting_me`, `overdue`, `done`, `rejected` (cases a step or an approval rejected; without this tab they count under `closed`), and `closed` (cases closed early; with `stage`, the closed cases closed in that stage, not a stage an approval rejected with `on_reject: end_stage`, since the case goes on); two tabs may not share a kind and stage; each shows its count, `label` replaces the default label, and the picked tab is kept in the URL as `?tab=`. The stage filter, kept in the URL as `?stage=`, is chips with counts when the flow (after `stages`) has 5 stages or fewer, else a searchable Stage dropdown listing only the stages that hold cases in the picked tab, with their counts, in flow order. A case counts and filters under every stage it is open in, so with parallel stages the stage counts can add up to more than the tab's. `columns` picks from code, title, the flow's start field keys, stage, status, age, open_tasks, my_tasks and status_label (the business status); `stages` keeps only cases currently in those stages. Status shows Overdue in <stage> for a case longer in an open stage than its `sla_days`, and days in stage then counts that stage. A kpi_strip tile picked on the page shows the cases it counts instead of the tabs and the stage filter (`stages` still applies); picking a tab clears it. A row opens the case page. A user who may start the flow gets a New <case label> button that opens its start form and, once submitted, the new case's page. A Status filter lists the business statuses its cases hold, kept in the URL as `?status=`. `view` (v3) draws the cases as a table (the default) or as cards: each card shows the code, the title, `subtitle_fields` (start field keys, e.g. city) joined, \"At <stage>\", a stage strip with each stage's short name and icon in its state colour, and History and Open actions. `filters` (v4) lists start field keys (a select or a lookup, e.g. region, city, format or brand): each gets a dropdown of the values its cases hold, next to the stage filter, kept in the URL as `?f_<key>=`; picking Pune lists only Pune's cases.",
+        "description": "The cases of a flow, e.g. the Sites list: tabs with counts, a stage filter, search, status, days in the current stage and a mini stage tracker. `tabs` (1 to 6; default Active = `open_cases`, Completed = `done`, Rejected = `rejected`, Closed = `closed`) split the cases the way kpi_strip tiles count them: `open_cases`, `in_stage` (needs `stage`), `awaiting_me`, `overdue`, `done`, `rejected` (cases a step or an approval rejected; without this tab they count under `closed`), and `closed` (cases closed early; with `stage`, the closed cases closed in that stage, not a stage an approval rejected with `on_reject: end_stage`, since the case goes on); two tabs may not share a kind and stage; each shows its count, `label` replaces the default label, and the picked tab is kept in the URL as `?tab=`. The stage filter, kept in the URL as `?stage=`, is chips with counts when the flow (after `stages`) has 5 stages or fewer, else a searchable Stage dropdown listing only the stages that hold cases in the picked tab, with their counts, in flow order. A case counts and filters under every stage it is open in, so with parallel stages the stage counts can add up to more than the tab's. `columns` picks from code, title, stage, status, age, open_tasks, my_tasks, status_label (the business status), holders (who holds each open step: the person, or the department and level or role it waits for while nobody has taken it; it adds a Department and a Held by filter, whose Not taken option combines with the department, kept in the URL as `?department=` and `?holder=`; a step a field decides reads Hidden to people who may not see that field) and any field key of the flow, on its start form or filled by a later step (e.g. the CA code Finance enters): the value is the case's latest saved one, empty until then, and people below the level that may see the field read Hidden and can't search, sort or filter by it. The search looks in the code, the title, the fields shown and the flow's `unique` fields, shown or not; `stages` keeps only cases currently in those stages. Status shows Overdue in <stage> for a case longer in an open stage than its `sla_days`, and days in stage then counts that stage. A kpi_strip tile picked on the page shows the cases it counts instead of the tabs and the stage filter (`stages` still applies); picking a tab clears it. A row opens the case page. A user who may start the flow gets a New <case label> button that opens its start form and, once submitted, the new case's page. A Status filter lists the business statuses its cases hold, kept in the URL as `?status=`. `view` (v3) draws the cases as a table (the default) or as cards: each card shows the code, the title, `subtitle_fields` (field keys of the flow, e.g. city) joined, \"At <stage>\", a stage strip with each stage's short name and icon in its state colour, the other `columns` by name, and History and Open actions, with a Sort by over the columns. `filters` (v4) lists field keys of the flow (a select or a lookup, e.g. region, city, format or brand): each gets a dropdown of the values its cases hold, next to the stage filter, kept in the URL as `?f_<key>=`; picking Pune lists only Pune's cases.",
         "regions": [
           "main"
         ],
@@ -388,18 +439,32 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "columns": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field",
+                "x-zm-or": [
+                  "code",
+                  "title",
+                  "stage",
+                  "status",
+                  "age",
+                  "open_tasks",
+                  "my_tasks",
+                  "status_label",
+                  "holders"
+                ]
               }
             },
             "stages": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "stage"
               }
             },
             "tabs": {
@@ -425,10 +490,12 @@
                     ]
                   },
                   "stage": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "stage"
                   },
                   "label": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "text"
                   }
                 },
                 "if": {
@@ -454,14 +521,16 @@
             "subtitle_fields": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field"
               }
             },
             "filters": {
               "type": "array",
               "maxItems": 4,
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "field"
               }
             }
           }
@@ -481,6 +550,27 @@
           "additionalProperties": false,
           "properties": {}
         }
+      },
+      "2": {
+        "name": "case_tasks",
+        "version": 2,
+        "description": "The open tasks on a case the user can act on, each opening its form inline (`?task=<id>` opens one directly), and the case's decision history: task, who, outcome, comment, when. The case's other open steps are listed too, to read only: name, department, who holds each (or the group it waits for) and its deadline. `open_steps` (v2) picks which: `all` (the default, for everyone who may see the case), `own_department` or `mine` (no others). A holder a hidden field decides reads Hidden.",
+        "regions": [
+          "tasks"
+        ],
+        "props": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "open_steps": {
+              "enum": [
+                "all",
+                "own_department",
+                "mine"
+              ]
+            }
+          }
+        }
       }
     },
     "document_checklist": {
@@ -498,7 +588,8 @@
             "fields": {
               "type": "array",
               "items": {
-                "type": "string"
+                "type": "string",
+                "x-zm-holds": "document"
               },
               "minItems": 1,
               "uniqueItems": true
@@ -521,7 +612,8 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             }
           }
         }
@@ -543,7 +635,8 @@
           ],
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "tiles": {
               "type": "array",
@@ -567,13 +660,16 @@
                     ]
                   },
                   "stage": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "stage"
                   },
                   "label": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "text"
                   },
                   "kpi": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "kpi"
                   }
                 },
                 "allOf": [
@@ -627,7 +723,8 @@
           ],
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "tiles": {
               "type": "array",
@@ -651,13 +748,16 @@
                     ]
                   },
                   "stage": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "stage"
                   },
                   "label": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "text"
                   },
                   "kpi": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "kpi"
                   }
                 },
                 "allOf": [
@@ -717,7 +817,8 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             }
           }
         }
@@ -744,7 +845,8 @@
               "default": "mine"
             },
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "group_by": {
               "enum": [
@@ -790,7 +892,8 @@
               "default": "mine"
             },
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "group_by": {
               "enum": [
@@ -840,7 +943,8 @@
           ],
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "measure": {
               "oneOf": [
@@ -852,7 +956,8 @@
                   ],
                   "properties": {
                     "stage_done": {
-                      "type": "string"
+                      "type": "string",
+                      "x-zm-holds": "stage"
                     }
                   }
                 },
@@ -876,14 +981,16 @@
                   ],
                   "properties": {
                     "kpi": {
-                      "type": "string"
+                      "type": "string",
+                      "x-zm-holds": "kpi"
                     }
                   }
                 }
               ]
             },
             "planned_field": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "start_date"
             },
             "ranges": {
               "type": "array",
@@ -899,7 +1006,8 @@
               }
             },
             "title": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "text"
             }
           }
         }
@@ -918,10 +1026,12 @@
           "additionalProperties": false,
           "properties": {
             "flow": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "flow"
             },
             "image": {
-              "type": "string"
+              "type": "string",
+              "x-zm-holds": "image"
             },
             "summary": {
               "enum": [
@@ -950,13 +1060,16 @@
                     ]
                   },
                   "stage": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "stage"
                   },
                   "label": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "text"
                   },
                   "kpi": {
-                    "type": "string"
+                    "type": "string",
+                    "x-zm-holds": "kpi"
                   }
                 },
                 "allOf": [
