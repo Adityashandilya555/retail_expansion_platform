@@ -400,3 +400,12 @@ def test_every_part_of_the_schema_belongs_to_one_of_the_session() -> None:
     assert list(get_args(BriefPart))[: len(PARTS)] == list(PARTS)
     ids = [q.id for q in QUESTIONS]
     assert len(set(ids)) == len(ids) and all(q.ask and q.default for q in QUESTIONS)
+
+
+def test_an_approval_with_a_deadline_of_its_own_is_named() -> None:
+    """Issue 519."""
+    late = {"due": "P2D", "on_breach": {"after": "P1D", "do": "approve"}}
+    chain = reviewed("end_stage")
+    chain["chain"] = [{**chain["chain"][0], "sla": late}]
+    said = asked(one_stage(task("a", "A", approval=chain)))["step_a"].default
+    assert "Not approved in time by approval 1, it counts as approved." in said

@@ -85,6 +85,7 @@ from zm_schema.semantics import (
     comes_after,
     duration_seconds,
     skips_unruled,
+    sla_at,
     sla_offset,
     stage_fills,
     stage_items,
@@ -466,7 +467,8 @@ class _Compiler:
                     add(t.performer.from_field)
                 elif isinstance(t.performer, PeopleFromFieldPerformer):
                     add(t.performer.people_from_field)
-                for sla in (t.sla, t.approval.sla if t.approval else None):
+                chain = t.approval.chain if t.approval else []
+                for sla in (t.sla, *(t.approval.sla_of(x) for x in chain if t.approval)):
                     for key in _sla_fields(sla):  # a due date and a person to escalate to
                         add(key)
                 for step in t.approval.chain if t.approval else []:  # #217
@@ -1412,7 +1414,7 @@ class _Compiler:
             form=form_key(tid),
             **who,
             **listeners,
-            **self.sla_args(t.sla, tid, next_group, own),
+            **self.sla_args(sla_at(self.wf, t.sla, perf), tid, next_group, own),
             **self.priority_args(t),
         )
         if t.sla is not None and (late := t.sla.on_breach) is not None:
@@ -1710,7 +1712,8 @@ class _Compiler:
                     ],
                 }
                 counted[aid] = (ap, rj)
-            sla, next_group, own = t.approval.sla, None, []
+            sla = sla_at(self.wf, t.approval.sla_of(step), step.approver)
+            next_group, own = None, []
             if isinstance(step.approver, DeptLevel):
                 dept_level = step.approver
                 next_group = group_id(dept_level.department, dept_level.level + 1)
@@ -1735,10 +1738,8 @@ class _Compiler:
             gw = aid + "_gw"
             p.node(gw, "xor")
             p.flow(aid, gw)
-            breach = t.approval.sla.on_breach if t.approval.sla else None
-            if breach is not None:
-                assert t.approval.sla is not None  # it holds the breach
-                timer = sla_timer(t.approval.sla, breach)
+            if sla is not None and (breach := sla.on_breach) is not None:
+                timer = sla_timer(sla, breach)
                 p.node(f"{aid}_breach", "boundary", "SLA breached", host=aid, timer=timer)
                 if breach.do in ("end_stage", "reject_case", "close_case"):
                     p.flow(f"{aid}_breach", self.rejected(breach.do))

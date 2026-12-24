@@ -82,7 +82,9 @@ which kind, and what a no does: `set_approval_chain`; several fields together ar
 reassign or repair (`set_flow_controls`, `set_flow_policy`).
 
 **7. Deadlines.** Reminders, who takes over and when (`set_sla`), and who else is told
-(`set_notifications`).
+(`set_notifications`). Where the level above takes over, ask who does when the step is with a
+department's highest level already (`top_level_to`: a role, a level, the holder's manager), and
+whether an approver of a chain has a time of their own (`approval_step`).
 
 **8. Pages.** `add_object_views`, `add_department_page`, Home's hero and tiles, business statuses.
 
