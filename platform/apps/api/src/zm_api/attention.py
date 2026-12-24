@@ -170,6 +170,12 @@ async def waiting_items(ctx: ClientContext, instance_id: str | None = None) -> l
     if instance_id is not None:
         query["processInstanceIds"] = [instance_id]
     found = await ctx.operaton.find_instances(query)
+    # the marks can't tell a rule that doesn't hold from a stage whose start is still a job
+    unruled = {
+        node: {i["id"] for i in await ctx.operaton.find_instances(query | {"activityIdIn": [node]})}
+        for node in sorted({unruled_node(s["key"]) for g in gates.values() for s in g.values()})
+        if found and any(node in g for g in gates.values())
+    }
     names = {f"m_{s['key']}" for g in gates.values() for s in g.values()}  # whether it has started
     names |= {n for (v, _), g in gates.items() for s in g.values() for a in s["after"]
               for n in trigger_marks(a, workflows[v].get("schema_version"))}  # fmt: skip
@@ -193,13 +199,12 @@ async def waiting_items(ctx: ClientContext, instance_id: str | None = None) -> l
         for s in {s["key"]: s for s in at_gates.values()}.values():  # once, at two nodes
             if marks.get(f"m_{s['key']}") is not None:  # at another gate
                 continue
-            state = {
-                n: trigger_state(a, marks, wf.get("schema_version"))
-                for n, a in enumerate(s["after"])
-            }
-            failed = [a for n, a in enumerate(s["after"]) if state[n] == "failed"]
-            unruled = unruled_node(s["key"]) in at_gates and set(state.values()) == {"met"}
-            if not failed and not unruled:
+            failed = [
+                a
+                for a in s["after"]
+                if trigger_state(a, marks, wf.get("schema_version")) == "failed"
+            ]
+            if not failed and i["id"] not in unruled.get(unruled_node(s["key"]), ()):
                 continue
             flow = tasks._flow(wf, case.flow) or {"stages": []}
             stages = {x["key"]: x for x in flow["stages"]}

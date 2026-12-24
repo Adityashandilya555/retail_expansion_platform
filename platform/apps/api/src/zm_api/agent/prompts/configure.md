@@ -75,9 +75,8 @@ Model it this way:
   skipped or rejected, say what happens then in the same batch: `set_after` with `if_not_met` (skip,
   start, wait, or reject the case). If the owner didn't say, ask; `needs: ended` only when they say
   it may start however that goes.
-- A stage that starts after one step can show and test what the steps up to that one filled, its
-  documents and its button. What a step still open fills later it can only show, as "Not filled
-  yet": `set_show` with the field in `show_unfilled` too, when the owner wants that.
+- A stage started by one step can show and test what the steps up to it filled. A field a step still
+  open fills goes in `show_unfilled` too (`set_show`).
 - Build with `apply_batch`: related edits in one call, removals too, all or nothing and one undo.
   `undo_change` reverts your last change. `get_flow` first when you edit many tasks.
 

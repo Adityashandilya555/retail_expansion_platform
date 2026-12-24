@@ -426,8 +426,10 @@ def waiting(
     marks: dict[str, str],
     version: int = 9,
     run_if: dict[str, Any] | None = None,
+    node: str = "after_b",
 ) -> Any:
-    """A case of stages a, b (after a's step `sign`) and c (after a), at both gates."""
+    """A case of stages a, b (after a's step `sign`) and c (after a), at both gates; `node`: where
+    b is."""
     sign = {"id": "sign", "name": "Sign LOI"}
     stages = [
         {"key": "a", "name": "Legal", "tasks": [sign]},
@@ -453,6 +455,8 @@ def waiting(
             self.set: list[Any] = []
 
         async def find_instances(self, query: dict[str, Any]) -> list[dict[str, Any]]:
+            if query["activityIdIn"] == ["unruled_b"]:
+                return [INSTANCES[0]] if node == "unruled_b" else []
             at = ["after_b", "unruled_b"] if run_if else ["after_b"]  # c is skipped by itself
             assert query["activityIdIn"] == at
             return [INSTANCES[0]]
@@ -499,19 +503,24 @@ def test_a_stage_whose_trigger_failed_is_listed_and_started_by_hand(
     assert len(c.operaton.set) == 1
 
 
+MET = {"m_a": "in progress", "zm_ok_sign": "true"}
+
+
 @pytest.mark.parametrize(
-    ("marks", "message"),
+    ("marks", "node", "message"),
     [
-        ({"m_a": "in progress", "zm_ok_sign": "true"}, "The condition it runs on isn't met"),
-        ({"m_a": "done"}, "It waits for Sign LOI in Legal, which can't happen any more"),
-        ({"m_a": "in progress"}, None),
-        ({"m_a": "done", "zm_ok_sign": "true", "m_b": "in progress"}, None),  # it runs
+        (MET, "unruled_b", "The condition it runs on isn't met"),
+        (MET, "call_b", None),  # its rule held: its start is still a job, so no `m_b` yet
+        ({"m_a": "done"}, "after_b", "It waits for Sign LOI in Legal, which can't happen any more"),
+        ({"m_a": "in progress"}, "after_b", None),
+        ({**MET, "m_b": "in progress"}, "call_b", None),  # it runs
     ],
 )
 def test_a_stage_whose_rule_does_not_hold_is_listed_once_and_started_by_hand(
-    monkeypatch: pytest.MonkeyPatch, marks: dict[str, str], message: str | None
+    monkeypatch: pytest.MonkeyPatch, marks: dict[str, str], node: str, message: str | None
 ) -> None:
-    c = waiting(monkeypatch, marks=marks, run_if={"field": "score", "op": "gt", "value": 50})
+    rule = {"field": "score", "op": "gt", "value": 50}
+    c = waiting(monkeypatch, marks=marks, run_if=rule, node=node)
     found = asyncio.run(attention.waiting_items(c))
     assert [i.message for i in found] == ([message] if message else [])
     if found:
