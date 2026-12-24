@@ -93,8 +93,10 @@ api.use({
   },
 });
 
-/** `X-Preview-As` (zm_api.context.PREVIEW_AS): `initiator`, or `<department>:<level>[@<region>][+<role>]`. */
-const PERSONA = /^(initiator|[a-z][a-z0-9_]*:[1-9]\d?(@[a-z][a-z0-9]*)?(\+[a-z][a-z0-9_]*)?)$/;
+/** `X-Preview-As` (zm_api.context.parse_persona): `initiator`, or department levels `<department>:<level>[@<region>]`
+ * joined by `,`, then `+<role>` for each role held; a persona may hold only roles (`+cfo`). */
+const SEAT = "[a-z][a-z0-9_]*:[1-9]\\d?(@[a-z][a-z0-9]*)?";
+const PERSONA = new RegExp(`^(initiator|${SEAT}(,${SEAT})*(\\+[a-z][a-z0-9_]*)*|(\\+[a-z][a-z0-9_]*)+)$`);
 
 /** What `/preview?as=&seed=&release=&theme=&accent=&scheme=` asks for (S3-42): the owner
  * console's compare grid opens each cell with its own. Anything malformed is left out. */

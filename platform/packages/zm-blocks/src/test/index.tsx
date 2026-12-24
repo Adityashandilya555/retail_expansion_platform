@@ -59,6 +59,7 @@ export const sampleStartForm: FormOut = {
 /** Legal L1's `GET /app/ui` on release v1 (the API has already dropped other departments' pages,
  * and Legal may not start a site, so the flow has no start form). */
 export const sampleUi: AppUi = {
+  archive: false,
   client: { name: "Matrix Retail", theme: "quartz", accent: "teal" },
   release: { version: 1 },
   locale: {
@@ -112,6 +113,8 @@ export const sampleUi: AppUi = {
         { key: "site_name", label: "Site name", type: "text" },
         { key: "city", label: "City", type: "text" },
       ],
+      step_fields: [],
+      unique_fields: [],
       start_form: null,
       statuses: [],
       document_fields: [
@@ -167,7 +170,7 @@ const AT = "2026-10-20T09:00:00Z";
 function stages(...states: StageOut["state"][]): StageOut[] {
   return STAGES.map((s, i) => {
     const state = states[i] ?? "queued";
-    return { ...s, state, started_at: state === "queued" ? null : AT, ended_at: state === "done" ? AT : null };
+    return { ...s, state, started_at: state === "queued" ? null : AT, ended_at: state === "done" ? AT : null, paused_seconds: 0 };
   });
 }
 
@@ -182,6 +185,8 @@ function row(code: string, site: string, city: string, states: StageOut["state"]
     open_tasks: 1,
     my_tasks: 0,
     on_hold: false,
+    hidden: [],
+    holders: [],
     created_at: AT,
     release_version: 1,
     ...over,
@@ -204,6 +209,10 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
     can_correct: false,
     can_withdraw: false,
     withdraw_reason_required: false,
+    can_close: false,
+    can_archive: false,
+    can_restore: false,
+    junked: false,
     can_hold: false,
     start_rules: false,
     receivable: [],
@@ -218,6 +227,7 @@ export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
       },
     ],
     tasks: [{ id: "t-dd", name: "Fill DD checklist", stage: "legal", assignee: null, can_act: true, can_reassign: false, can_escalate: false }],
+    open_steps: [],
     history: [
       { task: "bd_send_legal", task_name: "Send to Legal", by: "u-bd2", by_name: "BD Manager", outcome: null, comment: null, at: AT },
     ],
@@ -243,6 +253,7 @@ export const sampleMe: components["schemas"]["Me"] = {
   is_client_admin: false,
   preview: false,
   access_pending: false,
+  leads: false,
   client: { name: "Matrix Retail", slug: "matrix-retail" },
   memberships: [{ department: "legal", level: 1, scope: "own" }],
   preferences: {},
@@ -271,6 +282,7 @@ export const sampleTask: TaskDetail = {
     created_at: AT,
   },
   editable: true,
+  clashes: [],
   saving: false,
   form: { schema: sampleDdChecklist, layout: sampleDdChecklist["x-zm-layout"] ?? [] },
   show: { loi_file: { name: "loi-mx-0001.pdf" } },

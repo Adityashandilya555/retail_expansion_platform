@@ -251,7 +251,7 @@
         "approver": {
           "oneOf": [
             {
-              "$ref": "#/$defs/DeptLevel"
+              "$ref": "#/$defs/LevelApprover"
             },
             {
               "$ref": "#/$defs/RelativeApprover"
@@ -412,6 +412,110 @@
         }
       },
       "title": "Apps",
+      "type": "object"
+    },
+    "ArchiveControl": {
+      "additionalProperties": false,
+      "description": "Who may archive a case, and which cases (issue 555). An archived case leaves every list,\nqueue, search and open count; nothing of it is deleted.",
+      "properties": {
+        "who": {
+          "default": [],
+          "description": "A department level (that level or above), a role's holders, or the case's initiator.",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              },
+              {
+                "$ref": "#/$defs/InitiatorPerformer"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "admins": {
+          "default": true,
+          "description": "Client admins may too.",
+          "type": "boolean"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A rule on the case's fields that must hold; null: always."
+        },
+        "open": {
+          "default": false,
+          "description": "Cases that still run may be archived too: they are paused, and their deadlines with them.\nOff: only cases that have ended.",
+          "type": "boolean"
+        },
+        "after_days": {
+          "anyOf": [
+            {
+              "maximum": 3650,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Archive a case by itself this many days after it ended; null: never."
+        },
+        "in_kpis": {
+          "default": true,
+          "description": "Past KPI figures keep archived cases (open counts never do). Off: no figure counts them.",
+          "type": "boolean"
+        }
+      },
+      "title": "ArchiveControl",
       "type": "object"
     },
     "BlockRef": {
@@ -686,11 +790,18 @@
         "part": {
           "description": "Which part of the process the question is about.",
           "enum": [
+            "central_object",
+            "associated_objects",
+            "organisation",
+            "tasks",
+            "approvals",
+            "roles",
+            "deadlines",
+            "pages",
             "objects",
             "actors",
             "lifecycle",
             "steps",
-            "approvals",
             "conditions",
             "repeats",
             "time",
@@ -710,12 +821,14 @@
         },
         "state": {
           "default": "open",
-          "description": "`open` until the owner answers (`answered`), accepts the agent's default (`default`) or\nsays it doesn't apply (`not_needed`). An open item stops Publish.",
+          "description": "`open` until the owner answers (`answered`), accepts the agent's default (`default`) or\nsays it doesn't apply (`not_needed`). An open item stops Publish. `later`: wanted, but left\nfor a later release, or not something a draft can hold yet; it stops nothing. `example`: a\ntemplate's own words, which nobody has answered yet.",
           "enum": [
             "open",
             "answered",
             "default",
-            "not_needed"
+            "not_needed",
+            "later",
+            "example"
           ],
           "type": "string"
         },
@@ -741,6 +854,14 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "people": {
+          "default": [],
+          "description": "People the answer says hold several department levels or roles at once (#528): only those\nthe owner stated, never guessed.",
+          "items": {
+            "$ref": "#/$defs/BriefPerson"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -749,6 +870,72 @@
         "ask"
       ],
       "title": "BriefItem",
+      "type": "object"
+    },
+    "BriefPerson": {
+      "additionalProperties": false,
+      "description": "One person who holds several positions at once, as the owner said it, e.g. \"one person\nheads Legal and Design\" (#528). The rehearsal cast and the preview studio include them.",
+      "properties": {
+        "name": {
+          "description": "What the owner calls them, e.g. \"Business admin\".",
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "memberships": {
+          "default": [],
+          "description": "Their department levels, one per department.",
+          "items": {
+            "$ref": "#/$defs/BriefSeat"
+          },
+          "type": "array"
+        },
+        "roles": {
+          "default": [],
+          "description": "Keys of `org.roles` they hold.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "BriefPerson",
+      "type": "object"
+    },
+    "BriefSeat": {
+      "additionalProperties": false,
+      "description": "A department level a person the brief describes holds.",
+      "properties": {
+        "department": {
+          "description": "A key of `org.departments`.",
+          "type": "string"
+        },
+        "level": {
+          "description": "One of that department's levels.",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "region": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A key of `org.regions`, when the membership is regional."
+        }
+      },
+      "required": [
+        "department",
+        "level"
+      ],
+      "title": "BriefSeat",
       "type": "object"
     },
     "Broadcast": {
@@ -880,6 +1067,33 @@
         }
       },
       "title": "Checks",
+      "type": "object"
+    },
+    "CloseControl": {
+      "additionalProperties": false,
+      "properties": {
+        "who": {
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              },
+              {
+                "$ref": "#/$defs/InitiatorPerformer"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "who"
+      ],
+      "title": "CloseControl",
       "type": "object"
     },
     "CountCondition": {
@@ -1079,6 +1293,32 @@
         "branches"
       ],
       "title": "Decision",
+      "type": "object"
+    },
+    "DeleteControl": {
+      "additionalProperties": false,
+      "description": "Who may delete a case in Junk for good, with all its data (issue 556). It can't be undone, so\none of them asks and another agrees, each time. Unset: nobody, client admins included.",
+      "properties": {
+        "who": {
+          "description": "A role's holders (never whoever covers for them), or a department level: that level alone,\nunless `or_above`. Client admins only if named here.",
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              }
+            ]
+          },
+          "minItems": 1,
+          "type": "array"
+        }
+      },
+      "required": [
+        "who"
+      ],
+      "title": "DeleteControl",
       "type": "object"
     },
     "Department": {
@@ -1673,14 +1913,41 @@
         "pick_from": {
           "anyOf": [
             {
-              "$ref": "#/$defs/PickFrom"
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/PickFrom"
+                },
+                {
+                  "$ref": "#/$defs/PickRole"
+                },
+                {
+                  "$ref": "#/$defs/PickRegion"
+                },
+                {
+                  "items": {
+                    "oneOf": [
+                      {
+                        "$ref": "#/$defs/PickFrom"
+                      },
+                      {
+                        "$ref": "#/$defs/PickRole"
+                      },
+                      {
+                        "$ref": "#/$defs/PickRegion"
+                      }
+                    ]
+                  },
+                  "minItems": 1,
+                  "type": "array"
+                }
+              ]
             },
             {
               "type": "null"
             }
           ],
           "default": null,
-          "description": "user: who may be picked; unset, the department of the step it assigns, else anyone."
+          "description": "user: who may be picked, one entry or a list (anyone who fits any of them): a department's\nlevel, a role's holders, or the people in the case's region; unset, the department of the step\nit assigns, else anyone."
         },
         "multiple": {
           "default": false,
@@ -2062,6 +2329,7 @@
           "$ref": "#/$defs/Start"
         },
         "stages": {
+          "description": "Empty only in a draft (issue 536): Publish refuses a flow with no stage.",
           "items": {
             "oneOf": [
               {
@@ -2072,7 +2340,6 @@
               }
             ]
           },
-          "minItems": 1,
           "type": "array"
         },
         "repair_by": {
@@ -2107,7 +2374,7 @@
             }
           ],
           "default": null,
-          "description": "Who may reassign or delegate this flow's steps (#232). Unset: `level_above`."
+          "description": "Who may see, take, reassign and release this flow's steps besides the people they are for\n(#232, issue 501). Unset: `level_above`, and level 2 and above of the department see them."
         },
         "correct_by": {
           "anyOf": [
@@ -2130,6 +2397,25 @@
           ],
           "default": null,
           "description": "Who may correct a submitted value (#260). Unset: client admins only."
+        },
+        "taken_visible_to": {
+          "anyOf": [
+            {
+              "items": {
+                "enum": [
+                  "previous_holder",
+                  "group"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who sees \"Taken by <name>\" on a step someone else has, until it ends (issue 500). A status\nonly: it opens nothing, whatever `reassign` says. Unset: both; `[]`: nobody."
         },
         "schedule": {
           "anyOf": [
@@ -2161,7 +2447,7 @@
             }
           ],
           "default": null,
-          "description": "Withdraw and hold a running case (issue 220). Unset: neither."
+          "description": "Withdraw, hold and close a running case (issue 220, issue 526). Unset: none of them."
         },
         "notify": {
           "anyOf": [
@@ -2176,7 +2462,7 @@
             }
           ],
           "default": null,
-          "description": "Who hears about what (#231). Unset: the defaults (task assigned to its performer in the\napp, approved and rejected to the initiator by email, escalated to its targets in the app);\n`[]`: nobody."
+          "description": "Who hears about what (#231). Unset: the defaults (task assigned to its performer in the\napp, approved and rejected to the initiator by email, escalated to its targets in the app; a\nstep taken, released or reassigned to whoever held it, help asked and answered to the other\nperson, in the app: issue 500); `[]`: nobody. The case's history records them either way."
         },
         "watch": {
           "default": [],
@@ -2228,6 +2514,14 @@
             "$ref": "#/$defs/StartRule"
           },
           "type": "array"
+        },
+        "unique": {
+          "default": [],
+          "description": "Fields that identify a case: no two cases may hold the same value (#481).",
+          "items": {
+            "$ref": "#/$defs/UniqueRule"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -2268,6 +2562,66 @@
           ],
           "default": null,
           "description": "Pauses the case (its tasks can't be done and its timers wait) until resumed."
+        },
+        "close": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CloseControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Who of the client may close a case, always with a reason (issue 526): it ends as `closed`.\nRead from the live release for every running case. Unset: only platform owners, who always\nmay."
+        },
+        "archive": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArchiveControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Read from the live release for every case. Unset: client admins, ended cases only."
+        },
+        "restore": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RestoreControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Read from the live release for every case. Unset: client admins."
+        },
+        "junk": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JunkControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Read from the live release for every case. Unset: client admins."
+        },
+        "delete": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeleteControl"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Read from the live release for every case. Unset: nobody may delete a case for good."
         }
       },
       "title": "FlowControls",
@@ -2711,6 +3065,36 @@
       "title": "IntegrationStep",
       "type": "object"
     },
+    "JunkControl": {
+      "additionalProperties": false,
+      "description": "Who may move an archived case to Junk (issue 556). Nothing is deleted by it.",
+      "properties": {
+        "who": {
+          "default": [],
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              },
+              {
+                "$ref": "#/$defs/InitiatorPerformer"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "admins": {
+          "default": true,
+          "description": "Client admins may too.",
+          "type": "boolean"
+        }
+      },
+      "title": "JunkControl",
+      "type": "object"
+    },
     "Kpi": {
       "additionalProperties": false,
       "description": "A number the client app shows (blueprint \u00a712), computed in the client's database from\nstage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the\nperiod; `duration`: days from `from` starting to `to` completing, per case reaching `to`;\n`open`: cases still running at the period's end; `overdue`: of those, cases longer in an\nopen stage than its `sla_days`; `stage_duration`: days a stage run takes, overall and per\nstage.",
@@ -2892,6 +3276,29 @@
         "name"
       ],
       "title": "Level",
+      "type": "object"
+    },
+    "LevelApprover": {
+      "additionalProperties": false,
+      "properties": {
+        "department": {
+          "type": "string"
+        },
+        "level": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "or_above": {
+          "default": false,
+          "description": "Issue 502: a level above may take the step too, one with a later step of its own in the\nsame chain left out.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "department",
+        "level"
+      ],
+      "title": "LevelApprover",
       "type": "object"
     },
     "LevelPerformer": {
@@ -3640,7 +4047,7 @@
     },
     "PickFrom": {
       "additionalProperties": false,
-      "description": "Who a `user` field may pick (#221): members of `department` at `level` (or above).",
+      "description": "Members of `department` at `level` (or above), #221.",
       "properties": {
         "department": {
           "type": "string"
@@ -3652,13 +4059,268 @@
         },
         "or_above": {
           "default": true,
+          "description": "Also the levels above `level`; false: that level only.",
           "type": "boolean"
+        },
+        "region_from": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Issue 508: only those of them in the case's region, as `PickRegion` reads it."
         }
       },
       "required": [
         "department"
       ],
       "title": "PickFrom",
+      "type": "object"
+    },
+    "PickRegion": {
+      "additionalProperties": false,
+      "description": "Members of any department in the same region as the case (issue 508).",
+      "properties": {
+        "region_from": {
+          "description": "The `select` field that says the case's region: its option ids are the `org.regions` keys.\nWhile it is empty, nobody fits.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "region_from"
+      ],
+      "title": "PickRegion",
+      "type": "object"
+    },
+    "PickRole": {
+      "additionalProperties": false,
+      "description": "Whoever holds the role (issue 508).",
+      "properties": {
+        "role": {
+          "description": "An `org.roles` key.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "PickRole",
+      "type": "object"
+    },
+    "PolicyException": {
+      "additionalProperties": false,
+      "description": "Who acts on one stage's or one step's work instead of the flow's `by` (issue 501). The\nmost specific one that fits a step decides: a step's, then a stage's, then the rest.",
+      "properties": {
+        "stage": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A stage of the flow, or of a sub-flow it uses. Not with `step`."
+        },
+        "step": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A task of the flow, with its approval steps."
+        },
+        "only": {
+          "anyOf": [
+            {
+              "enum": [
+                "approvals",
+                "work"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`approvals`: only the approval steps; `work`: only the tasks themselves; unset: both. On\nits own, those of the whole flow."
+        },
+        "by": {
+          "anyOf": [
+            {
+              "enum": [
+                "level_above",
+                "same_or_above"
+              ],
+              "type": "string"
+            },
+            {
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/PolicyLevel"
+                  },
+                  {
+                    "$ref": "#/$defs/PolicyRole"
+                  }
+                ]
+              },
+              "type": "array"
+            }
+          ]
+        }
+      },
+      "required": [
+        "by"
+      ],
+      "title": "PolicyException",
+      "type": "object"
+    },
+    "PolicyLevel": {
+      "additionalProperties": false,
+      "description": "A department level (that level and above) in a `reassign` policy, maybe on a condition.",
+      "properties": {
+        "department": {
+          "type": "string"
+        },
+        "level": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "or_above": {
+          "default": false,
+          "description": "Higher levels of the same department may also do the task.",
+          "type": "boolean"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Only for cases whose latest field values meet it (issue 501), e.g. a region or an amount.\nIt reads fields only, and one it can't read (not filled yet) admits nobody."
+        }
+      },
+      "required": [
+        "department",
+        "level"
+      ],
+      "title": "PolicyLevel",
+      "type": "object"
+    },
+    "PolicyRole": {
+      "additionalProperties": false,
+      "description": "A role's holders in a `reassign` policy, maybe on a condition. A role that `sees` a region\nor a condition acts only on the cases it reaches.",
+      "properties": {
+        "role": {
+          "description": "A role of org.roles: whoever holds it when the task is created.",
+          "type": "string"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "As a level entry's `when`."
+        }
+      },
+      "required": [
+        "role"
+      ],
+      "title": "PolicyRole",
       "type": "object"
     },
     "PriorityRule": {
@@ -3733,6 +4395,7 @@
     },
     "ReassignPolicy": {
       "additionalProperties": false,
+      "description": "Who may see, take, reassign and release a step that isn't theirs (issues 232 and 501).",
       "properties": {
         "by": {
           "anyOf": [
@@ -3747,10 +4410,10 @@
               "items": {
                 "oneOf": [
                   {
-                    "$ref": "#/$defs/LevelPerformer"
+                    "$ref": "#/$defs/PolicyLevel"
                   },
                   {
-                    "$ref": "#/$defs/RolePerformer"
+                    "$ref": "#/$defs/PolicyRole"
                   }
                 ]
               },
@@ -3762,6 +4425,13 @@
         "reason_required": {
           "default": true,
           "type": "boolean"
+        },
+        "exceptions": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/PolicyException"
+          },
+          "type": "array"
         }
       },
       "title": "ReassignPolicy",
@@ -3886,6 +4556,84 @@
         }
       },
       "title": "Reminder",
+      "type": "object"
+    },
+    "RestoreControl": {
+      "additionalProperties": false,
+      "description": "Who may bring an archived case back (issue 555).",
+      "properties": {
+        "who": {
+          "default": [],
+          "items": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/LevelPerformer"
+              },
+              {
+                "$ref": "#/$defs/RolePerformer"
+              },
+              {
+                "$ref": "#/$defs/InitiatorPerformer"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "admins": {
+          "default": true,
+          "description": "Client admins may too.",
+          "type": "boolean"
+        },
+        "when": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "RestoreControl",
       "type": "object"
     },
     "Role": {
@@ -4786,6 +5534,7 @@
           "type": "array"
         },
         "tasks": {
+          "description": "Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none.",
           "items": {
             "oneOf": [
               {
@@ -4814,7 +5563,6 @@
               }
             ]
           },
-          "minItems": 1,
           "type": "array"
         },
         "sla_days": {
@@ -5524,6 +6272,26 @@
           "description": "False: nobody may ask a colleague to help with this step (#232).",
           "type": "boolean"
         },
+        "draft_visible_to": {
+          "default": "holder",
+          "description": "Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the\nstep, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the\nstep is offered to.",
+          "enum": [
+            "holder",
+            "holder_and_supervisors",
+            "step_group"
+          ],
+          "type": "string"
+        },
+        "on_return": {
+          "default": "previous_answers",
+          "description": "What the form opens with when the step comes back to be done again (issue 474):\n`previous_answers` what was last submitted on it, `latest_values` what the case holds now for\nits fields, `empty` nothing.",
+          "enum": [
+            "previous_answers",
+            "latest_values",
+            "empty"
+          ],
+          "type": "string"
+        },
         "sets_status": {
           "anyOf": [
             {
@@ -5558,6 +6326,93 @@
         "to"
       ],
       "title": "TimeoutTo",
+      "type": "object"
+    },
+    "UniqueRule": {
+      "additionalProperties": false,
+      "description": "Values no two cases may both hold (#481): one field, or several taken together. Checked on\nevery write by the live release's rules, whichever release a case runs on.",
+      "properties": {
+        "key": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What people see in the message, e.g. \"Site address\"; null: the fields' labels."
+        },
+        "fields": {
+          "description": "Together they are one value (address + city); it counts once every one is filled.",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 5,
+          "minItems": 1,
+          "type": "array"
+        },
+        "counts": {
+          "default": [
+            "open",
+            "completed",
+            "closed",
+            "withdrawn",
+            "archived"
+          ],
+          "description": "The states in which another case still holds its value. Unset: all of them; only a case\ndeleted for good gives its value back.",
+          "items": {
+            "enum": [
+              "open",
+              "completed",
+              "closed",
+              "withdrawn",
+              "archived"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "match": {
+          "default": "normalised",
+          "description": "`normalised`: upper and lower case, spaces and punctuation don't count, except that two\nnumbers next to each other stay apart (`CA 10-1` isn't `CA 101`).",
+          "enum": [
+            "exact",
+            "normalised"
+          ],
+          "type": "string"
+        },
+        "on_clash": {
+          "default": "refuse",
+          "description": "`warn`: the value is taken, and the case's next approver must accept it with a reason.",
+          "enum": [
+            "refuse",
+            "warn"
+          ],
+          "type": "string"
+        },
+        "across": {
+          "default": [],
+          "description": "Other flows whose cases share the rule: they are checked too, by the same fields.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "key",
+        "fields"
+      ],
+      "title": "UniqueRule",
       "type": "object"
     },
     "WaitFor": {

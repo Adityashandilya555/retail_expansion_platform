@@ -595,9 +595,10 @@ const invited = (person: typeof PRIYA, token = "abc123") => ({
   status: "invited",
   invite_path: `/invite/pilot-local.${token}`,
   invite_expires_at: "2026-11-08T09:00:00Z",
+  emailed: true,
 });
 const inviteLink = (scope: Pick<typeof screen, "findByRole">) =>
-  scope.findByRole<HTMLInputElement>("textbox", { name: "Invite link", description: /^Works once, until .+\. Also emailed if email is set up\.$/ });
+  scope.findByRole<HTMLInputElement>("textbox", { name: "Invite link", description: /^Works once, until .+\. We'll email it too; if it doesn't arrive, send them this link\.$/ });
 
 test("inviting Priya, Legal L1, sends her department and level; a taken email shows under the field", async () => {
   let taken = true;
@@ -643,6 +644,20 @@ test("inviting Priya, Legal L1, sends her department and level; a taken email sh
   await vi.waitFor(() => expect(screen.queryByRole("dialog", { name: "Invite person" })).toBeNull());
   await user.click(screen.getByRole("button", { name: "Invite person" })); // a fresh form, not the old link
   expect(within(await screen.findByRole("dialog", { name: "Invite person" })).queryByRole("textbox", { name: "Invite link" })).toBeNull();
+});
+
+test("issue 472: with email not set up, inviting someone says the email wasn't sent and offers the link", async () => {
+  adminApi({ "POST /app/admin/users": () => json({ ...invited(PRIYA), emailed: false }, 201) });
+  renderAt("/app/admin/people");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Invite person" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Invite person" }));
+  await user.type(dialog.getByLabelText(/Email/), "priya@pilot.demo");
+  await user.type(dialog.getByLabelText(/Name/), "Priya");
+  await user.click(dialog.getByRole("button", { name: "Send invite" }));
+  expect(await dialog.findByRole("alert", { name: "The email wasn't sent" })).toBeDefined();
+  await user.click(dialog.getByRole("button", { name: "Copy link" }));
+  expect(await navigator.clipboard.readText()).toBe(`${location.origin}/invite/pilot-local.abc123`);
 });
 
 test("People flags whoever needs a department and who a release moved, and never sends `retired` back (#332)", async () => {
@@ -1344,6 +1359,10 @@ test("S3-42: /preview reads the compare grid's persona, seed, release and look; 
   });
   expect(previewAskFrom("?as=initiator")).toEqual({ as: "initiator" });
   expect(previewAskFrom("?as=legal:2%40west%2Blegal_head")).toEqual({ as: "legal:2@west+legal_head" });
+  // a persona holding several department levels and roles, or only a role
+  expect(previewAskFrom(`?as=${encodeURIComponent("legal:2,design:2@west+cfo+audit")}`)).toEqual({ as: "legal:2,design:2@west+cfo+audit" });
+  expect(previewAskFrom(`?as=${encodeURIComponent("+cfo")}`)).toEqual({ as: "+cfo" });
+  expect(previewAskFrom(`?as=${encodeURIComponent("legal:2,")}`)).toEqual({});
   expect(previewAskFrom("?as=Legal%20L1&seed=-1&release=v2&scheme=sepia")).toEqual({});
 });
 
@@ -1362,7 +1381,7 @@ test("/preview without a token goes to the landing page", async () => {
 
 // --- S3-34: the lead's Team page ------------------------------------------------------------------
 
-const LEAD = { ...ME, memberships: [{ department: "legal", level: 2, scope: "department" }] };
+const LEAD = { ...ME, leads: true, memberships: [{ department: "legal", level: 2, scope: "department" }] };
 const teamRow = (changes: Record<string, unknown>) => ({
   id: "t1",
   name: "Check invoice",
@@ -1395,7 +1414,7 @@ test("S3-34: Team lists open steps with reassign", async () => {
     "POST /app/tasks/t1/assignee": async (r) => {
       sent.push(await r.json());
       rows = [teamRow({ assignee: "u-ravi", assignee_name: "Ravi Kumar" }), teamRow({ id: "t2", name: "Sign off", assignee: null, assignee_name: null, age_hours: 5 })];
-      return json({ task_id: "t1", assignee: "u-ravi", assignee_name: "Ravi Kumar" });
+      return json({ task_id: "t1", assignee: "u-ravi", assignee_name: "Ravi Kumar", moved: ["t1"], not_moved: [] });
     },
     "POST /app/tasks/t1/unclaim": () => json({ task_id: "t1", assignee: null, assignee_name: null }),
   });
@@ -1428,7 +1447,7 @@ test("S3-34: Team lists open steps with reassign", async () => {
 test("Team: nothing open, and the page is for leads only", async () => {
   signedInApi(sampleUi, { "GET /app/me": () => json(LEAD), "GET /app/team/tasks": () => json([]) });
   renderAt("/app/team");
-  expect(await screen.findByText("No open steps in your departments.")).toBeDefined();
+  expect(await screen.findByText("No open steps to take over or reassign.")).toBeDefined();
 
   cleanup();
   forget();
@@ -1436,6 +1455,25 @@ test("Team: nothing open, and the page is for leads only", async () => {
   renderAt("/app/team");
   expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
   expect(nav().queryByRole("button", { name: "Team" })).toBeNull();
+});
+
+test("#501: someone a policy names has the Team page, and takes a free step there", async () => {
+  let rows = [teamRow({ id: "t2", name: "Approve capex", assignee: null, assignee_name: null, can_take: true }), teamRow({ can_take: false })];
+  signedInApi(sampleUi, {
+    "GET /app/me": () => json({ ...ME, leads: true, memberships: [] }), // a role only, no department
+    "GET /app/team/tasks": () => json(rows),
+    "POST /app/tasks/t2/claim": () => {
+      rows = [teamRow({ id: "t2", name: "Approve capex", assignee: "u-me", assignee_name: "Me Myself" })];
+      return json({ task_id: "t2", assignee: "u-me", assignee_name: "Me Myself" });
+    },
+  });
+  renderAt("/app/team");
+  const user = userEvent.setup();
+  const take = await screen.findByRole("button", { name: "Take Approve capex" });
+  expect(screen.queryByRole("button", { name: "Take Check invoice" })).toBeNull(); // someone holds it
+  await user.click(take);
+  expect(await screen.findByText("Approve capex is yours, under My work.")).toBeDefined();
+  expect(await screen.findByRole("button", { name: "Release Approve capex" })).toBeDefined();
 });
 
 test("Team: a failed load retries, and a refused release says why", async () => {
@@ -2247,4 +2285,154 @@ test("a client admin connects their own Claude: the token shows once, in the com
   await user.click(within(await screen.findByRole("dialog", { name: "Revoke Claude?" })).getByRole("button", { name: "Revoke" }));
   await vi.waitFor(() => expect(screen.queryByDisplayValue("zmcat_s3cret")).toBeNull());
   expect(screen.queryByText(/zmcat_s3cret/)).toBeNull(); // a dead token isn't offered
+});
+
+// issue 555: the Archive page
+test("issue 555: whoever may archive finds the Archive page, with who, when and why, and restores a case", async () => {
+  const gone = { code: "MX-0009", flow: "store_launch", title: "Whitefield", status: "completed", archived_at: "2026-12-01T09:00:00Z", by_name: "Priya", reason: "Opened twice" };
+  let rows = [
+    { ...gone, can_restore: true },
+    { ...gone, code: "MX-0008", title: "Hebbal", by_name: null, reason: "Ended more than 90 days ago", can_restore: false },
+  ];
+  const calls = signedInApi({ ...sampleUi, archive: true }, {
+    "GET /app/archive": () => json(rows),
+    "POST /app/cases/MX-0009/restore": () => {
+      rows = rows.slice(1);
+      return json({ code: "MX-0009", archived: false });
+    },
+  });
+  renderAt("/app");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Archive" }));
+  const table = await screen.findByRole("table", { name: "Archived cases" });
+  const row = (await within(table).findByRole("link", { name: "MX-0009" })).closest("tr");
+  expect(row?.textContent).toMatch(/Whitefield.*Completed.*Priya.*2026.*Opened twice/);
+  expect(within(table).getByText("By itself")).toBeDefined();
+  expect(within(table).queryByRole("button", { name: "Restore MX-0008" })).toBeNull();
+  await user.click(within(table).getByRole("button", { name: "Restore MX-0009" }));
+  await waitFor(() => expect(within(table).queryByText("MX-0009")).toBeNull());
+  expect(calls).toContain("POST /app/cases/MX-0009/restore");
+});
+
+test("issue 555: older archived cases than the first page load from the last one's date", async () => {
+  const page = (code: string, day: string) => [{ code, flow: "store_launch", title: code, status: "completed", archived_at: `2026-12-${day}T09:00:00Z`, by_name: null, reason: null, can_restore: true }];
+  const asked: (string | null)[] = [];
+  signedInApi({ ...sampleUi, archive: true }, {
+    "GET /app/archive": (r: Request) => {
+      const before = new URL(r.url).searchParams.get("before");
+      asked.push(before);
+      return before ? json(page("MX-0001", "01")) : new Response(JSON.stringify(page("MX-0009", "09")), { headers: { "Content-Type": "application/json", "X-Truncated": "true" } });
+    },
+  });
+  renderAt("/app/admin/archive");
+  expect(await screen.findByRole("link", { name: "MX-0009" })).toBeDefined();
+  await userEvent.setup().click(screen.getByRole("button", { name: "Load older ones" }));
+  expect(await screen.findByRole("link", { name: "MX-0001" })).toBeDefined();
+  expect(screen.getByRole("link", { name: "MX-0009" })).toBeDefined();
+  expect(asked).toEqual([null, "2026-12-09T09:00:00Z"]);
+  expect(screen.queryByRole("button", { name: "Load older ones" })).toBeNull();
+});
+
+test("issue 555: nobody else sees the Archive page", async () => {
+  signedInApi(sampleUi);
+  renderAt("/app/admin/archive");
+  expect(await screen.findByRole("heading", { name: "Page not found" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+});
+
+// issue 556: Junk, and deleting for good
+const inJunk = { code: "MX-0009", flow: "store_launch", title: "Whitefield", status: "completed", junked_at: "2026-12-01T09:00:00Z", by_name: "Priya", reason: "A test", can_take_out: true, can_delete: true, can_agree: false, asked: null };
+
+test("issue 556: deleting a case is asked for once its code is typed, and waits for someone else", async () => {
+  let asked = false;
+  const calls = signedInApi({ ...sampleUi, archive: true }, {
+    "GET /app/archive": () => json([]),
+    "GET /app/junk": () => json([asked ? { ...inJunk, can_delete: false, asked: { by_name: "Priya", at: "2026-12-02T09:00:00Z", reason: "A test" } } : inJunk, { ...inJunk, code: "MX-0010", can_delete: false }]),
+    "GET /app/cases/MX-0009/junk/delete": () =>
+      json({ steps: 4, files: 1, comments: 0, parent: { code: "PA-0001", waiting: true }, children: ["VN-0002"], hidden_children: 1 }),
+    "POST /app/cases/MX-0009/junk/delete": () => {
+      asked = true;
+      return json({ code: "MX-0009", state: "asked" });
+    },
+  });
+  renderAt("/app/admin/archive");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("radio", { name: "Junk" }));
+  const table = await screen.findByRole("table", { name: "Cases in Junk" });
+  expect(await within(table).findByRole("button", { name: "Take out MX-0010" })).toBeDefined();
+  expect(within(table).queryByRole("button", { name: "Delete MX-0010" })).toBeNull();
+  await user.click(within(table).getByRole("button", { name: "Delete MX-0009" }));
+  const dialog = await screen.findByRole("dialog", { name: "Delete MX-0009 for good" });
+  expect(await within(dialog).findByText(/4 steps, 1 file and 0 comments go.*backups keep the data until they expire/)).toBeDefined();
+  expect(within(dialog).getByText(/PA-0001 opened this case and waits for it/)).toBeDefined();
+  expect(within(dialog).getByText(/aren't deleted: VN-0002, 1 case you can't see/)).toBeDefined();
+  expect(within(dialog).getByText(/don't write names/)).toBeDefined();
+  expect(within(dialog).getByText(/one asks, another agrees/)).toBeDefined();
+  const send = within(dialog).getByRole<HTMLButtonElement>("button", { name: "Ask to delete" });
+  await user.type(within(dialog).getByRole("textbox", { name: "Reason" }), "A test");
+  await user.type(within(dialog).getByRole("textbox", { name: "Type MX-0009 to confirm" }), "MX-000");
+  expect(send.disabled).toBe(true);
+  await user.type(within(dialog).getByRole("textbox", { name: "Type MX-0009 to confirm" }), "9");
+  await user.click(send);
+  expect(await within(table).findByText(/Priya asked to delete it: someone else has to agree/)).toBeDefined();
+  expect(within(table).queryByRole("button", { name: "Delete MX-0009" })).toBeNull();
+  expect(calls).toContain("POST /app/cases/MX-0009/junk/delete");
+});
+
+test("issue 556: older cases in Junk than the first page load from the last one's date", async () => {
+  const asked: (string | null)[] = [];
+  signedInApi({ ...sampleUi, archive: true }, {
+    "GET /app/archive": () => json([]),
+    "GET /app/junk": (r: Request) => {
+      const before = new URL(r.url).searchParams.get("before");
+      asked.push(before);
+      return before ? json([{ ...inJunk, code: "MX-0001" }]) : new Response(JSON.stringify([inJunk]), { headers: { "Content-Type": "application/json", "X-Truncated": "true" } });
+    },
+  });
+  renderAt("/app/admin/archive");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("radio", { name: "Junk" }));
+  await user.click(await screen.findByRole("button", { name: "Load older ones" }));
+  expect(await screen.findByRole("link", { name: "MX-0001" })).toBeDefined();
+  expect(screen.getByRole("link", { name: "MX-0009" })).toBeDefined();
+  expect(asked).toEqual([null, "2026-12-01T09:00:00Z"]);
+  expect(screen.queryByRole("button", { name: "Load older ones" })).toBeNull();
+});
+
+test("issue 556: an archived case goes to Junk with a reason; it is deleted once a second person agrees", async () => {
+  let may = false;
+  const away = { code: "MX-0007", flow: "store_launch", title: "Hebbal", status: "completed", archived_at: "2026-12-01T09:00:00Z", by_name: "Priya", reason: "Old", can_restore: true, can_junk: true };
+  const calls = signedInApi({ ...sampleUi, archive: true }, {
+    "GET /app/archive": () => json([away]),
+    "POST /app/cases/MX-0007/junk": () => json({ code: "MX-0007", junked: true }),
+    "GET /app/junk": () => json([{ ...inJunk, can_delete: false, can_agree: true, asked: { by_name: "Ravi", at: "2026-12-02T09:00:00Z", reason: "Never opened" } }]),
+    "GET /app/cases/MX-0009/junk/delete": () => json({ steps: 1, files: 0, comments: 0, parent: null, children: [], hidden_children: 0 }),
+    "POST /app/cases/MX-0009/junk/agree": () => (may ? json({ code: "MX-0009", state: "deleting" }) : json({ detail: "Whoever asked may not delete it any more" }, 409)),
+    "GET /app/junk/deleted": () =>
+      json([
+        { code: "MX-0009", flow: "store_launch", state: "deleting", at: "2026-12-02T09:00:00Z", by_name: "Ravi", agreed_by_name: "Priya", reason: "Never opened" },
+        { code: "MX-0001", flow: "store_launch", state: "done", at: "2026-11-02T09:00:00Z", by_name: null, agreed_by_name: "Ravi", reason: "A test" },
+      ]),
+  });
+  renderAt("/app/admin/archive");
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Move MX-0007 to Junk" }));
+  const move = await screen.findByRole("dialog", { name: "Move MX-0007 to Junk" });
+  expect(within(move).getByRole<HTMLButtonElement>("button", { name: "Move to Junk" }).disabled).toBe(true);
+  await user.type(within(move).getByRole("textbox", { name: "Reason" }), "A test");
+  await user.click(within(move).getByRole("button", { name: "Move to Junk" }));
+  await waitFor(() => expect(calls).toContain("POST /app/cases/MX-0007/junk"));
+  await user.click(await screen.findByRole("radio", { name: "Junk" }));
+  expect(await screen.findByText(/Ravi asked to delete it: someone else has to agree/)).toBeDefined();
+  await user.click(screen.getByRole("button", { name: "Agree MX-0009" }));
+  const dialog = await screen.findByRole("dialog", { name: "Delete MX-0009 for good" });
+  expect(await within(dialog).findByText(/Ravi asked on .*: Never opened/)).toBeDefined();
+  await user.type(within(dialog).getByRole("textbox", { name: "Type MX-0009 to confirm" }), "MX-0009");
+  await user.click(within(dialog).getByRole("button", { name: "Agree and delete" }));
+  expect(await within(dialog).findByText("Whoever asked may not delete it any more")).toBeDefined();
+  may = true;
+  await user.click(within(dialog).getByRole("button", { name: "Agree and delete" }));
+  const log = await screen.findByRole("table", { name: "Deleted cases" });
+  expect((await within(log).findByText("MX-0009")).closest("tr")?.textContent).toMatch(/Being deleted.*Ravi, agreed by Priya/);
+  expect(within(log).getByText("MX-0001").closest("tr")?.textContent).toMatch(/Deleted.*Someone who left, agreed by Ravi/);
 });

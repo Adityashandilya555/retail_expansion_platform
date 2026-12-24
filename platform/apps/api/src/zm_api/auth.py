@@ -41,6 +41,7 @@ from zm_api.context import (
     Viewer,
     client_router,
     owner_router,
+    persona_claim,
 )
 from zm_api.errors import Forbidden, NotFound, TooManyRequests, Unauthorized
 from zm_api.registry import Client
@@ -167,7 +168,8 @@ class PreferencesIn(Preferences):
 
 class PreviewPersonaOut(BaseModel):
     key: str
-    """`<department>:<level>` or `initiator`: what `X-Preview-As` takes (S3-42)."""
+    """What `X-Preview-As` takes (S3-42): `initiator`, or department levels and roles, e.g.
+    `legal:2`, `legal:3,design:3` or `+cfo`."""
     label: str
 
 
@@ -179,7 +181,8 @@ class PreviewStudioOut(BaseModel):
     role: str
     """Its name, e.g. "Legal L1" or "Initiator only"."""
     personas: list[PreviewPersonaOut]
-    """Every department and level of the draft, then "Initiator only"."""
+    """Every department level of the draft, each role holder and each person the brief says
+    holds several, then "Initiator only"."""
     release: Literal["draft", "live"]
     seed: int
     placeholder_brand: bool
@@ -202,6 +205,9 @@ class Me(BaseModel):
     access_pending: bool = False
     """Issue 332: a release is live and none of their memberships or roles is in it (a release
     dropped their department): they can sign in, and the shell says their access is being set up."""
+    leads: bool = False
+    """They have a Team page: level 2 or above somewhere, or a policy of the live release names
+    them for steps that aren't theirs (issue 501)."""
 
 
 def access_pending(workflow: Any, memberships: list[Membership], roles: list[str]) -> bool:
@@ -240,12 +246,13 @@ PREVIEW_TTL = 15 * 60
 
 
 def preview_token(owner: UUID, client: str, role: Preview) -> TokenOut:
-    """A read-only look at `client`'s draft as `role` (#42); it can't be refreshed."""
+    """A read-only look at `client`'s draft as `role` (#42), all its department levels and roles;
+    it can't be refreshed."""
     claims = {
         "sub": str(owner),
         "kind": "preview",
         "client": client,
-        "as": {"department": role.department, "level": role.level},
+        "as": persona_claim(role),
         "label": role.label,
         "exp": int(time.time()) + PREVIEW_TTL,
     }
@@ -301,15 +308,18 @@ async def _revoke_family(conn: AsyncConnection, t: _Tokens, family: UUID) -> Non
     )
 
 
-async def _rotate(conn: AsyncConnection, t: _Tokens, raw: str) -> tuple[UUID, str] | None:
-    """(person, new raw token), or None. Reusing a spent token, or a person no longer active,
-    revokes the whole family."""
+async def _rotate(
+    conn: AsyncConnection, t: _Tokens, raw: str, *, released: bool = False
+) -> tuple[UUID, str] | None:
+    """(person, new raw token), or None. Reusing a spent token, or a person no longer active (nor,
+    on a `released` client, a test user), revokes the whole family."""
+    active = "p.status = 'active'" + (" and not p.rehearsal" if released else "")
     row = (
         (
             await conn.execute(
                 text(
                     f"select r.id, r.{t.subject} as subject, r.family, r.revoked_at,"
-                    f" r.expires_at > now() as live, p.status = 'active' as active"
+                    f" r.expires_at > now() as live, {active} as active"
                     f" from {t.table} r join {t.people} p on p.id = r.{t.subject}"
                     " where r.token_hash = :h for update of r"
                 ),
@@ -428,7 +438,7 @@ async def login(body: LoginIn, request: Request, response: Response) -> TokenOut
             (
                 await conn.execute(
                     text(
-                        "select id, password_hash, status, is_system from app.users"
+                        "select id, password_hash, status, is_system, rehearsal from app.users"
                         " where email = :e"
                     ),
                     {"e": body.email},
@@ -441,6 +451,8 @@ async def login(body: LoginIn, request: Request, response: Response) -> TokenOut
             not _verify(user and user["password_hash"], body.password)
             or user["status"] != "active"
             or user["is_system"]  # the automatic user (issue 246) never signs in
+            # nor a test user on a live client: Release removes them, all share one password
+            or (user["rehearsal"] and row.stage == "live")
         ):
             raise Unauthorized(WRONG_CLIENT)
         raw = await _issue(conn, CLIENT, user["id"])
@@ -455,7 +467,7 @@ async def refresh(request: Request, response: Response) -> TokenOut:
     rotated = None
     if ctx is not None:
         async with ctx.db.begin() as conn:
-            rotated = await _rotate(conn, CLIENT, raw)
+            rotated = await _rotate(conn, CLIENT, raw, released=ctx.client.stage == "live")
     if rotated is None:
         raise Unauthorized()
     _set_cookie(response, CLIENT, f"{slug}.{rotated[1]}")
@@ -553,6 +565,14 @@ async def me(ctx: ClientCtx, uid: Viewer) -> Me:
         pending = access_pending(
             release.workflow if release else None, memberships, list(roles.scalars())
         )
+        from zm_api import tasks, team  # a call-time import: they load after this module
+
+        leads = any(m.level >= 2 for m in memberships)
+        if not leads and any(
+            f.get("reassign") for f in (release.workflow if release else {}).get("flows", [])
+        ):
+            # with the roles of whoever they cover today, as the team list reads them
+            leads = team.leads(release.workflow, await tasks.person(conn, uid))
     return Me(
         id=user["id"],
         email=user["email"],
@@ -562,6 +582,7 @@ async def me(ctx: ClientCtx, uid: Viewer) -> Me:
         memberships=memberships,
         preferences=Preferences.model_validate(user["preferences"]),
         access_pending=pending,
+        leads=leads,
     )
 
 

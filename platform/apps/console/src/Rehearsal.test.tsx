@@ -28,6 +28,7 @@ const ORG = {
     { key: "legal", name: "Legal", levels: [{ n: 1, name: "Legal Executive" }, { n: 2 }] },
     { key: "bd", name: "Business development", levels: [{ n: 1 }] },
   ],
+  roles: [{ key: "cfo", name: "CFO" }],
 };
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -72,7 +73,7 @@ function draw(scheme?: "light" | "dark") {
   );
   renderWithZm(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <RehearsalTab clientId={ID} workspaceCode="MATRIX-7Q2K" />
+      <RehearsalTab clientId={ID} workspaceCode="MATRIX-7Q2K" go={() => {}} />
     </QueryClientProvider>,
     { scheme },
   );
@@ -108,7 +109,52 @@ test("the owner adds a member from the draft's departments and levels, with a ma
   await user.selectOptions(dialog.getByLabelText("Manager"), "m2");
   await user.click(dialog.getByRole("checkbox", { name: /Client admin/ }));
   await user.click(dialog.getByRole("button", { name: "Add" }));
-  await vi.waitFor(() => expect(sent.find((s) => s.call === "POST /rehearsal/members")?.body).toEqual({ name: "Asha", department: "legal", level: 2, role: null, region: null, manager: "m2", admin: true }));
+  await vi.waitFor(() =>
+    expect(sent.find((s) => s.call === "POST /rehearsal/members")?.body).toEqual({ name: "Asha", memberships: [{ department: "legal", level: 2, region: null }], roles: [], manager: "m2", admin: true }),
+  );
+});
+
+test("a member may hold several departments and roles, or only a role", async () => {
+  const sent = draw();
+  const user = userEvent.setup();
+  await screen.findByRole("link", { name: "Open the app as Legal L1" });
+  await user.click(screen.getByRole("button", { name: "Add a member" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Add a member" }));
+  await user.type(dialog.getByLabelText(/^Name/), "Head");
+  await dialog.findByRole("option", { name: "Legal" });
+  await user.click(dialog.getByRole("button", { name: "Add department" }));
+  expect(dialog.queryByRole("button", { name: "Add department" })).toBeNull(); // every department is held
+  await user.click(dialog.getByRole("checkbox", { name: "CFO" }));
+  await user.click(dialog.getByRole("button", { name: "Add" }));
+  await vi.waitFor(() =>
+    expect(sent.find((s) => s.call === "POST /rehearsal/members")?.body).toEqual({
+      name: "Head",
+      memberships: [
+        { department: "legal", level: 1, region: null },
+        { department: "bd", level: 1, region: null },
+      ],
+      roles: ["cfo"],
+      manager: null,
+      admin: false,
+    }),
+  );
+});
+
+test("a member holding only a role has no department, and one holding nothing can't be added", async () => {
+  const sent = draw();
+  const user = userEvent.setup();
+  await screen.findByRole("link", { name: "Open the app as Legal L1" });
+  await user.click(screen.getByRole("button", { name: "Add a member" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Add a member" }));
+  await user.type(dialog.getByLabelText(/^Name/), "Auditor");
+  await dialog.findByRole("option", { name: "Legal" });
+  await user.click(dialog.getByRole("button", { name: "Remove Legal" }));
+  expect(dialog.getByRole("button", { name: "Add" }).hasAttribute("disabled")).toBe(true);
+  await user.click(dialog.getByRole("checkbox", { name: "CFO" }));
+  await user.click(dialog.getByRole("button", { name: "Add" }));
+  await vi.waitFor(() =>
+    expect(sent.find((s) => s.call === "POST /rehearsal/members")?.body).toEqual({ name: "Auditor", memberships: [], roles: ["cfo"], manager: null, admin: false }),
+  );
 });
 
 const PREVIEW = {
@@ -125,7 +171,22 @@ const PREVIEW = {
   date_rule_runs: 1,
 };
 
-function drawRelease() {
+type CheckOut = components["schemas"]["CheckOut"];
+const UNPROVED: CheckOut = {
+  rule: "paths_proved",
+  title: "Paths not proved",
+  phase: 7,
+  phase_name: "Proof",
+  stops: true,
+  passable: true,
+  problems: Array.from({ length: 38 }, (_, i) => `path p${i} isn't simulated`),
+  seen: "abc",
+  passed: [],
+};
+
+function drawRelease(checks: CheckOut[] = []) {
+  const passes: unknown[] = [];
+  const went: unknown[] = [];
   const sent: string[] = [];
   const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   vi.stubGlobal(
@@ -134,16 +195,22 @@ function drawRelease() {
       const call = `${r.method} ${new URL(r.url).pathname.replace(`/owner/clients/${ID}`, "")}`;
       sent.push(call);
       if (call === "GET /release/preview") return json(PREVIEW);
+      if (call === "GET /checks") return json({ checks, settings: [] });
+      if (call === "PUT /checks/paths_proved/pass") {
+        passes.push(await r.json());
+        checks = [{ ...UNPROVED, stops: false, passable: false, problems: [], passed: [{ summary: "38 paths", reason: "Tried by hand", by_name: "Asha", at: "2026-12-22T09:00:00Z" }] }];
+        return json({ checks, settings: [] });
+      }
       if (call === "POST /release") return json({ id: ID, stage: "releasing", steps: [{ seq: 7, step: "release", status: "pending" }] }, 202);
       return json({}, 404);
     }),
   );
   renderWithZm(
     <QueryClientProvider client={queries}>
-      <Release clientId={ID} />
+      <Release clientId={ID} go={(to) => went.push(to)} />
     </QueryClientProvider>,
   );
-  return { sent, queries };
+  return { sent, queries, passes, went };
 }
 
 test("#363: Release confirms with what the rehearsal made, then queues the release", async () => {
@@ -157,7 +224,7 @@ test("#363: Release confirms with what the rehearsal made, then queues the relea
   }
   expect(within(dialog).getByText("1 import and 4 imported list rows;")).toBeTruthy();
   await user.click(within(dialog).getByRole("button", { name: "Release" }));
-  expect(sent).toEqual(["GET /release/preview", "POST /release"]);
+  expect(sent).toEqual(["GET /release/preview", "GET /checks", "POST /release"]);
   expect(queries.getQueryData(["client", ID])).toMatchObject({ stage: "releasing" }); // the client page goes on from it
 });
 
@@ -168,7 +235,7 @@ test("#363: Cancel releases nothing", async () => {
   const dialog = await screen.findByRole("dialog", { name: "Release to client?" });
   await within(dialog).findByText("13 test users;");
   await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-  expect(sent).toEqual(["GET /release/preview"]);
+  expect(sent).toEqual(["GET /release/preview", "GET /checks"]);
 });
 
 test("the owner adds 5 sample sites of a flow and undoes the batch", async () => {
@@ -183,4 +250,72 @@ test("the owner adds 5 sample sites of a flow and undoes the batch", async () =>
   await user.click(await screen.findByRole("button", { name: "Undo Sample 5 Sites" }));
   await screen.findByText("Undone");
   expect(sent.some((s) => s.call === "POST /rehearsal/sites/b1/undo")).toBe(true);
+});
+
+test("issue 539: a check that stops the release is passed with a reason, for exactly what is on screen", async () => {
+  const user = userEvent.setup();
+  const { sent, passes } = drawRelease([UNPROVED]);
+  await user.click(screen.getByRole("button", { name: "Release…" }));
+  const dialog = await screen.findByRole("dialog", { name: "Release to client?" });
+  await within(dialog).findByText("path p2 isn't simulated");
+  expect(within(dialog).queryByText("path p3 isn't simulated")).toBeNull(); // the first few, and how many
+  expect(within(dialog).getByRole("button", { name: "Show all 38" })).toBeDefined();
+  const release = within(dialog).getByRole("button", { name: "Release" }) as HTMLButtonElement;
+  expect(release.disabled).toBe(true);
+  await user.click(within(dialog).getByRole("button", { name: "Pass: Paths not proved" }));
+  const pass = within(dialog).getByRole("button", { name: "Pass with this reason" }) as HTMLButtonElement;
+  expect(pass.disabled).toBe(true);
+  await user.type(within(dialog).getByRole("textbox", { name: "Why may it go on?" }), " Tried by hand ");
+  await expectNoAxeViolations();
+  await user.click(pass);
+  expect(await within(dialog).findByText("Paths not proved: 38 paths. Passed by Asha: Tried by hand")).toBeDefined();
+  expect(passes).toEqual([{ step: "release", seen: "abc", reason: "Tried by hand" }]);
+  await vi.waitFor(() => expect(release.disabled).toBe(false));
+  await user.click(release);
+  expect(sent.at(-1)).toBe("POST /release");
+});
+
+const found = (rule: string, title: string, phase: number, problem: string, stops = true): CheckOut => ({
+  ...UNPROVED,
+  rule,
+  title,
+  phase,
+  phase_name: phase === 8 ? "Rehearse" : "Release",
+  stops,
+  passable: stops,
+  problems: [problem],
+});
+const NO_CASE = found("rehearsal_case", "No full case run in rehearsal", 8, "No case started on v1 was run to its end");
+const NO_LEVEL = found("real_person", "Levels and roles with no real person", 9, 'Legal L2 has no real person: approval of step "Licences"', false);
+const NO_MAIL = found("email_unchecked", "Email not checked", 9, "Whether email works can't be seen from here", false);
+const DRAFT_ADVICE = { ...found("home_hero", "Home and KPI tiles", 6, "no hero", false), phase_name: "Views" };
+
+test("issue 542: each check links to where it is fixed, and what only warns is told apart", async () => {
+  const user = userEvent.setup();
+  const { went } = drawRelease([NO_CASE, UNPROVED, NO_LEVEL, NO_MAIL, DRAFT_ADVICE]);
+  const open = async () => {
+    await user.click(screen.getByRole("button", { name: "Release…" }));
+    return within(await screen.findByRole("dialog", { name: "Release to client?" }));
+  };
+  let dialog = await open();
+  await dialog.findByText(/^Legal L2 has no real person/);
+  expect((dialog.getByRole("button", { name: "Release" }) as HTMLButtonElement).disabled).toBe(true);
+  const people = within(dialog.getByRole("group", { name: "Levels and roles with no real person (Release)" }));
+  expect(people.getByText(/can be invited only after Release/)).toBeDefined(); // no link: nothing adds them before that
+  expect(people.queryByRole("button", { name: /^Pass/ })).toBeNull(); // it only warns
+  const mail = within(dialog.getByRole("group", { name: "Email not checked (Release)" }));
+  expect(mail.queryByRole("button", { name: /^Pass/ })).toBeNull();
+  expect(dialog.queryByText("no hero")).toBeNull(); // about the draft, not going live
+  await expectNoAxeViolations();
+
+  await user.click(within(dialog.getByRole("group", { name: "No full case run in rehearsal (Rehearse)" })).getByRole("button", { name: /^Open the members/ }));
+  await vi.waitFor(() => expect(went).toEqual([{ tab: "rehearsal", id: "members" }]));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  dialog = await open();
+  await user.click(await dialog.findByRole("button", { name: "Open Configure" }));
+  await vi.waitFor(() => expect(went.at(-1)).toEqual({ tab: "configure" }));
+  await open();
+  await user.keyboard("{Escape}"); // closing it goes nowhere
+  await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(went).toHaveLength(2);
 });

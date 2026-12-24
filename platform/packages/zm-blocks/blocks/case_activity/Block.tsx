@@ -17,7 +17,8 @@ const REPAIRS = { move: "Moved to", skip: "Skipped", reopen: "Reopened at", keep
 /** how a connector's step ended (issue 245) */
 const CONNECTOR = { done: "done", refused: "refused: sent back to a person", by_hand: "done by hand" } as const;
 
-const CONTROLS = { withdrawn: "Withdrawn", held: "Put on hold", resumed: "Resumed" } as const;
+const CONTROLS = { withdrawn: "Withdrawn", closed: "Closed", flow_changed: "Moved from", held: "Put on hold", resumed: "Resumed", archived: "Archived", restored: "Restored", junked: "Moved to Junk", unjunked: "Taken out of Junk" } as const;
+const isControl = (kind: string): kind is keyof typeof CONTROLS => kind in CONTROLS;
 
 /** "Changes" (S3-53): who changed which field and at which step, without values. */
 function Changes({ code }: { code: string }) {
@@ -52,7 +53,7 @@ export function CaseActivity({ ui, page }: BlockProps) {
     // S3-12: names only when the user may see the person field; else just that it moved
     // issue 423: a step the client admin gave someone or offered to a team carries the admin's reason
     if (e.kind === "reassigned")
-      return `${e.task_name ?? e.task} reassigned${e.to_name ? ` ${e.from_name ? `from ${e.from_name} ` : ""}to ${e.to_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
+      return `${e.task_name ?? e.task} reassigned${e.to_name ? ` ${e.from_name ? `from ${e.from_name} ` : ""}to ${e.to_name}` : ""}${e.action === "later_steps" ? ", later steps too" : ""}${e.reason ? `: ${e.reason}` : ""}`;
     if (e.kind === "repaired") return `${REPAIRS[e.action === "skip" || e.action === "reopen" || e.action === "keep" ? e.action : "move"]} ${stageName(e.stage)}${e.reason ? `: ${e.reason}` : ""}`;
     // S3-61: "Rent corrected from 120000 to 12000 by Asha: typo in LOI"; no values when the field is hidden from the user
     if (e.kind === "corrected") {
@@ -67,9 +68,16 @@ export function CaseActivity({ ui, page }: BlockProps) {
       return e.outcome && e.outcome !== "close_case" ? `${BREACHES[e.outcome]} after SLA: ${what}` : `Closed after SLA: ${what}`;
     }
     // issue 220: withdraw, hold and resume, with the reason when one was given
-    if (e.kind === "withdrawn" || e.kind === "held" || e.kind === "resumed") return `${CONTROLS[e.kind]}${e.reason ? `: ${e.reason}` : ""}`;
+    if (e.kind === "flow_changed") return `${CONTROLS[e.kind]} ${e.reason ?? "another flow"}`; // issue 526: "Old to New, Legal: why"
+    if (isControl(e.kind)) return `${CONTROLS[e.kind]}${e.reason ? `: ${e.reason}` : ""}`;
     // issue 248: an escalation by hand (the step stays open) and a broadcast step
+    // issue 463: one its SLA made has nobody behind it; the person is left out for whoever may not know them
+    if (e.kind === "escalated" && !e.by)
+      return `${e.task_name ?? e.task} ${e.action === "handover" ? "handed over" : "escalated"} automatically${e.to_name ? ` to ${e.to_name}` : ""}`;
     if (e.kind === "escalated") return `${e.task_name ?? e.task} escalated to ${e.to_name ?? "the next level"}${e.by_name ? ` by ${e.by_name}` : ""}${e.reason ? `: ${e.reason}` : ""}`;
+    // issue 500: a question to a colleague; who asked and who answered is the line under it. No question or answer text
+    if (e.kind === "help_asked") return `${e.task_name ?? e.task}: ${e.to_name ?? "a colleague"} asked to help`;
+    if (e.kind === "help_answered") return `${e.task_name ?? e.task}: ${e.to_name ? `${e.to_name}'s ` : ""}question answered`;
     // issue 367: the owner's choice on a move with changed decisions; a reopen reads as done only once the worker
     // says so (`reason`): before, or when it failed, as asked
     if (e.kind === "settled") {

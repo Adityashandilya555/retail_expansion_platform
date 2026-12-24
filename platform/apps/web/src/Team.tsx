@@ -1,6 +1,7 @@
-// `/app/team` (S3-34): the open steps of the departments where the user leads, with who holds each
-// and for how long, and the actions a lead has: reassign (or send back to its group) and release.
-// A fixed route of the shell for level 2 and above, like People (D19).
+// `/app/team` (S3-34, #501): the open steps the flows' policies let the user act on (by default those
+// of the departments they lead), with who holds each and for how long, and what they may do: take a
+// free one when the policy names them, reassign (or send back to its group) and release.
+// A fixed route of the shell for whoever leads (`leads`), like People (D19).
 import { Button, Code, Group, Stack } from "@mantine/core";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Reassign } from "@zm/blocks";
@@ -14,28 +15,34 @@ type TeamTask = components["schemas"]["TeamTaskOut"];
 /** `3d` from 72 hours, `5h` from 5. */
 export const age = (hours: number) => (hours >= 48 ? `${Math.floor(hours / 24)}d` : `${hours}h`);
 
-function Release({ task }: { task: TeamTask }) {
+/** Take a free step, or release one to its group. */
+function Move({ task, take }: { task: TeamTask; take: boolean }) {
   const queries = useQueryClient();
   const [busy, setBusy] = useState(false);
+  const label = take ? "Take" : "Release";
   return (
     <Button
       size="compact-sm"
       variant="default"
       loading={busy}
-      aria-label={`Release ${task.name}`}
+      aria-label={`${label} ${task.name}`}
       onClick={async () => {
         setBusy(true);
         try {
-          const { data, error } = await api.POST("/app/tasks/{task_id}/unclaim", { params: { path: { task_id: task.id } } });
-          if (!data) return notifyError(error?.detail ?? "Couldn't release this step.");
-          notifyInfo("Released", `${task.name} is back with its group.`);
+          const params = { path: { task_id: task.id } };
+          const { data, error } = await (take
+            ? api.POST("/app/tasks/{task_id}/claim", { params })
+            : api.POST("/app/tasks/{task_id}/unclaim", { params }));
+          if (!data) return notifyError(error?.detail ?? `Couldn't ${label.toLowerCase()} this step.`);
+          if (take) notifyInfo("Taken", `${task.name} is yours, under My work.`);
+          else notifyInfo("Released", `${task.name} is back with its group.`);
           await Promise.all(["team", "tasks", "case"].map((k) => queries.invalidateQueries({ queryKey: ["app", k] })));
         } finally {
           setBusy(false);
         }
       }}
     >
-      Release
+      {label}
     </Button>
   );
 }
@@ -51,7 +58,7 @@ export function Team() {
   });
   return (
     <Stack gap="md">
-      <PageHeader title="Team" description="Open steps in the departments you lead." />
+      <PageHeader title="Team" description="Open steps you may take over or reassign." />
       <DataTable
         caption="Team steps"
         rows={team.data ?? []}
@@ -59,7 +66,7 @@ export function Team() {
         loading={team.isPending}
         error={team.isError ? "Couldn't load the team's steps." : null}
         onRetry={() => void team.refetch()}
-        emptyText="No open steps in your departments."
+        emptyText="No open steps to take over or reassign."
         columns={[
           { key: "case_code", header: "Case", render: (t) => <Code>{t.case_code}</Code>, sortValue: (t) => t.case_code },
           { key: "name", header: "Step" },
@@ -71,8 +78,9 @@ export function Team() {
             header: "Actions",
             render: (t) => (
               <Group gap="xs" wrap="nowrap">
+                {t.can_take && <Move task={t} take />}
                 <Reassign task={t} />
-                {t.assignee && <Release task={t} />}
+                {t.assignee && <Move task={t} take={false} />}
               </Group>
             ),
           },

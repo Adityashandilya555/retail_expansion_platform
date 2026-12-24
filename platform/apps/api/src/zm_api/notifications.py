@@ -7,7 +7,9 @@ than the one standing (`set_case_status`), so a late worker read never overwrite
 Everything worth telling someone goes through `app.events`, an outbox unique by `dedupe`: the
 commit emits `approved`, `rejected`, `sent_back` and `status_changed:<key>` inside its own
 transaction (once, however often the reconciler repeats it); comments emit `mentioned`, a reassign
-or delegation `task_assigned`. The worker turns events into `app.notifications` rows (the bell
+or an away cover `task_assigned`. A step that changes hands emits one of `STEP_MOVED` and a
+question to a colleague `HELP` (issue 500), whatever the flow's rules: those decide only who is
+told. The worker turns events into `app.notifications` rows (the bell
 and the mail), by the release's `Flow.notify` rules. This module also serves the bell.
 """
 
@@ -24,6 +26,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import approvals, tasks
 from zm_api.context import ClientContext
 from zm_schema import approvals as policy
+
+STEP_MOVED = ("step_taken", "step_released", "step_reassigned")
+"""A step changed hands (issue 500): `payload.user` lost it (null: nobody held it), `payload.to` has
+it now."""
+HELP = ("help_asked", "help_answered")
+"""A colleague was asked, or answered (issue 500): `payload.user` is the one to tell."""
 
 BELL = 50
 """How many notifications the bell lists."""
@@ -204,7 +212,7 @@ async def listed(ctx: ClientContext, user_id: UUID, unread: bool = False) -> lis
                 "select n.id, n.title, n.link, c.code as case_code, n.created_at as at,"
                 " n.read_at is not null as read from app.notifications n"
                 " join app.cases c on c.id = n.case_id"
-                " where n.user_id = :u and n.channel = 'in_app'"
+                " where n.user_id = :u and n.channel = 'in_app' and c.archived_at is null"
                 " and (not :unread or n.read_at is null)"
                 " order by n.created_at desc, n.id desc limit :n"
             ),
@@ -218,8 +226,9 @@ async def unread_count(ctx: ClientContext, user_id: UUID) -> int:
         return (
             await conn.execute(
                 text(
-                    "select count(*) from app.notifications where user_id = :u"
-                    " and channel = 'in_app' and read_at is null"
+                    "select count(*) from app.notifications n join app.cases c on c.id = n.case_id"
+                    " where n.user_id = :u and n.channel = 'in_app' and n.read_at is null"
+                    " and c.archived_at is null"
                 ),
                 {"u": user_id},
             )

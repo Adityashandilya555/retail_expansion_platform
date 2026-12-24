@@ -14,7 +14,7 @@ from zm_compiler.dmn import decision_key, dmn
 from zm_compiler.forms import build_form
 from zm_compiler.release import FormSpec, Group, Release
 from zm_schema import WorkflowV1, flat_stage_models, group_id, role_group, validate
-from zm_schema.approvals import manager_var, step_ids, step_name, up_var
+from zm_schema.approvals import approver_levels, manager_var, step_ids, step_name, up_var
 from zm_schema.blocks import count_var, steps_in, sum_var
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import (
@@ -1232,7 +1232,8 @@ class _Compiler:
         return f"{ids[i]}_when" if t.approval.chain[i].when is not None else ids[i]
 
     def approver(self, t: Task, a: object) -> dict[str, object]:
-        """An approval step's candidate groups or assignee (#217); its name is `step_name`'s."""
+        """The candidate groups or assignee (#217) of an approval step that isn't for a fixed
+        level (`level_step_groups`); its name is `step_name`'s."""
         if isinstance(a, RelativeApprover):
             # the group is the case's own: the API sets it at start from the initiator's level
             return {"groups": f"${{{up_var(a.up)}}}"}
@@ -1269,8 +1270,18 @@ class _Compiler:
             return {"groups": f"${{{got} != null ? {got} : '{row.then[a.output]}'}}"}
         if isinstance(a, RoleApprover):  # issue 509: whoever holds the role when it opens
             return {"groups": role_group(a.role)}
-        assert isinstance(a, DeptLevel)
-        return {"groups": group_id(a.department, a.level)}
+        raise CompileError(f"an approver of {t.id} is not one the compiler knows")
+
+    def level_step_groups(self, t: Task, i: int) -> list[str]:
+        """The candidate groups of approval step `i` when it is for a fixed level: that level's
+        and, with `or_above` (issue 502), the levels' above it; none for any other approver."""
+        assert t.approval is not None
+        a = t.approval.chain[i].approver
+        if not isinstance(a, DeptLevel):
+            return []
+        chain = [s.model_dump(mode="json", by_alias=True) for s in t.approval.chain]
+        ns = approver_levels(chain, i, self.levels.get(a.department, []))
+        return [group_id(a.department, n) for n in ns]
 
     def judged(self, t: Task) -> list[str]:
         """An approval step's read-only panel: what `t` was shown, then what `t` filled (its
@@ -1320,7 +1331,12 @@ class _Compiler:
                 p.flow(aid + "_when", aid, f"${{{c}}}")
                 p.flow(aid + "_when", approve_to, f"${{!({c})}}", "Not needed")
             name = step_name(self.doc, t.name, step.model_dump(mode="json", exclude_none=True))
-            who = self.approver(t, step.approver)
+            step_groups = self.level_step_groups(t, i)
+            who = (
+                {"groups": ",".join(step_groups)}
+                if step_groups
+                else self.approver(t, step.approver)
+            )
             many: dict[str, object] = {}
             if step.mode != "one":  # issue 218: N of M, each a different person (the API's check)
                 assert step.of is not None
@@ -1350,7 +1366,7 @@ class _Compiler:
             if isinstance(step.approver, DeptLevel):
                 dept_level = step.approver
                 next_group = group_id(dept_level.department, dept_level.level + 1)
-                own = [group_id(dept_level.department, dept_level.level)]
+                own = step_groups  # a reassign removes them all
             else:
                 if isinstance(step.approver, RoleApprover):  # issue 509: a reassign removes it
                     own = [role_group(step.approver.role)]
@@ -1663,4 +1679,20 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
         routing_vars=c.routing,
         process_keys=keys,
         subflow_keys=subflow_keys,
+        unique={f.key: [r.model_dump(mode="json") for r in f.unique] for f in wf.flows if f.unique},
+        close={
+            f.key: f.controls.close.model_dump(mode="json")
+            for f in wf.flows
+            if f.controls and f.controls.close
+        },
+        archive={
+            f.key: f.controls.model_dump(mode="json", include={"archive", "restore"}, by_alias=True)
+            for f in wf.flows
+            if f.controls and (f.controls.archive or f.controls.restore)
+        },
+        junk={
+            f.key: f.controls.model_dump(mode="json", include={"junk", "delete"})
+            for f in wf.flows
+            if f.controls and (f.controls.junk or f.controls.delete)
+        },
     )

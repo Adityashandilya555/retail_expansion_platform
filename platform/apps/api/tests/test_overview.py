@@ -68,6 +68,8 @@ class Db:
     users: tuple[int, int, int] = (0, 0, 0)
     """active, invited, deactivated"""
     release: dict[str, Any] | None = None
+    archived: dict[str, str] = field(default_factory=dict)
+    """Code → flow of the cases archived while they ran (#555)."""
     down: bool = False
     reads_fail: bool = False
     """`select 1` answers; the user counts fail."""
@@ -87,6 +89,8 @@ class Db:
         sql = str(statement)
         if "platform.clients" in sql:
             return Result([asdict(c) for c in self.clients])
+        if "archived_at" in sql:
+            return Result([SimpleNamespace(code=c, flow_key=f) for c, f in self.archived.items()])
         if "app.users" in sql:
             if self.reads_fail:
                 raise OSError("canceling statement due to statement timeout")
@@ -147,6 +151,8 @@ class Engine:
             return httpx.Response(200, json={"count": self.counts[key]})
         if self.up and request.url.path == "/engine-rest/incident":
             return httpx.Response(200, json=self.incidents)
+        if self.up and request.url.path == "/engine-rest/process-instance":
+            return httpx.Response(200, json=[{"id": "p1", "businessKey": "MX-1"}])
         return httpx.Response(503, json={"type": "Down", "message": "engine down"})
 
 
@@ -299,6 +305,18 @@ def test_a_stuck_case_counts_once_not_again_for_its_main_process(world: World) -
     found = world.overview()
     assert found["pilot-local"]["needs_attention"] == 1
     assert found["qsr-local"]["needs_attention"] == 0
+
+
+def test_a_case_archived_while_it_ran_is_in_neither_count(world: World) -> None:
+    """Issue 555."""
+    world.vaults["pilot-local"].archived = {"MX-1": "store_launch"}
+    world.engines["pilot-local"].incidents = [
+        {"id": "i1", "rootCauseIncidentId": "i1", "processInstanceId": "p1"},
+        {"id": "i2", "rootCauseIncidentId": "i2", "processInstanceId": "p2"},
+    ]
+    pilot = world.overview()["pilot-local"]
+    assert pilot["cases_in_progress"][0] == {"flow": "store_launch", "count": 3}
+    assert pilot["needs_attention"] == 1
 
 
 def test_a_client_without_a_release_has_no_cases_yet(world: World) -> None:

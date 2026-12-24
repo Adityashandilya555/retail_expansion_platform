@@ -43,6 +43,7 @@ function site(i: number, { launched, plannedIn, created = -2 }: { launched?: num
     state: (launched !== undefined || key !== "launch" ? "done" : "open") as "done" | "open",
     started_at: at(-14),
     ended_at: key === "launch" ? (launched !== undefined ? at(launched) : null) : at(-14),
+    paused_seconds: 0,
   }));
   return {
     ...base,

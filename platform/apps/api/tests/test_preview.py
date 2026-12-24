@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 
 from zm_api import auth, drafts, preview, preview_mock, publish, scope, tasks, ui
 from zm_api.context import PREVIEW_ROUTES, Preview, Resolver
-from zm_api.errors import NotFound
+from zm_api.errors import Forbidden, NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient
 from zm_api.registry import Client
@@ -30,9 +30,9 @@ from zm_schema.groups import region_group
 from .conftest import JWT_SECRET, bearer, token
 from .test_publish_unit import FakePlatform, FakeRegistry, matrix_retail
 
-LEGAL_L1 = Preview("legal", 1, "Legal L1")
-BD_L1 = Preview("bd", 1, "BD L1")
-LEGAL_L2 = Preview("legal", 2, "Legal L2")
+LEGAL_L1 = Preview.of("legal", 1, "Legal L1")
+BD_L1 = Preview.of("bd", 1, "BD L1")
+LEGAL_L2 = Preview.of("legal", 2, "Legal L2")
 AS_LEGAL_L1 = {"as": {"department": "legal", "level": 1}, "label": "Legal L1"}
 AS_BD_L1 = {"as": {"department": "bd", "level": 1}, "label": "BD L1"}
 AS_MGMT_L2 = {"as": {"department": "management", "level": 2}, "label": "Management L2"}
@@ -92,7 +92,10 @@ def test_an_owner_gets_a_15_minute_preview_token_for_a_role(
     assert out.json()["expires_in"] == 900
     claims = jwt.decode(out.json()["access_token"], JWT_SECRET, algorithms=["HS256"])
     assert claims["kind"] == "preview" and claims["client"] == "pilot-local"
-    assert claims["as"] == {"department": "legal", "level": 1}
+    assert claims["as"] == {
+        "memberships": [{"department": "legal", "level": 1, "region": None}],
+        "roles": [],
+    }
     assert claims["label"] == "Legal L1"
     assert 890 <= claims["exp"] - time.time() <= 900
 
@@ -222,9 +225,9 @@ def test_tasks_follow_the_live_rules_for_the_persona(
     """S3-42: a step is the persona's by its candidate groups (the compiler's rule), unless
     someone else holds it; then it is only their team's, at level 2+."""
     release = preview.build("pilot-local", state["draft"])
-    for who in (LEGAL_L1, LEGAL_L2, BD_L1, Preview("management", 2, "Management L2")):
+    for who in (LEGAL_L1, LEGAL_L2, BD_L1, Preview.of("management", 2, "Management L2")):
         view = preview.view_of("pilot-local", release, who)
-        groups = tasks.Person(view.me.id, {who.department: who.level}).groups
+        groups = tasks.Person(view.me.id, who.levels).groups
         mine = {t.id for t in preview.list_tasks(view, "mine", None, None)}
         expected = {
             t.id
@@ -256,11 +259,47 @@ def test_tasks_follow_the_live_rules_for_the_persona(
     assert opened["editable"] is False and opened["task"]["id"] == team[0]["id"]
 
 
+def test_the_preview_follows_the_flows_step_policy() -> None:
+    """Issue 501, as live: a role sees and may take exactly the steps the policy names it for,
+    and the department's head it leaves out sees none of the others' steps."""
+    draft = matrix_retail()
+    draft["org"]["roles"] = [{"key": "business_admin", "name": "Business admin", "sees": "all"}]
+    admin, lead = Preview((), "", ("business_admin",)), Preview.of("legal", 2)
+
+    def team_of(who: Preview) -> set[str]:
+        view = _view("pilot-local", preview.build("pilot-local", draft), who)
+        found = {t.id for t in preview.list_tasks(view, "team", None, None)}
+        assert found >= {t.id for t in preview.list_tasks(view, "mine", None, None)}
+        return found
+
+    legal = {t for t in team_of(lead) if t.startswith("legal_dd_checklist~")}
+    assert legal
+    with pytest.raises(Forbidden):  # no policy: a role alone leads nobody
+        team_of(admin)
+    draft["flows"][0]["reassign"] = {
+        "by": "level_above",
+        "exceptions": [{"step": "legal_dd_checklist", "by": [{"role": "business_admin"}]}],
+    }
+    assert team_of(admin) >= legal and {t.split("~")[0] for t in team_of(admin)} == {
+        "legal_dd_checklist"
+    }
+    assert not legal & team_of(lead)
+    view = _view("pilot-local", preview.build("pilot-local", draft), admin)
+    shown = {t.id: t for s in preview._seen(view) for _, t in s.tasks}
+    assert all(t.can_act == (t.assignee is None) for t in shown.values())
+    draft["flows"][0]["reassign"]["exceptions"][0]["by"][0]["when"] = {
+        "field": "site_name",
+        "op": "eq",
+        "value": "nowhere",
+    }
+    assert team_of(admin) == set()
+
+
 def test_a_task_assigned_from_a_field_is_in_the_picked_persons_inbox_only() -> None:
     """As live, the step goes to whom the field names: someone of the department its picker lists
     (#171), and Design L1's persona is that person in some cases, not in others."""
     release = preview.build("pilot-local", matrix_retail())
-    view = _view("pilot-local", release, Preview("design", 1, "Design L1"))
+    view = _view("pilot-local", release, Preview.of("design", 1, "Design L1"))
     recces = [t for c in view.data.cases for t in c.open if t.step["id"] == "design_boq"]
     assert recces and all(t.assignee and t.assignee.department == "design" for t in recces)
     mine = {t.id for t in preview.list_tasks(view, "mine", None, None)}
@@ -515,7 +554,7 @@ def test_initiator_only_sees_the_cases_they_started(api: TestClient, state: dict
         preview.build("pilot-local", state["draft"]),
         replace(LEGAL_L1, initiator=True),
     )
-    assert me["name"] == view.me.name and view.who.department == "bd"
+    assert me["name"] == view.me.name and view.who.seats[0].department == "bd"
     rows = api.get("/app/cases", headers=who).json()
     started = [c.code for c in view.data.cases if c.initiator.id == view.me.id]
     assert [r["code"] for r in rows] == started and started
@@ -684,7 +723,7 @@ def test_the_token_helper_signs_what_the_routes_read() -> None:
     claims = jwt.decode(out.access_token, JWT_SECRET, algorithms=["HS256"])
     assert (claims["kind"], claims["as"], claims["label"]) == (
         "preview",
-        {"department": "legal", "level": 1},
+        {"memberships": [{"department": "legal", "level": 1, "region": None}], "roles": []},
         "Legal L1",
     )
 
@@ -759,8 +798,8 @@ def test_sample_steps_have_the_names_and_groups_the_compiler_gives_them() -> Non
 
 def test_an_approval_step_is_its_approvers_and_not_the_level_below() -> None:
     release = preview.build("qsr", qsr_extended())
-    l3 = _view("qsr", release, Preview("legal", 3, ""))
-    l1 = _view("qsr", release, Preview("legal", 1, ""))
+    l3 = _view("qsr", release, Preview.of("legal", 3, ""))
+    l1 = _view("qsr", release, Preview.of("legal", 1, ""))
     approvals = {
         t.id for _, t in _open(l3, "qsr_licences__appr_legal_L3") if t.assignee in (None, l3.me)
     }
@@ -774,7 +813,7 @@ def test_a_region_persona_has_the_approvals_of_its_region_only() -> None:
     release = preview.build("qsr", qsr_extended())
     step = "qsr_licences__appr_legal_L2_r_zone"
     for region in ("west", "south"):
-        view = _view("qsr", release, Preview("legal", 2, "", region=region))
+        view = _view("qsr", release, Preview.of("legal", 2, "", region=region))
         assert view.who.label == f"Legal & Statutory L2 · {region.title()}"
         theirs = {t.id for c, t in _open(view, step) if c.values["zone"] == region}
         others = {t.id for c, t in _open(view, step) if c.values["zone"] != region}
@@ -783,17 +822,44 @@ def test_a_region_persona_has_the_approvals_of_its_region_only() -> None:
         assert all(
             t.groups == {region_group("legal", 2, c.values["zone"])} for c, t in _open(view, step)
         )
-    no_region = _view("qsr", release, Preview("legal", 2, ""))
+    no_region = _view("qsr", release, Preview.of("legal", 2, ""))
     assert not {t.id for _, t in _open(no_region, step)} & _mine(no_region)
+
+
+def test_a_step_someone_else_holds_opens_for_its_own_group_and_is_in_no_list() -> None:
+    """As live: whatever the flow's takeover policy says, the step's own candidates can read it."""
+    doc = qsr_extended()
+    for flow in doc["flows"]:
+        flow["reassign"] = {"by": [{"role": "cfo"}]}
+    release = preview.build("qsr", doc)
+    l1 = _view("qsr", release, Preview.of("legal", 1, ""))
+    held = [
+        t
+        for c in l1.data.cases
+        for t in c.open
+        if t.assignee not in (None, l1.me) and t.groups & l1.person.groups
+    ]
+    assert held and not _mine(l1) & {t.id for t in held}
+    found, _ = preview.open_task(l1, held[0].id)
+    assert found.item.id == held[0].id and not found.editable
+    # issue 500: "Taken by <name>" on its case page, unless the flow keeps it from the group
+    case = found.case.code
+    taken = {t.task_id: t.by_name for t in preview.taken_steps(l1, case)}
+    assert taken[held[0].id] == held[0].assignee.name
+    assert preview.taken_steps(l1, None) == []
+    for flow in doc["flows"]:
+        flow["taken_visible_to"] = ["previous_holder"]
+    quiet = _view("qsr", preview.build("qsr", doc), Preview.of("legal", 1, ""))
+    assert preview.taken_steps(quiet, case) == []
 
 
 def test_a_role_step_is_its_holders_only() -> None:
     release = preview.build("qsr", qsr_extended())
-    cfo = _view("qsr", release, Preview("budget", 2, "", role="cfo"))
+    cfo = _view("qsr", release, Preview.of("budget", 2, "", role="cfo"))
     assert cfo.who.label == "CFO (Budget L2)"
     reviews = {t.id for _, t in _open(cfo, "qsr_layout_review")}
     assert reviews and reviews <= _mine(cfo)
-    for who in (Preview("budget", 2, ""), Preview("design", 2, ""), LEGAL_L1):
+    for who in (Preview.of("budget", 2, ""), Preview.of("design", 2, ""), LEGAL_L1):
         assert not reviews & _mine(_view("qsr", release, who)), who
 
 
@@ -801,7 +867,7 @@ def test_a_manager_approval_goes_to_the_initiators_manager_else_the_fallback() -
     """The sample org's reporting line: a BD L1 initiator's manager is the first person of BD L2,
     and their manager's manager is nobody, so the fallback level gets that step."""
     release = preview.build("qsr", qsr_extended())
-    bd2 = _view("qsr", release, Preview("bd", 2, ""))
+    bd2 = _view("qsr", release, Preview.of("bd", 2, ""))
     managers = _open(bd2, "qsr_capex__appr_mgr_initiator_1")
     assert managers and {c.initiator.level for c, _ in managers} == {1}
     assert all(t.assignee == bd2.me and t.id in _mine(bd2) for _, t in managers)
@@ -845,3 +911,34 @@ def test_a_dataset_never_makes_more_than_its_cap_per_flow() -> None:
     big = preview_mock.dataset("pilot-local", doc, 0, DAY.date(), 10_000)
     assert len(big.cases) == flows * preview_mock.MAX_PER_FLOW
     assert len(preview_mock.dataset("pilot-local", doc, 0, DAY.date(), -5).cases) == flows
+
+
+def test_a_person_field_limited_to_a_region_has_a_persona_per_region() -> None:
+    """Issue 508: a rehearsal's cast holds someone each such pick can name."""
+    doc = {
+        "org": {
+            "departments": [
+                {"key": d, "name": d, "levels": [{"n": 1, "name": "A"}, {"n": 2, "name": "B"}]}
+                for d in ("bd", "design")
+            ],
+            "regions": [{"key": "west", "name": "West"}, {"key": "east", "name": "East"}],
+        },
+        "flows": [],
+        "fields": {
+            "lead": {
+                "type": "user",
+                "pick_from": [
+                    {"department": "design", "level": 2, "region_from": "zone"},
+                    {"region_from": "zone"},
+                    {"department": "design"},
+                ],
+            }
+        },
+    }
+    regional = [
+        (s.department, s.level, s.region)
+        for p in preview.people_of(doc)
+        for s in p.seats
+        if s.region
+    ]
+    assert regional == [(d, n, r) for d, n in (("bd", 1), ("design", 2)) for r in ("west", "east")]

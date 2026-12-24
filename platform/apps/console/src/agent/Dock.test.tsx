@@ -56,7 +56,7 @@ function dockApi(routes: Record<string, Handler>, log: () => ChangeOut[] = () =>
     [`GET ${CLIENT}/preview/personas`]: () => json(PERSONAS),
     [`GET ${CLIENT}/draft`]: () => json({ workflow: { org: ORG }, template_key: "matrix-retail", base_version: 2, updated_at: AT, updated_by: OWNER }),
     [`GET ${CLIENT}/draft/diff`]: () =>
-      json({ stages: NONE, tasks: NONE, fields: { ...NONE, added: ["fire_noc"] }, rules: NONE, brief: NONE, blocks: [], theme: null, accent: null }),
+      json({ groups: [{ key: "forms", title: "Forms", lines: ["Field added: Fire NOC"] }], stages: NONE, tasks: NONE, fields: { ...NONE, added: ["fire_noc"] }, rules: NONE, brief: NONE, blocks: [], theme: null, accent: null }),
     [`GET ${CLIENT}/draft/changes`]: (r) => json(log().slice(0, Number(new URL(r.url).searchParams.get("limit") ?? 100))),
     ...routes,
   };
@@ -274,8 +274,8 @@ test("Preview opens the client app in a new tab as the picked role, beside the c
   const user = renderDock();
 
   await user.click(await screen.findByRole("button", { name: "Preview as" }));
-  const changes = await screen.findByRole("list", { name: "Changes against the live release" });
-  expect(within(changes).getByText("Fields: added fire_noc")).toBeDefined();
+  const changes = await screen.findByRole("group", { name: "Changes against the live release" });
+  expect(within(changes).getByText("Field added: Fire NOC")).toBeDefined();
   await screen.findByRole("option", { name: "Legal L2" });
   await user.selectOptions(screen.getByRole("combobox", { name: "Preview as" }), "Legal L1");
   await user.click(screen.getByRole("button", { name: "Preview" }));
@@ -283,11 +283,11 @@ test("Preview opens the client app in a new tab as the picked role, beside the c
   await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith("http://localhost:5173/preview?as=legal%3A1#p1"));
   expect(open).toHaveBeenCalledWith("", "_blank");
   expect(tab.opener).toBeNull();
-  expect(asked).toEqual({ as: { department: "legal", level: 1 } });
+  expect(asked).toEqual({ as: { memberships: [{ department: "legal", level: 1, region: null }], roles: [] } });
   expect(calls).toContain(`POST ${CLIENT}/preview-token`);
 });
 
-test("Preview as a role holder takes the token for their level and shows the role by the URL", async () => {
+test("Preview as a role holder takes a token for their level and role (#528), and shows both by the URL", async () => {
   let asked: unknown;
   dockApi({
     [`POST ${CLIENT}/preview-token`]: async (r) => {
@@ -303,7 +303,7 @@ test("Preview as a role holder takes the token for their level and shows the rol
   await user.selectOptions(screen.getByRole("combobox", { name: "Preview as" }), "CFO (Legal L2)");
   await user.click(screen.getByRole("button", { name: "Preview" }));
   await waitFor(() => expect(tab.location.replace).toHaveBeenCalledWith("http://localhost:5173/preview?as=legal%3A2%2Bcfo#p1"));
-  expect(asked).toEqual({ as: { department: "legal", level: 2 } });
+  expect(asked).toEqual({ as: { memberships: [{ department: "legal", level: 2, region: null }], roles: ["cfo"] } });
 });
 
 test("a draft that can't be previewed says why, and closes the tab it opened", async () => {
@@ -420,7 +420,7 @@ test("a valid draft publishes after a confirm, and says when nothing changed", a
   created = false;
   await user.click(publish);
   await user.click(within(await screen.findByRole("dialog", { name: "Publish v3?" })).getByRole("button", { name: "Publish" }));
-  expect(await screen.findByText("Nothing changed since v2.")).toBeDefined();
+  expect(await screen.findByText("v2 stays live.")).toBeDefined();
 });
 
 test("a dropped stream keeps the turn locked, reading the conversation back with backoff (offline too) until it ends", async () => {

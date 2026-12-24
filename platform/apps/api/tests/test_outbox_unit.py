@@ -1,4 +1,4 @@
-"""The rehearsal outbox route (#361) without a database: the owner's only, 404 for no client. The
+"""The outbox routes (#361, #472) without a database: the owner's only, 404 for no client. The
 listing itself runs on a real vault in test_outbox_integration.py."""
 
 import uuid
@@ -27,12 +27,19 @@ def api(rows: dict[str, Client], monkeypatch: pytest.MonkeyPatch) -> TestClient:
     return TestClient(app)
 
 
-def test_only_the_owner_reads_the_outbox(api: TestClient, rows: dict[str, Client]) -> None:
-    path = f"/owner/clients/{rows['pilot-local'].id}/rehearsal/outbox"
+PATHS = pytest.mark.parametrize("path", ["rehearsal/outbox", "mail"])
+
+
+@PATHS
+def test_only_the_owner_reads_the_outbox(
+    api: TestClient, rows: dict[str, Client], path: str
+) -> None:
+    path = f"/owner/clients/{rows['pilot-local'].id}/{path}"
     assert api.get(path, headers=bearer(token("client"))).status_code == 403
 
 
-def test_no_such_client_is_a_404(api: TestClient) -> None:
-    path = f"/owner/clients/{uuid.uuid4()}/rehearsal/outbox"
+@PATHS
+def test_no_such_client_is_a_404(api: TestClient, path: str) -> None:
+    path = f"/owner/clients/{uuid.uuid4()}/{path}"
     response = api.get(path, headers=bearer(token("owner", client=None)))
     assert (response.status_code, response.json()["detail"]) == (404, "No such client")
