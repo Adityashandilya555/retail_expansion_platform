@@ -52,7 +52,7 @@ from zm_schema.models import (
     Reminder,
     Sla,
 )
-from zm_schema.semantics import duration_seconds, stage_tasks
+from zm_schema.semantics import duration_seconds, sla_at, stage_tasks
 from zm_schema.subflows import flat_stage_models
 from zm_schema.versioning import upgrade
 
@@ -220,11 +220,12 @@ def plan(wf: WorkflowV1) -> Plan:
         told = any(r.on == "overdue" for r in flow.notify or [])
         for stage in flat_stage_models(wf, flow):
             for t, _, _ in stage_tasks(stage, ""):
-                put(t.id, t.sla, True, told)
+                put(t.id, sla_at(wf, t.sla, t.performer), True, told)
                 if t.approval is not None:
                     steps = zip(_Compiler.approval_ids(t), t.approval.chain, strict=True)
                     for aid, step in steps:
-                        put(aid, t.approval.sla, isinstance(step.approver, DeptLevel), told)
+                        sla = sla_at(wf, t.approval.sla_of(step), step.approver)
+                        put(aid, sla, isinstance(step.approver, DeptLevel), told)
     return out
 
 

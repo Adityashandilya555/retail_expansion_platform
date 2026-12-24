@@ -342,9 +342,9 @@ class _Graph:
             on = t.approval.on_reject
             to = self._straight(on.to) if isinstance(on, RejectTo) else CLOSE
             self._edge(appr, END if on == "end_stage" else to, ("judged", t.id))
-        breach = t.approval.sla.on_breach if t.approval.sla else None
-        if breach is not None and breach.do in ("end_stage", "reject_case", "close_case"):
-            self._edge(appr, END if breach.do == "end_stage" else CLOSE)
+        for at, breach in breaches(t):
+            if at != "sla.on_breach" and breach.do in ("end_stage", "reject_case", "close_case"):
+                self._edge(appr, END if breach.do == "end_stage" else CLOSE)
 
     def reach(
         self,

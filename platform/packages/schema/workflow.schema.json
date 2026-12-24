@@ -215,7 +215,7 @@
             }
           ],
           "default": null,
-          "description": "Applies to every approval step of the chain (#219)."
+          "description": "Applies to every approval step of the chain (#219) without an `sla` of its own."
         },
         "sets_status": {
           "anyOf": [
@@ -394,6 +394,18 @@
           ],
           "default": null,
           "description": "`at_least`: how many approvals are enough, at most `of`."
+        },
+        "sla": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sla"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "This step's own deadline settings (issue 519), instead of all of the approval's `sla`; unset:\nthe approval's. An empty one: no deadline."
         }
       },
       "required": [
@@ -1608,6 +1620,29 @@
               "$ref": "#/$defs/FieldPerformer"
             }
           ]
+        },
+        "top_level_to": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "const": "holders_manager",
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/DeptLevel"
+                },
+                {
+                  "$ref": "#/$defs/RolePerformer"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `next_level` (issue 519): who it goes to from a step at its department's top level,\nwhich has no level above: a role, a level, or the holder's manager. Needed there."
         },
         "action": {
           "default": "add",
