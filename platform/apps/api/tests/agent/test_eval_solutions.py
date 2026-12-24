@@ -996,6 +996,35 @@ SOLUTIONS: dict[str, Calls] = {
             ),
         )
     ],
+    # issue 525: a clean-up step that names the step it undoes
+    "84-flow-recover-the-advance": [
+        (
+            "set_flow_controls",
+            {
+                "flow": STORE,
+                "withdraw": {"who": [who("bd", 2)], "reason_required": True},
+                "hold": None,
+                "close": None,
+            },
+        ),
+        (
+            "set_cleanup",
+            {
+                "flow": STORE,
+                "stage": "store_design",
+                "steps": [
+                    {
+                        "id": "recover_advance",
+                        "name": "Recover the architect's advance",
+                        "performer": {"department": "bd", "level": 1, "or_above": False},
+                        "form": None,
+                        "show": [],
+                        "undoes": "qsr_layout",
+                    }
+                ],
+            },
+        ),
+    ],
 }
 
 

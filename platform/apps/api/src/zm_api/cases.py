@@ -1405,14 +1405,18 @@ def events(
     """`created`, then each stage run's start and end (its call activity's history; a cancelled
     run, closed or cut short by a close, ends `stage_closed`, unless a repair cancelled it, which
     has its own event: its id is in `repaired`), each stage's cleanup run (issue 247: its
-    compensation handler, `cleanup-<stage>`) and each submission, oldest first.
+    compensation handler, `cleanup-<stage>`; of a stage that never ran it had nothing to do, issue
+    525) and each submission, oldest first.
     `created` leads: the case row is written once Operaton has started the case, so its time
     trails the first stage's start."""
     found = list(submitted)  # a submission completes its task before the stage it ends
+    ran = {str(a.get("activityId", "")) for a in activities}
     for a in activities:
         activity = str(a.get("activityId", ""))
         if activity.startswith("cleanup-"):
             stage = activity.removeprefix("cleanup-")
+            if f"call_{stage}" not in ran:
+                continue
             found.append(Event("cleanup_started", time_of(a["startTime"]), stage=stage))
             if a.get("endTime") and not a.get("canceled"):
                 found.append(Event("cleanup_done", time_of(a["endTime"]), stage=stage))

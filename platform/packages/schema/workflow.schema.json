@@ -1181,6 +1181,231 @@
       "title": "Checks",
       "type": "object"
     },
+    "CleanupTask": {
+      "additionalProperties": false,
+      "description": "A step that undoes a stage's work once the case closes (issue 247).",
+      "properties": {
+        "id": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "performer": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/LevelPerformer"
+            },
+            {
+              "$ref": "#/$defs/InitiatorPerformer"
+            },
+            {
+              "$ref": "#/$defs/FieldAssignee"
+            },
+            {
+              "$ref": "#/$defs/PeopleFromFieldPerformer"
+            },
+            {
+              "$ref": "#/$defs/RolePerformer"
+            }
+          ]
+        },
+        "form": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "show": {
+          "default": [],
+          "description": "Read-only fields from earlier steps shown on this task.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "show_unfilled": {
+          "default": [],
+          "description": "Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage\nstill running beside (issue 483): each reads \"Not filled yet\" until it is. Without this,\n`show` takes only fields filled before.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcomes": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Outcome"
+          },
+          "type": "array"
+        },
+        "approval": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Approval"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "skip_if": {
+          "anyOf": [
+            {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/FieldCondition"
+                },
+                {
+                  "$ref": "#/$defs/SumCondition"
+                },
+                {
+                  "$ref": "#/$defs/CountCondition"
+                },
+                {
+                  "$ref": "#/$defs/AllOf"
+                },
+                {
+                  "$ref": "#/$defs/AnyOf"
+                },
+                {
+                  "$ref": "#/$defs/NotOf"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorAtLeastRule"
+                },
+                {
+                  "$ref": "#/$defs/InitiatorInRule"
+                },
+                {
+                  "$ref": "#/$defs/OutcomeRule"
+                },
+                {
+                  "$ref": "#/$defs/StageRule"
+                },
+                {
+                  "$ref": "#/$defs/RuleOutputRule"
+                },
+                {
+                  "$ref": "#/$defs/LegacyRule"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "route": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Route"
+          },
+          "type": "array"
+        },
+        "sla": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Sla"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Due date, reminders, escalation and breach of the performer's step (#219)."
+        },
+        "priority": {
+          "anyOf": [
+            {
+              "enum": [
+                "low",
+                "normal",
+                "high",
+                "urgent"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/PriorityRule"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "None: Operaton's default, 50 (#250)."
+        },
+        "delegable": {
+          "default": true,
+          "description": "False: nobody may ask a colleague to help with this step (#232).",
+          "type": "boolean"
+        },
+        "draft_visible_to": {
+          "default": "holder",
+          "description": "Who sees the answers saved but not submitted yet (issue 478): `holder` only whoever holds the\nstep, `holder_and_supervisors` also those who may reassign it, `step_group` also the people the\nstep is offered to.",
+          "enum": [
+            "holder",
+            "holder_and_supervisors",
+            "step_group"
+          ],
+          "type": "string"
+        },
+        "on_return": {
+          "default": "previous_answers",
+          "description": "What the form opens with when the step comes back to be done again (issue 474):\n`previous_answers` what was last submitted on it, `latest_values` what the case holds now for\nits fields, `empty` nothing.",
+          "enum": [
+            "previous_answers",
+            "latest_values",
+            "empty"
+          ],
+          "type": "string"
+        },
+        "sets_status": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A key of the flow's `statuses`: the case shows it once the task completes (#231)."
+        },
+        "undoes": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The step of the stage it undoes, e.g. the payment its refund gives back (issue 525): it\nopens if that step was done, whether or not the stage had finished. Done: it went its normal\nway on (its approval passed); in a for-each, for any item. Null: it opens if the stage had\nfinished."
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "performer"
+      ],
+      "title": "CleanupTask",
+      "type": "object"
+    },
     "CloseControl": {
       "additionalProperties": false,
       "properties": {
@@ -5928,9 +6153,9 @@
         },
         "cleanup": {
           "default": [],
-          "description": "Steps that undo this stage's work if the case closes (or is rejected or withdrawn) after the\nstage finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup\nof every finished stage opens at the same time, and the case ends once all are done. A stage\nstill running at the close gets none; a stage an `end_stage` reject ended did finish, so it\ngets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages\nonly, and a cleanup step can't close the case or end a stage. It is a step like any other: a\n`skip_if` leaves it out when there is nothing to undo, e.g. no token was paid (issue 524).",
+          "description": "Steps that undo this stage's work if the case closes (or is rejected or withdrawn) after the\nstage finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup\nof every finished stage opens at the same time, and the case ends once all are done. A stage\nstill running at the close gets only the steps that name a step it did (`undoes`, issue 525);\na stage an `end_stage` reject ended did finish, so it gets its cleanup; a stage that ran twice\n(moved back) gets it twice, or once where a step has `undoes`. A flow's own stages\nonly, and a cleanup step can't close the case or end a stage. It is a step like any other: a\n`skip_if` leaves it out when there is nothing to undo, e.g. no token was paid (issue 524).",
           "items": {
-            "$ref": "#/$defs/Task"
+            "$ref": "#/$defs/CleanupTask"
           },
           "type": "array"
         }

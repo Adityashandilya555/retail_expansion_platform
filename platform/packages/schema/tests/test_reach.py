@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from zm_schema import coverage
+from zm_schema import coverage, validate
 from zm_schema.paths import Run, paths, taken
 
 BLANK = Path(__file__).resolve().parents[2] / "templates" / "blank" / "workflow.json"
@@ -173,6 +173,39 @@ def test_the_steps_a_watch_adds_and_a_cleanup_have_their_paths() -> None:
     failed = [{"id": "ok", "label": "Ok"}, {"id": "no", "label": "Failed", "to": "@reject"}]
     d["flows"][0]["stages"][1]["tasks"][0]["outcomes"] = failed
     assert "skip:undo:done" in ids(d, "skip")
+
+
+def test_a_cleanup_step_that_undoes_one_runs_though_its_stage_never_ended() -> None:
+    """Issue 525: the only stage closes the case itself: what waits for its end never runs."""
+    ends = [{"id": "ok", "label": "Ok"}, {"id": "no", "label": "Close", "to": "@close"}]
+    undo = [task("whole", skip_if=over(9)), task("undo", undoes="t", skip_if=over(9))]
+    d = doc(stage("a", task("t"), task("u", outcomes=ends), cleanup=undo))
+    assert ids(d, "skip") == ["skip:undo:skipped", "skip:undo:done"]
+
+
+def test_a_cleanup_step_reads_only_what_was_filled_once_the_step_it_undoes_was_done() -> None:
+    """Issue 525: the case may close before the stage's later steps filled their fields."""
+    d = doc(
+        stage("a", task("t", form="now"), task("u", form="after"), cleanup=[task("undo")]),
+        stage("b", task("v"), after=["a"]),
+        controls={"withdraw": {"who": [ME]}},
+    )
+
+    def form(field: str) -> dict[str, Any]:
+        return {"sections": [{"key": "s", "title": "S", "rows": [[{"field": field}]]}]}
+
+    d["fields"]["first"] = {"type": "number", "label": "First", "required": True}
+    d["forms"] |= {"now": form("first"), "after": form("later")}
+    [undo] = d["flows"][0]["stages"][0]["cleanup"]
+
+    def told(field: str) -> list[str]:
+        undo["skip_if"] = {"field": field, "op": "gt", "value": 1}
+        return [e.message for e in validate(d) if ".cleanup[0]" in e.path]
+
+    assert told("later") == told("first") == []
+    undo["undoes"] = "t"
+    assert told("first") == []
+    assert any("later" in m for m in told("later"))
 
 
 def test_a_conditional_stage_of_a_subflow_is_proved_by_any_flow_using_it() -> None:

@@ -599,6 +599,22 @@ def test_a_move_that_drops_or_adds_a_done_stages_cleanup_says_so() -> None:
     found = assess(DoneOperaton(set()), release(2, new), old_doc=old)
     assert [n for n in found.notes if "cleanup" in n] == []
     assert migration.cleanup_changes(old["flows"][0], old["flows"][0]) == {}
+    # issue 525: one that names what it undoes comes with what the case did already
+    step = second["tasks"][0]["id"]
+    new["flows"][0]["stages"][1]["cleanup"][0]["undoes"] = step
+    found = assess(DoneOperaton({first["key"], second["key"]}), release(2, new), old_doc=old)
+    assert [n for n in found.notes if "cleanup" in n] == [
+        f"{first['name']} is done: its cleanup won't run if the case closes"
+    ]
+    # and is registered already where the new release's runs whole
+    old["flows"][0]["stages"][1]["cleanup"] = new["flows"][0]["stages"][1]["cleanup"]
+    first.pop("cleanup")
+    new["flows"][0]["stages"][1]["cleanup"] = [{"id": "undo", "name": "Undo", "performer": who}]
+    found = assess(DoneOperaton(set()), release(2, new), old_doc=old)
+    assert [n for n in found.notes if "cleanup" in n] == [
+        f"{second['name']} isn't done: its cleanup will run if the case closes before it is,"
+        " and twice after"
+    ]
 
 
 def test_a_closing_case_isnt_moved() -> None:

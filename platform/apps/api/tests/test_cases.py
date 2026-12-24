@@ -285,6 +285,15 @@ def test_a_cleanup_run_is_its_own_event_and_no_stage() -> None:
     assert states(cases.stage_states(STAGES, variables, runs))["bd_loi"] == "done"
 
 
+def test_a_cleanup_of_a_stage_that_never_ran_is_no_event() -> None:
+    """Issue 525: one that names the steps it undoes is there from the case's start."""
+    created = cases.Event("created", datetime.fromisoformat("2026-10-26T09:00:00.000+00:00"))
+    t = "2026-10-26T10:00:00.000+0000"
+    clean = {"activityId": "cleanup-legal", "startTime": t, "endTime": t, "canceled": False}
+    found = cases.events(created, [call("bd_loi", t, t), clean], [])
+    assert {e.stage for e in found[1:]} == {"bd_loi"}
+
+
 def test_a_stage_a_repair_cancelled_is_not_also_closed() -> None:
     created = cases.Event("created", datetime.fromisoformat("2026-10-26T09:00:00.000+00:00"))
     t = "2026-10-26T10:00:00.000+0000"

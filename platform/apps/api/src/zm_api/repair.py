@@ -46,7 +46,7 @@ from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonError, variables
 from zm_compiler import process_key
-from zm_compiler.compile import subflow_process_key
+from zm_compiler.compile import UNDOABLE, cleanup_marks, subflow_process_key
 from zm_schema.models import after_keys, after_step, after_triggers, gated
 
 _log = logging.getLogger(__name__)
@@ -186,6 +186,16 @@ def _before(stages: list[Mapping[str, Any]], key: str) -> set[str]:
 
 def _start(stage: str) -> Json:
     return {"type": "startBeforeActivity", "activityId": f"call_{stage}"}
+
+
+def _undoables(stages: list[Mapping[str, Any]]) -> list[Json]:
+    """Issue 525: a case that doesn't come in by its start registers these clean-ups itself. Last:
+    each ends at once, and with nothing else running the case would end with it."""
+    return [
+        {"type": "startBeforeActivity", "activityId": f"{UNDOABLE}{s['key']}"}
+        for s in stages
+        if cleanup_marks(s)
+    ]
 
 
 def _joins(
@@ -370,7 +380,8 @@ async def plan(
         instructions += _joins(stages, set(starts), on - cut_stages, done)
         # issue 247: each finished run of a stage leaves its own compensation subscription
         again = next((s for s in stages if s["key"] == stage and s.get("cleanup")), None)
-        if again is not None and stage in done:
+        # one that names the steps it undoes (issue 525) undoes each once
+        if again is not None and stage in done and not cleanup_marks(again):
             notes.append(
                 f"{again['name']} finished before: its cleanup will run twice if the case closes"
             )
@@ -502,7 +513,7 @@ async def _plan_reopen(
         stage,
         case.process_instance_id,
         found[0]["processDefinitionId"],
-        [_start(stage), *[_start(k) for k in others], *joins],
+        [_start(stage), *[_start(k) for k in others], *joins, *_undoables(stages)],
         [{"activity_instance_id": a["id"], "stage": k, "task_ids": []} for k, a in closed.items()],
         [],
         [stage, *others],
@@ -515,8 +526,8 @@ async def _plan_reopen(
 
 def _cleaned(found: list[Json], stages: list[Mapping[str, Any]]) -> list[str]:
     """The names of the stages whose cleanup (`cleanup-<stage>`) ran in the history `found`."""
-    ran = {str(a.get("activityId", "")).removeprefix("cleanup-") for a in found}
-    return [s["name"] for s in stages if s["key"] in ran]
+    ran = {str(a.get("activityId", "")) for a in found}
+    return [s["name"] for s in stages if {f"cleanup-{s['key']}", f"call_{s['key']}"} <= ran]
 
 
 async def _repaired_ids(conn: Any, case_id: UUID) -> set[str]:

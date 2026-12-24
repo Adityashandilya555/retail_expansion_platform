@@ -1599,6 +1599,16 @@ def gated(entry: "Stage | SubflowUse | Mapping[str, Any]") -> bool:
     )
 
 
+class CleanupTask(Task):
+    """A step that undoes a stage's work once the case closes (issue 247)."""
+
+    undoes: Id | None = None
+    """The step of the stage it undoes, e.g. the payment its refund gives back (issue 525): it
+    opens if that step was done, whether or not the stage had finished. Done: it went its normal
+    way on (its approval passed); in a for-each, for any item. Null: it opens if the stage had
+    finished."""
+
+
 class Stage(_Model):
     key: Id
     name: Text
@@ -1632,12 +1642,13 @@ class Stage(_Model):
     sets_status: StageStatuses | None = None
     watch: list[Watch] = []
     """Watch rules while this stage runs (issue 249)."""
-    cleanup: list[Task] = []
+    cleanup: list[CleanupTask] = []
     """Steps that undo this stage's work if the case closes (or is rejected or withdrawn) after the
     stage finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup
     of every finished stage opens at the same time, and the case ends once all are done. A stage
-    still running at the close gets none; a stage an `end_stage` reject ended did finish, so it
-    gets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages
+    still running at the close gets only the steps that name a step it did (`undoes`, issue 525);
+    a stage an `end_stage` reject ended did finish, so it gets its cleanup; a stage that ran twice
+    (moved back) gets it twice, or once where a step has `undoes`. A flow's own stages
     only, and a cleanup step can't close the case or end a stage. It is a step like any other: a
     `skip_if` leaves it out when there is nothing to undo, e.g. no token was paid (issue 524)."""
 

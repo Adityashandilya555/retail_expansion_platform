@@ -3,6 +3,7 @@
 import copy
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from typing import Any
 
 from lxml import etree
 
@@ -123,6 +124,95 @@ def test_cleanup_steps_are_checked_like_steps_and_cant_close() -> None:
     data["flows"][0]["stages"][0]["cleanup"][0]["performer"] = {"department": "nope", "level": 1}
     assert validate(data)
     assert validate(cleaned()) == []
+
+
+def undoing(**step: object) -> dict[str, Any]:
+    """`cleaned()` with a refund that undoes BD's own step (issue 525)."""
+    data = cleaned()
+    bd = data["flows"][0]["stages"][0]
+    bd["cleanup"][0] |= {"undoes": "bd_task"}
+    bd["tasks"][0] |= step
+    return data
+
+
+def test_a_cleanup_step_that_names_what_it_undoes_doesnt_wait_for_its_stage() -> None:
+    """Issue 525: the engine registers it as the case starts, and the step's mark opens it."""
+    data = undoing()
+    assert validate(data) == []
+    bpmn = compile(doc(data), "t").bpmn
+    schema = etree.XMLSchema(etree.parse(str(XSD)))
+    for name, found in bpmn.items():
+        assert schema.validate(etree.fromstring(found)), (name, schema.error_log)
+    root = ET.fromstring(bpmn[MAIN])
+    hosts = {k: root.find(f".//bpmn:boundaryEvent[@id='undo-{k}']", NS) for k in ("bd", "legal")}
+    assert {k: b.get("attachedToRef") for k, b in hosts.items() if b is not None} == {
+        "bd": "undoable-bd",
+        "legal": "call_legal",
+    }
+    flows = {
+        (f.get("sourceRef"), f.get("targetRef")) for f in root.iter(f"{{{NS['bpmn']}}}sequenceFlow")
+    }
+    assert {("split_start", "undoable-bd"), ("split_start", "call_bd")} <= flows
+    assert not any(src == "undoable-bd" for src, _ in flows)
+
+    # its normal way on marks the case; its reject doesn't pass there
+    stage = ET.fromstring(bpmn["zm_t__store_launch__bd.bpmn"])
+    mark = stage.find(".//bpmn:intermediateThrowEvent[@id='bd_task__ms']", NS)
+    assert mark is not None and "'zm_did_bd_task', 'true'" in ET.tostring(mark).decode()
+    ways = {
+        (f.get("sourceRef"), f.get("targetRef"))
+        for f in stage.iter(f"{{{NS['bpmn']}}}sequenceFlow")
+    }
+    assert {("bd_task_gw", "bd_task__ms"), ("bd_task_gw", "bd_task_reject_end")} <= ways
+
+    # the cleanup takes the mark from the case, opens the step on it and gives none back
+    text = bpmn["zm_t__store_launch__bd__cleanup.bpmn"]
+    text = text.decode() if isinstance(text, bytes) else text
+    assert "removeVariable(execution.getRootProcessInstanceId(), 'zm_did_bd_task')" in text
+    assert "!(execution.getVariable('zm_did_bd_task') == 'true')" in text
+    # another stage's was handed a copy of it: it gives none back, and reads none
+    legal = ET.tostring(ET.fromstring(bpmn["zm_t__store_launch__legal__cleanup.bpmn"])).decode()
+    assert "${execution.removeVariable('zm_did_bd_task')}" in legal
+    assert legal.count("zm_did") == 1
+
+
+def test_an_approved_step_is_done_once_its_approval_passed() -> None:
+    chain = [{"approver": {"department": "legal", "level": 1}}]
+    data = undoing(approval={"chain": chain, "on_reject": "close_case"}, outcomes=[])
+    stage = ET.fromstring(compile(doc(data), "t").bpmn["zm_t__store_launch__bd.bpmn"])
+    flows = stage.iter(f"{{{NS['bpmn']}}}sequenceFlow")
+    [before] = [f.get("sourceRef") for f in flows if f.get("targetRef") == "bd_task__ms"]
+    assert before is not None and before.startswith("bd_task__appr_")
+
+
+def test_a_step_that_names_none_still_waits_for_the_stage_beside_one_that_does() -> None:
+    data = undoing()
+    bd = data["flows"][0]["stages"][0]
+    bd["cleanup"].append({"id": "ledger", "name": "Ledger", "performer": {"initiator": True}})
+    bpmn = {
+        k: ET.tostring(ET.fromstring(v)).decode() for k, v in compile(doc(data), "t").bpmn.items()
+    }
+    done = ET.fromstring(bpmn["zm_t__store_launch__bd.bpmn"]).find(
+        ".//bpmn:endEvent[@id='done']", NS
+    )
+    assert done is not None and "'zm_did__bd', 'true'" in ET.tostring(done).decode()
+    assert "!(execution.getVariable('zm_did__bd') == 'true')" in bpmn[
+        "zm_t__store_launch__bd__cleanup.bpmn"
+    ].replace("&#39;", "'")
+
+
+def test_a_cleanup_step_undoes_a_step_of_its_own_stage_that_can_be_done() -> None:
+    for step in ("nope", "design_review"):
+        data = undoing()
+        data["flows"][0]["stages"][0]["cleanup"][0]["undoes"] = step
+        [e] = validate(data)
+        assert (e.path, e.message) == (
+            "flows[0].stages[0].cleanup[0].undoes",
+            f"stage 'bd' has no step '{step}'",
+        )
+    away = [{"id": "no", "label": "No", "to": "@close"}]
+    [e] = [e for e in validate(undoing(outcomes=away)) if e.path.endswith("undoes")]
+    assert "every button of 'bd_task' leads elsewhere ('@close')" in e.message
 
 
 def test_a_subflow_stage_cant_have_cleanup() -> None:

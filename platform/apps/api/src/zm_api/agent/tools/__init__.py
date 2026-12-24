@@ -1755,15 +1755,22 @@ class WatchRef(_Edit):
     key: str
 
 
+class CleanupStep(NewTask):
+    undoes: str | None = None
+    """The id of the stage's step it undoes ("pay_deposit" for its refund): it then opens if that
+    step was done, even when the stage was still running at the close, and not when it was skipped.
+    Name it whenever one step did the work (usually). Null: it opens if the stage had finished."""
+
+
 class CleanupIn(_Edit):
     flow: str
     """Flow key, from get_overview."""
     stage: str
     """A stage of the flow itself (a sub-flow's stages can't have cleanup)."""
-    steps: list[NewTask]
+    steps: list[CleanupStep]
     """The steps that undo the stage's work (refund a deposit, cancel a PO) if the case closes
-    or is withdrawn after the stage finished, in order: all of them, since one left out goes. One
-    it already has (the same id) keeps what the task tools set on it. Empty removes them."""
+    or is withdrawn, in order: all of them, since one left out goes. One it already has (the same
+    id) keeps what the task tools set on it. Empty removes them."""
 
 
 class StageRef(_Edit):
@@ -3290,7 +3297,7 @@ def _rule(when: dict[str, Any]) -> dict[str, Any]:
         raise UnprocessableContent(f"Not a rule: {e.errors()[0]['msg']}") from None
 
 
-def _new(steps: list[NewTask]) -> list[Doc]:
+def _new(steps: Sequence[NewTask]) -> list[Doc]:
     return [t.model_dump(exclude_none=True) for t in steps]
 
 
@@ -3591,7 +3598,9 @@ def set_cleanup(doc: Doc, a: CleanupIn) -> Patch:
     at = _stage(doc, a.flow, a.stage)
     stage = JsonPointer(at).resolve(doc)
     if a.steps:
-        had = {t["id"]: t for t in stage.get("cleanup", [])}
+        had = {
+            t["id"]: {k: v for k, v in t.items() if k != "undoes"} for t in stage.get("cleanup", [])
+        }
         steps = [
             t if (was := had.get(t["id"])) is None else was | _unsaid(was, t) for t in _new(a.steps)
         ]
@@ -5944,8 +5953,9 @@ TOOLS: dict[str, Tool] = {
     ),
     "set_cleanup": Tool(
         "Set the steps that clean up after a stage (issue 247) if the case closes or is"
-        " withdrawn after the stage finished, e.g. refund the deposit; empty steps removes them."
-        " A stage still running at the close gets none. Then give each what it needs with the task"
+        " withdrawn, e.g. refund the deposit; empty steps removes them. One that names the step it"
+        " undoes (`undoes`) opens if that step was done, though its stage was still running;"
+        " another opens only if the stage had finished. Then give each what it needs with the task"
         " tools, by its id: `add_document_slot` (proof of the refund), `set_sla`, `set_outcomes`,"
         " `set_approval_chain`, and `set_skip_if` when there may be nothing to undo (a token of 0)."
         " No button and no approval of it can close the case or end a stage: give its approval"

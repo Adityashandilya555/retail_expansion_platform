@@ -1172,6 +1172,9 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
             lines.append("  If the case closes or is withdrawn after this stage, first clean up:")
             for t in st["cleanup"]:
                 lines += _task(t, fields, names, "    ", steps, version)
+                if undoes := t.get("undoes"):  # issue 525
+                    done = steps.get(undoes, undoes)
+                    lines.append(f"      only once '{done}' was done, even before the stage ends")
     for w in flow.get("watch") or []:
         lines += _watch(w, fields, names, "", steps, version)
     return "\n".join(lines)

@@ -566,10 +566,15 @@ class _Reach:
                 if w.then.add_step is not None:
                     at = join(u.at, "watch", wi, "then.add_step")
                     self._apart(u, [w.then.add_step], [at], ids, where)
-            if st.cleanup and not self._undone(u):
+            # issue 525: a step that undoes one also runs for a stage the close cut short
+            runs = {c.undoes is None: self._undone(u, c.undoes is None) for c in st.cleanup}
+            if st.cleanup and not any(runs.values()):
                 where.append(join(u.at, "cleanup"))
             elif st.cleanup:
                 ats = [join(u.at, "cleanup", i) for i in range(len(st.cleanup))]
+                where += [
+                    at for at, c in zip(ats, st.cleanup, strict=True) if not runs[c.undoes is None]
+                ]
                 self._apart(u, st.cleanup, ats, ids, where)
         for flow in self.wf.flows:
             ids |= self._triggers(flow)
@@ -715,13 +720,14 @@ class _Reach:
             return self._misses(source, a)
         return self._skipped(source) or self.left_out(source) or self._ends(source)
 
-    def _undone(self, u: _Unit) -> bool:
+    def _undone(self, u: _Unit, finished: bool) -> bool:
         """Whether the stage's cleanup can run: the case is closed or withdrawn once the stage
-        has finished, so some other stage is still running then."""
+        has finished, so some other stage is still running then; or, not `finished`, by the stage
+        itself."""
         [flow] = u.users
         withdraw = flow.controls is not None and flow.controls.withdraw is not None
         for s in flow.stages:
-            if s is u.stage or any(s is b for b in u.before):
+            if (finished and s is u.stage) or any(s is b for b in u.before):
                 continue
             if isinstance(s.if_not_met, NotMetReject) and s.after:
                 ruled = isinstance(s, Stage) and self._run(self.by_stage[id(s)])[1]

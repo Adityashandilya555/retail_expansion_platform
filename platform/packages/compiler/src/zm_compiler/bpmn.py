@@ -86,6 +86,7 @@ class Proc:
         "withdraw": (120, 80),
         "evgw": (50, 50),
         "compensate": (36, 36),
+        "pass": (110, 80),
     }
 
     def __init__(
@@ -355,6 +356,8 @@ class Proc:
                 f'<bpmn:userTask id="{id_}"{name} operaton:formKey="{n["form"]}"{who}{due}{prio}>'
                 f"{ext}{self._mi(n)}</bpmn:userTask>"
             )
+        if k == "pass":  # issue 525: nothing to do, its end registers a stage's cleanup
+            return f'<bpmn:task id="{id_}"{name}>{ext}</bpmn:task>'
         if k == "sub":
             inner = "\n".join(self._scope_xml(id_))
             return (
