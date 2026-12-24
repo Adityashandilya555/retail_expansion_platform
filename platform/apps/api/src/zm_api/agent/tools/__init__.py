@@ -1037,8 +1037,9 @@ class StepIn(_Edit):
     """Flow key, from get_overview."""
     stage: str
     step: dict[str, Any]
-    """The step: a start-case step is {id, name, start_case: {flow, map, wait}}, `map` being the
-    child's start-form field <- a field of this case filled before the step; a connector's is
+    """The step: a start-case step is {id, name, start_case: {flow, map, wait, limit}}, `map` being
+    the child's start-form field <- a field of this case filled before the step, `limit` the most
+    cases of that flow in one chain (needed where flows open each other); a connector's is
     {id, name, integration: {connector, connection, inputs, outputs, on_error}}, as
     list_connectors describes; the draft's validation checks it."""
     before: str | None = None
@@ -5824,7 +5825,7 @@ TOOLS: dict[str, Tool] = {
     ),
     "add_step": Tool(
         "Add a step that is not a task to a stage: one that opens a case of another flow"
-        " (`start_case`: flow, map, wait), or one that looks the case up in a rule table"
+        " (`start_case`: flow, map, wait, limit), or one that looks the case up in a rule table"
         " ({id, name, rule: <key>}, set_rule_table), or one a connector runs (`integration`: see"
         " list_connectors). With wait the stage waits until that case ends.",
         StepIn,
@@ -6148,7 +6149,8 @@ TOOLS: dict[str, Tool] = {
         " already exists in the stage, closes the case or ends the stage, past the task's own"
         " approval steps if it has any; when no rule holds the next step follows. Not for a task"
         " with decision buttons (set_outcomes says where those lead), and steps that run only in"
-        " some cases are a decision (add_decision).",
+        " some cases are a decision (add_decision). A route back reads what a step on the way"
+        " round fills again, or the case would be sent back every time.",
         Routes,
         edit=set_routes,
         summary=lambda a: (

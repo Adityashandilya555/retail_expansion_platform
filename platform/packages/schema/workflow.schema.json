@@ -5762,6 +5762,20 @@
           "default": false,
           "description": "True: the stage waits until the opened case ends, then routes on `<step>_result`.",
           "type": "boolean"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "At most this many cases of `flow` in one chain of cases that open each other (issue 487);\nneeded where flows do. Past it the step opens none and the case goes on; with `wait` its result\nis `withdrawn`."
         }
       },
       "required": [

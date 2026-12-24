@@ -90,6 +90,7 @@ from zm_schema.models import (
     Sla,
     Stage,
     StageRule,
+    StartCase,
     StartCaseStep,
     StepRef,
     Subflow,
@@ -102,6 +103,7 @@ from zm_schema.models import (
     WorkflowV1,
     after_key,
 )
+from zm_schema.reach import endless
 from zm_schema.subflows import flat_stage_models
 from zm_schema.uniques import UNIQUE_TYPES
 
@@ -1754,6 +1756,7 @@ def semantic_errors(
     units: list[tuple[str, str | int, Flow | Subflow]] = [
         ("subflows", k, sub) for k, sub in doc.subflows.items()
     ] + [("flows", fi, flow) for fi, flow in enumerate(doc.flows)]
+    no_way_out = {(id(t), i) for t, i in endless(doc)} if rules else set()  # issue 487
     for unit, ref, flow in units:
         fp = join(unit, ref)
         if isinstance(flow, Flow):
@@ -1967,6 +1970,14 @@ def semantic_errors(
                         err(join(tp, "outcomes", oi, "id"), f"duplicate outcome id '{o.id}'")
                     outcome_ids.add(o.id)
 
+                for ri, r in enumerate(t.route):
+                    if (id(t), ri) in no_way_out:
+                        err(
+                            join(tp, "route", ri, "to"),
+                            f"nothing from '{r.to}' to here changes what this rule reads, so a case"
+                            " it sends back is sent back every time: read something those steps"
+                            " fill, or let a button send it back",
+                        )
                 targets = [
                     (o.to, join(tp, "outcomes", oi, "to")) for oi, o in enumerate(t.outcomes)
                 ]
@@ -2567,6 +2578,22 @@ def semantic_errors(
             check_copy(each, flow, sched.copy_fields, join(sp, "copy_fields"))
         check_automatic(flow, sp)
 
+    # ── cases that open cases in a ring (issue 487) ──
+    for path in case_loops(doc) if rules else []:
+        if path.startswith("date_rules"):
+            why = (
+                "the new case gets the same date, so it is due at once and opens the next, without"
+                " end: don't copy the date"
+            )
+        elif path.endswith("for_each.flow"):
+            why = (
+                "each period would open cases for the cases it opened itself, more every time:"
+                " schedule it for another flow, or give a step in between a `limit`"
+            )
+        else:
+            why = "cases of these flows would open each other without end: give a step a `limit`"
+        err(path, why)
+
     # ── unique fields (#481) ──
     def flow_fills(flow: Flow) -> set[str]:
         """Every field a case of the flow can get: its forms', its connectors' and, as an event
@@ -3006,6 +3033,65 @@ def stage_fills(doc: WorkflowV1, stage: Stage) -> set[str]:
         for section in form.sections if form else []:
             out |= {c.field for row in section.rows for c in row}
     return out
+
+
+def case_loops(doc: WorkflowV1) -> list[str]:
+    """Issue 487: the paths of what makes cases open cases in a ring: start-case steps without a
+    `limit`, schedules per case, and date rules that hand on the date they watch, so the copy is
+    due at once. A date a person fills in again is a renewal, however often."""
+
+    def opening(stages: Iterable[Stage | SubflowUse], base: str) -> Iterator[tuple[str, StartCase]]:
+        for si, st in enumerate(stages):
+            if isinstance(st, SubflowUse):
+                if st.use in doc.subflows:
+                    yield from opening(doc.subflows[st.use].stages, f"subflows.{st.use}.stages")
+                continue
+            for item, path, _ in stage_items(st.tasks, join(base, si, "tasks"), Place(())):
+                if isinstance(item, StartCaseStep) and item.start_case.limit is None:
+                    yield join(path, "start_case.flow"), item.start_case
+
+    def ring(edges: list[tuple[str, str, str]]) -> list[str]:
+        """The paths of the (from, to, path) that lie on a ring."""
+
+        def reach(at: str) -> set[str]:
+            seen, todo = set[str](), [at]
+            while todo:
+                if (k := todo.pop()) not in seen:
+                    seen.add(k)
+                    todo += [b for a, b, _ in edges if a == k]
+            return seen
+
+        return [path for a, b, path in edges if a in reach(b)]
+
+    steps = [
+        (f.key, path, s)
+        for fi, f in enumerate(doc.flows)
+        for path, s in opening(f.stages, join("flows", fi, "stages"))
+        # its own flow, from its own stages: refused already, `limit` or not
+        if s.flow != f.key or path.startswith("subflows.")
+    ]
+    found = ring(
+        [(a, s.flow, path) for a, path, s in steps]
+        + [
+            (f.schedule.for_each.flow, f.key, join("flows", fi, "schedule.for_each.flow"))
+            for fi, f in enumerate(doc.flows)
+            if f.schedule is not None and f.schedule.for_each is not None
+        ]
+    )
+    for key in dict.fromkeys(d.field for d in doc.date_rules):
+        found += [
+            path
+            for path in ring(
+                [(a, s.flow, path) for a, path, s in steps if s.map.get(key) == key]
+                + [
+                    (d.flow, d.start_flow, join("date_rules", i, "start_flow"))
+                    for i, d in enumerate(doc.date_rules)
+                    if d.field == key and key in d.copy_fields
+                ]
+            )
+            if path.startswith("date_rules")
+        ]
+    return list(dict.fromkeys(found))
 
 
 def watch_warnings(doc: WorkflowV1) -> list[Error]:

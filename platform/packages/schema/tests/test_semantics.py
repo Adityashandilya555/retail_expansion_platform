@@ -462,6 +462,8 @@ def test_start_case_in_a_subflow_is_checked_for_each_calling_flow(
     doc = _step_in_subflow(copy.deepcopy(two_flows))
     assert validate(doc) == []  # the one caller fills monthly_rent before the use
     doc["flows"][1]["stages"].append({"use": "prep", "key": "prep_use2", "after": []})
+    step = doc["subflows"]["prep"]["stages"][0]["tasks"][0]
+    step["start_case"]["limit"] = 1  # store_closure now opens itself (issue 487)
     errors = validate(doc)
     assert [e.path for e in errors] == ["subflows.prep.stages[0].tasks[0].start_case.map.site_name"]
     assert "store_closure" in errors[0].message and "monthly_rent" in errors[0].message
@@ -498,6 +500,68 @@ def test_outcome_rule_on_a_step_that_does_not_wait_is_refused(two_flows: dict[st
             "Step 'open_closure' doesn't wait, so it has no result",
         )
     ]
+
+
+def _ring(doc: dict[str, Any], **step: Any) -> dict[str, Any]:
+    """site_launch opens a store_closure, which opens a site_launch (issue 487)."""
+    doc = _with_start_case(copy.deepcopy(doc))
+    spec = {"flow": "site_launch", "map": {"site_name": "site_name"}, **step}
+    back = {"id": "open_site", "name": "Open a site", "start_case": spec}
+    doc["flows"][1]["stages"][0]["tasks"].append(back)
+    return doc
+
+
+def test_flows_that_open_each_other_need_a_limit(two_flows: dict[str, Any]) -> None:
+    out = "flows[0].stages[0].tasks[1].start_case.flow"
+    closing = len(two_flows["flows"][1]["stages"][0]["tasks"])
+    home = f"flows[1].stages[0].tasks[{closing}].start_case.flow"
+    errors = validate(_ring(two_flows))
+    assert [e.path for e in errors] == [out, home]
+    assert all("limit" in e.message for e in errors)
+    assert validate(_ring(two_flows), rules=False) == []  # a published one still deploys
+    assert validate(_ring(two_flows, limit=3)) == []  # one of them is enough
+    assert [e.path for e in validate(_ring(two_flows, limit=0))] == [
+        home.replace(".flow", ".limit")
+    ]
+
+
+def test_a_sub_flow_that_opens_a_flow_using_it_is_a_loop(two_flows: dict[str, Any]) -> None:
+    doc = _step_in_subflow(copy.deepcopy(two_flows))
+    step = doc["subflows"]["prep"]["stages"][0]["tasks"][0]
+    step["start_case"]["flow"] = "site_launch"
+    assert [e.path for e in validate(doc)] == ["subflows.prep.stages[0].tasks[0].start_case.flow"]
+    step["start_case"]["limit"] = 2
+    assert validate(doc) == []
+
+
+def test_a_schedule_per_case_can_close_the_loop(two_flows: dict[str, Any]) -> None:
+    doc = copy.deepcopy(two_flows)
+    doc["fields"]["site_name"]["required"] = False
+    doc["flows"][1]["schedule"] = {"every": "P3M", "for_each": {"flow": "store_closure"}}
+    at = "flows[1].schedule.for_each.flow"
+    assert [e.path for e in validate(doc)] == [at]  # each period doubles them
+    doc = _ring(doc)
+    del doc["flows"][0]["stages"][0]["tasks"][1]  # only the way back is a step
+    doc["flows"][1]["schedule"]["for_each"]["flow"] = "site_launch"
+    paths = [e.path for e in validate(doc)]
+    assert at in paths and any(p.endswith("start_case.flow") for p in paths)
+    doc["flows"][1]["stages"][0]["tasks"][-1]["start_case"]["limit"] = 3
+    assert validate(doc) == []
+
+
+def test_a_date_rule_that_copies_its_date_to_the_next_case_is_a_loop(
+    two_flows: dict[str, Any],
+) -> None:
+    """The copy is due at once, and opens the next. A new date each time is a renewal."""
+    rule = {"flow": "store_closure", "copy_fields": ["contract_end"]}
+    doc = _with_date_rule(copy.deepcopy(two_flows), **rule)
+    doc["flows"][1]["start"]["form"] = "closure_start"
+    rows = [[{"field": "site_name"}], [{"field": "contract_end"}]]
+    form = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+    doc["forms"]["closure_start"] = form
+    assert [e.path for e in validate(doc)] == ["date_rules[0].start_flow"]
+    doc["date_rules"][0]["copy_fields"] = ["site_name"]
+    assert validate(doc) == []
 
 
 def _with_date_rule(doc: dict[str, Any], **rule: Any) -> dict[str, Any]:

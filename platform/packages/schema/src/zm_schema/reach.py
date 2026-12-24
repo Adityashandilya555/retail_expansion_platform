@@ -92,6 +92,24 @@ def dead(doc: Mapping[str, Any]) -> Dead:
         return Dead()
 
 
+def endless(wf: WorkflowV1) -> list[tuple[Task, int]]:
+    """Each route back no case gets out of (issue 487), by its task and its index there; nothing
+    while the draft can't be read."""
+    try:
+        r = _Reach(wf)
+        return [
+            (t, i)
+            for u in r.units
+            for g in (u.graph, _Graph(u.stage.cleanup, [], r.sets))
+            for t in g.steps.values()
+            if isinstance(t, Task) and not t.outcomes  # with buttons, a route is never read
+            for i in range(len(t.route))
+            if r.endless(u, g, t, i)
+        ]
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return []
+
+
 # --- a stage's steps as a graph -------------------------------------------------------------------
 
 
@@ -401,7 +419,9 @@ class _Unit:
     before: list[Stage]
     """The stages every case has finished (or skipped) when this one starts."""
     beside: frozenset[str]
-    """What stages that may run at the same time change."""
+    """What stages not surely over before this one change."""
+    during: frozenset[str]
+    """Of those, what may change while this one runs: not by stages that wait for it."""
     graph: _Graph
 
 
@@ -467,18 +487,22 @@ class _Reach:
                 continue
             ended = ancestors_ended(own, st.key, early) if st.key not in early else set()
             before = [s for k in ended if isinstance(s := own[k], Stage)]
-            others = [s for k, s in own.items() if k != st.key and k not in ended]
-            changed = self._changes(others)
+            others = {k: s for k, s in own.items() if k != st.key and k not in ended}
+            extra: frozenset[str] = frozenset()
             for f in users if scope.startswith("subflows.") else []:
-                changed |= self._changes(f.stages)  # what the calling flow does is not placed
+                extra |= self._changes(f.stages)  # what the calling flow does is not placed
             for f in users:
-                changed |= self.sets.of(b.step for b in f.broadcasts)
-            changed |= self.sets.of(w.then.add_step for w in st.watch if w.then.add_step)
+                extra |= self.sets.of(b.step for b in f.broadcasts)
+            extra |= self.sets.of(w.then.add_step for w in st.watch if w.then.add_step)
+            changed = extra | self._changes(others.values())
+            during = extra | self._changes(
+                s for k, s in others.items() if st.key not in ancestors_ended(own, k, early)
+            )
             given: list[tuple[Holds, frozenset[str]]] = []
             if st.run_if is not None:
                 given.append(((st.run_if, True), self.sets.of(st.tasks) | changed))
             graph = _Graph(st.tasks, given, self.sets)
-            unit = _Unit(st, join(base, si), scope, users, before, frozenset(changed), graph)
+            unit = _Unit(st, join(base, si), scope, users, before, changed, during, graph)
             self.units.append(unit)
             self.by_stage[id(st)] = unit
 
@@ -492,6 +516,43 @@ class _Reach:
                 steps = [w.then.add_step for w in s.watch if w.then.add_step]
                 out |= self.sets.of([*s.tasks, *steps])
         return out
+
+    def endless(self, u: _Unit, graph: _Graph, t: Task, route: int) -> bool:
+        """Whether a case this route sends back comes round again for good: nothing on the way
+        round, or beside it, changes what the rule reads (or the rules tried before it), and there
+        is no other way out. A button is one; a rule only when what it reads can change. Closing
+        the case is none."""
+        at, do = _entry(t), ("do", t.id)
+        to = ("in", t.route[route].to)
+        order = list(graph.steps)
+        if to[1] not in graph.steps or order.index(to[1]) > order.index(t.id):
+            return False
+        # what a case passes on its way back to `t`
+        ahead = graph.reach(to, {do}, pruned=False)
+        loop = {n for n in ahead if do in graph.reach(n, pruned=False)} | {do}
+        if len(loop) == 1 and to != at:
+            return False
+        inside = [s for n in loop if (s := graph.steps.get(n[1])) is not None]
+        changed = self.sets.of([*inside, *graph.partners[t.id]]) | u.during
+        changed -= {  # looked up again, the same inputs give the same answer
+            f"rule:{s.rule}"
+            for s in inside
+            if isinstance(s, RuleStep) and not changed & set(self.wf.rules[s.rule].inputs)
+        }
+
+        def fixed(rules: Iterable[Condition]) -> bool:
+            found = [leaf for c in rules for leaf in leaves(c)]
+            reads = {n for x in found for n in _names(x)}
+            unknown = {n for n in reads if ":" not in n and n not in self.wf.fields}
+            return not (unknown or reads & changed or any(isinstance(x, LegacyRule) for x in found))
+
+        return fixed(r.when for r in t.route[: route + 1]) and not any(
+            END in graph.reach(b, pruned=False)
+            and not (g in graph.guards and fixed(c for c, _ in graph.guards[g][0]))
+            for n in loop - {do}
+            for b, g in graph.edges.get(n, [])
+            if b not in loop
+        )
 
     # --- what is dead ---
 

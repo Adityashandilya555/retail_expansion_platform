@@ -76,7 +76,8 @@
               "id": "legal_licensing",
               "name": "Licensing",
               "performer": {"department": "legal", "level": 2, "or_above": true},
-              "show": ["dd_items", "fire_noc"],
+              "form": "fire_noc",
+              "show": ["dd_items"],
               "route": [{"when": { "not": { "field": "fire_noc", "op": "is_uploaded" } }, "to": "legal_licensing", "label": "Some pending"}]
             }
           ]
