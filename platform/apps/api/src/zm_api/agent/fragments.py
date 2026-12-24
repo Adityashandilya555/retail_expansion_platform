@@ -321,13 +321,12 @@ class _Needs:
 
 
 def _rename_after(entry: Any, m: _Maps) -> Any:
-    """An `after` entry renamed: a stage key, or a milestone's stage and step (#409)."""
+    """An `after` entry renamed: a stage key (or a `StageRef`), or a milestone's stage and step
+    (#409)."""
     if isinstance(entry, str):
         return m.stages.get(entry, entry)
-    return entry | {
-        "stage": m.stages.get(entry["stage"], entry["stage"]),
-        "step": m.tasks.get(entry["step"], entry["step"]),
-    }
+    out = entry | {"stage": m.stages.get(entry["stage"], entry["stage"])}
+    return out | ({"step": m.tasks.get(entry["step"], entry["step"])} if "step" in entry else {})
 
 
 def _rename_stage(stage: Doc, m: _Maps, *, after: bool) -> Doc:

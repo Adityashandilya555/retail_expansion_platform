@@ -1419,36 +1419,97 @@ StageIcon = Icon
 """A stage's icon: the shared list (kept as a name for S3-40's callers)."""
 
 
+TriggerNeeds = Literal["success", "ended"]
+
+
+class StageRef(_Model):
+    """A whole stage in another's `after`, saying what it needs (issue 546); its bare key is the
+    same as `needs: success`."""
+
+    stage: Id
+    needs: TriggerNeeds = "success"
+    """`success`: the stage completed. `ended`: it is over, however it went (completed, rejected
+    or skipped)."""
+
+
 class StepRef(_Model):
     """A milestone (#409): a step of another stage of the flow, in a stage's `after`. The stage
     starts once the step has gone its normal way on (its approval chain passed); with `outcome`,
-    only when that outcome was chosen. Or once the step's stage has ended or was skipped: a
-    skipped, rejected or closed step doesn't hold the stage up for good."""
+    only when that outcome was chosen. A step in a for-each: once every item's has. When that can
+    no longer happen, the waiting stage's `if_not_met` says what does (issue 546)."""
 
     stage: Id
     step: Id
     outcome: Id | None = None
+    needs: TriggerNeeds = "success"
+    """`ended`: the stage also starts once the step's stage is over without it: a skipped or
+    rejected step holds nothing up."""
 
 
-def after_key(entry: "str | StepRef | Mapping[str, Any]") -> str:
-    """The stage an `after` entry waits on (a milestone's stage, for ordering): a stage key, a
-    `StepRef`, or a `StepRef` as JSON."""
+class NotMetReject(_Model):
+    """Reject the case when a trigger can no longer be met (issue 546)."""
+
+    reason: Text
+    """Why, as the case's people read it, e.g. "Legal didn't clear the title"."""
+    sets_status: Id | None = None
+    """A key of the flow's `statuses` the case then shows."""
+
+
+IfNotMet = Literal["skip", "start", "wait"] | NotMetReject
+
+
+def after_key(entry: "str | StageRef | StepRef | Mapping[str, Any]") -> str:
+    """The stage an `after` entry waits on (a milestone's stage, for ordering), as a model or as
+    JSON."""
     if isinstance(entry, str):
         return entry
-    return entry.stage if isinstance(entry, StepRef) else str(entry["stage"])
+    return entry.stage if isinstance(entry, StageRef | StepRef) else str(entry["stage"])
 
 
-def after_keys(entries: "Iterable[str | StepRef | Mapping[str, Any]]") -> list[str]:
+def after_keys(entries: "Iterable[str | StageRef | StepRef | Mapping[str, Any]]") -> list[str]:
     """The stages an `after` waits on, a milestone as its stage (#409): for ordering only."""
     return [after_key(e) for e in entries]
 
 
-def after_words(entry: "str | StepRef | Mapping[str, Any]") -> str:
-    """An `after` entry in words: the stage key, or a milestone's "legal's sign_loi (signed)"."""
+def after_step(entry: "str | StageRef | StepRef | Mapping[str, Any]") -> bool:
+    """Whether an `after` entry waits for a step (#409), not a whole stage."""
+    return isinstance(entry, StepRef) or (isinstance(entry, Mapping) and "step" in entry)
+
+
+def after_needs(entry: "str | Mapping[str, Any]", version: Any) -> TriggerNeeds:
+    """What an `after` entry of a stored release needs, by the release's `schema_version`: until
+    v9 (issue 546) every trigger was met by its stage's end too."""
+    if not isinstance(version, int) or version < 9:
+        return "ended"
+    if isinstance(entry, str):
+        return "success"
+    return "ended" if entry.get("needs") == "ended" else "success"
+
+
+def after_words(entry: "str | StageRef | StepRef | Mapping[str, Any]") -> str:
+    """An `after` entry in words: the stage key, or a milestone's "legal's sign_loi (signed)";
+    `needs: ended` as "legal (however it ends)"."""
     if isinstance(entry, str):
         return entry
-    ref = entry if isinstance(entry, StepRef) else StepRef.model_validate(entry)
-    return f"{ref.stage}'s {ref.step}" + (f" ({ref.outcome})" if ref.outcome else "")
+    ref = entry
+    if isinstance(ref, Mapping):
+        ref = (StepRef if after_step(ref) else StageRef).model_validate(ref)
+    late = "" if ref.needs == "success" else " (however it ends)"
+    if isinstance(ref, StageRef):
+        return ref.stage + late
+    words = f"{ref.stage}'s {ref.step}" + (f" ({ref.outcome})" if ref.outcome else "")
+    return words + (late and f" (or once {ref.stage} ends)")
+
+
+def gated(entry: "Stage | SubflowUse | Mapping[str, Any]") -> bool:
+    """Whether a flow's entry waits at a gate of its own (`after_<key>`) from the case's start,
+    as compiled: it waits for a step (#409), or says what happens when a trigger fails (issue
+    546). Read from the entry alone, so it is right for a release of any schema version."""
+    if isinstance(entry, Mapping):
+        after, unmet = entry.get("after") or [], entry.get("if_not_met")
+    else:
+        after, unmet = entry.after, entry.if_not_met
+    return bool(after) and (unmet is not None or any(map(after_step, after)))
 
 
 class Stage(_Model):
@@ -1459,9 +1520,16 @@ class Stage(_Model):
     icon: StageIcon | None = None
     """The stage's icon (S3-40), a Lucide name; null: a generic one."""
     department: str
-    after: list[str | StepRef] = []
-    """Stage keys of the same flow that must finish first; several = parallel join. A `StepRef`
-    (#409) waits only for one step of that stage."""
+    after: list[str | StageRef | StepRef] = []
+    """What must happen first, all of it. A stage key: that stage of the same flow completed
+    (`{stage, needs: ended}`: it is over, however it went). A `StepRef` (#409) waits only for one
+    step of that stage."""
+    if_not_met: IfNotMet | None = None
+    """What happens when a trigger in `after` can no longer be met (issue 546), e.g. its step was
+    skipped or its stage rejected. `skip`: this stage is skipped, once each stage it waits on is
+    over or its trigger met; the stages after it follow their own triggers. `start`: it starts
+    anyway. `wait`: it waits, on Needs attention, until someone starts it or the trigger is met
+    after all. `{reason, sets_status}`: the case is rejected. Required when a trigger can fail."""
     tasks: list[StageItem]
     """Its steps, in order. Empty only in a draft (issue 536): Publish refuses a stage with none."""
     sla_days: Annotated[int, Field(ge=1)] | None = None
@@ -1494,8 +1562,10 @@ class SubflowUse(_Model):
     """The key of a `subflows` entry."""
     key: Id
     """What the flow's other stages put in `after`; also its call activity's name."""
-    after: list[str] = []
-    """Stage keys of the flow that must finish before the sub-flow starts."""
+    after: list[str | StageRef] = []
+    """The stages of the flow that must complete before the sub-flow starts; as a stage's."""
+    if_not_met: IfNotMet | None = None
+    """As a stage's."""
 
 
 def _stage_entry_tag(v: Any) -> str:
@@ -2190,11 +2260,11 @@ class Checks(_Model):
 
 
 class WorkflowV1(_Model):
-    """One client's `workflow.json` (the class keeps its v1 name; documents are schema v7)."""
+    """One client's `workflow.json` (the class keeps its v1 name; documents are schema v9)."""
 
     model_config = ConfigDict(extra="forbid", use_attribute_docstrings=True, title="WorkflowV1")
 
-    schema_version: Literal[8]
+    schema_version: Literal[9]
     org: Org
     flows: list[Flow] = Field(min_length=1)
     subflows: dict[Id, Subflow] = {}

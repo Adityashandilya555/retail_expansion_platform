@@ -43,6 +43,7 @@ from zm_schema.models import (
     RuleOutputRule,
     RuleStep,
     Stage,
+    StageRef,
     StageRule,
     StartCaseStep,
     StartRule,
@@ -259,6 +260,8 @@ class _Run:
     how -> the case then."""
     jumps: dict[tuple[str, str], dict[str, State]] = field(default_factory=dict)
     ends: list[tuple[State, str]] = field(default_factory=list)
+    won: list[tuple[State, str]] = field(default_factory=list)
+    """Those of `ends` that complete the stage."""
 
 
 class _Check:
@@ -274,6 +277,8 @@ class _Check:
         self.flow = ""
         self.opened: dict[str, list[State]] = {}
         """Each step of the flow -> the case as it opens."""
+        self.won: dict[str, State] = {}
+        """Each stage -> the case once it completed (issue 546)."""
         self.asked = _asked(doc.model_dump(by_alias=True, exclude_none=True))
         self._pairs: dict[tuple[Fact, Fact], bool] = {}
         self._facts: dict[tuple[int, bool], list[Fact]] = {}
@@ -632,7 +637,9 @@ class _Check:
                 ends.append((took, ""))
             elif o.to == "@end":
                 took = self._ended(took, run.stage, "completed")
-                run.ends.append((took, f"stage '{run.stage}' ends early at {name}"))
+                over = (took, f"stage '{run.stage}' ends early at {name}")
+                run.ends.append(over)
+                run.won.append(over)
             elif not o.to.startswith("@"):  # the others end the case
                 self.jump(took, o.to, "in", name, f"'{o.label}'", run)
         if not t.outcomes:
@@ -720,6 +727,7 @@ class _Check:
         run = _Run(s.key, run.jumps)
         done = self.walk(s.tasks, at, runs, run)
         ends = [(self._ended(done, s.key, "completed"), "")]
+        self.won[s.key] = _either([*ends, *run.won]).forget(self.writes(s.cleanup))
         ends += run.ends
         within = runs.forget(self.writes(s.tasks))
         for i, w in enumerate(s.watch):
@@ -764,6 +772,7 @@ class _Check:
         changes = {k: self._stage_writes(s) for k, (_, s) in by_key.items()}
         came: dict[str, State] = {}
         out: dict[str, State] = {}
+        won: dict[str, State] = {}
         outer = self.noisy
         while ready := [k for k in by_key if k not in out and order[k] <= out.keys()]:
             for k in ready:  # none is ready in a cycle: the validator says so
@@ -773,12 +782,17 @@ class _Check:
                 after = [x for x in beside if x not in before[k]]
                 # a milestone's stage (#409) goes on: only what it started from is there
                 ends = [
-                    came[after_key(a)] if isinstance(a, StepRef) else out[a]
+                    (came if isinstance(a, StepRef) else out)[after_key(a)]
                     for a in s.after
                     if after_key(a) in out
                 ]
                 here = _together(ends) if ends else start
-                came[k] = here.forget(frozenset[str]().union(*(changes[x] for x in after)))
+                stir = frozenset[str]().union(*(changes[x] for x in after))
+                unmet = here.forget(stir)
+                if ends and s.if_not_met not in ("start", "wait"):  # it opens only once all are met
+                    here = _together([self._met(a, came, out, won) for a in s.after
+                                      if after_key(a) in out])  # fmt: skip
+                came[k] = here.forget(stir)
                 if k in early:
                     soon = self.early(early[k], start, [out[x] for x in by_key if x in before[k]])
                     came[k] = _either([(came[k], ""), (soon.forget(loud), "")])
@@ -790,9 +804,27 @@ class _Check:
                     out[k] = self.stages(inner, join("subflows", s.use), came[k])
                 else:
                     out[k] = came[k]
+                won[k] = self.won[k] if isinstance(s, Stage) else out[k]
+                if s.if_not_met == "skip":
+                    skipped = self._ended(unmet, k, "skipped")
+                    out[k] = _either([(out[k], ""), (skipped, f"stage '{k}' is skipped")])
                 self.noisy = outer
         last = [st for k, st in out.items() if not any(k in deps for deps in order.values())]
         return _together(last) if last else start
+
+    def _met(
+        self,
+        entry: str | StageRef | StepRef,
+        came: Mapping[str, State],
+        out: Mapping[str, State],
+        won: Mapping[str, State],
+    ) -> State:
+        """The case once a trigger is met (issue 546). After a step, only what its stage started
+        from: the stage hands over what it filled when it ends."""
+        k = after_key(entry)
+        if isinstance(entry, StepRef):
+            return came[k]
+        return out[k] if getattr(entry, "needs", "success") == "ended" else won[k]
 
     def _stage_writes(self, s: Stage | SubflowUse) -> frozenset[str]:
         if isinstance(s, Stage):

@@ -77,7 +77,7 @@ export function CaseActivity({ ui, page }: BlockProps) {
     }
     // issue 516: a deadline that only told someone
     if (e.kind === "deadline_notice") return `${e.task_name ?? e.task} still open: ${e.to_name ?? "someone"} told`;
-    if (e.kind === "rejected") return rejectedText(e);
+    if (e.kind === "rejected") return rejectedText(e, c.stages);
     // issue 220: withdraw, hold and resume, with the reason when one was given
     if (e.kind === "flow_changed") return `${CONTROLS[e.kind]} ${e.reason ?? "another flow"}`; // issue 526: "Old to New, Legal: why"
     if (isControl(e.kind)) return `${CONTROLS[e.kind]}${e.reason ? `: ${e.reason}` : ""}`;

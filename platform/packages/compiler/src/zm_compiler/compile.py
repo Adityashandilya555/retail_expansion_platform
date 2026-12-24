@@ -7,7 +7,7 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 import re
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import replace
-from typing import Literal
+from typing import Any, Literal
 
 from zm_compiler.bpmn import CompileError, End, Proc, set_var
 from zm_compiler.conditions import fields_read, juel
@@ -37,6 +37,7 @@ from zm_schema.models import (
     LegacyRule,
     LevelPerformer,
     ManagerApprover,
+    NotMetReject,
     OpensStage,
     Outcome,
     Parallel,
@@ -52,6 +53,7 @@ from zm_schema.models import (
     Sla,
     Stage,
     StageItem,
+    StageRef,
     StartCaseStep,
     StepRef,
     SubflowUse,
@@ -60,6 +62,9 @@ from zm_schema.models import (
     WaitStep,
     Watch,
     after_key,
+    after_needs,
+    after_step,
+    gated,
 )
 from zm_schema.rules import default_row
 from zm_schema.rules import var as rule_var
@@ -141,20 +146,116 @@ def child_done_message(step_id: str) -> str:
 
 
 def milestone_flag(ref: StepRef) -> str:
-    """The variable a milestone (#409) sets on the case's main instance, once."""
-    return f"zm_ms_{ref.step}" + (f"__{ref.outcome}" if ref.outcome else "")
+    """The variable a milestone (#409) sets on the case's main instance, once. One that needs
+    success (issue 546) has a name of its own: in a for-each it takes every item, while `ended`
+    keeps what the mark of a release before v9 says, the first item's."""
+    mark = "zm_ms" if ref.needs == "ended" else "zm_ok"
+    return f"{mark}_{ref.step}" + (f"__{ref.outcome}" if ref.outcome else "")
 
 
-def milestone_reached(entry: str | StepRef) -> str:
-    """The condition on one `after` entry of a gated stage (#409): a stage has ended or was
-    skipped; a step's mark is set, or else its stage has ended or was skipped (the step was
-    skipped, rejected or cancelled: the stage doesn't wait for good)."""
+def step_ref(entry: Mapping[str, Any], version: Any) -> StepRef:
+    """A step trigger of a stored release, with what it needs by the release's `schema_version`."""
+    return StepRef.model_validate({**entry, "needs": after_needs(entry, version)})
+
+
+def trigger_settled(entry: str | StageRef | StepRef) -> str:
+    """The condition that one `after` entry of a gated stage (#409) needs no more waiting: a stage
+    has ended or was skipped; a step's mark is set, or else its stage has ended or was skipped
+    (the step was skipped, rejected or cancelled)."""
     k = after_key(entry)
     ended = f"m_{k} == 'done' || m_{k} == 'skipped'"
     if not isinstance(entry, StepRef):
         return f"({ended})"
     # read by name: a mark never set is null; a bare unset name fails the whole condition
     return f"(execution.getVariable('{milestone_flag(entry)}') == 'true' || {ended})"
+
+
+def _is(variable: str, value: str) -> str:
+    """Read by name, as in `trigger_settled`: true or false whatever is set."""
+    return f"execution.getVariable('{variable}') == '{value}'"
+
+
+def trigger_met(entry: str | StageRef | StepRef) -> str:
+    """The condition that one `after` entry got what it needs (issue 546): the step's mark, or the
+    stage's completion; with `needs: ended`, `trigger_settled`."""
+    if not isinstance(entry, str) and entry.needs == "ended":
+        return trigger_settled(entry)
+    if isinstance(entry, StepRef):
+        return f"({_is(milestone_flag(entry), 'true')})"
+    k = after_key(entry)
+    return f"({_is(f'm_{k}', 'done')} && !({_is(f'{k}_result', 'rejected')}))"
+
+
+def trigger_failed(entry: str | StageRef | StepRef) -> str:
+    """The condition that one `after` entry can no longer get what it needs (issue 546)."""
+    k = after_key(entry)
+    over = f"({_is(f'm_{k}', 'done')} || {_is(f'm_{k}', 'skipped')})"
+    return f"({over} && !{trigger_met(entry)})"
+
+
+def trigger_state(
+    entry: str | Mapping[str, Any], held: Mapping[str, Any], version: Any
+) -> Literal["met", "failed", "open"]:
+    """`trigger_met` and `trigger_failed` read outside the engine: one `after` entry of a stored
+    release (`version`: its `schema_version`) by the variables the case's main instance holds
+    (`trigger_marks`)."""
+    k = after_key(entry)
+    over = held.get(f"m_{k}") in ("done", "skipped")
+    if after_step(entry):
+        met = held.get(milestone_flag(step_ref(entry, version))) == "true"
+    else:
+        met = held.get(f"m_{k}") == "done" and held.get(f"{k}_result") != "rejected"
+    if met or (over and after_needs(entry, version) == "ended"):
+        return "met"
+    return "failed" if over else "open"
+
+
+def trigger_marks(entry: str | Mapping[str, Any], version: Any) -> list[str]:
+    """The variables `trigger_state` reads for an entry."""
+    k = after_key(entry)
+    step = [milestone_flag(step_ref(entry, version))] if after_step(entry) else []
+    return [f"m_{k}", f"{k}_result", *step]
+
+
+def gate_condition(entry: Stage | SubflowUse) -> str:
+    """When a gated stage's gate opens (issue 546): once every trigger is met; to skip the stage or
+    start it anyway, once every trigger is settled; to reject the case, as soon as one fails; to
+    wait, also when someone starts it by hand (`go_flag`)."""
+    how = entry.if_not_met
+    if how in ("skip", "start"):
+        return " && ".join(map(trigger_settled, entry.after))
+    met = " && ".join(map(trigger_met, entry.after))
+    if isinstance(how, NotMetReject):
+        strict = [a for a in entry.after if isinstance(a, str) or a.needs != "ended"]
+        failed = [trigger_failed(a) for a in strict]
+        return " || ".join([f"({met})", *failed])
+    if all(not isinstance(a, str) and a.needs == "ended" for a in entry.after):
+        return met
+    return f"{_is(go_flag(entry.key), 'true')} || ({met})"
+
+
+def go_flag(stage_key: str) -> str:
+    """The variable that starts a stage waiting for a trigger that failed (issue 546)."""
+    return f"zm_go_{stage_key}"
+
+
+UNMET = "unmet_"
+"""The event a case passes when a stage's failed trigger rejects it (issue 546): `unmet_<stage>`."""
+GATE_TURN = "zm_gate"
+"""Issue 546: a counter of the process that holds the gates, raised by everything a gate waits
+for. Two triggers met at the same moment would each see only their own mark, and no gate would
+open: raising one counter, the second loses the engine's optimistic lock and is done again."""
+
+
+def _each_vars(flag: str) -> tuple[str, str]:
+    """For a step in a for-each: its item's own mark, and how many items have it (issue 546)."""
+    return f"{flag}__item", f"{flag}__items"
+
+
+def _turn(on: str = "execution.", args: str = "") -> str:
+    """The expression that raises `GATE_TURN`, 1 first; `on`, `args`: whose it is."""
+    now = f"{on}getVariable({args}'{GATE_TURN}')"
+    return f"${{{on}setVariable({args}'{GATE_TURN}', {now} + 1)}}"
 
 
 def withdraw_message(process_key: str) -> str:
@@ -467,6 +568,7 @@ class _Compiler:
             listeners=[
                 ("start", set_var("stage", "Created")),
                 ("start", set_var("case_status", "open")),
+                *self.gate_start(flow.stages),
             ],
         )
         early = {r.opens.stage for r in flow.start_rules if isinstance(r.opens, OpensStage)}
@@ -499,6 +601,12 @@ class _Compiler:
         )
         return p
 
+    @staticmethod
+    def gate_start(stages: Sequence[Stage | SubflowUse]) -> list[tuple[str, str]]:
+        """Issue 546: a process with gates counts what they wait for (`GATE_TURN`)."""
+        first = f"${{execution.setVariableLocal('{GATE_TURN}', 0)}}"
+        return [("start", first)] if any(map(gated, stages)) else []
+
     def wire(
         self,
         p: Proc,
@@ -515,16 +623,18 @@ class _Compiler:
         exclusive gateway, whose default flow skips it, and an XOR merge (#216). A stage in
         `early` (#394) waits from the case's start at a gate of its own: a message starts it at
         once, else it starts once its `after` stages have ended; they no longer lead to it."""
-        after = {s.key: list(s.after) for s in stages}
-        # #409: a stage waiting for a step leaves the graph too, to a gate of its own
-        gated = {k for k, a in after.items() if any(isinstance(x, StepRef) for x in a)}
-        preds = {k: [] if k in early or k in gated else [after_key(x) for x in a]
-                 for k, a in after.items()}  # fmt: skip
+        # #409, #546: a stage waiting for a step, or that says what a failed trigger does, leaves
+        # the graph too, to a gate of its own
+        gates = {s.key: s for s in stages if gated(s)}
+        watched = {after_key(a) for s in gates.values() for a in s.after}
+        preds = {s.key: [] if s.key in early or s.key in gates else [after_key(a) for a in s.after]
+                 for s in stages}  # fmt: skip
         succs = {k: [s.key for s in stages if k in preds[s.key]] for k in preds}
-        guarded = {s.key for s in stages if isinstance(s, Stage) and s.run_if is not None}
+        ruled = {s.key for s in stages if isinstance(s, Stage) and s.run_if is not None}
+        guarded = ruled | {k for k, s in gates.items() if s.if_not_met == "skip"}
 
         def entry(k: str) -> str:
-            return f"run_{k}" if k in guarded else f"call_{k}"
+            return f"run_{k}" if k in ruled else f"call_{k}"
 
         def inn(k: str) -> str:
             return f"join_{k}" if len(preds[k]) > 1 else entry(k)
@@ -540,22 +650,27 @@ class _Compiler:
         if len(roots) > 1:
             first = p.node("split_start", "par")
             p.flow("start", first)
+        by_key = {s.key: s for s in stages}
         for k in roots:
-            if k in gated:
-                ends = " && ".join(milestone_reached(x) for x in after[k])
-                gate = p.node(f"after_{k}", "until", "Steps before done", condition=f"${{{ends}}}")
-                p.flow(first, gate)
-                p.flow(gate, inn(k))
-                continue
             if k not in early:
-                p.flow(first, inn(k))
+                if k in gates:
+                    cond = f"${{{gate_condition(gates[k])}}}"
+                    gate = p.node(f"after_{k}", "until", "Steps before done", condition=cond)
+                    p.flow(first, gate)
+                    self.after_gate(p, gates[k], gate, inn(k), in_sub=in_sub)
+                else:
+                    p.flow(first, inn(k))
                 continue
             gate = p.node(f"early_{k}", "evgw", "Start now or after")
             p.flow(first, gate)
             now = p.node(
                 f"early_{k}__now", "message", "Started early", message=start_message(key, k)
             )
-            ended = " && ".join(f"(m_{a} == 'done' || m_{a} == 'skipped')" for a in after[k])
+            ended = (
+                gate_condition(gates[k])
+                if k in gates
+                else " && ".join(map(trigger_settled, by_key[k].after))
+            )
             later = p.node(
                 f"early_{k}__after", "until", "Stages before ended", condition=f"${{{ended}}}"
             )
@@ -563,14 +678,18 @@ class _Compiler:
             p.flow(gate, later)
             go = p.node(f"early_{k}__go", "xor")
             p.flow(now, go)
-            p.flow(later, go)
+            if k in gates:
+                self.after_gate(p, gates[k], later, go, in_sub=in_sub)
+            else:
+                p.flow(later, go)
             p.flow(go, inn(k))
         for s in stages:
             k = s.key
             if len(preds[k]) > 1:
                 p.node(f"join_{k}", "par")
                 p.flow(f"join_{k}", entry(k))
-            if k in guarded:
+            turn = [("end", _turn())] if k in watched else []
+            if k in ruled:
                 assert isinstance(s, Stage) and s.run_if is not None
                 p.node(f"run_{k}", "xor", f"Run {s.name}?")
             if isinstance(s, SubflowUse):
@@ -581,9 +700,16 @@ class _Compiler:
                     sub.name,
                     called=subflow_process_key(self.slug, s.use),
                     async_before=True,  # #261: as a stage start below
-                )
+                    # a stage has its marks; a sub-flow's use only where a gate reads them
+                    **({"listeners": [("start", set_var(f"m_{k}", "in progress")),
+                                      ("end", set_var(f"m_{k}", "done")), *turn]}
+                       if k in watched else {}),
+                )  # fmt: skip
                 for inner in sub.stages:
-                    for how in self.endings(inner):
+                    how_: list[Ending] = self.endings(inner)
+                    if isinstance(inner.if_not_met, NotMetReject) and "rejected" not in how_:
+                        how_ = [*how_, "rejected"]
+                    for how in how_:
                         p.node(
                             f"{how}_{inner.key}",
                             "boundary",
@@ -606,6 +732,7 @@ class _Compiler:
                         ("start", set_var("stage", s.name)),
                         ("start", set_var(f"m_{k}", "in progress")),
                         ("end", set_var(f"m_{k}", "done")),
+                        *turn,
                     ],
                 )
                 for how in self.endings(s):
@@ -615,11 +742,23 @@ class _Compiler:
                 if s.cleanup:
                     self.cleanup_handler(p, key, s)
             if k in guarded:
-                assert isinstance(s, Stage) and s.run_if is not None
-                p.flow(f"run_{k}", f"call_{k}", f"${{{self.cond(s.run_if)}}}", hint=f"run_{k}")
-                skipped = [set_var(f"m_{k}", "skipped"), set_var(f"{k}_result", "skipped")]
+                names = [k]
+                if isinstance(s, SubflowUse):  # its stages are what people see
+                    names += [x.key for x in self.wf.subflows[s.use].stages]
+                skipped = [
+                    x
+                    for n in names
+                    for x in (set_var(f"m_{n}", "skipped"), set_var(f"{n}_result", "skipped"))
+                ]
+                skipped += [x for _, x in turn]
+                if k in ruled:
+                    assert isinstance(s, Stage) and s.run_if is not None
+                    p.flow(f"run_{k}", f"call_{k}", f"${{{self.cond(s.run_if)}}}", hint=f"run_{k}")
                 p.node(f"skip_{k}", "xor", "Skipped", listeners=[("start", x) for x in skipped])
-                p.flow(f"run_{k}", f"skip_{k}", name="Skip", default=True)
+                if k in ruled:
+                    p.flow(f"run_{k}", f"skip_{k}", name="Skip", default=True)
+                if k in gates and gates[k].if_not_met == "skip":
+                    p.flow(f"met_{k}", f"skip_{k}", name="Skip", default=True)
                 p.node(f"ran_{k}", "xor")
                 p.flow(f"call_{k}", f"ran_{k}")
                 p.flow(f"skip_{k}", f"ran_{k}")
@@ -634,6 +773,26 @@ class _Compiler:
             for s in sinks:
                 p.flow(out(s), last)
         return last
+
+    def after_gate(
+        self, p: Proc, s: Stage | SubflowUse, gate: str, go: str, *, in_sub: bool
+    ) -> None:
+        """Issue 546: from a gate that opened on to the stage (`go`), or, when a trigger failed, to
+        what its `if_not_met` says. The skip itself is wired with the stage (`wire`)."""
+        k, how = s.key, s.if_not_met
+        if how != "skip" and not isinstance(how, NotMetReject):
+            p.flow(gate, go)
+            return
+        met = p.node(f"met_{k}", "xor", "Triggers met?")
+        p.flow(gate, met)
+        p.flow(met, go, f"${{{' && '.join(map(trigger_met, s.after))}}}")
+        if how == "skip":
+            return
+        # a job of its own: the step or stage whose end failed the trigger commits first
+        no = p.node(f"{UNMET}{k}", "throw", "Triggers not met", async_before=True)
+        p.flow(met, no, name="Reject", default=True)
+        stage = s if isinstance(s, Stage) else self.wf.subflows[s.use].stages[0]
+        self.close(p, no, stage, "rejected", rethrow=in_sub)
 
     @staticmethod
     def endings(stage: Stage) -> list[Ending]:
@@ -664,6 +823,8 @@ class _Compiler:
         sub, code, name = f"{verb.lower()}-{k}", f"{status.upper()}_{k}", f"{verb} in {stage.name}"
         sets = CLOSING + [("case_status", f"{status}:{k}")]
         p.flow(boundary, End(name, error=code, sets=sets))
+        if sub in p.nodes:  # a step of the stage can reject the case, and so can its trigger
+            return
         outer, p.scope = p.scope, p.node(sub, "watch", name)
         p.node(f"{sub}-start", "start", how.title(), error=code)
         p.node(f"{sub}-cleanup", "compensate", "Clean up")  # a stage key has no "-"
@@ -714,7 +875,13 @@ class _Compiler:
         sub = self.wf.subflows[sub_key]
         key = subflow_process_key(self.slug, sub_key)
         p = Proc(key, sub.name, startable=False)
-        p.node("start", "start", "Start")
+        listeners = self.gate_start(sub.stages)
+        if listeners:  # a use that runs again starts with the marks its last run left the case
+            names = {f"m_{after_key(a)}" for s in sub.stages if gated(s) for a in s.after}
+            listeners += [
+                ("start", f"${{execution.setVariable('{n}', null)}}") for n in sorted(names)
+            ]
+        p.node("start", "start", "Start", **({"listeners": listeners} if listeners else {}))
         last = self.wire(p, key, sub.stages, in_sub=True)
         p.flow(last, End("Done"), hint="done")
         return p
@@ -994,7 +1161,16 @@ class _Compiler:
         }
         reset = [f for f in fields_read(b.until) if f in filled] if b.until is not None else []
         listeners = [("start", f"${{execution.setVariable('{f}', null)}}") for f in reset]
-        p.node(f"{b.key}__fe_start", "start", "Item", **({"listeners": listeners} if reset else {}))
+        for x in inside:  # issue 546: a step another stage waits for (`milestone`)
+            strict = [r for r in self.milestones.get(x.id, []) if r.needs != "ended"]
+            for flag in dict.fromkeys(map(milestone_flag, strict)):
+                own, n_done = _each_vars(flag)
+                first = f"execution.setVariable('{n_done}', 0)"  # item 0 starts first
+                listeners.append(("start", f"${{loopCounter == 0 ? {first} : null}}"))
+                listeners.append(("start", f"${{execution.setVariableLocal('{own}', 'false')}}"))
+        p.node(
+            f"{b.key}__fe_start", "start", "Item", **({"listeners": listeners} if listeners else {})
+        )
         end = p.node(f"{b.key}__fe_end", "end", "Item done")
         p.flow(f"{b.key}__fe_start", self.entry(b.steps[0]))
         self.seq(p, b.steps, end, rule_fields, skips)
@@ -1228,12 +1404,28 @@ class _Compiler:
         refs = self.milestones.get(t.id)
         if not refs:
             return nxt
+        root = "execution.getRootProcessInstanceId()"
         listeners = []
-        for flag, outcome in dict.fromkeys((milestone_flag(r), r.outcome) for r in refs):
-            mark = f"{ROOT}.setVariable(execution.getRootProcessInstanceId(), '{flag}', 'true')"
-            if outcome is not None:
-                mark = f"{t.id}_outcome == '{outcome}' ? {mark} : null"
-            listeners.append(("start", f"${{{mark}}}"))
+        for flag, outcome, needs in dict.fromkeys(
+            (milestone_flag(r), r.outcome, r.needs) for r in refs
+        ):
+            steps = [f"{ROOT}.setVariable({root}, '{flag}', 'true')"]
+            if t.id in self.each_filled and needs != "ended":
+                # issue 546: in a for-each, only once it has gone on in every item. Each item
+                # counts once, however often it is redone; `for_each` resets both
+                own, n = _each_vars(flag)
+                steps = [
+                    # a case moved here mid-way has no `own`: that item is never counted
+                    f"{_is(own, 'false')} ? execution.setVariable('{n}',"
+                    f" execution.getVariable('{n}') + 1) : null",
+                    f"{_is(own, 'false')} ? execution.setVariable('{own}', 'true') : null",
+                    f"execution.getVariable('{n}') == nrOfInstances ? {steps[0]} : null",
+                ]
+            for step in steps:
+                if outcome is not None:
+                    step = f"{t.id}_outcome == '{outcome}' ? ({step}) : null"
+                listeners.append(("start", f"${{{step}}}"))
+        listeners.append(("start", _turn(f"{ROOT}.", f"{root}, ")))
         ms = p.node(f"{t.id}__ms", "throw", f"{t.name} done", listeners=listeners)
         p.flow(ms, nxt)
         return ms
@@ -1576,7 +1768,9 @@ def concurrent(
     step, #409, runs beside that step's stage). Counting too many beside is safe: a drop of a
     name the stage doesn't fill only keeps the case's own value."""
     preds = {
-        s.key: set() if s.key in early else {a for a in s.after if isinstance(a, str)}
+        s.key: set()
+        if s.key in early
+        else {after_key(a) for a in s.after if not isinstance(a, StepRef)}
         for s in stages
     }
 
@@ -1633,12 +1827,14 @@ def _drop_stale(
         )
         for f in wf.flows
     ] + [(f"sub:{k}", s.stages, ()) for k, s in wf.subflows.items()]
+    # issue 546: a stale count set back could hide a raise from the lock it is for
+    turn = {GATE_TURN} if any(gated(s) for _, stages, _ in units for s in stages) else set()
     for unit, stages, early in units:
         beside = concurrent(stages, early)
         for k, others in beside.items():
             if not others:
                 continue
-            stale = set().union(*(names(unit, j) | marks(j) for j in others)) | {"stage"}
+            stale = set().union(*(names(unit, j) | marks(j) for j in others)) | {"stage"} | turn
             if (unit, k) in staged:
                 proc = staged[(unit, k)]
                 proc.drops = sorted(set(proc.drops) | (stale - names(unit, k)))

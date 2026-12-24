@@ -1378,3 +1378,35 @@ def test_a_breach_shows_in_the_activity() -> None:
     plain_flow = tasks._flow(plain, plain["flows"][0]["key"])
     assert asyncio.run(cases.breach_events(ctx, plain, plain_flow, activities)) == []  # type: ignore[arg-type]
     assert asked == []
+
+
+def test_a_case_its_failed_trigger_rejected_says_why() -> None:
+    """Issue 546: the reject event has no step and nobody behind it; a stage that ran and was
+    rejected by a person isn't one."""
+    how = {"reason": "Title not cleared"}
+    inner = [{"key": "kyc", "name": "KYC"}]
+    workflow = {
+        "subflows": {"checks": {"name": "Checks", "stages": inner}},
+        "flows": [
+            {
+                "key": "f",
+                "stages": [
+                    {"key": "legal"},
+                    {"key": "design", "after": ["legal"], "if_not_met": how},
+                    {"key": "checked", "use": "checks", "after": ["legal"], "if_not_met": how},
+                ],
+            }
+        ],
+    }
+    ran = {"activityId": "call_legal", "startTime": "2026-12-20T09:00:00.000+0000"}
+    ran["endTime"] = "2026-12-20T10:00:00.000+0000"
+
+    def told(status: str, *more: str) -> list[tuple[Any, ...]]:
+        acts = [ran, *(ran | {"activityId": f"call_{k}"} for k in more)]
+        found = cases.trigger_rejection(workflow, "f", {"case_status": status}, acts)
+        return [(e.kind, e.stage, e.task, e.reason) for e in found]
+
+    assert told("rejected:design") == [("rejected", "design", None, "Title not cleared")]
+    assert told("rejected:kyc") == [("rejected", "kyc", None, "Title not cleared")]
+    assert told("rejected:design", "design") == []
+    assert told("rejected:legal") == told("open") == []
