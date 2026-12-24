@@ -242,6 +242,22 @@ def test_an_optional_field_shown_or_read_is_a_warning() -> None:
     assert "step 'read' shows 'note'" in m and "it is optional in step 'write'" in m
 
 
+def test_a_limit_reads_only_what_is_surely_filled_before() -> None:
+    """Issue 480: an empty limit would let anything through."""
+
+    def told(*first: Doc, **amount: Any) -> list[str]:
+        cost = {"type": "currency", "validate": {"max": {"field": "amount"}}}
+        return errors(build([*first, step("b", "cost")], cost=cost, amount=amount))
+
+    assert told(step("a", "amount")) == []
+    [optional] = told(step("a", "amount"), required=False)
+    assert "the limit of 'cost' on step 'b' reads 'amount', which may be empty" in optional
+    [skipped] = told(step("a", "amount", skip_if=SKIP))
+    assert "step 'a' is skipped" in skipped
+    [never] = told()
+    assert "no earlier step fills" in never
+
+
 def test_a_locked_field_is_filled_when_the_one_it_starts_from_is() -> None:
     """Issue 475: nobody can clear it; an editable one, somebody can."""
     read = step("b", show=["agreed"])

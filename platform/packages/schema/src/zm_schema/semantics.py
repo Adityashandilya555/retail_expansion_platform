@@ -32,7 +32,7 @@ from zm_schema.conditions import (
 )
 from zm_schema.connectors import CONNECTORS, NO_TEXT, placeholders
 from zm_schema.errors import Error, join
-from zm_schema.forms import pattern_problem
+from zm_schema.forms import limits_from, pattern_problem
 from zm_schema.groups import group_id
 from zm_schema.models import (
     AllOf,
@@ -591,7 +591,7 @@ def semantic_errors(
                 err(join(path, name), f"a {ftype} field takes no {name}")
         for lo, hi in (("min", "max"), ("min_length", "max_length")):
             a, b = getattr(v, lo), getattr(v, hi)
-            if a is not None and b is not None and a > b:
+            if isinstance(a, int | float) and isinstance(b, int | float) and a > b:
                 err(join(path, lo), f"{lo} is more than {hi}")
         if v.pattern is not None and (problem := pattern_problem(v.pattern)):
             err(join(path, "pattern"), problem)
@@ -883,6 +883,11 @@ def semantic_errors(
             err(join(p, "document.min_files"), "min_files is more than max_files")
         if f.validate_ is not None:
             check_validate(f.type, f.validate_, join(p, "validate"))
+            for bound, ref in limits_from(f.validate_).items():
+                kind, types = ("date", {"date"}) if "date" in bound else ("number", NUMBER_TYPES)
+                other = doc.fields.get(ref)
+                if other is None or ref == key or other.type not in types:
+                    err(join(p, "validate", bound, "field"), f"'{ref}' is not another {kind} field")
         if f.pick_from is not None:
             if f.type != "user":
                 err(join(p, "pick_from"), "only a user field has pick_from")
@@ -965,8 +970,8 @@ def semantic_errors(
         form_fields[fid] = used
         placed_on[fid] = sections_of
 
-    # a value taken from another field (a computed one's, a starting one) mustn't show it to
-    # someone that field's section hides (#56): each section placing it is seen by no one an
+    # what is taken from another field (a computed value, a starting one, a limit) mustn't show it
+    # to someone that field's section hides (#56): each section placing it is seen by no one an
     # input's section, here or else on every other form (issue 475), hides it from
     for fid, sections_of in placed_on.items():
         for name in sorted(sections_of):
@@ -1351,13 +1356,6 @@ def semantic_errors(
                 if cond is not None:
                     path = join("fields", key, name)
                     check_form_rule(cond, path, used - {key}, f"form '{fid}' (or is the field)")
-            for bound in ("min_date", "max_date"):
-                ref = getattr(f.validate_, bound, None) if f.validate_ else None
-                if isinstance(ref, FieldRef):
-                    other = doc.fields.get(ref.field)
-                    if other is None or other.type != "date" or ref.field not in used - {key}:
-                        msg = f"'{ref.field}' is not another date field of form '{fid}'"
-                        err(join("fields", key, "validate", bound, "field"), msg)
 
     def _uses(flow: Flow, sub: str) -> Iterator[bool]:
         return (True for st in flow.stages if isinstance(st, SubflowUse) and st.use == sub)
@@ -2136,15 +2134,15 @@ def semantic_errors(
             here: Flow | Subflow = flow,
             here_key: str = str(ref),
         ) -> None:
-            """Issue 475: what the form's fields take from others (a formula's, a starting value)
-            is on it, or filled by an earlier step."""
+            """Issue 475: what the form's fields take from others (a formula's, a starting value, a
+            limit) is on it, or filled by an earlier step."""
             mine = form_fields.get(form or "", set())
             for name in sorted(mine):
                 fd = doc.fields.get(name)
                 for how, read in taken_from(fd) if fd is not None and not fd.hidden else []:
                     at = join("forms", form or "")
-                    if read not in doc.fields or (how == "computed" and read in mine):
-                        continue  # reported on the field, or computed from this form
+                    if read not in doc.fields or (how != STARTS and read in mine):
+                        continue  # reported on the field, or read from this form
                     if read in mine:
                         msg = (
                             f"'{name}' starts from '{read}', which is on this form too: it would"
@@ -3057,13 +3055,18 @@ def _restriction(section: Section) -> tuple[object, frozenset[str] | None]:
     return (None if floor is None else (floor.department, floor.level)), seen
 
 
+STARTS = "starting value"
+
+
 def taken_from(f: FieldDef | None) -> list[tuple[str, str]]:
-    """What the field's value is made from: `("computed", <field>)` for each its formula reads,
-    `("starting value", <field>)` for the one it starts from (issue 475)."""
+    """The fields the field's value, or what it may be, comes from: `("computed", <field>)` for each
+    its formula reads, `(STARTS, <field>)` for the one it starts from (issue 475), `("the limit of",
+    <field>)` for each that limits it (issue 480: a refused value is told the limit)."""
     if f is None:
         return []
     if f.type != "computed" or not f.formula:
-        return [("starting value", f.default_from.field)] if f.default_from else []
+        limits = [("the limit of", x) for x in limits_from(f.validate_).values()]
+        return ([(STARTS, f.default_from.field)] if f.default_from else []) + limits
     try:
         reads, sums = formula.references(formula.parse(f.formula))
     except formula.FormulaError:

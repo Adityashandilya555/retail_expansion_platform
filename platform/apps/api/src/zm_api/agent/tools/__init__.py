@@ -1401,8 +1401,9 @@ class NewField(_Edit):
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
     "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "Enter a 15-character GSTIN"}`),
-    `min_date`, `max_date` (date: `"today"`, an offset like `"-P7D"` or `{"field": <date
-    field>}`)."""
+    `min_date`, `max_date` (date: `"today"` or an offset like `"-P7D"`). `min`, `max` and the dates
+    also take `{"field": <field>}`, the value of another number (a computed one too) or date field
+    of the form, or of a step before it when every way there fills it."""
     visible_if: dict[str, Any] | None = None
     """Shown only when this rule holds over fields of the same form, as a task's skip_if, e.g.
     `{"field": "msme_registered", "op": "is_true"}`; hidden, it is never required and its value
@@ -1476,8 +1477,9 @@ class FieldChanges(_Edit):
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
     "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "Enter a 15-character GSTIN"}`),
-    `min_date`, `max_date` (date: `"today"`, an offset like `"-P7D"` or `{"field": <date
-    field>}`)."""
+    `min_date`, `max_date` (date: `"today"` or an offset like `"-P7D"`). `min`, `max` and the dates
+    also take `{"field": <field>}`, the value of another number (a computed one too) or date field
+    of the form, or of a step before it when every way there fills it."""
     visible_if: dict[str, Any] | None
     """Shown only when this rule holds over fields of the same form, as a task's skip_if, e.g.
     `{"field": "msme_registered", "op": "is_true"}`; hidden, it is never required and its value

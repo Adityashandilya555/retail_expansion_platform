@@ -528,12 +528,17 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
         "case_id = :c and task_def_key = :t and (version is not null or uploaded_by = :u)",
         {"c": case.id, "t": r.step, "u": user_id},
     )
+    given = {}
+    if reads := tasks.read_elsewhere(form) - tasks._items_fields(workflow):  # issue 480
+        async with ctx.db.connect() as conn:
+            given = await tasks.latest_values(conn, case.id, sorted(reads))
     tasks._validate(
         form,
         merged,
         tasks.assignee_fields(flow) if flow else (),
         documents=documents,
         people=await tasks.people_for(ctx, flow, form, merged, case.id) if flow else None,
+        given=given,
     )
     async with ctx.db.connect() as conn:  # issue 475
         merged = await tasks.follow(conn, case, r.step, merged, mine)

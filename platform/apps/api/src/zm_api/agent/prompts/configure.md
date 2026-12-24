@@ -122,7 +122,10 @@ Never ask again for what an earlier step filled. The same value, only to be read
 A value that may have moved since (rent at launch against the LOI's): a field with `default_from`
 that field, `editable`, so it opens filled and a change is told as one; `locked` when nobody may
 change it. No "changed?" question beside it: a rule compares the two fields. A difference or share
-of numbers from two steps is a `computed` field on the later one, never a copied field.
+of numbers from two steps is a `computed` field on the later one, never a copied field. An answer
+held to an earlier one (completion not before the confirmed start, an advance of at most the budget)
+is a limit: `validate` with `min_date: {field}` or `max: {field}`. A draft where that field may be
+empty by then is refused, since nothing would limit the answer: make it required on every path.
 
 Roles are named positions (CFO, Legal Head) a task or flow start can be given to; the client admin
 assigns people to them on People, never you. A role can be an approval step in two ways, each with

@@ -794,6 +794,17 @@ def test_a_corrected_pick_is_checked_against_its_source_as_at_submit(
     assert {p["f"] for k, p in ctx.db.writes[1:]} == {"vendor"}  # `name`, its fill, untouched
 
 
+def test_a_correction_is_held_to_the_cases_other_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 480: the limit's field is another step's."""
+    ctx = world(monkeypatch)
+    rent = {"type": "number", "x-zm-type": "number", "x-zm-validate": {"max": {"field": "double"}}}
+    monkeypatch.setitem(FORMS["start:f"]["schema"]["properties"], "rent", rent)
+    with pytest.raises(UnprocessableContent) as refused:
+        run(ctx, "rent", 240001)
+    assert [(e.path, e.message) for e in refused.value.errors] == [("/value", "At most 240000")]
+    assert ctx.db.writes == []
+
+
 def test_correcting_a_list_moves_the_total_a_rule_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     """#214: a `{sum}` rule's variable follows the list; the list itself stays here."""
     ctx = world(monkeypatch)

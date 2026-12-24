@@ -299,6 +299,12 @@ def test_a_rule_inside_a_branch_that_already_answers_it_has_one_side() -> None:
 def test_the_fields_own_limits_and_the_starters_level_count() -> None:
     d = doc(stage("s", task("t", skip_if=over(0, "gte")), task("z")))
     assert ids(d, "skip") == ["skip:t:skipped"]  # required, and never under 0
+    [key] = [k for k, f in d["fields"].items() if "validate" in f]
+    d["fields"]["least"] = {"type": "number", "label": "Least", "required": True}
+    d["forms"]["start"]["sections"][0]["rows"].append([{"field": "least"}])
+    d["fields"][key]["validate"] = {"min": {"field": "least"}}  # issue 480: not known here
+    assert ids(d, "skip") == ["skip:t:skipped", "skip:t:done"]
+    d["fields"][key]["validate"] = {"min": 0}
     d = doc(stage("s", task("t", skip_if=SENIOR), task("z")))
     assert ids(d, "skip") == ["skip:t:skipped", "skip:t:done"]
     d["flows"][0]["start"]["performers"] = [{"department": "ops", "level": 2, "or_above": True}]

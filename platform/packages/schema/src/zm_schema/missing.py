@@ -20,6 +20,7 @@ from typing import Any
 from zm_schema import formula
 from zm_schema.conditions import NUMBER, TEXT, evaluate, fields_of, leaves
 from zm_schema.errors import Error, join
+from zm_schema.forms import limits_from
 from zm_schema.models import (
     AllOf,
     AnyOf,
@@ -407,6 +408,12 @@ class _Check:
                     if c.field in self.doc.fields:
                         placed.setdefault(c.field, []).append(s)
         asked = {k for k in placed if not self.doc.fields[k].hidden and self.types[k] != "info"}
+        for k in sorted(asked):  # issue 480
+            for bound, ref in limits_from(self.doc.fields[k].validate_).items():
+                if ref not in placed and st.ways.get(ref) is not None:  # else already an error
+                    at = join("fields", k, "validate", bound, "field")
+                    fix = "Fill it on every path: while it is empty, nothing limits the answer"
+                    self.who(st, ref, at, f"the limit of '{k}' on {where} reads", fix)
         st = st.forget(asked)
         ways = dict(st.ways)
         for k in asked:

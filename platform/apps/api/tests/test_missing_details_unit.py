@@ -558,6 +558,25 @@ def test_filling_it_in_sets_the_routing_value_writes_the_value_and_closes_it(
     assert f.emitted == [(md.DONE, ASHA)]
 
 
+def test_a_missing_detail_is_held_to_the_cases_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 480: the limit's field is on another step's form."""
+    props = FORMS["legal_check"]["schema"]["properties"]
+    limited = {"type": "number", "x-zm-type": "number", "x-zm-validate": {"max": {"field": "rent"}}}
+    monkeypatch.setitem(props, "fire_noc", limited)
+    row = request()
+    f = filling(monkeypatch, row)
+
+    async def latest(*_: Any) -> dict[str, Any]:
+        return {"rent": 10}
+
+    monkeypatch.setattr(md.tasks, "latest_values", latest)
+    with pytest.raises(FormInvalid) as e:
+        asyncio.run(md.submit(f.ctx, ASHA, row.id, {"fire_noc": 11}))
+    assert [(x.path, x.message) for x in e.value.errors] == [("/fire_noc", "At most 10")]
+    asyncio.run(md.submit(f.ctx, ASHA, row.id, {"fire_noc": 10}))
+    assert f.sent == [{"fire_noc": 10}]
+
+
 def test_a_value_its_form_refuses_or_a_closed_request_changes_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

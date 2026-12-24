@@ -67,6 +67,7 @@ from zm_schema.blocks import (
     tasks_in,
 )
 from zm_schema.conditions import engine_value, rows_value, rows_vars
+from zm_schema.forms import limits_from
 from zm_schema.groups import region_group
 from zm_schema.uniques import Rule, rules_for
 
@@ -814,14 +815,16 @@ def with_locked(form: Mapping[str, Any], locked: Mapping[str, Any]) -> dict[str,
 
 
 def read_elsewhere(form: Mapping[str, Any]) -> set[str]:
-    """The fields the form's formulas read that it doesn't have: an earlier step's (issue 475)."""
+    """The fields the form's formulas (issue 475) and limits (issue 480) read that it doesn't
+    have: an earlier step's."""
     props = form["schema"].get("properties", {})
     found = [
         formula.references(formula.parse(p["x-zm-formula"]))
         for p in props.values()
         if p.get("x-zm-formula")
     ]
-    return {x for reads, sums in found for x in reads | sums} - props.keys()
+    limits = {x for p in props.values() for x in limits_from(p.get("x-zm-validate", {})).values()}
+    return ({x for reads, sums in found for x in reads | sums} | limits) - props.keys()
 
 
 def _validate(
@@ -832,14 +835,19 @@ def _validate(
     documents: Mapping[str, list[dict[str, Any]]] | None = None,
     people: Mapping[str, Container[str]] | None = None,
     only: Container[str] | None = None,
+    given: Mapping[str, Any] | None = None,
 ) -> None:
     """422 for what the schema refuses, an empty field that assigns a later step, a `user` field
     naming someone outside `people` (field → the ids it may hold, `people_for`), and a document
     value that isn't in `documents`: each document field's confirmed uploads for this slot (#51),
     as form values `{key, sha256, name}`, so a key of another case, task or field, or one never
     confirmed, is refused. `only` (issue 554): a partial answer's fields; what is wrong with any
-    other, or with a field left empty, is for whoever submits the step."""
-    errors = submission_errors(form["schema"], dict(values))
+    other, or with a field left empty, is for whoever submits the step. `given`: the case's
+    latest values, for the limits that read them (issue 480)."""
+    # a limit may read a field this form computes, which `values` never holds
+    known = {**(given or {}), **values}
+    known = with_computed(form, known, {*form["schema"].get("properties", {}), *known})
+    errors = submission_errors(form["schema"], dict(values), given=known)
     paths = {e["path"] for e in errors}
     for field in sorted(assignees):
         empty = values.get(field) in (None, "", [])
@@ -2691,11 +2699,14 @@ async def check(
     colleague's partial answer (issue 554), checked on those fields alone (`_validate`)."""
     key = view.form_key
     merged = without_computed(view.release.forms[key], values)
-    if only is None and (needs := starts_from(view.form)):  # issue 475: whatever was sent for it
+    unsure = view.hidden | each_filled(view.release.workflow, view.form_key)
+    reads = read_elsewhere(view.form) - unsure
+    starts = starts_from(view.form) if only is None else set()
+    found: dict[str, Any] = {}
+    if reads or starts:
         async with ctx.db.connect() as conn:
-            found = await latest_values(conn, view.case.id, sorted(needs))
-        unsure = view.hidden | each_filled(view.release.workflow, view.form_key)
-        merged |= starting(view.form, found, unsure)[1]
+            found = await latest_values(conn, view.case.id, sorted(reads | starts))
+        merged |= starting(view.form, found, unsure)[1] if starts else {}  # whatever was sent
     if outcome is not None:
         merged[f"{key}_outcome"] = outcome
     if comment is not None:
@@ -2718,6 +2729,7 @@ async def check(
         if flow
         else None,
         only=only,
+        given={k: v for k, v in found.items() if k in reads},
     )
     outcome = merged.pop(f"{key}_outcome", None)
     comment = merged.pop(f"{key}_comment", None)

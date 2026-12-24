@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from zm_schema import validate
-from zm_schema.forms import _bound, misfits, pattern_problem, submission_errors
+from zm_schema.forms import _bound, limits_from, misfits, pattern_problem, submission_errors
 
 WF = json.loads(
     (Path(__file__).parents[2] / "compiler" / "tests" / "fixtures" / "form_rules.json").read_text()
@@ -87,6 +87,47 @@ def test_the_fixture_is_valid() -> None:
 def test_the_validator_refuses(change: Any, error: str) -> None:
     found = errors(change)
     assert any(error in e for e in found), found
+
+
+@pytest.mark.parametrize(
+    ("field", "bound", "ref", "why"),
+    [
+        ("turnover", "min", "gstin", "'gstin' is not another number field"),
+        ("turnover", "max", "turnover", "'turnover' is not another number field"),
+        ("turnover", "max", "nope", "'nope' is not another number field"),
+        ("starts_on", "max_date", "turnover", "'turnover' is not another date field"),
+    ],
+)
+def test_a_limit_names_another_field_of_its_kind(
+    field: str, bound: str, ref: str, why: str
+) -> None:
+    found = errors(lambda d: d["fields"][field].update(validate={bound: {"field": ref}}))
+    assert f"fields.{field}.validate.{bound}.field: {why}" in found
+
+
+def test_a_limit_from_an_earlier_step(minimal: dict[str, Any]) -> None:
+    """Issue 480: a completion before the confirmed start is refused, as is more than the budget,
+    or than what this form works out itself."""
+    fields = {
+        "ends": {"type": "string", "x-zm-type": "date"},
+        "cost": {"type": "number", "x-zm-type": "currency"},
+    }
+    limits = ({"min_date": {"field": "starts"}}, {"min": 5, "max": {"field": "budget"}})
+    for f, limit in zip(fields.values(), limits, strict=True):
+        f["x-zm-validate"] = limit
+    schema = {"type": "object", "properties": fields}
+    assert limits_from(limits[1]) == {"max": "budget"}
+
+    def refused(values: dict[str, Any], **given: Any) -> list[str]:
+        return [e["message"] for e in submission_errors(schema, values, given=given)]
+
+    assert refused({"ends": "2026-01-05"}, starts="2026-01-10") == ["On or after 2026-01-10"]
+    assert refused({"ends": "2026-01-10"}, starts="2026-01-10") == []
+    assert refused({"cost": 101}, budget=100.0) == ["At most 100"]
+    assert refused({"cost": 100}, budget=100) == []
+    assert refused({"ends": "2026-01-05", "cost": 101}, budget=None) == []  # nothing to compare
+    # what is on this form now counts, not what the case had
+    assert refused({"cost": 90, "budget": 80}, budget=100) == ["At most 80"]
 
 
 def _with_reviewer(d: dict[str, Any], **rule: Any) -> None:

@@ -195,6 +195,9 @@ async def _validated(ctx: ClientContext, found: _Load, name: str, value: Any) ->
     one field, so it copies no fills."""
     form = {"schema": _schema_of(found, name)}
     flow = tasks._flow(found.workflow, found.case.flow) or {}
+    # the latest value of a field a for-each fills may be another item's (issue 218)
+    each = tasks._items_fields(found.workflow)
+    known = {k: v for k, v in found.current.items() if k not in each}
     try:
         value = (
             await lookups.apply(ctx, found.workflow, {name: {}}, {name: value}, found.case.id)
@@ -204,6 +207,7 @@ async def _validated(ctx: ClientContext, found: _Load, name: str, value: Any) ->
             tasks.without_computed(form, {name: value}),
             tasks.assignee_fields(flow),
             people=await tasks.people_for(ctx, flow, form, found.current),
+            given=known,
         )
     except FormInvalid as e:
         raise UnprocessableContent(

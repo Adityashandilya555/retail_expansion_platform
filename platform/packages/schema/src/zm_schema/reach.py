@@ -930,13 +930,16 @@ def _samples(
     if f.type in NUMBER:
         points = [v for v in named if isinstance(v, int | float) and not isinstance(v, bool)]
         checks = [c for k in (mates if paired else [key]) if (c := fields[k].validate_)]
-        limits = {v for c in checks for v in (c.min, c.max) if v is not None}
+        limits = {v for c in checks for v in (c.min, c.max) if isinstance(v, int | float)}
         points = sorted({*points, *limits}) or [0]
         out = [*points, *(points[0] - n for n in range(1, room + 1))]
         out += [points[-1] + n for n in range(1, room + 1)]
         for a, b in itertools.pairwise(points):
             out += [a + n * (b - a) / (room + 1) for n in range(1, room + 1)]
-        low, high = (f.validate_.min, f.validate_.max) if f.validate_ else (None, None)
+        own = f.validate_
+        # one another field gives (issue 480) rules nothing out here: the rules may not read it
+        low = own.min if own and isinstance(own.min, int | float) else None
+        high = own.max if own and isinstance(own.max, int | float) else None
         return [v for v in out if (low is None or v >= low) and (high is None or v <= high)]
     if f.type == "date":
         days = [date.fromisoformat(v) for v in named if isinstance(v, str)] or [date(2026, 1, 1)]

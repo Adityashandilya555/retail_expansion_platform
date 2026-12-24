@@ -2166,6 +2166,9 @@
               "type": "number"
             },
             {
+              "$ref": "#/$defs/FieldRef"
+            },
+            {
               "type": "null"
             }
           ],
@@ -2179,6 +2182,9 @@
             },
             {
               "type": "number"
+            },
+            {
+              "$ref": "#/$defs/FieldRef"
             },
             {
               "type": "null"

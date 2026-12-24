@@ -10234,8 +10234,8 @@ export interface components {
             form: components["schemas"]["FormOut"];
             /**
              * Given
-             * @description The latest values of the earlier steps' fields that the form's formulas read (issue 475),
-             *     those the user may see: the form computes with them as it is filled.
+             * @description The latest values of the earlier steps' fields that the form's formulas (issue 475) and
+             *     limits (issue 480) read, those the user may see: the form computes and checks with them.
              * @default {}
              */
             given: {

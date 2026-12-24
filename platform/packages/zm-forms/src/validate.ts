@@ -72,8 +72,9 @@ function toFieldError(e: ErrorObject): FieldError | null {
 }
 
 /** Errors sorted by path (code points, like Python's `sorted`), one per path: the schema's, then the form rules' (issue 221), none
- * at a field its rule hides. `today`: the local date, for a date bound of `today` or an offset. */
-export function formErrors(schema: FormSchema, values: Record<string, unknown>, today: Date = new Date(), partial = false): FieldError[] {
+ * at a field its rule hides. `today`: the local date, for a date bound of `today` or an offset. `given`: the case's values, and this
+ * form's computed ones, that a limit may read (issue 480). */
+export function formErrors(schema: FormSchema, values: Record<string, unknown>, today: Date = new Date(), partial = false, given: Values = {}): FieldError[] {
   const validate = ajv.compile(schema); // cached per schema object
   const hidden = hiddenFields(schema, values);
   const filled = fillTargets(schema);
@@ -84,7 +85,7 @@ export function formErrors(schema: FormSchema, values: Record<string, unknown>, 
     const f = toFieldError(e);
     if (f && !byPath.has(f.path) && !hidden.has(unescape(f.path.split("/")[1] ?? "")) && !serverFills(f)) byPath.set(f.path, f);
   }
-  for (const [field, message] of Object.entries(ruleErrors(schema, values, hidden, today))) {
+  for (const [field, message] of Object.entries(ruleErrors(schema, values, hidden, today, given))) {
     const path = `/${escape(field)}`;
     if (!byPath.has(path) && !serverFills({ path, message })) byPath.set(path, { path, message });
   }
@@ -192,12 +193,19 @@ function matches(pattern: string, v: string): boolean {
   }
 }
 
-type Checks = { min?: number; max?: number; min_length?: number; max_length?: number; pattern?: string; min_date?: unknown; max_date?: unknown; message?: string };
+type Checks = { min?: unknown; max?: unknown; min_length?: number; max_length?: number; pattern?: string; min_date?: unknown; max_date?: unknown; message?: string };
+
+/** A number's bound: the number, or a field's value (issue 480); null while that field has none. */
+function amount(b: unknown, values: Values): number | null {
+  const n = b && typeof b === "object" ? values[(b as { field: string }).field] : b;
+  return typeof n === "number" ? n : null;
+}
 
 function check(rule: Checks, v: unknown, values: Values, today: Date): string | null {
   if (typeof v === "number") {
-    if (rule.min !== undefined && v < rule.min) return `At least ${rule.min}`;
-    if (rule.max !== undefined && v > rule.max) return `At most ${rule.max}`;
+    const [least, most] = [amount(rule.min, values), amount(rule.max, values)];
+    if (least !== null && v < least) return `At least ${least}`;
+    if (most !== null && v > most) return `At most ${most}`;
   }
   if (typeof v !== "string") return null;
   const length = [...v].length; // code points, as Python's len
@@ -219,7 +227,8 @@ function backwards(v: unknown): boolean {
 }
 
 /** Field → the first form rule its value breaks: required_if, then its checks (`x-zm-validate`), then a list of files: each once, and its counts. */
-export function ruleErrors(schema: FormSchema, values: Values, hidden: Set<string>, today: Date): Record<string, string> {
+export function ruleErrors(schema: FormSchema, values: Values, hidden: Set<string>, today: Date, given: Values = {}): Record<string, string> {
+  const known = { ...given, ...values };
   const needed = requiredNow(schema, values, hidden);
   const out: Record<string, string> = {};
   for (const [k, p] of Object.entries(schema.properties)) {
@@ -229,7 +238,7 @@ export function ruleErrors(schema: FormSchema, values: Values, hidden: Set<strin
       if (needed.has(k)) out[k] = "Required";
       continue;
     }
-    const problem = check((p["x-zm-validate"] ?? {}) as Checks, v, values, today);
+    const problem = check((p["x-zm-validate"] ?? {}) as Checks, v, known, today);
     if (problem) out[k] = problem;
     if (p["x-zm-type"] === "date_range" && backwards(v)) out[k] = "The end is before the start";
     const files = (p["x-zm-document"] ?? {}) as { min_files?: number; max_files?: number };
