@@ -42,6 +42,41 @@ test("Save sends what changed with the version read, and says who saved last", a
   await expectNoAxeViolations(document.body);
 });
 
+test("issue 477: a form opened again after a save still says which value its answers were given over", async () => {
+  let task: () => unknown = () => held({ seen: { dd_title_doc: 3, note: 4, "*": 5 } });
+  const calls = drawPage(page, {
+    path,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => task(),
+      "PATCH /app/tasks/t-dd/draft": () => draft({ saved_by_name: "Asha Rao" }),
+      "POST /app/tasks/t-dd/submit": () => problem(409, null, "draft_changed"),
+    },
+  });
+  const user = userEvent.setup();
+  const reads = () => calls.filter((c) => c.method === "GET" && c.url.endsWith("/app/tasks/t-dd")).length;
+  await titleClear();
+  // another step saves newer values, which a fetch in the background brings under the open form
+  task = () => held({ seen: { dd_title_doc: 9, note: 10, "*": 11 } });
+  window.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(reads()).toBe(2));
+  await user.click((await titleClear()).getByRole("radio", { name: "Yes" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText(/Last saved by Asha Rao/)).toBeDefined();
+  // closed, and opened again before the API answers
+  task = () => new Promise(() => {});
+  const row = screen.getByRole("button", { name: /^Fill DD checklist/ });
+  await user.click(row);
+  await waitFor(() => expect(screen.queryByRole("radiogroup", { name: "Title document clear" })).toBeNull());
+  await user.click(row);
+  expect(((await titleClear()).getByRole("radio", { name: "Yes" }) as HTMLInputElement).checked).toBe(true);
+  for (const g of screen.getAllByRole("radiogroup").slice(1)) await user.click(within(g).getAllByRole("radio")[0] as HTMLElement);
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(calls.some((r) => r.url.endsWith("/submit"))).toBe(true));
+  // `note` is shown as it was fetched; `*` stands for every field they can't see
+  expect(await calls.find((r) => r.url.endsWith("/submit"))?.clone().json()).toMatchObject({ seen: { dd_title_doc: 3, note: 10, "*": 5 } });
+});
+
 test("the holder's form opens with the answers and files someone else saved", async () => {
   drawPage(page, {
     path,

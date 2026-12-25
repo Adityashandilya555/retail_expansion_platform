@@ -57,7 +57,11 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
       queries.setQueryData<TaskDetail>(["app", "task", id], (was) => {
         if (!was) return was;
         const prefill = Object.fromEntries(Object.entries({ ...was.prefill, ...values }).filter(([, v]) => v !== null));
-        return { ...was, prefill, draft: data };
+        // issue 477: a fetch since may have brought a newer `seen`, which these answers weren't given over; `*` is one for
+        // all the fields this user can't see
+        const saved = ([k]: [string, number]) => k === "*" || k in values;
+        const shown = Object.fromEntries([...Object.entries(was.seen).filter((e) => !saved(e)), ...Object.entries(seen).filter(saved)]);
+        return { ...was, prefill, draft: data, seen: shown };
       });
       return { version: data.version };
     };

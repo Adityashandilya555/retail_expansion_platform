@@ -688,6 +688,19 @@ def test_a_broadcast_is_beside_the_stages_beside_its_own() -> None:
     assert clashes(doc) == []
 
 
+def test_cleanups_of_different_stages_are_beside_each_other() -> None:
+    """Greptile on #623: the close opens each finished stage's at once; one stage's go in order."""
+    doc = build(
+        {"tasks": [step("x", "note")], "cleanup": [step("c", "note"), A]},
+        {"tasks": [step("y")], "cleanup": [B]},
+    )
+    (one,) = clashes(doc)
+    assert one.startswith("flows[0].stages[1].cleanup[0]: ")
+    assert "'a' and 'b' may be open at once and both fill 'amount'" in one
+    # one after the other, and a step of a stage is over or gone once the case closes
+    assert clashes(build({"tasks": [step("x", "amount")], "cleanup": [A, B]}, [step("y")])) == []
+
+
 def test_only_an_answer_can_be_settled() -> None:
     twice = {
         "type": "computed",

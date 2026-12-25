@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from itertools import combinations, product
 from typing import Any
 
 from zm_schema.errors import Error, join
@@ -138,6 +139,18 @@ class _Pairs:
                 self.clash(a, b)
         return [x for one in steps.values() for x in one]
 
+    def cleanups(self, stages: Sequence[Stage | SubflowUse], p: str) -> None:
+        """Once the case closes and every other step is gone, the cleanup of each finished stage
+        opens at once (issue 247); one stage's steps run in order."""
+        each = [
+            [(c, join(p, "stages", i, "cleanup", n), Place(())) for n, c in enumerate(s.cleanup)]
+            for i, s in enumerate(stages)
+            if isinstance(s, Stage)
+        ]
+        for one, two in combinations(each, 2):
+            for a, b in product(one, two):
+                self.clash(a, b)
+
     def over(
         self,
         own: Mapping[str, Stage | SubflowUse],
@@ -244,6 +257,7 @@ def shared_fields(doc: WorkflowV1) -> list[Error]:
     for fi, flow in enumerate(doc.flows):
         p = join("flows", fi)
         pairs.stages(flow.stages, p, _early(flow), flow.broadcasts)
+        pairs.cleanups(flow.stages, p)
     return [Error(path, message) for (path, _), message in sorted(pairs.found.items())]
 
 
