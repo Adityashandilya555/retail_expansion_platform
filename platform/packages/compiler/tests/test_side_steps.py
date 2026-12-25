@@ -50,6 +50,40 @@ def test_a_step_that_says_the_default_compiles_as_before() -> None:
     assert built(holds_stage=True) == built()
 
 
+def test_what_a_stage_and_a_side_step_both_fill_goes_to_the_case_at_once() -> None:
+    """A step, a wait's event, a sub-flow's step: none is left for the stage's end."""
+    doc = migrate(copy.deepcopy(TWO_STAGE)).model_dump(by_alias=True, exclude_unset=True)
+    me = {"performer": {"initiator": True}, "form": "shots"}
+    doc["fields"]["shots"] = {"type": "number", "label": "Shots"}
+    rows = [[{"field": "shots"}]]
+    doc["forms"]["shots"] = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+    sets = [{"field": "shots", "from": "shots"}]
+    doc["events"] = [{"key": "came", "label": "Came", "case_code_from": "code", "sets": sets}]
+    bd = doc["flows"][0]["stages"][0]
+    bd["tasks"] += [
+        {"id": "mine", "name": "Mine", **me},
+        {"id": "hold", "name": "Hold", "wait": {"event": "came"}},
+        {"id": "photo", "name": "Photo", "holds_stage": False, **me},
+        {"id": "last", "name": "Last", "performer": {"initiator": True}}
+        | {"skip_if": {"field": "shots", "op": "gt", "value": 3}},
+    ]
+    inner = {
+        "key": "s",
+        "name": "S",
+        "department": "bd",
+        "tasks": [{"id": "s1", "name": "S1"} | me],
+    }
+    doc["subflows"] = {"sub": {"name": "Sub", "stages": [inner]}}
+    doc["flows"][0]["stages"].append({"key": "u", "use": "sub", "after": ["bd"]})
+    out = {k: unescape(v.decode()) for k, v in compile(migrate(doc), "t").bpmn.items()}
+    gives = "'shots', execution.getVariable('shots'))"
+    assert out[BD].count(gives) == 2  # as `mine` is done and as the event came; not as photo opens
+    assert 'event="complete"' in out["zm_t__sub__sub__s.bpmn"]
+    assert "removeVariable('shots')" in out[BD]
+    assert "removeVariable('shots')" in out["zm_t__sub__sub.bpmn"]
+    assert "removeVariable('shots')" not in out["zm_t__sub__sub__s.bpmn"]  # its sub-flow reads it
+
+
 def test_a_sub_flow_beside_it_drops_its_flag_too() -> None:
     out = built(sub_flow=True, holds_stage=False)
     assert "removeVariable('zm_side_photo')" in out["zm_t__sub__sub.bpmn"]

@@ -5,7 +5,7 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 """
 
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -450,6 +450,12 @@ def _turn(on: str = "execution.", args: str = "") -> str:
 
 ROOT_TURN = _turn(f"{ROOT}.", "execution.getRootProcessInstanceId(), ")
 """`_turn` from a stage's process."""
+
+
+def give(name: str) -> str:
+    """A stage's process gives the case its value of a variable."""
+    root = "execution.getRootProcessInstanceId()"
+    return f"${{{ROOT}.setVariable({root}, '{name}', execution.getVariable('{name}'))}}"
 
 
 SIDES_DONE = "zm_sides_done"
@@ -1830,11 +1836,7 @@ class _Compiler:
                     names += self.outputs(x)
                 elif isinstance(x, WaitStep):
                     names += self.event_values(x.wait.event)
-        root = "execution.getRootProcessInstanceId()"
-        return [
-            ("start", f"${{{ROOT}.setVariable({root}, '{n}', execution.getVariable('{n}'))}}")
-            for n in dict.fromkeys(names)
-        ]
+        return [("start", give(n)) for n in dict.fromkeys(names)]
 
     def outputs(self, step: RuleStep) -> list[str]:
         """The variables a rule step sets."""
@@ -2345,10 +2347,11 @@ def _drop_stale(
         for s in f.stages:
             if isinstance(s, Stage):
                 take_over(f, s)
-        # issue 507: a side step fills the case itself while any stage may run
+        # issue 507: a side step fills the case itself while any stage may run, so no stage gives
+        # back its copy of that; what a stage's own steps fill of it goes to the case at once
         sides = [t for s in f.stages for t in side_steps(s)]
         if sides:
-            fills = {n for t in sides for n in c.routing[t.id]}
+            fills = {n for t in sides for i in (t.id, *c.approval_ids(t)) for n in c.routing[i]}
             flags = {side_flag(t.id) for t in sides} | {GATE_TURN}
             for s in f.stages:
                 own_proc = (
@@ -2356,8 +2359,9 @@ def _drop_stale(
                     if isinstance(s, Stage)
                     else procs[subflow_process_key(slug, s.use)]
                 )
-                stale = flags | (fills - names(f.key, s.key))
-                own_proc.drops = sorted({*own_proc.drops, *stale})
+                own_proc.drops = sorted({*own_proc.drops, *flags, *fills})
+                for unit, stage in _stages_in(wf, f.key, s):
+                    _share(c, staged[(unit, stage.key)], stage, fills)
 
     def marks(k: str) -> set[str]:
         return {f"m_{k}", f"{k}_result"}
@@ -2387,6 +2391,59 @@ def _drop_stale(
                 proc = procs.get(subflow_process_key(slug, use.use))
                 if proc is not None:
                     proc.drops = sorted(set(proc.drops) | (stale - names(unit, k)))
+
+
+def _stages_in(wf: WorkflowV1, unit: str, entry: Stage | SubflowUse) -> Iterator[tuple[str, Stage]]:
+    """The stage, or every one a sub-flow's use runs, each with the unit it is in."""
+    if isinstance(entry, Stage):
+        yield unit, entry
+        return
+    for s in wf.subflows[entry.use].stages:
+        yield from _stages_in(wf, f"sub:{entry.use}", s)
+
+
+def _share(c: "_Compiler", proc: Proc, stage: Stage, fills: set[str]) -> None:
+    """Issue 507: a stage's step that fills what a side step fills too. The last to be done wins:
+    it takes the case's value as it opens, and gives the case its own as it is done if that changed
+    meanwhile (a submit may leave the field out, or as it was), so `handover` has none left to give.
+    shortcut: a for-each's items share what they took, as they share the field itself."""
+    root = "execution.getRootProcessInstanceId()"
+    events = {
+        x.id: c.event_values(x.wait.event)
+        for x, _, _ in stage_items(stage.tasks, "", Place(()))
+        if isinstance(x, WaitStep)
+    }
+    given = {("start", give(n)) for n in fills}
+    for nid, node in proc.nodes.items():
+        if "listeners" in node:
+            node["listeners"] = [x for x in node["listeners"] if x not in given]
+        shared = sorted(fills & {*c.routing.get(nid, []), *events.get(nid, [])})
+        if not shared or node["kind"] == "throw":  # a side step's own event only opens it
+            continue
+        gives: list[str] = []
+        for n in shared:
+            case, mine = f"{ROOT}.getVariable({root}, '{n}')", f"execution.getVariable('{n}')"
+            was = was_flag(f"{nid}__{n}")
+            node.setdefault("listeners", []).extend(
+                [
+                    # not one it has already, which would open a watch's step again
+                    (
+                        "start",
+                        f"${{{case} != {mine} ? execution.setVariable('{n}', {case}) : null}}",
+                    ),
+                    ("start", f"${{execution.setVariable('{was}', {mine})}}"),
+                ]
+            )
+            changed = f"{mine} != execution.getVariable('{was}')"
+            gives.append(f"${{{changed} ? {give(n)[2:-1]} : null}}")
+            proc.drops = sorted({*proc.drops, was})
+        if node["kind"] == "task":  # not an `end` listener: that is told of a cancel too
+            node.setdefault("task_listeners", []).extend(("complete", x) for x in gives)
+            continue
+        done = f"{nid}__event" if node["kind"] == "evgw" else nid
+        for flow in proc.flows:
+            if flow["src"] == done:
+                flow["listeners"] = [*flow["listeners"], *(("take", x) for x in gives)]
 
 
 def _unit_stages(wf: WorkflowV1, unit: str) -> Sequence[Stage | SubflowUse]:
@@ -2424,7 +2481,8 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
         before = set(c.routing)
         proc = c.stage(unit, stage)
         at = (unit.key if isinstance(unit, Flow) else f"sub:{unit}", stage.key)
-        sides = {t.id for t in side_steps(stage)}  # these fill the case, not the stage
+        # these fill the case, not the stage
+        sides = {i for t in side_steps(stage) for i in (t.id, *c.approval_ids(t))}
         owns[at], staged[at] = set(c.routing) - before - sides, proc
         return proc
 

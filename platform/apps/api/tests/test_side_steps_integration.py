@@ -371,6 +371,98 @@ def test_what_a_side_step_fills_is_not_lost_when_a_stage_ends(start: Any) -> Non
     assert value(SimpleNamespace(rest=c.rest, main=c.main), "shots") == 5
 
 
+def sharing() -> dict[str, Any]:
+    """Measure and report fill the photo's own field; a rule reads it, so the engine holds it."""
+    d = doc()
+    d["fields"]["shots"] = {"type": "number", "label": "Shots"}
+    rows = [[{"field": "shots"}]]
+    d["forms"]["photo"] = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+    survey, build = d["flows"][0]["stages"]
+    for t in survey["tasks"]:
+        t["form"] = "photo"
+    small = {"field": "shots", "op": "lt", "value": 3}
+    other = {"id": "other", "name": "Other", "performer": ME}
+    build["tasks"].append({**other, "skip_if": small})
+    return d
+
+
+def fill(c: Any, step: str, shots: int | None) -> None:
+    """None: the submit leaves the field out."""
+    sent = {} if shots is None else {"shots": {"value": shots, "type": "Integer"}}
+    path = f"/task/{c.ids()[step]}/complete"
+    c.rest.post(path, json={"variables": sent}).raise_for_status()
+
+
+@pytest.mark.parametrize(
+    ("order", "want"),
+    [
+        ([("photo", 5), ("report", None)], 5),
+        ([("photo", 5), ("report", 2)], 2),
+        ([("report", 2), ("photo", 5)], 5),
+    ],
+)
+def test_the_last_step_to_fill_a_shared_field_wins(
+    start: Any, order: list[tuple[str, int | None]], want: int
+) -> None:
+    c = start(sharing())
+    c.rest.put(f"/process-instance/{c.main}/variables/shots", json={"value": None})
+    fill(c, "measure", 1)
+    c.opens("photo", "report")
+    for step, shots in order:
+        fill(c, step, shots)
+    c.opens("fit")
+    assert value(SimpleNamespace(rest=c.rest, main=c.main), "shots") == want
+    c.done("fit")
+    c.finish()
+
+
+def test_a_shared_field_done_in_the_stage_after_the_side_step(start: Any) -> None:
+    """Photo is done while its stage still has a step open that doesn't fill the field."""
+    d = sharing()
+    d["flows"][0]["stages"][0]["tasks"][2].pop("form")
+    c = start(d)
+    c.rest.put(f"/process-instance/{c.main}/variables/shots", json={"value": None})
+    fill(c, "measure", 1)
+    c.opens("photo", "report")
+    fill(c, "photo", 5)
+    c.done("report")
+    c.opens("fit")
+    assert value(SimpleNamespace(rest=c.rest, main=c.main), "shots") == 5
+    c.done("fit")
+    c.opens("other")
+
+
+def two_of() -> dict[str, Any]:
+    """The photo's approval: one yes of two."""
+    link = {"approver": {"department": "legal", "level": 1}, "mode": "at_least", "of": 2, "k": 1}
+    return {"chain": [link], "allow_reject": False}
+
+
+def test_a_side_steps_approval_is_kept_as_its_stage_ends(start: Any) -> None:
+    approval = {"chain": [{"approver": {"department": "legal", "level": 1}}], "allow_reject": False}
+    c = start(doc(approval=approval))
+    said = "photo__appr_legal_L1_outcome"
+    c.rest.put(f"/process-instance/{c.main}/variables/{said}", json={"value": None})
+    c.done("measure", "photo", ("photo__appr_legal_L1", {said: "approve"}), "report")
+    c.opens("fit")
+    assert value(SimpleNamespace(rest=c.rest, main=c.main), said) == "approve"
+
+
+def test_a_side_step_that_was_done_stays_done_when_the_case_reopens(start: Any) -> None:
+    """Its approval took one yes of two: the engine cancelled the other one's task."""
+    c = start(doc(approval=two_of()))
+    c.done("measure", "report", "photo")
+    c.opens("fit", *["photo__appr_legal_L1"] * 2)
+    yes = {"photo__appr_legal_L1_outcome": {"value": "approve"}}
+    path = f"/task/{c.ids()['photo__appr_legal_L1']}/complete"
+    c.rest.post(path, json={"variables": yes}).raise_for_status()
+    c.opens("fit")
+    close(c)
+    told = reopen(c, "build")
+    assert "Photo opens again" not in told.notes
+    c.opens("fit")
+
+
 def test_a_side_step_in_a_lane_from_a_watch_and_skipped(start: Any) -> None:
     d = doc()
     d["fields"]["budget"] = {"type": "number", "label": "Budget"}

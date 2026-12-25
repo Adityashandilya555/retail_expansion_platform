@@ -1,5 +1,6 @@
 """Issue 507: a step may run beside the flow, without holding its stage."""
 
+import copy
 from typing import Any
 
 import pytest
@@ -106,6 +107,20 @@ def test_a_watch_cannot_see_what_a_side_step_fills() -> None:
     doc = with_shots(stage("a", [step("a1"), side(form="photo"), step("a2")], watch=watch))
     [said] = said_of(doc)
     assert "a watch can't see 'shots': step 'photo'" in said
+    # it sees what an ordinary step fills, whatever a side step fills after it
+    doc["flows"][0]["stages"][0]["tasks"][0]["form"] = "photo"
+    assert said_of(doc) == []
+
+
+def test_a_side_step_of_another_flow_leaves_a_watch_alone() -> None:
+    many = {"field": "shots", "op": "gt", "value": 2}
+    told = [{"to": "initiator", "channel": "in_app"}]
+    watch = [{"key": "w", "when": many, "then": {"notify": told}}]
+    doc = with_shots(stage("a", step("a1", form="photo"), watch=watch))
+    other = copy.deepcopy(doc["flows"][0]) | {"key": "other", "name": "Other"}
+    other["stages"] = [stage("z", [step("z1"), side("z2", form="photo")])]
+    doc["flows"].append(other)
+    assert said_of(doc) == []
 
 
 def test_a_field_filled_before_is_still_there_after_a_side_step() -> None:

@@ -49,7 +49,6 @@ from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
 from zm_api import (
-    approvals,
     cases,
     holders,
     hooks,
@@ -879,9 +878,10 @@ async def _plan_reopen(
         if t.get("at_stage_end") != "close"
     ]
     if sides:
-        ran = await ctx.operaton.history_activities(case.process_instance_id, "userTask")
-        cut = {a["activityId"] for a in ran if a.get("canceled")}
-        sides = [t for t in sides if cut & {t["id"], *approvals.step_ids(t)}]
+        flags = [side_flag(t["id"]) for t in sides]
+        ran = await ctx.operaton.history_variables([case.process_instance_id], flags)
+        left = {v["name"] for v in ran if v["value"] == case.process_instance_id}
+        sides = [t for t in sides if side_flag(t["id"]) in left]
     return Plan(
         "reopen",
         stage,

@@ -1411,15 +1411,9 @@ def semantic_errors(
     # issue 218: the fields filled inside the for-each being walked. Every item writes them to
     # the one case at once, so nothing inside may read them back (rules, show, assignees, SLAs)
     each_filled: set[str] = set()
-    # issue 507: a step that doesn't hold its stage may still be open wherever the case is
-    side_fills = {
-        f: t.id
-        for s in units_stages
-        if isinstance(s, Stage)
-        for t, _, _ in stage_tasks(s, "")
-        if not t.holds_stage and t.form
-        for f in form_fields.get(t.form, set())
-    }
+    # issue 507: a step that doesn't hold its stage may still be open wherever the case is. The
+    # fields such steps of the flow being checked fill
+    side_fills: dict[str, str] = {}
 
     def too_early(name: str) -> str:
         if name not in side_fills:
@@ -1683,11 +1677,11 @@ def semantic_errors(
 
     watch_keys: dict[str, str] = {}
 
-    def check_watch(w: Watch, path: str) -> set[str]:
+    def check_watch(w: Watch, path: str, unseen: Mapping[str, str]) -> set[str]:
         """Issue 249: a key unique in the document (its flag is a case variable); a rule over
         fields only, any of them (it fires when one is written, whenever that is); `repeat` over
         one field (a rule over several runs on every write, its own steps' too); recipients that
-        exist. Returns the fields it reads."""
+        exist. `unseen`: the flow's fields only a side step fills. Returns the fields it reads."""
         if w.key in watch_keys:
             err(join(path, "key"), f"watch key '{w.key}' already used at {watch_keys[w.key]}")
         watch_keys.setdefault(w.key, join(path, "key"))
@@ -1707,8 +1701,8 @@ def semantic_errors(
         # the engine wakes a watch for one variable; a list's total and its count are two (#214)
         tests = {tested(x) for x in leaves(w.when) if isinstance(x, FieldLeaf)}
         read = watched_fields(w)
-        for name in sorted(read & side_fills.keys()):  # filled in the case's own process
-            why = f"step '{side_fills[name]}', which fills it, doesn't hold its stage"
+        for name in sorted(read & unseen.keys()):  # filled in the case's own process
+            why = f"step '{unseen[name]}', which fills it, doesn't hold its stage"
             err(join(path, "when"), f"a watch can't see '{name}': {why}")
         if w.repeat and w.then.exits:
             err(join(path, "repeat"), "a watch that ends the stage or the case fires once")
@@ -2807,6 +2801,21 @@ def semantic_errors(
                     passed[item.id] = set(before), set(decided)
             return before, decided
 
+        held = set(start_fields).union(*filled_by_stage.values())  # what other steps fill
+        side_fills.clear()
+        for _, s in own:
+            for item, _, _ in stage_items(s.tasks, "", Place(())):
+                if isinstance(item, IntegrationStep):
+                    held |= set(item.integration.outputs.values())
+                elif isinstance(item, WaitStep):
+                    held |= event_sets.get(item.wait.event or "", set())
+            for t, _, _ in stage_tasks(s, ""):
+                asked_for = form_fields.get(t.form or "", set())
+                if t.holds_stage:
+                    held |= asked_for
+                else:
+                    side_fills.update(dict.fromkeys(asked_for, t.id))
+        unseen = {f: k for f, k in side_fills.items() if f not in held}
         fillable.clear()
         fillable.update(*filled_by_stage.values(), *(stage_fills(doc, s) for _, s in own))
         if not isinstance(flow, Flow):  # its callers may fill any
@@ -2849,7 +2858,7 @@ def semantic_errors(
                 walk(stage.cleanup, join(sp, "cleanup"), done_f, done_d)
                 for wi, w in enumerate(stage.watch):
                     wp = join(sp, "watch", wi)
-                    read = check_watch(w, wp)
+                    read = check_watch(w, wp, unseen)
                     step = w.then.add_step
                     if step is not None:  # opens mid-stage, once what it reads is written
                         check_task(step, join(wp, "then.add_step"), before | read, decided)
@@ -2883,7 +2892,7 @@ def semantic_errors(
 
         for wi, w in enumerate(flow.watch if isinstance(flow, Flow) else []):
             wp = join(fp, "watch", wi)
-            check_watch(w, wp)
+            check_watch(w, wp, unseen)
             if w.then.add_step is not None:
                 err(
                     join(wp, "then.add_step"),
