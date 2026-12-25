@@ -2120,9 +2120,6 @@ def semantic_errors(
     units: list[tuple[str, str | int, Flow | Subflow]] = [
         ("subflows", k, sub) for k, sub in doc.subflows.items()
     ] + [("flows", fi, flow) for fi, flow in enumerate(doc.flows)]
-    from zm_schema.reach import endless
-
-    no_way_out = {(id(t), i) for t, i in endless(doc)} if rules else set()  # issue 487
     for unit, ref, flow in units:
         fp = join(unit, ref)
         if isinstance(flow, Flow):
@@ -2358,14 +2355,6 @@ def semantic_errors(
                         )
                     check_reasons(o.reject_reasons, join(tp, "outcomes", oi, "reject_reasons"))
 
-                for ri, r in enumerate(t.route):
-                    if (id(t), ri) in no_way_out:
-                        err(
-                            join(tp, "route", ri, "to"),
-                            f"nothing from '{r.to}' to here changes what this rule reads, so a case"
-                            " it sends back is sent back every time: read something those steps"
-                            " fill, or let a button send it back",
-                        )
                 targets = [
                     (o.to, join(tp, "outcomes", oi, "to")) for oi, o in enumerate(t.outcomes)
                 ]
@@ -3482,13 +3471,20 @@ def semantic_errors(
                 )
 
     if known is None and not errs:  # the ways through a stage are read from a sound document
-        from zm_schema.reach import deadlocks, failing
+        from zm_schema.reach import deadlocks, endless, failing
 
         for path, entry, a in failing(doc):
             err(path, _unanswered(doc, entry, a))
         for path, loop in deadlocks(doc):
             why = "once a step they wait for is skipped or rejected (its stage's end shows it)"
             err(path, f"these wait for each other in a loop {why}: {', '.join(loop)}")
+        for path, to in endless(doc) if rules else ():  # issue 487
+            err(
+                path,
+                f"nothing from '{to}' to here changes what this rule reads, so a case it sends back"
+                " is sent back every time: read something those steps fill, or let a button send it"
+                " back",
+            )
 
     if rules:  # issue 488; not where an error already says the field isn't filled
         from zm_schema.missing import check

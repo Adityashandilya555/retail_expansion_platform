@@ -15,7 +15,7 @@ import math
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, TypeGuard
 
 from zm_schema.conditions import LIST, NUMBER, TEXT, evaluate, fields_of, leaves
 from zm_schema.errors import join
@@ -54,6 +54,7 @@ from zm_schema.models import (
     WaitStep,
     WorkflowV1,
     after_key,
+    after_keys,
     after_triggers,
 )
 from zm_schema.rules import default_row
@@ -108,22 +109,26 @@ def dead(doc: Mapping[str, Any]) -> Dead:
         return Dead()
 
 
-def endless(wf: WorkflowV1) -> list[tuple[Task, int]]:
-    """Each route back no case gets out of (issue 487), by its task and its index there; nothing
-    while the draft can't be read."""
-    try:
-        r = _Reach(wf)
-        return [
-            (t, i)
-            for u in r.units
-            for g in (u.graph, _Graph(u.stage.cleanup, [], r.sets))
-            for t in g.steps.values()
-            if isinstance(t, Task) and not t.outcomes  # with buttons, a person picks the way
-            for i in range(len(t.route))
-            if r.endless(u, g, t, i)
-        ]
-    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
-        return []
+def endless(wf: WorkflowV1) -> Iterator[tuple[str, str]]:
+    """Issue 487: each route back no case gets out of, by the JSON path of its `to`, with the step
+    it goes back to. For a document with no other error."""
+    if not any(
+        isinstance(t, Task) and t.route
+        for f in [*wf.flows, *wf.subflows.values()]
+        for s in f.stages
+        if isinstance(s, Stage)
+        for t in _walk([*s.tasks, *s.cleanup])
+    ):
+        return
+    reach = _Reach(wf)
+    for u in reach.units:
+        at = {id(t): tp for t, tp, _ in stage_tasks(u.stage, u.at)}
+        for g in (u.graph, _Graph(u.stage.cleanup, [], reach.sets)):
+            for t in g.steps.values():
+                if isinstance(t, Task) and not t.outcomes:  # with buttons, a person picks the way
+                    for i, r in enumerate(t.route):
+                        if reach.endless(u, g, t, i):
+                            yield join(at[id(t)], "route", i, "to"), r.to
 
 
 Entry = Stage | SubflowUse | Task
@@ -663,7 +668,10 @@ class _Reach:
         # ways out whose rules never change: they must not hold for the case that goes round
         shut = [[(w.when, True)] for w in u.stage.watch if w.then.exits and fixed([w.when])]
         for n in loop - {do}:
-            for b, g in graph.edges.get(n, []):
+            edges, step = graph.edges.get(n, []), graph.steps.get(n[1])
+            if _unmet(step, n) and not any(self.fails(step, a) for a in step.after):
+                edges = edges[1:]  # its trigger is always met
+            for b, g in edges:
                 if b in loop:
                     continue
                 known = n not in pressed and g in graph.guards
@@ -1222,10 +1230,26 @@ class _Trip:
         seen = {k: v for k, v in case.items() if k in has}
         return all(evaluate(c, seen, self.r.types, self.r.levels) is want for c, want in holds)
 
+    def _met(self, entry: Entry, case: Mapping[str, Any]) -> bool | None:
+        """Whether the triggers of `entry` are met in this case; None: it can't tell."""
+        each = [self._one(entry, a, case) for a in entry.after]
+        return False if False in each else None if None in each else True
+
+    def _one(self, entry: Entry, a: Trigger | AnyTrigger, case: Mapping[str, Any]) -> bool | None:
+        if not self.r.fails(entry, a):
+            return True
+        if isinstance(a, AnyTrigger):
+            each = [self._one(entry, x, case) for x in a.any]
+            if each.count(True) >= a.at_least:
+                return True
+            return False if each.count(False) > len(each) - a.at_least else None
+        ended = case.get(f"{after_key(a)}_result")
+        return None if ended is None or isinstance(a, StepRef) else ended == "completed"
+
     def found(self) -> bool:
         try:
             return self._found()
-        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
+        except (ValueError, OverflowError):  # a rule or a field it can't follow; a mistake shows
             return False
 
     def _found(self) -> bool:
@@ -1241,9 +1265,10 @@ class _Trip:
             murky |= r._changes(self.flow.stages)
         earlier, walked = [self.u.stage.key], {v.stage.key for v, _ in self.walks}
         for k in earlier:  # a sub-flow, or a stage that may be only partly done
-            earlier += [
-                a for x in self.own[k].after if (a := after_key(x)) in self.own and a not in earlier
-            ]
+            entry = self.own[k]
+            steps = [t for _, t in _step_triggers(entry, "")]  # what they wait for too (548)
+            keys = after_keys(a for e in (entry, *steps) for a in e.after)
+            earlier += [a for a in dict.fromkeys(keys) if a in self.own and a not in earlier]
         murky |= r._changes(self.own[k] for k in earlier if k not in walked)
         # what the route reads first, so that a wrong value is dropped before the way there
         needs = self._reads([h for hs in (self.holds, *self.shut) for h in hs])
@@ -1282,6 +1307,11 @@ class _Trip:
         (u, graph), cleanup = self.walks[i], i > 0 and self.walks[i][0] is self.walks[i - 1][0]
         result = f"{u.stage.key}_result"
         if node == ("begin",):
+            met = cleanup or self._met(u.stage, case)
+            if not met and u.stage.if_not_met not in ("start", "wait"):
+                if met is False and u.stage.if_not_met == "skip" and i + 1 < len(self.walks):
+                    yield i + 1, ("begin",), case | {result: "skipped"}, has | {result}, murky
+                return
             if u.stage.run_if is None or cleanup:
                 yield from self._enter(i, graph.first, case, has, murky)
                 return
@@ -1300,6 +1330,12 @@ class _Trip:
         edges = graph.edges.get(node, [])
         if step is not None and not isinstance(step, Task):
             edges = edges[:1]  # it did what it is for
+        if isinstance(step, Task) and node[0] == "in" and step.after:
+            met = self._met(step, case)
+            if not met and step.if_not_met not in ("start", "wait"):
+                edges = edges[:1] if met is False and step.if_not_met == "skip" else []
+            elif _unmet(step, node):
+                edges = edges[1:]
         if step is None and (items := graph.over.get(node[-1])) is not None:
             if items not in has or items in case and case[items] is None:
                 edges = edges[1:]  # no item to go through
@@ -1357,6 +1393,16 @@ class _Trip:
                     out = {f"{step.rule}__{o}": v for o, v in row.then.items()}
                     yield i, node, c | out, has | fills | set(out), murky
                     break
+
+
+def _unmet(step: Any, node: Node) -> TypeGuard[Task]:
+    """Whether the first edge from `node` is the way of a step whose trigger failed (issue 548)."""
+    return (
+        isinstance(step, Task)
+        and node[0] == "in"
+        and bool(step.after)
+        and (step.if_not_met == "skip" or isinstance(step.if_not_met, NotMetReject))
+    )
 
 
 def trigger_id(flow: str, stage: str, source: str, step: str, outcome: str | None) -> str:
