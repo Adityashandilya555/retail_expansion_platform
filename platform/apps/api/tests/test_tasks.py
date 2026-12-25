@@ -911,6 +911,40 @@ def test_a_hand_over_cancels_the_retry_and_keeps_its_answers_as_a_draft(
     assert done.json()["status"] == "committed" and _notes(code) == [("Dry",)]
 
 
+def test_a_completion_that_lands_after_the_hand_over_is_saved(
+    world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Greptile on #623: the request that timed out reaches the engine once the step is somebody
+    else's. The engine went on with its answers, so they are the case's."""
+    code = world.start("bd1", "audit", {"audit_store": "Whitefield"}).json()["code"]
+    task = world.task("bd1", "zm:audit_check", code)
+    late: list[tuple[str, dict]] = []
+
+    async def queued(self: OperatonClient, task_id: str, values: dict) -> None:
+        late.append((task_id, values))
+        raise OperatonError("complete", None, None)
+
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "complete", queued)
+        body = {"outcome": "pass", "values": {"audit_notes": "Fine"}}
+        assert world.submit("bd1", task["id"], "after-1", **body).status_code == 503
+    assert _hand_back(world, "bd1", task["id"]).status_code == 200
+    status = "select status from app.submissions where idempotency_key = 'after-1'"
+    asyncio.run(reconcile_all(older_than=0))
+    assert vault_sql("pilot", status) == [("failed",)] and _notes(code) == []  # not yet
+
+    async def lands() -> None:
+        async with Stack() as stack:
+            ctx = await stack.ctx("pilot")
+            await ctx.operaton.complete(*late[0])
+
+    asyncio.run(lands())
+    asyncio.run(reconcile_all(older_than=0))
+    assert vault_sql("pilot", status) == [("committed",)] and _notes(code) == [("Fine",)]
+    drafts = "select ended_at is null from app.step_drafts where operaton_task_id = %s"
+    assert vault_sql("pilot", drafts, task["id"]) == [(False,)]
+
+
 def test_a_late_submitter_never_cancels_the_new_holders_submission(
     world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
 ) -> None:

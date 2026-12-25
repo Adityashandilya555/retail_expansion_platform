@@ -9,6 +9,8 @@ the step on meanwhile decides what becomes of it:
   so nothing sends it later. Its answers go into the step's draft (`step_drafts`), never submitted,
   for the new holder to review; the decision isn't among them, as it is made by submitting. A
   hand-over that is put back leaves the submission as it was.
+- **It takes it later still**: a request that timed out here may be on its way for a while. The
+  engine completed the step with those answers, so they are saved after all (`landed`).
 
 Handing on, taking, submitting and retrying hold the case's one lock (`reassign.moving`), so each
 sees the step as the one before left it. The engine's own timers don't hold it: a retry compares the
@@ -167,3 +169,66 @@ async def cancel(conn: AsyncConnection, task_ids: Iterable[str], only: UUID | No
     for row in rows:
         await uniques.release(conn, row.id)
         await step_drafts.keep(conn, row)
+
+
+LANDS_WITHIN = "interval '1 day'"
+"""How long after a hand-over a cancelled submission's request is looked for: far longer than one
+can be on its way, as the worker may be down meanwhile."""
+
+
+async def landed(ctx: ClientContext, conn: AsyncConnection, case_id: UUID) -> None:
+    """Within `reassign.moving`: a submission cancelled as its step was handed on whose completion
+    the engine took after all is `completed` again, for the reconciler to save. Not when the step
+    has another live submission: that one completed it."""
+    rows = (
+        await conn.execute(
+            text(
+                f"select distinct on (operaton_task_id) id, operaton_task_id {_CANCELLED}"
+                " and s.case_id = :c order by operaton_task_id, s.created_at desc"
+            ),
+            {"c": case_id, "why": HANDED_ON},
+        )
+    ).all()
+    await conn.rollback()  # nothing stays open across the engine calls
+    for row in rows:
+        if await completed(ctx, row.operaton_task_id):
+            async with conn.begin():
+                await conn.execute(
+                    text(
+                        "update app.submissions set status = 'completed'"
+                        " where id = :id and status = 'failed'"
+                    ),
+                    {"id": row.id},
+                )
+
+
+_CANCELLED = (
+    "from app.submissions s where s.status = 'failed' and s.last_error = :why"
+    f" and s.updated_at > now() - {LANDS_WITHIN} and not exists (select 1 from app.submissions o"
+    " where o.operaton_task_id = s.operaton_task_id"
+    " and o.status in ('pending', 'completed', 'committed'))"
+)
+
+
+async def catch_up(ctx: ClientContext, case_id: UUID) -> None:
+    """`landed`, for a step about to be submitted: the case's other values come first. Takes the
+    lock only if there is something to look at."""
+    async with ctx.db.connect() as conn:
+        found = await cancelled_cases(conn, case_id)
+    if found:
+        async with reassign.moving(ctx, case_id) as held:
+            await landed(ctx, held, case_id)
+
+
+async def cancelled_cases(conn: AsyncConnection, only: UUID | None = None) -> list[UUID]:
+    """The cases `landed` has something to look at in (`only`: whether that one is), not one being
+    deleted."""
+    found = await conn.execute(
+        text(
+            f"select distinct s.case_id {_CANCELLED} and not exists (select 1 from app.cases c"
+            " where c.id = s.case_id and c.deleting_at is not null)"
+            " and (cast(:only as uuid) is null or s.case_id = cast(:only as uuid))"
+        ),
+        {"why": HANDED_ON, "only": only},
+    )
+    return list(found.scalars())

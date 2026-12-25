@@ -2325,6 +2325,7 @@ async def submit(
     from zm_api import handovers, missing_details, reassign, rework, step_drafts
 
     await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow)  # #424
+    await handovers.catch_up(ctx, view.case.id)  # issue 506: its values come before these
     await refuse_if_unsaved(ctx, view.case.id, task_id)  # issue 446
     key = view.form_key
     await rework.refuse_if_paused(ctx, view.case, view.release.workflow, key)
@@ -2941,7 +2942,24 @@ async def reconcile(
 ) -> Counter[str]:
     """Finish submissions stuck in `pending`/`completed` for more than `older_than` seconds.
     Each is handled under an advisory lock, so overlapping runs skip it."""
+    from zm_api import handovers, reassign  # they read this module
+
     counts: Counter[str] = Counter()
+    async with ctx.db.connect() as conn:
+        handed = await handovers.cancelled_cases(conn)
+    for case_id in handed:  # issue 506: one the engine took after its step was handed on
+        try:
+            async with reassign.moving(ctx, case_id) as held:
+                await handovers.landed(ctx, held, case_id)
+        except reassign.Busy:
+            continue
+        except Exception:
+            _log.exception(
+                "looking for late completions of case %s failed",
+                case_id,
+                extra={"client": ctx.client.slug},
+            )
+            counts["error"] += 1
     async with ctx.db.connect() as conn:
         ids = (
             (
