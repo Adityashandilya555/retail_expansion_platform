@@ -1903,7 +1903,8 @@ class _Compiler:
             why = [f"!({self.due[tid]})"] if tid in self.due else []
             c = " || ".join([*why, *([self.cond(t.skip_if)] if t.skip_if is not None else [])])
             p.node(tid + "_skip", "xor", "Skip?")
-            self.ask(p, tid + "_skip", (tid, 0), t.name, t.skip_if)
+            due = f"({self.due[tid]}) && " if tid in self.due else ""  # else it is skipped
+            self.ask(p, tid + "_skip", (tid, 0), t.name, t.skip_if, due)
             p.flow(tid + "_skip", tid, f"${{!({c})}}")
             p.flow(tid + "_skip", nxt, f"${{{c}}}", "Skip")
         perf = t.performer
