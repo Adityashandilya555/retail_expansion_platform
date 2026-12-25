@@ -15,6 +15,7 @@ import pytest
 
 from zm_api import migration, publish, tasks, versioning
 from zm_api.errors import UnprocessableContent
+from zm_api.operaton import Json
 from zm_api.releases import ReleaseRow
 
 from .test_draft import live
@@ -599,6 +600,22 @@ def test_a_move_that_drops_or_adds_a_done_stages_cleanup_says_so() -> None:
     found = assess(DoneOperaton(set()), release(2, new), old_doc=old)
     assert [n for n in found.notes if "cleanup" in n] == []
     assert migration.cleanup_changes(old["flows"][0], old["flows"][0]) == {}
+    # issue 525: one that names what it undoes comes with what the case did already
+    step = second["tasks"][0]["id"]
+    new["flows"][0]["stages"][1]["cleanup"][0]["undoes"] = step
+    found = assess(DoneOperaton({first["key"], second["key"]}), release(2, new), old_doc=old)
+    assert [n for n in found.notes if "cleanup" in n] == [
+        f"{first['name']} is done: its cleanup won't run if the case closes"
+    ]
+    # and is registered already where the new release's runs whole
+    old["flows"][0]["stages"][1]["cleanup"] = new["flows"][0]["stages"][1]["cleanup"]
+    first.pop("cleanup")
+    new["flows"][0]["stages"][1]["cleanup"] = [{"id": "undo", "name": "Undo", "performer": who}]
+    found = assess(DoneOperaton(set()), release(2, new), old_doc=old)
+    assert [n for n in found.notes if "cleanup" in n] == [
+        f"{second['name']} isn't done: its cleanup will run if the case closes before it is,"
+        " and twice after"
+    ]
 
 
 def test_a_closing_case_isnt_moved() -> None:
@@ -720,6 +737,255 @@ def test_a_milestone_needs_its_chain_to_have_approved(approval: str, earned: boo
     chain = [DONE, {"activityId": "sign_loi__appr_1", "endTime": "t", "canceled": False}]
     found = asyncio.run(migration.passed(History(chain, "signed", approval), "T-1", "k", [MS]))  # type: ignore[arg-type]
     assert found == ({"zm_ok_sign_loi__signed": "true"} if earned else {})
+
+
+BUTTONS = [{"id": "paid", "label": "Paid"}, {"id": "no", "label": "No", "to": "@close"}]
+BIG = {"field": "rent", "op": "gt", "value": 100}
+
+
+@pytest.mark.parametrize(
+    ("step", "said", "earned"),
+    [
+        ({}, {}, True),
+        ({"outcomes": BUTTONS}, {"outcome": "paid"}, True),
+        ({"outcomes": BUTTONS}, {"outcome": "no"}, False),
+        ({"outcomes": BUTTONS[1:]}, {"outcome": "no"}, False),  # its one button, no gateway
+        # a route decides before the button's own way does (issue 496), or before a plain step's
+        ({"route": [{"when": BIG, "to": "x"}]}, {"rent": 200}, False),
+        ({"route": [{"when": BIG, "to": "x"}]}, {"rent": 50}, True),
+        ({"route": [{"when": BIG, "to": "x"}]}, {}, True),
+        (
+            {"outcomes": BUTTONS, "route": [{"when": BIG, "to": "x", "outcome": "paid"}]},
+            {"outcome": "paid", "rent": 200},
+            False,
+        ),
+        (
+            {"outcomes": BUTTONS, "route": [{"when": BIG, "to": "x", "outcome": "no"}]},
+            {"outcome": "paid", "rent": 200},
+            True,
+        ),
+        # a list's count and total, under the names the engine holds them in
+        (
+            {"route": [{"when": {"count": "shops", "op": "gt", "value": 2}, "to": "x"}]},
+            {"shops_count": 3},
+            False,
+        ),
+        (
+            {"route": [{"when": {"all": [{"sum": "shops", "op": "gt", "value": 9}]}, "to": "x"}]},
+            {"shops_sum": 5},
+            True,
+        ),
+    ],
+)
+def test_a_step_that_jumped_elsewhere_has_nothing_to_undo(
+    step: dict[str, Any], said: dict[str, Any], earned: bool
+) -> None:
+    """Issue 525: a compiled mark sits on the step's normal way on, so a moved case gets one only
+    if its button or route led there."""
+    held = {("sign_loi_outcome" if k == "outcome" else k): v for k, v in said.items()}
+    assert was_done(step, [ran("sign_loi", 1, 2)], [(2, k, v) for k, v in held.items()]) is earned
+
+
+def clock(minute: int) -> str:
+    return f"2026-10-26T10:{minute:02}:00.000+0000"
+
+
+def ran(key: str, start: int, end: int | None, scope: str = "lg", **more: Any) -> dict[str, Any]:
+    return {
+        "activityId": key,
+        "startTime": clock(start),
+        "endTime": clock(end) if end is not None else None,
+        "canceled": False,
+        "parentActivityInstanceId": scope,
+        **more,
+    }
+
+
+def was_done(
+    step: dict[str, Any],
+    acts: list[dict[str, Any]],
+    updates: list[tuple[int, str, Any]] = [],  # noqa: B006
+    bodies: list[dict[str, Any]] = [],  # noqa: B006
+    root: str = "main",
+) -> bool:
+    old = {
+        "fields": {"rent": {"type": "currency"}, "shops": {"type": "line_items"}},
+        "org": {"departments": []},
+        "flows": [
+            {"key": "f", "stages": [{"key": "legal", "tasks": [{"id": "sign_loi", **step}]}]}
+        ],
+    }
+
+    class Run:
+        async def history_instances(self, code):  # noqa: ANN001, ANN201
+            key = "zm_c__f__legal"
+            return [{"id": "lg", "processDefinitionKey": key, "rootProcessInstanceId": root}]
+
+        async def history_activities(self, instance_id, kind):  # noqa: ANN001, ANN201
+            return {"userTask": acts, "multiInstanceBody": bodies}[kind]
+
+        async def history_detail(self, instance_id):  # noqa: ANN001, ANN201
+            return [{"time": clock(m), "variableName": k, "value": v} for m, k, v in updates]
+
+    want = {("legal", "sign_loi")}
+    found = asyncio.run(
+        migration.ever_done(Run(), "T-1", "zm_c__f", "main", want, old)  # type: ignore[arg-type]
+    )
+    return found == want
+
+
+SAID, CHAIN = "sign_loi_outcome", "sign_loi__appr_1"
+TWICE = [ran("sign_loi", 1, 2), ran("sign_loi", 5, 6)]
+
+
+@pytest.mark.parametrize(
+    ("acts", "updates", "earned"),
+    [
+        # the gap: done, sent back, then left by a button that leads elsewhere
+        (TWICE, [(2, SAID, "paid"), (6, SAID, "no")], True),
+        (TWICE, [(2, SAID, "no"), (6, SAID, "paid")], True),
+        (TWICE, [(2, SAID, "no"), (6, SAID, "no")], False),
+        # done, sent back, and open again as the case moves, or taken away there
+        ([ran("sign_loi", 1, 2), ran("sign_loi", 5, None)], [(2, SAID, "paid")], True),
+        ([ran("sign_loi", 1, 2), ran("sign_loi", 5, 6, canceled=True)], [(2, SAID, "paid")], True),
+        ([ran("sign_loi", 1, 2, canceled=True)], [(2, SAID, "paid")], False),
+        ([ran("sign_loi", 1, None)], [], False),
+    ],
+)
+def test_a_step_done_once_is_undone_whatever_came_after(
+    acts: list[dict[str, Any]], updates: list[tuple[int, str, Any]], earned: bool
+) -> None:
+    assert was_done({"outcomes": BUTTONS}, acts, updates) is earned
+    assert was_done({"outcomes": BUTTONS}, acts, updates, root="before a reopen") is False
+
+
+def test_a_route_is_read_by_the_values_of_each_time() -> None:
+    step = {"route": [{"when": BIG, "to": "x"}]}
+    assert was_done(step, TWICE, [(1, "rent", 50), (6, "rent", 200)])
+    assert was_done(step, TWICE[:1], [(1, "rent", 200), (4, "rent", 50)]) is False
+
+
+@pytest.mark.parametrize(
+    ("acts", "answers", "earned"),
+    [
+        ([ran(CHAIN, 2, 3)], [(3, "approve")], True),
+        ([ran(CHAIN, 2, 3)], [(3, "send_back")], False),  # its approver never passed it
+        ([ran(CHAIN, 2, None)], [], False),
+        # passed, sent back by a later step, and not passed again
+        ([ran(CHAIN, 2, 3), ran(CHAIN, 6, 7)], [(3, "approve"), (7, "reject")], True),
+        ([ran(CHAIN, 2, 3), ran(CHAIN, 6, None)], [(3, "approve")], True),
+        ([ran(CHAIN, 2, 3), ran(CHAIN, 6, 7)], [(3, "send_back"), (7, "approve")], True),
+    ],
+)
+def test_a_step_with_approvals_is_done_once_they_all_passed(
+    acts: list[dict[str, Any]], answers: list[tuple[int, str]], earned: bool
+) -> None:
+    done = TWICE if len(acts) > 1 else TWICE[:1]
+    updates = [(m, f"{CHAIN}_outcome", said) for m, said in answers]
+    assert was_done({}, [*done, *acts], updates) is earned
+
+
+@pytest.mark.parametrize("cut", [False, True])
+def test_one_of_several_approvers_is_enough_only_if_the_step_ended(cut: bool) -> None:
+    """Issue 218: the engine cancels who is left once enough approved; so does a repair before."""
+    acts = [ran("sign_loi", 1, 2), ran(CHAIN, 2, 3, "b"), ran(CHAIN, 2, 4, "b", canceled=True)]
+    body = {"id": "b", "parentActivityInstanceId": "lg", "canceled": cut}
+    assert was_done({}, acts, [(3, f"{CHAIN}_outcome", "approve")], [body]) is not cut
+
+
+def test_any_item_of_a_for_each_is_enough() -> None:
+    """Each item's approval is its own: the second's no takes nothing from the first."""
+    acts = [ran("sign_loi", 1, 2, "i1"), ran("sign_loi", 1, 3, "i2")]
+    acts += [ran(CHAIN, 2, 5, "i1"), ran(CHAIN, 3, 6, "i2")]
+    said = f"{CHAIN}_outcome"
+    assert was_done({}, acts, [(5, said, "approve"), (6, said, "reject")])
+    assert was_done({}, acts, [(5, said, "reject"), (6, said, "reject")]) is False
+
+
+class Entered:
+    """A case in Legal: `said` the updates of `m_bd` on its main instance, `calls` its stage runs,
+    `visits` what its BD run did, and `sets` and `starts` what the move told the engine."""
+
+    def __init__(self, said: list[tuple[int, str]], calls: list[Json], visits: list[Json]) -> None:
+        self.said, self.calls, self.visits = said, calls, visits
+        self.sets: dict[str, Any] = {}
+        self.starts: list[str] = []
+        self.again: str | None = None
+
+    async def history_instances(self, code: str) -> list[Json]:
+        main = {"id": "main", "processDefinitionKey": "zm_c__f", "rootProcessInstanceId": "main"}
+        bd = {"id": "bd", "processDefinitionKey": "zm_c__f__bd", "rootProcessInstanceId": "main"}
+        return [main | {"restartedProcessInstanceId": self.again}, *([bd] if self.visits else [])]
+
+    async def history_activities(self, instance: str, kind: str = "callActivity") -> list[Json]:
+        if instance == "bd":
+            return self.visits if kind == "userTask" else []
+        # no side step (issue 507) ran in it, so it has no user tasks
+        none: dict[str, list[Json]] = {"userTask": [], "multiInstanceBody": []}
+        starts = [{"activityId": x} for x in self.starts]
+        return (none | {"callActivity": self.calls, "task": starts})[kind]
+
+    async def history_detail(self, instance: str) -> list[Json]:
+        if instance == "main":  # the engine can't be asked for one variable's
+            other = {"time": clock(0), "variableName": "stage", "value": "Legal"}
+            said = [{"time": clock(m), "variableName": "m_bd", "value": v} for m, v in self.said]
+            return [other, *said]
+        return [{"time": clock(9), "variableName": "visit_outcome", "value": "no"}]
+
+    async def set_variables(self, instance: str, values: dict[str, Any]) -> None:
+        self.sets |= values
+
+    async def modify(self, instance: str, starts: list[Json], note: str) -> None:
+        self.starts += [x["activityId"] for x in starts]
+
+
+MARKS = {"zm_did_visit": "true", "zm_did__bd": "true"}
+AGAIN = [ran("call_bd", 8, 10)]
+
+
+@pytest.mark.parametrize(
+    ("said", "calls", "visits", "marks"),
+    [
+        # an import, or a move from another flow, came in with BD done
+        ([(1, "done")], [ran("call_legal", 1, None)], [], MARKS),
+        ([(1, "skipped")], [], [], {}),
+        ([], [], [], {}),  # not reached
+        # BD ran here, and its visit went elsewhere: only the stage is done
+        ([(8, "in progress"), (10, "done")], AGAIN, [ran("visit", 8, 9)], {"zm_did__bd": "true"}),
+        # one that started and ended in the same moment ran here too
+        ([(8, "done"), (8, "in progress")], [ran("call_bd", 8, 8)], [], {"zm_did__bd": "true"}),
+        # came in as done, and a repair ran it again: what was done before stays done
+        ([(1, "done"), (8, "in progress")], [ran("call_bd", 8, None)], [ran("visit", 8, 9)], MARKS),
+    ],
+)
+def test_a_stage_the_case_came_in_with_as_done_can_be_undone_after_a_move(
+    said: list[tuple[int, str]], calls: list[Json], visits: list[Json], marks: dict[str, str]
+) -> None:
+    """Issue 525: its history is only the mark it started with."""
+
+    def release(**clean: str) -> Any:
+        undo = [{"id": "refund", **clean}, {"id": "tell"}]
+        bd = {"key": "bd", "tasks": [{"id": "visit", "outcomes": BUTTONS}], "cleanup": undo}
+        stages = [bd, {"key": "legal", "after": ["bd"], "tasks": []}]
+        doc = {"schema_version": 9, "org": {}, "fields": {}, "flows": [{"key": "f"}]}
+        doc["flows"][0]["stages"] = stages  # type: ignore[index]
+        return SimpleNamespace(workflow=doc, process_keys={"f": "zm_c__f"}, version=2)
+
+    async def move(engine: Entered) -> list[str]:
+        old, new = release(), release(undoes="visit")
+        return await migration.keep_undoable(engine, old, new, "f", "T-1", "main")  # type: ignore[arg-type]
+
+    engine = Entered(said, calls, visits)
+    asyncio.run(move(engine))
+    assert engine.sets == marks
+    before = engine.sets.copy(), engine.starts.copy()
+    asyncio.run(move(engine))  # a retried pass
+    assert (engine.sets, engine.starts) == before
+    # reopened after it closed: its marks are the closed run's, whose clean-up undid the work
+    closed = Entered(said, [c for c in calls if not c["endTime"]], [])
+    closed.again = "closed"
+    asyncio.run(move(closed))
+    assert closed.sets == {}
 
 
 # --- issue 546: what a stage does when its trigger failed -------------------------------------

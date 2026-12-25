@@ -624,6 +624,40 @@ def test_flows_sharing_a_code_pattern_get_unique_codes() -> None:
     assert preview.get_case(view, later.code).row.flow == "second"
 
 
+def test_a_mock_case_shows_only_its_own_flows_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Greptile and Codex on #613: a mock case has a value for every field of the draft. One that
+    only another flow, or a broadcast nobody answered, asks for isn't an answer of this one, on
+    its page or on a list that names it."""
+    draft = matrix_retail()
+    for key in ("theirs", "told"):
+        draft["fields"][key] = {"type": "text", "label": key}
+        rows = [[{"field": key}]]
+        draft["forms"][key] = {"sections": [{"key": "s", "title": "S", "rows": rows}]}
+    built = preview.build("pilot-local", draft)
+    first = built.workflow["flows"][0]
+    other = {**copy.deepcopy(first), "key": "second", "start": {**first["start"], "form": "theirs"}}
+    told = {"key": "news", "label": "News", "step": {"id": "told", "name": "Told", "form": "told"}}
+    first = {**first, "broadcasts": [told]}
+
+    def form(key: str) -> dict:
+        layout = [{"key": "s", "title": "S", "rows": [[{"field": key}]]}]
+        return {"schema": {"type": "object", "properties": {key: {}}}, "layout": layout}
+
+    release = replace(
+        built,
+        workflow={**built.workflow, "flows": [first, other]},
+        forms={**built.forms, "start:second": form("theirs"), "told": form("told")},
+    )
+    view = preview.view_of("pilot-local", release, BD_L1, DAY)
+    assert {"theirs", "told"} <= view.data.cases[0].values.keys()
+    monkeypatch.setattr(preview.cases, "page_fields", lambda *_: ["told"])
+    for row in preview.list_cases(view, first["key"], None):
+        assert "told" not in row.fields
+        found = preview.get_case(view, row.code)
+        shown = {f["key"] for s in found.sections for f in s.fields}
+        assert shown and not shown & {"theirs", "told"}
+
+
 def test_a_preview_role_sees_the_cases_its_scope_admits() -> None:
     """#56 in preview, with the template's Legal scopes: L1 (`own`) the cases it started, worked
     on or can act on, L2 (`department`) adds every one that reached Legal, BD (no scope) all."""

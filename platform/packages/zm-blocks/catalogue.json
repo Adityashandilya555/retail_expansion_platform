@@ -150,7 +150,7 @@
       "1": {
         "name": "case_fields",
         "version": 1,
-        "description": "A case's start-form values, read-only, by section, as the user's level may see them. `sections` keeps only those section keys.",
+        "description": "A case's values, read-only, as the user's level may see them: the start form's by section, then what each step filled in. Whoever `correct_by` lets correct a value does it here. `sections` keeps only those section keys (`_steps`: the steps' values, `_other`: those the forms above don't place). A value on no form at all, e.g. what a connector wrote, shows only to client admins, or to everyone who opens the case page once `sections` names `_other`.",
         "regions": [
           "overview"
         ],
@@ -164,7 +164,8 @@
                 "type": "string",
                 "x-zm-holds": "start_section",
                 "x-zm-or": [
-                  "_other"
+                  "_other",
+                  "_steps"
                 ]
               }
             }
@@ -823,7 +824,7 @@
       "2": {
         "name": "kpi_strip",
         "version": 2,
-        "description": "2 to 4 count tiles over a flow's cases (`flow`, else the release's first, as case_table; within the `stages` of the page's case_table for that flow), e.g. on a department page:`open_cases`, `in_stage` (needs `stage`), `awaiting_me` (cases with a task for the user), `overdue` (longer in an open stage than its `sla_days`), `done` (completed cases) and `kpi` (one of the client's KPIs, named by `kpi`, with its change against the period before when the KPI compares). `stage` narrows a tile to cases in that stage, or for `done` to cases past it; `label` replaces the default label. Picking a tile filters the page's case table to the cases it counts (kept in the URL); picking it again clears it; a `kpi` tile filters nothing. `view: cards` draws each tile as a card with an icon, a compact figure (₹1.2Cr) and, for a `kpi` tile, its change and a sparkline when the KPI has them: for a page that presents figures; cards filter nothing. The default, `tiles`, is for a page with a case table.",
+        "description": "2 to 4 count tiles over a flow's cases (`flow`, else the release's first, as case_table; within the `stages` of the page's case_table for that flow), e.g. on a department page:`open_cases`, `in_stage` (needs `stage`), `awaiting_me` (cases with a task for the user), `overdue` (longer in an open stage than its `sla_days`), `done` (completed cases) and `kpi` (one of the client's KPIs, named by `kpi`, with its change against the period before when the KPI compares). `stage` narrows a tile to cases in that stage, or for `done` to cases past it; `label` replaces the default label. Picking a tile filters the page's case table to the cases it counts (kept in the URL); picking it again clears it; a `kpi` tile does the same with the cases it counts in its period, except one in days. `view: cards` draws each tile as a card with an icon, a compact figure (₹1.2Cr) and, for a `kpi` tile, its change and a sparkline when the KPI has them: for a page that presents figures; cards filter nothing. The default, `tiles`, is for a page with a case table.",
         "regions": [
           "hero",
           "main"

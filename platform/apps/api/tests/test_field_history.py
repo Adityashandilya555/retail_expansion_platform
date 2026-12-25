@@ -238,7 +238,8 @@ def world(monkeypatch: pytest.MonkeyPatch, *, found: bool = True, admits: bool =
     case = SimpleNamespace(
         id=CASE_ID, code="MX-1", flow="launch", release_version=1, process_instance_id="pi-main"
     )
-    release = SimpleNamespace(workflow=WORKFLOW, forms={})
+    form = {"schema": {"properties": {"rent": {}, "secret": {}}}, "layout": []}
+    release = SimpleNamespace(workflow=WORKFLOW, forms={"bd_fill": form})
     tables = {
         "releases": [release],
         "case_values": [
@@ -271,7 +272,7 @@ def world(monkeypatch: pytest.MonkeyPatch, *, found: bool = True, admits: bool =
         return []
 
     async def person(conn: object, uid: object) -> SimpleNamespace:
-        return SimpleNamespace(levels={"bd": 1})
+        return SimpleNamespace(levels={"bd": 1}, roles=frozenset())
 
     async def by_code(conn: object, codes: list[str]) -> dict:
         return {"MX-1": case} if found else {}
@@ -434,3 +435,57 @@ def test_filled_in_missing_details_credit_who_filled_them(monkeypatch: pytest.Mo
     found = asyncio.run(field_history.history(ctx, BD, "MX-1", "rent"))
     filled = next(e for e in found if e.new == 9)
     assert (filled.source, filled.by, filled.step) == ("submission", SUP, "bd_review")
+
+
+def _loose(
+    monkeypatch: pytest.MonkeyPatch, *, admin: bool = False, blocks: list | None = None
+) -> SimpleNamespace:
+    """The world, with `rent` on no form of its release and the case page drawing `blocks`."""
+    ctx = world(monkeypatch)
+    page = {"key": "c", "layout": "case", "flow": "launch", "regions": {"overview": blocks or []}}
+    active = SimpleNamespace(workflow=WORKFLOW, ui={"pages": [page]})
+
+    class Admin(_Rows):
+        def scalar_one_or_none(self) -> bool:
+            return admin
+
+    async def active_release(conn: object) -> SimpleNamespace:
+        return active
+
+    execute = ctx.db.conn.execute
+
+    async def answered(statement: object, params: object = None) -> _Rows:
+        if "is_client_admin" in str(statement):
+            return Admin()
+        return await execute(statement, params)
+
+    ctx.db.conn.execute = answered
+    ctx.db.conn.tables["releases"] = [SimpleNamespace(workflow=WORKFLOW, forms={})]
+    monkeypatch.setattr(field_history.releases, "active_release", active_release)
+    return ctx
+
+
+NAMING = {"block": "case_fields", "props": {"sections": ["_other"]}}
+HEADER = {"block": "case_header", "props": {"fields": ["rent"]}}
+
+
+@pytest.mark.parametrize(
+    ("admin", "blocks", "seen"),
+    [
+        (False, [{"block": "case_fields"}], False),
+        (True, [{"block": "case_fields"}], True),
+        (False, [NAMING], True),
+        (False, [HEADER], True),  # the page itself shows it to everyone
+    ],
+)
+def test_the_history_of_a_value_on_no_form_follows_the_case_page(
+    monkeypatch: pytest.MonkeyPatch, admin: bool, blocks: list, seen: bool
+) -> None:
+    ctx = _loose(monkeypatch, admin=admin, blocks=blocks)
+    found = asyncio.run(field_history.history(ctx, BD, "MX-1", None))
+    assert {e.field for e in found} == ({"rent"} if seen else set())
+    if seen:
+        assert asyncio.run(field_history.history(ctx, BD, "MX-1", "rent"))
+    else:
+        with pytest.raises(Forbidden):
+            asyncio.run(field_history.history(ctx, BD, "MX-1", "rent"))

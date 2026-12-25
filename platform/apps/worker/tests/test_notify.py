@@ -469,6 +469,26 @@ def test_the_same_target_added_first_and_handed_the_step_later() -> None:
     assert raised == [None, "handover"]
 
 
+def test_a_step_handed_over_by_hand_tells_everyone_it_went_to() -> None:
+    """Issue 506: a level and those above it, each of its groups; never who handed it over."""
+    asked: list[Any] = []
+
+    async def recipients_for(ctx: Any, target: Any) -> list[tuple[str, str]]:
+        asked.append(target)
+        return [(f"u-{target['level']}", "x@y.z")]
+
+    event = {
+        "kind": "escalated",
+        "task_id": "t1",
+        "payload": {"groups": ["legal__L2", "legal__L3"], "label": "Legal L2", "reason": "x"},
+    }
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(notify.reminders, "recipients_for", recipients_for)
+        found = asyncio.run(notify._performer(SimpleNamespace(), event))  # type: ignore[arg-type]
+    assert [uid for uid, _ in found] == ["u-2", "u-3"]
+    assert asked == [{"department": "legal", "level": n} for n in (2, 3)]
+
+
 def test_a_rehearsal_suppresses_mail_and_keeps_in_app() -> None:
     """#361: a rehearsal's people have made-up addresses; the mail is settled, never sent."""
     both = [

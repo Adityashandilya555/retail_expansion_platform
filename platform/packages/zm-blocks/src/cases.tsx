@@ -281,11 +281,14 @@ export const inTableScope = (c: CaseRow, stages: readonly string[] | undefined):
 
 /** The `stages` of the page's case_table over `flow` (the table a picked tile filters), so a tile
  * counts exactly the rows the table shows once picked. */
-export function tableStages(page: UiPage, ui: AppUi, flow: Flow): string[] | undefined {
+export const tableStages = (page: UiPage, ui: AppUi, flow: Flow): string[] | undefined => tableOf(page, ui, flow.key)?.stages;
+
+/** The props of the page's (first) case_table over the flow, or undefined without one. */
+export function tableOf(page: UiPage, ui: AppUi, flowKey: string): { stages?: string[] } | undefined {
   for (const placed of Object.values(page.regions ?? {})) {
     for (const ref of placed) {
       const props = (ref.props ?? {}) as { flow?: string; stages?: string[] };
-      if (ref.block === "case_table" && flowOf(ui, props.flow)?.key === flow.key) return props.stages;
+      if (ref.block === "case_table" && flowOf(ui, props.flow)?.key === flowKey) return props;
     }
   }
   return undefined;
@@ -296,7 +299,7 @@ export const TILE_KINDS = ["open_cases", "in_stage", "awaiting_me", "overdue", "
 export type Tile = { kind: (typeof TILE_KINDS)[number]; stage?: string; label?: string };
 
 /** A kpi_strip tile showing one of the release's KPIs (S3-41): computed by the API, never in the
- * browser, so it filters nothing. */
+ * browser; picked, the table asks the API which cases it counts (issue 458). */
 export type KpiTile = { kind: "kpi"; kpi: string; label?: string };
 export type KpiValue = components["schemas"]["KpiValue"];
 
@@ -304,14 +307,15 @@ export type KpiValue = components["schemas"]["KpiValue"];
 export type KpiView = KpiValue["scope"];
 
 /** `GET /app/kpis` for these keys (the user's visible ones of them), one request per strip; `view`
- * when the user picked one (the client's `kpi_scope` is `switchable`), else the client's default. */
-export function useKpis(keys: readonly string[], view?: KpiView) {
+ * when the user picked one (the client's `kpi_scope` is `switchable`), else the client's default;
+ * `cases`: with the cases each counts. */
+export function useKpis(keys: readonly string[], view?: KpiView, cases = false) {
   const api = useBlocksApi();
   return useQuery({
     enabled: keys.length > 0,
-    queryKey: ["app", "kpis", keys.join(","), view ?? null],
+    queryKey: ["app", "kpis", keys.join(","), view ?? null, cases],
     queryFn: async () => {
-      const query = { keys: keys.join(","), ...(view && { scope: view }) };
+      const query = { keys: keys.join(","), ...(view && { scope: view }), ...(cases && { cases }) };
       const { data, response } = await api.GET("/app/kpis", { params: { query } });
       if (!data) throw new Error(`GET /app/kpis answered ${response.status}`);
       return data;
@@ -338,6 +342,14 @@ export function tileOf(key: string | null): Tile | null {
   const [name, stage] = (key ?? "").split(".");
   const kind = TILE_KINDS.find((k) => k === name);
   return kind ? { kind, stage } : null;
+}
+
+/** A picked `kpi` tile in the URL: `?kpi=kpi.<key>`, with `.<view>` when the user picked one. */
+export const kpiTileKey = (key: string, view?: KpiView) => `kpi.${key}${view ? `.${view}` : ""}`;
+export function kpiTileOf(key: string | null): { kpi: string; view?: KpiView } | null {
+  const [kind, kpi, asked] = (key ?? "").split(".");
+  if (kind !== "kpi" || !kpi) return null;
+  return { kpi, view: (["mine", "department", "client"] as const).find((v) => v === asked) };
 }
 
 /** Whether a tile (or a case_table tab) counts the case; case_table shows exactly these cases while

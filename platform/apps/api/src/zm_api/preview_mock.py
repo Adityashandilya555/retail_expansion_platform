@@ -30,10 +30,10 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from zm_api import cases, kpis, notifications, tasks
+from zm_api import approvals, cases, kpis, notifications, tasks
 from zm_compiler.forms import percent_checks
 from zm_schema import approvals as policy
-from zm_schema import group_id, picks, role_group
+from zm_schema import formula, group_id, picks, role_group
 from zm_schema.blocks import stage_steps, tasks_in
 from zm_schema.groups import level_groups, region_group
 from zm_schema.models import RuleTable, after_keys
@@ -383,6 +383,11 @@ class MockCase:
     """Who started it, submitted in it or holds a step of it: an `own` scope's cases."""
     statuses: list[MockStatus] = field(default_factory=list)
 
+    @property
+    def status_key(self) -> str | None:
+        """Its business status (#231), where something in the case set one."""
+        return next((s.key for s in reversed(self.statuses) if s.department is None), None)
+
 
 @dataclass(frozen=True)
 class Dataset:
@@ -684,31 +689,75 @@ def _activity(
     return sorted(events, key=lambda e: e.at), open_steps
 
 
+def _ending(workflow: Mapping[str, Any], step: Mapping[str, Any]) -> str | None:
+    """The outcome of `step` that ends the case, if it has one."""
+    if found := approvals.step_of(workflow, step["id"]):
+        ends = found.approval.get("on_reject", "reject_case") in ("reject_case", "close_case")
+        return "reject" if ends and found.approval.get("allow_reject", True) else None
+    ends_at = ("@close", "@reject")
+    return next((o["id"] for o in step.get("outcomes") or [] if o.get("to") in ends_at), None)
+
+
 def _statuses(
-    workflow: Mapping[str, Any], flow: Mapping[str, Any], events: list[cases.Event]
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    stages: list[Mapping[str, Any]],
+    plan: _Plan,
+    events: list[cases.Event],
 ) -> list[MockStatus]:
-    """The statuses the case's activity set, by the live rule (issue 465): a step takes its first
-    outcome, an approval approves."""
+    """The statuses its stages' starts and ends and its submitted steps set, by the live rule
+    (`notifications.effects`, the worker's stage edges, and issue 465 for whose each is).
+    shortcut: a mock step has no outcome, so each is taken to have gone on (an approval approved,
+    the first button that goes on to a later step); in the stage a case closed in, the last one
+    that can end the case did, and those after it never came. Watch and cleanup steps set none."""
+    submitted = {e.task: e.at for e in events if e.kind == "submitted"}
+    sets: list[tuple[datetime, str | None, str | None]] = []
+    for s in stages:
+        k = s["key"]
+        if k not in plan.start:
+            continue
+        edges, own = s.get("sets_status") or {}, s.get("department")
+        at = plan.at(plan.start[k])
+        sets.append((at, own, edges.get("start")))
+        steps = [
+            step for t in tasks_in(s.get("tasks")) for step in (t, *_approval_steps(workflow, t))
+        ]
+        ids = [step["id"] for step in steps]
+        chosen = [
+            next(
+                (
+                    o["id"]
+                    for o in step.get("outcomes") or []
+                    if (o.get("to") or "@end") in ("@end", *ids[i + 1 :])
+                ),
+                "approve",
+            )
+            for i, step in enumerate(steps)
+        ]
+        if k == plan.closed:
+            able = [(i, end) for i, step in enumerate(steps) if (end := _ending(workflow, step))]
+            if able:
+                i, end = able[-1]
+                chosen = [*chosen[:i], end]
+        for step, outcome in zip(steps, chosen, strict=False):
+            if step["id"] not in submitted:
+                continue
+            at = max(at, submitted[step["id"]])  # a stage's steps follow each other
+            does = notifications.effects(workflow, flow["key"], step["id"], outcome)
+            whose = notifications.department_of(workflow, flow["key"], step["id"])
+            sets.append((at, whose, does.status))
+        if k in plan.end and k != plan.closed:
+            sets.append((plan.at(plan.end[k]), own, edges.get("end")))
     out: list[MockStatus] = []
     main: str | None = None
-    stages = {s["key"]: s for s in flow["stages"]}
-    first = {t["id"]: (t.get("outcomes") or [{}])[0].get("id") for t in tasks._flow_tasks(flow)}
-    for e in events:
-        if e.kind == "submitted" and e.task:
-            outcome = "approve" if "__appr_" in e.task else first.get(e.task)
-            key = notifications.effects(workflow, flow["key"], e.task, outcome).status
-            whose = notifications.department_of(workflow, flow["key"], e.task)
-        else:
-            stage = stages.get(e.stage or "") or {}
-            edge = {"stage_started": "start", "stage_done": "end"}.get(e.kind, "")
-            key, whose = (stage.get("sets_status") or {}).get(edge), stage.get("department")
+    for at, whose, key in sorted(sets, key=lambda x: x[0]):
         label = notifications.status_label(workflow, flow["key"], key) if key else None
         if key is None or label is None:
             continue
         if main not in (notifications.outranked_by(workflow, flow["key"], key) or ()):
             main = key
-            out.append(MockStatus(e.at, None, key, label))
-        out.append(MockStatus(e.at, whose, key, label))
+            out.append(MockStatus(at, None, key, label))
+        out.append(MockStatus(at, whose, key, label))
     return out
 
 
@@ -732,6 +781,10 @@ def _case(
         found = value(f, ctx, _rng(slug, seed, flow["key"], i, key))
         if found is not None:
             values[key] = found
+    formulas = {k: f["formula"] for k, f in workflow.get("fields", {}).items() if f.get("formula")}
+    for _ in formulas:  # enough passes for one that reads another
+        computed = {k: formula.compute(e, values) for k, e in formulas.items()}
+        values |= {k: v for k, v in computed.items() if v is not None}
     cast = _Cast(workflow, flow, group, initiator, values, rng)
     events, open_steps = _activity(stages, plan, cast, now)
     created_event = cases.Event("created", created, by=initiator.id, by_name=initiator.name)
@@ -763,19 +816,33 @@ def _case(
         initiator=initiator,
         open=open_steps,
         events=[created_event, *events],
-        statuses=_statuses(workflow, flow, events),
+        statuses=_statuses(workflow, flow, stages, plan, events),
         involved=frozenset(involved),
     )
 
 
-def _facts(found: list[MockCase]) -> kpis.Facts:
+def _facts(workflow: Mapping[str, Any], found: list[MockCase]) -> kpis.Facts:
     """The cases' stage history as `kpis.compute` reads a client's (S3-41)."""
     spans: list[kpis.CaseSpan] = []
     runs: list[kpis.Run] = []
+    values = {(c.code, f): [(c.created_at, v)] for c in found for f, v in c.values.items()}
     for c in found:
         ends = [s.ended_at for s in c.stages if s.ended_at]
         ended = None if c.status == "open" or not ends else max(ends)
-        spans.append(kpis.CaseSpan(c.code, c.flow, c.created_at, ended))
+        how = None if c.status == "open" else c.status
+        label = c.status_key and notifications.status_label(workflow, c.flow, c.status_key)
+        spans.append(
+            kpis.CaseSpan(
+                c.code,
+                c.flow,
+                c.created_at,
+                ended,
+                status=c.status_key,
+                status_label=label,
+                end_state=how,
+                ended_in=next((s.key for s in c.stages if s.state == "closed"), None),
+            )
+        )
         for s in c.stages:
             if s.started_at is not None:
                 end_state = {"done": "completed", "closed": "closed"}.get(s.state)
@@ -784,7 +851,7 @@ def _facts(found: list[MockCase]) -> kpis.Facts:
     for c in found:
         for x in c.statuses:
             statuses.setdefault((c.code, x.department), []).append((x.at, x.key))
-    return kpis.Facts(spans, runs, statuses=statuses)
+    return kpis.Facts(spans, runs, values=values, statuses=statuses)
 
 
 def _make(
@@ -805,7 +872,7 @@ def _make(
         c.code = tasks.case_code(patterns[c.flow], seqs[key])
         c.open = [replace(t, id=f"{t.step['id']}~{c.code}") for t in c.open]
     found.sort(key=lambda c: c.created_at, reverse=True)  # newest first, as the case list
-    return Dataset(group, found, _facts(found), now)
+    return Dataset(group, found, _facts(workflow, found), now)
 
 
 _MADE: OrderedDict[tuple, Dataset] = OrderedDict()

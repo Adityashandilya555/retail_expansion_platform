@@ -38,8 +38,10 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import (
     corrections,
     escalate,
+    handovers,
     lookups,
     notifications,
+    reassign,
     recheck,
     releases,
     tasks,
@@ -539,45 +541,62 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
     case_flow = tasks._flow(mine.workflow, r.flow)
     names = tasks.flow_routing_names(mine.routing_vars, case_flow) if case_flow else set()
     sent = tasks.routing_values(names, merged, counts=tasks.count_names(mine.workflow))
-    done = corrections._Done()
-    try:
-        async with uniques.said(ctx, user_id, merged), ctx.db.begin() as conn:
-            await tasks.hold_unarchived(conn, case.id)
-            status = (
-                await conn.execute(
-                    text("select status from app.missing_details where id = :id for update"),
-                    {"id": md_id},
-                )
-            ).scalar_one()
-            if status != "open":
-                raise _not_open(status)
-            await tasks._hold(conn, uploads)
-            await uniques.claim(conn, case.id, merged)
-            if sent:
-                await corrections._send(ctx, r.code, sent, done)
-            for field, value in merged.items():
-                await conn.execute(
-                    text(
-                        "insert into app.case_values (case_id, field, value, release_version,"
-                        " missing_details_id) values (:c, :f, :v, :r, :m)"
-                    ).bindparams(bindparam("v", type_=JSONB)),
-                    {"c": case.id, "f": field, "v": value, "r": case.release_version, "m": md_id},
-                )
-            await uniques.settle(conn, case.id)
-            await tasks._version_files(conn, case.id, merged)
-            await conn.execute(
-                text(
-                    "update app.missing_details set status = 'done', done_at = now(), done_by = :u"
-                    " where id = :id"
-                ),
-                {"id": md_id, "u": user_id},
-            )
-            await notifications.emit(
-                conn, DONE, case.id, f"{DONE}:{md_id}", actor=user_id, payload={"id": str(md_id)}
-            )
-    except BaseException:
-        await corrections._undo(ctx, done)
-        raise
+    # one change of the case at a time (issue 477): a step under way is saved first
+    async with reassign.moving(ctx, case.id) as held, uniques.reserving(held, case.id):
+        ctx = handovers.on(ctx, held)
+        async with uniques.said(ctx, user_id, merged):
+            async with ctx.db.begin() as conn:  # what may refuse it, before the engine is touched
+                await _still_open(conn, case.id, md_id)
+                await tasks.refuse_if_on_the_way(conn, case.id, merged)
+                await tasks._hold(conn, uploads)
+                await uniques.claim(conn, case.id, merged)
+            done = corrections._Done()
+            try:
+                if sent:  # no transaction is open meanwhile
+                    await corrections._send(ctx, r.code, sent, done)
+                async with ctx.db.begin() as conn:
+                    await _still_open(conn, case.id, md_id)
+                    await tasks._hold(conn, uploads)
+                    await _save(conn, case, md_id, user_id, merged)
+            except BaseException:
+                await corrections._undo(ctx, done)
+                raise
+
+
+async def _still_open(conn: AsyncConnection, case_id: UUID, md_id: UUID) -> None:
+    await tasks.hold_unarchived(conn, case_id)
+    status = (
+        await conn.execute(
+            text("select status from app.missing_details where id = :id for update"), {"id": md_id}
+        )
+    ).scalar_one()
+    if status != "open":
+        raise _not_open(status)
+
+
+async def _save(
+    conn: AsyncConnection, case: tasks.Case, md_id: UUID, user_id: UUID, values: Mapping[str, Any]
+) -> None:
+    for field, value in values.items():
+        await conn.execute(
+            text(
+                "insert into app.case_values (case_id, field, value, release_version,"
+                " missing_details_id) values (:c, :f, :v, :r, :m)"
+            ).bindparams(bindparam("v", type_=JSONB)),
+            {"c": case.id, "f": field, "v": value, "r": case.release_version, "m": md_id},
+        )
+    await uniques.settle(conn, case.id)
+    await tasks._version_files(conn, case.id, values)
+    await conn.execute(
+        text(
+            "update app.missing_details set status = 'done', done_at = now(), done_by = :u"
+            " where id = :id"
+        ),
+        {"id": md_id, "u": user_id},
+    )
+    await notifications.emit(
+        conn, DONE, case.id, f"{DONE}:{md_id}", actor=user_id, payload={"id": str(md_id)}
+    )
 
 
 async def people(
@@ -669,7 +688,10 @@ async def refuse_if_missing(
     if not rows or flow is None:
         return
     reads = {
-        s["key"]: corrections._rule_names([s.get("run_if"), s["tasks"]]) for s in flow["stages"]
+        s["key"]: corrections._rule_names(
+            [s.get("run_if"), s["tasks"]], workflow.get("rules") or {}
+        )
+        for s in flow["stages"]
     }
     every = set().union(*reads.values())
     if not any(_read_by(f, every) for r in rows for f in r.fields):

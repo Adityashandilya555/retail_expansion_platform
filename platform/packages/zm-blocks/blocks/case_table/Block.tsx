@@ -16,6 +16,7 @@ import {
   holderText,
   inTableScope,
   inTile,
+  kpiTileOf,
   isHidden,
   Loading,
   shortName,
@@ -26,6 +27,7 @@ import {
   tileOf,
   trackerStages,
   useCases,
+  useKpis,
   type CaseRow,
   type Tab,
 } from "../../src/cases";
@@ -88,7 +90,8 @@ function sortable(flow: FlowOf, key: string, value: unknown): number | string {
  * and a status Select (`?status=<key>`) show the business status (S3-33): what the flow's `status_from` shows, or the
  * department `status_of` names (issue 465). A kpi_strip tile picked in
  * the URL (`?kpi=`, #94) shows the cases it counts instead of the tab and stage filter, so the table
- * and the tile agree; the table's own `stages` still apply. A user who may start the flow gets
+ * and the tile agree; the table's own `stages` still apply. A picked `kpi` tile (issue 458) shows the cases the API
+ * says it counts, and how many of them aren't here. A user who may start the flow gets
  * "New <case>" (S3-02). `view: cards` (v3, S3-40) draws the same rows as cards with a stage strip, the chosen
  * columns and a "Sort by". Columns, subtitle and filters take any field of the flow (issue 462); the search looks in
  * those shown and in the flow's unique fields. The `holders` column (issue 460) names who holds each open step and
@@ -111,6 +114,8 @@ export function CaseTable({ props, ui }: BlockProps) {
   const [params, setParams] = useSearchParams();
   const [search, setSearch] = useState("");
   const cases = useCases(flow?.key, params.get("status"), true, statusOf ?? (flow?.status_from === "per_department" ? "*" : undefined));
+  const asked = kpiTileOf(params.get("kpi"));
+  const kpis = useKpis(asked ? [asked.kpi] : [], asked?.view, true);
   if (!flow) throw new Error("the release has no flow");
 
   const label = flow.case_label;
@@ -119,6 +124,10 @@ export function CaseTable({ props, ui }: BlockProps) {
   const choices = flow.stages.filter((s) => !only || only.includes(s.key));
   const picked = params.getAll("stage");
   const tile = tileOf(params.get("kpi"));
+  // a KPI the user may not see, one in days or one of another flow filters nothing
+  const kpi = asked && kpis.data?.find((k) => k.key === asked.kpi && k.cases && (!k.flow || k.flow === flow.key));
+  const finding = !!asked && kpis.isPending;
+  const byTile = !!tile || !!kpi || finding;
   const term = search.trim().toLowerCase();
   // the flow's business statuses (S3-33): one Select option each; the API filters by the chosen one
   const statuses = flow.statuses.map((x) => ({ value: x.key, label: x.label }));
@@ -148,7 +157,9 @@ export function CaseTable({ props, ui }: BlockProps) {
   const closedToo = !tabs.some((t) => t.kind === "rejected");
   const inOne = (t: Tab, c: CaseRow) => inTile(t, c, flow) || (closedToo && t.kind === "closed" && inTile({ ...t, kind: "rejected" }, c, flow));
   const inTab = scoped.filter((c) => !tab || inOne(tab, c));
-  const inView = tile ? scoped.filter((c) => inTile(tile, c, flow)) : inTab;
+  const listed = new Set(kpi?.cases);
+  const inView = byTile ? scoped.filter((c) => (tile ? inTile(tile, c, flow) : listed.has(c.code))) : inTab;
+  const elsewhere = kpi && !cases.isPending ? listed.size + kpi.others - inView.length : 0;
   // stage counts are the tab's, even under a picked tile: picking a stage clears the tile and shows them.
   // A case counts under every stage it is open in (parallel lanes), so they can add up past the tab's.
   const held = new Map<string, number>();
@@ -214,7 +225,7 @@ export function CaseTable({ props, ui }: BlockProps) {
   };
   const rows = inView.filter(
     (c) =>
-      (tile || picked.length === 0 || stagesOf(c).some((key) => picked.includes(key))) &&
+      (byTile || picked.length === 0 || stagesOf(c).some((key) => picked.includes(key))) &&
       heldAsPicked(c) &&
       fieldFilters.every((f) => !f.chosen || filterValue(c.fields[f.key]) === f.chosen) &&
       (!term || c.code.toLowerCase().includes(term) || c.title.toLowerCase().includes(term) || searched.some((key) => found(c, key))),
@@ -319,9 +330,12 @@ export function CaseTable({ props, ui }: BlockProps) {
       },
   );
 
-  const tabKey = tile ? null : tab ? tileKey(tab) : null;
+  const tabKey = byTile ? null : tab ? tileKey(tab) : null;
   const emptyText = scoped.length === 0 ? `No ${plural} yet` : `No ${plural} here`;
-  const error = cases.isError ? `Couldn't load the ${plural}.` : null;
+  const failed = cases.isError ? cases : asked && kpis.isError ? kpis : null;
+  const error = failed && `Couldn't load the ${plural}.`;
+  const retry = () => void failed?.refetch();
+  const loading = cases.isPending || finding;
   const body = (
     <>
       {view === "cards" ? (
@@ -332,9 +346,9 @@ export function CaseTable({ props, ui }: BlockProps) {
             subtitleFields={subtitleFields}
             columns={shown}
             details={chosen ? shown.filter((x) => !ON_EVERY_CARD.has(x.key) && !subtitleFields.includes(x.key)) : []}
-            loading={cases.isPending}
+            loading={loading}
             error={error}
-            onRetry={() => void cases.refetch()}
+            onRetry={retry}
             emptyText={emptyText}
           />
         </Suspense>
@@ -345,11 +359,16 @@ export function CaseTable({ props, ui }: BlockProps) {
           rows={rows}
           rowKey={(c) => c.code}
           onRowClick={(c) => navigate(`/app/cases/${encodeURIComponent(c.code)}`)}
-          loading={cases.isPending}
+          loading={loading}
           error={error}
-          onRetry={() => void cases.refetch()}
+          onRetry={retry}
           emptyText={emptyText}
         />
+      )}
+      {elsewhere > 0 && (
+        <Text size="xs" c="dimmed">
+          {elsewhere === 1 ? `1 more ${label.toLowerCase()} is counted, but isn't in this list.` : `${elsewhere} more ${plural} are counted, but aren't in this list.`}
+        </Text>
       )}
       {cases.data?.truncated && (
         <Text size="xs" c="dimmed">

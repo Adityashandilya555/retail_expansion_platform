@@ -524,15 +524,21 @@ def _open_step(case: preview_mock.MockCase, t: preview_mock.MockTask) -> holders
     return holders.OpenStep(case.code, t.step["id"], holder, tuple(sorted(t.groups)))
 
 
-def _not_yet(view: View, flow: Mapping[str, Any], case: preview_mock.MockCase) -> set[str]:
-    """The fields only steps the mock case hasn't submitted fill: a mock case has a value for
-    every field, but a live one has none of these yet (issue 462)."""
+def _asked(view: View, flow: Mapping[str, Any], case: preview_mock.MockCase) -> set[str]:
+    """The fields of the forms the mock case was filled in on: the flow's start form and the steps
+    it submitted. It has a value for every field of the draft, other flows' included."""
     done = {e.task for e in case.events if e.kind == "submitted"}
-    saved, ahead = set(cases.start_fields(view.workflow, flow)), set()
-    for t in tasks._flow_tasks(flow):
-        fields = cases.form_fields(view.workflow, t.get("form"))
-        (saved if t["id"] in done else ahead).update(fields)
-    return ahead - saved
+    keys = [flow["start"]["form"]]
+    keys += [t.get("form") for t in tasks._flow_tasks(flow) if t["id"] in done]
+    return {f for k in keys for f in cases.form_fields(view.workflow, k)}
+
+
+def _not_yet(view: View, flow: Mapping[str, Any], case: preview_mock.MockCase) -> set[str]:
+    """The fields only steps the mock case hasn't submitted fill, a broadcast's among them: a live
+    one has none of these yet (issue 462)."""
+    steps = [*tasks._flow_tasks(flow), *(b["step"] for b in flow.get("broadcasts") or [])]
+    every = {f for t in steps for f in cases.form_fields(view.workflow, t.get("form"))}
+    return every - _asked(view, flow, case)
 
 
 def list_cases(
@@ -563,10 +569,12 @@ def get_case(view: View, code: str) -> cases.CaseDetail:
     start = view.release.forms.get(f"start:{found.row.flow}")
     defs = view.workflow.get("fields", {})
     visible = tasks.visible_form(start, view.levels) if start else None
-    of_start = cases.start_props(start)
-    filled = {k: v for k, v in found.row.fields.items() if k in of_start}
     flow = _flows(view)[found.row.flow]
     unseen = cases.unseen_fields(start, view.workflow, view.levels)
+    asked = _asked(view, flow, found.case) - unseen
+    filled = {k: v for k, v in found.case.values.items() if k in asked}
+    done = {e.task for e in found.case.events if e.kind == "submitted"}
+    steps = cases.step_forms(flow, view.release.forms, view.levels, (), done)
     names = _names(found.case)
     lines = [
         holders.line_of(
@@ -578,7 +586,7 @@ def get_case(view: View, code: str) -> cases.CaseDetail:
     held_by = {s.id: s.holder.user_id for s in lines}
     return cases.CaseDetail(
         row=found.row,
-        sections=cases.sections(visible, filled, defs, defs) if visible else [],
+        sections=cases.sections(visible, filled, defs, defs, steps=steps) if visible else [],
         open_tasks=[replace(task, assignee=held_by[task.id]) for _, task in found.tasks],
         open_steps=lines,
         events=found.case.events,
