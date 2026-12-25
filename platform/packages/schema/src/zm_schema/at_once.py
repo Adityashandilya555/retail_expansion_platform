@@ -92,6 +92,9 @@ class _Pairs:
             else:
                 continue
             cross([[s for s in items if s[1].startswith((f"{x}.", f"{x}["))] for x in parts])
+        for one in items:  # the case goes on past a side step as it opens
+            if _side(one[0]):
+                beside += [(one, x) for x in items if comes_after(x[1], x[2], one[1], one[2])]
         added = [[w] for w in (*watch_steps(st, p), *sent)]
         cross([items, *added])
         return [*items, *(w for one in added for w in one)], beside
@@ -208,15 +211,24 @@ class _Pairs:
         there = steps.get(before, [])
         found = set(self.over(own, steps, before, early))
         if not isinstance(trigger, StepRef):
-            return found | {(before, path) for _, path, _ in there}
+            return found | {
+                (before, path)
+                for x, path, _ in there
+                if not _side(x) or x.at_stage_end == "close"  # else open beyond its stage
+            }
         for ref in (s for s in there if getattr(s[0], "id", None) == trigger.step):
             found |= self.waited(own, steps, before, ref, early)
             found |= {(before, ref[1])} | {
                 (before, path)
-                for _, path, place in there
-                if comes_after(ref[1], ref[2], path, place)
+                for x, path, place in there
+                if not _side(x) and comes_after(ref[1], ref[2], path, place)
             }
         return found
+
+
+def _side(item: Any) -> bool:
+    """A step nothing waits for (issue 507): what comes after it may find it open still."""
+    return isinstance(item, Task) and not item.holds_stage
 
 
 def sure(at: str, path: str) -> bool:

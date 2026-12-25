@@ -21,7 +21,7 @@ from alembic.config import Config
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
-from zm_api import corrections, hooks, tasks, uniques
+from zm_api import corrections, hooks, reassign, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, UnprocessableContent
 from zm_api.main import create_app
@@ -504,6 +504,57 @@ def test_an_event_with_a_number_in_use_is_kept_for_review(world: World) -> None:
     assert world.run(lambda ctx, _: deliver(ctx, one, "AG/2", None)) is None
     assert holds(one, "agreement") == [False]
     assert world.run(lambda ctx, _: deliver(ctx, two, "AG/2", None))
+
+
+def test_an_event_waits_for_a_correction_to_end(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Greptile on #623: it came between the correction's check and its save, which then replaced
+    the event's newer value unseen."""
+    code = to_event(world)
+    saving, moving = asyncio.Event(), reassign.moving
+
+    async def race(ctx: ClientContext, _: Stack) -> list[Any]:
+        waits = asyncio.Event()
+
+        async def deliver() -> Any:
+            async with ctx.db.connect() as conn:
+                case = (await tasks._cases_by_code(conn, [code]))[code]
+            by, source = world.users["admin"], f"t:{uuid.uuid4()}"
+            return await hooks.deliver(ctx, case, "signed", {"city": "Event"}, by, source)
+
+        async def slowly(*_: Any) -> None:  # the correction is with the engine
+            saving.set()
+            event = asyncio.create_task(waits.wait())
+            await asyncio.wait({event, delivery}, timeout=20, return_when=asyncio.FIRST_COMPLETED)
+            event.cancel()
+
+        def locks(ctx: ClientContext, case_id: uuid.UUID) -> Any:
+            if saving.is_set():
+                waits.set()
+            return moving(ctx, case_id)
+
+        async def after() -> Any:
+            await asyncio.wait_for(saving.wait(), 20)
+            return await deliver()
+
+        monkeypatch.setattr(corrections, "_routing_names", lambda found: ["city"])
+        monkeypatch.setattr(corrections, "_send", slowly)
+        monkeypatch.setattr(reassign, "moving", locks)
+        delivery = asyncio.create_task(after())
+        body = corrections.CorrectionIn(value="Corrected", reason="Misspelt")
+        correction = corrections.correct(ctx, uuid.uuid4(), "owner", code, "city", body)
+        return await asyncio.gather(correction, delivery, return_exceptions=True)
+
+    corrected, delivered = world.run(race)
+    assert corrected.new == "Corrected" and isinstance(delivered, uuid.UUID), delivered
+    values = vault_sql(
+        "qsr",
+        "select v.value from app.case_values v join app.cases c on c.id = v.case_id"
+        " where c.code = %s and v.field = 'city' and v.value <> 'null' order by v.at, v.id",
+        code,
+    )
+    assert values == [("Corrected",), ("Event",)]
 
 
 # --- publishing a rule ---------------------------------------------------------------------------

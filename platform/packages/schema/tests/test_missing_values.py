@@ -634,6 +634,34 @@ def test_a_step_that_waits_for_another_is_not_open_with_it() -> None:
     assert clashes(build([lanes])) == []
 
 
+def test_a_side_step_is_beside_what_comes_after_it() -> None:
+    """Greptile on #623: the case goes on past it as it opens (issue 507), and its stage ends
+    without it."""
+    side = A | {"holds_stage": False}
+
+    def warned(*stages: Any) -> bool:
+        found = clashes(build(*stages))
+        assert all("may be open at once and both fill 'amount'" in m for m in found)
+        return len(found) == 1
+
+    assert warned([side, B])
+    assert warned([side, step("x", "note"), B])
+    assert not warned([B, side])  # it opens once `b` is done
+    lanes = {"key": "p", "lanes": [[side], [step("x", "note")]]}
+    assert warned([lanes, B])
+    # its stage is over: it is open still, unless that closes it
+    assert warned([side], [B]) and warned([side], [step("x", "note")], [B])
+    assert warned([side | {"at_stage_end": "move_to_case"}], [B])
+    closed = side | {"at_stage_end": "close"}
+    assert warned([closed, B]) and not warned([closed], [B])
+    # a step after it lets the next stage start: its own stage may go on, and it with it
+    early = {"tasks": [B], "after": [{"stage": "s0", "step": "x"}]}
+    assert warned({"tasks": [closed, step("x", "note"), step("y")]}, early)
+    # a watch's step, too
+    watch = {"key": "w", "when": BRANCH, "then": {"add_step": side}}
+    assert warned({"tasks": [step("x", "note")], "watch": [watch]}, [B])
+
+
 def test_a_broadcast_is_beside_its_stages() -> None:
     doc = build([A], [step("c", "note")])
     doc["flows"][0]["broadcasts"] = [
