@@ -9,7 +9,7 @@ import pytest
 from zm_compiler import compile
 from zm_schema import validate
 
-from .conftest import TWO_STAGE, doc, two_tracks
+from .conftest import TWO_STAGE, doc, scored, two_tracks
 
 MAIN = "zm_t__store_launch.bpmn"
 KYC = "zm_t__store_launch__kyc.bpmn"
@@ -114,6 +114,18 @@ def test_a_button_that_rejects_the_case_asks_why() -> None:
     assert "reasons" not in options[0]
     assert schema["then"]["required"] == ["legal_review_comment"]
     assert 'errorRef="Error_REJECTED"' in r.bpmn["zm_t__store_launch__legal.bpmn"].decode()
+
+
+def test_a_route_that_ends_the_case_passes_an_event_of_its_own() -> None:
+    """Issue 495: it leads where a button's does; the event is how the history tells it."""
+    low = {"when": {"field": "score", "op": "lt", "value": 30}, "label": "Score too low"}
+    for to, error in (("@reject", "REJECTED"), ("@close", "CLOSED"), ("@end", None)):
+        r = compile(doc(scored([low | {"to": to}])), "t")
+        xml = r.bpmn["zm_t__store_launch__legal.bpmn"].decode()
+        assert ('id="legal_review__ends_0" name="Score too low"' in xml) == (error is not None)
+        assert re.findall(r'errorRef="Error_(\w+)"', xml) == ([error] if error else [])
+        main = r.bpmn["zm_t__store_launch.bpmn"].decode()
+        assert ("rejected_legal" in main) == (to == "@reject")
 
 
 def test_reject_to_a_task_is_a_rework_loop() -> None:

@@ -251,6 +251,7 @@ class Engine:
         self.completed: list[dict[str, Any]] = []
         self.caught: list[dict[str, Any]] = []
         self.unmet: list[dict[str, Any]] = []
+        self.passed: list[dict[str, Any]] = []
         self.late: list[dict[str, Any]] = []
         self.logged: list[dict[str, Any]] = []
         self.open: dict[str, dict[str, Any]] = {}
@@ -270,6 +271,9 @@ class Engine:
         if kw.get("activity_type") == "boundaryTimer":
             return self.late
         return self.finished
+
+    async def history_activities(self, instance_id: str, kind: str) -> list[dict[str, Any]]:
+        return self.passed
 
     async def history_ended_externally_after(self, at: datetime) -> list[dict[str, Any]]:
         return []
@@ -660,6 +664,30 @@ def test_a_case_its_failed_trigger_rejected_says_why_and_shows_its_status() -> N
     assert [(e["kind"], e["stage"]) for e in db.events] == [
         ("case_rejected", stage["key"]),
         ("status_changed:dropped", stage["key"]),
+    ]
+    assert db.events[0]["payload"] == {"reason": "Not cleared"}
+
+
+def test_a_case_a_steps_failed_trigger_rejected_says_why() -> None:
+    """Issue 548: `<step>__unmet`, in the stage's own process."""
+    wf = copy.deepcopy(RAW)
+    flow = wf["flows"][0]
+    flow["statuses"] = [{"key": "dropped", "label": "Dropped"}]
+    [first] = flow["stages"]
+    [task, *_] = first["tasks"]
+    waits = {**task, "id": "waits", "after": [{"stage": "s", "step": task["id"]}]}
+    waits["if_not_met"] = {"reason": "Not cleared", "sets_status": "dropped"}
+    first["tasks"].append(waits)
+    db = Db(
+        WorkflowV1.model_validate(wf, context={"structural_only": True}).model_dump(mode="json")
+    )
+    engine = Engine()
+    ids = {"rootProcessInstanceId": "p1", "processInstanceId": "p1-s", "endTime": stamp(NOW)}
+    engine.unmet = [{"id": "u1", "activityId": "waits__unmet", **ids}]
+    cycle(db, engine)
+    assert [(e["kind"], e["stage"]) for e in db.events] == [
+        ("case_rejected", first["key"]),
+        ("status_changed:dropped", first["key"]),
     ]
     assert db.events[0]["payload"] == {"reason": "Not cleared"}
 
@@ -1081,6 +1109,20 @@ def test_a_deadline_that_rejects_sets_the_status_and_tells_the_initiator(
     assert again == [] and db.kinds().count("deadline_action") == 1
 
 
+def test_a_deadlines_button_whose_route_ends_the_case_shows_the_routes_status() -> None:
+    """Issue 495: the late step's button is taken, and its route rejects the case."""
+    raw = late_flow({"do": "outcome", "outcome": "ok"})
+    low = {"when": {"field": "city", "op": "is_set"}, "to": "@reject", "label": "Low"}
+    low |= {"outcome": "ok", "sets_status": "lapsed"}
+    raw["flows"][0]["stages"][0]["tasks"][0]["route"] = [low]
+    for passed, status in (("check__ends_0", "lapsed"), ("another_event", None)):
+        db, engine = Db(raw), Engine()
+        breached(engine, caught="rejected_s")
+        engine.passed = [{"activityId": passed}]
+        cycle(db, engine)
+        assert db.cases[0].get("status_key") == status
+
+
 def test_a_published_close_by_deadline_tells_nobody_new() -> None:
     """Published releases have `close_case` breaches: only a rule tells of them."""
     db, engine = Db(late_flow({"do": "close_case"})), Engine()
@@ -1262,6 +1304,16 @@ def test_a_handover_tells_the_first_holder(sees_the_case: dict[str, bool]) -> No
             (BEN, "Reassigned after its SLA: Check (T-001)"),
         ]
     )
+
+
+def test_a_reopened_steps_notice_names_it_and_why() -> None:
+    """Issue 550."""
+    did = {"of": "A1 in Legal", "reason": "Wrong rent"}
+    event = {"kind": "step_reopened", "task_key": "check", "stage": None}
+    case = {"code": "T-001", "flow_key": "f"}
+    for how, says in notify.REOPENED.items():
+        said = notify.title(workflow(), case, {**event, "payload": did | {"how": how}}, EXEC)
+        assert said == f"A1 in Legal was reopened: Wrong rent. Check (T-001) {says}"
 
 
 def test_a_late_approval_step_is_read_with_its_own_deadline() -> None:

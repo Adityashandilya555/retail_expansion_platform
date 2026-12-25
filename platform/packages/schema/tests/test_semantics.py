@@ -92,8 +92,38 @@ def test_terminal_outcomes_and_routes_in_stage(minimal: dict[str, Any]) -> None:
         }
     ]
     assert validate(minimal) == []
-    t["route"][0]["to"] = "@close"
+    t["route"][0]["to"] = "@later"
     assert [e.path for e in validate(minimal)] == ["flows[0].stages[0].tasks[0].route[0].to"]
+
+
+@pytest.mark.parametrize("to", ["@reject", "@close", "@end"])
+def test_a_route_goes_to_a_buttons_endings(minimal: dict[str, Any], to: str) -> None:
+    """Issue 495; its own status only where it ends the case, from the flow's `statuses`."""
+    flow = minimal["flows"][0]
+    flow["statuses"] = [{"key": "small", "label": "Too small"}]
+    t = flow["stages"][0]["tasks"][0]
+    low = {"when": {"field": "monthly_rent", "op": "lt", "value": 30}, "to": to, "label": "Low"}
+    t["route"] = [low]
+    assert validate(minimal) == []
+    at = "flows[0].stages[0].tasks[0].route[0].sets_status"
+    low["sets_status"] = "small"
+    assert [e.path for e in validate(minimal)] == ([at] if to == "@end" else [])
+    low["sets_status"] = "gone"
+    assert at in [e.path for e in validate(minimal)]
+
+
+def test_a_route_in_a_lane_cant_end_the_stage(minimal: dict[str, Any]) -> None:
+    """Issue 495: as a button there; it can end the case."""
+    stage = minimal["flows"][0]["stages"][0]
+    t = stage["tasks"][0]
+    low = {"when": {"field": "monthly_rent", "op": "lt", "value": 30}, "to": "@end", "label": "Low"}
+    t["route"] = [low]
+    beside = {"id": "beside", "name": "Beside", "performer": t["performer"]}
+    stage["tasks"] = [{"key": "both", "lanes": [[t], [beside]]}, *stage["tasks"][1:]]
+    [error] = validate(minimal)
+    assert error.path.endswith("route[0].to") and "can't end the stage" in error.message
+    low["to"] = "@reject"
+    assert validate(minimal) == []
 
 
 def test_two_outcomes_with_one_id_fail_at_the_second(minimal: dict[str, Any]) -> None:
@@ -988,6 +1018,10 @@ def test_working_day_sla_and_the_calendar(minimal: dict[str, Any]) -> None:
     assert validate(minimal) == []
     minimal["org"]["calendar"] = {"timezone": "Asia/Kolkata", "weekly_off": ["sat", "sun"]}
     assert validate(minimal) == []
+    for end in ("24:00", "6pm", "9:00"):  # issue 515
+        minimal["org"]["calendar"]["day_end"] = end
+        assert [e.path for e in validate(minimal)] == ["org.calendar.day_end"], end
+    minimal["org"]["calendar"]["day_end"] = "18:00"
     minimal["org"]["calendar"]["weekly_off"] = ["sun", "sun"]
     assert [e.path for e in validate(minimal)] == ["org.calendar.weekly_off"]
     minimal["org"]["calendar"] = {"timezone": "Mars/Base"}

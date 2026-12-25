@@ -103,6 +103,36 @@ def two_stage() -> dict[str, Any]:
     return copy.deepcopy(TWO_STAGE)
 
 
+def scored(route: list[dict[str, Any]], outcomes: Any = None) -> dict[str, Any]:
+    """Issue 495: Legal's review fills a score its routes read, then `sign`; `draw` is open beside
+    it, and Open follows Legal."""
+    legal1 = {"department": "legal", "level": 1, "or_above": True}
+    data = copy.deepcopy(TWO_STAGE)
+    data["schema_version"] = 9
+    data["fields"] = data.get("fields", {}) | {"score": {"type": "number", "label": "Score"}}
+    rows = {"key": "score", "title": "Score", "rows": [[{"field": "score"}]]}
+    data["forms"] = data.get("forms", {}) | {"score": {"sections": [rows]}}
+    bd, legal = data["flows"][0]["stages"]
+    review = legal["tasks"][0] | {"form": "score", "route": route}
+    review.pop("outcomes")
+    if outcomes:
+        review["outcomes"] = outcomes
+    legal["tasks"] = [review, {"id": "sign", "name": "Sign", "performer": legal1}]
+
+    def stage(key: str, after: str, step: str) -> dict[str, Any]:
+        task = {"id": step, "name": step.title(), "performer": legal1}
+        more = {"department": "legal", "after": [after], "tasks": [task]}
+        return {"key": key, "name": key.title(), **more}
+
+    data["flows"][0]["stages"] = [
+        bd,
+        legal,
+        stage("design", "bd", "draw"),
+        stage("open", "legal", "open_store"),
+    ]
+    return data
+
+
 def two_tracks(on_reject: Any = "end_stage") -> dict[str, Any]:
     """#216: after BD, a vendor track (KYC with an approval, then Finance setup only if KYC
     completed) and a site track (a survey) at once."""
@@ -311,6 +341,30 @@ def some_of(at_least: int, if_not_met: Any = None, *, apart: bool = False) -> di
     b = next(s for s in stages if s["key"] == "b")
     b["after"] = [{"any": [{"stage": s, "step": k} for k, s in where.items()]}]
     b["after"][0]["at_least"] = at_least
+    return data
+
+
+def step_triggers(**more: dict[str, Any]) -> dict[str, Any]:
+    """Issue 548: `triggers`' stage A (A1 to A4 at once), and stage B beside it from the start, its
+    five steps at once, each with triggers of its own: B1 after A1 and A2, B2 after A3, B3 after
+    B1, B4 after A4 or A3, B5 after the whole of A. `more`: what else a step says, by its id."""
+    data = triggers()
+    stages = data["flows"][0]["stages"]
+    after: dict[str, list[Any]] = {
+        "b1": [{"stage": "a", "step": "a1"}, {"stage": "a", "step": "a2"}],
+        "b2": [{"stage": "a", "step": "a3"}],
+        "b3": [{"stage": "b", "step": "b1"}],
+        "b4": [{"any": [{"stage": "a", "step": "a4"}, {"stage": "a", "step": "a3"}]}],
+        "b5": ["a"],
+    }
+    [b1] = stages[1]["tasks"]
+    # every one can fail: a reject of A1 or A2 ends A, its other steps too
+    steps = [
+        {**b1, "id": k, "name": k.upper(), "after": a, "if_not_met": "skip"} | more.get(k, {})
+        for k, a in after.items()
+    ]
+    del stages[1]["after"]
+    stages[1]["tasks"] = [{"key": "all_b", "lanes": [[x] for x in steps]}]
     return data
 
 

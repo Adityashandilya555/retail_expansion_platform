@@ -221,13 +221,15 @@ def test_a_changed_withdraw_control_and_a_moved_role_show(controlled: dict[str, 
 
 def test_the_calendar_and_deadlines_have_their_group() -> None:
     draft = template()
-    draft["org"]["calendar"] = {"weekly_off": ["fri", "sat"]}
+    draft["org"]["calendar"] = {"weekly_off": ["fri", "sat"], "date_on_day_off": "previous"}
     stage = draft["flows"][0]["stages"][0]
     stage["sla_days"] = 9
     stage["tasks"][0]["sla"] = {"due": "P3D"}
     assert said(template(), draft) == {
         "deadlines": [
             "Working calendar: weekly days off Sunday → Friday, Saturday",
+            "Working calendar: a deadline's date on a day off the next working day →"
+            " the working day before",
             "Stage “BD - Site qualification” in Matrix BD - Site lifecycle: days allowed: 9"
             " (was not set)",
             "Step “Review site draft” in BD - Site qualification: deadline: due 3 days"

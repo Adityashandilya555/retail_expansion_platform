@@ -394,6 +394,16 @@ export interface Calendar {
    * holiday then moves only the deadlines of cases in that region. None: company-wide only.
    */
   region_field?: string | null;
+  /**
+   * Issue 515: when a deadline read from a date field ends on its day, in `timezone`, e.g.
+   * "18:00".
+   */
+  day_end?: string;
+  /**
+   * Issue 515: with `count: working`, where a deadline's date that is a day off goes: the working
+   * day after it, the one before, or nowhere.
+   */
+  date_on_day_off?: "next" | "previous" | "keep";
 }
 /**
  * How the client writes money, numbers, dates and addresses: set by the agent (`set_locale`)
@@ -786,6 +796,12 @@ export interface StageRef {
    * or skipped).
    */
   needs?: "success" | "ended";
+  /**
+   * What a repair back to that stage does to this one, once started (issue 550). Null: this
+   * stage is cancelled and runs again after it; one with a gate of its own (it waits for a step or
+   * an `any`, or has `if_not_met`) keeps going, as `keep_going`.
+   */
+  if_reopened?: ("keep_going" | "pause" | "restart") | null;
 }
 /**
  * A milestone (#409): a step of another stage of the flow, in a stage's `after`. The stage
@@ -802,6 +818,10 @@ export interface StepRef {
    * rejected step holds nothing up.
    */
   needs?: "success" | "ended";
+  /**
+   * What reopening that step does to this stage, once started (issue 550); null: `keep_going`.
+   */
+  if_reopened?: ("keep_going" | "pause" | "restart") | null;
 }
 /**
  * Several triggers in an `after`, of which some are enough (issue 547): `{any: [a, b]}`, any
@@ -956,6 +976,18 @@ export interface Task {
    * A key of the flow's `statuses`: the case shows it once the task completes (#231).
    */
   sets_status?: string | null;
+  /**
+   * What this step waits for once the case gets to it (issue 548), as a stage's `after`: steps
+   * or whole stages of the flow, its own stage's other steps too. The step before it in its lane
+   * still comes first: steps that wait only for their own triggers go in lanes of their own. Not in
+   * a for-each or a sub-flow, nor on a watch's, a cleanup or a broadcast step.
+   */
+  after?: (string | StageRef | StepRef | AnyTrigger)[];
+  /**
+   * What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,
+   * `start` it anyway, `wait` for someone to start it, or reject the case.
+   */
+  if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
 }
 export interface Outcome {
   id: string;
@@ -1010,6 +1042,12 @@ export interface Approval {
    * `{to: <task>}` sends it back to a task of the stage.
    */
   on_reject?: ("reject_case" | "close_case" | "end_stage") | RejectTo;
+  /**
+   * What happens to an approval already given when a repair reopens the step, or an earlier one
+   * it follows (issue 550): `re_approve` asks for it again; `keep` lets it stand. A repair of the
+   * whole stage always asks again.
+   */
+  if_reopened?: "re_approve" | "keep";
   /**
    * Applies to every approval step of the chain (#219) without an `sla` of its own.
    */
@@ -1138,7 +1176,7 @@ export interface Sla {
 }
 export interface DueField {
   /**
-   * A `date` field: the task is due on that date.
+   * A `date` field: the task is due on that date, when the day ends (`Calendar.day_end`).
    */
   field: string;
 }
@@ -1268,7 +1306,14 @@ export interface Route {
     | StageRule
     | RuleOutputRule
     | LegacyRule;
+  /**
+   * A task id in the same stage, or an ending as a button's (issue 495): `@reject`, `@close` or
+   * `@end`.
+   */
   to: string;
+  /**
+   * With `@reject` it is why the case was rejected, as its people read it: nobody is asked.
+   */
   label: string;
   /**
    * The decision button this route follows (issue 496): once it is chosen, its routes are tried
@@ -1276,6 +1321,11 @@ export interface Route {
    * `outcomes`, not allowed on one without.
    */
   outcome?: string | null;
+  /**
+   * With `@reject` or `@close`: a key of the flow's `statuses` the case then shows (wins over the
+   * button's and the task's).
+   */
+  sets_status?: string | null;
 }
 export interface PriorityRule {
   when:
@@ -1981,6 +2031,18 @@ export interface Task1 {
    * A key of the flow's `statuses`: the case shows it once the task completes (#231).
    */
   sets_status?: string | null;
+  /**
+   * What this step waits for once the case gets to it (issue 548), as a stage's `after`: steps
+   * or whole stages of the flow, its own stage's other steps too. The step before it in its lane
+   * still comes first: steps that wait only for their own triggers go in lanes of their own. Not in
+   * a for-each or a sub-flow, nor on a watch's, a cleanup or a broadcast step.
+   */
+  after?: (string | StageRef | StepRef | AnyTrigger)[];
+  /**
+   * What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,
+   * `start` it anyway, `wait` for someone to start it, or reject the case.
+   */
+  if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
 }
 /**
  * Who may start work out of the normal order on one case, and when (#394): an on-demand

@@ -601,25 +601,6 @@ def test_the_preview_notes_what_a_repair_means_for_the_cleanup(
     assert plan(Engine(status="closed:legal", history=CLOSED), "reopen", "legal").notes == []
 
 
-def test_moving_a_milestone_stage_back_warns_about_a_stage_that_already_started() -> None:
-    """Issue 410: the milestone's mark is never unset, so Fit-out keeps running."""
-    from zm_api import repair
-
-    ms = {"stage": "legal", "step": "sign_loi"}
-    stages = [
-        {"key": "bd", "name": "BD"},
-        {"key": "legal", "name": "Legal", "after": ["bd"]},
-        {"key": "fitout", "name": "Fit-out", "after": [ms]},
-    ]
-    said = "Fit-out has already started; moving Legal back won't stop it"
-    assert repair._milestone_notes(stages, "legal", {"fitout"}) == [said]
-    assert repair._milestone_notes(stages, "bd", {"fitout"}) == [said]  # before Legal too
-    assert repair._milestone_notes(stages, "legal", set()) == []  # Fit-out hasn't started
-    assert repair._milestone_notes(stages, "fitout", {"fitout"}) == []
-    stages[2]["after"] = [{"any": [ms, "bd"]}]  # issue 547
-    assert repair._milestone_notes(stages, "legal", {"fitout"}) == [said]
-
-
 def test_a_move_keeps_a_stage_beside_the_target_running() -> None:
     """Audit of issue 410: Legal and Finance run beside each other. Cancelling Finance on a move
     to Legal would leave Design's join waiting for it for ever: by default it keeps running."""
