@@ -552,7 +552,14 @@ async def _breached(ctx: ClientContext, now: datetime, out: Counter[str]) -> Non
         if not (breach := sla.get("on_breach")):
             continue
         at, do, outcome = time_of(a["endTime"]), breach["do"], breach.get("outcome")
-        pressed = notifications.effects(workflow, flow, key, outcome if do == "outcome" else None)
+        route = None
+        if do == "outcome":  # issue 495: the button's routes were tried, and one may end the case
+            route = await notifications.route_that_ended(
+                ctx, workflow, flow, key, instance=a["processInstanceId"]
+            )
+        pressed = notifications.effects(
+            workflow, flow, key, outcome if do == "outcome" else None, route=route
+        )
         # shortcut: of a for-each's items late in the same moment, the closest one's holder; the
         # history has no link from the boundary to its task
         held = await ctx.operaton.history_tasks_of(a["processInstanceId"], key)
@@ -898,8 +905,10 @@ async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple
     if event["kind"] == "escalated":
         if payload.get("user"):
             await add({"user": payload["user"]})
-        elif payload.get("group") and (target := reminders.group_target(payload["group"])):
-            await add(target)
+        else:  # by hand (issue 506), to a level and those above it: `groups`
+            for group in payload.get("groups") or [payload.get("group")]:
+                if group and (target := reminders.group_target(group)):
+                    await add(target)
     elif event["kind"] == "deadline_action" and "users" not in payload:  # whoever held it
         await add({"user": payload.get("holder")})
         return list(found.items())

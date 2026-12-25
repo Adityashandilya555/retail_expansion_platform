@@ -19,7 +19,17 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
-from zm_api import errors, missing_details, scope, tasks, team
+from zm_api import (
+    errors,
+    handovers,
+    missing_details,
+    reassign,
+    returned,
+    scope,
+    tasks,
+    team,
+    uniques,
+)
 from zm_api.context import Resolver
 from zm_api.errors import FieldError, FormInvalid, NotFound
 from zm_api.main import create_app
@@ -28,6 +38,7 @@ from zm_api.registry import Client
 from zm_api.templates import load_templates
 from zm_compiler import compile
 from zm_schema import approvals as policy
+from zm_schema import forms as form_rules
 from zm_schema import migrate
 
 from .conftest import bearer, token
@@ -384,6 +395,7 @@ def submission(**changes: Any) -> tasks.Submission:
         "attempts": 0,
         "submitted_by": uuid.uuid4(),
         "idempotency_key": "k",
+        "assignment": {"assignee": None, "offered": [["finance__L1", ""]]},
     }
     return tasks.Submission(**{**base, **changes})
 
@@ -410,8 +422,19 @@ def test_which_engine_errors_are_a_clear_refusal() -> None:
 class FakeEngine:
     """The reconciler's Operaton calls, scripted per test."""
 
-    def __init__(self, task: dict | None, history: list[dict], complete: Exception | None = None):
+    def __init__(
+        self,
+        task: dict | None,
+        history: list[dict],
+        complete: Exception | None = None,
+        *,
+        offered: tuple[str, ...] = ("finance__L1",),
+        lands: bool = False,
+    ):
+        """`lands`: the first try, answered late, completes the task as the retry is sent."""
         self.task, self.history, self.error = task, history, complete
+        self.offered, self.lands = offered, lands
+        self.took: list[str] = []  # the submission the completion names; none named: an old one
         self.calls: list[str] = []
 
     async def get_task(self, task_id: str) -> dict:
@@ -424,13 +447,32 @@ class FakeEngine:
         self.calls.append("history_task")
         return self.history
 
+    async def history_updates(self, activity_instance_id: str, variable: str) -> list[dict]:
+        assert (activity_instance_id, variable) == ("audit:1", handovers.MARK)
+        return [{"value": s} for s in self.took]
+
+    async def identity_links(self, task_id: str) -> list[dict]:
+        return [{"groupId": g, "userId": None} for g in self.offered]
+
     async def claim(self, task_id: str, user_id: str) -> None:
         self.calls.append("claim")
 
     async def complete(self, task_id: str, values: dict) -> None:
         self.calls.append("complete")
+        if self.lands:
+            self.history = DONE
         if self.error:
             raise self.error
+
+
+class Within:
+    """The connection of the case's lock, for what is stubbed."""
+
+    @asynccontextmanager
+    async def begin(self) -> Any:
+        yield self
+
+    async def rollback(self) -> None: ...
 
 
 @pytest.fixture
@@ -444,13 +486,26 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
     async def set_status(ctx: Any, sid: uuid.UUID, status: str, error: str | None = None) -> None:
         out.append(("status", status))
 
-    async def bump(ctx: Any, sid: uuid.UUID) -> None:
+    async def bump(conn: Any, sid: uuid.UUID) -> None:
         out.append(("attempt",))
+
+    @asynccontextmanager
+    async def moving(ctx: Any, case_id: uuid.UUID) -> Any:
+        yield Within()
+
+    async def pending(conn: Any, sid: uuid.UUID) -> bool:
+        return True
+
+    async def cancel(conn: Any, task_ids: list[str], only: Any = None) -> None:
+        out.append(("cancelled", *task_ids))
 
     async def engine_values(ctx: Any, sub: tasks.Submission) -> dict[str, Any]:
         return sub.engine_values(["fin_supervisor_outcome"])
 
+    monkeypatch.setattr(reassign, "moving", moving)
+    monkeypatch.setattr(handovers, "cancel", cancel)
     monkeypatch.setattr(tasks, "commit", commit)
+    monkeypatch.setattr(tasks, "_still_pending", pending)
     monkeypatch.setattr(tasks, "_set_status", set_status)
     monkeypatch.setattr(tasks, "_bump_attempts", bump)
     monkeypatch.setattr(tasks, "_engine_values", engine_values)
@@ -458,11 +513,24 @@ def ledger(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, ...]]:
 
 
 def settle(engine: FakeEngine, sub: tasks.Submission) -> str:
-    ctx = SimpleNamespace(operaton=engine, client=SimpleNamespace(slug="pilot-local"))
+
+    @asynccontextmanager
+    async def begin() -> Any:
+        yield None
+
+    ctx = SimpleNamespace(
+        operaton=engine, client=SimpleNamespace(slug="pilot-local"), db=SimpleNamespace(begin=begin)
+    )
     return asyncio.run(tasks._reconcile_one(ctx, sub))  # type: ignore[arg-type]
 
 
-DONE = [{"endTime": "2026-10-22T10:00:00.000+0000", "deleteReason": "completed"}]
+DONE = [
+    {
+        "endTime": "2026-10-22T10:00:00.000+0000",
+        "deleteReason": "completed",
+        "activityInstanceId": "audit:1",
+    }
+]
 
 
 def test_reconcile_commits_a_completed_one_without_asking_operaton(ledger: list) -> None:
@@ -476,6 +544,74 @@ def test_reconcile_commits_a_pending_one_operaton_already_completed(ledger: list
     assert settle(engine, submission()) == "committed"
     # `completed` first (issue 446): until the values are written, the case's other steps wait
     assert "complete" not in engine.calls and ledger == [("status", "completed"), ("commit",)]
+
+
+@pytest.mark.parametrize(
+    ("ending", "names", "restored"),
+    [
+        ("completed", "second", "second"),  # the one the engine names, not the newest or oldest
+        ("completed", None, "first"),  # sent before completions named one
+        ("completed", "another", None),  # whoever had the step next did it
+        ("deleted", None, None),  # its stage was stopped
+        (None, None, "waits"),  # still open: any may land yet
+    ],
+)
+def test_the_cancelled_submission_the_engine_took_is_restored(
+    ending: str | None, names: str | None, restored: str | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ids = {k: uuid.uuid4() for k in ("first", "second", "third", "another")}
+    rows = [SimpleNamespace(id=ids[k], operaton_task_id="t") for k in ("first", "second", "third")]
+    done: list[tuple[str, Any]] = []
+
+    class Conn:
+        async def execute(self, query: Any, params: dict[str, Any]) -> Any:
+            sql = str(query)
+            if sql.startswith("select"):
+                return SimpleNamespace(all=lambda: rows)
+            if "'completed'" in sql:
+                done.append(("restored", params["id"]))
+                return None
+            done.append(("settled", params["t"]))
+            return SimpleNamespace(
+                scalars=lambda: SimpleNamespace(all=lambda: [r.id for r in rows])
+            )
+
+        async def rollback(self) -> None: ...
+
+        @asynccontextmanager
+        async def begin(self) -> Any:
+            yield self
+
+    async def release(conn: Any, submission: uuid.UUID) -> None:
+        done.append(("released", submission))
+
+    monkeypatch.setattr(uniques, "release", release)
+    ended = {"endTime": ending, "deleteReason": ending, "activityInstanceId": "audit:1"}
+    engine = FakeEngine(None, [ended])
+    engine.took = [str(ids[names])] if names else []
+    asyncio.run(handovers.landed(SimpleNamespace(operaton=engine), Conn(), uuid.uuid4()))  # type: ignore[arg-type]
+    if restored == "waits":
+        assert done == []
+    elif restored:
+        assert done == [("restored", ids[restored])]
+    else:
+        assert done == [("settled", "t"), *(("released", r.id) for r in rows)]
+
+
+def test_no_field_can_have_the_name_of_the_completions_mark() -> None:
+    """Greptile on #614: a route would read the submission's id instead of the answer."""
+    from zm_schema.semantics import FIELD_KEY
+
+    assert not FIELD_KEY.fullmatch(handovers.MARK)
+
+
+def test_reconcile_commits_only_the_submission_the_completion_names(ledger: list) -> None:
+    """Greptile on #614: an earlier one, cancelled as the step was handed on, completed the task."""
+    engine, sub = FakeEngine(None, DONE), submission()
+    engine.took = [str(uuid.uuid4())]
+    assert settle(engine, sub) == "failed" and ledger == [("status", "failed")]
+    engine.took = [str(sub.id)]
+    assert settle(engine, sub) == "committed"
 
 
 def test_reconcile_fails_one_whose_task_ended_otherwise(ledger: list) -> None:
@@ -500,8 +636,10 @@ def test_reconcile_fails_an_open_task_after_one_retry(ledger: list) -> None:
 
 def test_reconcile_never_completes_a_task_someone_else_holds(ledger: list) -> None:
     engine = FakeEngine({"assignee": "someone-else"}, [])
-    assert settle(engine, submission()) == "failed"
-    assert engine.calls == ["get_task"] and ledger == [("status", "failed")]
+    assert settle(engine, submission()) == "cancelled"
+    assert engine.calls == ["get_task"] and ledger == [("cancelled", "t1")]
+    # tried once or not, the answers are kept for whoever has it (issue 506)
+    assert settle(engine, submission(attempts=1)) == "cancelled"
     mine = submission()
     engine = FakeEngine({"assignee": str(mine.submitted_by)}, [])
     assert settle(engine, mine) == "committed"
@@ -514,6 +652,54 @@ def test_reconcile_retry_refused_fails_but_no_answer_waits(ledger: list) -> None
     silent = FakeEngine({"assignee": None}, [], OperatonError("complete", None, None))
     assert settle(silent, submission()) == "retried"
     assert ledger == [("attempt",), ("status", "failed"), ("attempt",)]
+
+
+@pytest.mark.parametrize("was", ["offered to others", "theirs, now nobody's", "before 0070"])
+def test_reconcile_never_takes_back_a_step_that_changed_hands(ledger: list, was: str) -> None:
+    """Issue 506: nobody holds it, as after a hand-over by one of the engine's own timers, which
+    waits for no lock: it is theirs to take only if it stands as it did when they submitted it."""
+    engine = FakeEngine({"assignee": None}, [], offered=("role__cfo",) if "others" in was else ())
+    sub = submission()
+    if "nobody's" in was:
+        sub = submission(assignment={"assignee": str(sub.submitted_by), "offered": []})
+    elif "0070" in was:
+        sub = submission(assignment=None)
+    assert settle(engine, sub) == "cancelled"
+    assert engine.calls == ["get_task"] and ledger == [("cancelled", "t1")]
+
+
+def test_reconcile_keeps_a_first_try_that_lands_during_the_retry(ledger: list) -> None:
+    """Its answer was lost, not the completion: the engine refuses the second, and the values of
+    the first are saved."""
+    engine = FakeEngine({"assignee": None}, [], NotFound(), lands=True)
+    assert settle(engine, submission()) == "committed"
+    assert ledger == [("attempt",), ("status", "completed"), ("commit",)]
+
+
+def test_reconcile_leaves_one_a_hand_over_cancelled_meanwhile(
+    ledger: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def cancelled(conn: Any, sid: uuid.UUID) -> bool:
+        return False
+
+    monkeypatch.setattr(tasks, "_still_pending", cancelled)
+    engine = FakeEngine({"assignee": None}, [])
+    assert settle(engine, submission()) == "skipped"
+    assert engine.calls == [] and ledger == []
+
+
+def test_reconcile_leaves_a_busy_case_to_the_next_pass(
+    ledger: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def busy(ctx: Any, case_id: uuid.UUID) -> Any:
+        raise reassign.Busy
+
+    engine = FakeEngine({"assignee": None}, [])
+    with monkeypatch.context() as m:
+        m.setattr(reassign, "moving", busy)
+        assert settle(engine, submission()) == "skipped"
+    assert engine.calls == [] and ledger == []  # no attempt spent, still pending
+    assert settle(engine, submission()) == "committed"
 
 
 # --- details that weren't saved (issue 446) -------------------------------------------------------
@@ -586,6 +772,10 @@ class FakeDb:
 
     def __init__(self, row: dict[str, Any], stuck: bool = False) -> None:
         self.row, self.stuck = row, stuck
+        self.status = "pending"  # what a hand-over left of the submission (issue 506)
+        self.free = True  # the case's lock
+        self.locked = False
+        self.inserted = 0
 
     def _conn(self) -> Any:
         db = self
@@ -593,13 +783,31 @@ class FakeDb:
         class Conn:
             async def execute(self, stmt: Any, params: Any = None) -> Any:
                 sql = str(stmt)
+                if "advisory" in sql:
+                    db.locked = db.free and "unlock" not in sql
+                    return SimpleNamespace(scalar_one=lambda: db.free)
+                if sql.startswith("select status"):
+                    return SimpleNamespace(scalar_one_or_none=lambda: db.status)
+                if sql.startswith(
+                    "select s.id, s.operaton_task_id"
+                ):  # none completed late (issue 506)
+                    return SimpleNamespace(all=lambda: [])
                 if "exists" in sql:
                     return SimpleNamespace(scalar_one=lambda: db.stuck)
                 if "idempotency_key = :v" in sql:
                     rows = SimpleNamespace(one_or_none=lambda: None)
                     return SimpleNamespace(mappings=lambda: rows)
+                db.inserted += 1
                 rows = SimpleNamespace(one=lambda: db.row)
                 return SimpleNamespace(mappings=lambda: rows)
+
+            @asynccontextmanager
+            async def begin(self) -> Any:
+                yield self
+
+            async def commit(self) -> None: ...
+
+            async def rollback(self) -> None: ...
 
         @asynccontextmanager
         async def cm() -> Any:
@@ -617,6 +825,10 @@ class FakeDb:
 class SubmitEngine:
     def __init__(self) -> None:
         self.calls: list[str] = []
+        self.holder = str(uuid.UUID(int=1))
+
+    async def get_task(self, task_id: str) -> dict:
+        return {"assignee": self.holder}
 
     async def complete(self, task_id: str, values: dict) -> None:
         self.calls.append("complete")
@@ -626,7 +838,8 @@ def _submit_world(monkeypatch: pytest.MonkeyPatch, *, stuck: bool) -> tuple[Any,
     uid = uuid.UUID(int=1)
     sub = submission(submitted_by=uid, case_id=uuid.UUID(int=2))
     view = SimpleNamespace(
-        task={"taskDefinitionKey": "fin_supervisor", "assignee": str(uid)},
+        task={"id": "t1", "taskDefinitionKey": "fin_supervisor", "assignee": str(uid)},
+        offered=frozenset(),
         item=SimpleNamespace(item_key=None),
         case=SimpleNamespace(id=sub.case_id, flow="launch", code="MX-0054"),
         release=SimpleNamespace(workflow={"flows": []}, version=1, routing_vars={}),
@@ -687,6 +900,105 @@ def test_a_commit_failing_after_the_engine_took_the_step_is_taken_not_an_error(
     ]
 
 
+@pytest.mark.parametrize("handed", ["after it was recorded", "before"])
+def test_a_submit_that_meets_a_hand_over_sends_nothing_and_leaves_a_draft(
+    monkeypatch: pytest.MonkeyPatch, handed: str
+) -> None:
+    """Issue 506: the hand-over had the case's lock first. Recorded before it, the submission is
+    cancelled by it; after it, the step has someone else by then."""
+    ctx, engine = _submit_world(monkeypatch, stuck=False)
+    if handed == "before":
+        engine.holder = "someone-else"
+    else:
+        ctx.db.status = "failed"
+    kept: list[tuple[list[str], Any]] = []
+
+    async def cancel(conn: Any, task_ids: list[str], only: Any = None) -> None:
+        kept.append((task_ids, only))
+
+    async def settled(conn: Any, task_id: str, only: Any = None) -> None:
+        kept.append(([task_id], only))
+
+    monkeypatch.setattr(handovers, "cancel", cancel)
+    monkeypatch.setattr(handovers, "settled", settled)
+    with pytest.raises(errors.Conflict, match="saved as a draft"):
+        asyncio.run(tasks.submit(ctx, uuid.UUID(int=1), "t1", {}, idempotency_key="k-506"))
+    # not the new holder's; and never sent, so nobody waits for it to land
+    assert engine.calls == [] and kept == [(["t1"], ctx.db.row["id"])] * 2
+
+
+def test_a_submit_on_a_busy_case_records_nothing_so_the_same_key_works_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """409 after the wait: nothing was looked at, recorded or sent."""
+    ctx, engine = _submit_world(monkeypatch, stuck=False)
+
+    async def commit(ctx: Any, sid: uuid.UUID) -> Any:
+        return "saved"
+
+    monkeypatch.setattr(tasks, "commit", commit)
+
+    def send() -> Any:
+        return asyncio.run(tasks.submit(ctx, uuid.UUID(int=1), "t1", {}, idempotency_key="k"))
+
+    with monkeypatch.context() as m:
+        m.setattr(reassign, "LOCK_WAIT", 0.0)
+        ctx.db.free = False
+        with pytest.raises(errors.Conflict, match="Try again"):
+            send()
+    assert engine.calls == [] and ctx.db.inserted == 0
+    ctx.db.free = True
+    assert send() == "saved" and engine.calls == ["complete"] and ctx.db.inserted == 1
+
+
+def test_a_submit_does_all_of_it_within_the_cases_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 477: from the checks that read the case to the values saved, on the lock's own
+    connection, so a correction or another submission comes wholly before or after."""
+    ctx, engine = _submit_world(monkeypatch, stuck=False)
+    did: list[str] = []
+
+    def within(name: str) -> None:
+        real = getattr(tasks, name)
+
+        async def noted(c: Any, *a: Any, **k: Any) -> Any:
+            assert ctx.db.locked and c.db is not ctx.db, name
+            did.append(name)
+            return await real(c, *a, **k)
+
+        monkeypatch.setattr(tasks, name, noted)
+
+    async def saved(*_: Any) -> Any:
+        return "saved"
+
+    monkeypatch.setattr(tasks, "commit", saved)
+    for name in ("refuse_if_unsaved", "check", "_send", "commit"):
+        within(name)
+    asyncio.run(tasks.submit(ctx, uuid.UUID(int=1), "t1", {}, idempotency_key="k"))
+    assert did == ["refuse_if_unsaved", "check", "_send", "commit"] and not ctx.db.locked
+
+
+@pytest.mark.parametrize("status", ["pending", "completed"])
+def test_reconcile_saves_within_the_cases_lock(
+    ledger: list, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    held: list[bool] = []
+
+    @asynccontextmanager
+    async def moving(ctx: Any, case_id: uuid.UUID) -> Any:
+        held.append(True)
+        yield Within()
+        held.clear()
+
+    async def commit(ctx: Any, sid: uuid.UUID) -> None:
+        assert held
+        ledger.append(("commit",))
+
+    monkeypatch.setattr(reassign, "moving", moving)
+    monkeypatch.setattr(tasks, "commit", commit)
+    assert settle(FakeEngine(None, DONE), submission(status=status)) == "committed"
+    assert ledger[-1] == ("commit",) and not held
+
+
 def test_a_case_with_an_unsaved_step_refuses_every_other_submit_before_the_engine(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -713,8 +1025,9 @@ def test_a_step_the_engine_gave_no_clear_answer_for_holds_up_the_others() -> Non
     ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
     assert asyncio.run(tasks.unsaved(ctx, uuid.UUID(int=2), "t2")) is True
     [(sql, params)] = seen
-    assert "status = 'pending' and last_error is not null and operaton_task_id <> :t" in sql
-    assert params == {"c": uuid.UUID(int=2), "t": "t2"}
+    assert "status = 'pending' and (:alone or last_error is not null)" in sql
+    assert "operaton_task_id <> :t" in sql
+    assert params == {"c": uuid.UUID(int=2), "t": "t2", "alone": False}
 
 
 def test_retry_commit_ignores_ids_that_arent_a_waiting_save() -> None:
@@ -1687,3 +2000,162 @@ def test_a_form_asks_only_for_the_documents_its_list_names() -> None:
     assert list(none["schema"]["properties"]) == none["schema"]["required"] == ["note"]
     plain = {"schema": {"properties": {}}, "layout": []}
     assert tasks.with_documents(plain, ["fssai"]) == plain
+
+
+def test_a_document_the_list_names_is_always_asked_for_and_needs_a_file() -> None:
+    """Greptile on #642: whatever hides it otherwise, and a slot of several files isn't empty."""
+    file = {"type": "object", "x-zm-type": "document"}
+    rule = {"field": "kind", "op": "eq", "value": "food"}
+    cell = lambda f: {"field": f, "span": 6}  # noqa: E731
+    layout = [
+        {"key": "a", "title": "A", "rows": [[cell("kind"), cell("own")]]},
+        {
+            "key": "b",
+            "title": "B",
+            "visible_if": rule,
+            "rows": [[cell("noc"), cell("note")], [cell("many")]],
+        },
+    ]
+    schema = {
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string"},
+            "own": file | {"x-zm-visible-if": rule},
+            "noc": file,
+            "note": {"type": "string"},
+            "many": {"type": "array", "items": file, "x-zm-type": "document"},
+            "three": {"type": "array", "items": file, "minItems": 3, "x-zm-type": "document"},
+        },
+        "required": [],
+        "x-zm-layout": layout,
+        "x-zm-documents-from": {"field": "papers", "of": ["own", "noc", "many", "three"]},
+    }
+    form = tasks.with_documents(
+        {"schema": schema, "layout": layout}, ["own", "noc", "many", "three"]
+    )
+
+    def told(**values: Any) -> set[str]:
+        return {e["path"][1:] for e in form_rules.submission_errors(form["schema"], values)}
+
+    three = [{"key": "x"}] * 3
+    assert told(kind="toys", three=three) == {"own", "noc", "many"}
+    assert told(kind="toys", own={}, noc={}, many=[], three=three) == {"many"}
+    assert told(kind="toys", own={}, noc={}, many=[{}], three=three) == set()
+    assert form["schema"]["properties"]["three"]["minItems"] == 3
+    shown = [(s["key"], "visible_if" in s, [[c["field"] for c in r] for r in s["rows"]])
+             for s in form["layout"]]  # fmt: skip
+    assert shown == [
+        ("a", False, [["kind", "own"]]),
+        ("b__asked", False, [["noc"], ["many"]]),
+        ("b", True, [["note"]]),
+    ]
+    assert "minItems" not in schema["properties"]["many"]  # the release's own is as it was
+
+
+def test_an_earlier_round_keeps_the_documents_it_had(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Greptile on #642: the list names others by now."""
+    layout = [{"key": "a", "title": "A", "rows": [[{"field": "old"}], [{"field": "new"}]]}]
+    schema = {
+        "properties": {"old": {"x-zm-type": "document"}, "new": {"x-zm-type": "document"}},
+        "required": [],
+        "x-zm-layout": layout,
+        "x-zm-documents-from": {"field": "papers", "of": ["old", "new"]},
+    }
+    sent = SimpleNamespace(values={"old": {"key": "f"}}, name="Asha", created_at=None)
+
+    async def before(*_: Any, **__: Any) -> Any:
+        return sent
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        yield None
+
+    monkeypatch.setattr(returned, "_sent", before)
+    view: Any = SimpleNamespace(
+        release=SimpleNamespace(
+            forms={"up": {"schema": schema, "layout": layout}}, workflow={"fields": {}}
+        ),
+        me=SimpleNamespace(levels={}),
+        case=SimpleNamespace(id=uuid.UUID(int=1)),
+        hidden=frozenset(),
+    )
+    ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
+    step: Any = SimpleNamespace(task={"id": "up"})
+    found = asyncio.run(returned._round_before(ctx, view, step))
+    assert found is not None and found.values == {"old": {"key": "f"}}
+    assert found.form is not None
+    assert list(found.form["schema"]["properties"]) == ["old"]
+
+
+def test_a_submit_replaces_no_value_saved_since_the_form_was_opened() -> None:
+    """Issue 477: refused with both values, people by name; a value seen, the same one, a blank for
+    a blank and a field the last one wins pass."""
+    at, boss = datetime(2026, 12, 24, tzinfo=UTC), uuid.UUID(int=7)
+    rows = {
+        "area": SimpleNamespace(field="area", id=9, value=1200, at=at, by_name="Asha"),
+        "lead": SimpleNamespace(field="lead", id=8, value=str(boss), at=at, by_name=None),
+        "note": SimpleNamespace(field="note", id=5, value="", at=at, by_name="Asha"),
+        "remark": SimpleNamespace(field="remark", id=6, value="x", at=at, by_name="Asha"),
+    }
+    going: list[Any] = []
+
+    class Conn:
+        async def execute(self, stmt: Any, params: Any = None) -> Any:
+            sql = str(stmt)
+            if "for no key update" in sql:
+                return SimpleNamespace(one_or_none=lambda: SimpleNamespace(archived_at=None))
+            if "app.submissions where" in sql:
+                assert params["t"] == "t2"  # not the step's own
+                return going
+            if "from app.users" in sql:
+                return [SimpleNamespace(id=boss, name="Bina")]
+            return [rows[f] for f in params["f"] if f in rows]
+
+    defs = {
+        "area": {"type": "number", "label": "Area"},
+        "lead": {"type": "user", "label": "Lead"},
+        "note": {"type": "text", "label": "Note"},
+        "remark": {"type": "text", "label": "Remark", "on_conflict": "last_wins"},
+        "twice": {"type": "computed", "label": "Twice"},
+    }
+    props = {k: {"x-zm-type": d["type"]} for k, d in defs.items()}
+    view: Any = SimpleNamespace(
+        release=SimpleNamespace(workflow={"fields": defs, "flows": []}),
+        form_key="survey",
+        form={"schema": {"properties": props | {"survey_outcome": {}}}},
+        case=SimpleNamespace(id=uuid.UUID(int=3)),
+        task={"id": "t2"},
+        hidden=frozenset(),
+    )
+
+    def send(seen: dict[str, int], **values: Any) -> list[Any]:
+        try:
+            asyncio.run(tasks.refuse_if_replacing(Conn(), view, values, seen))  # type: ignore[arg-type]
+        except errors.Conflict as e:
+            if e.changed is None:
+                return [e.detail]
+            assert e.code == "value_changed"
+            return [(c.label, c.saved, c.yours, c.by_name, c.seen) for c in e.changed]
+        return []
+
+    assert send({}, area=1500, remark="y", twice=3000) == [("Area", 1200, 1500, "Asha", 9)]
+    assert send({"area": 4}, area=1500) == [("Area", 1200, 1500, "Asha", 9)]
+    assert send({}, lead=None) == [("Lead", {"id": str(boss), "name": "Bina"}, None, None, 8)]
+    assert send({"area": 9}, area=1500) == send({}, area=1200) == send({}, note=None) == []
+
+    # hidden from them since: refused too, and told nothing of it
+    view.hidden = frozenset({"area", "store"})
+    assert send({}, area=1500) == [tasks.CHANGED_UNSEEN]
+    assert send({"area": 9}, area=1500) == [tasks.CHANGED_UNSEEN]  # nor is a guess confirmed
+    assert send({}, area=1500, lead=None) == [
+        ("Lead", {"id": str(boss), "name": "Bina"}, None, None, 8)
+    ]
+    opened = tasks.known(view, [rows["area"]])["area"]
+    assert opened != 9 and send({"*": opened}, area=1500) == send({}, area=1200) == []
+    rows["area"].id = 10  # saved again
+    assert send({"*": opened}, area=1500) == [tasks.CHANGED_UNSEEN]
+    view.hidden, rows["area"].id = frozenset(), 9
+
+    going.append(SimpleNamespace(values={"area": 1300}))  # another step's, on its way
+    assert send({"area": 9}, area=1300) == []
+    assert send({"area": 9}, area=1500) == [tasks.UNSAVED]  # no value to show yet

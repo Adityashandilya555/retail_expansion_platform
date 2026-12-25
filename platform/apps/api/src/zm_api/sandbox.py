@@ -783,7 +783,9 @@ def with_places(workflow: Mapping[str, Any], values: Mapping[str, Any]) -> dict[
     has no accounts, so the script names their place and the field holds a stand-in."""
     out = dict(values)
     for k in person_inputs(workflow) & values.keys():
-        if values[k] is not None:
+        if values[k] in (None, ""):  # cleared: nobody's groups, as `tasks.with_groups`
+            out |= {k: None, person_var(k): None}
+        else:
             out |= {k: f"sim-{k}", person_var(k): place_groups(values[k])}
     return out
 
@@ -1128,6 +1130,14 @@ def _connector(it: Json, fields: Mapping[str, Any], steps: Mapping[str, str]) ->
     return out + (f"; if it is refused, goes to {steps.get(on, on)}" if on else "")
 
 
+AT_STAGE_END = {
+    None: "it may be done until the case ends",
+    "stay_open": "it may be done until the case ends",
+    "close": "it closes when the stage ends",
+    "move_to_case": "the case completes only once it is done",
+}
+
+
 def _task(
     t: Json,
     fields: Mapping[str, Any],
@@ -1146,22 +1156,26 @@ def _task(
         out.append(f"{pad}  asks only for the documents named in {label}")
     if t.get("skip_if"):
         out.append(f"{pad}  skipped if {rule_words(t['skip_if'], fields, names, steps)}")
-    for o in t.get("outcomes") or []:
-        to = o.get("to")
-        where = {
+    if not t.get("holds_stage", True):  # issue 507
+        out.append(f"{pad}  doesn't hold the stage: {AT_STAGE_END[t.get('at_stage_end')]}")
+
+    def goes(to: Any) -> str:
+        return {
             None: "goes on",
             "@reject": "rejects the case",
             "@close": "closes the case",
             "@end": "ends the stage",
         }.get(to, f"goes to {steps.get(to, to)}")
+
+    for o in t.get("outcomes") or []:
         mine = [r for r in t.get("route") or [] if r.get("outcome") == o["id"]]  # issue 496
         for r in mine:
             when = rule_words(r["when"], fields, names, steps)
-            out.append(f"{pad}  [{o['label']}] if {when}: goes to {steps.get(r['to'], r['to'])}")
-        out.append(f"{pad}  [{o['label']}] {'otherwise ' if mine else ''}{where}")
+            out.append(f"{pad}  [{o['label']}] if {when}: {goes(r['to'])}")
+        out.append(f"{pad}  [{o['label']}] {'otherwise ' if mine else ''}{goes(o.get('to'))}")
     for r in t.get("route") or [] if not t.get("outcomes") else []:
         when = rule_words(r["when"], fields, names, steps)
-        out.append(f"{pad}  if {when}: goes to {steps.get(r['to'], r['to'])}")
+        out.append(f"{pad}  if {when}: {goes(r['to'])}")
     approval = t.get("approval")
     if approval:
         approvers = []
@@ -1285,6 +1299,9 @@ def explain(workflow: Mapping[str, Any], flow_key: str) -> str:
             lines.append("  If the case closes or is withdrawn after this stage, first clean up:")
             for t in st["cleanup"]:
                 lines += _task(t, fields, names, "    ", steps, version)
+                if undoes := t.get("undoes"):  # issue 525
+                    done = steps.get(undoes, undoes)
+                    lines.append(f"      only once '{done}' was done, even before the stage ends")
     for w in flow.get("watch") or []:
         lines += _watch(w, fields, names, "", steps, version)
     return "\n".join(lines)

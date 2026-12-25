@@ -303,6 +303,22 @@ def route_doc(amount: int) -> dict[str, Any]:
     return out
 
 
+def test_a_route_that_may_have_ended_the_stage_is_not_guessed() -> None:
+    """Issue 495: `@end` leaves no record, so with no later step the way it went isn't known."""
+
+    def ended(amount: int) -> dict[str, Any]:
+        out = route_doc(amount)
+        stage(out, "finance")["tasks"][0]["route"][0]["to"] = "@end"
+        return out
+
+    [rule] = recheck.changed_rules(ended(1_500_000), ended(1_000_000), FLOW)
+    done = {"fin_ca_entry": [T0]}
+    assert recheck.recheck(rule, facts(done=done, marks={"finance": "done"})) is None
+    done["fin_supervisor"] = [T1]
+    found = recheck.recheck(rule, facts(done=done, marks={"finance": "done"}))
+    assert found is not None and found.was == "Next step"
+
+
 def test_a_route_target_reached_the_default_way_is_not_the_route() -> None:
     [rule] = recheck.changed_rules(route_doc(1_500_000), route_doc(1_000_000), FLOW)
     default_way = {"fin_ca_entry": [T0], "fin_supervisor": [T1], "fin_admin": [T2]}

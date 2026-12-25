@@ -32,6 +32,7 @@ from .conftest import (
     doc,
     handed_over,
     milestones,
+    scored,
     some_of,
     step_triggers,
     template,
@@ -1714,6 +1715,36 @@ def test_a_failed_check_rejects_the_case_and_every_other_departments_step(rest, 
         assert bool(running) == (outcome == "clear")
 
 
+@pytest.mark.parametrize("button", [False, True], ids=["plain", "after a button"])
+@pytest.mark.parametrize(
+    ("to", "status", "left"),
+    [
+        ("@reject", "rejected:legal", []),  # the acceptance criterion
+        ("@close", "closed:legal", []),
+        ("@end", "open", ["draw", "open_store"]),  # past `sign`, and the next stage opens
+    ],
+)
+def test_a_route_ends_what_a_button_would(rest, deploy, to, status, left, button) -> None:
+    """Issue 495: score 20 is under the route's 30; 30 isn't, and that case goes on."""
+    low = {"when": {"field": "score", "op": "lt", "value": 30}, "to": to, "label": "Low"}
+    outcomes = [{"id": "ok", "label": "Ok"}, {"id": "no", "label": "No", "to": "@close"}]
+    data = scored([low | ({"outcome": "ok"} if button else {})], outcomes if button else None)
+    release = compile(doc(data), f"t{uuid.uuid4().hex[:6]}")
+    deploy(release, "route-ending-test")
+    for score, ends, opened in ((20, status, left), (30, "open", ["draw", "sign"])):
+        business_key, main_id = _clean_case(rest, release, [])
+        complete(rest, business_key, "bd_task")
+        both = eventually(lambda k=business_key: _open_keys(rest, k), lambda k: len(k) == 2)
+        assert both == ["draw", "legal_review"]
+        pressed = {"legal_review_outcome": "ok"} if button else {}
+        complete(rest, business_key, "legal_review", score=score, **pressed)
+        found = eventually(lambda k=business_key: _open_keys(rest, k), lambda k: k == opened)  # noqa: B023
+        assert found == opened
+        assert main_variable(rest, main_id, "case_status") == [ends]
+        running = rest.get("/process-instance", params={"businessKey": business_key}).json()
+        assert bool(running) == (ends == "open")
+
+
 @pytest.mark.parametrize("version", [7, 8])
 def test_an_approvals_reject_ends_the_case_as_its_draft_says(rest, deploy, version) -> None:
     """Issue 552: left out, `on_reject` rejects the case from v8; an older draft still closes it."""
@@ -2968,6 +2999,8 @@ def test_a_stage_that_can_start_early_still_follows_its_failed_trigger(rest, dep
     business_key, main_id = _start_multi(rest, release)
     complete(rest, business_key, "bd_task")
     if early:
+        # both opened first: one the message collides with is tried again a minute later
+        _keys(rest, business_key, ["kyc_check", "site_survey"])
         name = start_message(release.process_keys["store_launch"], "finance")
         sent = rest.post("/message", json={"messageName": name, "businessKey": business_key})
         assert sent.status_code == 204, sent.text

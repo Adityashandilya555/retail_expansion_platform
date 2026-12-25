@@ -100,7 +100,8 @@ async def save_run(
 ) -> dict[str, Any]:
     """Save the run (once per external task: an earlier one stays) and return the values the
     engine gets. A person's values take the place of a refusal that never reached the engine;
-    409 when an earlier try left values, as theirs would be dropped, or the case is `Away`."""
+    409 when an earlier try left values, as theirs would be dropped, or the case is `Away`. Within
+    `reassign.moving`, until the engine has them: one change of the case at a time (issue 477)."""
     async with uniques.said(ctx, None, run.values), ctx.db.begin() as conn:
         await _hold(conn, case)
         if run.outcome == BY_HAND:

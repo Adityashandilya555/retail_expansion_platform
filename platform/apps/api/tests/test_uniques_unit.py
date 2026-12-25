@@ -3,7 +3,9 @@ the words people read, and the clashes an owner's decision holds for. The rest r
 database and engine (`test_uniques_integration`)."""
 
 import asyncio
+import random
 import uuid
+from itertools import permutations, product
 from types import SimpleNamespace
 from typing import Any
 
@@ -106,6 +108,51 @@ def test_only_a_changed_rule_is_checked_again_and_a_decision_is_for_what_was_see
     )
     assert two.seen == found(("MX-1", "x"), ("MX-2", "x")).seen
     assert two.seen != found(("MX-1", "x"), ("MX-2", "x"), ("MX-3", "x")).seen
+
+
+def test_every_value_a_case_may_end_up_with_is_reserved() -> None:
+    """Against every order of every choice of at most one submission of each task."""
+    pick, two = random.Random(506), rule("address", "city")
+    for _ in range(300):
+        saved = {"address": "0", "city": "0"}
+        waiting = [
+            (str(pick.randrange(3)), {f: pick.choice("0123") for f in pick.sample(two.fields, n)})
+            for n in (pick.randrange(3) for _ in range(pick.randrange(6)))
+        ]
+        by_task = [[None, *(v for t, v in waiting if t == task)] for task in "012"]
+        expected = {
+            fingerprint(two, saved | {k: v for one in order if one for k, v in one.items()})
+            for chosen in product(*by_task)
+            for order in permutations(chosen)
+        }
+        found = uniques._reachable(two, saved, waiting)
+        assert set(found) == expected and len(found) == len(expected)
+        assert found[0] == fingerprint(two, saved)
+
+
+def test_however_many_wait_the_next_submission_is_not_refused() -> None:
+    """Greptile on #614: a step handed on again and again, or many steps handed on, each still
+    waiting for the engine. Only submitting ends them, so there is no limit to refuse it by."""
+    ca = rule("ca_code")
+    again = [("t1", {"ca_code": "CA-1"})] * 30
+    assert uniques._reachable(ca, {}, again) == [fingerprint(ca, {"ca_code": "CA-1"})]
+    steps = [(f"t{n}", {"ca_code": f"CA-{n}"}) for n in range(30)]
+    assert len(uniques._reachable(ca, {}, steps)) == 30
+
+
+def test_the_same_outcome_is_worked_out_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Greptile on #623: 30 steps waiting, six for each of a rule's five fields, had it look at a
+    million orders of 32 outcomes while the request waited."""
+    five, looked = rule(*"abcde"), []
+
+    def counted(*a: Any) -> str | None:
+        looked.append(a)
+        assert len(looked) <= 32, "an outcome is worked out again"
+        return fingerprint(*a)
+
+    monkeypatch.setattr(uniques, "fingerprint", counted)
+    waiting = [(f"t{n}", {"abcde"[n % 5]: "1"}) for n in range(30)]
+    assert len(uniques._reachable(five, dict.fromkeys("abcde", "0"), waiting)) == 32
 
 
 def test_a_person_cannot_probe_values_without_limit(monkeypatch: pytest.MonkeyPatch) -> None:

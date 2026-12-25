@@ -149,6 +149,7 @@ LABELS: dict[str, str] = {
     "apps": "pages",
     "archive": "archive",
     "ask": "question",
+    "at_stage_end": "when its stage ends",
     "before": "before",
     "block": "block",
     "branches": "branches",
@@ -196,6 +197,7 @@ LABELS: dict[str, str] = {
     "end": "at the end",
     "end_stage": "ends the stage",
     "escalate": "escalation",
+    "escalate_action": "what escalating a step by hand does",
     "escalate_to": "who a step may be escalated to",
     "event": "event",
     "events": "outside events",
@@ -219,6 +221,7 @@ LABELS: dict[str, str] = {
     "hidden_below_level": "hidden below",
     "hit": "which rows count",
     "hold": "hold",
+    "holds_stage": "its stage waits for it",
     "icon": "icon",
     "id": "key",
     "if_not_met": "if what it waits for can't happen",
@@ -276,6 +279,7 @@ LABELS: dict[str, str] = {
     "on": "when",
     "on_breach": "when overdue",
     "on_clash": "on a clash",
+    "on_conflict": "when someone else changed it meanwhile",
     "on_error": "when refused",
     "on_reject": "a reject",
     "on_return": "opens with, when it comes back",
@@ -366,6 +370,7 @@ LABELS: dict[str, str] = {
     "top_level_to": "at the top level to",
     "to": "to",
     "type": "type",
+    "undoes": "undoes the step",
     "unique": "unique rules",
     "unit": "unit",
     "until": "until",
@@ -404,6 +409,10 @@ OWN_LABELS: dict[tuple[type[BaseModel], str], str] = {
     (m.Breach, "outcome"): "presses the button",
     (m.Breach, "reason"): "reason shown",
     (m.Kpi, "scope"): "whose cases it counts",
+    (m.Kpi, "by"): "split by",
+    (m.Kpi, "where"): "only cases where",
+    (m.Kpi, "reason"): "only those rejected for",
+    (m.Kpi, "range"): "period",
     (m.FieldDef, "allow_self"): "may pick a case of its own flow",
     (m.FieldDef, "show"): "columns shown",
     (m.StageStatuses, "start"): "at the start",
@@ -427,6 +436,7 @@ OWN_GROUPS: dict[tuple[type[BaseModel], str], GroupKey] = {
     (m.Flow, "reassign"): "people",
     (m.Flow, "correct_by"): "people",
     (m.Flow, "controls"): "people",
+    (m.Flow, "escalate_action"): "people",
     (m.Flow, "escalate_to"): "people",
     (m.Flow, "taken_visible_to"): "people",
     (m.Flow, "schedule"): "deadlines",
@@ -481,8 +491,10 @@ QUOTED = {"name", "label", "title", "ask", "answer", "help", "message", "short",
 # Which things a setting names: its value is looked up there, so a person reads a name, not a key.
 REFS: dict[str, tuple[str, ...]] = {
     "department": ("department",),
+    "departments": ("department",),
     "role": ("role",),
     "form": ("form",),
+    "forms": ("form",),
     "after": ("stage", "shared stages"),
     "stage": ("stage",),
     "stages": ("stage",),
@@ -490,6 +502,7 @@ REFS: dict[str, tuple[str, ...]] = {
     "task": ("step",),
     "while_pending": ("step",),
     "send_back_to": ("step",),
+    "undoes": ("step",),
     "to": ("step", "stage", "field"),
     "from": ("stage", "field"),
     "flow": ("flow",),
@@ -530,6 +543,11 @@ REFS: dict[str, tuple[str, ...]] = {
 }
 NAMED = {*REFS, "initiator_in", "output"}
 """The settings of a spoken value (`SPOKEN`) read as a name."""
+AT_STAGE_END = {
+    "stay_open": "it stays open until the case ends",
+    "close": "it closes too",
+    "move_to_case": "the case waits for it before it completes",
+}
 SAID = {
     "@reject": "rejecting the case",
     "@close": "closing the case",
@@ -744,6 +762,8 @@ class Words:
             return self._group(s)
         if prop == "if_not_met":
             return NOT_MET.get(s, s)
+        if prop == "at_stage_end":
+            return AT_STAGE_END.get(s, s)
         if prop == "date_on_day_off":
             return DAY_OFF.get(s, s)
         if prop == "weekly_off":
@@ -792,9 +812,18 @@ class Words:
             level = who_words({**raw, "level": value.level, "or_above": value.or_above}, {}, {})
             region = raw.get("region_from")
             return level + (f" in the region in {region}" if region else "")
-        if isinstance(value, m.PolicyLevel | m.PolicyRole):  # issue 501: that level or above
+        policy = m.PolicyLevel | m.PolicyRole | m.CorrectLevel | m.CorrectRole
+        if isinstance(value, policy):  # issue 501: that level or above
             who = who_words({**raw, "or_above": True} if "department" in raw else raw, {}, {})
-            return who + (f" (if {rule_words(raw['when'], {})})" if value.when else "")
+            if isinstance(value, m.PolicyLevel | m.PolicyRole):
+                return who + (f" (if {rule_words(raw['when'], {})})" if value.when else "")
+            only = raw.get("only", {})  # issue 476
+            what = [
+                *only.get("fields", ()),
+                *(f"the form “{f}”" for f in only.get("forms", ())),
+                *(f"what {d} fills in" for d in only.get("departments", ())),
+            ]
+            return who + (f" (only {', '.join(what)})" if what else "")
         if isinstance(value, m.StepRef):
             chose = f" ({_plain(value.outcome)})" if value.outcome else ""
             late = " (or once that stage ends)" if value.needs == "ended" else ""
@@ -834,8 +863,10 @@ class Words:
             return self.text("field", value.field)
         if isinstance(value, m.BlockRef):
             return _plain(value.block)
-        if isinstance(value, m.FieldRef):
+        if isinstance(value, m.FieldRef | m.ByField):
             return self.text("field", value.field)
+        if isinstance(value, m.KpiWhere):
+            return f"{self.text('field', value.field)} is {value.value}"
         if isinstance(value, m.RuleOutput):
             return _plain(value.key)
         if isinstance(value, BaseModel):

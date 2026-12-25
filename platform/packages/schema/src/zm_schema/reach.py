@@ -22,6 +22,7 @@ from zm_schema.errors import join
 from zm_schema.groups import group_id
 from zm_schema.models import (
     AnyTrigger,
+    CleanupTask,
     Condition,
     CountCondition,
     Decision,
@@ -164,6 +165,30 @@ def fallible(wf: WorkflowV1) -> Callable[[Stage | SubflowUse, Trigger], bool]:
             return True
 
     return fails
+
+
+def surely_cleaned(wf: WorkflowV1, stage: Stage) -> Callable[[CleanupTask, CleanupTask], bool]:
+    """Issue 525: whether an earlier clean-up step of the stage was surely done by the time a later
+    one opens: nothing leads past it, and what it undoes was done whenever what the later one
+    undoes (none: the whole stage) was. For a document that may have errors, where one that can't
+    be read says no."""
+    try:
+        sets = _Sets(wf)
+        tasks, cleanup = _Graph(stage.tasks, [], sets), _Graph(stage.cleanup, [], sets)
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return lambda _first, _then: False
+    cut = any(w.then.end_stage for w in stage.watch)  # it may end the stage at any step
+
+    def sure(first: CleanupTask, then: CleanupTask) -> bool:
+        at = first.undoes
+        if at not in tasks.jumpable or (then.undoes is None and cut):
+            return False
+        undone = END if then.undoes is None else ("ms", then.undoes)
+        return undone not in tasks.reach(
+            None, {("ms", at), *tasks.beside[at]}, pruned=False
+        ) and _entry(then) not in cleanup.reach(None, {("ms", first.id)}, pruned=False)
+
+    return sure
 
 
 # --- a stage's steps as a graph -------------------------------------------------------------------
@@ -338,6 +363,8 @@ class _Graph:
 
     def _task(self, t: Task, nxt: Node, given: list[tuple[Holds, frozenset[str]]]) -> None:
         here, do, appr, ms = _entry(t), ("do", t.id), ("appr", t.id), ("ms", t.id)
+        if not t.holds_stage:  # issue 507: the case goes on while it is open
+            self._edge(here, nxt)
         if t.after and t.if_not_met == "skip":  # issue 548; counted even if no trigger can fail
             self._edge(here, nxt)
         elif t.after and isinstance(t.if_not_met, NotMetReject):
@@ -410,6 +437,21 @@ class _Graph:
             ]
         self._seen[key] = seen
         return seen
+
+    def passes(self, without: Collection[Node]) -> set[Node]:
+        """The nodes a case can get to never through `without`, lanes at once taken together: past
+        them only if each of them can end."""
+        shut = set(without)
+        blocks: dict[str, set[Node]] = {}
+        for n in self.edges:
+            if n[0] == "lane":
+                blocks.setdefault(n[1], set()).add(n)
+        while True:
+            seen = self.reach(None, shut, pruned=False)
+            more = {e for ends in blocks.values() if not ends <= seen for e in ends} - shut
+            if not more:
+                return seen
+            shut |= more
 
     def done(self, step: str) -> Node:
         """The node a case passes when `step` is done."""
@@ -614,10 +656,15 @@ class _Reach:
                 if w.then.add_step is not None:
                     at = join(u.at, "watch", wi, "then.add_step")
                     self._apart(u, [w.then.add_step], [at], ids, where)
-            if st.cleanup and not self._undone(u):
+            # issue 525: a step that undoes one also runs for a stage the close cut short
+            runs = {c.undoes is None: self._undone(u, c.undoes is None) for c in st.cleanup}
+            if st.cleanup and not any(runs.values()):
                 where.append(join(u.at, "cleanup"))
             elif st.cleanup:
                 ats = [join(u.at, "cleanup", i) for i in range(len(st.cleanup))]
+                where += [
+                    at for at, c in zip(ats, st.cleanup, strict=True) if not runs[c.undoes is None]
+                ]
                 self._apart(u, st.cleanup, ats, ids, where)
         for flow in self.wf.flows:
             ids |= self._triggers(flow)
@@ -764,13 +811,14 @@ class _Reach:
             return self._misses(source, a, entry if beside else None)
         return self._skipped(source) or self.left_out(source) or self._ends(source)
 
-    def _undone(self, u: _Unit) -> bool:
+    def _undone(self, u: _Unit, finished: bool) -> bool:
         """Whether the stage's cleanup can run: the case is closed or withdrawn once the stage
-        has finished, so some other stage is still running then."""
+        has finished, so some other stage is still running then; or, not `finished`, by the stage
+        itself."""
         [flow] = u.users
         withdraw = flow.controls is not None and flow.controls.withdraw is not None
         for s in flow.stages:
-            if s is u.stage or any(s is b for b in u.before):
+            if (finished and s is u.stage) or any(s is b for b in u.before):
                 continue
             if isinstance(s.if_not_met, NotMetReject) and s.after:
                 ruled = isinstance(s, Stage) and self._run(self.by_stage[id(s)])[1]

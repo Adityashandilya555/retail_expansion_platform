@@ -554,7 +554,10 @@ class _Check:
         for i, it in enumerate(items):
             p = join(base, i)
             if isinstance(it, Task):
-                st = self.task(it, p, st, run)
+                done = self.task(it, p, st, run)
+                if not it.holds_stage:  # issue 507
+                    done = _either([(done, ""), (st, f"step '{it.id}' may still be open")])
+                st = done
             elif isinstance(it, Parallel):
                 lanes = [(lane, join(p, "lanes", n)) for n, lane in enumerate(it.lanes)]
                 st = _together(self.lanes(lanes, [st] * len(lanes), run))
@@ -719,10 +722,7 @@ class _Check:
                 ends.append((took, ""))
                 chosen.setdefault(o.id, []).append((took, ""))
             elif o.to == "@end":
-                took = self._ended(took, run.stage, "completed")
-                over = (took, f"stage '{run.stage}' ends early at {name}")
-                run.ends.append(over)
-                run.won.append(over)
+                self._leaves(took, name, run)
             elif not o.to.startswith("@"):  # the others end the case
                 self.jump(took, o.to, "in", name, f"'{o.label}'", run)
         if not t.outcomes:
@@ -755,6 +755,15 @@ class _Check:
         ]
         return _together([st, *ends]) if ends else st
 
+    def _leaves(self, st: State, name: str, run: _Run) -> None:
+        """The case where a button or a route of `name` goes to `@end`."""
+        over = (
+            self._ended(st, run.stage, "completed"),
+            f"stage '{run.stage}' ends early at {name}",
+        )
+        run.ends.append(over)
+        run.won.append(over)
+
     def _routed(self, t: Task, p: str, st: State, run: _Run, button: str | None) -> State:
         """The jumps of the routes that follow `button` (issue 496; None: a step with none), and the
         case when none of them holds."""
@@ -763,7 +772,10 @@ class _Check:
                 continue
             at, name = join(p, "route", i, "when"), f"step '{t.id}'"
             self.rule(st, r.when, at, f"the rule of route '{r.label}' of {name}")
-            self.jump(self.assume(st, r.when), r.to, "in", name, f"'{r.label}'", run)
+            if r.to == "@end":
+                self._leaves(self.assume(st, r.when), name, run)
+            elif not r.to.startswith("@"):  # the others end the case
+                self.jump(self.assume(st, r.when), r.to, "in", name, f"'{r.label}'", run)
             st = self.assume(st, r.when, False)
         return st
 

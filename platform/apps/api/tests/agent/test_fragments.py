@@ -741,22 +741,29 @@ def test_a_copied_flows_step_policy_reads_the_renamed_fields_stages_and_steps() 
             {"step": "sign", "by": "level_above"},
         ],
     }
-    flow = {"key": "f", "reassign": policy}
+    only = {"fields": ["amount"], "forms": ["pay"], "departments": ["finance"]}
+    flow = {"key": "f", "reassign": policy, "correct_by": [{"role": "cfo", "only": only}]}
     src: Doc = {
         "org": {
-            "departments": [{"key": "legal", "levels": [{"n": 1}, {"n": 2}]}],
+            "departments": [{"key": "legal", "levels": [{"n": 1}, {"n": 2}]}, {"key": "finance"}],
             "roles": [{"key": "cfo", "name": "CFO"}],
         },
         "fields": {"amount": {"type": "currency"}},
+        "forms": {"pay": {"sections": []}},
     }
     needs = fragments._Needs(src)
     needs.flow_policy(flow)
+    assert (needs.forms, needs.departments) == (["pay"], ["finance", "legal"])  # issue 476
     assert (needs.fields, needs.roles, needs.levels) == (["amount"], ["cfo"], [("legal", 2)])
     maps = SimpleNamespace(
-        fields={"amount": "x_amount"}, stages={"legal": "x_legal"}, tasks={"sign": "x_sign"}
+        fields={"amount": "x_amount"},
+        forms={"pay": "x_pay"},
+        stages={"legal": "x_legal"},
+        tasks={"sign": "x_sign"},
     )
     fragments._rename_policy(flow, maps)  # type: ignore[arg-type]
     assert policy["by"][0]["when"]["field"] == "x_amount"
+    assert (only["fields"], only["forms"]) == (["x_amount"], ["x_pay"])
     assert [x.get("stage") or x.get("step") for x in policy["exceptions"]] == ["x_legal", "x_sign"]
 
 

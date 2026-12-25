@@ -48,13 +48,26 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
-from zm_api import cases, holders, hooks, notifications, rework, step_gates, tasks, uniques
+from zm_api import (
+    cases,
+    holders,
+    hooks,
+    notifications,
+    rework,
+    step_gates,
+    tasks,
+    uniques,
+)
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonError, variables
 from zm_compiler import process_key
 from zm_compiler.compile import (
+    UNDOABLE,
+    cleanup_marks,
     kept_flag,
+    side_flag,
+    side_node,
     step_gate,
     step_go_flag,
     subflow_process_key,
@@ -182,6 +195,8 @@ class Plan:
     """Instructions on the main instance, when `instance_id` is a stage's own process."""
     tell: list[tuple[Json, rework.Effect]] = field(default_factory=list)
     """The open tasks of the stages it affects."""
+    sides: list[str] = field(default_factory=list)
+    """reopen: the side steps (issue 507) the close cut short, which open again."""
     effects: dict[str, Any] = field(default_factory=dict)
     """What is recorded (`app.case_repairs.effects`)."""
 
@@ -224,6 +239,16 @@ def _before(stages: list[Mapping[str, Any]], key: str) -> set[str]:
 
 def _start(stage: str) -> Json:
     return {"type": "startBeforeActivity", "activityId": f"call_{stage}"}
+
+
+def _undoables(stages: list[Mapping[str, Any]]) -> list[Json]:
+    """Issue 525: a case that doesn't come in by its start registers these clean-ups itself. Last:
+    each ends at once, and with nothing else running the case would end with it."""
+    return [
+        {"type": "startBeforeActivity", "activityId": f"{UNDOABLE}{s['key']}"}
+        for s in stages
+        if cleanup_marks(s)
+    ]
 
 
 def _preds(stages: list[Mapping[str, Any]], early: set[str]) -> dict[str, set[str]]:
@@ -415,11 +440,41 @@ def _again(
     ]
 
 
+def _side_steps(stage: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The steps the stage doesn't wait for (issue 507): they run in the case's main process."""
+    steps = tasks_in(tasks.stage_steps(stage)) if "tasks" in stage else []
+    return [t for t in steps if t.get("holds_stage") is False]
+
+
+def _with_sides(
+    stages: list[Mapping[str, Any]], cut: Iterable[tuple[str, str]], tree: Mapping[str, Any]
+) -> list[Json]:
+    """Cancels the open side steps that close with the stages `cut` (issue 507): a modification
+    runs a stage's end listener, but the event it raises for them isn't seen."""
+    keys = {k for _, k in cut}
+    closing = {
+        side_node(t["id"])
+        for s in stages
+        if s["key"] in keys
+        for t in _side_steps(s)
+        if t.get("at_stage_end") == "close"
+    }
+    return [
+        _cancel(str(a["id"]), set())
+        for a in tree.get("childActivityInstances", [])
+        if a.get("activityId") in closing
+    ]
+
+
 def _by_stage(workflow: Mapping[str, Any], open_tasks: list[Json]) -> dict[str, list[Json]]:
-    """The open tasks by the main process's stage; a step in a sub-flow by its use."""
+    """The open tasks by the main process's stage; a step in a sub-flow by its use. Without the
+    side steps a stage's end leaves open (issue 507)."""
     out: dict[str, list[Json]] = {}
     for t in open_tasks:
         found = tasks.stage_of(workflow, t["taskDefinitionKey"]) or {}
+        own = t["taskDefinitionKey"].split("__appr_", 1)[0]
+        if any(s["id"] == own and s.get("at_stage_end") != "close" for s in _side_steps(found)):
+            continue
         out.setdefault(found.get("via") or found.get("key") or "", []).append(t)
     return out
 
@@ -534,6 +589,7 @@ async def plan(
                 "variables": variables({f"{stage}_result": "skipped", f"m_{stage}": "skipped"}),
             },
             *[_cancel(i, waiting) for i, _ in cut],
+            *_with_sides(stages, cut, tree),
         ]
     else:
         if not running:
@@ -570,6 +626,7 @@ async def plan(
             ],
             *[_cancel(i, waiting) for i, k in cut if (i, k) not in more],
             *restarts,
+            *_with_sides(stages, cut, tree),
             # its gate would start it a second time once its triggers are met (#409, #546)
             *[
                 _cancel(str(a["id"]), waiting)
@@ -581,7 +638,8 @@ async def plan(
         instructions += _joins(stages, early, set(starts), left, done, tree)
         # issue 247: each finished run of a stage leaves its own compensation subscription
         again = next((s for s in stages if s["key"] == stage and s.get("cleanup")), None)
-        if again is not None and stage in done:
+        # one that names the steps it undoes (issue 525) undoes each once
+        if again is not None and stage in done and not cleanup_marks(again):
             notes.append(
                 f"{again['name']} finished before: its cleanup will run twice if the case closes"
             )
@@ -617,6 +675,11 @@ async def _plan_step(
     if found is None or not any(t["id"] == step for t in tasks_in(tasks.stage_steps(found))):
         raise UnprocessableContent(
             "No such step", errors=[FieldError(path="/step", message="Not a step of this stage")]
+        )
+    if side := next((t for t in _side_steps(found) if t["id"] == step), None):
+        raise Conflict(
+            f"{side['name']} doesn't hold its stage, so it can't be reopened on its own: move the"
+            " case back to its stage, and it opens again"
         )
     if await cases.status_of(ctx, case) != "open":
         raise Conflict("Only an open case can have a step reopened")
@@ -663,7 +726,13 @@ async def _plan_step(
     cut, restarts = _again(redo, entries, _early(flow), running, tree)
     by_stage = _by_stage(workflow, open_tasks)
     cancelled, cancels = _cancelled(cut, by_stage)
-    names = [t["name"] for t in plan.again]
+    # a side step (issue 507) still open in the main process stays as it is
+    beside = {
+        t["taskDefinitionKey"].split("__appr_", 1)[0]
+        for t in open_tasks
+        if t["processInstanceId"] == case.process_instance_id
+    }
+    names = [t["name"] for t in plan.again if t["id"] not in beside]
     return Plan(
         "step",
         stage,
@@ -687,7 +756,7 @@ async def _plan_step(
             *[e.words for e in redo.effects],
         ],
         step=step,
-        restarts=restarts,
+        restarts=[*restarts, *_with_sides(entries, cut, tree)],
         **_what(redo, by_stage, [], steps=sorted(again)),
     )
 
@@ -760,12 +829,13 @@ async def _plan_restart(
             *[
                 CancelOut(task_id=t["id"], name=t["name"], stage=stage)
                 for t in by_stage.get(stage, [])
+                if t.get("processInstanceId") != case.process_instance_id  # a side step stays
             ],
             *cancels,
         ],
         [stage],
         notes,
-        restarts=restarts,
+        restarts=[*restarts, *_with_sides(stages, cut, main)],
         **_what(redo, by_stage, [stage]),
     )
 
@@ -798,6 +868,7 @@ async def _plan_reopen(
     found = await ctx.operaton.history_activities(case.process_instance_id)
     if not found:
         raise Conflict("The case has no history to reopen from")
+    did = await cases.without_idle_cleanups(ctx, found, stages)
     last: dict[str, Json] = {}
     for a in found:  # sorted by start: the last run of a stage wins
         last[_stage_key(str(a.get("activityId", "")))] = a
@@ -811,26 +882,42 @@ async def _plan_reopen(
         {"businessKey": case.code, "processDefinitionId": found[0]["processDefinitionId"]}
     ):
         raise Conflict("The case is already running again")
+    # a side step the close cut short opens again, unless its stage comes again and opens it
+    runs = _onward(stages, set(), {stage, *others})
+    sides = [
+        t
+        for s in stages
+        if s["key"] not in runs
+        for t in _side_steps(s)
+        if t.get("at_stage_end") != "close"
+    ]
+    if sides:
+        flags = [side_flag(t["id"]) for t in sides]
+        ran = await ctx.operaton.history_variables([case.process_instance_id], flags)
+        left = {v["name"] for v in ran if v["value"] == case.process_instance_id}
+        sides = [t for t in sides if side_flag(t["id"]) in left]
     return Plan(
         "reopen",
         stage,
         case.process_instance_id,
         found[0]["processDefinitionId"],
-        [_start(stage), *[_start(k) for k in others], *joins],
+        [_start(stage), *[_start(k) for k in others], *joins, *_undoables(stages)],
         [{"activity_instance_id": a["id"], "stage": k, "task_ids": []} for k, a in closed.items()],
         [],
         [stage, *others],
         [  # issue 247: the close undid these stages' work, and the reopen doesn't redo it
             f"{name}'s cleanup ran when the case closed: its work stays undone"
-            for name in _cleaned(found, stages)
-        ],
+            for name in _cleaned(did, stages)
+        ]
+        + [f"{t['name']} opens again" for t in sides],
+        sides=[t["id"] for t in sides],
     )
 
 
 def _cleaned(found: list[Json], stages: list[Mapping[str, Any]]) -> list[str]:
     """The names of the stages whose cleanup (`cleanup-<stage>`) ran in the history `found`."""
-    ran = {str(a.get("activityId", "")).removeprefix("cleanup-") for a in found}
-    return [s["name"] for s in stages if s["key"] in ran]
+    ran = {str(a.get("activityId", "")) for a in found}
+    return [s["name"] for s in stages if f"cleanup-{s['key']}" in ran]
 
 
 async def _repaired_ids(conn: Any, case_id: UUID) -> set[str]:
@@ -1110,6 +1197,8 @@ async def _reopen(ctx: ClientContext, case: tasks.Case, found: Plan) -> str:
         )
     await ctx.operaton.set_variables(new, {"case_status": "open"})
     await _seed(ctx, case, new)
+    if found.sides:
+        await ctx.operaton.set_variables(new, {side_flag(t): new for t in found.sides})
     return new
 
 

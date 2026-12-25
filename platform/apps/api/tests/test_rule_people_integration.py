@@ -55,11 +55,17 @@ def workflow() -> dict[str, Any]:
         "amount": {"type": "currency", "label": "Amount"},
         "signed": {"type": "date", "label": "Signed"},
         "owner": {"type": "user", "label": "Owner"},
+        "shops": {
+            "type": "multi_select",
+            "label": "Shops",
+            "options": [{"id": "s1", "label": "Pune"}, {"id": "s2", "label": "Goa"}],
+        },
     }
     flow = doc["flows"][0]
     doc["forms"][flow["start"]["form"]]["sections"].append(
         {"key": "deal", "title": "Deal", "rows": [[{"field": "side"}], [{"field": "amount"}]]}
     )
+    doc["forms"][flow["start"]["form"]]["sections"][-1]["rows"].append([{"field": "shops"}])
     rows = [[{"field": "signed"}], [{"field": "owner"}]]
     doc["forms"]["terms"] = {"sections": [{"key": "terms", "title": "Terms", "rows": rows}]}
     any_, is_ = {"op": "any"}, lambda **who: {"op": "is", "value": who}
@@ -86,7 +92,15 @@ def workflow() -> dict[str, Any]:
             "hit": "first",
             "rows": [{"when": when, "then": {"to": to}} for when, to in rows],
             "ask": {"department": "legal", "level": 3},
-        }
+        },
+        "grade": {
+            "name": "Grade",
+            "inputs": ["side"],
+            "outputs": [{"key": "is", "type": "text"}],
+            "hit": "first",
+            "rows": [{"when": [south], "then": {"is": "B"}}],
+            "ask": {"department": "legal", "level": 3},
+        },
     }
     flow["start"]["performers"] = [
         {"department": d, "level": 1, "or_above": True} for d in ("legal", "budget")
@@ -106,6 +120,10 @@ def workflow() -> dict[str, Any]:
             "approval": {"chain": [{"approver": {"rule": "who", "output": "to"}}]},
         },
     ]
+    # only a case with shops: one question each
+    each = {"key": "each", "for_each": "shops"}
+    each["steps"] = [{"id": "grade", "name": "Grade", "rule": "grade"}]
+    flow["stages"][0]["tasks"].insert(0, each)
     return doc
 
 
@@ -265,3 +283,31 @@ def test_a_case_no_row_matches_asks_and_goes_by_the_answer(world: World) -> None
     found = world.get("sup", f"/app/cases/{code}/history")["entries"]
     [told] = [e for e in found if e["field"] == "who__to"]
     assert (told["label"], told["new"]) == ("Who approves: to", "budget__L1")
+
+
+def test_each_item_keeps_its_own_answer_to_the_same_question(world: World) -> None:
+    """Review of #620: saved with no item, one shop's answer opened the other's form."""
+    code = world.start("sup", side="north", amount=5, shops=["s1", "s2"])
+
+    def questions() -> list[dict[str, Any]]:
+        return list(world.get("sup", f"/app/tasks?case={code}"))
+
+    asked = eventually(lambda: found if len(found := questions()) == 2 else None)
+    for task, grade in zip(asked, "XY", strict=True):
+        opened = world.get("sup", f"/app/tasks/{task['id']}")
+        assert opened["prefill"] == {} and opened["earlier"] is None
+        response = world.http.post(
+            f"/app/tasks/{task['id']}/submit",
+            json={"values": {"grade__is": grade}, "outcome": None},
+            headers={**world.auth("sup"), "Idempotency-Key": str(uuid.uuid4())},
+        )
+        assert response.status_code == 200, response.text
+    saved = vault_sql(
+        "pilot",
+        "select s.item, s.values->>'grade__is' from app.submissions s"
+        " join app.cases c on c.id = s.case_id"
+        " where c.code = %s and s.task_def_key = 'grade__ask'",
+        code,
+    )
+    assert {i for i, _ in saved} == {"s1", "s2"} and {g for _, g in saved} == {"X", "Y"}
+    assert eventually(lambda: world.get("asha", f"/app/tasks?case={code}"))  # on to the terms

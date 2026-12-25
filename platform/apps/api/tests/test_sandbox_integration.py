@@ -669,3 +669,33 @@ def test_an_events_value_reaches_the_case_and_a_rule_reads_it() -> None:
     assert "decision:store_launch:legal:signed_check:otherwise" not in proved
     _, proved = walk(draft, AUTO, {"event": "vendor_signed", "values": {}}, AUTO)
     assert "decision:store_launch:legal:signed_check:otherwise" in proved  # sent without the date
+
+
+def test_a_person_cleared_later_no_longer_matches_a_row() -> None:
+    """Review of #620: the engine kept the groups of whoever the field named before, so a draft's
+    test matched a row that a live submit, which clears them, does not."""
+    doc = in_order()
+    legal = {"department": "legal", "level": 1, "or_above": True}
+    doc["fields"]["owner"] = {"type": "user", "label": "Owner"}
+    doc["forms"]["who"] = {"sections": [{"key": "w", "title": "W", "rows": [[{"field": "owner"}]]}]}
+    of_legal = {"op": "is", "value": {"department": "legal"}}
+    doc["rules"] = {
+        "team": {
+            "name": "Team",
+            "inputs": ["owner"],
+            "outputs": [{"key": "is", "type": "text"}],
+            "hit": "first",
+            "rows": [{"when": [of_legal], "then": {"is": "legal"}}],
+            "ask": {"department": "bd", "level": 1},
+        }
+    }
+    doc["flows"][0]["stages"][0]["tasks"] = [
+        {"id": "name", "name": "Name", "performer": legal, "form": "who"},
+        {"id": "change", "name": "Change", "performer": legal, "form": "who"},
+        {"id": "pick", "name": "Pick", "rule": "team"},
+        {"id": "after", "name": "After", "performer": legal},
+    ]
+    named = {"task": "name", "values": {"owner": {"department": "legal", "level": 1}}}
+    for changed, open_now in (({}, "after"), ({"owner": None}, "pick__ask")):
+        trace, _ = walk(doc, named, {"task": "change", "values": changed})
+        assert [t.task for t in trace.open_tasks] == [open_now]

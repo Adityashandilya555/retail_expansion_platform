@@ -158,6 +158,11 @@ class TaskDetail(_Model):
     delegation: "DelegationOut | None" = None
     """The colleague asked about this step and their answers, for whoever asked or was asked
     (S3-34); the form is prefilled from the answers."""
+    seen: dict[str, int] = {}
+    """What the form's fields held as it was opened (issue 477), to send back with the submit. A
+    field with no value yet is left out, and so is one whose answer here was typed before someone
+    saved the case's: the form doesn't show theirs, so submitting asks. `*` stands for the fields
+    hidden from the user, all at once: it changes when any of them is saved, and says no more."""
     draft: "StepDraftOut | None" = None
     """The answers saved for this step so far (issue 478), when the user may know of them; the form
     is prefilled from them."""
@@ -186,6 +191,11 @@ class SubmitIn(_Model):
     draft_version: int | None = None
     """The version of the step's draft the form shows, 0 without one (issue 478): 409
     `draft_changed` when newer answers were saved since. Left out: not compared."""
+    seen: dict[str, int] | None = None
+    """The task detail's `seen` as the form was opened (issue 477): 409 `value_changed`, with both
+    values in `changed`, when this would replace a value saved since; sent again with each one's
+    `seen`, it replaces it. A field hidden from the user is never in `changed`: when only such a one
+    was saved since, a plain 409. Left out: not compared."""
 
 
 class DelegationOut(_Model):
@@ -257,6 +267,9 @@ class StepDraftIn(_Model):
     saved."""
     version: int = Field(ge=0)
     """The draft's version this save is based on; 0 when nothing was saved yet."""
+    seen: dict[str, int] | None = None
+    """The task detail's `seen` as the form was opened (issue 477): kept with these answers, so the
+    form opened again still tells a value someone else saved before this save."""
 
 
 def _draft_out(found: step_drafts.Shown) -> StepDraftOut:
@@ -265,7 +278,10 @@ def _draft_out(found: step_drafts.Shown) -> StepDraftOut:
         visible=found.visible,
         saved_at=found.saved_at,
         saved_by_name=found.saved_by_name,
-        fields={k: SavedFieldOut(**f.__dict__) for k, f in (found.fields or {}).items()},
+        fields={
+            k: SavedFieldOut(by=f.by, by_name=f.by_name, at=f.at)
+            for k, f in (found.fields or {}).items()
+        },
         files=[DraftFileOut(**f.__dict__) for f in found.files],
     )
 
@@ -414,6 +430,11 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         if p.get("x-zm-seed-from") and p["x-zm-seed-from"] not in hidden
     }
     prefill: dict[str, Any] = {}
+    held: list[Any] = []
+    guarded = tasks.guarded_fields(view) if made_up is None and editable else []
+    if guarded:  # read first: whatever is saved from here on is newer
+        async with ctx.db.connect() as conn:
+            held = await tasks.newest(conn, view.case.id, guarded)
     if seeds and made_up is None:
         found = await tasks.shown_values(ctx, view.case.id, sorted(set(seeds.values())), defs)
         prefill = {k: found[src] for k, src in seeds.items() if isinstance(found.get(src), list)}
@@ -431,6 +452,27 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
             prefill = {k: v for k, v in (prefill | draft.values).items() if v is not None}
         if not view.editable or (draft is not None and not draft.visible):  # read-only: by name
             prefill = await returned.named(ctx, view, prefill)
+    # an answer the form opens with that isn't the case's newest (an earlier round's, a
+    # colleague's, a saved draft's) was given before it, or the form would hide the newer one
+    typed = {k: came.earlier.at for k in came.answers} if came.earlier else {}
+    if asked is not None and asked.values and asked.resolved_at is not None:
+        typed |= dict.fromkeys(asked.values, asked.resolved_at)
+    saved = (draft.fields or {}) if draft is not None else {}
+    known = tasks.known(view, held) if guarded else {}
+    seen = {}
+    for r in held:
+        if prefill.get(r.field) == r.value or (
+            saved[r.field].saw(known[r.field], r.at)
+            if r.field in saved
+            else r.field not in typed or r.at <= typed[r.field]
+        ):
+            seen[r.field] = r.id
+        elif r.field in view.hidden:  # it can't be shown the newer one to choose: typed anew
+            prefill.pop(r.field, None)
+    secret = view.hidden.intersection(guarded)
+    seen = {k: v for k, v in seen.items() if k not in secret}
+    if secret:
+        seen[tasks.UNNAMED] = known[min(secret)]
     # the form key is the step id (`zm:<id>`; preview tasks carry only that)
     step = approvals.step_of(view.release.workflow, view.form_key)
     approval = None
@@ -479,6 +521,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         prefill=prefill,
         approval=approval,
         clashes=clashes,
+        seen=seen,
         delegation=_delegation_out(asked, view, prefill) if asked is not None else None,
         draft=_draft_out(draft) if draft is not None else None,
         earlier=EarlierOut(**came.earlier.__dict__) if came.earlier else None,
@@ -543,7 +586,9 @@ async def save_draft(task_id: str, body: StepDraftIn, ctx: ClientCtx, uid: UserI
     holds it next, and count for nothing until it is submitted. Only the changed fields, with the
     `version` last read: 409 `draft_changed` when someone saved in between (read the task again),
     409 while nobody or someone else holds the step."""
-    return _draft_out(await step_drafts.save(ctx, uid, task_id, body.values, body.version))
+    return _draft_out(
+        await step_drafts.save(ctx, uid, task_id, body.values, body.version, body.seen)
+    )
 
 
 @routes.post("/tasks/{task_id}/submit")
@@ -569,6 +614,7 @@ async def submit_task(
         outcome=body.outcome,
         comment=body.comment,
         reason=body.reason,
+        seen=body.seen,
     )
     if resolved is not None:  # a colleague's answer: it goes back to the owner, nothing is booked
         return SubmitOut(submission_id=None, status="resolved", case_id=None, release_version=None)
@@ -583,6 +629,7 @@ async def submit_task(
         clash_reason=body.clash_reason,
         idempotency_key=idempotency_key,
         draft_version=body.draft_version,
+        seen=body.seen,
     )
     taken = sub.status == "completed"
     if taken:

@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 
 from zm_schema import WorkflowV1, validate
+from zm_schema.at_once import shared_fields
 from zm_schema.missing import Placed, missing_values
 from zm_schema.semantics import roles_used
 
@@ -192,6 +193,15 @@ def test_a_button_that_rejects_the_case_leads_to_no_step() -> None:
     no = {"id": "no", "label": "No", "to": "@reject"}
     first = step("ask", outcomes=[{"id": "ok", "label": "Ok"}, no])
     assert errors(build([first, step("pick", "owner"), step("visit", performer=OWNER)])) == []
+
+
+def test_a_route_that_ends_the_case_or_the_stage() -> None:
+    """Issue 495: none runs in a case it ends; a later stage still does."""
+    for to, wrong in (("@reject", 0), ("@close", 0), ("@end", 1)):
+        first = step("ask", route=[{"when": SKIP, "to": to, "label": "Big"}])
+        found = errors(build([first, step("pick", "owner")], [step("visit", performer=OWNER)]))
+        assert len(found) == wrong, to
+        assert all("ends early at step 'ask'" in m for m in found)
 
 
 def test_a_route_that_jumps_past_the_step() -> None:
@@ -477,6 +487,229 @@ def test_a_field_required_by_the_rule_that_reads_it() -> None:
 def test_a_count_of_no_rows_is_zero() -> None:
     rule = {"count": "rows", "op": "gt", "value": 2}
     quiet([step("list", "rows"), step("a", skip_if=rule)], rows={"type": "line_items"})
+
+
+# ── two steps that may be open at once and fill the same field (issue 477) ──
+
+BRANCH = {"field": "size", "op": "gt", "value": 1}
+
+
+def clashes(doc: Doc) -> list[str]:
+    assert validate(doc) == []
+    return [f"{e.path}: {e.message}" for e in shared_fields(WorkflowV1.model_validate(doc))]
+
+
+A, B = step("a", "amount"), step("b", "amount")
+LANES: Doc = {"key": "both", "lanes": [[A], [B]]}
+
+
+def decision(mode: str) -> Doc:
+    return {
+        "key": "d",
+        "name": "D",
+        "mode": mode,
+        "branches": [
+            {"label": "A", "when": BRANCH, "steps": [A]},
+            {"label": "B", "when": BRANCH | {"value": 2}, "steps": [B]},
+        ],
+        "otherwise": [],
+    }
+
+
+BESIDE = [{"tasks": [step("x", "note")]}, {"tasks": [A]}, {"tasks": [B], "after": ["s0"]}]
+
+
+@pytest.mark.parametrize(
+    ("stages", "where"),
+    [
+        ([[LANES]], "flows[0].stages[0].tasks[0].lanes[1][0]"),
+        ([[decision("all")]], "flows[0].stages[0].tasks[0].branches[1].steps[0]"),
+        (BESIDE, "flows[0].stages[2].tasks[0]"),
+        (
+            [
+                {
+                    "tasks": [A],
+                    "watch": [{"key": "w", "when": BRANCH, "then": {"add_step": B}}],
+                }
+            ],
+            "flows[0].stages[0].watch[0].then.add_step",
+        ),
+        # the milestone's stage goes on: `b` comes after its step, `a` after that
+        (
+            [
+                {"tasks": [step("x", "note"), A]},
+                {"tasks": [B], "after": [{"stage": "s0", "step": "x"}]},
+            ],
+            "flows[0].stages[1].tasks[0]",
+        ),
+    ],
+)
+def test_two_steps_open_at_once_are_warned_of(stages: list[Any], where: str) -> None:
+    (one,) = clashes(build(*stages))
+    assert one.startswith(f"{where}: ")
+    assert "'a' and 'b' may be open at once and both fill 'amount'" in one
+
+
+@pytest.mark.parametrize(
+    "stages",
+    [
+        [[A, B]],
+        [[A], [B]],
+        [{"tasks": [A]}, {"tasks": [B], "after": [{"stage": "s0", "needs": "ended"}]}],
+        [[decision("first")]],
+        # over before the milestone lets `b` start
+        [
+            {"tasks": [A, step("x", "note"), step("y")]},
+            {"tasks": [B], "after": [{"stage": "s0", "step": "x"}]},
+        ],
+    ],
+)
+def test_steps_one_after_the_other_are_not(stages: list[Any]) -> None:
+    assert clashes(build(*stages)) == []
+
+
+def test_a_field_the_last_one_wins_is_not() -> None:
+    assert clashes(build([LANES], amount={"on_conflict": "last_wins"})) == []
+
+
+def test_a_stage_a_start_rule_opens_early() -> None:
+    doc = build([A], [B])
+    assert clashes(doc) == []
+    rule = {"key": "soon", "label": "Start B", "opens": {"stage": "s1"}, "who": [{"role": "cfo"}]}
+    doc["flows"][0]["start_rules"] = [rule]
+    assert len(clashes(doc)) == 1
+
+
+def test_a_stage_after_some_of_several_runs_beside_the_others() -> None:
+    """Issue 547: only what each way to meet the `any` waited for is over."""
+    start, one, two = [step("x")], [A], [step("c", "note")]
+    side = {"after": ["s0"]}
+
+    def told(need: int, **last: Any) -> list[str]:
+        after = {"after": [{"any": ["s1", "s2"], "at_least": need}], **last}
+        stages = [{"tasks": one} | side, {"tasks": two} | side, {"tasks": [B]} | after]
+        return clashes(build(start, *stages))
+
+    assert len(told(1)) == 1  # `c` was enough: `a` may still be open
+    assert told(2) == []
+    start = [A]  # before them all, whichever was enough
+    one = [step("d", "note")]
+    two = [step("c")]
+    assert told(1) == []
+
+
+def test_a_step_that_waits_for_another_is_not_open_with_it() -> None:
+    """Issue 548: a step's own `after`, in a stage beside or in a lane of the same one."""
+
+    def waits(sid: str, *after: Any, **more: Any) -> Doc:
+        triggers = [x if "any" in x else {"needs": "ended"} | x for x in after]
+        return step(sid, "amount", after=triggers, **more)
+
+    a, x, start = {"stage": "s1", "step": "a"}, {"stage": "s1", "step": "x"}, [step("w")]
+    first = {"tasks": [A, step("x", "note")], "after": ["s0"]}
+
+    def beside(*last: Any) -> list[str]:
+        return clashes(build(start, first, {"tasks": list(last), "after": ["s0"]}))
+
+    assert len(beside(B)) == 1
+    assert beside(waits("b", a)) == []
+    assert beside(waits("b", x)) == []  # `a` comes before `x`
+    assert beside(waits("b", {"stage": "s1"})) == []
+    assert beside(step("c", None, after=[{**a, "needs": "ended"}]), B) == []  # as `b` after it
+    assert len(beside(B, step("c", None, after=[{**a, "needs": "ended"}]))) == 1
+
+    # in a branch, `c` may not have run, and so not have waited
+    c = step("c", None, after=[{**a, "needs": "ended"}])
+    maybe = decision("first") | {"branches": [{"label": "C", "when": BRANCH, "steps": [c]}]}
+    assert len(beside(maybe, B)) == 1
+
+    # some of several: only what each way to meet it is past
+    other = {"stage": "s0", "step": "w"}
+    assert len(beside(waits("b", {"any": [a, x]}, if_not_met="skip"))) == 0
+    assert len(beside(waits("b", {"any": [a, other]}, if_not_met="skip"))) == 1
+
+    # lanes of one stage
+    mine = {"stage": "s0", "step": "a"}
+    lanes = LANES | {"lanes": [[A], [waits("b", mine)]]}
+    assert clashes(build([lanes])) == []
+
+
+def test_a_side_step_is_beside_what_comes_after_it() -> None:
+    """Greptile on #623: the case goes on past it as it opens (issue 507), and its stage ends
+    without it."""
+    side = A | {"holds_stage": False}
+
+    def warned(*stages: Any) -> bool:
+        found = clashes(build(*stages))
+        assert all("may be open at once and both fill 'amount'" in m for m in found)
+        return len(found) == 1
+
+    assert warned([side, B])
+    assert warned([side, step("x", "note"), B])
+    assert not warned([B, side])  # it opens once `b` is done
+    lanes = {"key": "p", "lanes": [[side], [step("x", "note")]]}
+    assert warned([lanes, B])
+    # its stage is over: it is open still, unless that closes it
+    assert warned([side], [B]) and warned([side], [step("x", "note")], [B])
+    assert warned([side | {"at_stage_end": "move_to_case"}], [B])
+    closed = side | {"at_stage_end": "close"}
+    assert warned([closed, B]) and not warned([closed], [B])
+    # a step after it lets the next stage start: its own stage may go on, and it with it
+    early = {"tasks": [B], "after": [{"stage": "s0", "step": "x"}]}
+    assert warned({"tasks": [closed, step("x", "note"), step("y")]}, early)
+    # a watch's step, too
+    watch = {"key": "w", "when": BRANCH, "then": {"add_step": side}}
+    assert warned({"tasks": [step("x", "note")], "watch": [watch]}, [B])
+
+
+def test_a_broadcast_is_beside_its_stages() -> None:
+    doc = build([A], [step("c", "note")])
+    doc["flows"][0]["broadcasts"] = [
+        {"key": "again", "label": "Again", "stages": ["s0"], "step": B}
+    ]
+    (one,) = clashes(doc)
+    assert one.startswith("flows[0].broadcasts[0].step: ")
+    doc["flows"][0]["broadcasts"][0]["stages"] = ["s1"]
+    assert clashes(doc) == []
+
+
+def test_a_broadcast_is_beside_the_stages_beside_its_own() -> None:
+    """`b` opens in s1, which runs with s2, where `a` fills the same field."""
+    beside = {"after": ["s0"]}
+    doc = build([step("x")], {"tasks": [step("c", "note")]} | beside, {"tasks": [A]} | beside)
+    sent = {"key": "again", "label": "Again", "stages": ["s1"], "step": B}
+    doc["flows"][0]["broadcasts"] = [sent]
+    (one,) = clashes(doc)
+    assert "'b' and 'a' may be open at once and both fill 'amount'" in one
+    doc["flows"][0]["stages"][2]["after"] = ["s1"]  # one after the other: over by then
+    assert clashes(doc) == []
+    doc["flows"][0]["stages"][2]["after"] = ["s0"]
+    sent["stages"] = ["s0"]
+    assert clashes(doc) == []
+
+
+def test_cleanups_of_different_stages_are_beside_each_other() -> None:
+    """Greptile on #623: the close opens each finished stage's at once; one stage's go in order."""
+    doc = build(
+        {"tasks": [step("x", "note")], "cleanup": [step("c", "note"), A]},
+        {"tasks": [step("y")], "cleanup": [B]},
+    )
+    (one,) = clashes(doc)
+    assert one.startswith("flows[0].stages[1].cleanup[0]: ")
+    assert "'a' and 'b' may be open at once and both fill 'amount'" in one
+    # one after the other, and a step of a stage is over or gone once the case closes
+    assert clashes(build({"tasks": [step("x", "amount")], "cleanup": [A, B]}, [step("y")])) == []
+
+
+def test_only_an_answer_can_be_settled() -> None:
+    twice = {
+        "type": "computed",
+        "label": "Twice",
+        "formula": "size * 2",
+        "on_conflict": "last_wins",
+    }
+    doc = build([step("a", "size")], twice=twice)
+    assert "on_conflict" in str(validate(doc))
 
 
 # ── a deadline that ends a step (issue 516) ──
