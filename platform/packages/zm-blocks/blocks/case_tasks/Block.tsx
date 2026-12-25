@@ -475,7 +475,7 @@ export function CaseTasks({ props, ui, page }: BlockProps) {
                               {t.name.startsWith("Escalation:") && <EscalationNote taskId={t.id} />}
                               {t.can_escalate && (
                                 <Group justify="flex-end">
-                                  <StepDialog verb="Escalate" task={t} form={EscalateForm} />
+                                  <StepDialog verb="Escalate" task={t} form={EscalateForm} beforeMove={() => saved(saver)} />
                                 </Group>
                               )}
                             </Suspense>

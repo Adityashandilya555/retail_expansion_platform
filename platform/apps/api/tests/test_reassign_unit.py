@@ -125,7 +125,10 @@ class FakeConn:
         self.open = True
         text_ = str(sql)
         self.db.log.append(("sql", text_.split("(")[0].split(" from ")[0][:40], params))
-        return SimpleNamespace(scalar_one_or_none=lambda: ASHA, all=lambda: [])
+        # `scalar_one`: the case's lock, free
+        return SimpleNamespace(
+            scalar_one_or_none=lambda: ASHA, scalar_one=lambda: True, all=lambda: []
+        )
 
     async def commit(self) -> None:
         self.open = False
@@ -175,6 +178,7 @@ class RecordingEngine:
         self.calls: list[tuple] = []
         self.asked: dict[str, str] = {}  # task definition key -> its owner, a colleague helping
         self.values = {"root": ASHA, "stage": ASHA}
+        self.local: dict[str, Any] = {}
 
     def _call(self, *call: Any) -> None:
         assert not self.db.transaction_open(), f"a transaction is open during {call}"
@@ -184,11 +188,24 @@ class RecordingEngine:
 
     async def all_tasks(self, query: Any) -> list[dict]:
         self._call("all_tasks")
-        return [
-            {"id": f"t-{k}", "taskDefinitionKey": k, "assignee": a}
-            | ({"owner": self.asked[k], "delegationState": "PENDING"} if k in self.asked else {})
-            for k, a in self.steps.items()
-        ]
+        return [{"id": f"t-{k}", "taskDefinitionKey": k} | self.shown(k) for k in self.steps]
+
+    def shown(self, key: str) -> dict[str, Any]:
+        asked = (
+            {"owner": self.asked[key], "delegationState": "PENDING"} if key in self.asked else {}
+        )
+        return {"assignee": self.steps.get(key)} | asked
+
+    async def identity_links(self, task_id: str) -> list[dict]:
+        self._call("links", task_id)
+        return []
+
+    async def task_variable(self, task_id: str, name: str) -> Any:
+        return self.local.get(task_id)
+
+    async def set_task_local(self, task_id: str, values: dict) -> None:
+        self._call("local", task_id, *values.values())
+        (self.local[task_id],) = values.values()
 
     async def set_assignee(self, task_id: str, user_id: str | None) -> None:
         self._call("assignee", task_id, user_id)
@@ -221,7 +238,8 @@ def world(db: FakeDb, engine: RecordingEngine, key: str = "design_recce") -> tup
         id=uuid.uuid4(), code="MX-0001", flow="store_launch", release_version=1, started_version=1
     )
     view = SimpleNamespace(
-        task={"id": f"t-{key}", "taskDefinitionKey": key},
+        task={"id": f"t-{key}", "taskDefinitionKey": key} | engine.shown(key),
+        offered=frozenset(),
         case=case,
         release=SimpleNamespace(workflow=workflow),
         me=SimpleNamespace(id=uuid.uuid4(), levels={"design": 2}, roles=frozenset()),
@@ -268,10 +286,40 @@ def test_no_transaction_is_open_during_engine_calls(monkeypatch: pytest.MonkeyPa
     assert [c[0] for c in engine.calls].count("variables") == 2  # the engine was called
     assert len(db.conns) == 1  # one pooled connection for the lock, the read and the write
     kinds = [e[1] if e[0] == "sql" else e[0] for e in db.log]
-    assert kinds[0].startswith("select pg_advisory_lock")
+    assert kinds[0].startswith("select pg_try_advisory_lock")
     assert kinds[-1].startswith("select pg_advisory_unlock")
     assert kinds.index("begin") > 0 and kinds.count("begin") == 1  # one write transaction
     assert not db.transaction_open()
+
+
+def test_whoever_waits_too_long_for_a_case_is_told_to_try_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 506: the lock is held across engine calls, so an engine that hangs would otherwise
+    hang every claim and submission of the case."""
+    tries: list[str] = []
+
+    class Held:
+        async def execute(self, sql: Any, params: Any = None) -> Any:
+            tries.append(str(sql))
+            return SimpleNamespace(scalar_one=lambda: False)
+
+        async def commit(self) -> None: ...
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        yield Held()
+
+    async def wait() -> None:
+        ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
+        async with reassign.moving(ctx, uuid.UUID(int=1)):
+            raise AssertionError("got a lock someone else holds")
+
+    monkeypatch.setattr(reassign, "LOCK_WAIT", 0.1)
+    with pytest.raises(Conflict, match="Someone else is changing this case") as e:
+        asyncio.run(asyncio.wait_for(wait(), 5))
+    assert e.value.status == 409
+    assert len(tries) > 1 and all("pg_try_advisory_lock" in t for t in tries)  # nothing to unlock
 
 
 def test_an_engine_failure_writes_nothing_and_puts_the_engine_back(
@@ -327,7 +375,7 @@ def test_a_field_hidden_from_the_caller_is_403_and_cannot_reassign(
     # the case's own release shows the field; a newer (active) one hides it from this viewer:
     # `open_task` reads both into `view.hidden`
     assert "design_exec" not in tasks.hidden_fields(found.view.release.workflow, {"design": 2})
-    found.view.hidden = frozenset({"design_exec"})
+    found.view.hidden, found.view.task["assignee"] = frozenset({"design_exec"}), None
 
     async def open_task(*_: Any) -> Any:
         return found.view
@@ -448,7 +496,9 @@ def spend_world(db: FakeDb, engine: Any, levels: dict[str, int], **policy: Any) 
     doc, _ = spend(**policy)
     case = SimpleNamespace(id=uuid.uuid4(), code="SP-0001", flow="spend", release_version=1)
     view = SimpleNamespace(
-        task={"id": "t-fin_check", "taskDefinitionKey": "fin_check", "assignee": None},
+        task={"id": "t-fin_check", "taskDefinitionKey": "fin_check", "assignee": None}
+        | engine.shown("fin_check"),
+        offered=frozenset(),
         case=case,
         release=SimpleNamespace(workflow=doc),
         me=SimpleNamespace(levels=levels, roles=frozenset()),
@@ -652,6 +702,48 @@ def test_a_failed_row_puts_the_question_back_too(monkeypatch: pytest.MonkeyPatch
     with pytest.raises(RuntimeError):
         hand(monkeypatch, db, engine, {"finance": 3}, reason="x")
     assert engine.calls[-1] == ("restore", "t-fin_check", BOB, ASHA)
+
+
+@pytest.mark.parametrize("since", ["held", "offered"])
+def test_a_step_handed_on_since_it_was_looked_at_isnt_moved(
+    monkeypatch: pytest.MonkeyPatch, since: str
+) -> None:
+    """Issue 506: someone else has it, or it is offered to others than those Bob was picked from."""
+    db = FakeDb()
+    engine = RecordingEngine(db, {"fin_check": None})
+
+    async def links(task_id: str) -> list[dict]:
+        return [{"groupId": "legal__L1"}] if since == "offered" else []
+
+    engine.identity_links = links  # type: ignore[method-assign]
+    ask = reassign._check
+
+    async def then_it_moves(*args: Any) -> Any:
+        move = await ask(*args)
+        engine.steps["fin_check"] = ASHA if since == "held" else None
+        return move
+
+    monkeypatch.setattr(reassign, "_check", then_it_moves)
+    with pytest.raises(Conflict, match="changed hands"):
+        hand(monkeypatch, db, engine, {"finance": 3}, reason="x")
+    assert not [c for c in engine.calls if c[0] == "assignee"] and ("begin",) not in db.log
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_given_to_a_person_the_hand_over_to_a_group_ends(
+    monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """Issue 506: a later deadline treats the step as Bob's, not as the group's it was handed to;
+    a reassignment that is put back leaves that as it was."""
+    db = FakeDb()
+    engine = RecordingEngine(db, {"design_recce": ASHA}, fail="find_instances" if fails else None)
+    engine.local["t-design_recce"] = ",role__cfo,"
+    if fails:
+        with pytest.raises(RuntimeError):
+            run(monkeypatch, db, engine, "design_recce")
+    else:
+        run(monkeypatch, db, engine, "design_recce")
+    assert engine.local["t-design_recce"] == (",role__cfo," if fails else None)
 
 
 def test_to_group_on_a_field_step_is_409(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -897,6 +989,13 @@ class Site:
         async def for_field(*_: Any) -> dict:
             return {"payer": {p.id: p for p in self.people}}
 
+        async def nothing(*_: Any) -> None:
+            return None
+
+        async def no_links(*_: Any) -> list:
+            return []
+
+        self.identity_links, self.task_variable = no_links, nothing
         monkeypatch.setattr(tasks, "open_task", self.open_task)
         monkeypatch.setattr(tasks, "barred_approvers", barred)
         monkeypatch.setattr(tasks, "people_for", for_field)
@@ -919,6 +1018,7 @@ class Site:
             release=SimpleNamespace(workflow=self.doc),
             me=SimpleNamespace(id=user_id, levels=self.levels, roles=frozenset()),
             hidden=frozenset(),
+            offered=frozenset(),
         )
 
     async def all_tasks(self, query: dict) -> list[dict]:

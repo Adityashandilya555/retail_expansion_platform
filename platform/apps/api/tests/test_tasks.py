@@ -13,20 +13,23 @@ import json
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from functools import cache
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from zm_api import lookups, tasks
+from zm_api import delegation, lookups, reassign, tasks
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
+from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, OperatonError
 from zm_api.publish import publish
@@ -850,6 +853,196 @@ def test_no_answer_from_the_engine_keeps_it_pending_for_the_reconciler(
         for task in (first, second):
             done = client.get("history/task", params={"taskId": task["id"]}).json()
             assert [d["deleteReason"] for d in done] == ["completed"]
+
+
+async def _no_answer(self: OperatonClient, task_id: str, values: dict) -> None:
+    raise OperatonError("complete", None, None)
+
+
+def _hand_back(world: World, user: str, task_id: str) -> httpx.Response:
+    return world.http.post(f"/app/tasks/{task_id}/unclaim", headers=world.auth(user))
+
+
+def _notes(code: str) -> list[tuple]:
+    return vault_sql(
+        "pilot",
+        "select v.value from app.case_values v join app.cases c on c.id = v.case_id"
+        " where c.code = %s and v.field = 'audit_notes'",
+        code,
+    )
+
+
+def test_a_hand_over_cancels_the_retry_and_keeps_its_answers_as_a_draft(
+    world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 506: the engine never took the submission. Once the step is handed on nothing sends it
+    again; whoever has the step now finds its answers unsubmitted, without the decision."""
+    code = world.start("bd1", "audit", {"audit_store": "Hoodi"}).json()["code"]
+    task = world.task("bd1", "zm:audit_check", code)
+    values = {"audit_notes": "Damp wall", "audit_gst": 18}
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "complete", _no_answer)
+        sent = world.submit("bd1", task["id"], "handed-1", outcome="fail", values=values)
+    assert sent.status_code == 503, sent.text
+    assert _hand_back(world, "bd1", task["id"]).status_code == 200
+
+    status = "select status, attempts from app.submissions where idempotency_key = 'handed-1'"
+    assert vault_sql("pilot", status) == [("failed", 0)]
+    asyncio.run(reconcile_all(older_than=0))
+    assert vault_sql("pilot", status) == [("failed", 0)] and _notes(code) == []
+    with op("pilot") as client:
+        assert client.get(f"task/{task['id']}").json()["assignee"] is None  # open, and nobody's
+
+    url = f"/app/tasks/{task['id']}"
+    assert world.http.post(f"{url}/claim", headers=world.auth("leaver")).status_code == 200
+    kept = vault_sql(
+        "pilot",
+        "select values, updated_by, ended_at from app.step_drafts where operaton_task_id = %s",
+        task["id"],
+    )
+    assert kept == [(values, world.users["bd1"], None)]  # no outcome, no computed cost
+    shown = world.http.get(url, headers=world.auth("leaver")).json()["draft"]
+    assert shown["visible"] and set(shown["fields"]) == set(values)
+    ((when,),) = vault_sql(  # given when they were submitted, not when the step was handed on
+        "pilot", "select created_at from app.submissions where idempotency_key = 'handed-1'"
+    )
+    assert {datetime.fromisoformat(f["at"]) for f in shown["fields"].values()} == {when}
+    done = world.submit("leaver", task["id"], outcome="pass", values={"audit_notes": "Dry"})
+    assert done.json()["status"] == "committed" and _notes(code) == [("Dry",)]
+
+
+def test_a_late_submitter_never_cancels_the_new_holders_submission(
+    world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step is handed on and submitted by its new holder before the first submitter hears that
+    theirs was cancelled."""
+    code = world.start("bd1", "audit", {"audit_store": "Kengeri"}).json()["code"]
+    task = world.task("bd1", "zm:audit_check", code)
+    send = tasks._send
+
+    async def overtaken(*args: Any, **kw: Any) -> None:
+        # as a hand-over does it, in its transaction; then the new holder's submission is recorded
+        vault_sql(
+            "pilot",
+            "update app.submissions set status = 'failed' where idempotency_key = 'first-1'",
+        )
+        vault_sql(
+            "pilot",
+            "insert into app.submissions (case_id, task_def_key, operaton_task_id, form_key,"
+            " release_version, values, submitted_by, idempotency_key) select case_id, task_def_key,"
+            " operaton_task_id, form_key, release_version, values, %s, 'second-1'"
+            " from app.submissions where idempotency_key = 'first-1'",
+            world.users["leaver"],
+        )
+        await send(*args, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(tasks, "_send", overtaken)
+        late = world.submit("bd1", task["id"], "first-1", outcome="pass")
+    assert late.status_code == 409 and "saved as a draft" in late.json()["detail"]
+    status = "select status from app.submissions where idempotency_key = 'second-1'"
+    assert vault_sql("pilot", status) == [("pending",)]
+    vault_sql("pilot", "delete from app.submissions where idempotency_key = 'second-1'")
+
+
+def test_a_completion_that_lands_during_the_hand_over_stands(
+    world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its answer was lost; it reaches the engine just before the hand-over does. The hand-over is
+    refused, the values are saved, and the step was completed once."""
+    code = world.start("bd1", "audit", {"audit_store": "Varthur"}).json()["code"]
+    task = world.task("bd1", "zm:audit_check", code)
+    late: list[tuple[str, dict]] = []
+
+    async def queued(self: OperatonClient, task_id: str, values: dict) -> None:
+        late.append((task_id, values))
+        raise OperatonError("complete", None, None)
+
+    complete, hand = OperatonClient.complete, OperatonClient.hand
+
+    async def after_it(self: OperatonClient, task_id: str, user_id: str | None) -> None:
+        await complete(self, *late[0])
+        await hand(self, task_id, user_id)
+
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "complete", queued)
+        body = {"outcome": "pass", "values": {"audit_notes": "Fine"}}
+        assert world.submit("bd1", task["id"], "late-1", **body).status_code == 503
+        m.setattr(OperatonClient, "hand", after_it)
+        refused = _hand_back(world, "bd1", task["id"])
+    assert refused.status_code == 409 and "already submitted" in refused.json()["detail"]
+    asyncio.run(reconcile_all(older_than=0))
+    status = "select status, attempts from app.submissions where idempotency_key = 'late-1'"
+    assert vault_sql("pilot", status) == [("committed", 0)] and _notes(code) == [("Fine",)]
+    assert world.submit("bd1", task["id"], "late-1", **body).json()["status"] == "committed"
+    assert len(late) == 1  # neither the reconciler nor the same key again sent another
+
+
+def test_a_hand_over_waits_for_a_submission_on_its_way(
+    world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One lock per case: the hand-over starts while the engine is completing the step, waits, and
+    is refused as the step is done."""
+    code = world.start("bd1", "audit", {"audit_store": "Begur"}).json()["code"]
+    task = world.task("bd1", "zm:audit_check", code)
+    uid, complete, moving = world.users["bd1"], OperatonClient.complete, reassign.moving
+
+    async def race() -> list[Any]:
+        sending, waits = asyncio.Event(), asyncio.Event()
+
+        async def slowly(self: OperatonClient, task_id: str, values: dict) -> None:
+            sending.set()
+            await asyncio.wait_for(waits.wait(), 20)
+            await complete(self, task_id, values)
+
+        def locks(ctx: ClientContext, case_id: uuid.UUID) -> Any:
+            if sending.is_set():
+                waits.set()
+            return moving(ctx, case_id)
+
+        monkeypatch.setattr(OperatonClient, "complete", slowly)
+        monkeypatch.setattr(reassign, "moving", locks)
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slugs["pilot"])
+            sent = asyncio.create_task(
+                tasks.submit(
+                    ctx,
+                    uid,
+                    task["id"],
+                    {"audit_notes": "First"},
+                    outcome="pass",
+                    idempotency_key="on-its-way",
+                )
+            )
+            await asyncio.wait_for(sending.wait(), 20)
+            handed = asyncio.create_task(delegation.unclaim(ctx, uid, task["id"]))
+            return await asyncio.gather(sent, handed, return_exceptions=True)
+
+    sent, handed = asyncio.run(race())
+    assert sent.status == "committed" and _notes(code) == [("First",)], sent
+    assert isinstance(handed, Conflict) and "already submitted" in str(handed), handed
+
+
+def test_a_submission_on_a_busy_case_is_taken_back_and_its_key_works_again(
+    world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 506: someone else's change of the case takes too long. Nothing of the submission stays,
+    so the same key sends it again."""
+    code = world.start("bd1", "audit", {"audit_store": "Begur"}).json()["code"]
+    task = world.task("bd1", "zm:audit_check", code)
+    values = {"audit_notes": "Busy wall", "audit_gst": 18}
+    ((case_id,),) = vault_sql("pilot", "select id from app.cases where code = %s", code)
+    rows = "select status from app.submissions where idempotency_key = 'busy-1'"
+    monkeypatch.setattr(reassign, "LOCK_WAIT", 0.2)
+    vault = f"postgresql://postgres:postgres@localhost:{VAULTS['pilot']}/postgres"
+    with psycopg.connect(vault) as other:
+        other.execute("select pg_advisory_lock(hashtext(%s))", (f"zm_reassign:{case_id}",))
+        sent = world.submit("bd1", task["id"], "busy-1", outcome="pass", values=values)
+    assert sent.status_code == 409 and "Try again in a moment" in sent.text
+    assert vault_sql("pilot", rows) == [] and _notes(code) == []
+    again = world.submit("bd1", task["id"], "busy-1", outcome="pass", values=values)
+    assert again.json()["status"] == "committed" and _notes(code) == [("Busy wall",)]
+    assert vault_sql("pilot", rows) == [("committed",)]
 
 
 def test_the_same_key_at_the_same_moment_submits_once(world: World, mx1: dict) -> None:

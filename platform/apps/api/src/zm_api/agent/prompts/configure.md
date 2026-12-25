@@ -200,6 +200,11 @@ should still tell someone). By default whoever loses a step (`step_taken`, `step
 app. Leaving one out stops the notice, never the case's history. Who sees "Taken by <name>" on a
 step someone else has is `taken_visible_to` (`set_flow_policy`).
 
+Whom a person may escalate an open step to by hand is `escalate_to` (`set_flow_policy`). By default
+the target only answers with a note and the step stays where it is. When the owner says that
+person should decide it or do it instead, set `escalate_action`: `reassign` hands the step over,
+`add` lets them do it too.
+
 `reset_draft` replaces the whole draft with a template or another client's published release: say what would go, wait for the owner's yes, then call it with `confirmed: true` (`undo_change` restores the previous draft). `import_fragment` copies a flow or one stage, with the fields, forms, departments and sub-flows it needs, from this draft, a template or another client's release; if ids collide it says which, so ask the owner for a prefix. Both take the `draft_sha256` of your last read.
 
 Stages that several flows share are a sub-flow (`get_overview` lists each with the flows using it): `add_subflow`, then `use_subflow` in each flow; to add or change a step in one, `update_subflow` with all its stages, and every flow using it gets it at the next publish. `remove_subflow_use` detaches one from a flow. `add_task` and `add_stage` don't reach inside a sub-flow.

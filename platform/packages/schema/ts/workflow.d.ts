@@ -580,6 +580,12 @@ export interface Flow {
    */
   escalate_to?: ["next_level" | DeptLevel | RolePerformer, ...("next_level" | DeptLevel | RolePerformer)[]] | null;
   /**
+   * What that does to the step (issue 506). `note`: nothing, the target answers its task with a
+   * note. `add`: the target may do the step too, and `reassign`: only the target may (both as an
+   * SLA's escalation); whoever held it lets go of it, and no task is opened.
+   */
+  escalate_action?: "note" | "add" | "reassign";
+  /**
    * Steps the console or a client admin may send to many running cases at once (issue 248).
    */
   broadcasts?: Broadcast[];

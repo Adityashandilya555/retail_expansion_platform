@@ -12,6 +12,8 @@ and may submit its files (`app.files.uploaded_by` stays who uploaded each).
   the form was opened with (`seen`, issue 477): a save that lands after someone else's doesn't mean
   its writer saw theirs.
 - **A colleague's answer** (`delegation`) goes into the draft too, so it outlives the question.
+- **A submission cancelled** because the step was handed on (`handovers`, issue 506) leaves its
+  answers here (`keep`), for the new holder to review and submit.
 - **Who sees it** is the step's `draft_visible_to`: its holder (and whoever asked a colleague), also
   its supervisors (those who may reassign it), or also the group the step is offered to.
 - **It ends** with the step: the submission's commit, or the storage cleanup once the engine has the
@@ -45,6 +47,7 @@ from zm_api.errors import (
     NotFound,
     UnprocessableContent,
 )
+from zm_schema import forms as form_rules
 
 _log = logging.getLogger("zm_api.step_drafts")
 
@@ -145,15 +148,19 @@ async def _write(
     user_id: UUID,
     before: Row | None,
     values: Mapping[str, Any],
-    seen: Mapping[str, int] | None,
+    seen: Mapping[str, int] | None = None,
+    *,
+    capped: bool = True,
+    typed: datetime | None = None,
 ) -> Row:
     """`values` over the draft read (and locked) as `before`, in the caller's transaction; the same
-    row when nothing changed."""
+    row when nothing changed. `capped`: 422 when they are too long.
+    `typed`: when they were given, if before now."""
     at = datetime.now(UTC)
-    merged, saved = _merged(before, values, user_id, at, seen)
+    merged, saved = _merged(before, values, user_id, typed or at, seen)
     if before is not None and merged == before.values:
         return before
-    if len(json.dumps(merged)) > MAX_BYTES:
+    if capped and len(json.dumps(merged)) > MAX_BYTES:
         raise UnprocessableContent("These answers are too long to save")
     # by the whole form: a file in a section hidden from this user stays the draft's
     files = sorted(set(tasks._document_keys(view.release.forms[view.form_key], merged)))
@@ -300,6 +307,76 @@ async def add_answer(
         for k, v in row.values.items()
         if v is not None and row.saved.get(k, {}).get("by") == me
     }
+
+
+@dataclass(frozen=True)
+class _Release:
+    forms: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class _Case:
+    id: UUID
+
+
+@dataclass(frozen=True)
+class _Step:
+    """What `_write` reads of a view."""
+
+    case: _Case
+    task: Mapping[str, Any]
+    form_key: str
+    release: _Release
+
+
+async def keep(conn: AsyncConnection, sub: Any) -> None:
+    """The answers of a submission that was cancelled as its step was handed on (issue 506), over
+    the draft, in the caller's transaction: its row of `app.submissions`. Not the decision, which
+    the new holder makes, nor a field a rule hid. What someone else saved since then stays."""
+    form = (
+        await conn.execute(
+            text("select forms -> :k from app.releases where version = :v"),
+            {"k": sub.form_key, "v": sub.release_version},
+        )
+    ).scalar_one()
+    hidden = form_rules.hidden_fields(form["schema"], sub.values)
+    kept = {k: v for k, v in tasks.without_computed(form, sub.values).items() if k not in hidden}
+    if sub.comment is not None:
+        kept[f"{sub.form_key}_comment"] = sub.comment
+    if not kept:
+        return
+    step = _Step(
+        _Case(sub.case_id),
+        {"id": sub.operaton_task_id, "taskDefinitionKey": sub.task_def_key},
+        sub.form_key,
+        _Release({sub.form_key: form}),
+    )
+    before = None
+    for last in (False, True):  # again when someone's first save lands between the read and ours
+        found = await _read(conn, sub.operaton_task_id, " for update")
+        if found is not None:
+            if found.ended_at is not None:
+                return
+            before = _row(found)
+            for field, saved in before.saved.items():
+                since = datetime.fromisoformat(saved["at"]) > sub.created_at
+                if since and saved["by"] != str(sub.submitted_by):
+                    kept.pop(field, None)
+        try:
+            # as old as the submission: not newer than what other steps saved since (issue 477)
+            await _write(
+                conn,
+                step,  # type: ignore[arg-type]
+                sub.submitted_by,
+                before,
+                kept,
+                capped=False,
+                typed=sub.created_at,
+            )
+            return
+        except Conflict:
+            if last:
+                raise
 
 
 # --- who sees it -------------------------------------------------------------------------------

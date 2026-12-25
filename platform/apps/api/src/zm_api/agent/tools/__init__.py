@@ -579,8 +579,11 @@ class FlowPolicy(_Edit):
     correct_by: list[LevelPerformer | RolePerformer] | None = None
     """Who may correct a submitted value; unset: client admins only."""
     escalate_to: list[Literal["next_level"] | EscalateLevel | RolePerformer] | None = None
-    """Who a person may escalate an open step to by hand, with a reason (the step stays open):
-    `next_level` (the level above the step's), a department level, or a role; unset: nobody."""
+    """Who a person may escalate an open step to by hand, with a reason: `next_level` (the level
+    above the step's), a department level, or a role; unset: nobody."""
+    escalate_action: Literal["note", "add", "reassign"] | None = None
+    """What that does. `note` (unset): the step stays with who holds it and the target answers with
+    a note; `add`: the target may do the step too; `reassign`: only the target may."""
     taken_visible_to: list[Literal["previous_holder", "group"]] | None = None
     """Who sees "Taken by <name>", read-only, on a step someone else has until it ends: whoever held
     it before, the people it is offered to; unset: both; empty: nobody."""
@@ -2898,7 +2901,9 @@ def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
     patch: Patch = []
     for key in sorted(a.model_fields_set - {"flow", "draft_sha256"}):
         value = getattr(a, key)
-        if value is not None:
+        if isinstance(value, str):
+            patch.append({"op": "add", "path": f"{at}/{key}", "value": value})
+        elif value is not None:
             dumped = (
                 _step_policy(value)
                 if isinstance(value, ReassignPolicy)
@@ -6177,7 +6182,8 @@ TOOLS: dict[str, Tool] = {
         "Set who may repair a flow's cases (repair_by), see, take, reassign and release steps"
         " that aren't theirs (reassign: levels or roles, each maybe on a condition, with"
         " exceptions per stage or step), correct submitted values (correct_by), receive a"
-        ' step escalated by hand (escalate_to) and see "Taken by <name>" (taken_visible_to).'
+        " step escalated by hand (escalate_to; escalate_action: whether they do it instead) and"
+        ' see "Taken by <name>" (taken_visible_to).'
         " Give only the keys to change; a key given as null"
         " is removed (its default applies).",
         FlowPolicy,

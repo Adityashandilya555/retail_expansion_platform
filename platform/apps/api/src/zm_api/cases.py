@@ -1196,7 +1196,8 @@ class OpenTask:
     item: str | None = None
     """Inside a for-each block, the item it is for (issue 218)."""
     can_escalate: bool = False
-    """The flow lets its steps be escalated by hand and the case is open (issue 248)."""
+    """The flow lets its steps be escalated by hand and the case is open (issue 248); where that
+    hands the step on (issue 506), only for who may do it or may reassign it."""
 
 
 @dataclass
@@ -1281,7 +1282,7 @@ class Event:
     """`repaired` (#243): `move`, `skip`, `reopen` or `step`; `stage` is its target, and `label`
     the step reopened (issue 550). `reassigned`:
     `later_steps` when its person field changed too (issue 499). `escalated` (issue 463):
-    `handover` when a missed deadline gave the step to `to_name` alone."""
+    `handover` when a missed deadline, or a person (issue 506), gave the step to `to_name` alone."""
     reason: str | None = None
     """`repaired`, `corrected`: why, as the person wrote it."""
     field: str | None = None
@@ -1945,8 +1946,12 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 text(
                     "select e.kind, e.task_key, e.at, e.payload ->> 'group' as to_group,"
                     " e.payload ->> 'deadline' as deadline, e.payload -> 'to' as told,"
-                    " e.payload ->> 'action' as action, u.name as to_name"
+                    " e.payload ->> 'action' as action, u.name as to_name,"
+                    # issue 506: by hand, a step handed to its target
+                    " e.actor, b.name as by_name, e.payload ->> 'reason' as reason,"
+                    " e.payload ->> 'label' as label"
                     " from app.events e left join app.users u on u.id::text = e.payload ->> 'user'"
+                    " left join app.users b on b.id = e.actor"
                     " where e.case_id = :c and e.task_key is not null and (e.kind = 'escalated'"
                     " or (e.kind = 'deadline_action' and e.payload ->> 'do' = 'notify'))"
                     " order by e.at, e.id"
@@ -2098,6 +2103,12 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                 seen.setdefault(item.id, item)
     mine_ids = {t.id for t in mine}
     known = await reassign.facts(ctx, user_id, workflow, flow_def, case.id)
+    note = escalate.action_of(workflow, case.flow) == "note"
+    movable = {
+        t.id
+        for t in seen.values()
+        if reassign.may_reassign(workflow, flow_def, _step_key(t), me.levels, me.roles, facts=known)
+    }
     open_tasks = [
         OpenTask(
             t.id,
@@ -2105,14 +2116,12 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
             t.stage,
             _assignee_shown(flow_def, t, hidden),
             t.id in mine_ids or t.id in takes,
-            reassign.may_reassign(
-                workflow, flow_def, _step_key(t), me.levels, me.roles, facts=known
-            )
-            and _assigned_from(flow_def, t) not in hidden,
+            t.id in movable and _assigned_from(flow_def, t) not in hidden,
             t.item,
             row.status == "open"
             and not row.on_hold
             and bool(flow_def.get("escalate_to"))
+            and (note or t.id in mine_ids | takes | movable)
             and (t.form_key or "") != f"zm:{ESCALATION_TASK}",
         )
         for t in seen.values()
@@ -2265,8 +2274,12 @@ async def get_case(ctx: ClientContext, user_id: UUID, code: str) -> CaseDetail:
                     stage=(tasks.stage_of(workflow, e.task_key) or {}).get("key"),
                     task=e.task_key,
                     task_name=task_name(workflow, e.task_key),
+                    by=e.actor,
+                    by_name=e.by_name,
+                    reason=e.reason,
                     action=e.action,
-                    to_name=holders.escalated_to(
+                    to_name=e.label
+                    or holders.escalated_to(
                         workflow, flow_def, e.task_key, e.to_group, e.to_name, blind
                     )
                     if e.kind == "escalated"
