@@ -1031,8 +1031,8 @@ class _Reach:
         table = self.wf.rules[x.rule]
         given = list(dict.fromkeys(r.then.get(x.output) for r in table.rows))
         if table.ask is not None:  # issue 498: a person can give any value
-            out = next(o for o in table.outputs if o.key == x.output)
-            if out.type not in ("yes_no", "select"):
+            out = next((o for o in table.outputs if o.key == x.output), None)
+            if out is None or out.type not in ("yes_no", "select"):
                 raise ValueError("any value")
             given = [True, False] if out.type == "yes_no" else [o.id for o in out.options]
         sure = (default_row(table) is not None or table.ask is not None) and self._did(
