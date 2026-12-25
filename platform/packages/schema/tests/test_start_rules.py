@@ -306,6 +306,10 @@ def choice(*steps: Any, otherwise: tuple[Any, ...] = (), **more: Any) -> dict[st
     } | more
 
 
+def both(*lanes: list[Any]) -> dict[str, Any]:
+    return {"key": f"both_{lanes[0][0].get('id', 'x')}", "lanes": list(lanes)}
+
+
 @pytest.mark.parametrize(
     ("stage", "warned"),
     [
@@ -319,6 +323,15 @@ def choice(*steps: Any, otherwise: tuple[Any, ...] = (), **more: Any) -> dict[st
         # an optional wait in each lane: a case may go round both
         ([{"key": "both", "lanes": [
             [choice(then("c2", "a"))], [choice(then("c3", "a"), key="size2")]]}], True),
+        # the same work at different depths: each branch's wait is in other lanes, or in none
+        ([choice(then("c2", "a"), otherwise=(both([then("c3", "a")], [then("c4")]),))], False),
+        ([choice(then("c2", "a"), otherwise=(both([then("c3")], [then("c4")]),))], True),
+        ([choice(both([both([then("c2", "a")], [then("c5")])], [then("c6")]),
+                 otherwise=(both([then("c3")], [then("c4", "a")]),))], False),
+        # one lane whose every branch waits, beside one that doesn't
+        ([both([choice(then("c2", "a"), otherwise=(both([then("c3", "a")], [then("c4")]),))],
+               [then("c5")])], False),
+        ([both([choice(then("c2", "a"), otherwise=(then("c3"),))], [then("c5")])], True),
         ([then("c2", "a", skip_if=RULE)], False),  # it waits, then asks its rule
         ([then("c2", "a", if_not_met="skip")], False),
         # a button that ends the stage before the step that waits
@@ -334,6 +347,15 @@ def test_only_a_wait_the_later_stage_surely_reaches_hides_the_warning(
     found = after(["b"], None, {"c": stage}, a=[], x=[], b=["a"], c=["b"])
     assert len(found) == warned
     assert all("stage 'b' lets 'c' open without waiting for 'a':" in w for w in found)
+
+
+def test_a_stage_after_one_whose_every_branch_waits_waits_too() -> None:
+    """d opens once c is done, and no way through c goes round a: neither is too soon."""
+    lanes = both([then("c3", "a")], [then("c4")])
+    stage = [choice(then("c2", "a"), otherwise=(lanes,))]
+    order: dict[str, Any] = {"a": [], "b": ["a"], "c": ["b"], "d": ["c"]}
+    assert after(["b"], None, {"c": stage}, **order) == []
+    assert len(after(["b"], None, {"c": [choice(then("c2", "a"))]}, **order)) == 1
 
 
 def test_a_milestone_counts_only_the_waits_before_it() -> None:

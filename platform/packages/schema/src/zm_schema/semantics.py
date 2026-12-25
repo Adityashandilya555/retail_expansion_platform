@@ -3745,15 +3745,29 @@ class _Opened:
     author's choice not to wait for, and as what that stage waited for up to the step."""
 
     def __init__(self, doc: WorkflowV1, flow: Flow, early: Collection[str]) -> None:
+        from zm_schema.reach import _Graph, _Sets
+
         self.own = {st.key: st for st in flow.stages}
         self.before: dict[str, set[str]] = {k: set() for k in self.own}
         self.done: dict[str, set[str]] = {k: {k} for k in self.own}
         """What is surely done once the stage is: its steps may have waited too (issue 548)."""
-        passed = {k: self._passed(doc, st) for k, st in self.own.items()}
+        self.waits: dict[str, tuple[_Graph, list[Task]]] = {}
+        """Per stage, its ways through and its steps with a trigger of their own."""
+        for k, st in self.own.items():
+            tasks = _walk_steps(st.tasks) if isinstance(st, Stage) else []
+            waiting = [x for x in tasks if x.after]
+            if isinstance(st, Stage) and waiting:
+                self.waits[k] = _Graph(st.tasks, [], _Sets(doc)), waiting
+        # a stage that may be left out is done without its steps
+        left_out = {
+            k
+            for k, st in self.own.items()
+            if isinstance(st, Stage) and (st.run_if is not None or st.if_not_met == "skip")
+        }
         entries: list[Stage | SubflowUse | Task] = [*self.own.values()]
         entries += [t for st in flow.stages if isinstance(st, Stage) for t in _walk_steps(st.tasks)]
         steps = {
-            (a.stage, a.step): self._passed(doc, self.own[a.stage], a.step)
+            (a.stage, a.step)
             for x in entries
             for a in after_triggers(x.after)
             if isinstance(a, StepRef) and a.stage in self.own
@@ -3763,40 +3777,40 @@ class _Opened:
         while True:
             before = {k: self._waited(st) for k, st in self.own.items()}
             done = {
-                k: {k}.union(before[k] if k not in early else (), *map(self._waited, passed[k]))
+                k: {k}.union(
+                    before[k] if k not in early else (), self._held(k) if k not in left_out else ()
+                )
                 for k in self.own
             }
             reached = {
-                (k, s): {k}.union(before[k] if k not in early else (), *map(self._waited, waits))
-                for (k, s), waits in steps.items()
+                (k, s): {k}.union(before[k] if k not in early else (), self._held(k, s))
+                for k, s in steps
             }
             if (before, done, reached) == (self.before, self.done, self.reached):
                 break
             self.before, self.done, self.reached = before, done, reached
-        self.chosen = {k: self._held(doc, st) for k, st in self.own.items()}
+        self.chosen = {k: self._held(k) for k in self.own}
         """What the stage's own steps surely wait for before it ends, once it opens."""
 
-    def _held(self, doc: WorkflowV1, st: Stage | SubflowUse) -> set[str]:
-        """What no case gets through the stage without waiting for: every way through it has a step
-        that does, if not the same one. Whether the stage may be left out doesn't matter: then it
-        doesn't open at all."""
-        if not isinstance(st, Stage) or any(w.then.end_stage for w in st.watch):
-            return set()
-        waits = {t.id: found for t in _walk_steps(st.tasks) if (found := self._waited(t))}
-        if not waits:
-            return set()
-        from zm_schema.reach import END, _Graph, _Sets
+    def _held(self, key: str, step: str | None = None) -> set[str]:
+        """What no case gets through the stage (or to `step`'s going on) without waiting for: every
+        way there has a step that does, if not the same one. Whether the stage may be left out
+        doesn't matter here: then it doesn't open at all."""
+        from zm_schema.reach import END
 
-        g = _Graph(st.tasks, [], _Sets(doc))
-        out = set[str]()
-        # the steps of one lane together: the lanes beside it wait for it
-        for beside in {g.beside[s] for s in waits}:
-            lane = {s: found for s, found in waits.items() if g.beside[s] == beside}
-            for work in set().union(*lane.values()):
-                gates = {("in", s) for s, found in lane.items() if work in found}
-                if END not in g.reach(None, gates | beside, pruned=False):
-                    out.add(work)
-        return out
+        st = self.own[key]
+        if key not in self.waits:
+            return set()
+        if step is None and isinstance(st, Stage) and any(w.then.end_stage for w in st.watch):
+            return set()
+        graph, steps = self.waits[key]
+        waited = {t.id: self._waited(t) for t in steps}
+        goal = END if step is None else ("ms", step)
+        return {
+            work
+            for work in set().union(*waited.values())
+            if goal not in graph.passes({("in", s) for s, found in waited.items() if work in found})
+        }
 
     def _waited(self, entry: Stage | SubflowUse | Task) -> set[str]:
         """Of an `any` (issue 547) only what enough of its triggers share."""
@@ -3818,26 +3832,6 @@ class _Opened:
             return done
         reached = self.reached.get((a.stage, a.step), set())
         return reached & done if goes_on or a.needs == "ended" else reached
-
-    @staticmethod
-    def _passed(doc: WorkflowV1, st: Stage | SubflowUse, step: str | None = None) -> list[Task]:
-        """The steps with a trigger of their own that no case gets through the stage without; to
-        `step`'s going on, when one is named."""
-        if not isinstance(st, Stage) or not any(t.after for t in _walk_steps(st.tasks)):
-            return []
-        if step is None:
-            if st.run_if is not None or st.if_not_met == "skip":  # it may be left out
-                return []
-            if any(w.then.end_stage for w in st.watch):
-                return []
-        from zm_schema.reach import END, _Graph, _Sets
-
-        g, goal = _Graph(st.tasks, [], _Sets(doc)), END if step is None else ("ms", step)
-        return [
-            t
-            for t in _walk_steps(st.tasks)
-            if t.after and goal not in g.reach(None, {("in", t.id), *g.beside[t.id]}, pruned=False)
-        ]
 
 
 def _quoted(keys: Iterable[str]) -> str:

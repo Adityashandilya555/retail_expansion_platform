@@ -413,6 +413,21 @@ class _Graph:
         self._seen[key] = seen
         return seen
 
+    def passes(self, without: Collection[Node]) -> set[Node]:
+        """The nodes a case can get to never through `without`, lanes at once taken together: past
+        them only if each of them can end."""
+        shut = set(without)
+        blocks: dict[str, set[Node]] = {}
+        for n in self.edges:
+            if n[0] == "lane":
+                blocks.setdefault(n[1], set()).add(n)
+        while True:
+            seen = self.reach(None, shut, pruned=False)
+            more = {e for ends in blocks.values() if not ends <= seen for e in ends} - shut
+            if not more:
+                return seen
+            shut |= more
+
     def done(self, step: str) -> Node:
         """The node a case passes when `step` is done."""
         return ("do", step) if step in self.jumpable else ("in", step)
