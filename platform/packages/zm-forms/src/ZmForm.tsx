@@ -32,6 +32,8 @@ export type ZmFormProps = {
   /** The `x-zm-show` values with their labels, keyed by field; with its field's type, a value reads as that type does
    * (a currency in the client's, issue 338), and with its unit, "1,200 sq ft" (issue 339). */
   caseData?: Record<string, { label: string; value: unknown; type?: string; unit?: string }>;
+  /** Earlier steps' values that this form's formulas read (task detail's `given`, issue 475); not part of the answers. */
+  given?: Values;
   /** Gets values that passed the schema (unanswered fields left out), and a rejection's reason on an approval step;
    * resolves with the API's 422 errors, if any. */
   onSubmit: (values: Values, extra?: { reason?: string }) => Promise<FieldError[] | undefined> | Promise<void>;
@@ -256,10 +258,11 @@ const DESCRIBED = new Set(["text", "date", "date_range", "rating", "address", "t
 function Field({ name, field, form, required, readOnly, files, onUploading, loadPeople, typed, loadPicks, derived }: { name: string; field: FieldSchema; form: UseFormReturnType<Values>; required: boolean; readOnly: boolean; files?: FileApi; onUploading?: (uploading: boolean) => void; loadPeople?: ZmFormProps["loadPeople"]; typed?: string[]; loadPicks?: LoadPicks; derived?: Values }) {
   const { value, onChange, error, onFocus, onBlur } = form.getInputProps(name);
   const type = field["x-zm-type"] ?? "text";
-  const common = { label: field.title ?? name, withAsterisk: required, error, readOnly, onFocus, onBlur };
+  const locked = field.readOnly === true; // from an earlier step (issue 475)
+  const common = { label: field.title ?? name, withAsterisk: required, error, readOnly, onFocus, onBlur, ...(locked && { variant: "filled" }) };
   // help under a Mantine input is its description, so it is announced with it (aria-describedby); the form draws it
   // under the input for the other types (S3-55)
-  const help = typeof field.description === "string" && field.description ? field.description : null;
+  const help = typeof field.description === "string" && field.description ? field.description : locked && type !== "computed" ? "From an earlier step" : null;
   const description = help ? <Guidance text={help} /> : undefined;
   const described = description
     ? { description, descriptionProps: { component: "div" }, inputWrapperOrder: ["label", "input", "description", "error"] as ("label" | "input" | "description" | "error")[] }
@@ -382,7 +385,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
 }
 
 /** A compiled form (#19): sections → rows → a 12-column grid (one column on phones), outcomes as buttons, Ajv checks before `onSubmit`. */
-export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, onChange, files, loadPeople, loadPicks, checkUnique, approval, submitLabel = "Submit", partial }: ZmFormProps) {
+export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, given, onSubmit, onChange, files, loadPeople, loadPicks, checkUnique, approval, submitLabel = "Submit", partial }: ZmFormProps) {
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
   // a line items list with no value yet starts from its template rows (a seed comes in `values`, S2-12)
@@ -424,7 +427,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   const info = schema["x-zm-info"] ?? {};
   // computed fields over the form as it stands, after those they read (S2-12). Only the fields this user's form has:
   // one reading a computed field hidden from them shows blank here, while the API stores its value (nothing hidden shows)
-  const derived = withComputed(props, form.getValues());
+  const derived = withComputed(props, { ...given, ...form.getValues() });
   // issue 221: what the form's rules hide and require as it stands (the API checks the same on submit)
   const hidden = hiddenFields(schema, form.getValues());
   const needed = requiredNow(schema, form.getValues(), hidden);
@@ -577,7 +580,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
                       );
                     return field && !hidden.has(cell.field) ? (
                       <Grid.Col key={cell.field} span={{ base: 12, sm: cell.span ?? 12 }} data-zm-field={cell.field} onBlur={(e: FocusEvent<HTMLDivElement>) => !e.currentTarget.contains(e.relatedTarget) && void leave(cell.field)}>
-                        <Field name={cell.field} field={field} form={form} required={!partial && !filled.has(cell.field) && (required.has(cell.field) || needed.has(cell.field))} readOnly={readOnly || filled.has(cell.field) || (partial?.only ? !partial.only.includes(cell.field) : false)} files={files} onUploading={onUploading} loadPeople={loadPeople} typed={field["x-zm-pick-from"] ? regionsTyped(schema, cell.field, form.getValues(), hidden) : undefined} loadPicks={loadPicks} derived={derived} />
+                        <Field name={cell.field} field={field} form={form} required={!partial && !filled.has(cell.field) && (required.has(cell.field) || needed.has(cell.field))} readOnly={readOnly || field.readOnly === true || filled.has(cell.field) || (partial?.only ? !partial.only.includes(cell.field) : false)} files={files} onUploading={onUploading} loadPeople={loadPeople} typed={field["x-zm-pick-from"] ? regionsTyped(schema, cell.field, form.getValues(), hidden) : undefined} loadPicks={loadPicks} derived={derived} />
                         {warned[cell.field] && (
                           <Text size="xs" mt={4} role="status">
                             {warned[cell.field]}. You can go on: an approver will have to accept it.

@@ -2403,8 +2403,15 @@ export interface FieldDef {
    */
   seed_from?: string | null;
   /**
-   * computed: arithmetic over this form's number, currency, percent and computed fields and
-   * `sum(<line_items field>)` (zm_schema.formula); the API computes it on start and submit.
+   * Starts from the latest value of another field, one an earlier step fills (issue 475). Not
+   * for line_items (`seed_from`), lookups, documents, computed and info fields.
+   */
+  default_from?: DefaultFrom | null;
+  /**
+   * computed: arithmetic over number, currency, percent and computed fields and
+   * `sum(<line_items field>)` (zm_schema.formula), of its form or filled by an earlier step (issue
+   * 475). The API computes it on start and submit, and again when a step it reads is submitted
+   * again.
    */
   formula?: string | null;
   /**
@@ -2529,6 +2536,21 @@ export interface DocumentRule {
    * At most this many files (#221).
    */
   max_files?: number | null;
+}
+/**
+ * Where a field's value starts from (issue 475).
+ */
+export interface DefaultFrom {
+  /**
+   * A field of its kind that an earlier step fills.
+   */
+  field: string;
+  /**
+   * `editable`: the form opens with that field's latest value, and it may be changed. `locked`:
+   * it is that value, as it stands when the step is submitted; while the case has none, it is
+   * filled in by hand. Not for a user field, nor one with `options_from` or `validate`.
+   */
+  edit?: "editable" | "locked";
 }
 /**
  * Checks on a value (#221), in the form and, authoritatively, in the API.

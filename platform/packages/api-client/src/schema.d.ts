@@ -8146,13 +8146,25 @@ export interface components {
             fields: components["schemas"]["MissingField"][];
             /** Flow */
             flow: string;
-            /** @description The step's live form with only these fields, every one required. */
+            /**
+             * @description The step's live form with only these fields, every one required; one that is locked to an
+             *     earlier field's value is `readOnly` (issue 475).
+             */
             form: components["schemas"]["MissingForm"];
             /**
              * Id
              * Format: uuid
              */
             id: string;
+            /**
+             * Prefill
+             * @description Starting values for the form: the earlier field's value, for each field that starts from
+             *     one (issue 475), as on the step's own form. Empty in the client admin's list.
+             * @default {}
+             */
+            prefill: {
+                [key: string]: unknown;
+            };
             /**
              * Reason
              * @description Why it was waived.
@@ -10535,10 +10547,21 @@ export interface components {
             editable: boolean;
             form: components["schemas"]["FormOut"];
             /**
+             * Given
+             * @description The latest values of the earlier steps' fields that the form's formulas read (issue 475),
+             *     those the user may see: the form computes with them as it is filled.
+             * @default {}
+             */
+            given: {
+                [key: string]: unknown;
+            };
+            /**
              * Prefill
              * @description Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
-             *     rows the case recorded for that field, when the user may see it. Over them, on a step that came
-             *     back, its earlier answers (issue 474), and over those the ones saved since.
+             *     rows the case recorded for that field, when the user may see it, and one with
+             *     `x-zm-default-from` that field's latest value (issue 475). Over them, on a step that came
+             *     back, its earlier answers (issue 474), and over those the ones saved since; a locked field
+             *     (`readOnly` in the form) always has the other field's value.
              * @default {}
              */
             prefill: {

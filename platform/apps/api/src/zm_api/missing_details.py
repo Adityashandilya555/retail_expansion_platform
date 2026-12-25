@@ -387,7 +387,11 @@ class MissingDetailsOut(BaseModel):
     asked: str | None
     """Whom it is asked of, e.g. "Legal · L1"; null: nobody can fill it in now."""
     form: MissingForm
-    """The step's live form with only these fields, every one required."""
+    """The step's live form with only these fields, every one required; one that is locked to an
+    earlier field's value is `readOnly` (issue 475)."""
+    prefill: dict[str, Any] = {}
+    """Starting values for the form: the earlier field's value, for each field that starts from
+    one (issue 475), as on the step's own form. Empty in the client admin's list."""
     reason: str | None
     """Why it was waived."""
     since: datetime
@@ -423,6 +427,12 @@ class _Found:
     values: dict[str, Any]
     form: dict[str, Any]
     who: Asked
+    unsure: frozenset[str] = frozenset()
+    """The fields no starting value is read from (`tasks.starting`)."""
+
+    def starting(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        """What the fields asked start with, `(editable, locked)`, as on the step's own form."""
+        return tasks.starting(self.form, self.values, self.unsure)
 
 
 async def _load(
@@ -450,11 +460,14 @@ async def _load(
                 text("select forms from app.releases where version = :v"), {"v": r.release_version}
             )
             form = _form(asked_by.scalar_one(), r.flow, r.step) or {"schema": {}, "layout": []}
+        unsure = tasks.hidden_fields(live.workflow, me.levels)
+        # the request is the whole case's: any for-each's latest value may be another item's
+        unsure |= tasks._items_fields(live.workflow)
     who = asked(live.workflow, r.flow, r.step, values, r.created_by, r.assignee)
     mine = bool(who.groups & me.groups or str(user_id) in who.users)
     if not is_admin and (admin_only or not mine):
         raise NotFound("No such request")
-    return _Found(r, live, values, restricted(form, r.fields), who)
+    return _Found(r, live, values, restricted(form, r.fields), who, frozenset(unsure))
 
 
 def _step_name(workflow: Mapping[str, Any], flow: str, step: str) -> str:
@@ -469,16 +482,23 @@ async def view(ctx: ClientContext, user_id: UUID, md_id: UUID) -> MissingDetails
     found = await _load(ctx, user_id, md_id)
     async with ctx.db.connect() as conn:
         names = await _names(conn, found.who.users)
+    opens, locked = found.starting()
+    form = tasks.with_locked(found.form, locked)
     return _out(
         found.live.workflow,
         found.row,
-        uniques.marked(found.form, rules_for(found.live.workflow, found.row.flow)),
+        uniques.marked(form, rules_for(found.live.workflow, found.row.flow)),
         _label(found.live.workflow, found.who, names),
+        opens | locked,
     )
 
 
 def _out(
-    workflow: Mapping[str, Any], r: Row[Any], form: Mapping[str, Any], label: str | None
+    workflow: Mapping[str, Any],
+    r: Row[Any],
+    form: Mapping[str, Any],
+    label: str | None,
+    prefill: Mapping[str, Any] | None = None,
 ) -> MissingDetailsOut:
     fields = workflow.get("fields", {})
     return MissingDetailsOut(
@@ -492,6 +512,7 @@ def _out(
         fields=[MissingField(key=f, label=fields.get(f, {}).get("label", f)) for f in r.fields],
         asked=label,
         form=MissingForm.model_validate(form),
+        prefill=dict(prefill or {}),
         reason=r.reason,
         since=r.created_at,
     )
@@ -516,12 +537,13 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
         tasks.refuse_archived(case)
         mine = (
             await conn.execute(
-                text("select workflow, routing_vars from app.releases where version = :v"),
+                text("select workflow, routing_vars, forms from app.releases where version = :v"),
                 {"v": case.release_version},
             )
         ).one()
     flow = tasks._flow(workflow, r.flow)
     merged = tasks.without_computed(form, dict(values))
+    merged |= found.starting()[1]  # issue 475: whatever was sent for a locked field, as `check`
     merged = await lookups.apply(ctx, workflow, form["schema"]["properties"], merged, case.id)
     uploads = tasks._document_keys(form, merged)
     documents = await tasks._documents(
@@ -537,6 +559,8 @@ async def submit(ctx: ClientContext, user_id: UUID, md_id: UUID, values: Mapping
         documents=documents,
         people=await tasks.people_for(ctx, flow, form, merged, case.id) if flow else None,
     )
+    async with ctx.db.connect() as conn:  # issue 475
+        merged = await tasks.follow(conn, case, r.step, merged, mine)
     # the case runs its own release's definitions: its routing names, not the live release's
     case_flow = tasks._flow(mine.workflow, r.flow)
     names = tasks.flow_routing_names(mine.routing_vars, case_flow) if case_flow else set()

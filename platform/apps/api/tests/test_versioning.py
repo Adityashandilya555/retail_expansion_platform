@@ -45,6 +45,7 @@ TEMPLATES = Path(__file__).resolve().parents[3] / "packages" / "templates"
 NONE = {
     "template_rows": [],
     "seed_from": "",
+    "default_from": None,
     "formula": "",
     "help": "",
     "unit": "",

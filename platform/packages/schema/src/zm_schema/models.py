@@ -2149,6 +2149,17 @@ class OptionsFrom(_Model):
     option's id), and the API checks it against the list's active rows at submit."""
 
 
+class DefaultFrom(_Model):
+    """Where a field's value starts from (issue 475)."""
+
+    field: str
+    """A field of its kind that an earlier step fills."""
+    edit: Literal["editable", "locked"] = "editable"
+    """`editable`: the form opens with that field's latest value, and it may be changed. `locked`:
+    it is that value, as it stands when the step is submitted; while the case has none, it is
+    filled in by hand. Not for a user field, nor one with `options_from` or `validate`."""
+
+
 class FieldDef(_Model):
     type: FieldType
     label: Text
@@ -2160,9 +2171,14 @@ class FieldDef(_Model):
     seed_from: str | None = None
     """line_items: an earlier line_items field whose rows (labels and amounts) a new list starts
     with, when the case has it; else `template_rows`."""
+    default_from: DefaultFrom | None = None
+    """Starts from the latest value of another field, one an earlier step fills (issue 475). Not
+    for line_items (`seed_from`), lookups, documents, computed and info fields."""
     formula: Annotated[str, StringConstraints(min_length=1, max_length=500)] | None = None
-    """computed: arithmetic over this form's number, currency, percent and computed fields and
-    `sum(<line_items field>)` (zm_schema.formula); the API computes it on start and submit."""
+    """computed: arithmetic over number, currency, percent and computed fields and
+    `sum(<line_items field>)` (zm_schema.formula), of its form or filled by an earlier step (issue
+    475). The API computes it on start and submit, and again when a step it reads is submitted
+    again."""
     since: Annotated[int, Field(ge=1)] | None = None
     """Release version that added the field (additive versioning, S2-25); publish sets it."""
     required_from_version: Annotated[int, Field(ge=1)] | None = None

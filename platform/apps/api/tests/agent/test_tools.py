@@ -852,6 +852,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "options": [],
             "template_rows": [],
             "seed_from": "",
+            "default_from": None,
             "validate": None,
             "visible_if": None,
             "required_if": None,
@@ -875,6 +876,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "required": False,
             "template_rows": [],
             "seed_from": "",
+            "default_from": None,
             "validate": None,
             "visible_if": None,
             "required_if": None,
@@ -1955,6 +1957,7 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
         "options": [],
         "template_rows": [],
         "seed_from": "",
+        "default_from": None,
         "validate": None,
         "visible_if": None,
         "required_if": None,
@@ -4065,6 +4068,7 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
         "options": [],
         "template_rows": [],
         "seed_from": "",
+        "default_from": None,
         "formula": "",
         "help": "Attach the landlord's NOC **on letterhead**.",
         "unit": "",
@@ -4088,11 +4092,30 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
     assert "help" not in held.doc["fields"]["noc_note"]
 
 
+def test_a_field_starts_from_another_and_that_one_isnt_removed(held: SimpleNamespace) -> None:
+    """Issue 475."""
+    first, second = (
+        {"key": k, "type": "number", "label": k, "required": False, "options": []}
+        for k in ("rent_loi", "rent_launch")
+    )
+    start = {"field": "rent_loi", "edit": "editable"}
+    assert call(held, "add_field", sent("add_field", {**picking(None), **first}))["ok"]
+    launch = {**picking(None), **second, "default_from": start}
+    assert call(held, "add_field", sent("add_field", launch))["ok"]
+    assert held.doc["fields"]["rent_launch"]["default_from"] == start
+    refused = call(held, "remove_field", sent("remove_field", {"key": "rent_loi"}))
+    assert not refused["ok"] and "field rent_launch (starts from it)" in refused["summary"]
+    cleared = {k: v for k, v in launch.items() if k != "type"} | {"default_from": None}
+    assert call(held, "update_field", sent("update_field", cleared))["ok"]
+    assert "default_from" not in held.doc["fields"]["rent_launch"]
+
+
 def picking(pick_from: Any) -> Doc:
     """`add_field` arguments of a person field."""
     empty = {
         "template_rows": [],
         "seed_from": "",
+        "default_from": None,
         "formula": "",
         "help": "",
         "unit": "",
@@ -4176,6 +4199,7 @@ def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> N
         "options": [],
         "template_rows": [],
         "seed_from": "",
+        "default_from": None,
         "formula": "",
         "help": "",
         "unit": "",
@@ -5527,6 +5551,7 @@ CARPET_AREA = {
     "options": [],
     "template_rows": [],
     "seed_from": "",
+    "default_from": None,
     "formula": "",
     "help": "",
     "unit": "sq_ft",

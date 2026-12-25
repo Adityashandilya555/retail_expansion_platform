@@ -145,6 +145,20 @@ def test_line_items_and_computed_carry_how_they_start_and_compute() -> None:
     }
 
 
+def test_a_field_carries_what_it_starts_from() -> None:
+    """Issue 475: the API sends the value and marks a locked field read-only while there is one."""
+    from zm_compiler.forms import field_schema
+    from zm_schema.models import DefaultFrom, FieldDef
+
+    rent = field_schema(
+        "launch_rent",
+        FieldDef(type="currency", label="Rent", default_from=DefaultFrom(field="loi_rent")),
+    )
+    assert rent is not None
+    assert rent["x-zm-default-from"] == {"field": "loi_rent", "edit": "editable"}
+    assert "readOnly" not in rent
+
+
 def test_a_required_checklist_needs_every_item_answered() -> None:
     from zm_compiler.forms import field_schema
     from zm_schema.models import FieldDef, Option

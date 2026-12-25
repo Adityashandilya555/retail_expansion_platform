@@ -175,6 +175,8 @@ def field_schema(key: str, f: FieldDef, country: str = "IN") -> dict[str, Any] |
         s["x-zm-template-rows"] = list(f.template_rows)
     if f.seed_from:
         s["x-zm-seed-from"] = f.seed_from
+    if f.default_from:  # issue 475: the API sends the value
+        s["x-zm-default-from"] = f.default_from.model_dump(mode="json")
     if f.formula:
         s["x-zm-formula"] = f.formula
     if f.options:

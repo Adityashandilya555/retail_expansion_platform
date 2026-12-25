@@ -561,13 +561,30 @@ def each_filled(workflow: Mapping[str, Any], task_def_key: str) -> set[str]:
     fill; empty outside one. Every item writes them to the one case, so the case's latest value
     of one may be another item's: a panel inside the block must not show it."""
     block = _for_each_block(workflow, task_def_key)
+    return _filled_in(workflow, block["steps"] if block else [])
+
+
+def _filled_in(workflow: Mapping[str, Any], steps: Iterable[Any]) -> set[str]:
+    """The fields the forms of `steps` fill."""
     forms = workflow.get("forms", {})
     return {
         cell["field"]
-        for t in tasks_in(block["steps"] if block else [])
+        for t in tasks_in(steps)
         for section in forms.get(t.get("form"), {}).get("sections", [])
         for row in section["rows"]
         for cell in row
+    }
+
+
+def _items_fields(workflow: Mapping[str, Any]) -> set[str]:
+    """The fields any for-each of the release fills (issue 218)."""
+    return {
+        f
+        for flow in flat_flows(workflow)
+        for stage in flow["stages"]
+        for block in blocks_in(stage.get("tasks", []))
+        if "for_each" in block
+        for f in _filled_in(workflow, block["steps"])
     }
 
 
@@ -694,6 +711,180 @@ def with_computed(
         for k in sorted(theirs):
             out[k] = formula.compute(computed[k], out)
     return out
+
+
+def _reads(p: Mapping[str, Any]) -> set[str]:
+    """The fields the property's formula reads; none without one."""
+    if not p.get("x-zm-formula"):
+        return set()
+    return set().union(*formula.references(formula.parse(p["x-zm-formula"])))
+
+
+def as_one_form(forms: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    """Every form of a release as one, for a formula that reads another step's field (issue 475):
+    with those a formula reads that no form has, which only a connector or an event fills."""
+    props = {k: p for f in forms for k, p in f["schema"].get("properties", {}).items()}
+    read = {x for p in props.values() for x in _reads(p)}
+    return {"schema": {"properties": {x: {} for x in read} | props}}
+
+
+def recomputed(
+    workflow: Mapping[str, Any],
+    forms: Mapping[str, Mapping[str, Any]],
+    key: str,
+    values: Mapping[str, Any],
+    current: Mapping[str, Any],
+    blank: Collection[str] = (),
+) -> dict[str, Any]:
+    """The computed fields that follow `values`, what step `key` submits, over the case's latest
+    ones (`current`), issue 475: those on its own form that read what an earlier step filled,
+    which `with_computed` leaves out, and those another step has recorded that read one of
+    `values`, itself or through another. One that a form's rule hides by now is cleared. `blank`:
+    the fields the sender's form showed without an answer: its own computed fields read them as
+    empty, as it showed them, whatever another step recorded. Inside a for-each `current` may be
+    another item's (issue 218), so nothing is read from it or written there."""
+    props = as_one_form(forms.values())["schema"]["properties"]
+    reads = {k: _reads(p) for k, p in props.items() if p.get("x-zm-formula")}
+    if not reads:
+        return {}
+    taken = {k: set(r) for k, r in reads.items()}
+    for _ in reads:  # enough passes for any chain
+        for r in taken.values():
+            r |= set().union(*(taken.get(x, ()) for x in r))
+    own = reads.keys() & forms.get(key, {}).get("schema", {}).get("properties", {}).keys()
+    mine, items = each_filled(workflow, key), _items_fields(workflow)
+
+    def after(
+        now: Mapping[str, Any], changed: Collection[str], known: Container[str] = ()
+    ) -> dict[str, Any]:
+        """The computed fields some form shows, over `now`; `known`: those `now` already has. One
+        that reads a `changed` field and no form shows any more is empty, for what reads it too;
+        one that can't be worked out (it reads one without a formula) is left out."""
+        shown: set[str] = set()
+        placed: set[str] = set()
+        for f in forms.values():
+            if on := reads.keys() & f["schema"].get("properties", {}).keys():
+                placed |= on
+                shown |= on - form_rules.hidden_fields(f["schema"], now)
+        gone = {k for k in placed - shown if k not in known and taken[k] & set(changed)}
+        cleared = {k: None for k in sorted(gone) if current.get(k) is not None}
+        live = {
+            k: p if k not in reads or (k in shown and k not in known) else {}
+            for k, p in props.items()
+        }
+        found = with_computed({"schema": {"properties": live}}, {**now, **cleared})
+        return cleared | {k: found[k] for k in sorted(shown) if k not in known and k in found}
+
+    sent = {**values, **dict.fromkeys(blank)}
+    first = after({**current, **sent}, sent)
+    ours = {
+        k: v
+        for k, v in first.items()
+        if k in own and k not in values and not (taken[k] - sent.keys()) & mine
+    }
+    # the other steps' go by what the case has now: these, and what a blank field left there
+    done = {**values, **ours}
+    theirs = {
+        k: v
+        for k, v in after({**current, **done}, done, known=own).items()
+        if k in current and k not in items and taken[k] & done.keys() and v != current[k]
+    }
+    return ours | theirs
+
+
+async def follow(
+    conn: AsyncConnection,
+    case: "Case",
+    key: str,
+    values: Mapping[str, Any],
+    release: Any = None,
+    asked: Iterable[str] = (),
+) -> dict[str, Any]:
+    """`values` with the case's computed fields that follow them (`recomputed`). `release`: the
+    case's own (`workflow`, `forms`), read here when the caller doesn't hold it. `asked`: the
+    fields of the form as the sender saw it. One left out of `values` was blank; when this step
+    had answered it before and a formula reads it, that answer is cleared (null), so that no
+    formula, here or on a later submit, reads what the form no longer shows.
+    ponytail: read before the submission is saved, with no lock: two steps of one case submitted
+    in the same instant each miss the other's value, until either is submitted or corrected again.
+    Compute under a lock on the case at commit if that is ever seen."""
+    if release is None:
+        release = (
+            await conn.execute(
+                text("select workflow, forms from app.releases where version = :v"),
+                {"v": case.release_version},
+            )
+        ).one()
+    props = as_one_form(release.forms.values())["schema"]["properties"]
+    read = {x for p in props.values() for x in _reads(p)}
+    if not read:
+        return dict(values)
+    current = await latest_values(conn, case.id, sorted(props))
+    computed = {k for k, p in props.items() if p.get("x-zm-type") == "computed"}
+    blank = set(asked) - values.keys() - computed
+    # inside a for-each the case's latest value may be another item's: nothing to clear
+    if had := {k for k in blank & read if current.get(k) is not None} - each_filled(
+        release.workflow, key
+    ):
+        rows = await conn.execute(
+            text(
+                "select distinct v.field from app.case_values v"
+                " join app.submissions s on s.id = v.submission_id"
+                " where v.case_id = :c and s.form_key = :k and v.field = any(:f)"
+            ),
+            {"c": case.id, "k": key, "f": sorted(had)},
+        )
+        values = {**values, **{r.field: None for r in rows}}
+    return {**values, **recomputed(release.workflow, release.forms, key, values, current, blank)}
+
+
+def starts_from(form: Mapping[str, Any]) -> set[str]:
+    """The fields of the form that start from another (`default_from`, issue 475), and those they
+    start from: what `starting` reads."""
+    props = form["schema"].get("properties", {})
+    return {
+        x
+        for k, p in props.items()
+        if "x-zm-default-from" in p
+        for x in (k, p["x-zm-default-from"]["field"])
+    }
+
+
+def starting(
+    form: Mapping[str, Any], found: Mapping[str, Any], unsure: Container[str] = ()
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """What the form's `default_from` fields start with (issue 475), from the case's latest
+    values `found`, as `(editable, locked)`: the other field's value, or an editable field's own
+    once the case has one. `unsure`: the fields hidden from the user, and those whose latest value
+    may be another item's; nothing is read from them. A value the field doesn't take is left out:
+    it is filled in by hand."""
+    props = form["schema"].get("properties", {})
+    out: tuple[dict[str, Any], dict[str, Any]] = ({}, {})
+    for k, p in props.items():
+        if (start := p.get("x-zm-default-from")) is None:
+            continue
+        locked = start["edit"] == "locked"
+        order = [start["field"]] if locked else [k, start["field"]]
+        values = [found.get(x) for x in order if x not in unsure]
+        value = next((v for v in values if v is not None), None)
+        if value is not None and not form_rules.misfits(form["schema"], {k: value}):
+            out[locked][k] = value
+    return out
+
+
+def with_locked(form: Mapping[str, Any], locked: Mapping[str, Any]) -> dict[str, Any]:
+    """The form with the fields that have a locked value (`starting`) read-only."""
+    if not locked:
+        return dict(form)
+    props = form["schema"]["properties"]
+    marked = {k: {**p, "readOnly": True} if k in locked else p for k, p in props.items()}
+    return {**form, "schema": {**form["schema"], "properties": marked}}
+
+
+def read_elsewhere(form: Mapping[str, Any]) -> set[str]:
+    """The fields the form's formulas read that it doesn't have: an earlier step's (issue 475)."""
+    props = form["schema"].get("properties", {})
+    return {x for p in props.values() for x in _reads(p)} - props.keys()
 
 
 def _validate(
@@ -2554,6 +2745,9 @@ async def _submit(
     flow = _flow(view.release.workflow, view.case.flow)
     bosses = await field_managers(ctx, flow, merged) if flow else {}  # issue 256: 422 first
     accepting = await _clashes_to_accept(ctx, view, outcome, clash_reason)
+    async with ctx.db.connect() as conn:
+        asked = view.form["schema"].get("properties", {})
+        merged = await follow(conn, view.case, key, merged, view.release, asked)
 
     try:
         async with uniques.said(ctx, user_id, merged), ctx.db.begin() as conn:
@@ -2890,6 +3084,11 @@ async def check(
     colleague's partial answer (issue 554), checked on those fields alone (`_validate`)."""
     key = view.form_key
     merged = without_computed(view.release.forms[key], values)
+    if only is None and (needs := starts_from(view.form)):  # issue 475: whatever was sent for it
+        async with ctx.db.connect() as conn:
+            found = await latest_values(conn, view.case.id, sorted(needs))
+        unsure = view.hidden | each_filled(view.release.workflow, view.form_key)
+        merged |= starting(view.form, found, unsure)[1]
     if outcome is not None:
         merged[f"{key}_outcome"] = outcome
     if comment is not None:

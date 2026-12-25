@@ -1208,6 +1208,24 @@ def semantic_errors(
             src = doc.fields.get(f.seed_from)
             if src is None or src.type != "line_items" or f.seed_from == key:
                 err(join(p, "seed_from"), f"'{f.seed_from}' is not another line_items field")
+        if f.default_from is not None:  # issue 475
+            at, src = join(p, "default_from"), doc.fields.get(f.default_from.field)
+            if src is None or f.default_from.field == key:
+                err(join(at, "field"), f"'{f.default_from.field}' is not another field")
+            elif why := _cant_start(f, src, f.default_from.field):
+                err(join(at, "field"), why)
+            if f.default_from.edit == "locked":
+                what = None
+                if f.type == "user":
+                    what = "a person who left"
+                elif f.options_from or (src and src.options_from):
+                    what = "an option its list no longer offers"
+                elif f.validate_ is not None:
+                    what = "a value its checks refuse"
+                if what:
+                    err(
+                        join(at, "edit"), f"locked, nobody could put {what} right: make it editable"
+                    )
         # a computed field without a formula (as before #53) shows no value
         if f.formula is not None and f.type != "computed":
             err(join(p, "formula"), "only a computed field has a formula")
@@ -1250,6 +1268,7 @@ def semantic_errors(
                 todo.extend(reads_of.get(k, ()))
 
     form_fields: dict[str, set[str]] = {}
+    placed_on: dict[str, dict[str, list[Section]]] = {}
     for fid, form in doc.forms.items():
         used: set[str] = set()
         sections_of: dict[str, list[Section]] = {}
@@ -1267,28 +1286,22 @@ def semantic_errors(
                 if sum(c.span for c in row) > 12:
                     err(join(sp, "rows", ri), "a row spans more than 12 columns")
         form_fields[fid] = used
-        # a computed field is computed from the form it is placed on: what it reads is there too
-        for name in sorted(used):
-            fd = doc.fields.get(name)
-            if fd is None or fd.type != "computed" or not fd.formula:
-                continue
-            try:
-                reads, sums = formula.references(formula.parse(fd.formula))
-            except formula.FormulaError:
-                continue  # reported on the field
-            for missing in sorted((reads | sums) - used):
-                err(
-                    join("forms", fid),
-                    f"computed '{name}' reads '{missing}', which this form doesn't place",
-                )
-            # its value mustn't show a field to someone that field's section hides (#56): each
-            # section placing it is seen by no one an input's section here hides it from
-            for read in sorted((reads | sums) & used):
-                for placed in sections_of[name]:
-                    if not any(_no_wider(placed, there) for there in sections_of[read]):
+        placed_on[fid] = sections_of
+
+    # a value taken from another field (a computed one's, a starting one) mustn't show it to
+    # someone that field's section hides (#56): each section placing it is seen by no one an
+    # input's section, here or else on every other form (issue 475), hides it from
+    for fid, sections_of in placed_on.items():
+        for name in sorted(sections_of):
+            for how, read in taken_from(doc.fields.get(name)):
+                there = sections_of.get(read) or [
+                    s for on in placed_on.values() for s in on.get(read, [])
+                ]
+                for placed in sections_of[name] if there else []:
+                    if not any(_no_wider(placed, s) for s in there):
                         err(
                             join("forms", fid),
-                            f"computed '{name}' in section '{placed.key}' reads '{read}', which"
+                            f"{how} '{name}' in section '{placed.key}' reads '{read}', which"
                             f" is hidden from some who see that section: place it with '{read}',"
                             " or hide its section the same way",
                         )
@@ -2722,8 +2735,45 @@ def semantic_errors(
                         picks_said.add((at, msg))
                         err(at, msg)
 
+        def check_taken(
+            form: str | None,
+            known: set[str],
+            here: Flow | Subflow = flow,
+            here_key: str = str(ref),
+        ) -> None:
+            """Issue 475: what the form's fields take from others (a formula's, a starting value)
+            is on it, or filled by an earlier step."""
+            mine = form_fields.get(form or "", set())
+            for name in sorted(mine):
+                fd = doc.fields.get(name)
+                for how, read in taken_from(fd) if fd is not None and not fd.hidden else []:
+                    at = join("forms", form or "")
+                    if read not in doc.fields or (how == "computed" and read in mine):
+                        continue  # reported on the field, or computed from this form
+                    if read in mine:
+                        msg = (
+                            f"'{name}' starts from '{read}', which is on this form too: it would"
+                            " open with the value from before this step"
+                        )
+                    elif read in each_filled:
+                        msg = f"{how} '{name}' reads '{read}': it {EACH_WHY}"
+                    elif read in known:
+                        continue
+                    elif not isinstance(here, Flow):  # its callers may fill it
+                        sub_steps.setdefault(here_key, []).append((at, read, known))
+                        continue
+                    else:
+                        msg = (
+                            f"{how} '{name}' reads '{read}', which this form doesn't place and no"
+                            " earlier step fills"
+                        )
+                    if (at, msg) not in picks_said:  # several steps may use one form
+                        picks_said.add((at, msg))
+                        err(at, msg)
+
         if isinstance(flow, Flow):
             check_pick_regions(flow.start.form, start_fields, start_fields)
+            check_taken(flow.start.form, set())
 
         def check_task(t: Task, tp: str, before: set[str], decided: set[str]) -> set[str]:
             """Checks one task's `show` and rules; returns the fields its form fills."""
@@ -2760,6 +2810,7 @@ def semantic_errors(
                 err(join(tp, "sla.due.field"), f"'{due}' {EACH_WHY}: it can't set a due date")
             mine = form_fields.get(t.form, set()) if t.form else set()
             check_pick_regions(t.form, before | mine, mine)
+            check_taken(t.form, before)
             if t.sla is not None:
                 who = [(f"step '{t.id}'", t.performer)]
                 check_sla(t.sla, join(tp, "sla"), t, None, before, who)
@@ -3054,6 +3105,8 @@ def semantic_errors(
                 )
         if isinstance(flow, Flow):
             check_broadcasts(flow, fp, real_keys, start_fields)
+            for b in flow.broadcasts:
+                check_taken(b.step.form, start_fields)
             for b in flow.broadcasts:
                 asked = form_fields.get(b.step.form or "", set())
                 check_pick_regions(b.step.form, start_fields | asked, asked)
@@ -3862,6 +3915,40 @@ def _restriction(section: Section) -> tuple[object, frozenset[str] | None]:
     seen = None if audience_ is None or "*" in audience_ else frozenset(audience_)
     floor = section.hidden_below_level
     return (None if floor is None else (floor.department, floor.level)), seen
+
+
+def taken_from(f: FieldDef | None) -> list[tuple[str, str]]:
+    """What the field's value is made from: `("computed", <field>)` for each its formula reads,
+    `("starting value", <field>)` for the one it starts from (issue 475)."""
+    if f is None:
+        return []
+    if f.type != "computed" or not f.formula:
+        return [("starting value", f.default_from.field)] if f.default_from else []
+    try:
+        reads, sums = formula.references(formula.parse(f.formula))
+    except formula.FormulaError:
+        return []  # reported on the field
+    return [("computed", x) for x in sorted(reads | sums)]
+
+
+def _cant_start(f: FieldDef, src: FieldDef, name: str) -> str | None:
+    """Why `f` can't start from `src` (the field `name`): a value of `src` must fit `f`."""
+    if f.type == "line_items":
+        return "a line_items field takes seed_from"
+    if f.type in {"computed", "info", "document", "lookup"}:
+        return f"a {f.type} field can't start from another field"
+    amounts = {"number", "currency", "computed"}
+    if f.type != src.type and not (
+        {f.type, src.type} <= amounts or (src.type, f.type) == ("text", "textarea")
+    ):
+        return f"a {f.type} field can't start from a {src.type} field"
+    if f.multiple != src.multiple:
+        return "one of them takes several people, the other one"
+    if f.options_from != src.options_from:
+        return f"its options come from another list than those of '{name}'"
+    if gone := {o.id for o in src.options or []} - {o.id for o in f.options or []}:
+        return f"it lacks the options {', '.join(sorted(gone))} of '{name}'"
+    return None
 
 
 def _no_wider(placed: Section, there: Section) -> bool:

@@ -325,11 +325,12 @@ class _Needs:
             self.watch(w)
 
     def close_fields(self) -> None:
-        """Fields a copied field reads (`seed_from`, a computed `formula`), and the levels, roles
-        and region fields its `pick_from` names (issue 508)."""
+        """Fields a copied field reads (`seed_from`, `default_from`, a `formula`), and the levels,
+        roles and region fields its `pick_from` names (issue 508)."""
         for key in self.fields:  # grows while it runs
             f = self.src["fields"][key]
             self.field(f.get("seed_from"))
+            self.field((f.get("default_from") or {}).get("field"))
             for name in _idents(f.get("formula")):
                 self.field(name)
             for e in picks.entries(f.get("pick_from")):
@@ -817,6 +818,9 @@ def _rename_field(field: Doc, m: _Maps) -> Doc:
     out = {k: copy.deepcopy(v) for k, v in field.items() if k not in _PUBLISH_MARKS}
     if out.get("seed_from") is not None:
         out["seed_from"] = m.fields.get(out["seed_from"], out["seed_from"])
+    if out.get("default_from") is not None:
+        start = out["default_from"]
+        start["field"] = m.fields.get(start["field"], start["field"])
     if out.get("formula") is not None:
         out["formula"] = _sub(out["formula"], m.fields)
     for e in picks.entries(out.get("pick_from")):
