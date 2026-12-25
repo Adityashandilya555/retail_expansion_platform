@@ -161,7 +161,8 @@ class TaskDetail(_Model):
     seen: dict[str, int] = {}
     """What the form's fields held as it was opened (issue 477), to send back with the submit. A
     field with no value yet is left out, and so is one whose answer here was typed before someone
-    saved the case's: the form doesn't show theirs, so submitting asks."""
+    saved the case's: the form doesn't show theirs, so submitting asks. `*` stands for the fields
+    hidden from the user, all at once: it changes when any of them is saved, and says no more."""
     draft: "StepDraftOut | None" = None
     """The answers saved for this step so far (issue 478), when the user may know of them; the form
     is prefilled from them."""
@@ -193,7 +194,8 @@ class SubmitIn(_Model):
     seen: dict[str, int] | None = None
     """The task detail's `seen` as the form was opened (issue 477): 409 `value_changed`, with both
     values in `changed`, when this would replace a value saved since; sent again with each one's
-    `seen`, it replaces it. Left out: not compared."""
+    `seen`, it replaces it. A field hidden from the user is never in `changed`: when only such a one
+    was saved since, a plain 409. Left out: not compared."""
 
 
 class DelegationOut(_Model):
@@ -453,16 +455,21 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
     if asked is not None and asked.values and asked.resolved_at is not None:
         typed |= dict.fromkeys(asked.values, asked.resolved_at)
     saved = (draft.fields or {}) if draft is not None else {}
-    seen = {
-        r.field: r.id
-        for r in held
-        if prefill.get(r.field) == r.value
-        or (
-            saved[r.field].saw(r)
+    known = tasks.known(view, held) if guarded else {}
+    seen = {}
+    for r in held:
+        if prefill.get(r.field) == r.value or (
+            saved[r.field].saw(known[r.field], r.at)
             if r.field in saved
             else r.field not in typed or r.at <= typed[r.field]
-        )
-    }
+        ):
+            seen[r.field] = r.id
+        elif r.field in view.hidden:  # it can't be shown the newer one to choose: typed anew
+            prefill.pop(r.field, None)
+    secret = view.hidden.intersection(guarded)
+    seen = {k: v for k, v in seen.items() if k not in secret}
+    if secret:
+        seen[tasks.UNNAMED] = known[min(secret)]
     # the form key is the step id (`zm:<id>`; preview tasks carry only that)
     step = approvals.step_of(view.release.workflow, view.form_key)
     approval = None

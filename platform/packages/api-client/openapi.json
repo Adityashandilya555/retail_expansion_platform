@@ -13524,7 +13524,7 @@
                 "type": "null"
               }
             ],
-            "description": "The task detail's `seen` as the form was opened (issue 477): 409 `value_changed`, with both\nvalues in `changed`, when this would replace a value saved since; sent again with each one's\n`seen`, it replaces it. Left out: not compared.",
+            "description": "The task detail's `seen` as the form was opened (issue 477): 409 `value_changed`, with both\nvalues in `changed`, when this would replace a value saved since; sent again with each one's\n`seen`, it replaces it. A field hidden from the user is never in `changed`: when only such a one\nwas saved since, a plain 409. Left out: not compared.",
             "title": "Seen"
           },
           "values": {
@@ -13970,7 +13970,7 @@
               "type": "integer"
             },
             "default": {},
-            "description": "What the form's fields held as it was opened (issue 477), to send back with the submit. A\nfield with no value yet is left out, and so is one whose answer here was typed before someone\nsaved the case's: the form doesn't show theirs, so submitting asks.",
+            "description": "What the form's fields held as it was opened (issue 477), to send back with the submit. A\nfield with no value yet is left out, and so is one whose answer here was typed before someone\nsaved the case's: the form doesn't show theirs, so submitting asks. `*` stands for the fields\nhidden from the user, all at once: it changes when any of them is saved, and says no more.",
             "title": "Seen",
             "type": "object"
           },

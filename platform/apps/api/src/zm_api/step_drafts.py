@@ -157,6 +157,9 @@ async def _write(
     row when nothing changed. `capped`: 422 when they are too long.
     `typed`: when they were given, if before now."""
     at = datetime.now(UTC)
+    if seen is not None:  # a hidden field's is the one for all of them (`tasks.known`)
+        told = {k: tasks.UNNAMED if k in view.hidden else k for k in values}
+        seen = {k: seen[m] for k, m in told.items() if m in seen}
     merged, saved = _merged(before, values, user_id, typed or at, seen)
     if before is not None and merged == before.values:
         return before
@@ -411,13 +414,15 @@ class SavedField:
     by_name: str
     at: datetime
     seen: int | None = None
-    """The row of the case's value the form was opened with, null without one (issue 477)."""
+    """What `tasks.known` said of the case's value as the form was opened, null without one
+    (issue 477)."""
     knows: bool = False
     """Whether the save told `seen`; else only `at` says what may have been seen."""
 
-    def saw(self, row: Any) -> bool:
-        """Whether whoever typed this answer had the case's value `row` on the form."""
-        return self.seen == row.id if self.knows else bool(row.at <= self.at)
+    def saw(self, known: int, at: datetime) -> bool:
+        """Whether whoever typed this answer had the case's value, `known` and saved `at`, on the
+        form."""
+        return self.seen == known if self.knows else at <= self.at
 
 
 @dataclass(frozen=True)

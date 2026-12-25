@@ -1993,6 +1993,12 @@ async def latest_values(conn: AsyncConnection, case_id: UUID, fields: list[str])
 
 CHANGED = "Someone saved another value since you opened this step"
 CHANGED_CODE = "value_changed"
+CHANGED_UNSEEN = (
+    "Something you can't see was saved on this case since you opened this step. Open it again, look"
+    " at your answers and submit"
+)
+UNNAMED = "*"
+"""In a form's `seen`, for all its fields hidden from the user at once: `known`."""
 """Tells this 409 from the others: the form shows both values and asks (`Problem.changed`)."""
 
 
@@ -2013,6 +2019,17 @@ def guarded_fields(view: "TaskView") -> list[str]:
         and p.get("x-zm-type") != "computed"
         and defs[k].get("on_conflict") != "last_wins"
     )
+
+
+def known(view: "TaskView", rows: Iterable[Any]) -> dict[str, int]:
+    """Of the form's guarded fields, what `seen` says of each one's newest row (`newest`): its id.
+    Those hidden from the user share one number that says nothing of them, only that it is another
+    once any of them was saved: guarded, never told."""
+    secret = view.hidden.intersection(guarded_fields(view))
+    out = {r.field: r.id for r in rows}
+    of = f"{view.case.id} {sorted((f, i) for f, i in out.items() if f in secret)}"
+    one = int(hashlib.sha256(of.encode()).hexdigest()[:12], 16)  # exact in a browser's number
+    return {f: i for f, i in out.items() if f not in secret} | dict.fromkeys(secret, one)
 
 
 async def newest(conn: AsyncConnection, case_id: UUID, fields: list[str]) -> list[Any]:
@@ -2040,7 +2057,8 @@ async def refuse_if_replacing(
     """In the transaction that records a submission, whose form was opened with the values `seen`
     (field → row): 409 `value_changed` when it would replace a newer one, both told. It holds the
     case, so of two steps submitted at once the later sees the other's values; while those are
-    on their way (the engine has the step), 409 as `refuse_if_unsaved`."""
+    on their way (the engine has the step), 409 as `refuse_if_unsaved`. Of a field hidden from the
+    user it says no more than that something was saved."""
     if not (mine := {k: values[k] for k in guarded_fields(view) if k in values}):
         return
     await hold_unarchived(conn, view.case.id)
@@ -2053,15 +2071,21 @@ async def refuse_if_replacing(
     )
     if any(k in r.values and r.values[k] != v for r in under_way for k, v in mine.items()):
         raise Conflict(UNSAVED)
+    rows = await newest(conn, view.case.id, sorted({*mine, *view.hidden} & {*guarded_fields(view)}))
+    now_known = known(view, rows)
     newer = [
         r
-        for r in await newest(conn, view.case.id, list(mine))
-        if r.id != seen.get(r.field)
+        for r in rows
+        if r.field in mine
+        and now_known[r.field] != seen.get(UNNAMED if r.field in view.hidden else r.field)
         and r.value != mine[r.field]
         and not (r.value in _BLANK and mine[r.field] in _BLANK)
     ]
     if not newer:
         return
+    newer = [r for r in newer if r.field not in view.hidden]
+    if not newer:
+        raise Conflict(CHANGED_UNSEEN)
     defs = view.release.workflow["fields"]
     now = {r.field: r.value for r in newer}
     people = person_ids(defs, now) | person_ids(defs, {k: mine[k] for k in now})

@@ -236,7 +236,7 @@ def test_a_save_after_someone_elses_value_didnt_see_it(world: World) -> None:
             step_drafts.save(world.ctx, ASHA, "t1", {"note": note}, version, seen)
         ).fields
         assert fields is not None
-        return fields["note"].saw(SimpleNamespace(id=row, at=datetime(2020, 1, 1, tzinfo=UTC)))
+        return fields["note"].saw(row, datetime(2020, 1, 1, tzinfo=UTC))
 
     assert not saw({}, 0, "a", 7)  # opened before the case had a value
     assert not saw({"note": 6}, 1, "b", 7)

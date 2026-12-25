@@ -241,3 +241,48 @@ def test_an_autosave_after_the_change_doesnt_hide_it(world: World) -> None:
     reopened = world.step("finn", code)
     assert (reopened["prefill"], reopened["seen"]) == ({"area": 700}, {})
     assert world.submit("finn", reopened, reopened["seen"], area=700).status_code == 409
+
+
+def test_a_value_hidden_from_them_is_guarded_and_never_told(world: World) -> None:
+    """The live release hides the area from both; a case on the one before still asks them for it.
+    Last in the file: it publishes."""
+    code = world.start()
+    doc = workflow()
+    doc["forms"]["survey"]["sections"][0]["visible_to"] = ["legal:3"]
+    doc["forms"]["survey"]["sections"][0]["rows"] = [[{"field": "area"}]]
+    doc["forms"]["survey"]["sections"].append(
+        {"key": "more", "title": "More", "rows": [[{"field": "remark"}]]}
+    )
+
+    async def republish() -> None:
+        vault_sql("pilot", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+        async with Stack() as stack:
+            await publish(await stack.ctx(world.slug), stack.registry.engine(), None)
+
+    asyncio.run(republish())
+    cache_clear()
+    asha, finn = world.step("asha", code), world.step("finn", code)
+    assert set(finn["seen"]) == {"*"}
+    path = f"/app/tasks/{finn['task']['id']}"
+    assert world.http.post(f"{path}/claim", headers=world.auth("finn")).status_code == 200
+    draft = {"values": {"area": 1500}, "version": 0, "seen": finn["seen"]}
+    saved = world.http.patch(f"{path}/draft", json=draft, headers=world.auth("finn"))
+    assert saved.status_code == 200, saved.text
+    assert world.submit("asha", asha, asha["seen"], area=81234).status_code == 200
+
+    for seen in ({}, finn["seen"]):
+        refused = world.submit("finn", finn, seen, area=1500)
+        assert refused.status_code == 409 and refused.json()["changed"] is None, refused.text
+        assert not any(x in refused.text for x in ("81234", "Asha", "Area", "area"))
+    # opened again, it says nothing of it either; what they typed before it is theirs to type anew
+    again = world.step("finn", code)
+    ((row,),) = vault_sql(
+        "pilot",
+        "select v.id from app.case_values v join app.cases c on c.id = v.case_id"
+        " where c.code = %s and v.field = 'area'",
+        code,
+    )
+    assert set(again["seen"]) == {"*"} and row not in again["seen"].values()
+    assert again["seen"] != finn["seen"] and "area" not in again["prefill"]
+    assert "81234" not in json.dumps(again)
+    assert world.submit("finn", again, again["seen"], area=1500).status_code == 200

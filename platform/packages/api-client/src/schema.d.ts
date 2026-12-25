@@ -10278,7 +10278,8 @@ export interface components {
              * Seen
              * @description The task detail's `seen` as the form was opened (issue 477): 409 `value_changed`, with both
              *     values in `changed`, when this would replace a value saved since; sent again with each one's
-             *     `seen`, it replaces it. Left out: not compared.
+             *     `seen`, it replaces it. A field hidden from the user is never in `changed`: when only such a one
+             *     was saved since, a plain 409. Left out: not compared.
              */
             seen?: {
                 [key: string]: number;
@@ -10461,7 +10462,8 @@ export interface components {
              * Seen
              * @description What the form's fields held as it was opened (issue 477), to send back with the submit. A
              *     field with no value yet is left out, and so is one whose answer here was typed before someone
-             *     saved the case's: the form doesn't show theirs, so submitting asks.
+             *     saved the case's: the form doesn't show theirs, so submitting asks. `*` stands for the fields
+             *     hidden from the user, all at once: it changes when any of them is saved, and says no more.
              * @default {}
              */
             seen: {

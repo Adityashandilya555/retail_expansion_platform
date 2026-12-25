@@ -1860,6 +1860,7 @@ def test_a_submit_replaces_no_value_saved_since_the_form_was_opened() -> None:
         form={"schema": {"properties": props | {"survey_outcome": {}}}},
         case=SimpleNamespace(id=uuid.UUID(int=3)),
         task={"id": "t2"},
+        hidden=frozenset(),
     )
 
     def send(seen: dict[str, int], **values: Any) -> list[Any]:
@@ -1876,6 +1877,20 @@ def test_a_submit_replaces_no_value_saved_since_the_form_was_opened() -> None:
     assert send({"area": 4}, area=1500) == [("Area", 1200, 1500, "Asha", 9)]
     assert send({}, lead=None) == [("Lead", {"id": str(boss), "name": "Bina"}, None, None, 8)]
     assert send({"area": 9}, area=1500) == send({}, area=1200) == send({}, note=None) == []
+
+    # hidden from them since: refused too, and told nothing of it
+    view.hidden = frozenset({"area", "store"})
+    assert send({}, area=1500) == [tasks.CHANGED_UNSEEN]
+    assert send({"area": 9}, area=1500) == [tasks.CHANGED_UNSEEN]  # nor is a guess confirmed
+    assert send({}, area=1500, lead=None) == [
+        ("Lead", {"id": str(boss), "name": "Bina"}, None, None, 8)
+    ]
+    opened = tasks.known(view, [rows["area"]])["area"]
+    assert opened != 9 and send({"*": opened}, area=1500) == send({}, area=1200) == []
+    rows["area"].id = 10  # saved again
+    assert send({"*": opened}, area=1500) == [tasks.CHANGED_UNSEEN]
+    view.hidden, rows["area"].id = frozenset(), 9
+
     going.append(SimpleNamespace(values={"area": 1300}))  # another step's, on its way
     assert send({"area": 9}, area=1300) == []
     assert send({"area": 9}, area=1500) == [tasks.UNSAVED]  # no value to show yet
