@@ -76,9 +76,7 @@ def _ids(item: Mapping[str, Any]) -> set[str]:
     if is_block(item):
         inside = set().union(*(_ids(x) for seq in sequences(item) for x in seq), set())
         return {item["key"], f"{item['key']}__join", *inside} if "key" in item else inside
-    # `__ask`: who a rule step asks when no row matches (issue 498)
-    waits = {item["id"], f"{item['id']}_wait", f"{item['id']}__ask"}
-    waits |= {step_gate(item["id"]), step_unmet(item["id"])}
+    waits = {item["id"], f"{item['id']}_wait", step_gate(item["id"]), step_unmet(item["id"])}
     return waits | set(approvals.step_ids(item) if item.get("approval") else ())
 
 
@@ -120,7 +118,8 @@ def plan_step(stage: Mapping[str, Any], step: str, tree: Mapping[str, Any]) -> S
 
     def at(items: Iterable[Mapping[str, Any]]) -> list[tuple[str, Json]]:
         ids = set().union(*map(_ids, items), set())
-        return [x for x in live if x[0] in ids]
+        # one the compiler adds to a step, e.g. who its rule asks (issues 492, 498), is its step's
+        return [x for x in live if x[0] in ids or tasks.step_id(x[0]) in ids]
 
     seq, i = path[-1]
     own = at([seq[i]])
@@ -154,7 +153,7 @@ def plan_step(stage: Mapping[str, Any], step: str, tree: Mapping[str, Any]) -> S
     return StepPlan(
         # start first (#261): the last activity cancelled first would end the stage
         [{"type": "startBeforeActivity", "activityId": step}, *joins, *(c for _, c in gone)],
-        cut,
+        cut | {k for k, _ in gone},
         again,
     )
 
