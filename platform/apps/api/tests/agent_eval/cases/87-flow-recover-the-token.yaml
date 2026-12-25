@@ -1,0 +1,24 @@
+id: 87-flow-recover-the-token
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- The site brief should also ask for the token paid to the landlord. At the layout review the reviewer
+  can also drop the store, which closes it. If a store is closed after the site hunt is finished, BD
+  has 7 days to get that token back, and must upload the receipt. When the token is 0 there is nothing
+  to get back, so nobody should get that step.
+expect:
+# issue 524: a clean-up step is a step like any other
+- path: _cleanup[_flow=store_launch&_stage=site_hunt]
+  count: 1
+- path: _cleanup[_flow=store_launch&_stage=site_hunt].sla.due
+  equals: P7D
+- path: _cleanup[_flow=store_launch&_stage=site_hunt]._form_fields[_new=true][type=document].required
+  equals: true
+- walk: {flow: store_launch, fill: {'^(?!.*receipt).*token': 50000}, choose: {review.*layout|layout.*review: 'drop|clos'}, steps: ['token|recover|refund'], status: ^closed}
+- walk: {flow: store_launch, fill: {'^(?!.*receipt).*token': 0}, choose: {review.*layout|layout.*review: 'drop|clos'}, not_steps: ['token|recover|refund'], status: ^closed}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true
