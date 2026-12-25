@@ -1104,6 +1104,13 @@ class Task(_Model):
     if_not_met: "IfNotMet | None" = None
     """What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,
     `start` it anyway, `wait` for someone to start it, or reject the case."""
+    holds_stage: bool = True
+    """False: a side step (issue 507). The case goes on past it as it opens, and its stage ends
+    without it."""
+    at_stage_end: Literal["stay_open", "close", "move_to_case"] = "stay_open"
+    """What happens to a side step still open when its stage ends: it may still be done until the
+    case ends (`stay_open`), it is closed (`close`), or the case waits for it before it completes
+    (`move_to_case`)."""
 
 
 class Parallel(_Model):
@@ -1393,7 +1400,8 @@ class WatchThen(_Model):
     """What a watch does when its rule starts to hold: exactly one of these."""
 
     add_step: Task | None = None
-    """A step that opens at once beside the stage's own (its stage waits for it too). A stage's
+    """A step that opens at once beside the stage's own (its stage waits for it too, unless
+    its `holds_stage` is false). A stage's
     watch only; its outcomes and routes stay within it (no `to` a task, no `@end`)."""
     notify: list[WatchNotice] | None = Field(default=None, min_length=1)
     close_case: Literal[True] | None = None
