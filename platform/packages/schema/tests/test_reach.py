@@ -529,6 +529,54 @@ def test_another_way_out_of_the_loop_is_enough() -> None:
     assert endless(doc(stage("s", a, choice, task("z")))) == []
 
 
+def test_the_deadline_of_the_step_that_routes_is_a_way_out() -> None:
+    """Greptile on #612: left open until it is late, the stage ends, and the case goes on."""
+
+    def late(do: str, *before: Any, **breach: Any) -> list[str]:
+        sla = {"due": "P5D", "on_breach": {"do": do, "after": "PT0S", **breach}}
+        t = task("t", route=back(over(9)), sla=sla)
+        return endless(doc(stage("s", *before, task("a"), t, task("z"))))
+
+    yes = [ROUTE.format(1, 0)]
+    assert late("end_stage") == []
+    assert late("close_case") == late("reject_case") == yes  # never gets on
+    assert late("send_back", to="a") == yes  # round again
+    # back to a step before the loop: only round again too, unless that one changes something
+    yes = [ROUTE.format(2, 0)]
+    assert late("send_back", task("b"), to="b") == yes
+    d = doc(stage("s", task("b"), task("a"), task("t"), task("z")))
+    form = copy.deepcopy(d["forms"]["start"])
+    sla = {"due": "P5D", "on_breach": {"do": "send_back", "after": "PT0S", "to": "b"}}
+    d["flows"][0]["stages"][0]["tasks"][2] |= {"route": back(over(9)), "sla": sla}
+    assert endless(d) == yes
+    d["forms"]["again"] = form
+    d["flows"][0]["stages"][0]["tasks"][0]["form"] = "again"
+    assert endless(d) == []
+    out = [{"id": "on", "label": "On"}, {"id": "out", "label": "Out", "to": "z"}]
+    assert late("send_back", task("b", outcomes=out), to="b") == []
+
+
+def test_a_route_that_ends_the_stage_is_a_way_out_one_that_ends_the_case_is_none() -> None:
+    """Issue 495: as a button's `@end`, `@close` and `@reject`."""
+    later = {"field": "later", "op": "gt", "value": 9}
+
+    def on_the_way(when: Any, to: str) -> list[str]:
+        a = task("a", form="more", route=[{"when": when, "to": to, "label": "Out"}])
+        return endless(doc(stage("s", a, task("t", route=back(over(9))), task("z"))))
+
+    yes = [ROUTE.format(1, 0)]
+    assert on_the_way(later, "@end") == []
+    assert on_the_way(later, "@close") == on_the_way(later, "@reject") == yes
+    for to in ("@end", "@close", "@reject"):  # its answer never changes
+        assert on_the_way(over(99), to) == yes
+        assert on_the_way(over(5), to) == []  # the case ends before it is sent back
+        # the same for one tried before the route back
+        for when, found in ((over(99), [ROUTE.format(1, 1)]), (over(5), [])):
+            first = {"when": when, "to": to, "label": "Out"}
+            t = task("t", route=[first, *back(over(9))])
+            assert endless(doc(stage("s", task("a"), t, task("z")))) == found
+
+
 def test_what_runs_beside_the_loop_may_end_it() -> None:
     """Another stage at the same time, or another lane, fills what the rule waits for."""
     wait = {"field": "later", "op": "gt", "value": 9}

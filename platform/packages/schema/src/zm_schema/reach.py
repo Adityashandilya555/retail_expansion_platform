@@ -393,10 +393,8 @@ class _Graph:
             guard = ("route", t.id, "otherwise" if oid is None else f"{oid}:otherwise")
             self.guards[guard] = failed, _Place(do, given)
             self._edge(do, after if to is None else self._to(to), guard)
-        late = t.sla.on_breach if t.sla else None
-        if late is not None and late.do != "outcome":  # that one's way is its button's
-            to = self._straight(late.to) if late.to else END if late.do == "end_stage" else CLOSE
-            self._edge(do, to)
+        if (late := self.late(t)) is not None:
+            self._edge(do, late)
         if t.approval is None:
             return
         self._edge(appr, ms)
@@ -415,6 +413,13 @@ class _Graph:
         for at, breach in breaches(t):
             if at != "sla.on_breach" and breach.do in ("end_stage", "reject_case", "close_case"):
                 self._edge(appr, END if breach.do == "end_stage" else CLOSE)
+
+    def late(self, t: Task) -> Node | None:
+        """Where the task's own deadline sends the case; None: nowhere, or where a button does."""
+        late = t.sla.on_breach if t.sla else None
+        if late is None or late.do == "outcome":
+            return None
+        return self._straight(late.to) if late.to else END if late.do == "end_stage" else CLOSE
 
     def reach(
         self,
@@ -626,9 +631,10 @@ class _Reach:
     def endless(self, u: _Unit, graph: _Graph, t: Task, route: int) -> bool:
         """Whether a case this route sends back comes round again for good: nothing on the way
         round, or beside it, changes what the rule reads (or the rules tried before it), and there
-        is no other way out. A button is one; a rule, or a watch that ends the stage, only when
-        what it reads can change. Closing the case is none. It takes a case to show it: a route
-        that none is found to take, again and again, is left alone.
+        is no other way out. A button is one, and so is this step's deadline when it ends the
+        stage; a rule, or a watch that ends the stage, only when what it reads can change. Closing
+        the case is none. It takes a case to show it: a route that none is found to take, again
+        and again, is left alone.
         """
         at, do = _entry(t), ("do", t.id)
         to = ("in", t.route[route].to)
@@ -639,10 +645,15 @@ class _Reach:
         gone = ("route", t.id, route) in (graph.never or ()) or do not in graph.reach()
         if gone or not self._run(u)[0]:
             return False
-        # what a case passes on its way back to `t`
+        if to != at and do not in graph.reach(to, pruned=False):
+            return False
+        # what a case passes on its way back to `t`, from the route or from its deadline
+        late = graph.late(t)
         ahead = graph.reach(to, {do}, pruned=False)
+        if late is not None:
+            ahead = ahead | graph.reach(late, {do}, pruned=False)
         loop = {n for n in ahead if do in graph.reach(n, pruned=False)} | {do}
-        if len(loop) == 1 and to != at:
+        if late is not None and late not in loop and END in graph.reach(late, pruned=False):
             return False
         inside = [s for n in loop if (s := graph.steps.get(n[1])) is not None]
         changed = self.sets.of([*inside, *graph.partners[t.id]]) | u.during
