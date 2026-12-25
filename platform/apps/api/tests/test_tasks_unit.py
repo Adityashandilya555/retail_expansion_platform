@@ -521,6 +521,13 @@ def test_reconcile_commits_a_pending_one_operaton_already_completed(ledger: list
     assert "complete" not in engine.calls and ledger == [("status", "completed"), ("commit",)]
 
 
+def test_no_field_can_have_the_name_of_the_completions_mark() -> None:
+    """Greptile on #614: a route would read the submission's id instead of the answer."""
+    from zm_schema.semantics import FIELD_KEY
+
+    assert not FIELD_KEY.fullmatch(handovers.MARK)
+
+
 def test_reconcile_commits_only_the_submission_the_completion_names(ledger: list) -> None:
     """Greptile on #614: an earlier one, cancelled as the step was handed on, completed the task."""
     engine, sub = FakeEngine(None, DONE), submission()

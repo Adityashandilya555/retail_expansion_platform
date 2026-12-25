@@ -41,9 +41,10 @@ from zm_compiler import GRANT
 SUBMITTED = "This step was already submitted"
 CHANGED = "This step changed hands just now. Look at it again"
 ENDED = f"{HANDED_ON}. It ended without this submission"
-MARK = "zm_submission"
+MARK = "zm:submission"
 """The variable a completion sets to its submission's id: one command for the engine, so the
-step's history says which submission it took."""
+step's history says which submission it took. No field can have this name (`FIELD_KEY` in
+`zm_schema.semantics` takes no colon), so it never replaces an answer a route reads."""
 
 
 class HandedOn(Conflict):
