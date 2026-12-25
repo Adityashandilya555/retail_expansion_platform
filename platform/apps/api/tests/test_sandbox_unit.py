@@ -706,6 +706,10 @@ def test_explain_names_the_steps_and_reads_the_documents_version() -> None:
     assert "  if Check the site chose ok: goes to Sign off" in sandbox._items(
         [bare], fields, names, "", steps, 4
     )
+    bare["route"] = [bare["route"][0] | {"to": "@reject"}]  # issue 495
+    assert "  if Check the site chose ok: rejects the case" in sandbox._items(
+        [bare], fields, names, "", steps, 4
+    )
     assert lines[-1].endswith("; not by whoever submitted it")
     old = sandbox._items([task], fields, names, "", steps, 2)  # before v3 the submitter could
     assert not old[-1].endswith("not by whoever submitted it")

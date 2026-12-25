@@ -1,0 +1,21 @@
+id: 84-flow-reject-by-the-data
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- A site whose carpet area is under 300 sq ft is no use to us. As soon as the site brief says so, the
+  store is rejected by itself, nobody decides it, and the list shows it as "Too small". Every other
+  site goes on as it does now.
+expect:
+# issue 495: a route takes a button's endings, with a status of its own
+- path: _tasks[id=qsr_site_brief].route[to=@reject].sets_status
+  count: 1
+- path: flows[key=store_launch].statuses[label~small]
+  count: 1
+- walk: {flow: launch, fill: {carpet: 200}, not_steps: [^Approve site, licences], status: ^rejected}
+- walk: {flow: launch, fill: {carpet: 600}, steps: [^Approve site, licences, ^Capex], status: ^completed}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true
