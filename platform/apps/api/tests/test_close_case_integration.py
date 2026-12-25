@@ -19,7 +19,16 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import case_controls, connections, dropped, endings, tasks
+from zm_api import (
+    case_controls,
+    case_priority,
+    cases,
+    connections,
+    dropped,
+    endings,
+    notifications,
+    tasks,
+)
 from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, OperatonError
@@ -72,6 +81,7 @@ def workflow(*, close: bool = False, old: bool = True) -> dict[str, Any]:
         ],
         "CL-{seq:4}",
     )
+    launch["priority"] = {"set_by": [{"department": "bd", "level": 2}]}
     launch["unique"] = [{"key": "site", "fields": ["site_name"], "counts": ["open"]}]
     if close:
         launch["controls"] = {"close": {"who": [{"department": "bd", "level": 2}]}}
@@ -432,6 +442,96 @@ def test_a_close_the_engine_fails_changes_nothing_and_can_be_done_again(
         WHY["reason"]
     ]
     world.close(code, 409)
+
+
+def set_priority(world: World, *levels: Any) -> list[Any]:
+    """`head` gives a site each of `levels` at once: what each request answered or raised."""
+
+    async def run(code: str) -> list[Any]:
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slug)
+            bodies = [case_priority.PriorityIn(level=v, reason="Rent is due") for v in levels]
+            who = world.users["head"]
+            each = (case_priority.set_level(ctx, who, code, b) for b in bodies)
+            return await asyncio.gather(*each, return_exceptions=True)
+
+    [[code]] = vault_sql("qsr", "select code from app.cases")
+    return asyncio.run(run(code))
+
+
+def by_hand() -> tuple[Any, list[tuple[Any, ...]]]:
+    """The only site's level, and the changes on record, in order."""
+    [[level]] = vault_sql("qsr", "select priority from app.cases")
+    sql = "select payload ->> 'was', payload ->> 'now' from app.events where kind = %s order by id"
+    return level, [tuple(r) for r in vault_sql("qsr", sql, case_priority.SET)]
+
+
+def waiting_for_the_case() -> bool:
+    """Someone waits for a lock another request holds."""
+    return bool(vault_sql("qsr", "select count(*) from pg_locks where not granted")[0][0])
+
+
+def test_a_case_that_closes_between_the_two_looks_keeps_its_priority(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 558: closed after the request saw it open, before it had the case's lock."""
+    code = world.start()
+    assert eventually(lambda: world.names(code))
+    real, looks = cases.status_of, []
+
+    async def closes_after_the_first(ctx: Any, case: Any) -> Any:
+        looks.append(await real(ctx, case))
+        if len(looks) == 1:
+            await endings.end_case(ctx, code, "Backed out", by=None, by_kind="client")
+        return looks[-1]
+
+    with monkeypatch.context() as mp:
+        mp.setattr(cases, "status_of", closes_after_the_first)
+        [refused] = set_priority(world, "urgent")
+    assert isinstance(refused, Conflict) and looks == ["open", "closed"]
+    assert by_hand() == (None, [])
+
+
+def test_a_priority_waits_for_the_close_under_way(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 558: the close has the case but hasn't told the engine: only its lock says so."""
+    code = world.start()
+    assert eventually(lambda: world.names(code))
+    real = endings._record
+    asked: list[Future[Any]] = []
+
+    async def record(*args: Any) -> None:
+        await real(*args)
+        asked.append(pool.submit(set_priority, world, "urgent"))
+        assert await asyncio.to_thread(eventually, waiting_for_the_case)
+
+    with ThreadPoolExecutor(1) as pool, monkeypatch.context() as mp:
+        mp.setattr(endings, "_record", record)
+        world.close(code)
+        [refused] = asked[0].result()
+    assert isinstance(refused, Conflict)
+    assert by_hand() == (None, [])
+
+
+def test_two_people_setting_a_priority_queue(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 558: the second reads what the first left."""
+    code = world.start()
+    assert eventually(lambda: world.names(code))
+    real = notifications.emit
+
+    async def emit(*args: Any, **kw: Any) -> bool:
+        if not by_hand()[1]:  # the first, not saved yet
+            assert await asyncio.to_thread(eventually, waiting_for_the_case)
+        return await real(*args, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(notifications, "emit", emit)
+        done = set_priority(world, "urgent", "high")
+    assert sorted(d.priority for d in done) == ["high", "urgent"]
+    level, told = by_hand()
+    first = "high" if level == "urgent" else "urgent"
+    assert told == [("normal", first), (first, level)]
 
 
 def done_in_the_engine(code: str, name: str) -> int:

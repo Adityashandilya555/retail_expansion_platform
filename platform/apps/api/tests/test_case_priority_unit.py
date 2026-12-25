@@ -77,6 +77,8 @@ class Db:
         rows: list[Any] = []
         if "update app.cases set priority" in sql:
             self.case = replace(self.case, priority=params["p"])
+        elif "pg_advisory_xact_lock" in sql:
+            pass  # `endings.locked`
         elif "select created_by" in sql:
             rows = [(ASHA,)]
         elif "from app.events" in sql:
@@ -252,6 +254,34 @@ def test_a_release_that_got_stricter_meanwhile_decides_who_may_set_it(
     body = case_priority.PriorityIn(level="high", reason="why")
     with pytest.raises(Forbidden):
         asyncio.run(case_priority.set_level(ctx, RAVI, "MX-0001", body))
+    assert db.case.priority is None and db.events == []
+
+
+def test_a_case_that_closes_after_the_first_look_isnt_changed(
+    world: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read again once the lock a close takes is held, then the row's, in the archive's order."""
+    db = Db(workflow())
+    ctx = world(db, levels={"bd": 2})
+    seen: list[str] = []
+    held = tasks.hold_unarchived
+
+    async def status_of(ctx: Any, case: Any) -> str:
+        locked = any("zm_repair:" in q for q in db.asked)
+        seen.append("locked" if locked else "free")
+        return "closed" if locked else "open"
+
+    async def hold(conn: Any, case_id: Any) -> None:
+        assert any("zm_repair:" in q for q in db.asked)
+        await held(conn, case_id)
+        seen.append("held")
+
+    monkeypatch.setattr(cases, "status_of", status_of)
+    monkeypatch.setattr(tasks, "hold_unarchived", hold)
+    body = case_priority.PriorityIn(level="high", reason="why")
+    with pytest.raises(Conflict, match="already ended"):
+        asyncio.run(case_priority.set_level(ctx, RAVI, "MX-0001", body))
+    assert seen == ["free", "held", "locked"]
     assert db.case.priority is None and db.events == []
 
 

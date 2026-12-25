@@ -17,7 +17,7 @@ from pydantic import BaseModel, StringConstraints
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import cases, notifications, start_rules, tasks
+from zm_api import cases, endings, notifications, start_rules, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_schema.blocks import stage_steps, tasks_in
@@ -223,8 +223,11 @@ async def set_level(ctx: ClientContext, user_id: UUID, code: str, body: Priority
     if await cases.status_of(ctx, case) != "open":
         raise Conflict("The case has already ended")
     async with ctx.db.begin() as conn:
-        await tasks.hold_unarchived(conn, case.id)  # two people setting it queue here
+        # a close and another person setting it wait for this one, or this for them
+        await tasks.hold_unarchived(conn, (await endings.locked(conn, code)).id)
         case = (await tasks._cases_by_code(conn, [code]))[code]
+        if await cases.status_of(ctx, case) != "open":  # it may have closed meanwhile
+            raise Conflict("The case has already ended")
         workflows = await tasks._workflows(conn, [case.release_version])
         refuse(workflows[case.release_version], case.flow)  # it may have moved to another release
         if body.level == case.priority:
