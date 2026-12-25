@@ -213,6 +213,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/admin/attention/{instance}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Post Start
+         * @description Start a stage (issue 546) or a step (issue 548) whose trigger can't be met any more.
+         *     `instance` is the item's id.
+         */
+        post: operations["post_start_app_admin_attention__instance__start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/admin/broadcasts": {
         parameters: {
             query?: never;
@@ -1385,9 +1406,9 @@ export interface paths {
         put?: never;
         /**
          * Post Repair
-         * @description Move the case to a stage, skip a running stage or reopen a closed case, with a reason that
-         *     the case's activity shows. 422 with the engine's message when it refuses, and nothing is
-         *     recorded.
+         * @description Move the case to a stage, skip a running stage, reopen one step or reopen a closed case,
+         *     with a reason that the case's activity shows. 422 with the engine's message when it refuses,
+         *     and nothing is recorded.
          */
         post: operations["post_repair_app_cases__code__repair_post"];
         delete?: never;
@@ -1405,11 +1426,31 @@ export interface paths {
         };
         /**
          * Preview Repair
-         * @description What a repair would cancel (open tasks) and start; changes nothing. 403 unless the user
-         *     may repair the case (the flow's `repair_by`), 409 when the case or stage isn't in a state
-         *     the action needs.
+         * @description What a repair would cancel (open tasks) and start, and who is told; changes nothing.
+         *     403 unless the user may repair the case (the flow's `repair_by`), 409 when the case, stage or
+         *     step isn't in a state the action needs.
          */
         get: operations["preview_repair_app_cases__code__repair_preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/cases/{code}/repair/steps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Repair Steps
+         * @description The steps a repair can reopen now, one by one. 403 unless the user may repair the case.
+         */
+        get: operations["get_repair_steps_app_cases__code__repair_steps_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2943,6 +2984,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/owner/clients/{client_id}/attention/{instance}/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Owner Start
+         * @description Start a stage or a step whose trigger can't be met any more, for the client.
+         */
+        post: operations["owner_start_owner_clients__client_id__attention__instance__start_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/owner/clients/{client_id}/broadcasts": {
         parameters: {
             query?: never;
@@ -3116,6 +3177,26 @@ export interface paths {
          * @description The stages of the case's own release: what an owner can repair it at.
          */
         get: operations["get_repair_stages_owner_clients__client_id__cases__code__repair_stages_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/owner/clients/{client_id}/cases/{code}/repair/steps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Repair Steps
+         * @description The steps of the case a repair can reopen now, one by one.
+         */
+        get: operations["get_repair_steps_owner_clients__client_id__cases__code__repair_steps_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -4667,7 +4748,7 @@ export interface components {
              * @description How it ended; `open`: it still ran, and is paused.
              * @enum {string}
              */
-            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn";
             /** Title */
             title: string;
         };
@@ -4779,11 +4860,13 @@ export interface components {
             /**
              * Kind
              * @description `unsaved` (issue 446): the engine took the step but its details weren't saved; `id` is the
-             *     submission's. Retry saves them again.
+             *     submission's. Retry saves them again. `waiting` (issue 546): the stage's trigger, or the
+             *     `step`'s own (issue 548), can't be met any more and someone has to start it; `id` is the process
+             *     instance that waits, `start` the stage or step.
              * @default incident
              * @enum {string}
              */
-            kind: "incident" | "unsaved";
+            kind: "incident" | "unsaved" | "waiting";
             /**
              * Message
              * @description Why. Null for a client admin when the reason is the engine's own, which can carry
@@ -4800,6 +4883,12 @@ export interface components {
              * @description The stage's name.
              */
             stage: string | null;
+            /**
+             * Start
+             * @description `waiting`: the key of the stage, or the id of the step, to start with
+             *     `POST …/attention/{id}/start`.
+             */
+            start?: string | null;
             /**
              * Step
              * @description The step's name; null when the stage itself couldn't start.
@@ -5258,7 +5347,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn";
             /** Status Key */
             status_key?: string | null;
             /**
@@ -5402,7 +5491,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn";
             /** Status Key */
             status_key?: string | null;
             /**
@@ -6720,7 +6809,7 @@ export interface components {
              *     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
              *     when the SLA gave the step to `to_name` alone.
              */
-            action?: ("move" | "skip" | "reopen" | "keep" | "filled" | "waived" | "later_steps" | "handover") | null;
+            action?: ("move" | "skip" | "reopen" | "step" | "keep" | "filled" | "waived" | "later_steps" | "handover") | null;
             /**
              * At
              * Format: date-time
@@ -6739,6 +6828,12 @@ export interface components {
              */
             connector?: ("done" | "refused" | "by_hand") | null;
             /**
+             * Deadline
+             * @description What the system did by itself (`sla_breach`, `deadline_notice`, an `escalated` with nobody in
+             *     `by`): the deadline that caused it, e.g. "30 days after it was due" (issue 516).
+             */
+            deadline?: string | null;
+            /**
              * Field
              * @description `corrected`: the field's key and label, and its values (null when hidden from the user).
              */
@@ -6750,19 +6845,23 @@ export interface components {
             from_name?: string | null;
             /**
              * Kind
-             * @description `stage_closed`: the case was closed in the stage, or the close cut it short.
+             * @description `stage_closed`: the case was closed in the stage, or the close cut it short. `rejected`
+             *     (issue 552): `task_name` rejected the case; `label` the reason picked, `reason` the comment.
+             *     With no task (issue 546), what `stage` waits for could no longer happen: `reason` says why.
+             *     `deadline_notice` (issue 516): a deadline told `to_name` that `task_name` is still open.
              * @enum {string}
              */
-            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered";
+            kind: "created" | "stage_started" | "stage_done" | "stage_closed" | "cleanup_started" | "cleanup_done" | "submitted" | "reassigned" | "repaired" | "corrected" | "sla_breach" | "deadline_notice" | "rejected" | "withdrawn" | "closed" | "flow_changed" | "archived" | "restored" | "junked" | "unjunked" | "held" | "resumed" | "escalated" | "broadcast" | "settled" | "details" | "help_asked" | "help_answered";
             /** Label */
             label?: string | null;
             new?: components["schemas"]["JsonValue"] | null;
             old?: components["schemas"]["JsonValue"] | null;
             /**
              * Outcome
-             * @description `sla_breach`: what the breach did.
+             * @description `sla_breach`: what the breach did. `outcome`: it pressed the button in `label`. `reason`: the
+             *     one its rule gives.
              */
-            outcome?: ("approve" | "reject" | "send_back" | "close_case") | null;
+            outcome?: ("approve" | "reject" | "send_back" | "outcome" | "end_stage" | "reject_case" | "close_case") | null;
             /**
              * Reason
              * @description `repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
@@ -7499,7 +7598,7 @@ export interface components {
              * @description How it ended; `open`: it still ran, and is paused.
              * @enum {string}
              */
-            status: "open" | "closing" | "completed" | "closed" | "withdrawn";
+            status: "open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn";
             /** Title */
             title: string;
         };
@@ -9191,13 +9290,15 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "move" | "skip" | "reopen";
+            action: "move" | "skip" | "reopen" | "step";
             /** Branches */
             branches?: string[] | null;
             /** Reason */
             reason: string;
             /** Stage */
             stage: string;
+            /** Step */
+            step?: string | null;
         };
         /** RepairOut */
         RepairOut: {
@@ -9217,8 +9318,8 @@ export interface components {
             cancels: components["schemas"]["CancelOut"][];
             /**
              * Notes
-             * @description What the repair means for the stages' cleanup (issue 247), and the stages that waited for
-             *     a step of the stage moved back to and have started, which it doesn't stop (issue 410).
+             * @description What else the repair means: for the stages' cleanup (issue 247), and for each stage that
+             *     relied on what comes again (issue 550): it keeps going, is paused, starts again or waits.
              * @default []
              */
             notes: string[];
@@ -9227,6 +9328,12 @@ export interface components {
              * @description The stages that would start.
              */
             starts: string[];
+            /**
+             * Told
+             * @description Who is told of it (issue 550), one line per open step.
+             * @default []
+             */
+            told: string[];
         };
         /** RepairStageOut */
         RepairStageOut: {
@@ -9234,6 +9341,20 @@ export interface components {
             key: string;
             /** Name */
             name: string;
+        };
+        /** RepairStepOut */
+        RepairStepOut: {
+            /** Name */
+            name: string;
+            /**
+             * Stage
+             * @description The stage it is in, by key: `stage` of the repair.
+             */
+            stage: string;
+            /** Stage Name */
+            stage_name: string;
+            /** Step */
+            step: string;
         };
         /** RequestedFlow */
         RequestedFlow: {
@@ -9896,8 +10017,8 @@ export interface components {
             name: string;
             /**
              * Paused Seconds
-             * @description How long the case stood still since the stage started (issue 555): leave it out of the days
-             *     in the stage.
+             * @description How long the case stood still since the stage started, archived (issue 555) or on a hold that
+             *     pauses its clock (issue 521): leave it out of the days in the stage.
              * @default 0
              */
             paused_seconds: number;
@@ -9911,6 +10032,12 @@ export interface components {
              * @enum {string}
              */
             state: "queued" | "open" | "done" | "closed" | "skipped" | "rejected";
+            /**
+             * Triggers
+             * @description What the stage waits for, each `met`, `open` or `failed` (issue 549): only on the page of an
+             *     open case; null in a list.
+             */
+            triggers?: components["schemas"]["TriggerOut"][] | null;
             /**
              * Via
              * @description The sub-flow use holding the stage, or None (S3-54).
@@ -9954,6 +10081,11 @@ export interface components {
             outcome: string | null;
             /** Step Id */
             step_id: string;
+        };
+        /** StartIn */
+        StartIn: {
+            /** Stage */
+            stage: string;
         };
         /** StartingOut */
         StartingOut: {
@@ -10520,6 +10652,30 @@ export interface components {
             /** @description The conversation's sums, as `done {usage}` gives a turn's. */
             usage: components["schemas"]["Usage"];
         };
+        /**
+         * TriggerOut
+         * @description One thing a stage waits for before it starts.
+         */
+        TriggerOut: {
+            /**
+             * Any
+             * @default []
+             */
+            any: components["schemas"]["TriggerOut"][];
+            /** Full */
+            full: string;
+            /** Needs */
+            needs: string;
+            /**
+             * Stages
+             * @default []
+             */
+            stages: string[];
+            /** State */
+            state?: ("met" | "open" | "failed") | null;
+            /** Waits For */
+            waits_for: string;
+        };
         /** UiClient */
         UiClient: {
             /** Accent */
@@ -10623,16 +10779,14 @@ export interface components {
             icon?: string | null;
             /** Key */
             key: string;
-            /** Milestones */
-            milestones?: {
-                [key: string]: string;
-            } | null;
             /** Name */
             name: string;
             /** Short */
             short?: string | null;
             /** Sla Days */
             sla_days?: number | null;
+            /** Triggers */
+            triggers?: components["schemas"]["TriggerOut"][] | null;
             /** Via */
             via?: string | null;
             /** Via Name */
@@ -11427,6 +11581,39 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_start_app_admin_attention__instance__start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                instance: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartIn"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             204: {
@@ -12847,7 +13034,7 @@ export interface operations {
         parameters: {
             query?: {
                 flow?: string | null;
-                status?: ("open" | "closing" | "completed" | "closed" | "withdrawn") | null;
+                status?: ("open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn") | null;
                 status_key?: string | null;
             };
             header?: never;
@@ -13607,9 +13794,10 @@ export interface operations {
     preview_repair_app_cases__code__repair_preview_get: {
         parameters: {
             query: {
-                action: "move" | "skip" | "reopen";
+                action: "move" | "skip" | "reopen" | "step";
                 stage: string;
                 branches?: string[] | null;
+                step?: string | null;
             };
             header?: never;
             path: {
@@ -13626,6 +13814,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RepairPreviewOut"];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_repair_steps_app_cases__code__repair_steps_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairStepOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */
@@ -16193,6 +16412,40 @@ export interface operations {
             };
         };
     };
+    owner_start_owner_clients__client_id__attention__instance__start_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                instance: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     owner_broadcasts_owner_clients__client_id__broadcasts_get: {
         parameters: {
             query?: never;
@@ -16439,9 +16692,10 @@ export interface operations {
     get_repair_preview_owner_clients__client_id__cases__code__repair_preview_get: {
         parameters: {
             query: {
-                action: "move" | "skip" | "reopen";
+                action: "move" | "skip" | "reopen" | "step";
                 stage: string;
                 branches?: string[] | null;
+                step?: string | null;
             };
             header?: never;
             path: {
@@ -16491,6 +16745,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RepairStageOut"][];
+                };
+            };
+            /** @description Problem details (RFC 9457) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    get_repair_steps_owner_clients__client_id__cases__code__repair_steps_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                client_id: string;
+                code: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepairStepOut"][];
                 };
             };
             /** @description Problem details (RFC 9457) */

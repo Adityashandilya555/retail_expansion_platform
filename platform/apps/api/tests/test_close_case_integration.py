@@ -99,7 +99,7 @@ def workflow(*, close: bool = False, old: bool = True) -> dict[str, Any]:
     )
     return with_flow_pages(
         {
-            "schema_version": 7,
+            "schema_version": 9,
             "org": {
                 "departments": [
                     {
@@ -285,7 +285,9 @@ def test_an_owner_closes_a_case_of_a_flow_without_a_withdraw_control(world: Worl
     listed = world.call("asha", "GET", "/app/cases?status=closed")
     assert [c["code"] for c in listed] == [code]
     told = vault_sql("qsr", "select kind, payload ->> 'closed' from app.events")
-    assert ("case_withdrawn", "true") in told
+    assert {("case_withdrawn", "true"), ("case_closed", "true")} <= set(
+        told
+    )  # 516: a rule on either
     world.close(code, 409)
     # its value is free again under a rule that counts open cases only
     world.start(name="One")

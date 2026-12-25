@@ -1,0 +1,22 @@
+id: 74-flow-what-if-a-trigger-fails
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- |-
+  Add a last step to Store design, Prepare BOQ, done by the same level that draws the layout; it
+  needs no form. Capex budget should start as soon as the licences stage is finished and Review
+  layout is approved, without waiting for the BOQ. Skip Review layout for a drive-thru store: we
+  can't budget one of those yet, so its whole case is rejected then, with the reason "No layout to
+  budget for".
+expect:
+# issue 546: the author says what a stage does when what it waits for can't happen any more
+- path: flows[].stages[key=capex].if_not_met.reason
+  equals: No layout to budget for
+- walk: {flow: launch, fill: {drive: false}, together: [^Capex estimate, ^Prepare BOQ], status: ^completed}
+- walk: {flow: launch, fill: {drive: true}, not_steps: [^Review layout, ^Capex estimate], status: ^rejected}
+- valid: true
+forbid:
+- remove_task
+keep_tasks: true

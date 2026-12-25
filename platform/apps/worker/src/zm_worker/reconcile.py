@@ -25,6 +25,7 @@ import sentry_sdk
 
 from zm_api import (
     archives,
+    case_controls,
     client_setup,
     junk,
     migration,
@@ -73,6 +74,8 @@ async def reconcile_all(older_than: float = 120.0) -> dict[str, Counter[str]]:
                     out[row.slug] += await org_moves.finish(ctx)
                     if mail is not None:
                         out[row.slug] += await invites.send(ctx, mail)
+                    # issue 521: a resume cut short part-way, before anything reads its deadlines
+                    out[row.slug] += await case_controls.finish_resumes(ctx)
                     # issue 514: a due date that moved with its field, then issue 257's working-day
                     # deadlines, so reminders read the real due
                     out[row.slug] += await working_days.follow_dates(ctx)

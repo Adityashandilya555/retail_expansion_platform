@@ -106,24 +106,57 @@ def test_a_repeated_approver_gets_its_own_step() -> None:
     ("outcome", "reason", "message"),
     [
         ("reject", None, "Pick a reason"),
-        ("reject", "nope", "Not one of this approval's reasons"),
+        ("reject", "nope", "Not one of this step's reasons"),
         ("approve", "t", "Only a rejection takes a reason"),
     ],
 )
 def test_reasons_are_checked(outcome: str, reason: str | None, message: str) -> None:
-    step = approvals.step_of(qsr(reject_reasons=[{"id": "t", "label": "T"}]), L2)
+    wf = qsr(reject_reasons=[{"id": "t", "label": "T"}])
     with pytest.raises(FormInvalid) as e:
-        approvals.check_reason(step, outcome, reason)
+        approvals.check_reason(wf, L2, outcome, reason)
     assert [(x.path, x.message) for x in e.value.errors or []] == [("/reason", message)]
 
 
 def test_without_reasons_a_rejection_needs_none_and_other_tasks_take_none() -> None:
-    approvals.check_reason(approvals.step_of(qsr(), L2), "reject", None)
-    approvals.check_reason(
-        approvals.step_of(qsr(reject_reasons=[{"id": "t", "label": "T"}]), L2), "reject", "t"
-    )
+    approvals.check_reason(qsr(), L2, "reject", None)
+    approvals.check_reason(qsr(reject_reasons=[{"id": "t", "label": "T"}]), L2, "reject", "t")
     with pytest.raises(FormInvalid):
-        approvals.check_reason(None, "reject", "t")
+        approvals.check_reason(qsr(), "qsr_licences", "reject", "t")
+
+
+def with_failed(**button: Any) -> dict[str, Any]:
+    """QSR with a Failed button on the site sign-off that rejects the case."""
+    wf = qsr()
+    task = next(
+        t for s in wf["flows"][0]["stages"] for t in s["tasks"] if t["id"] == "qsr_site_signoff"
+    )
+    task["outcomes"] = [{"id": "ok", "label": "OK"}, {"id": "failed", "label": "Failed"} | button]
+    return wf
+
+
+def test_a_button_that_rejects_the_case_takes_a_reason() -> None:
+    """Issue 552: a task's `@reject` button is a rejection too; its other buttons are not."""
+    title = {"id": "title", "label": "Title not clear"}
+    wf = with_failed(to="@reject", reject_reasons=[title])
+    approvals.check_reason(wf, "qsr_site_signoff", "failed", "title")
+    approvals.check_reason(wf, "qsr_site_signoff", "ok", None)
+    for outcome, reason in (("failed", None), ("failed", "nope"), ("ok", "title")):
+        with pytest.raises(FormInvalid):
+            approvals.check_reason(wf, "qsr_site_signoff", outcome, reason)
+    assert approvals.reason_label(wf, "qsr_site_signoff", "failed", "title") == "Title not clear"
+    approvals.check_reason(with_failed(to="@reject"), "qsr_site_signoff", "failed", None)
+
+
+def test_which_decisions_reject_the_whole_case() -> None:
+    """Issue 552: a button by where it goes; an approval by `on_reject`, which its release's schema
+    version reads when it was left out (a published release is never migrated)."""
+    assert approvals.rejects_case(with_failed(to="@reject"), "qsr_site_signoff", "failed")
+    assert not approvals.rejects_case(with_failed(to="@reject"), "qsr_site_signoff", "ok")
+    assert not approvals.rejects_case(with_failed(to="@close"), "qsr_site_signoff", "failed")
+    assert approvals.rejects_case(qsr(), L2, "reject")
+    assert not approvals.rejects_case(qsr(), L2, "approve")
+    assert not approvals.rejects_case(qsr() | {"schema_version": 7}, L2, "reject")
+    assert not approvals.rejects_case(qsr(on_reject="end_stage"), L2, "reject")
 
 
 def test_labels() -> None:
@@ -133,8 +166,10 @@ def test_labels() -> None:
     assert approvals.outcome_label(wf, L3, "send_back__qsr_dd") == "Send back to Due diligence"
     assert approvals.outcome_label(wf, L3, "approve") == "Approve"
     assert approvals.outcome_label(wf, "qsr_licences", None) is None
-    assert approvals.reason_label(wf, L2, "t") == "Title"
-    assert approvals.reason_label(wf, L2, "gone") == "gone"  # a reason removed since: its id
+    assert approvals.reason_label(wf, L2, "reject", "t") == "Title"
+    assert (
+        approvals.reason_label(wf, L2, "reject", "gone") == "gone"
+    )  # a reason removed since: its id
 
 
 def test_a_rule_approver_is_named_by_its_tables_name() -> None:

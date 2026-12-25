@@ -56,6 +56,10 @@ export const sampleStartForm: FormOut = {
   layout: START_LAYOUT,
 };
 
+const trigger = (needs: string, waits_for: string, stage: string) => ({ needs, waits_for, full: `${waits_for} ${needs.split(" ").at(-1)}`, stages: [stage], any: [] });
+/** Design starts once two of Legal's steps are done (issue 549). */
+const DESIGN = [trigger("Sign LOI approved", "Sign LOI in Legal", "legal"), trigger("DD checklist done", "DD checklist in Legal", "legal")];
+
 /** Legal L1's `GET /app/ui` on release v1 (the API has already dropped other departments' pages,
  * and Legal may not start a site, so the flow has no start form). */
 export const sampleUi: AppUi = {
@@ -106,8 +110,8 @@ export const sampleUi: AppUi = {
       case_code: "MX-{seq:4}",
       stages: [
         { key: "bd_qualification", name: "BD qualification", department: "bd", after: [] },
-        { key: "legal", name: "Legal", department: "legal", after: ["bd_qualification"] },
-        { key: "design", name: "Design", department: "design", after: ["legal"] },
+        { key: "legal", name: "Legal", department: "legal", after: ["bd_qualification"], triggers: [trigger("completed", "BD qualification", "bd_qualification")] },
+        { key: "design", name: "Design", department: "design", after: ["legal"], triggers: DESIGN },
       ],
       start_fields: [
         { key: "site_name", label: "Site name", type: "text" },
@@ -199,12 +203,13 @@ export const sampleCases: CaseRow[] = [
   row("MX-0003", "Bandra West", "Mumbai", ["done", "done", "open"]),
 ];
 
-/** MX-0001 as Legal L1 sees it: at Legal, with the DD checklist to fill. */
+/** MX-0001 as Legal L1 sees it: at Legal, with the DD checklist to fill. Design waits for that and the signed LOI. */
 export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {
   const [first] = sampleCases;
   if (!first) throw new Error("no sample case");
   return {
     ...first,
+    stages: first.stages.map((s) => (s.key === "design" ? { ...s, triggers: DESIGN.map((t, i) => ({ ...t, state: i === 0 ? ("met" as const) : ("open" as const) })) } : s)),
     can_repair: false,
     can_correct: false,
     can_withdraw: false,

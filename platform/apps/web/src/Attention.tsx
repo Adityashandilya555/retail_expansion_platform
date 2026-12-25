@@ -22,7 +22,8 @@ const KEY = ["app", "admin", "attention"];
 const POLL_MS = 10_000;
 
 // issue 446: a step the engine took whose details failed to save; Retry saves them again
-const what = (i: Item) => (i.kind === "unsaved" ? `${i.step}: its details weren't saved` : i.step ? `${i.step} didn't finish` : "Couldn't start");
+// issue 546: a stage (issue 548: or a step) waiting for a step or stage that failed
+const what = (i: Item) => (i.kind === "waiting" ? `${i.step ? `${i.step} waits` : "Waits"} for someone to start it` : i.kind === "unsaved" ? `${i.step}: its details weren't saved` : i.step ? `${i.step} didn't finish` : "Couldn't start");
 
 function Retry({ item }: { item: Item }) {
   const queries = useQueryClient();
@@ -43,6 +44,33 @@ function Retry({ item }: { item: Item }) {
   return (
     <Button variant="default" size="compact-sm" loading={busy} onClick={() => void retry()} aria-label={`Retry ${item.case_code}`}>
       Retry
+    </Button>
+  );
+}
+
+/** Issue 546: a stage that waits for what can't happen any more, started by hand. */
+function StartAnyway({ item }: { item: Item }) {
+  const queries = useQueryClient();
+  const [busy, setBusy] = useState(false);
+  const start = async () => {
+    setBusy(true);
+    try {
+      const { error, response } = await api.POST("/app/admin/attention/{instance}/start", {
+        params: { path: { instance: item.id } },
+        body: { stage: item.start ?? "" },
+      });
+      if (response.ok) notifyInfo("Started", `${item.step ?? item.stage} starts for ${item.case_code}.`);
+      else notifyError(error?.detail ?? "Couldn't start it."); // e.g. it started meanwhile, or the case is on hold
+      await queries.invalidateQueries({ queryKey: KEY });
+    } catch {
+      notifyError("Couldn't start it."); // the network
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Button variant="default" size="compact-sm" loading={busy} onClick={() => void start()} aria-label={`Start ${item.step ?? item.stage} anyway: ${item.case_code}`}>
+      Start anyway
     </Button>
   );
 }
@@ -124,11 +152,11 @@ export function Attention() {
   });
   return (
     <Stack gap="lg">
-      <PageHeader title="Needs attention" description="Cases that can't move because an automatic step failed, the longest wait first." />
+      <PageHeader title="Needs attention" description="Cases that can't move because an automatic step failed, or what a stage waits for can't happen any more, the longest wait first." />
       <DataTable
         caption="Stuck cases"
         rows={found.data ?? []}
-        rowKey={(i) => i.id}
+        rowKey={(i) => `${i.id} ${i.start ?? ""}`}
         loading={found.isPending}
         error={found.isError ? "Couldn't load the stuck cases." : null}
         onRetry={() => void found.refetch()}
@@ -162,7 +190,7 @@ export function Attention() {
             header: "Action",
             render: (i) => (
               <Group gap="xs" wrap="nowrap">
-                <Retry item={i} />
+                {i.start ? <StartAnyway item={i} /> : <Retry item={i} />}
                 {i.by_hand && <ByHand item={i} fields={i.by_hand} />}
               </Group>
             ),

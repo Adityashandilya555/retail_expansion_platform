@@ -85,7 +85,7 @@ def workflow(**controls: Any) -> dict[str, Any]:
     levels = [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Head", "scope": scope}]
     return with_flow_pages(
         {
-            "schema_version": 7,
+            "schema_version": 9,
             "org": {"departments": [{"key": "bd", "name": "BD", "levels": levels}]},
             "flows": [launch],
             "fields": {
