@@ -8,6 +8,7 @@ clients' ids are 404, never 403.
 """
 
 from collections.abc import Callable
+from datetime import datetime
 from http import HTTPStatus
 from typing import Any
 
@@ -45,6 +46,23 @@ class EngineMessage(BaseModel):
     """BPMN element ids the message is about, e.g. `ma_note_gw`."""
 
 
+class ChangedValue(BaseModel):
+    """A field someone saved another value of since the form was opened (issue 477)."""
+
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    field: str
+    label: str
+    saved: Any
+    """The case's value now, and `yours`, the one sent: people by name."""
+    yours: Any
+    by_name: str | None
+    """Who saved it; null when nobody signed in did."""
+    at: datetime
+    seen: int
+    """Sent back as the submit's `seen` of the field, it confirms replacing exactly this value."""
+
+
 class Problem(BaseModel):
     """Problem details (RFC 9457), the body of every error response."""
 
@@ -65,6 +83,8 @@ class Problem(BaseModel):
     `preview` or a 503's `storage_not_configured`; null when the status says it all."""
     engine: list[EngineMessage] | None = None
     """Why the process engine refused a Publish, one entry per message; otherwise null."""
+    changed: list[ChangedValue] | None = None
+    """What a submit would replace unseen (409 `value_changed`); otherwise null."""
 
 
 RESPONSES: dict[int | str, dict[str, Any]] = {
@@ -83,8 +103,10 @@ class ApiError(Exception):
         errors: list[FieldError] | None = None,
         code: str | None = None,
         engine: list[EngineMessage] | None = None,
+        changed: list[ChangedValue] | None = None,
     ) -> None:
         super().__init__(detail)
+        self.changed = changed
         self.engine = engine
         self.detail = detail
         self.headers = headers
@@ -150,6 +172,7 @@ def problem(
     errors: list[FieldError] | None = None,
     code: str | None = None,
     engine: list[EngineMessage] | None = None,
+    changed: list[ChangedValue] | None = None,
 ) -> JSONResponse:
     body = Problem(
         title=HTTPStatus(status).phrase,
@@ -159,7 +182,8 @@ def problem(
         errors=errors,
         code=code,
         engine=engine,
-    ).model_dump()
+        changed=changed,
+    ).model_dump(mode="json")
     return JSONResponse(body, status_code=status, headers=headers, media_type=PROBLEM)
 
 
@@ -170,7 +194,9 @@ def _pointer(loc: tuple[int | str, ...]) -> str:
 
 async def _api_error(_: Request, exc: Exception) -> JSONResponse:
     assert isinstance(exc, ApiError)
-    return problem(exc.status, exc.detail, exc.headers, exc.errors, exc.code, exc.engine)
+    return problem(
+        exc.status, exc.detail, exc.headers, exc.errors, exc.code, exc.engine, exc.changed
+    )
 
 
 async def _http_error(_: Request, exc: Exception) -> JSONResponse:

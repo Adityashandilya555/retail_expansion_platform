@@ -34,8 +34,11 @@ only one assigned from a field: a group's or role's step goes to a person who co
 a leaver's steps are recorded in the same table (`kind`).
 """
 
+import asyncio
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+import time
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
@@ -64,6 +67,16 @@ NO_GROUP = "This step is assigned from a person field, so it has no group"
 GONE = "One of the picked steps isn't there any more. Nothing was moved."
 NOT_LATER = "You can't change who gets the later steps from this person field"
 ONE_EACH = "One person can decide only one of this step's approvals"
+LOCK_WAIT = 10.0
+"""Seconds to wait for someone else's change of the same case: as long as one engine call may take
+(`OperatonClient`'s timeout)."""
+
+
+class Busy(Conflict):
+    """Someone else held the case's lock for all of `LOCK_WAIT`: nothing was changed."""
+
+    def __init__(self) -> None:
+        super().__init__("Someone else is changing this case right now. Try again in a moment")
 
 
 def assigned_from(flow: Mapping[str, Any], task_def_key: str) -> str | None:
@@ -276,9 +289,11 @@ async def _read(
     return held, await facts(ctx, me.id, workflow, flow, case_id)
 
 
-async def supervises(ctx: ClientContext, view: tasks.TaskView) -> bool:
-    """`may_reassign` for the viewer of an open task."""
-    workflow, me = view.release.workflow, view.me
+async def supervises(
+    ctx: ClientContext, view: tasks.TaskView, me: tasks.Person | None = None
+) -> bool:
+    """`may_reassign` for the viewer of an open task; `me`: them, read again since."""
+    workflow, me = view.release.workflow, me or view.me
     flow = tasks._flow(workflow, view.case.flow)
     held, known = await _read(ctx, me, workflow, flow, view.task, view.case.id)
     key = view.task["taskDefinitionKey"]
@@ -638,25 +653,59 @@ async def _move_case(
     ctx: ClientContext, moves: list[_Move], to: UUID | None, by: UUID, reason: str | None
 ) -> None:
     """Move the picked steps of one case, all of them or, undone, none."""
-    # one reassignment of a case at a time: two at once would split its steps between people. A
-    # session-level lock on a connection of its own, which also reads and writes the rows (a
-    # second pooled connection could starve the pool), so no transaction is open while the engine
-    # is called (a transaction-scoped lock would hold one across every HTTP call)
-    lock = f"zm_reassign:{moves[0].view.case.id}"
-    async with ctx.db.connect() as held:
-        await held.execute(text("select pg_advisory_lock(hashtext(:k))"), {"k": lock})
-        await held.commit()  # the lock outlives the transaction that took it
+    from zm_api import handovers  # it reads this module
+
+    ids = [m.view.task["id"] for m in moves]
+    async with handovers.handing(ctx, moves[0].view.case.id, ids) as held:
+        done = _Done()
         try:
-            done = _Done()
-            try:
-                await _reassign(ctx, held, moves, to, by, done, reason)
-            except BaseException:
-                await _undo(ctx, done)
-                raise
-        finally:
-            await held.rollback()  # whatever a failed statement left open, before the unlock
-            await held.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": lock})
-            await held.commit()
+            await _reassign(ctx, held, moves, to, by, done, reason)
+        except BaseException:
+            await _undo(ctx, done)
+            raise
+
+
+@asynccontextmanager
+async def moving(ctx: ClientContext, case_id: UUID) -> AsyncIterator[AsyncConnection]:
+    """One change of who holds a case's steps, or submission of one, at a time: two at once would
+    split its steps between people, or submit one just handed on (issue 506). Whoever waits holds no
+    connection meanwhile, or a few on one slow case would starve the client's pool. A session-level
+    lock on a connection of its own, which also reads and writes the rows (a second
+    pooled connection could starve the pool), so no transaction is open while the engine is called
+    (a transaction-scoped lock would hold one across every HTTP call). `Busy` (409) after
+    `LOCK_WAIT`: the lock is held across engine calls, and an engine that hangs would hang everyone
+    else on the case too."""
+    lock = f"zm_reassign:{case_id}"
+    wait, until = 0.02, time.monotonic() + LOCK_WAIT
+    while True:
+        async with ctx.db.connect() as held:
+            got = (
+                await held.execute(text("select pg_try_advisory_lock(hashtext(:k))"), {"k": lock})
+            ).scalar_one()
+            await held.commit()  # the lock outlives the transaction that took it
+            if got:
+                try:
+                    yield held
+                finally:
+                    await held.rollback()  # whatever a failed statement left open first
+                    await held.execute(text("select pg_advisory_unlock(hashtext(:k))"), {"k": lock})
+                    await held.commit()
+                return
+        if time.monotonic() >= until:
+            raise Busy
+        await asyncio.sleep(wait)
+        wait = min(wait * 2, 0.25)
+
+
+async def take(ctx: ClientContext, view: tasks.TaskView, user_id: UUID) -> None:
+    """Claim the step nobody held when `view` was read, within `moving`: 409 when it was handed on
+    since (issue 506), so it is offered to others now."""
+    from zm_api import handovers  # it reads this module
+
+    task_id = view.task["id"]
+    if tasks.offered_to(await ctx.operaton.identity_links(task_id)) != view.offered:
+        raise handovers.HandedOn(handovers.CHANGED)
+    await ctx.operaton.claim(task_id, str(user_id))
 
 
 @dataclass
@@ -665,6 +714,8 @@ class _Done:
 
     moved: list[Mapping[str, Any]] = dataclass_field(default_factory=list)
     """Each task handed on, as it was read before."""
+    granted: list[tuple[str, str]] = dataclass_field(default_factory=list)
+    """Each task given by hand to others before, and to whom (`handovers.granted`)."""
     changed: list[tuple[str, str, Any]] = dataclass_field(default_factory=list)
     """Each instance and field set, with the instance's own value before (the root's can be null
     while a stage's names someone)."""
@@ -682,11 +733,18 @@ def _holder(task: Mapping[str, Any]) -> str | None:
 
 async def _undo(ctx: ClientContext, done: _Done) -> None:
     """Put the engine back as the case's rows have it; a call that fails here is logged."""
+    from zm_api import handovers  # it reads this module
+
     for task in done.moved:
         try:
             await ctx.operaton.restore_holder(task)
         except Exception:
             _log.exception("reassign: couldn't give task %s back", task["id"])
+    for task_id, granted in done.granted:
+        try:
+            await handovers.grant(ctx, task_id, granted)
+        except Exception:
+            _log.exception("reassign: couldn't note whose task %s was again", task_id)
     for instance_id, name, before in done.changed:
         try:
             await ctx.operaton.set_variables(instance_id, {name: before})
@@ -708,6 +766,8 @@ async def _reassign(
     every Operaton call runs with no transaction open (steps first: one completed meanwhile fails
     there, before anything changed; then the fields' variables); one short transaction then writes
     the rows. An engine failure writes nothing."""
+    from zm_api import handovers  # it reads this module
+
     case, new = moves[0].view.case, str(to) if to else None
     latest: dict[str, Any] = {}
     for name in dict.fromkeys(m.field for m in moves if m.later and m.field is not None):
@@ -751,9 +811,17 @@ async def _reassign(
     fields = [name for name, value in latest.items() if value != new]
     if not held and not fields:
         return  # done already
+    for m, t in held:
+        await handovers.refuse_if_moved(ctx, m.view.task, m.view.offered, t)
+    if fields:  # these steps' own unsettled submissions are cancelled with the hand-over
+        await tasks.refuse_if_on_the_way(conn, case.id, fields, [t["id"] for _, t in held])
+        await conn.rollback()
     for _, t in held:
         await ctx.operaton.hand(t["id"], new)
         done.moved.append(t)
+        if new is not None and (granted := await handovers.granted(ctx, t["id"])):
+            await handovers.grant(ctx, t["id"], None)
+            done.granted.append((t["id"], granted))
     if fields:
         # every running instance of the case holds its own copy of a field (`operaton:in
         # variables="all"`), and a stage copies all of its variables back to the root when it
@@ -842,6 +910,10 @@ async def record(
     )
     if kind != "claim":  # #553: a step that changes hands takes no open question with it
         await end_questions(conn, view.case.id, [task_id], by, to_user)
+    if moved and kind != "claim":  # issue 506: nor does a submission nobody settled yet
+        from zm_api import handovers  # it reads this module
+
+        await handovers.cancel(conn, [task_id])
     if moved:  # issue 500: a leaver has no one to tell
         await _tell_moved(
             conn, view, task_def_key, task_id, by, None if kind == "leave" else from_user, to_user

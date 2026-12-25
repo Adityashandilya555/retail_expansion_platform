@@ -43,7 +43,7 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -58,6 +58,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import (
     cases,
     corrections,
+    imports,
     missing_details,
     org_moves,
     recheck,
@@ -69,18 +70,20 @@ from zm_api import (
 from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import ApiError, Conflict, NotFound, UnprocessableContent
-from zm_api.operaton import Json, OperatonClient, OperatonError
+from zm_api.operaton import Json, OperatonClient, OperatonError, time_of
 from zm_api.releases import ReleaseRow
 from zm_api.step_gates import activities
 from zm_compiler.compile import (
     GATE_TURN,
+    UNDOABLE,
+    cleanup_marks,
     milestone_flag,
     step_ref,
     trigger_marks,
     trigger_state,
 )
 from zm_schema import approvals as policy
-from zm_schema.blocks import blocks_in, is_block, steps_in, tasks_in
+from zm_schema.blocks import blocks_in, count_var, is_block, steps_in, sum_var, tasks_in
 from zm_schema.groups import level_groups
 from zm_schema.models import (
     StepRef,
@@ -310,6 +313,132 @@ async def passed(
     return out
 
 
+def _as_held(rule: Any) -> Any:
+    """`rule` with a list's `{count}` and `{sum}` read as the variables the engine holds them in."""
+    if isinstance(rule, list):
+        return [_as_held(x) for x in rule]
+    if not isinstance(rule, dict):
+        return rule
+    for key, var in (("count", count_var), ("sum", sum_var)):
+        if "op" in rule and isinstance(rule.get(key), str):
+            return {"field": var(rule[key]), **{k: v for k, v in rule.items() if k != key}}
+    return {k: _as_held(v) for k, v in rule.items()}
+
+
+async def ever_done(
+    operaton: OperatonClient,
+    code: str,
+    main_key: str,
+    main: str,
+    steps: Collection[tuple[str, str]],
+    old: Mapping[str, Any],
+) -> set[tuple[str, str]]:
+    """Which of `steps` (stage, step) went their normal way on at least once in this run of the
+    case, as `old` compiled it (issue 525). As the mark a clean-up reads, which nothing takes back:
+    what was done then is done, though the step was sent back since, is open again, or was left by
+    a button that leads elsewhere. In a for-each, by any item."""
+    if not steps:
+        return set()
+    flow = next((f for f in old["flows"] if main_key.endswith(f"__{f['key']}")), {})
+    known = {
+        (s["key"], t["id"]): t for s in flow.get("stages", []) for t in tasks_in(s.get("tasks"))
+    }
+    out: set[tuple[str, str]] = set()
+    for run in await operaton.history_instances(code):
+        if run.get("rootProcessInstanceId") != main:
+            continue
+        ran = run.get("processDefinitionKey")  # a side step (issue 507): in the main process
+        here = [x for x in steps if ran in (main_key, f"{main_key}__{x[0]}")]
+        if not (here := [x for x in here if x not in out]):
+            continue
+        acts = await operaton.history_activities(run["id"], "userTask")
+        bodies = await operaton.history_activities(run["id"], "multiInstanceBody")
+        updates = await operaton.history_detail(run["id"])
+        out |= {
+            x for x in here if _went_on(known.get(x) or {"id": x[1]}, acts, bodies, updates, old)
+        }
+    return out
+
+
+def _went_on(
+    step: Mapping[str, Any],
+    acts: list[Json],
+    bodies: list[Json],
+    updates: list[Json],
+    old: Mapping[str, Any],
+) -> bool:
+    """Whether any time the step was done, it went its normal way on: its button and routes led
+    nowhere else, by the values of that moment, and then its approvals, if any, all passed."""
+    key = step["id"]
+    whole = {b["id"]: b for b in bodies}
+
+    def scope(a: Json) -> Any:
+        """What holds the step: an item of a for-each, else the stage (an approval several people
+        give is in a body of its own)."""
+        parent = a.get("parentActivityInstanceId")
+        return whole[parent].get("parentActivityInstanceId") if parent in whole else parent
+
+    def approved(asked: list[Json]) -> bool:
+        body = whole.get(asked[0].get("parentActivityInstanceId"), {})
+        given = [a for a in asked if a.get("endTime") and not a.get("canceled")]
+        if not given or any(not a.get("endTime") for a in asked) or body.get("canceled"):
+            return False
+        last = max(time_of(a["endTime"]) for a in given)  # the answer its gateway read
+        name = f"{asked[0]['activityId']}_outcome"
+        return bool(_values_at(updates, last).get(name) == "approve")
+
+    times = sorted((a for a in acts if a["activityId"] == key), key=lambda a: a["startTime"])
+    chain = [a for a in acts if str(a["activityId"]).startswith(f"{key}__appr_")]
+    for i, a in enumerate(times):
+        if not a.get("endTime") or a.get("canceled"):
+            continue
+        end = time_of(a["endTime"])
+        if not _onward(step, _values_at(updates, end), old):
+            continue
+        again = next(
+            (time_of(b["startTime"]) for b in times[i + 1 :] if scope(b) == scope(a)), None
+        )
+        asked: dict[str, list[Json]] = {}
+        for b in chain:
+            at = time_of(b["startTime"])
+            if scope(b) == scope(a) and at >= end and (again is None or at < again):
+                asked.setdefault(b["activityId"], []).append(b)
+        if all(map(approved, asked.values())):
+            return True
+    return False
+
+
+def _values_at(updates: list[Json], at: datetime) -> dict[str, Any]:
+    """A process's variables at a moment, from their updates, oldest first."""
+    return {u["variableName"]: u.get("value") for u in updates if time_of(u["time"]) <= at}
+
+
+def _onward(step: Mapping[str, Any], values: dict[str, Any], old: Mapping[str, Any]) -> bool:
+    """Whether a step done with `values` goes its normal way on, as compiled: its button's routes
+    in order, then the button's own `to`. A route that can't be read here doesn't count: a clean-up
+    too many is seen, one missed isn't."""
+    outs, routes = step.get("outcomes") or [], step.get("route") or []
+    button = None
+    if outs:
+        said = values.get(f"{step['id']}_outcome")
+        # one button and no gateway: it is what was pressed, and no route is read
+        single = len(outs) == 1 and all(r.get("outcome") is None for r in routes)
+        chosen = outs[0] if single else next((o for o in outs if o["id"] == said), None)
+        if chosen is None or chosen.get("to") is not None:
+            return False
+        if single:
+            return True
+        button = chosen["id"]
+    whens = [_as_held(r["when"]) for r in routes if r.get("outcome") == button]
+    if not whens:
+        return True
+    names = {x for w in whens for x in recheck.names(w)}
+    types = tasks.field_types(old, old.get("fields", {}))
+    kinds = {n: types.get(n, "number") for n in names}  # not a field: a list's count or total
+    facts = recheck.Facts(values=values, types=kinds, levels=tasks._org_levels(old))
+    return not any(facts.holds(w) for w in whens)
+
+
 def _said(said: Mapping[str, set[Any]], step: str, want: str, each: bool) -> bool:
     """Whether a step's answer was `want`: in every item of a for-each, or in one."""
     found = said.get(f"{step}_outcome", set())
@@ -536,6 +665,86 @@ async def open_gates(
     names = ", ".join(found.stages)
     await operaton.modify(main, starts, f"Moved to v{new.version}: {names} now wait for a step")
     return found.stages
+
+
+def _undoable(workflow: Mapping[str, Any], flow_key: str) -> dict[str, dict[str, str | None]]:
+    """The flow's stages whose cleanup names the steps it undoes (issue 525): each mark it reads,
+    and the step it is of (None: the stage)."""
+    flow = next((f for f in workflow.get("flows", []) if f.get("key") == flow_key), {})
+    return {
+        s["key"]: dict(zip(marks, (c.get("undoes") for c in s["cleanup"]), strict=True))
+        for s in flow.get("stages", [])
+        if (marks := cleanup_marks(s))
+    }
+
+
+async def _entered_done(
+    operaton: OperatonClient, code: str, main: str, stages: Collection[str], calls: list[Json]
+) -> set[str]:
+    """Which of `stages` were done already as the case entered the flow (an import, or a move from
+    another flow): the first the run says of them is `done`, before it ran them, if it ever did.
+    None in a case reopened after it closed: its run starts with the closed run's marks, and the
+    close undid that work. `calls`: the run's stage calls."""
+    runs = await operaton.history_instances(code)
+    if any(r["id"] == main and r.get("restartedProcessInstanceId") for r in runs):
+        return set()
+    first: dict[str, Json] = {}
+    for u in await operaton.history_detail(main):  # oldest first
+        first.setdefault(str(u.get("variableName")), u)
+    out = set()
+    for k in stages:
+        said = first.get(f"m_{k}", {})
+        if said.get("value") != "done":
+            continue
+        at = time_of(said["time"])
+        if all(a["activityId"] != f"call_{k}" or time_of(a["startTime"]) > at for a in calls):
+            out.add(k)
+    return out
+
+
+async def keep_undoable(
+    operaton: OperatonClient, old: ReleaseRow, new: ReleaseRow, flow_key: str, code: str, main: str
+) -> list[str]:
+    """Issue 525: a case moved to a release whose cleanup names the steps it undoes gets what a
+    case started there has: the marks of what this run of it did already (as the engine, which
+    forgets a finished stage's cleanup in a reopen) or came in with as done, and the cleanup
+    registered, which the process's start does. Returns the stages registered; a second call finds
+    nothing to do."""
+    was, now = _undoable(old.workflow, flow_key), _undoable(new.workflow, flow_key)
+    asked = {
+        k: new_marks
+        for k, marks in now.items()
+        if (new_marks := {m: step for m, step in marks.items() if m not in was.get(k, {})})
+    }
+    if not asked:  # most moves: no engine read
+        return []
+    of = {m: (k, step) for k, marks in asked.items() for m, step in marks.items() if step}
+    key = new.process_keys.get(flow_key, "")
+    done = await ever_done(operaton, code, key, main, set(of.values()), old.workflow)
+    held = {mark: "true" for mark, step in of.items() if step in done}
+    calls = await operaton.history_activities(main)
+    ended = {a.get("activityId") for a in calls if a.get("endTime") and not a.get("canceled")}
+    for k, marks in asked.items():
+        held |= {m: "true" for m, step in marks.items() if step is None and f"call_{k}" in ended}
+    entered = await _entered_done(operaton, code, main, asked, calls)
+    given = imports.done_marks(new.workflow, flow_key, entered)
+    held |= {m: given[m] for k in entered for m in asked[k]}
+    if held:
+        await operaton.set_variables(main, held)
+    # a stage that finished with a cleanup brought it along
+    flow = next((f for f in old.workflow.get("flows", []) if f.get("key") == flow_key), {})
+    cleaned = {f"call_{s['key']}" for s in flow.get("stages", []) if s.get("cleanup")}
+    there = {a.get("activityId") for a in await operaton.history_activities(main, "task")}
+    missing = [
+        k for k in asked if f"{UNDOABLE}{k}" not in there and f"call_{k}" not in cleaned & ended
+    ]
+    if missing:
+        starts: list[Json] = [
+            {"type": "startBeforeActivity", "activityId": f"{UNDOABLE}{k}"} for k in missing
+        ]
+        names = ", ".join(missing)
+        await operaton.modify(main, starts, f"Moved to v{new.version}: {names} can be undone")
+    return missing
 
 
 # --- impact -----------------------------------------------------------------------------------
@@ -820,13 +1029,14 @@ def cleanup_changes(
     """Issue 247: each stage whose cleanup a move changes, with its name and True when the new
     release drops the cleanup, False when it adds one. Operaton moves a finished stage's cleanup
     when the stage maps (its key is in the new release, with cleanup), and drops it otherwise;
-    cleanup new in the target doesn't apply to stages finished before the move."""
+    cleanup new in the target doesn't apply to stages finished before the move, unless it names the
+    steps it undoes (`keep_undoable`)."""
     old = {s["key"]: s for s in old_flow.get("stages", []) if "use" not in s}
     new = {s["key"]: s for s in (new_flow or {}).get("stages", []) if "use" not in s}
     out: dict[str, tuple[str, bool]] = {}
     for k in dict.fromkeys([*old, *new]):
         had, has = bool(old.get(k, {}).get("cleanup")), bool(new.get(k, {}).get("cleanup"))
-        if had != has:
+        if had != has and not cleanup_marks(new.get(k) or {"key": k}):
             out[k] = ((old.get(k) or new[k]).get("name", k), had)
     return out
 
@@ -1103,6 +1313,16 @@ async def _assess(
             out.notes.append(f"{name} is done: its cleanup won't run if the case closes")
         else:
             out.notes.append(f"{name} was done before the move: its new cleanup won't run for it")
+    was = _undoable(old.workflow, case.flow)
+    for s in (new_flow or {}).get("stages", []):
+        # issue 525: registered at the case's start, and in the new release it runs whole
+        if s["key"] not in was or not s.get("cleanup") or cleanup_marks(s):
+            continue
+        if await operaton.variable(case.process_instance_id, f"m_{s['key']}") != "done":
+            out.notes.append(
+                f"{s['name']} isn't done: its cleanup will run if the case closes before it is,"
+                " and twice after"
+            )
     holders = [case.process_instance_id, *(c["id"] for c in children)]
     for name, (table, group) in _rule_approvers(new.workflow, new_flow).items():
         if all([await operaton.variable(i, name) is None for i in holders]):
@@ -1619,9 +1839,9 @@ async def refresh(ctx: ClientContext, move: Move) -> Move:
                 ):
                     continue
                 try:
-                    await open_gates(
-                        ctx.operaton, old, new, r.flow_key, r.code, r.process_instance_id
-                    )
+                    where = (r.flow_key, r.code, r.process_instance_id)
+                    await open_gates(ctx.operaton, old, new, *where)
+                    await keep_undoable(ctx.operaton, old, new, *where)
                 except OperatonError as e:
                     if e.upstream_status is None:  # unreachable: the next pass tries again
                         raise

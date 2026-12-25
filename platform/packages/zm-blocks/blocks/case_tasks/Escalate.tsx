@@ -7,14 +7,32 @@ import { useBlocksApi } from "../../src/api";
 import { Failed } from "../../src/cases";
 import type { StepDialogForm } from "./Block";
 
-type Target = components["schemas"]["TargetOut"]["target"];
+type TargetOut = components["schemas"]["TargetOut"];
+type Target = TargetOut["target"];
+
+/** What escalating does to the step (issue 506): before it is sent, and once it is. */
+const SAYS: Record<TargetOut["action"], { before: string; after: (to: string, step: string) => string }> = {
+  note: {
+    before: "The step stays open with whoever holds it. The person you escalate to answers with a note.",
+    after: (to, step) => `${to} got an escalation of ${step}. The step stays open.`,
+  },
+  add: {
+    before: "Whoever you escalate to may do the step too. Nobody holds it until one of you takes it.",
+    after: (to, step) => `${to} may now do ${step} too. It is open for whoever takes it first.`,
+  },
+  reassign: {
+    before: "This hands the step over: only whoever you escalate to can do it from then on.",
+    after: (to, step) => `${step} is now with ${to}.`,
+  },
+};
 
 const keyOf = (t: Target) => (typeof t === "string" ? t : "role" in t ? `role:${t.role}` : `${t.department}:${t.level}`);
 
 /** Issue 248: raise an open step to the level above, a department level or a role, with a reason.
- * The step stays open with whoever holds it; the target gets an "Escalation" task. Offered on a step
- * whose flow lists `escalate_to` (`can_escalate`); the targets load when the dialog opens. */
-export function EscalateForm({ task, busy, setBusy, done }: StepDialogForm) {
+ * The step stays open with whoever holds it and the target gets an "Escalation" task, unless the
+ * flow lets the target do the step, too or alone (issue 506). Offered on a step whose flow lists
+ * `escalate_to` (`can_escalate`); the targets load when the dialog opens. */
+export function EscalateForm({ task, busy, setBusy, done, beforeMove }: StepDialogForm) {
   const api = useBlocksApi();
   const [picked, setPicked] = useState<string | null>(null);
   const [reason, setReason] = useState("");
@@ -31,6 +49,8 @@ export function EscalateForm({ task, busy, setBusy, done }: StepDialogForm) {
     if (!target || !reason.trim()) return;
     setBusy(true);
     try {
+      // what was typed goes with the step: once it is handed on, its holder may no longer save
+      if (target.action !== "note" && beforeMove && !(await beforeMove([task.id]))) return notifyError("Save your answers, or reload, first.");
       const { data, error } = await api.POST("/app/tasks/{task_id}/escalate", {
         params: { path: { task_id: task.id } },
         body: { target: target.target, reason: reason.trim() },
@@ -39,7 +59,7 @@ export function EscalateForm({ task, busy, setBusy, done }: StepDialogForm) {
         notifyError(error?.errors?.[0]?.message ?? error?.detail ?? "Couldn't escalate this step.");
         return;
       }
-      notifyInfo("Escalated", `${data.target_label} got an escalation of ${task.name}. The step stays open.`);
+      notifyInfo("Escalated", SAYS[data.action].after(data.target_label, task.name));
       await done();
     } finally {
       setBusy(false);
@@ -48,7 +68,8 @@ export function EscalateForm({ task, busy, setBusy, done }: StepDialogForm) {
   if (targets.isError) return <Failed message={targets.error.message} onRetry={() => void targets.refetch()} />;
   return (
     <>
-      <Text size="sm">The step stays open with whoever holds it. The person you escalate to answers with a note.</Text>
+      {/* one setting for the flow, so every target says the same */}
+      {targets.data?.[0] && <Text size="sm">{SAYS[targets.data[0].action].before}</Text>}
       <Select
         label="Escalate to"
         placeholder={targets.isPending ? "Loading…" : "Pick who"}

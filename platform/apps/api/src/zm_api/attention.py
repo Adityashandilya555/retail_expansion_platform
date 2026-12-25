@@ -29,7 +29,16 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from sqlalchemy import text
 
-from zm_api import connections, hooks, rework, step_gates, tasks, unreachable
+from zm_api import (
+    connections,
+    handovers,
+    hooks,
+    reassign,
+    rework,
+    step_gates,
+    tasks,
+    unreachable,
+)
 from zm_api.cases_routes import ReceivableField
 from zm_api.context import ClientContext, ClientCtx, OwnerCtx, client_context, owner_router
 from zm_api.drafts import OwnedClient
@@ -468,11 +477,13 @@ async def do_by_hand(
         raise
     run = connections.Run(checked, connections.BY_HAND, None)
     try:
-        engine = await connections.save_run(ctx, case, step, it, work, uid, run)
+        async with reassign.moving(ctx, case.id) as conn:
+            within = handovers.on(ctx, conn)
+            engine = await connections.save_run(within, case, step, it, work, uid, run)
+            await ctx.operaton.complete_external(work, worker, engine)
     except Conflict:
         await ctx.operaton.unlock_external(work)  # the Retry it points to needn't wait for us
         raise
-    await ctx.operaton.complete_external(work, worker, engine)
     _log.info("step %s of %s done by hand by %s", step, code, uid)
 
 

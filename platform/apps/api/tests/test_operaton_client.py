@@ -109,6 +109,17 @@ def test_task_claim_complete_and_history(op: OperatonClient) -> None:
 
 
 @respx.mock
+def test_history_updates_are_of_the_one_variable(op: OperatonClient) -> None:
+    """Issue 506: the engine reads the name as a pattern, so a look-alike is left out here."""
+    found = [{"variableName": n, "value": n} for n in ("zm:submission", "zm:submissions")]
+    route = respx.get(f"{BASE}/history/detail").respond(200, json=found)
+    assert run(op.history_updates("audit:1", "zm:submission")) == found[:1]
+    asked = dict(sent(route).url.params)
+    assert asked["activityInstanceId"] == "audit:1" and asked["variableUpdates"] == "true"
+    assert asked["variableNameLike"] == "zm:submission" and asked["sortOrder"] == "asc"
+
+
+@respx.mock
 def test_working_day_due_dates_jobs_and_tasks(op: OperatonClient) -> None:
     """Issue 257: timer jobs paged, a job definition read, a job's and a task's due date set."""
     from datetime import UTC, datetime
