@@ -20,6 +20,7 @@ from types import ModuleType
 from typing import Any
 
 import httpx
+import psycopg
 import pytest
 from alembic import command
 from alembic.config import Config
@@ -1020,6 +1021,28 @@ def test_a_hand_over_waits_for_a_submission_on_its_way(
     sent, handed = asyncio.run(race())
     assert sent.status == "committed" and _notes(code) == [("First",)], sent
     assert isinstance(handed, Conflict) and "already submitted" in str(handed), handed
+
+
+def test_a_submission_on_a_busy_case_is_taken_back_and_its_key_works_again(
+    world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 506: someone else's change of the case takes too long. Nothing of the submission stays,
+    so the same key sends it again."""
+    code = world.start("bd1", "audit", {"audit_store": "Begur"}).json()["code"]
+    task = world.task("bd1", "zm:audit_check", code)
+    values = {"audit_notes": "Busy wall", "audit_gst": 18}
+    ((case_id,),) = vault_sql("pilot", "select id from app.cases where code = %s", code)
+    rows = "select status from app.submissions where idempotency_key = 'busy-1'"
+    monkeypatch.setattr(reassign, "LOCK_WAIT", 0.2)
+    vault = f"postgresql://postgres:postgres@localhost:{VAULTS['pilot']}/postgres"
+    with psycopg.connect(vault) as other:
+        other.execute("select pg_advisory_lock(hashtext(%s))", (f"zm_reassign:{case_id}",))
+        sent = world.submit("bd1", task["id"], "busy-1", outcome="pass", values=values)
+    assert sent.status_code == 409 and "Try again in a moment" in sent.text
+    assert vault_sql("pilot", rows) == [] and _notes(code) == []
+    again = world.submit("bd1", task["id"], "busy-1", outcome="pass", values=values)
+    assert again.json()["status"] == "committed" and _notes(code) == [("Busy wall",)]
+    assert vault_sql("pilot", rows) == [("committed",)]
 
 
 def test_the_same_key_at_the_same_moment_submits_once(world: World, mx1: dict) -> None:
