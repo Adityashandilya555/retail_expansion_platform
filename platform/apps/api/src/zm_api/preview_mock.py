@@ -807,10 +807,18 @@ def _facts(workflow: Mapping[str, Any], found: list[MockCase]) -> kpis.Facts:
     for c in found:
         ends = [s.ended_at for s in c.stages if s.ended_at]
         ended = None if c.status == "open" or not ends else max(ends)
+        how = None if c.status == "open" else c.status
         label = c.status_key and notifications.status_label(workflow, c.flow, c.status_key)
         spans.append(
             kpis.CaseSpan(
-                c.code, c.flow, c.created_at, ended, status=c.status_key, status_label=label
+                c.code,
+                c.flow,
+                c.created_at,
+                ended,
+                status=c.status_key,
+                status_label=label,
+                end_state=how,
+                ended_in=next((s.key for s in c.stages if s.state == "closed"), None),
             )
         )
         for s in c.stages:

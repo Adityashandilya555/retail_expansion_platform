@@ -41,12 +41,15 @@ from typing import Any, Literal
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import pauses, tasks
+from zm_api import approvals, pauses, tasks
 from zm_api.pauses import Pause, paused
 from zm_schema import audience
 
 Unit = Literal["count", "days", "number", "currency", "percent"]
 AMOUNTS = ("sum", "average")
+ENDINGS = ("rejected", "closed")
+CASES = (*AMOUNTS, *ENDINGS, "count", "open", "overdue")
+"""The types that are a figure over a set of cases (`_cases`)."""
 DAY = 86_400.0
 CACHE_SECONDS = 300.0
 CACHE_MAX = 64
@@ -79,6 +82,12 @@ class CaseSpan:
     """Archived then (issue 555): not open from there on."""
     status: str | None = None
     """The key of its business status now (#231)."""
+    end_state: str | None = None
+    """`completed`, `rejected` or `closed` once it ended."""
+    ended_in: str | None = None
+    """The stage of the decision that rejected or closed it (issue 458), with the reason picked."""
+    reason: str | None = None
+    reason_label: str | None = None
     release: int | None = None
     """The release it is on."""
     status_label: str | None = None
@@ -170,7 +179,10 @@ class Value:
     series: list[Point] = field(default_factory=list)
     stages: list[StageValue] = field(default_factory=list)
     groups: list[GroupValue] = field(default_factory=list)
+    cases: frozenset[str] | None = None
+    """The codes it counts; None for a duration."""
     field_unit: str | None = None
+    flow: str | None = None
     scope: str = "mine"
     """The view it is counted in (`View`)."""
     scopes: tuple[str, ...] = ("mine",)
@@ -310,27 +322,64 @@ def _open_at(c: CaseSpan, t: datetime, pauses: Iterable[Pause] = ()) -> bool:
 
 
 def reads(kpis: Iterable[Mapping[str, Any]]) -> set[str]:
-    """The fields the KPIs read: what they add up, and the select field they are split by."""
-    by = [k.get("by") for k in kpis]
-    split = {b["field"] for b in by if isinstance(b, Mapping)}
-    return {k["field"] for k in kpis if k.get("field")} | split
+    """The fields the KPIs read: what they add up, and the select fields they are split by or
+    narrowed to."""
+    kpis = list(kpis)
+    picks = [k.get(name) for k in kpis for name in ("by", "where")]
+    return {k["field"] for k in kpis if k.get("field")} | {
+        p["field"] for p in picks if isinstance(p, Mapping)
+    }
 
 
-def _amounts(kpi: Mapping[str, Any], ix: _Index, lo: datetime, hi: datetime) -> dict[str, float]:
-    """What each case of a `sum` or an `average` counts for over [lo, hi): of those that reached
-    `to` in it, or are open at `hi`, the field as it was at `hi`; one without a number, nothing."""
-    if to := kpi.get("to"):
-        cases = {case for (case, s), t in ix.reached.items() if s == to and lo <= t < hi}
+def _cases(
+    kpi: Mapping[str, Any], ix: _Index, lo: datetime, hi: datetime, sla: Mapping[str, int]
+) -> dict[str, float]:
+    """The cases a KPI of `CASES` counts over [lo, hi), each with what it counts for: those that
+    reached `to` or ended (`rejected`, `closed`) in it, else those open, or overdue, at `hi`; of
+    them the ones its `where` and `reason` leave. One, or for a `sum` or an `average` its field as
+    it was at `hi`; there a case without a number is left out."""
+    kind = kpi["type"]
+    # a count from before S3-41 may name only `from`
+    if to := kpi.get("to") or (kpi.get("from") if kind == "count" else None):
+        found = {case for (case, s), t in ix.reached.items() if s == to and lo <= t < hi}
+    elif kind == "count":
+        found = set()
+    elif kind in ENDINGS:
+        found = {
+            c.case
+            for c in ix.cases
+            if c.end_state == kind
+            and c.ended_at is not None
+            and lo <= c.ended_at < hi
+            and kpi.get("reason") in (None, c.reason)
+        }
     else:
-        cases = _running(ix, hi)
-    found = {case: ix.filled(case, kpi["field"], hi) for case in cases}
+        found = _running(ix, hi)
+    if kind == "overdue":  # with a stage run open at `hi` for longer than the stage's sla_days
+        found = {
+            r.case
+            for r in ix.runs
+            if r.case in found
+            and r.stage in sla
+            and r.end_state != "skipped"
+            and ix.ran(r.case, r.started_at, hi) > timedelta(days=sla[r.stage])
+            and (r.ended_at is None or r.ended_at >= hi)
+        }
+    if where := kpi.get("where"):
+        found = {c for c in found if ix.filled(c, where["field"], hi) == where["value"]}
+    if kind not in AMOUNTS:
+        return dict.fromkeys(found, 1)
+    amounts = {c: ix.filled(c, kpi["field"], hi) for c in found}
     return {
-        c: v for c, v in found.items() if isinstance(v, int | float) and not isinstance(v, bool)
+        c: v for c, v in amounts.items() if isinstance(v, int | float) and not isinstance(v, bool)
     }
 
 
 def _total(kind: str, amounts: Collection[float]) -> float | None:
-    """None: the average of nothing; the sum of nothing is 0."""
+    """How many, or for a sum and an average the figure of `amounts`. None: the average of nothing;
+    the sum of nothing is 0."""
+    if kind not in AMOUNTS:
+        return len(amounts)
     if kind == "sum":
         return round(sum(amounts), 2)
     return round(mean(amounts), 2) if amounts else None
@@ -344,12 +393,13 @@ def split(
     workflow: Mapping[str, Any],
     kpi: Mapping[str, Any],
     ix: _Index,
-    lo: datetime,
+    counted: Mapping[str, float],
     hi: datetime,
 ) -> list[GroupValue]:
-    """A `sum` or an `average` per group of its `by`, as the cases stand at `hi`, the largest
-    first, the cases of no group last; a group without a number is left out."""
+    """The figure per group of the KPI's `by` over the cases it counts (`_cases`), as they stand at
+    `hi`, the largest first, the cases of no group last; a group without a case is left out."""
     by = kpi["by"]
+    spans = {c.case: c for c in ix.cases if c.case in counted}
     names: dict[str, str]
     groups: dict[str, set[str]]
     if by == "department":
@@ -365,6 +415,13 @@ def split(
             now = r.started_at < hi and (r.ended_at is None or r.ended_at >= hi)
             if now and r.end_state != "skipped" and (d := owner.get((r.flow, r.stage))):
                 groups.setdefault(r.case, set()).add(d)
+        if kpi["type"] in ENDINGS:  # it is in no stage any more: whose decision ended it
+            decided = {c: owner.get((s.flow, s.ended_in or "")) for c, s in spans.items()}
+            groups = {c: {d} for c, d in decided.items() if d}
+    elif by == "reason":
+        none = "No reason"
+        names = {}  # by label too: a reason's id is one decision's own
+        groups = {c: {s.reason_label or s.reason} for c, s in spans.items() if s.reason}
     elif by == "status":
         none = "No status"
         # grouped by the label each case has: two flows may use one key for different statuses, and
@@ -375,10 +432,10 @@ def split(
         none = "Not filled in"
         options = workflow["fields"][by["field"]].get("options") or []
         names = {o["id"]: o["label"] for o in options}
-        filled = {c.case: ix.filled(c.case, by["field"], hi) for c in ix.cases}
+        filled = {c: ix.filled(c, by["field"], hi) for c in counted}
         groups = {case: {v} for case, v in filled.items() if isinstance(v, str) and v}
     found: dict[str | None, list[float]] = {}
-    for case, amount in _amounts(kpi, ix, lo, hi).items():
+    for case, amount in counted.items():
         for key in groups.get(case) or (None,):
             found.setdefault(key, []).append(amount)
     out = [
@@ -397,18 +454,19 @@ def measure(
     stage: str | None = None,
     known: Collection[str] = (),
 ) -> float | None:
-    """The KPI over [lo, hi): what happened in it (count, duration, stage_duration, a sum or an
-    average with `to`), or how things stood at `hi` (open, overdue, a sum or an average). `stage`
+    """The KPI over [lo, hi): what happened in it (count, rejected, closed, duration,
+    stage_duration, a sum or an average with `to`), or how things stood at `hi` (open, overdue, a
+    sum or an average). `stage`
     narrows stage_duration to one stage; without it, stage_duration counts the runs of `known`
     stages only (a sub-flow use's own run spans its stages: it isn't one). None: the average of
     nothing."""
     kind = kpi["type"]
-    if kind in AMOUNTS:
-        return _total(kind, _amounts(kpi, ix, lo, hi).values())
-    if kind == "count":  # a count from before S3-41 may name only `from`
+    if kind in CASES:
+        found = _total(kind, _cases(kpi, ix, lo, hi, sla).values())
+        if kind != "count" or kpi.get("where"):  # no field is kept of a deleted case
+            return found
         to = kpi.get("to") or kpi.get("from")
-        gone = sum(d.n for d in ix.deleted if d.stage == to and lo <= d.at < hi)
-        return gone + sum(lo <= t < hi for (_, s), t in ix.reached.items() if s == to)
+        return found + sum(d.n for d in ix.deleted if d.stage == to and lo <= d.at < hi)
     if kind == "duration":
         if not (kpi.get("from") and kpi.get("to")):
             return 0
@@ -420,30 +478,15 @@ def measure(
             if since is not None and since <= t:
                 spans.append(ix.ran(case, since, t).total_seconds())
         return _stat(spans, kpi.get("stat", "median"))
-    if kind == "stage_duration":
-        spans = [
-            ix.ran(r.case, r.started_at, r.ended_at).total_seconds()
-            for r in ix.runs
-            if r.end_state in _ENDED
-            and r.ended_at is not None
-            and lo <= r.ended_at < hi
-            and (r.stage == stage if stage is not None else r.stage in known)
-        ]
-        return _stat(spans, kpi.get("stat", "median"))
-    running = _running(ix, hi)
-    if kind == "open":
-        return len(running)
-    # overdue: a running case with a stage run open at `hi` for longer than the stage's sla_days
-    late = {
-        r.case
+    spans = [  # stage_duration
+        ix.ran(r.case, r.started_at, r.ended_at).total_seconds()
         for r in ix.runs
-        if r.case in running
-        and r.stage in sla
-        and r.end_state != "skipped"
-        and ix.ran(r.case, r.started_at, hi) > timedelta(days=sla[r.stage])
-        and (r.ended_at is None or r.ended_at >= hi)
-    }
-    return len(late)
+        if r.end_state in _ENDED
+        and r.ended_at is not None
+        and lo <= r.ended_at < hi
+        and (r.stage == stage if stage is not None else r.stage in known)
+    ]
+    return _stat(spans, kpi.get("stat", "median"))
 
 
 def stage_list(workflow: Mapping[str, Any], flow: str | None) -> list[dict[str, Any]]:
@@ -464,13 +507,13 @@ def compute(
     range_: str = "12m",
     tz: tzinfo = UTC,
 ) -> list[Value]:
-    """Each KPI over the range ending `now`, months and weeks in `tz`, as `GET /app/kpis`
-    answers it."""
-    n, unit = parse_range(range_)
-    w = window(now, n, unit, tz)
-    start = w.start
+    """Each KPI over the range ending `now` (its own `range` if it has one, but for the series),
+    months and weeks in `tz`, as `GET /app/kpis` answers it."""
+    over = window(now, *parse_range(range_), tz)
     out = []
     for k in kpis:
+        w = window(now, *parse_range(k["range"]), tz) if k.get("range") else over
+        start = w.start
         stages = stage_list(workflow, k.get("flow"))
         known = {s["key"] for s in stages}
         sla = {s["key"]: s["sla_days"] for s in stages if s.get("sla_days")}
@@ -486,9 +529,10 @@ def compute(
             per: Literal["m", "w"] = "m" if k["per"] == "month" else "w"
             series = [
                 Point(label, measure(k, ix, lo, hi, sla, known=known))
-                for label, lo, hi in periods(start, now, per, tz)
+                for label, lo, hi in periods(over.start, now, per, tz)
             ]
         fd = workflow.get("fields", {}).get(k.get("field") or "", {})
+        cases = _cases(k, ix, start, now, sla) if k["type"] in CASES else None
         by_stage = []
         if k["type"] == "stage_duration":
             by_stage = [
@@ -502,11 +546,13 @@ def compute(
                 type=k["type"],
                 unit=_unit(k["type"], fd),
                 field_unit=fd.get("unit"),
+                flow=k.get("flow"),
                 value=value,
                 previous=previous,
                 series=series,
                 stages=by_stage,
-                groups=split(workflow, k, ix, start, now) if k.get("by") else [],
+                groups=split(workflow, k, ix, cases, now) if k.get("by") and cases else [],
+                cases=None if cases is None else frozenset(cases),
             )
         )
     return out
@@ -612,10 +658,13 @@ def visible(
 # --- facts from the client's database ------------------------------------------------------------
 
 
-async def load_facts(conn: AsyncConnection, fields: Collection[str] = ()) -> Facts:
+async def load_facts(
+    conn: AsyncConnection, fields: Collection[str] = (), decisions: bool = False
+) -> Facts:
     """Every stage run and case of the client, by case code, from the versioned warehouse functions,
-    and every value of `fields`, all as of one moment: a case whose deletion begins between two
-    reads would else count twice, here and in `deleted_counts`. `conn` has read nothing yet.
+    every value of `fields` and, with `decisions`, what ended a case early, all as of one moment: a
+    case whose deletion begins between two reads would else count twice, here and in
+    `deleted_counts`. `conn` has read nothing yet.
     shortcut: all of them (`since` -infinity): a pilot's few hundred cases are a few thousand rows,
     read once per client per CACHE_SECONDS (`facts`)."""
     await conn.execute(text("set transaction isolation level repeatable read"))
@@ -632,7 +681,7 @@ async def load_facts(conn: AsyncConnection, fields: Collection[str] = ()) -> Fac
         await conn.execute(
             text(
                 "select c.code, v.flow_key, c.created_at, v.ended_at, c.archived_at, c.status_key,"
-                " c.release_version, c.status_label"
+                " v.end_state, c.release_version, c.status_label"
                 " from app.wh_v1_cases('-infinity') v join app.cases c on c.id = v.case_id"
                 " where c.deleting_at is null"
             )
@@ -651,13 +700,50 @@ async def load_facts(conn: AsyncConnection, fields: Collection[str] = ()) -> Fac
         )
         for code, key, at, value in filled:
             values.setdefault((code, key), []).append((at, value))
+    cases = [
+        CaseSpan(*r[:7], release=r.release_version, status_label=r.status_label) for r in spans
+    ]
+    if decisions:
+        cases = await _decided(conn, cases)
     return Facts(
         deleted=[Counted(r[0], r[1], r[2], r[3]) for r in kept],
-        cases=[CaseSpan(*r) for r in spans],
+        cases=cases,
         runs=[Run(r[0], r[1], r[2], r[3], r[4], r[5]) for r in runs],
         pauses=await pauses.by_code(conn),
         values=values,
     )
+
+
+async def _decided(conn: AsyncConnection, cases: list[CaseSpan]) -> list[CaseSpan]:
+    """The cases rejected or closed, with the stage and the reason of the decision that did it (the
+    last one that ends a case, by the release it was made on); one ended any other way (a trigger, a
+    person's Close) keeps none. A reopened case runs on a new instance: what ended the one before
+    didn't end this one."""
+    ended = [c.case for c in cases if c.end_state in ENDINGS]
+    rows = (
+        await conn.execute(
+            text(
+                "select c.code, s.task_def_key, s.outcome, s.reason, s.release_version"
+                " from app.submissions s join app.cases c on c.id = s.case_id"
+                " join operaton.act_hi_procinst p on p.id_ = c.process_instance_id"
+                " where c.code = any(:c) and s.status = 'committed' and s.outcome is not null"
+                " and s.created_at >= p.start_time_ at time zone 'UTC'"
+                " order by s.created_at, s.id"
+            ),
+            {"c": ended},
+        )
+    ).all()
+    workflows = await tasks._workflows(conn, {r.release_version for r in rows})
+    by: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        wf = workflows.get(r.release_version)
+        if wf is not None and approvals.ends_case(wf, r.task_def_key, r.outcome):
+            by[r.code] = {
+                "ended_in": (tasks.stage_of(wf, r.task_def_key) or {}).get("key"),
+                "reason": r.reason,
+                "reason_label": approvals.reason_label(wf, r.task_def_key, r.outcome, r.reason),
+            }
+    return [replace(c, **by[c.case]) if c.case in by else c for c in cases]
 
 
 _CACHE: OrderedDict[str, tuple[float, Facts]] = OrderedDict()
