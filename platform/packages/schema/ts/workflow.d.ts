@@ -1724,6 +1724,17 @@ export interface CleanupTask {
    */
   if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
   /**
+   * False: a side step (issue 507). The case goes on past it as it opens, and its stage ends
+   * without it.
+   */
+  holds_stage?: boolean;
+  /**
+   * What happens to a side step still open when its stage ends: it may still be done until the
+   * case ends (`stay_open`), it is closed (`close`), or the case waits for it before it completes
+   * (`move_to_case`).
+   */
+  at_stage_end?: "stay_open" | "close" | "move_to_case";
+  /**
    * The step of the stage it undoes, e.g. the payment its refund gives back (issue 525): it
    * opens if that step was done, whether or not the stage had finished. Done: it went its normal
    * way on (its approval passed); in a for-each, for any item. Null: it opens if the stage had
