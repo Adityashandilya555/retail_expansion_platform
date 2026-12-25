@@ -414,6 +414,10 @@ class NewKpi(_Edit):
     and the 3 before; null: the last 12 months. Say it in the label ("… this month")."""
     flow: str | None = None
     """Only this flow's cases; null: every flow's."""
+    status: str | None = None
+    """open and overdue only: just the cases whose business status is this one."""
+    status_of: str | None = None
+    """Whose `status`: a department's key; null: the case's main status."""
     per: Literal["month", "week"] | None = None
     """A series, one point per month or week (a trend chart); null: the number only."""
     compare: Literal["previous_period"] | None = None
@@ -892,7 +896,13 @@ class HoldsStage(_Edit):
 class Statuses(_Edit):
     flow: str
     statuses: list[StatusDef]
-    """The flow's business statuses, replacing any it has; empty = none."""
+    """The flow's business statuses, replacing any it has, the lowest rank first; empty = none."""
+    status_from: Literal["last_change", "highest_rank", "per_department"] | None = None
+    """What a case shows when several departments set one; null: as it is now (a new flow:
+    highest_rank). highest_rank: the furthest down the
+    list; a lower one set later doesn't replace it. last_change: the last one set (when a case may
+    go back, e.g. to "Changes requested"). per_department: each department's last one, side by
+    side."""
 
 
 class StatusTarget(_Args):
@@ -2904,10 +2914,13 @@ def set_flow_start(doc: Doc, a: FlowStart) -> Patch:
 def set_statuses(doc: Doc, a: Statuses) -> Patch:
     """#231: the flow's statuses; a `sets_status` or rule naming one that goes is left for
     validation to name."""
-    at = _ptr("flows", _flow(doc, a.flow))
-    return _set(
-        at, doc["flows"][_flow(doc, a.flow)], {"statuses": [s.model_dump() for s in a.statuses]}
-    )
+    i = _flow(doc, a.flow)
+    at, flow = _ptr("flows", i), doc["flows"][i]
+    patch = _set(at, flow, {"statuses": [s.model_dump() for s in a.statuses]})
+    if a.status_from is not None:
+        shown = None if a.status_from == "highest_rank" else a.status_from
+        patch += _member(at, flow, "status_from", shown)
+    return patch
 
 
 def _flow_task(doc: Doc, flow: str, task_id: str) -> tuple[str, Doc]:
@@ -6500,7 +6513,8 @@ TOOLS: dict[str, Tool] = {
     ),
     "set_statuses": Tool(
         "Set a flow's business statuses (key and label, e.g. Vendor requested changes), replacing"
-        " any it has. The case header and table show the latest one a step or stage set.",
+        " any it has, and which one the case header and table show when several departments work"
+        " at once (`status_from`).",
         Statuses,
         edit=set_statuses,
         summary=lambda a: f"Statuses of {a.flow}: {', '.join(s.key for s in a.statuses) or 'none'}",

@@ -798,6 +798,7 @@ def case_page(
         "is_client_admin": [admin],
         "value_corrections": fixes,
         "case_repairs": [],
+        "case_statuses": [],
         "case_migrations": [],
         "case_stage_imports": [],
         "case_controls": [],

@@ -125,6 +125,10 @@ class Facts:
     hidden: Mapping[tuple[int | None, str], AbstractSet[str]] = field(default_factory=dict)
     """(release, flow) → the fields its cases hide from the reader: a KPI that reads one leaves
     those cases out (`_Index.of`)."""
+    statuses: Mapping[tuple[str, str | None], Sequence[tuple[datetime, str]]] = field(
+        default_factory=dict
+    )
+    """(case, department) → each business status it got, oldest first; None: the main one's."""
 
     def kept(self, workflow: Mapping[str, Any]) -> "Facts":
         """Without the archived cases of the flows whose KPIs leave them out
@@ -294,6 +298,10 @@ class _Index:
         due = workdays.stage_due(r.started_at, stage, cal, self.pauses.get(r.case, ()), at)
         return due is not None and at > due
 
+    statuses: Mapping[tuple[str, str | None], Sequence[tuple[datetime, str]]] = field(
+        default_factory=dict
+    )
+
     def filled(self, case: str, key: str, t: datetime) -> Any:
         """The field's value in the case as it was at `t`; None before it was filled in."""
         found = self.values.get((case, key), ())
@@ -340,6 +348,7 @@ class _Index:
             facts.pauses,
             deleted,
             values=facts.values,
+            statuses=facts.statuses,
             regions=facts.regions,
             calendars=calendars,
         )
@@ -403,6 +412,9 @@ def _cases(
             and (r.ended_at is None or r.ended_at >= hi)
             and ix.late(r, sla[r.flow, r.stage], hi)
         }
+    if wanted := kpi.get("status"):  # issue 465: the status it had at `hi`
+        given = {c: ix.statuses.get((c, kpi.get("status_of")), ()) for c in found}
+        found = {c for c in found if [k for at, k in given[c] if at <= hi][-1:] == [wanted]}
     if where := kpi.get("where"):
         found = {c for c in found if ix.filled(c, where["field"], hi) == where["value"]}
     if kind not in AMOUNTS:
@@ -743,6 +755,14 @@ async def load_facts(
         ),
         {"f": region_field},
     )
+    statuses: dict[tuple[str, str | None], list[tuple[datetime, str]]] = {}
+    for r in await conn.execute(
+        text(
+            "select c.code, s.department, s.at, s.key from app.case_statuses s"
+            " join app.cases c on c.id = s.case_id where c.deleting_at is null order by s.at, s.id"
+        )
+    ):
+        statuses.setdefault((r[0], r[1]), []).append((r[2], r[3]))
     values: dict[tuple[str, str], list[tuple[datetime, Any]]] = {}
     if fields:
         filled = await conn.execute(
@@ -768,6 +788,7 @@ async def load_facts(
         days_off=await workdays.holidays(conn),
         regions={code: region for code, region in regions if isinstance(region, str)},
         values=values,
+        statuses=statuses,
     )
 
 

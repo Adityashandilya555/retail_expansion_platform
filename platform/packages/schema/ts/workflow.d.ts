@@ -554,9 +554,17 @@ export interface Flow {
    */
   schedule?: Schedule | null;
   /**
-   * The business statuses a case of this flow passes through, set by `sets_status` (#231).
+   * The business statuses a case of this flow passes through, set by `sets_status` (#231), the
+   * lowest rank first.
    */
   statuses?: StatusDef[];
+  /**
+   * Which status a case shows when several departments set one (issue 465). `highest_rank`: the
+   * one furthest down `statuses`; a lower one set later doesn't replace it, until a repair moves or
+   * reopens the case. `last_change`: the last one set. `per_department`: the last one of each
+   * department, side by side; its main status is the highest rank.
+   */
+  status_from?: "last_change" | "highest_rank" | "per_department";
   /**
    * Withdraw, hold and close a running case (issue 220, issue 526). Unset: none of them.
    */
@@ -3041,6 +3049,14 @@ export interface Kpi {
    * Only this flow's cases; null: every flow's.
    */
   flow?: string | null;
+  /**
+   * `open` and `overdue` only: just the cases whose business status is this one (issue 465).
+   */
+  status?: string | null;
+  /**
+   * Whose `status`: a department's key; null: the case's main status.
+   */
+  status_of?: string | null;
   /**
    * A series of one point per month or week over the range; null: the value only.
    */

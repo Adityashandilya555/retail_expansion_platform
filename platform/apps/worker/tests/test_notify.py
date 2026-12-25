@@ -109,6 +109,7 @@ class Db:
         }  # a worker that has run before
         self.events: list[dict[str, Any]] = []
         self.notifications: list[dict[str, Any]] = []
+        self.statuses: list[Any] = []  # app.case_statuses
         self.question: Any = None  # a task's open question to a colleague
 
     def connect(self) -> "Db":
@@ -166,10 +167,21 @@ class Db:
             return R(scalar_one_or_none=lambda: len(self.events))
         if "update app.cases set status_key" in sql:
             case = next(c for c in self.cases if c["id"] == p["c"])
-            ok = case["status_at"] is None or case["status_at"] <= p["at"]
-            if ok:
-                case.update(status_key=p["k"], status_label=p["l"], status_at=p["at"])
-            return R(rowcount=int(ok))
+            case.update(status_key=p["k"], status_label=p["l"], status_at=p["at"])
+            return R()
+        if "insert into app.case_statuses" in sql:
+            self.statuses.append(
+                R(id=len(self.statuses), case=p["c"], d=p["d"], key=p["k"], at=p["at"])
+            )
+            return R()
+        if "select id, key, at from app.case_statuses" in sql:
+            mine = [s for s in self.statuses if s.case == p["c"] and s.d is None]
+            return iter(sorted(mine, key=lambda s: s.at))
+        if "select key, at from app.case_statuses" in sql:
+            own = [s for s in self.statuses if s.case == p["c"] and s.d == p["d"]]
+            return R(one_or_none=lambda: max(own, key=lambda s: (s.at, s.id), default=None))
+        if "from app.case_repairs" in sql or "for no key update" in sql:
+            return iter(())
         if "from app.events where processed_at is null" in sql:
             rows = [e for e in self.events if e["processed_at"] is None]
             return R(mappings=lambda: iter(rows))
@@ -558,11 +570,12 @@ def test_email_off_still_gets_in_app() -> None:
 
 
 def test_stage_start_sets_status_unless_a_newer_api_status_exists() -> None:
-    db = Db()
+    db = Db(workflow(status_from="last_change"))
     db.cases.append(
         {**db.cases[0], "id": uuid.uuid4(), "code": "T-002", "process_instance_id": "p2"}
     )
     db.cases[0].update(status_key="x", status_label="Newer", status_at=NOW)  # the API's, just now
+    db.statuses.append(SimpleNamespace(id=0, case=db.case_id, d=None, key="x", at=NOW))
     engine = Engine()
     start = stamp(NOW - timedelta(minutes=10))
     engine.started = [
@@ -574,6 +587,30 @@ def test_stage_start_sets_status_unless_a_newer_api_status_exists() -> None:
     assert db.cases[0]["status_key"] == "x"  # not overwritten by the late read
     assert (db.cases[1]["status_key"], db.cases[1]["status_label"]) == ("in_s", "In S")
     assert sorted(db.kinds()) == ["stage_started", "stage_started", "status_changed:in_s"]
+
+
+@pytest.mark.parametrize(("newer", "told"), [(True, False), (False, True)])
+def test_a_stage_start_read_late_tells_nobody_its_old_status(newer: bool, told: bool) -> None:
+    """Issue 465, side by side: the step after it already gave the department a newer status."""
+    db = Db(
+        workflow(
+            status_from="per_department",
+            statuses=[{"key": "in_s", "label": "In S"}, {"key": "drawn", "label": "Drawn"}],
+        )
+    )
+    at = NOW if newer else NOW - timedelta(minutes=20)
+    db.statuses += [
+        SimpleNamespace(id=i, case=db.case_id, d=d, key="drawn", at=at)
+        for i, d in enumerate((None, "bd"))
+    ]
+    engine = Engine()
+    start = stamp(NOW - timedelta(minutes=10))
+    engine.started = [
+        {"id": "a1", "activityId": "call_s", "rootProcessInstanceId": "p1", "startTime": start}
+    ]
+    cycle(db, engine)
+    assert ("status_changed:in_s" in db.kinds()) is told
+    assert db.statuses[-1].d == "bd" and db.statuses[-1].key == "in_s"  # its history has it
 
 
 def test_default_rules_apply_when_notify_is_none() -> None:
@@ -696,6 +733,8 @@ def test_a_case_its_failed_trigger_rejected_says_why_and_shows_its_status() -> N
         ("status_changed:dropped", stage["key"]),
     ]
     assert db.events[0]["payload"] == {"reason": "Not cleared"}
+    # the department whose stage couldn't start (issue 465)
+    assert [(s.d, s.key) for s in db.statuses] == [(None, "dropped"), ("bd", "dropped")]
 
 
 def test_a_case_a_steps_failed_trigger_rejected_says_why() -> None:
@@ -707,6 +746,7 @@ def test_a_case_a_steps_failed_trigger_rejected_says_why() -> None:
     [task, *_] = first["tasks"]
     waits = {**task, "id": "waits", "after": [{"stage": "s", "step": task["id"]}]}
     waits["if_not_met"] = {"reason": "Not cleared", "sets_status": "dropped"}
+    waits["performer"] = {"department": "legal", "level": 1}
     first["tasks"].append(waits)
     db = Db(
         WorkflowV1.model_validate(wf, context={"structural_only": True}).model_dump(mode="json")
@@ -720,6 +760,8 @@ def test_a_case_a_steps_failed_trigger_rejected_says_why() -> None:
         ("status_changed:dropped", first["key"]),
     ]
     assert db.events[0]["payload"] == {"reason": "Not cleared"}
+    # whoever does the step, not its stage's department (issue 465)
+    assert [(s.d, s.key) for s in db.statuses] == [(None, "dropped"), ("legal", "dropped")]
 
 
 def test_a_fired_watch_notifies_whom_it_names_once() -> None:
@@ -1130,6 +1172,7 @@ def test_a_deadline_that_rejects_sets_the_status_and_tells_the_initiator(
     breached(engine, caught="rejected_s")
     _, sent = cycle(db, engine)
     assert (db.cases[0]["status_key"], db.cases[0]["status_label"]) == ("lapsed", "Lapsed")
+    assert [(s.d, s.key) for s in db.statuses] == [(None, "lapsed"), ("bd", "lapsed")]
     assert [json.loads(r.content)["to"] for r in sent] == [["ana@x.test"]]
     assert "No reply in 30 days" in json.loads(sent[0].content)["subject"]
     (did,) = [e for e in db.events if e["kind"] == "deadline_action"]
