@@ -1692,7 +1692,8 @@ class Stage(_Model):
     of every finished stage opens at the same time, and the case ends once all are done. A stage
     still running at the close gets none; a stage an `end_stage` reject ended did finish, so it
     gets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages
-    only, and a cleanup step can't close the case or end a stage."""
+    only, and a cleanup step can't close the case or end a stage. It is a step like any other: a
+    `skip_if` leaves it out when there is nothing to undo, e.g. no token was paid (issue 524)."""
 
 
 class Subflow(_Model):

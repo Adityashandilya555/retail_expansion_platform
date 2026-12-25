@@ -62,7 +62,7 @@ def flow(key: str, stages: list[dict[str, Any]], pattern: str) -> dict[str, Any]
     }
 
 
-def workflow(*, close: bool = False, old: bool = True) -> dict[str, Any]:
+def workflow(*, close: bool = False, old: bool = True, token: bool = False) -> dict[str, Any]:
     launch = flow(
         "launch",
         [
@@ -75,6 +75,9 @@ def workflow(*, close: bool = False, old: bool = True) -> dict[str, Any]:
     launch["unique"] = [{"key": "site", "fields": ["site_name"], "counts": ["open"]}]
     if close:
         launch["controls"] = {"close": {"who": [{"department": "bd", "level": 2}]}}
+    if token:  # issue 524: nothing to refund for a token of 0, else its receipt is required
+        [refund] = launch["stages"][0]["cleanup"]
+        refund |= {"form": "refund", "skip_if": {"field": "token", "op": "eq", "value": 0}}
     waits = {"id": "child", "name": "Child", "start_case": {"flow": "launch", "wait": True}}
     waits["start_case"]["map"] = {"site_name": "site_name"}
     older = flow(
@@ -113,13 +116,29 @@ def workflow(*, close: bool = False, old: bool = True) -> dict[str, Any]:
             "fields": {
                 "site_name": {"type": "text", "label": "Site name", "required": True},
                 "lead": {"type": "user", "label": "Lead", "required": True},
+                "token": {"type": "currency", "label": "Token"},
+                "receipt": {
+                    "type": "document",
+                    "label": "Receipt",
+                    "required": True,
+                    "document": {"accept": ["pdf"], "max_mb": 5},
+                },
             },
             "forms": {
                 "pick": {
                     "sections": [{"key": "s", "title": "Lead", "rows": [[{"field": "lead"}]]}]
                 },
                 "start": {
-                    "sections": [{"key": "s", "title": "Site", "rows": [[{"field": "site_name"}]]}]
+                    "sections": [
+                        {
+                            "key": "s",
+                            "title": "Site",
+                            "rows": [[{"field": "site_name"}], [{"field": "token"}]],
+                        }
+                    ]
+                },
+                "refund": {
+                    "sections": [{"key": "s", "title": "Refund", "rows": [[{"field": "receipt"}]]}]
                 },
             },
         }
@@ -152,8 +171,9 @@ class World:
         assert response.status_code == status, response.text
         return response.json()
 
-    def start(self, flow_key: str = "launch", name: str = "") -> str:
-        body = {"flow": flow_key, "values": {"site_name": name or uuid.uuid4().hex}}
+    def start(self, flow_key: str = "launch", name: str = "", **values: Any) -> str:
+        values = {"site_name": name or uuid.uuid4().hex, **values}
+        body = {"flow": flow_key, "values": values}
         return self.call("asha", "POST", "/app/cases", 201, json=body)["code"]
 
     def names(self, code: str) -> list[str]:
@@ -262,9 +282,9 @@ def engine_rows(code: str) -> tuple[int, int]:
         return running, op.get("history/process-instance/count", params=params).json()["count"]
 
 
-def in_legal(world: World, name: str = "") -> str:
+def in_legal(world: World, name: str = "", **values: Any) -> str:
     """A site past BD, so its clean-up (Refund) is due when it closes."""
-    code = world.start(name=name)
+    code = world.start(name=name, **values)
     world.submit(code, "Visit")
     assert eventually(lambda: world.names(code) == ["Draw", "Sign"]), world.names(code)
     return code
@@ -362,6 +382,28 @@ def test_a_close_can_skip_the_cleanup(world: World, started: bool) -> None:
     assert detail["status"] == "closed"
     said = [e["reason"] for e in detail["events"] if e["kind"] == "closed"]
     assert said[-1].startswith(endings.SKIPPED)  # its activity says no refund was made
+
+
+def test_a_cleanup_step_is_skipped_by_its_rule_and_needs_its_document(world: World) -> None:
+    """Issue 524: no token, no refund step; with one, no submit without the receipt."""
+    world.draft(token=True)
+    world.call("owner", "POST", "/publish", json={})
+    free = in_legal(world, token=0)
+    world.close(free)
+    assert eventually(lambda: world.detail(free)["status"] == "closed")
+    assert world.names(free) == [] and engine_rows(free)[0] == 0
+    [run] = [e for e in world.detail(free)["events"] if e["kind"] == "cleanup_done"]
+    assert run["stage"] == "bd"
+
+    paid = in_legal(world, token=50000)
+    assert world.close(paid)["status"] == "closing"
+    assert eventually(lambda: world.names(paid)) == ["Refund"]
+    [task] = world.call("asha", "GET", f"/app/tasks?scope=mine&case={paid}")
+    key = {"Idempotency-Key": str(uuid.uuid4())}
+    path = f"/app/tasks/{task['id']}/submit"
+    refused = world.call("asha", "POST", path, 422, json={"values": {}}, headers=key)
+    assert "receipt" in json.dumps(refused)
+    assert world.names(paid) == ["Refund"] and world.detail(paid)["status"] == "closing"
 
 
 async def hold_case(world: World, code: str) -> None:

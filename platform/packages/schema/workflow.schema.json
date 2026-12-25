@@ -5968,7 +5968,7 @@
         },
         "cleanup": {
           "default": [],
-          "description": "Steps that undo this stage's work if the case closes (or is rejected or withdrawn) after the\nstage finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup\nof every finished stage opens at the same time, and the case ends once all are done. A stage\nstill running at the close gets none; a stage an `end_stage` reject ended did finish, so it\ngets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages\nonly, and a cleanup step can't close the case or end a stage.",
+          "description": "Steps that undo this stage's work if the case closes (or is rejected or withdrawn) after the\nstage finished, e.g. refund a deposit (issue 247). Each stage's steps run in order; the cleanup\nof every finished stage opens at the same time, and the case ends once all are done. A stage\nstill running at the close gets none; a stage an `end_stage` reject ended did finish, so it\ngets its cleanup; a stage that ran twice (moved back) gets it twice. A flow's own stages\nonly, and a cleanup step can't close the case or end a stage. It is a step like any other: a\n`skip_if` leaves it out when there is nothing to undo, e.g. no token was paid (issue 524).",
           "items": {
             "$ref": "#/$defs/Task"
           },

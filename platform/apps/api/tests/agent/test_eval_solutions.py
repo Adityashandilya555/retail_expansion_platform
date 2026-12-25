@@ -1070,6 +1070,57 @@ SOLUTIONS: dict[str, Calls] = {
             },
         ),
     ],
+    # issue 524: the clean-up step takes a document, a deadline and a condition by its id
+    "87-flow-recover-the-token": [
+        (
+            "set_outcomes",
+            {
+                "task_id": "qsr_layout_review",
+                "outcomes": [
+                    {"id": "approve", "label": "Approve", "to": None, "comment_required": False},
+                    {
+                        "id": "send_back",
+                        "label": "Send back",
+                        "to": "qsr_layout",
+                        "comment_required": True,
+                    },
+                    {
+                        "id": "drop",
+                        "label": "Drop the store",
+                        "to": "@close",
+                        "comment_required": True,
+                    },
+                ],
+            },
+        ),
+        batch(
+            "Recover the token",
+            field("token_paid", "currency", "Token paid"),
+            form("qsr_site_brief", "monthly_rent", "carpet_area", "token_paid"),
+            (
+                "set_cleanup",
+                {
+                    "flow": "store_launch",
+                    "stage": "site_hunt",
+                    "steps": [
+                        {
+                            "id": "recover_token",
+                            "name": "Recover the token",
+                            "performer": {"department": "bd", "level": 1, "or_above": False},
+                            "form": None,
+                            "show": ["token_paid"],
+                        }
+                    ],
+                },
+            ),
+            slot("recover_token", "token_receipt", "Receipt"),
+            ("set_sla", {"task_id": "recover_token", "on": "task", "sla": {"due": "P7D"}}),
+            (
+                "set_skip_if",
+                {"task_id": "recover_token", "condition": rule("token_paid", "eq", 0)},
+            ),
+        ),
+    ],
 }
 
 

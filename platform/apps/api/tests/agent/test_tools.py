@@ -2894,8 +2894,8 @@ def test_a_level_is_found_in_a_stages_a_decisions_and_an_approval_steps_rule(
     uses = tools._department_uses(held.doc, "legal", 2)
     want = {
         "approval chain of nso_comms",
-        "a rule, notice or cleanup step of stage 'design'",
-        "a rule, notice or cleanup step of stage 'nso'",
+        "a rule or notice of stage 'design'",
+        "a rule or notice of stage 'nso'",
     }
     assert want <= set(uses)
     swap = {"department": "legal", "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}]}
@@ -5099,6 +5099,81 @@ def test_event_tools_and_a_wait_for_an_event(held: SimpleNamespace) -> None:
     assert held.doc["events"] == []
     both = call(held, "add_wait", sent("add_wait", {**wait, "after": "P1D"}))
     assert both["ok"] is False and "exactly one" in str(both)
+
+
+def test_the_task_tools_find_a_cleanup_step(held: SimpleNamespace) -> None:
+    """Issue 524: documents, a deadline, buttons, an approval and a condition go on a clean-up step
+    by its id, and stay when `set_cleanup` sets the steps again."""
+
+    def ok(tool: str, args: Doc) -> Doc:
+        result = call(held, tool, sent(tool, args))
+        assert result["ok"], (tool, result)
+        return result
+
+    def cleanup() -> list[Doc]:
+        return stage(held.doc, "bd_loi")["cleanup"]
+
+    at = {"flow": "store_launch", "stage": "bd_loi"}
+    ok("set_cleanup", {**at, "steps": [REFUND_STEP]})
+    me = {"task_id": "refund_deposit"}
+    slot = {**SLOT, "required": True, "key": "refund_receipt", "label": "Refund receipt"}
+    ok("add_document_slot", {**me, **slot})
+    ok("set_sla", {**me, "on": "task", "sla": {"due": "P7D"}})
+    ok("set_skip_if", {**me, "condition": BIG})
+    chain = [{"department": "management", "level": 1, "mode": "one", "of": 1, "k": 1}]
+    approval = {"send_back_to": [], "reject_reasons": [], "on_reject": "reject_case"}
+    rejects = {**me, "chain": chain, **approval, "allow_reject": True}
+    no = call(held, "set_approval_chain", sent("set_approval_chain", rejects))
+    assert no["ok"] is False and "allow_reject: false" in str(no)
+    ok("set_approval_chain", {**rejects, "allow_reject": False})
+    assert call(held, "get_task", me)["data"]["form"] == "refund_deposit"
+    assert "'cleanup': [{'id': 'refund_deposit'" in str(call(held, "get_overview", {})["data"])
+    [step] = cleanup()
+    assert (step["form"], step["sla"]["due"], step["skip_if"]) == ("refund_deposit", "P7D", BIG)
+    assert step["approval"]["chain"][0]["approver"]["level"] == 1
+
+    # nor is what the tool can't say lost: the fallback of the same field's person (issue 488)
+    held.doc["fields"]["site_owner"] = {"type": "user", "label": "Site owner"}
+    named = {"from_field": "site_owner"}
+    step["performer"] = named | {"fallback": {"department": "management", "level": 1}}
+    now = {**REFUND_STEP, "form": "refund_deposit", "performer": named}
+    patch = tools.set_cleanup(held.doc, tools.CleanupIn(**at, steps=[now], draft_sha256=READ))
+    assert patch[0]["value"] == [step]
+    step["performer"] = MANAGER
+
+    ledger = {**REFUND_STEP, "id": "close_ledger", "name": "Close the ledger"}
+    ok("set_cleanup", {**at, "steps": [{**REFUND_STEP, "form": "refund_deposit"}, ledger]})
+    assert cleanup()[0] == step and cleanup()[1]["id"] == "close_ledger"
+    buttons = [
+        {"id": "ok", "label": "Closed", "to": None, "comment_required": False},
+        {"id": "again", "label": "Not yet", "to": "refund_deposit", "comment_required": True},
+    ]
+    ok("set_outcomes", {"task_id": "close_ledger", "outcomes": buttons})
+    out = {**buttons[1], "to": "@close"}
+    ends = {"task_id": "close_ledger", "outcomes": [buttons[0], out]}
+    no = call(held, "set_outcomes", sent("set_outcomes", ends))
+    assert no["ok"] is False and "can't close the case" in str(no)
+    uses = tools._department_uses(held.doc, "management")
+    assert "task refund_deposit (performer)" in uses  # it names the step now, not only its stage
+
+    # `form: null` takes the form off, and only that
+    bare = tools.CleanupIn(**at, steps=[REFUND_STEP, ledger], draft_sha256=READ)
+    assert REFUND_STEP["form"] is None
+    [cleaned, _] = tools.set_cleanup(held.doc, bare)[0]["value"]
+    assert cleaned == {k: v for k, v in step.items() if k != "form"}
+
+    # moved among a stage's own steps, it would run in every case
+    before = copy.deepcopy(held.doc)
+    for into in (None, {"block": "any", "lane": 0, "branch": None, "otherwise": False}):
+        move = {"task_id": "close_ledger", "flow": "store_launch", "stage": "bd_loi"}
+        no = call(held, "move_task", sent("move_task", {**move, "before": None, "into": into}))
+        assert no["ok"] is False and "set_cleanup" in str(no)
+    assert held.doc == before
+
+    ok("remove_task", {"task_id": "close_ledger"})
+    assert [t["id"] for t in cleanup()] == ["refund_deposit"]
+    ok("remove_task", me)  # the last one: the stage has no clean-up left
+    assert "cleanup" not in stage(held.doc, "bd_loi")
 
 
 def test_set_cleanup_with_no_steps_removes_it() -> None:
