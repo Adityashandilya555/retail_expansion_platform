@@ -8,7 +8,8 @@ value saved last. So whatever saves such a field, a submission, an event, a conn
 table, tells every running instance of the case, within `reassign.moving`:
 
 - the case's main process (and the sub-flow the step is in) before the engine completes the step: a
-  rule after it may run in that same call. Neither has a watch, so nothing else happens by it;
+  rule after it may run in that same call. Neither has a watch, but a stage waiting there for its
+  `run_if` (#483) may start on the value: so an event nobody waits for tells it nothing;
 - the other stages once the step is complete: a watch of theirs may close the case on the value
   (#392), which must not take the step away before it is saved.
 
@@ -18,7 +19,7 @@ A correction (`corrections`) and missing details (`missing_details`) tell every 
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Collection, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -30,6 +31,7 @@ from zm_api import tasks
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError
 from zm_api.operaton import OperatonClient, OperatonError
+from zm_schema.rules import person_inputs, person_var
 
 _log = logging.getLogger(__name__)
 
@@ -49,6 +51,8 @@ class Told:
 
     before: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     """(instance, its own values before)."""
+    values: dict[str, Any] = field(default_factory=dict)
+    """`everywhere`: what the engine gets with the step."""
     taken: bool = True
     """False: nothing waited for the event, so the case doesn't have its values."""
 
@@ -141,15 +145,18 @@ async def shared_of(
 
 @asynccontextmanager
 async def everywhere(
-    ctx: ClientContext, case: "tasks.Case", own: str | None, values: Mapping[str, Any]
+    ctx: ClientContext, case: "tasks.Case", own: Collection[str], values: Mapping[str, Any]
 ) -> AsyncIterator[Told]:
     """Around the engine call that completes a step no person submits (a connector's, a rule
-    table's, an event's): `values` are what it sends. `own`: the instance the step is in, None when
-    it isn't known. When the call is refused the case's process has its own values back."""
-    both, nested = await shared_of(ctx, case.release_version, values)
-    told = Told()
+    table's, an event's), whose values are saved: it sends `Told.values`, what the case has now of
+    `values`, as a retry may come after someone saved a newer one. `own`: the instances the step is
+    in. When the call is refused the case's process has its own values back."""
+    told = Told(values=await current(ctx, case.id, case.release_version, values))
+    both, nested = await shared_of(ctx, case.release_version, told.values)
     try:
-        await tell_case(ctx.operaton, case.process_instance_id, own, both, told, nested=nested)
+        for instance in own:
+            root = case.process_instance_id
+            await tell_case(ctx.operaton, root, instance, both, told, nested=nested)
         yield told
     except ApiError as e:
         if tasks.refused(e):
@@ -170,21 +177,27 @@ async def everywhere(
         )
 
 
+async def current(
+    ctx: ClientContext, case_id: UUID, version: int, names: Iterable[str]
+) -> dict[str, Any]:
+    """The routing variables `names` as the case's latest saved values give them."""
+    if not (wanted := set(names)):
+        return {}
+    async with ctx.db.connect() as conn:
+        workflow = (await tasks._workflows(conn, [version]))[version]
+        counts = tasks.count_names(workflow)
+        people = {k for k in person_inputs(workflow) if person_var(k) in wanted}
+        fields = {n.rpartition("_")[0] if n in counts else n for n in wanted} | people
+        has = await tasks.latest_values(conn, case_id, sorted(fields))
+        values = await tasks.with_groups(conn, workflow, {**dict.fromkeys(fields), **has})
+    return tasks.routing_values(wanted, values, encode=tasks.encodes_lists(workflow), counts=counts)
+
+
 async def as_saved(ctx: ClientContext, sub: "tasks.Submission") -> None:
     """A submission the engine never took, after no clear answer: whatever the case was told of it
     goes back to the values it has."""
     case, sent = await of_submission(ctx, sub, await tasks._engine_values(ctx, sub))
-    if not sent:
-        return
-    async with ctx.db.connect() as conn:
-        workflow = (await tasks._workflows(conn, [sub.release_version]))[sub.release_version]
-        counts = tasks.count_names(workflow)
-        fields = [n.rpartition("_")[0] if n in counts else n for n in sent]
-        has = await tasks.latest_values(conn, sub.case_id, [*fields, *sub.values])
-        has = {**dict.fromkeys([*fields, *sub.values]), **has}
-        has = dict(await tasks.with_groups(conn, workflow, has))
-    encode = tasks.encodes_lists(workflow)
-    back = tasks.routing_values(sent, has, encode=encode, counts=counts)
+    back = await current(ctx, sub.case_id, sub.release_version, sent)
     await tell_others(ctx.operaton, case[0], back)
 
 

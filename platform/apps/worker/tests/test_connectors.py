@@ -167,6 +167,11 @@ class World:
         monkeypatch.setattr(reassign, "moving", moving)
         monkeypatch.setattr(connectors, "load", load)
 
+        async def current(ctx: Any, case_id: Any, version: int, names: Any) -> Any:
+            return names  # nothing newer was saved
+
+        monkeypatch.setattr(one_value, "current", current)
+
         async def shared_of(ctx: Any, version: int, values: Any) -> tuple[dict[str, Any], bool]:
             return {}, False  # test_one_value.py has the fields two steps fill
 

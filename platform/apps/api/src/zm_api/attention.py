@@ -485,8 +485,8 @@ async def do_by_hand(
             within = handovers.on(ctx, conn)
             engine = await connections.save_run(within, case, step, it, work, uid, run)
             own = str(task["processInstanceId"])
-            async with one_value.everywhere(within, case, own, engine):
-                await ctx.operaton.complete_external(work, worker, engine)
+            async with one_value.everywhere(within, case, [own], engine) as told:
+                await ctx.operaton.complete_external(work, worker, told.values)
     except Conflict:
         await ctx.operaton.unlock_external(work)  # the Retry it points to needn't wait for us
         raise

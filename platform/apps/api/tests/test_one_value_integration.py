@@ -3,13 +3,14 @@ the local stack: `pytest -m integration` after scripts/dev-up.sh. The unit side:
 """
 
 import asyncio
+import uuid
 from collections import Counter
 from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
-from zm_api import tasks
+from zm_api import hooks, one_value, tasks
 from zm_api.errors import ServiceUnavailable
 from zm_api.operaton import OperatonClient, OperatonError
 
@@ -81,7 +82,33 @@ def workflow() -> dict[str, Any]:
     }
     if "case_code" in launch:
         apart["case_code"] = launch["case_code"]
-    doc["flows"].append(apart)
+    # Later waits until the area is 3 or more, while Papers has a step and then waits for an event
+    wait = {"id": "g_signed", "name": "Signed", "wait": {"event": "signed"}}
+    later = {
+        **stage("g_later", "legal", [step("g_big", "legal", 3)], "g_first"),
+        "run_if": {"field": "area", "op": "gte", "value": 3},
+        "if_not_met": "wait",
+    }
+    gated = {
+        **{k: v for k, v in apart.items() if k not in ("key", "name", "stages")},
+        "key": "gated",
+        "name": "Gated",
+        "stages": [
+            stage("g_first", "design", [step("g_measure", "design", form="both")]),
+            stage("g_papers", "budget", [step("g_photo", "budget", form="both"), wait], "g_first"),
+            later,
+        ],
+    }
+    doc["events"] = [
+        *doc.get("events", []),
+        {
+            "key": "signed",
+            "label": "Signed",
+            "case_code_from": "code",
+            "sets": [{"field": "area", "from": "area"}],
+        },
+    ]
+    doc["flows"] += [apart, gated]
     return doc
 
 
@@ -217,3 +244,65 @@ def test_a_step_the_engine_gave_no_answer_for(
     done, now = asyncio.run(run()), 5 if lands else 1
     assert done["committed" if lands else "failed"] == 1, done
     assert (saved(code, "shots"), in_the_engine(code, "shots")) == (now, {now})
+
+
+async def deliver(world: World, code: str, area: int) -> Any:  # noqa: F811
+    async with Stack() as stack:
+        ctx = await stack.ctx(world.slug)
+        async with ctx.db.connect() as conn:
+            case = (await tasks._cases_by_code(conn, [code]))[code]
+            by = await hooks._system_user(conn)
+        return await hooks.deliver(ctx, case, "signed", {"area": area}, by, f"t:{uuid.uuid4()}")
+
+
+def test_an_event_nobody_waits_for_starts_no_stage(world: World) -> None:  # noqa: F811
+    """Greptile on #645: told first, the case's process let Later start on a value then dropped."""
+    code = start(world, "gated")
+    send(world, "asha", world.step("asha", code), "area", 1)
+    photo = world.step("finn", code)
+    assert asyncio.run(deliver(world, code, 5)) is None
+    assert (saved(code, "area"), in_the_engine(code, "area")) == (1, {1})
+    assert world.submit("finn", photo, photo["seen"], shots=2).status_code == 200
+
+    def later() -> Any:  # once Papers waits for it, it counts
+        return asyncio.run(deliver(world, code, 5))
+
+    def names() -> set[str]:
+        return {t["name"] for t in world.get("sup", f"/app/tasks?case={code}")}
+
+    def waits() -> Any:
+        with engine_client("pilot") as op:
+            params = {"messageEventSubscriptionName": "zm_signed", "businessKey": code}
+            return op.get("execution", params=params).json()
+
+    assert eventually(waits)
+    assert names() == set()  # Later still waits
+    assert later()
+    assert eventually(lambda: names() == {"G_Big"})
+    big = world.step("sup", code)
+    assert world.submit("sup", big, {}).status_code == 200
+    # the case has ended: an event is kept for review as ever, its values gone again
+    with engine_client("pilot") as op:
+        params = {"businessKey": code}
+        assert eventually(lambda: op.get("process-instance", params=params).json() == [])
+    assert asyncio.run(deliver(world, code, 7)) is None
+    assert saved(code, "area") == 5
+
+
+def test_a_step_tried_again_sends_the_value_the_case_has_now(world: World) -> None:  # noqa: F811
+    """Greptile on #645: a connector's 1 was saved, then someone's 5, before its next try."""
+    code = start(world, "apart")
+    measure = world.step("asha", code)
+    send(world, "asha", measure, "shots", 1)
+    send(world, "finn", world.step("finn", code), "shots", 5)
+
+    async def again() -> Any:
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slug)
+            async with ctx.db.connect() as conn:
+                case = (await tasks._cases_by_code(conn, [code]))[code]
+            async with one_value.everywhere(ctx, case, [], {"shots": 1}) as told:
+                return told.values
+
+    assert asyncio.run(again()) == {"shots": 5}
+    assert in_the_engine(code, "shots") == {5}

@@ -121,7 +121,11 @@ def test_around_a_step_no_person_submits(
     async def shared_of(ctx: Any, version: int, values: Any) -> tuple[dict[str, Any], bool]:
         return dict(values), False
 
+    async def current(ctx: Any, case_id: Any, version: int, names: Any) -> dict[str, Any]:
+        return {"area": 5}  # saved after the 3 of the step's first try
+
     monkeypatch.setattr(one_value, "shared_of", shared_of)
+    monkeypatch.setattr(one_value, "current", current)
     engine = Engine(ROOT, DESIGN)
     ctx: Any = SimpleNamespace(operaton=engine, client=SimpleNamespace(slug="acme"))
     of: Any = SimpleNamespace(
@@ -129,7 +133,8 @@ def test_around_a_step_no_person_submits(
     )
 
     async def run() -> None:
-        async with one_value.everywhere(ctx, of, None, {"area": 5}) as told:
+        async with one_value.everywhere(ctx, of, [DESIGN], {"area": 3}) as told:
+            assert told.values == {"area": 5}
             assert engine.has[ROOT] == {"area": 5}
             told.taken = answer != "nothing waited"
             if answer == "refused":

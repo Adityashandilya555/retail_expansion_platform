@@ -621,6 +621,11 @@ def test_what_a_rule_table_collected_goes_in_its_field(monkeypatch: pytest.Monke
         held.append(case_id)
         yield None
 
+    async def current(ctx: Any, case_id: Any, version: int, names: Any) -> Any:
+        return names  # nothing newer was saved
+
+    monkeypatch.setattr(ext.one_value, "current", current)
+
     async def shared_of(ctx: Any, version: int, values: Any) -> tuple[dict[str, Any], bool]:
         return {}, False  # test_one_value.py has the fields two steps fill
 

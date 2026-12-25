@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import cases, handovers, hooks, reassign, releases, secrets, tasks
+from zm_api import cases, handovers, hooks, one_value, reassign, releases, secrets, tasks
 from zm_api.errors import Conflict, Forbidden, FormInvalid, NotFound
 from zm_api.main import create_app
 from zm_api.operaton import OperatonError
@@ -177,6 +177,12 @@ class Engine:
         self.takes, self.calls = takes, []
         self.error: Exception | None = None
 
+    async def waiting_for(self, message: str, key: str) -> list[str]:
+        down = isinstance(self.error, OperatonError) and self.error.upstream_status != 400
+        if self.error is not None and down:
+            raise self.error
+        return ["pi-2"] * self.takes
+
     async def correlate_all(self, message: str, key: str, values: dict[str, Any]) -> int:
         self.calls.append((message, key, values))
         if self.error is not None:
@@ -195,6 +201,11 @@ def context(sealed: dict[str, Any] | None, takes: int = 1) -> Any:
 
 @pytest.fixture(autouse=True)
 def fakes(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def current(ctx: Any, case_id: Any, version: int, names: Any) -> Any:
+        return names  # nothing newer was saved
+
+    monkeypatch.setattr(one_value, "current", current)
+
     async def active(conn: Any) -> Any:
         return SimpleNamespace(workflow=WORKFLOW)
 
