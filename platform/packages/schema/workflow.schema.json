@@ -6784,6 +6784,21 @@
           ],
           "default": null,
           "description": "What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,\n`start` it anyway, `wait` for someone to start it, or reject the case."
+        },
+        "holds_stage": {
+          "default": true,
+          "description": "False: a side step (issue 507). The case goes on past it as it opens, and its stage ends\nwithout it.",
+          "type": "boolean"
+        },
+        "at_stage_end": {
+          "default": "stay_open",
+          "description": "What happens to a side step still open when its stage ends: it may still be done until the\ncase ends (`stay_open`), it is closed (`close`), or the case waits for it before it completes\n(`move_to_case`).",
+          "enum": [
+            "stay_open",
+            "close",
+            "move_to_case"
+          ],
+          "type": "string"
         }
       },
       "required": [
@@ -7122,7 +7137,7 @@
             }
           ],
           "default": null,
-          "description": "A step that opens at once beside the stage's own (its stage waits for it too). A stage's\nwatch only; its outcomes and routes stay within it (no `to` a task, no `@end`)."
+          "description": "A step that opens at once beside the stage's own (its stage waits for it too, unless\nits `holds_stage` is false). A stage's\nwatch only; its outcomes and routes stay within it (no `to` a task, no `@end`)."
         },
         "notify": {
           "anyOf": [
