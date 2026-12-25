@@ -112,6 +112,7 @@ from zm_schema.models import (
     Id,
     IfNotMet,
     IfReopened,
+    KpiWhere,
     NotifyRule,
     RuleTable,
     StatusDef,
@@ -372,10 +373,21 @@ class NewKpi(_Edit):
     """Short id, e.g. `loi_to_launch`; it never changes."""
     label: str
     """What the tile says, e.g. "LOI to launch (days)"."""
-    type: Literal["count", "duration", "open", "overdue", "stage_duration", "sum", "average"]
+    type: Literal[
+        "count",
+        "duration",
+        "open",
+        "overdue",
+        "rejected",
+        "closed",
+        "stage_duration",
+        "sum",
+        "average",
+    ]
     """count: cases reaching `to` (its first completed run) per period. duration: days from
     `from` starting to `to` completing, per case reaching `to`. open: cases running at the
-    period's end. overdue: of those, cases longer in an open stage than its sla_days.
+    period's end. overdue: of those, cases longer in an open stage than its sla_days. rejected:
+    cases rejected in the period. closed: cases closed early or withdrawn in it.
     stage_duration: days a stage run takes, overall and per stage. sum, average: `field` added up
     or averaged, e.g. "Token outstanding", over the open cases, or with `to` over those reaching
     it per period."""
@@ -387,9 +399,19 @@ class NewKpi(_Edit):
     field: str | None = None
     """sum and average: the number, currency, percent (average only) or computed field they read;
     null for the other types. Whoever can't see the field on any form doesn't get the KPI."""
-    by: Literal["department", "status"] | ByField | None = None
-    """sum and average: also a figure per department the case is in now, per business status, or
-    per option of a select field (`{"field": "city"}`); null: the total only."""
+    by: Literal["department", "status", "reason"] | ByField | None = None
+    """Not for durations: also a figure per department the case is in now (rejected and closed:
+    whose decision it was), per business status, per option of a select field
+    (`{"field": "city"}`), or, rejected and closed only, per reason picked; null: the total only."""
+    where: KpiWhere | None = None
+    """Not for durations: only the cases holding this option of a select field, e.g.
+    `{"field": "city", "value": "pune"}`; null: all of them."""
+    reason: str | None = None
+    """rejected and closed: only those with this reason, an id of an approval's or a button's
+    `reject_reasons`, e.g. "Rejected for Legal"; null: any reason."""
+    range: str | None = None
+    """The period of the number: `1m` this month, `3m` this month and the 2 before, `4w` this week
+    and the 3 before; null: the last 12 months. Say it in the label ("… this month")."""
     flow: str | None = None
     """Only this flow's cases; null: every flow's."""
     per: Literal["month", "week"] | None = None
@@ -412,10 +434,11 @@ class NewKpi(_Edit):
         takes, may = {
             "duration": (("from", "to"), ()),
             "count": (("to",), ()),
-            "sum": (("field",), ("to", "by")),
-            "average": (("field",), ("to", "by")),
+            "sum": (("field",), ("to",)),
+            "average": (("field",), ("to",)),
         }.get(self.type, ((), ()))
-        given_ = {"from": self.from_, "to": self.to, "field": self.field, "by": self.by}
+        # `by`, `where` and `reason` are the draft's own check to refuse, with the value's
+        given_ = {"from": self.from_, "to": self.to, "field": self.field}
         for name, given in given_.items():
             if name not in may and (given is None) == (name in takes):
                 need = "needs" if name in takes else "takes no"
@@ -618,8 +641,11 @@ class FlowPolicy(_Edit):
     """Who may correct a submitted value of any step, each maybe `only` some fields; unset: client
     admins, any value."""
     escalate_to: list[Literal["next_level"] | EscalateLevel | RolePerformer] | None = None
-    """Who a person may escalate an open step to by hand, with a reason (the step stays open):
-    `next_level` (the level above the step's), a department level, or a role; unset: nobody."""
+    """Who a person may escalate an open step to by hand, with a reason: `next_level` (the level
+    above the step's), a department level, or a role; unset: nobody."""
+    escalate_action: Literal["note", "add", "reassign"] | None = None
+    """What that does. `note` (unset): the step stays with who holds it and the target answers with
+    a note; `add`: the target may do the step too; `reassign`: only the target may."""
     taken_visible_to: list[Literal["previous_holder", "group"]] | None = None
     """Who sees "Taken by <name>", read-only, on a step someone else has until it ends: whoever held
     it before, the people it is offered to; unset: both; empty: nobody."""
@@ -1553,6 +1579,9 @@ class NewField(_Edit):
     """number, computed: what a measured value is in, from list_field_types' `units` (`sq_ft`,
     `months`…), shown after the value ("1,200 sq ft"); never put a unit in the label. "" = none
     (and for any other type)."""
+    on_conflict: Literal["refuse", "last_wins"] = "refuse"
+    """When someone else saved another value while the step was open: `refuse` shows both and asks
+    before replacing theirs; `last_wins` replaces it unasked (a remark, a running count)."""
     validate_: dict[str, Any] | None = Field(default=None, alias="validate")
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
@@ -1629,6 +1658,9 @@ class FieldChanges(_Edit):
     """number, computed: what a measured value is in, from list_field_types' `units` (`sq_ft`,
     `months`…), shown after the value ("1,200 sq ft"); never put a unit in the label. "" = none
     (sending "" removes it)."""
+    on_conflict: Literal["refuse", "last_wins"]
+    """When someone else saved another value while the step was open: `refuse` (as unset) shows
+    both and asks before replacing theirs; `last_wins` replaces it unasked."""
     validate_: dict[str, Any] | None = Field(alias="validate")
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
@@ -2973,7 +3005,9 @@ def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
     patch: Patch = []
     for key in sorted(a.model_fields_set - {"flow", "draft_sha256"}):
         value = getattr(a, key)
-        if value is not None:
+        if isinstance(value, str):
+            patch.append({"op": "add", "path": f"{at}/{key}", "value": value})
+        elif value is not None:
             dumped = (
                 _step_policy(value)
                 if isinstance(value, ReassignPolicy)
@@ -4430,6 +4464,8 @@ def add_field(doc: Doc, a: NewField) -> Patch:
     ):
         if not field[empty]:
             del field[empty]
+    if a.on_conflict == "refuse":  # as unset
+        del field["on_conflict"]
     return _new_field(doc, a.key, field)
 
 
@@ -4456,6 +4492,8 @@ def update_field(doc: Doc, a: FieldChanges) -> Patch:
     values = a.model_dump(exclude={"key", "validate_", "visible_if", "required_if", *PICKS})
     for unset in ("seed_from", "formula", "help", "unit"):  # "" = none: removed, never empty
         values[unset] = values[unset] or None
+    if a.on_conflict == "refuse":  # as unset
+        values["on_conflict"] = None
     return _set(_field(doc, a.key), doc["fields"][a.key], values | _field_rules(a) | _picks_from(a))
 
 
@@ -6288,7 +6326,8 @@ TOOLS: dict[str, Tool] = {
         "Set who may repair a flow's cases (repair_by), see, take, reassign and release steps"
         " that aren't theirs (reassign: levels or roles, each maybe on a condition, with"
         " exceptions per stage or step), correct submitted values (correct_by), receive a"
-        ' step escalated by hand (escalate_to) and see "Taken by <name>" (taken_visible_to).'
+        " step escalated by hand (escalate_to; escalate_action: whether they do it instead) and"
+        ' see "Taken by <name>" (taken_visible_to).'
         " Give only the keys to change; a key given as null"
         " is removed (its default applies).",
         FlowPolicy,

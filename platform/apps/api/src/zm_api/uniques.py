@@ -26,11 +26,11 @@ A transaction holds `RULES` once. Never take it on a second connection while the
 
 import hashlib
 import json
+import logging
 from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from itertools import permutations
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -58,6 +58,8 @@ from zm_api.errors import (
     UnprocessableContent,
 )
 from zm_schema.uniques import Rule, fingerprint, rules_for, rules_of
+
+_log = logging.getLogger(__name__)
 
 RULES = "zm_unique_rules"
 """The advisory lock between a write's checks (shared) and a publish that changes the rules."""
@@ -159,45 +161,64 @@ async def _current(conn: AsyncConnection, case_id: UUID | None) -> dict[str, Any
     return {r.field: r.value for r in rows}
 
 
-_WAITING = "status in ('pending', 'completed')"
+HANDED_ON = "the step was handed on; its answers are kept as a draft"
+"""Why a submission failed whose step was handed on (`handovers`), until it is known that the
+engine didn't take it after all."""
+_WAITING = (
+    f"(status in ('pending', 'completed') or (status = 'failed' and last_error = '{HANDED_ON}'))"
+)
 """A submission the engine is still taking: its values are not the case's yet, and may never be."""
 
 
-async def _waiting(conn: AsyncConnection, case_id: UUID | None) -> list[dict[str, Any]]:
-    """The values of the case's submissions the engine is still taking."""
+Waiting = tuple[str, Mapping[str, Any]]
+"""One of them: its engine task and its values."""
+Part = tuple[tuple[str, str], ...]
+"""What one says of a rule's fields: each field and its value as JSON."""
+
+
+async def _waiting(conn: AsyncConnection, case_id: UUID | None) -> list[Waiting]:
+    """The case's submissions the engine is still taking."""
     if case_id is None:
         return []
     rows = await conn.execute(
         text(
-            f'select "values" from app.submissions where case_id = :c and {_WAITING}'
-            " order by created_at, id"
+            f'select operaton_task_id as task, "values" as v from app.submissions'
+            f" where case_id = :c and {_WAITING} order by created_at, id"
         ),
         {"c": case_id},
     )
-    return list(rows.scalars())
+    return [(r.task, r.v) for r in rows]
 
 
-MANY = 4
-"""More steps of one case than this, all changing one rule's fields at once, are not worked out."""
-
-
-def _reachable(
-    rule: Rule, saved: Mapping[str, Any], waiting: Iterable[Mapping[str, Any]]
-) -> list[str] | None:
+def _reachable(rule: Rule, saved: Mapping[str, Any], waiting: Iterable[Waiting]) -> list[str]:
     """Every value of the rule the case may end up with, the present one first: each waiting
-    submission is saved whole or not at all, in any order. None when too many wait."""
-    parts = [{f: w[f] for f in rule.fields if f in w} for w in waiting]
-    parts = [p for p in parts if p]
-    if len(parts) > MANY:
-        return None
-    found: dict[str, None] = {}
-    for n in range(len(parts) + 1):
-        for order in permutations(parts, n):
-            after = dict(saved)
-            for p in order:
-                after |= p
-            if (value := fingerprint(rule, after)) is not None:
-                found[value] = None
+    submission is saved whole or not at all, in any order, and at most one of a task's (each
+    hand-over may leave one more, issue 506). Worked out from the last one saved backwards: one
+    before it matters only for the fields it adds, so tasks that would add the same are one choice,
+    and what is left to choose from is looked at once for each outcome so far."""
+    # ponytail: many steps that each fill one field of the rule differently multiply; a case has
+    # a few steps open. Reserve field by field if one ever has dozens.
+    tries: dict[str, set[Part]] = {}
+    for task, values in waiting:
+        part = tuple(sorted((f, json.dumps(values[f])) for f in rule.fields if f in values))
+        tries.setdefault(task, set()).add(part)
+    todo: list[tuple[Part, list[set[Part]]]] = [((), list(tries.values()))]
+    seen, found = set(), dict[str, None]()
+    while todo:
+        later, tasks = todo.pop()
+        have = {f for f, _ in later}
+        adds = ({tuple(x for x in part if x[0] not in have) for part in t} - {()} for t in tasks)
+        left = sorted(sorted(t) for t in adds if t)
+        if (state := (later, json.dumps(left))) in seen:
+            continue
+        seen.add(state)
+        value = fingerprint(rule, {**saved, **{f: json.loads(v) for f, v in later}})
+        if value is not None:
+            found[value] = None
+        for n, task in enumerate(left):
+            if n == 0 or task != left[n - 1]:
+                rest = [set(t) for t in left[:n] + left[n + 1 :]]
+                todo += [(tuple(sorted(later + part)), rest) for part in task]
     return list(found)
 
 
@@ -306,7 +327,7 @@ async def recheck(conn: AsyncConnection, case_id: UUID, state: str | None = None
 def _wanted(
     rules: Iterable[Rule],
     saved: Mapping[str, Any],
-    waiting: Sequence[Mapping[str, Any]],
+    waiting: Iterable[Waiting],
     values: Mapping[str, Any],
 ) -> list[tuple[Rule, str]]:
     """Each rule `values` touches, with every value the case may then hold. In one order, so two
@@ -314,10 +335,7 @@ def _wanted(
     out = []
     for rule in rules:
         if any(f in values for f in rule.fields):
-            found = _reachable(rule, saved, waiting)
-            if found is None:
-                raise Conflict("Other steps of this case are still being saved; try again")
-            out += [(rule, v) for v in found]
+            out += [(rule, v) for v in _reachable(rule, saved, waiting)]
     return sorted(out, key=lambda x: (x[0].id, x[1]))
 
 
@@ -399,6 +417,7 @@ async def settle(
         return
     await _hold_case(conn, case_id)
     saved, waiting = await _current(conn, case_id), await _waiting(conn, case_id)
+    reserved = await _reserving(conn, case_id)
     mine = (
         await conn.execute(
             text("select id, rule, fingerprint from app.unique_values where case_id = :c"),
@@ -408,7 +427,8 @@ async def settle(
     for rule in rules:
         possible = _reachable(rule, saved, waiting)
         held = [m for m in mine if m.rule == rule.id]
-        old = [m.id for m in held if possible is not None and m.fingerprint not in possible]
+        old = [m.id for m in held if m.fingerprint not in possible]
+        old = [] if reserved else old  # one of them may be a value that isn't saved yet
         if old:
             await conn.execute(
                 text("delete from app.unique_values where id = any(:ids)"), {"ids": old}
@@ -420,6 +440,40 @@ async def settle(
             await _lock(conn, rule, value)
         others = await _others(conn, rule, value, case_id, drop=True)
         await _put(conn, rule, value, case_id, bool(others))
+
+
+@asynccontextmanager
+async def reserving(held: AsyncConnection, case_id: UUID) -> AsyncIterator[None]:
+    """Around a `claim` whose values are saved in a later transaction, once the engine has them (a
+    correction, a missing detail): until then no other `settle` of the case frees what it reserved.
+    What nobody freed meanwhile, and what wasn't saved after an error, is freed on leaving. A
+    session lock of `held`, so one that dies keeps nothing. No transaction of `held` may be open."""
+    key = {"k": _RESERVING + str(case_id)}
+    await held.execute(text("select pg_advisory_lock(hashtextextended(:k, 0))"), key)
+    await held.commit()  # the lock outlives it
+    try:
+        yield
+    finally:
+        await held.rollback()
+        await held.execute(text("select pg_advisory_unlock(hashtextextended(:k, 0))"), key)
+        await held.commit()
+        try:
+            async with held.begin():
+                await settle(held, case_id)
+        except Exception:  # what was done stands
+            _log.exception("couldn't free the values reserved")
+
+
+_RESERVING = "zm_reserving:"
+
+
+async def _reserving(conn: AsyncConnection, case_id: UUID) -> bool:
+    """Whether another connection is `reserving` for the case, whose row this one holds."""
+    free = await conn.execute(
+        text("select pg_try_advisory_xact_lock(hashtextextended(:k, 0))"),
+        {"k": _RESERVING + str(case_id)},
+    )
+    return not free.scalar_one()
 
 
 async def release(conn: AsyncConnection, submission: UUID) -> None:
@@ -710,11 +764,14 @@ async def scan(conn: AsyncConnection, rules: Iterable[Rule]) -> list[Found]:
     what it holds, so a value it has given up is no clash for the owner to settle."""
     from zm_api.lookups import CASE_STATUS_SQL, ENDING_SQL
 
-    waiting: dict[UUID, list[dict[str, Any]]] = {}
+    waiting: dict[UUID, list[Waiting]] = {}
     for w in await conn.execute(
-        text(f'select case_id, "values" as v from app.submissions where {_WAITING}')
+        text(
+            f'select case_id, operaton_task_id as task, "values" as v from app.submissions'
+            f" where {_WAITING}"
+        )
     ):
-        waiting.setdefault(w.case_id, []).append(w.v)
+        waiting.setdefault(w.case_id, []).append((w.task, w.v))
     out = []
     for rule in rules:
         rows = await conn.execute(
@@ -735,8 +792,6 @@ async def scan(conn: AsyncConnection, rules: Iterable[Rule]) -> list[Found]:
             if _counts(rule, r):
                 saved = r.found or {}
                 values = _reachable(rule, saved, waiting.get(r.id, ()))
-                if values is None:
-                    raise Conflict(f"Steps of {r.code} are still being saved; publish again")
                 held += [Held(r.id, r.code, v) for v in values]
         out.append(Found(rule, held))
     return out

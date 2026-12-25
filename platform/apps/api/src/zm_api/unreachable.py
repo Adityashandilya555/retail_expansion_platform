@@ -25,9 +25,18 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import escalate, notifications, org_moves, reassign, releases, tasks, users
+from zm_api import (
+    escalate,
+    handovers,
+    notifications,
+    org_moves,
+    reassign,
+    releases,
+    tasks,
+    users,
+)
 from zm_api.context import ClientContext
-from zm_api.errors import FieldError, UnprocessableContent
+from zm_api.errors import Conflict, FieldError, UnprocessableContent
 from zm_api.operaton import Json
 from zm_schema import group_id
 
@@ -74,6 +83,8 @@ class _Out:
     task: Json
     key: str
     dead: tuple[str, ...]
+    offered: frozenset[tuple[str | None, str | None]] | None = None
+    """Who it was offered to, when nobody holds it."""
 
 
 async def held(conn: AsyncConnection) -> tuple[set[str], set[str], set[str]]:
@@ -123,14 +134,15 @@ async def _out_of_reach(ctx: ClientContext) -> list[_Out]:
     for task in free:
         if task["id"] in reached:
             continue
-        dead, people = _links(await ctx.operaton.identity_links(task["id"]))
+        links = await ctx.operaton.identity_links(task["id"])
+        dead, people = _links(links)
         if active & set(people):
             continue
         if dead:
             key = "group:" + ",".join(dead)
         else:
             key = "candidate:" + ",".join(people) if people else "none"
-        out.append(_Out(task, key, tuple(dead)))
+        out.append(_Out(task, key, tuple(dead), tasks.offered_to(links)))
     if gone:
         for task in await ctx.operaton.all_tasks({"assigneeIn": sorted(gone)}):
             out.append(_Out(task, f"assignee:{task['assignee']}", ()))
@@ -276,20 +288,28 @@ async def give(
                 UnreachableRefusal(task_id=task_id, reason=f"{name} already decided this step")
             )
             continue
-        await ctx.operaton.hand(task_id, str(to))
-        async with ctx.db.begin() as conn:
-            await reassign.record(
-                conn,
-                _Case(case),  # type: ignore[arg-type]
-                key,
-                task_id,
-                by,
-                from_user=tasks._person_uuid(out.task.get("assignee")),
-                to_user=to,
-                kind="admin",
-                reason=reason,
-                by_kind=by_kind,
-            )
+        try:
+            async with handovers.handing(ctx, case.id, [task_id]) as conn:
+                await handovers.refuse_if_moved(ctx, out.task, out.offered)
+                await ctx.operaton.hand(task_id, str(to))
+                if await handovers.granted(ctx, task_id):
+                    await handovers.grant(ctx, task_id, None)
+                async with conn.begin():
+                    await reassign.record(
+                        conn,
+                        _Case(case),  # type: ignore[arg-type]
+                        key,
+                        task_id,
+                        by,
+                        from_user=tasks._person_uuid(out.task.get("assignee")),
+                        to_user=to,
+                        kind="admin",
+                        reason=reason,
+                        by_kind=by_kind,
+                    )
+        except Conflict as e:  # submitted, or handed on, meanwhile
+            refused.append(UnreachableRefusal(task_id=task_id, reason=e.detail or NOT_LISTED))
+            continue
         done.append(task_id)
     _log.info(
         "%d steps given, %d refused", len(done), len(refused), extra={"client": ctx.client.slug}
@@ -321,24 +341,32 @@ async def offer(
             "Nobody active has this level: give it to someone in People first", "/level"
         )
     listed, refused = await _listed(ctx, task_ids)
+    done = []
     for task_id, (out, case) in listed.items():
-        await org_moves.move_task(ctx, task_id, [group], out.dead)
         holder = tasks._person_uuid(out.task.get("assignee"))
-        if holder is not None:
-            await ctx.operaton.hand(task_id, None)
-        async with ctx.db.begin() as conn:
-            await reassign.record(
-                conn,
-                _Case(case),  # type: ignore[arg-type]
-                out.task["taskDefinitionKey"],
-                task_id,
-                by,
-                from_user=holder,
-                kind="admin",
-                to_group=group,
-                by_kind=by_kind,
-            )
-    return UnreachableDone(done=list(listed), refused=refused)
+        try:
+            async with handovers.handing(ctx, case.id, [task_id]) as conn:
+                await handovers.refuse_if_moved(ctx, out.task, out.offered)
+                await org_moves.move_task(ctx, task_id, [group], out.dead)
+                if holder is not None:
+                    await ctx.operaton.hand(task_id, None)
+                async with conn.begin():
+                    await reassign.record(
+                        conn,
+                        _Case(case),  # type: ignore[arg-type]
+                        out.task["taskDefinitionKey"],
+                        task_id,
+                        by,
+                        from_user=holder,
+                        kind="admin",
+                        to_group=group,
+                        by_kind=by_kind,
+                    )
+        except Conflict as e:  # submitted, or handed on, meanwhile
+            refused.append(UnreachableRefusal(task_id=task_id, reason=e.detail or NOT_LISTED))
+            continue
+        done.append(task_id)
+    return UnreachableDone(done=done, refused=refused)
 
 
 @dataclass(frozen=True)

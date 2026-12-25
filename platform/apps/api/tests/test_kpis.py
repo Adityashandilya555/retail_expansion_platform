@@ -417,6 +417,138 @@ def test_the_cases_of_no_group_come_last() -> None:
     ]
 
 
+# --- issue 458: counts by status, by a field's value and by reason --------------------------------
+
+REJECTED: dict[str, Any] = {
+    "key": "dropped",
+    "label": "Rejected for Legal",
+    "type": "rejected",
+    "reason": "legal",
+    "flow": "store_launch",
+    "range": "1m",
+    "per": "month",
+    "compare": "previous_period",
+}
+
+
+def ended() -> Facts:
+    """`tokens()`, with k and l rejected for Legal this month, m for its cost; n rejected for Legal
+    early last month and o late in it; p closed this month, with no reason."""
+
+    def end(case: str, day: datetime, how: str, stage: str | None, *why: str) -> CaseSpan:
+        began = at(2026, 10, 1)
+        span = CaseSpan(case, "store_launch", began, day, end_state=how, ended_in=stage)
+        return replace(span, reason=why[0], reason_label=why[1]) if why else span
+
+    found = tokens()
+    legal = ("legal", "Legal")
+    cases = [
+        end("k", at(2026, 12, 2), "rejected", "legal", *legal),
+        end("l", at(2026, 12, 4), "rejected", "legal", *legal),
+        end("m", at(2026, 12, 5), "rejected", "bd_loi", "cost", "Too expensive"),
+        end("n", at(2026, 11, 3), "rejected", "legal", *legal),
+        end("o", at(2026, 11, 28), "rejected", "legal", *legal),
+        end("p", at(2026, 12, 3), "closed", None),
+    ]
+    model = {"k": "kiosk", "l": "btc_cafe", "m": "kiosk", "a": "kiosk", "f": "kiosk"}
+    picked = {(c, "store_model"): [(at(2025, 10, 1), v)] for c, v in model.items()}
+    return replace(found, cases=[*found.cases, *cases], values={**found.values, **picked})
+
+
+def counted(**change: Any) -> kpis.Value:
+    wf = with_token()
+    next(s for s in wf["flows"][0]["stages"] if s["key"] == "bd_loi")["sla_days"] = 60
+    kpi_ = {k: v for k, v in {**REJECTED, **change}.items() if v is not None}
+    [found] = kpis.compute(wf, [kpi_], ended(), NOW)
+    return found
+
+
+def test_two_sites_rejected_for_legal_this_month_are_2_against_last_month() -> None:
+    """The acceptance criterion, with the trend and the comparison the other KPIs have: last
+    month up to the 7th had one, and the points go on over the year."""
+    out = counted()
+    assert (out.value, out.previous, out.unit) == (2, 1, "count")
+    assert out.cases == {"k", "l"}
+    assert len(out.series) == 12 and [p.value for p in out.series][-3:] == [0, 2, 2]
+
+
+def test_a_range_of_its_own_wins_over_the_one_asked_for() -> None:
+    assert counted(range=None).value == 4  # the 12 months asked for
+    assert counted(range="2m").value == 4
+    assert counted(type="open", reason=None).previous == 11  # on 7 November: e to m, o and p
+
+
+@pytest.mark.parametrize(
+    ("change", "value", "groups"),
+    [
+        ({"by": "reason"}, 3, [("Legal", 2), ("Too expensive", 1)]),
+        ({"by": "department"}, 3, [("Legal", 2), ("Business development", 1)]),
+        ({"type": "closed", "by": "reason"}, 1, [("No reason", 1)]),
+        ({"type": "open", "by": "status"}, 4, [("Signed", 2), ("Scouting", 1), ("No status", 1)]),
+        ({"type": "open", "where": {"field": "store_model", "value": "kiosk"}}, 1, []),
+        ({"where": {"field": "store_model", "value": "kiosk"}}, 2, []),
+        ({"type": "overdue", "where": {"field": "store_model", "value": "btc_cafe"}}, 2, []),
+        (
+            {"type": "count", "to": "launch", "range": None, "by": {"field": "store_model"}},
+            6,
+            [("Kiosk", 2), ("Not filled in", 4)],
+        ),
+        (
+            {
+                "type": "sum",
+                "field": "token",
+                "where": {"field": "store_model", "value": "btc_cafe"},
+            },
+            3 * LAKH,
+            [],
+        ),
+    ],
+)
+def test_a_count_by_reason_status_department_or_a_fields_value(
+    change: dict[str, Any], value: float, groups: list[tuple[str, float]]
+) -> None:
+    out = counted(reason=None, **change)
+    assert out.value == value
+    assert [(g.label, g.value) for g in out.groups] == groups
+
+
+def test_reasons_are_split_by_label_as_an_id_is_one_decisions_own() -> None:
+    """Two decisions' `other` with their own labels are two reasons; one label is one group,
+    whatever its ids; a reason without a label shows its id."""
+    why = {
+        "k": ("other", "Other legal issue"),
+        "l": ("other", "Other cost issue"),
+        "m": ("cost", "Too expensive"),
+        "n": ("price", "Too expensive"),
+        "o": ("gone", None),
+    }
+    found = ended()
+    cases = [
+        replace(c, reason=why[c.case][0], reason_label=why[c.case][1]) if c.case in why else c
+        for c in found.cases
+    ]
+    kpi_ = {**REJECTED, "by": "reason", "range": "2m"}
+    del kpi_["reason"]
+    [out] = kpis.compute(with_token(), [kpi_], replace(found, cases=cases), NOW)
+    assert [(g.label, g.value) for g in out.groups] == [
+        ("Too expensive", 2),
+        ("Other cost issue", 1),
+        ("Other legal issue", 1),
+        ("gone", 1),
+    ]
+    assert len({g.key for g in out.groups}) == 4
+    assert out.value == 5 and out.cases == set(why)
+
+
+def test_a_deleted_case_counts_only_where_nothing_narrows_the_count() -> None:
+    """What is kept of a deleted case is its flow, stage and time: no field's value."""
+    gone = replace(ended(), deleted=[kpis.Counted("store_launch", "launch", at(2026, 12, 1), 1)])
+    wf = with_token()
+    launched = {"key": "x", "label": "X", "type": "count", "to": "launch"}
+    kiosks = {**launched, "where": {"field": "store_model", "value": "kiosk"}}
+    assert [v.value for v in kpis.compute(wf, [launched, kiosks], gone, NOW)] == [7, 2]
+
+
 # --- GET /app/kpis -------------------------------------------------------------------------------
 
 
@@ -427,7 +559,7 @@ def loaded(monkeypatch: pytest.MonkeyPatch, vault: dict[str, Any]) -> list[int]:
     reads: list[int] = []
     vault["own"] = set()
 
-    async def load(_conn: Any, fields: Any = ()) -> Facts:
+    async def load(_conn: Any, fields: Any = (), decisions: bool = False) -> Facts:
         reads.append(1)
         found = replace(tokens(), cases=facts().cases, runs=facts().runs)
         return replace(found, values={k: v for k, v in found.values.items() if k[1] in fields})
@@ -650,6 +782,51 @@ def test_a_seen_but_empty_field_is_still_not_filled_in(
     assert groups == [("Kiosk", 3), ("BTC Cafe", 2), ("Not filled in", 1)]
 
 
+@pytest.mark.parametrize("filled", [True, False])
+def test_a_case_that_hides_a_counts_field_is_not_in_it_nor_in_its_list(
+    api: TestClient,  # noqa: F811
+    vault: dict[str, Any],  # noqa: F811
+    g_on_release_1: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    filled: bool,
+) -> None:
+    """Issue 458: a count split by, or narrowed to, a field g hides leaves g out, whether or not g
+    holds anything; the tile's list has just the cases its number counts."""
+    open_ = {"type": "open", "label": "Open", "flow": "store_launch"}
+    model = {"field": "store_model"}
+    added = [
+        {**open_, "key": "by_model", "by": model},
+        {**open_, "key": "cafes", "where": {**model, "value": "btc_cafe"}},
+        {**open_, "key": "kiosks", "by": "status", "where": {**model, "value": "kiosk"}},
+        {**open_, "key": "every"},
+    ]
+    g_on_release_1(added, {"store_model"})
+    load = kpis.load_facts
+
+    async def loads(*args: Any) -> Facts:
+        found = await load(*args)
+        kept = {k: v for k, v in found.values.items() if filled or k[0] != "g"}
+        return replace(found, values=kept)
+
+    monkeypatch.setattr(kpis, "load_facts", loads)
+    vault["levels"] = {"bd": 1}
+    keys = ",".join(k["key"] for k in added)
+    got = api.get(f"/app/kpis?keys={keys}&cases=true", headers=bearer(token())).json()
+    found = {k["key"]: (k["value"], k["cases"], k["others"]) for k in got}
+    assert found == {
+        "by_model": (3, ["h", "i", "j"], 0),
+        "cafes": (1, ["h"], 0),
+        "kiosks": (1, ["i"], 0),
+        "every": (4, ["g", "h", "i", "j"], 0),
+    }
+    assert [(g["label"], g["value"]) for g in got[0]["groups"]] == [
+        ("BTC Cafe", 1),
+        ("Kiosk", 1),
+        ("Not filled in", 1),  # j, whose model is seen and empty
+    ]
+    assert [g["value"] for g in got[2]["groups"]] == [1]
+
+
 def test_what_a_case_hides_survives_every_cut_of_the_facts() -> None:
     hidden = {(1, "store_launch"): {"store_model"}}
     found = replace(tokens(), hidden=hidden)
@@ -711,7 +888,7 @@ def asked(api: TestClient, query: str) -> Any:  # noqa: F811
 def legal_runs(monkeypatch: pytest.MonkeyPatch, loaded: list[int]) -> None:
     """facts(), with a, c and g having reached Legal (a stage of the Legal department)."""
 
-    async def load(_conn: Any, _fields: Any) -> Facts:
+    async def load(_conn: Any, *_: Any) -> Facts:
         loaded.append(1)
         found = facts()
         legal = [run(c, "legal", at(2026, 5, 1), at(2026, 5, 3)) for c in ("a", "c", "g")]
@@ -813,6 +990,27 @@ def test_no_view_leaks_one_users_figures_to_another(
         vault["levels"], vault["own"] = levels, own
         assert [k["value"] for k in asked(api, view).json()] == want, (levels, own, view)
     assert len(loaded) == 1
+
+
+def test_a_tiles_cases_are_named_only_to_who_may_see_them(
+    api: TestClient,  # noqa: F811
+    vault: dict[str, Any],  # noqa: F811
+    loaded: list[int],
+) -> None:
+    """Issue 458: a click on a tile lists what it counts. A figure over every case names those the
+    person may see, and says how many others there are."""
+    vault["release"] = release(workflow={**matrix_retail(), "kpi_scope": "client"})
+
+    def listed(query: str) -> tuple[Any, ...]:
+        got = api.get(f"/app/kpis?keys=open_sites{query}", headers=bearer(token()))
+        [k] = got.json()
+        return k["value"], k["cases"], k["others"], k["flow"]
+
+    vault["levels"] = {"bd": 1}  # scope all
+    assert listed("&cases=true") == (4, ["g", "h", "i", "j"], 0, "store_launch")
+    assert listed("")[1:3] == (None, 0)  # only when asked for
+    vault["levels"], vault["own"] = {"legal": 1}, {"b", "h"}
+    assert listed("&cases=true") == (4, ["h"], 3, "store_launch")
 
 
 def test_the_facts_are_read_once_per_client_whatever_the_keys_and_range(
@@ -958,6 +1156,21 @@ def test_a_previews_cases_have_the_status_their_stages_and_steps_set() -> None:
     plain = with_token()
     plain["flows"][0].pop("statuses")
     assert {c.status_key for c in preview_mock.dataset("p", plain, 1, NOW.date()).cases} == {None}
+
+
+def test_a_preview_splits_counted_cases_by_status_and_closed_ones_by_department() -> None:
+    """Issue 458: not all of them under "No status" or "No department"."""
+    wf = _with_statuses()
+    made = preview_mock.dataset("pilot", wf, 1, date(2026, 12, 7), per_flow=200)
+
+    def groups(**kpi_: Any) -> dict[str | None, float]:
+        [out] = kpis.compute(wf, [{"key": "k", "label": "K", **kpi_}], made.facts, NOW)
+        assert out.value == sum(g.value for g in out.groups)
+        return {g.label: g.value for g in out.groups}
+
+    assert {"Scouting", "Titled", "Cleared"} <= groups(type="open", by="status").keys()
+    closed = groups(type="closed", by="department")
+    assert "Legal" in closed and "No department" not in closed
 
 
 def test_a_previews_case_list_shows_and_filters_by_the_status(

@@ -229,7 +229,7 @@ class EventOut(_Model):
     on a move with changed decisions, `keep` or `reopen` (of `stage`). `details` (issue 424):
     missing details `filled` in or `waived` (with its `reason`), `label` their fields.
     `reassigned` (issue 499): `later_steps`, its person field changed too. `escalated`: `handover`
-    when the SLA gave the step to `to_name` alone."""
+    when the SLA, or a person by hand (issue 506), gave the step to `to_name` alone."""
     reason: str | None = None
     """`repaired`, `corrected`: why. `settled`: how the reopen went, once the worker ran it; its
     `label` is the release it moved to."""

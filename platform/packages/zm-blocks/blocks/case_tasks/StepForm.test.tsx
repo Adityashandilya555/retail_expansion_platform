@@ -23,7 +23,7 @@ test("Save sends what changed with the version read, and says who saved last", a
     path,
     routes: {
       "GET /app/cases/MX-0001": () => sampleCase(),
-      "GET /app/tasks/t-dd": () => held(),
+      "GET /app/tasks/t-dd": () => held({ seen: { dd_title_doc: 3 } }),
       "PATCH /app/tasks/t-dd/draft": async (r) => {
         body = await r.json();
         return draft({ saved_by_name: "Asha Rao" });
@@ -37,9 +37,44 @@ test("Save sends what changed with the version read, and says who saved last", a
   expect(screen.getByText("Not saved yet")).toBeDefined();
   await user.click(save);
   expect(await screen.findByText(/Last saved by Asha Rao/)).toBeDefined();
-  expect(body).toEqual({ values: { dd_title_doc: true }, version: 0 });
+  expect(body).toEqual({ values: { dd_title_doc: true }, version: 0, seen: { dd_title_doc: 3 } }); // issue 477: what the form was opened with
   expect(patches(calls)).toHaveLength(1);
   await expectNoAxeViolations(document.body);
+});
+
+test("issue 477: a form opened again after a save still says which value its answers were given over", async () => {
+  let task: () => unknown = () => held({ seen: { dd_title_doc: 3, note: 4, "*": 5 } });
+  const calls = drawPage(page, {
+    path,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase(),
+      "GET /app/tasks/t-dd": () => task(),
+      "PATCH /app/tasks/t-dd/draft": () => draft({ saved_by_name: "Asha Rao" }),
+      "POST /app/tasks/t-dd/submit": () => problem(409, null, "draft_changed"),
+    },
+  });
+  const user = userEvent.setup();
+  const reads = () => calls.filter((c) => c.method === "GET" && c.url.endsWith("/app/tasks/t-dd")).length;
+  await titleClear();
+  // another step saves newer values, which a fetch in the background brings under the open form
+  task = () => held({ seen: { dd_title_doc: 9, note: 10, "*": 11 } });
+  window.dispatchEvent(new Event("visibilitychange"));
+  await waitFor(() => expect(reads()).toBe(2));
+  await user.click((await titleClear()).getByRole("radio", { name: "Yes" }));
+  await user.click(screen.getByRole("button", { name: "Save" }));
+  expect(await screen.findByText(/Last saved by Asha Rao/)).toBeDefined();
+  // closed, and opened again before the API answers
+  task = () => new Promise(() => {});
+  const row = screen.getByRole("button", { name: /^Fill DD checklist/ });
+  await user.click(row);
+  await waitFor(() => expect(screen.queryByRole("radiogroup", { name: "Title document clear" })).toBeNull());
+  await user.click(row);
+  expect(((await titleClear()).getByRole("radio", { name: "Yes" }) as HTMLInputElement).checked).toBe(true);
+  for (const g of screen.getAllByRole("radiogroup").slice(1)) await user.click(within(g).getAllByRole("radio")[0] as HTMLElement);
+  await user.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(calls.some((r) => r.url.endsWith("/submit"))).toBe(true));
+  // `note` is shown as it was fetched; `*` stands for every field they can't see
+  expect(await calls.find((r) => r.url.endsWith("/submit"))?.clone().json()).toMatchObject({ seen: { dd_title_doc: 3, note: 10, "*": 5 } });
 });
 
 test("the holder's form opens with the answers and files someone else saved", async () => {
@@ -251,4 +286,40 @@ test("an approver reads the round before, read-only, beside their own form", asy
   expect([before.value, before.readOnly]).toEqual(["41/2", true]);
   expect(screen.getAllByRole("button", { name: "Submit" })).toHaveLength(1); // their own form's
   await expectNoAxeViolations(document.body);
+});
+
+test.each([
+  ["is saved before the hand-over", "reassign", true, ["save", "escalate"]],
+  ["that can't be saved stops the hand-over", "reassign", false, ["save"]],
+  ["stays with its holder when only a note is sent", "note", false, ["escalate"]],
+])("issue 506: what is typed in a step %s", async (_, action, saves, expected) => {
+  const order: string[] = [];
+  const base = sampleCase();
+  drawPage(page, {
+    path,
+    routes: {
+      "GET /app/cases/MX-0001": () => sampleCase({ tasks: base.tasks.map((t) => (t.id === "t-dd" ? { ...t, can_escalate: true } : t)) }),
+      "GET /app/tasks/t-dd": () => held(),
+      "GET /app/tasks/t-dd/escalate": () => [{ target: { role: "cfo" }, label: "CFO", action }],
+      "PATCH /app/tasks/t-dd/draft": () => {
+        if (order[0] !== "escalate") order.push("save");
+        return saves ? draft() : problem(500);
+      },
+      "POST /app/tasks/t-dd/escalate": () => {
+        order.push("escalate");
+        return { id: "e-1", task_id: "t-dd", target_label: "CFO", action };
+      },
+    },
+  });
+  const user = userEvent.setup();
+  await user.click((await titleClear()).getByRole("radio", { name: "Yes" }));
+  await user.click(await screen.findByRole("button", { name: "Escalate Fill DD checklist" }));
+  const dialog = within(await screen.findByRole("dialog", { name: "Escalate Fill DD checklist" }));
+  await user.click(await dialog.findByRole("combobox", { name: /Escalate to/ }));
+  await user.click(await screen.findByRole("option", { name: "CFO" }));
+  await user.type(dialog.getByRole("textbox", { name: /Why/ }), "Too big");
+  order.length = 0; // the form also saves by itself, 2 seconds after typing
+  await user.click(dialog.getByRole("button", { name: "Escalate" }));
+  expect(await screen.findByText(saves || action === "note" ? "Escalated" : "Save your answers, or reload, first.")).toBeDefined();
+  expect([...new Set(order)].slice(0, expected.length)).toEqual(expected);
 });

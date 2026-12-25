@@ -8,8 +8,12 @@ and may submit its files (`app.files.uploaded_by` stays who uploaded each).
 - **Save** (`save`): only whoever holds the step. It sends the fields that changed (null clears
   one) with the version it read; when someone saved in between it is 409 `draft_changed`, and
   nothing is written. A field left out keeps what was saved, so someone the form hides a section
-  from, or who fills only part of it, never blanks the rest.
+  from, or who fills only part of it, never blanks the rest. `saved` also holds the case's value
+  the form was opened with (`seen`, issue 477): a save that lands after someone else's doesn't mean
+  its writer saw theirs.
 - **A colleague's answer** (`delegation`) goes into the draft too, so it outlives the question.
+- **A submission cancelled** because the step was handed on (`handovers`, issue 506) leaves its
+  answers here (`keep`), for the new holder to review and submit.
 - **Who sees it** is the step's `draft_visible_to`: its holder (and whoever asked a colleague), also
   its supervisors (those who may reassign it), or also the group the step is offered to.
 - **It ends** with the step: the submission's commit, or the storage cleanup once the engine has the
@@ -43,6 +47,7 @@ from zm_api.errors import (
     NotFound,
     UnprocessableContent,
 )
+from zm_schema import forms as form_rules
 
 _log = logging.getLogger("zm_api.step_drafts")
 
@@ -57,7 +62,7 @@ MAX_BYTES = 512 * 1024
 class Row:
     version: int
     values: dict[str, Any]
-    saved: dict[str, dict[str, str]]
+    saved: dict[str, dict[str, Any]]
     files: list[str]
     updated_at: datetime
     updated_by: UUID
@@ -116,8 +121,12 @@ async def unsent(
 
 
 def _merged(
-    before: Row | None, values: Mapping[str, Any], by: UUID, at: datetime
-) -> tuple[dict[str, Any], dict[str, dict[str, str]]]:
+    before: Row | None,
+    values: Mapping[str, Any],
+    by: UUID,
+    at: datetime,
+    seen: Mapping[str, int] | None,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """The draft's values and who saved each, with `values` over them: only a field whose value
     changed is `by`'s."""
     out = dict(before.values) if before else {}
@@ -128,6 +137,8 @@ def _merged(
         # one cleared before any save is kept as null, so a value seeded into the form stays cleared
         out[field] = value
         saved[field] = {"by": str(by), "at": at.isoformat()}
+        if seen is not None:  # null: the case had no value yet, or theirs was already out of date
+            saved[field]["seen"] = seen.get(field)
     return out, saved
 
 
@@ -137,14 +148,22 @@ async def _write(
     user_id: UUID,
     before: Row | None,
     values: Mapping[str, Any],
+    seen: Mapping[str, int] | None = None,
+    *,
+    capped: bool = True,
+    typed: datetime | None = None,
 ) -> Row:
     """`values` over the draft read (and locked) as `before`, in the caller's transaction; the same
-    row when nothing changed."""
+    row when nothing changed. `capped`: 422 when they are too long.
+    `typed`: when they were given, if before now."""
     at = datetime.now(UTC)
-    merged, saved = _merged(before, values, user_id, at)
+    if seen is not None:  # a hidden field's is the one for all of them (`tasks.known`)
+        told = {k: tasks.UNNAMED if k in view.hidden else k for k in values}
+        seen = {k: seen[m] for k, m in told.items() if m in seen}
+    merged, saved = _merged(before, values, user_id, typed or at, seen)
     if before is not None and merged == before.values:
         return before
-    if len(json.dumps(merged)) > MAX_BYTES:
+    if capped and len(json.dumps(merged)) > MAX_BYTES:
         raise UnprocessableContent("These answers are too long to save")
     # by the whole form: a file in a section hidden from this user stays the draft's
     files = sorted(set(tasks._document_keys(view.release.forms[view.form_key], merged)))
@@ -180,7 +199,12 @@ async def _write(
 
 
 async def save(
-    ctx: ClientContext, user_id: UUID, task_id: str, values: Mapping[str, Any], version: int
+    ctx: ClientContext,
+    user_id: UUID,
+    task_id: str,
+    values: Mapping[str, Any],
+    version: int,
+    seen: Mapping[str, int] | None = None,
 ) -> "Shown":
     """Save the changed fields of the step I hold over version `version` of its draft (0: none
     yet). 409 when nobody holds it, someone else does, or the draft is at another version; 422 for
@@ -216,7 +240,7 @@ async def save(
                 raise Conflict(CHANGED, code=CHANGED_CODE)
             if (asked := await _asked_for(conn, task_id, user_id)) is not None:
                 kept = {k: v for k, v in kept.items() if k in (*asked, f"{view.form_key}_comment")}
-            row = await _write(conn, view, user_id, _row(found) if found else None, kept)
+            row = await _write(conn, view, user_id, _row(found) if found else None, kept, seen)
     except tasks.FileTaken:
         raise Conflict(tasks.FILE_GONE) from None
     return await _shown(ctx, user_id, view, row)
@@ -262,7 +286,11 @@ async def refuse_if_changed(conn: AsyncConnection, task_id: str, version: int) -
 
 
 async def add_answer(
-    conn: AsyncConnection, view: tasks.TaskView, user_id: UUID, values: Mapping[str, Any]
+    conn: AsyncConnection,
+    view: tasks.TaskView,
+    user_id: UUID,
+    values: Mapping[str, Any],
+    seen: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """A colleague's checked answer, over the draft, in the transaction that stores it with their
     question: they hold the step, so there is no version to compare. It may be part of the form
@@ -275,13 +303,83 @@ async def add_answer(
     kept = tasks.without_computed(view.release.forms[view.form_key], values)
     if before is None and not kept:
         return {}
-    row = await _write(conn, view, user_id, before, kept)
+    row = await _write(conn, view, user_id, before, kept, seen)
     me = str(user_id)
     return {
         k: v
         for k, v in row.values.items()
         if v is not None and row.saved.get(k, {}).get("by") == me
     }
+
+
+@dataclass(frozen=True)
+class _Release:
+    forms: Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class _Case:
+    id: UUID
+
+
+@dataclass(frozen=True)
+class _Step:
+    """What `_write` reads of a view."""
+
+    case: _Case
+    task: Mapping[str, Any]
+    form_key: str
+    release: _Release
+
+
+async def keep(conn: AsyncConnection, sub: Any) -> None:
+    """The answers of a submission that was cancelled as its step was handed on (issue 506), over
+    the draft, in the caller's transaction: its row of `app.submissions`. Not the decision, which
+    the new holder makes, nor a field a rule hid. What someone else saved since then stays."""
+    form = (
+        await conn.execute(
+            text("select forms -> :k from app.releases where version = :v"),
+            {"k": sub.form_key, "v": sub.release_version},
+        )
+    ).scalar_one()
+    hidden = form_rules.hidden_fields(form["schema"], sub.values)
+    kept = {k: v for k, v in tasks.without_computed(form, sub.values).items() if k not in hidden}
+    if sub.comment is not None:
+        kept[f"{sub.form_key}_comment"] = sub.comment
+    if not kept:
+        return
+    step = _Step(
+        _Case(sub.case_id),
+        {"id": sub.operaton_task_id, "taskDefinitionKey": sub.task_def_key},
+        sub.form_key,
+        _Release({sub.form_key: form}),
+    )
+    before = None
+    for last in (False, True):  # again when someone's first save lands between the read and ours
+        found = await _read(conn, sub.operaton_task_id, " for update")
+        if found is not None:
+            if found.ended_at is not None:
+                return
+            before = _row(found)
+            for field, saved in before.saved.items():
+                since = datetime.fromisoformat(saved["at"]) > sub.created_at
+                if since and saved["by"] != str(sub.submitted_by):
+                    kept.pop(field, None)
+        try:
+            # as old as the submission: not newer than what other steps saved since (issue 477)
+            await _write(
+                conn,
+                step,  # type: ignore[arg-type]
+                sub.submitted_by,
+                before,
+                kept,
+                capped=False,
+                typed=sub.created_at,
+            )
+            return
+        except Conflict:
+            if last:
+                raise
 
 
 # --- who sees it -------------------------------------------------------------------------------
@@ -315,6 +413,16 @@ class SavedField:
     by: UUID
     by_name: str
     at: datetime
+    seen: int | None = None
+    """What `tasks.known` said of the case's value as the form was opened, null without one
+    (issue 477)."""
+    knows: bool = False
+    """Whether the save told `seen`; else only `at` says what may have been seen."""
+
+    def saw(self, known: int, at: datetime) -> bool:
+        """Whether whoever typed this answer had the case's value, `known` and saved `at`, on the
+        form."""
+        return self.seen == known if self.knows else at <= self.at
 
 
 @dataclass(frozen=True)
@@ -399,7 +507,11 @@ async def _shown(ctx: ClientContext, user_id: UUID, view: tasks.TaskView, row: R
         saved_by_name=names.get(str(row.updated_by), unknown),
         fields={
             k: SavedField(
-                UUID(s["by"]), names.get(s["by"], unknown), datetime.fromisoformat(s["at"])
+                UUID(s["by"]),
+                names.get(s["by"], unknown),
+                datetime.fromisoformat(s["at"]),
+                s.get("seen"),
+                "seen" in s,
             )
             for k, s in saved.items()
         },

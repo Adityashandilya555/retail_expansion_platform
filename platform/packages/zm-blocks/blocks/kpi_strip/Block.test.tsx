@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
@@ -256,6 +256,72 @@ test("issue 457: a sum shows its amount in lakhs, its change, and the split unde
   expect(card(/^Margin$/).textContent).toContain("−2.5 % vs");
   expect(screen.getAllByRole("list")).toHaveLength(1); // only the KPI that is split
   await expectNoAxeViolations();
+});
+
+// issue 458: "2 sites rejected for Legal this month, and a click lists them"
+const REJECTED = { key: "for_legal", label: "Rejected for Legal", type: "rejected", unit: "count", flow: null, value: 2, previous: 1, series: [], stages: [], groups: [], ...MINE };
+const query = (r: Request) => new URL(r.url).searchParams;
+const rejectedRoutes = (more: Record<string, unknown> = {}) => ({
+  ...routes,
+  "GET /app/kpis": (r: Request) =>
+    [{ ...REJECTED, ...more }, kpiValues[1]].map((k) => (query(r).get("cases") === "true" ? { cases: k === kpiValues[1] ? null : ["MX-0001", "MX-0003"], others: 0, ...k } : k)),
+});
+const REJECTED_TILES = [{ kind: "kpi", kpi: "for_legal" }, KPI_TILES[1]];
+
+test("issue 458: a click on a kpi tile lists the cases it counts, and another click clears it", async () => {
+  drawPage(legalPage(REJECTED_TILES), { path: "/app/legal?stage=design", routes: rejectedRoutes() });
+  await shows("2", /^Rejected for Legal/);
+  expect(screen.queryByRole("button", { name: /^LOI to launch/ })).toBeNull(); // days: no cases to list
+  const user = userEvent.setup();
+  await user.click(tile(/^Rejected for Legal/));
+  expect(location()).toBe("/app/legal?kpi=kpi.for_legal");
+  expect(tile(/^Rejected for Legal/).getAttribute("aria-pressed")).toBe("true");
+  await waitFor(() => expect(codes()).toEqual(["MX-0001", "MX-0003"]));
+  expect(screen.queryByText(/in this list/)).toBeNull();
+  await expectNoAxeViolations();
+  await user.click(tile(/^Rejected for Legal/));
+  expect(location()).toBe("/app/legal");
+  expect(codes()).toEqual(["MX-0001", "MX-0002", "MX-0003"]);
+});
+
+test("issue 458: the list says how many counted cases it doesn't show, and follows Mine / All", async () => {
+  const groups = [{ key: "legal", label: "Legal", value: 2 }];
+  const wide = { ...REJECTED, value: 5, scopes: ["mine", "department", "client"], groups, others: 3 };
+  const calls = drawPage(legalPage(REJECTED_TILES), { path: "/app/legal?kpi=kpi.for_legal.client", routes: rejectedRoutes({ ...wide, scope: "client" }) });
+  await waitFor(() => expect(codes()).toEqual(["MX-0001", "MX-0003"]));
+  expect(tile(/^Rejected for Legal/).getAttribute("aria-pressed")).toBe("true"); // a link opens as it was
+  expect(screen.getByText("3 more sites are counted, but aren't in this list.")).toBeTruthy();
+  await expectNoAxeViolations(); // a split inside the button too
+  await userEvent.setup().click(screen.getByText("Mine"));
+  expect(location()).toBe("/app/legal?kpi=kpi.for_legal.mine");
+  await waitFor(() => expect(calls.map((c) => `${query(c).get("scope")} ${query(c).get("cases")}`)).toContain("mine true"));
+});
+
+test("issue 458: with two strips on a page, switching one leaves the other's picked KPI as it is", async () => {
+  const other = { ...REJECTED, key: "for_cost", label: "Rejected for cost" };
+  const page = legalPage(REJECTED_TILES);
+  page.regions.main?.unshift({ block: "kpi_strip", props: { tiles: [{ kind: "kpi", kpi: "for_cost" }, KPI_TILES[1]] } });
+  const both = [REJECTED, other].map((k) => ({ ...k, scopes: ["mine", "department", "client"], cases: ["MX-0001", "MX-0003"], others: 0 }));
+  drawPage(page, {
+    path: "/app/legal?kpi=kpi.for_legal.client",
+    routes: { ...routes, "GET /app/kpis": (r: Request) => both.filter((k) => query(r).get("keys")?.split(",").includes(k.key)).map((k) => ({ ...k, scope: query(r).get("scope") ?? "mine", departments: ["Legal"] })) },
+  });
+  await shows("2", /^Rejected for cost/);
+  const [, second] = screen.getAllByText("Department");
+  await userEvent.setup().click(second as HTMLElement);
+  await waitFor(() => expect(screen.getByText("Legal sites")).toBeTruthy()); // the second strip's figure
+  expect(location()).toBe("/app/legal?kpi=kpi.for_legal.client");
+  expect(tile(/^Rejected for Legal/).getAttribute("aria-pressed")).toBe("true");
+});
+
+test("issue 458: without a table to list them, or in a link to a figure the user may not see, nothing is filtered", async () => {
+  drawPage(stripOnly(REJECTED_TILES), { routes: rejectedRoutes() });
+  await waitFor(() => expect(card(/^Rejected for Legal$/).textContent).toContain("2"));
+  expect(screen.queryAllByRole("button")).toEqual([]);
+  cleanup();
+  drawPage(legalPage(LEGAL), { path: "/app/legal?kpi=kpi.secret", routes: rejectedRoutes() });
+  await shows("1", /^In Legal/);
+  await waitFor(() => expect(codes()).toEqual(["MX-0001", "MX-0002", "MX-0003"]));
 });
 
 test("an average of nothing is an em dash, with no change and no unit; a sum of nothing is 0", async () => {
