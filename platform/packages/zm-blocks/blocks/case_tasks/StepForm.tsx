@@ -15,8 +15,9 @@ const KEEPALIVE_MAX = 20_000;
 
 export type StepFormProps = Pick<ZmFormProps, "caseLabel" | "caseData" | "files" | "loadPeople" | "loadPicks" | "checkUnique"> & {
   detail: TaskDetail;
-  /** Resolves with the API's 422 errors; false when the step wasn't submitted for another reason. */
-  onSubmit: (...args: Parameters<ZmFormProps["onSubmit"]>) => Promise<Exclude<Awaited<ReturnType<ZmFormProps["onSubmit"]>>, void> | false | undefined>;
+  /** `seen`: what the case held as the form was opened. Resolves with the API's 422 errors; false when the step wasn't
+   * submitted for another reason. */
+  onSubmit: (seen: TaskDetail["seen"], ...args: Parameters<ZmFormProps["onSubmit"]>) => Promise<Exclude<Awaited<ReturnType<ZmFormProps["onSubmit"]>>, void> | false | undefined>;
   /** The open form's saver, for the actions that hand the step on. */
   saverRef: RefObject<DraftSaver | null>;
   onReload: () => Promise<void>;
@@ -37,12 +38,14 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
   const earlier = t.earlier; // issue 474
   const sent = earlier && `Earlier answers: ${earlier.by_name}, ${timeText(earlier.at)}`;
   const [state, setState] = useState("");
+  // issue 477: the task may be fetched again under the open form, whose values stay as it was opened
+  const [seen] = useState(t.seen);
   const [saver] = useState(() => {
     const send = async (values: Record<string, unknown>, version: number): Promise<SaveResult> => {
       const { data, error, response } = await api.PATCH("/app/tasks/{task_id}/draft", {
         params: { path: { task_id: id } },
-        body: { values, version },
-        keepalive: JSON.stringify(values).length < KEEPALIVE_MAX, // the last save, as the page closes
+        body: { values, version, seen },
+        keepalive: JSON.stringify({ values, seen }).length < KEEPALIVE_MAX, // the last save, as the page closes
       });
       if (!data) {
         if (error?.code === "draft_changed") return { conflict: true };
@@ -54,7 +57,11 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
       queries.setQueryData<TaskDetail>(["app", "task", id], (was) => {
         if (!was) return was;
         const prefill = Object.fromEntries(Object.entries({ ...was.prefill, ...values }).filter(([, v]) => v !== null));
-        return { ...was, prefill, draft: data };
+        // issue 477: a fetch since may have brought a newer `seen`, which these answers weren't given over; `*` is one for
+        // all the fields this user can't see
+        const saved = ([k]: [string, number]) => k === "*" || k in values;
+        const shown = Object.fromEntries([...Object.entries(was.seen).filter((e) => !saved(e)), ...Object.entries(seen).filter(saved)]);
+        return { ...was, prefill, draft: data, seen: shown };
       });
       return { version: data.version };
     };
@@ -80,7 +87,7 @@ export function StepForm({ detail: t, onSubmit, saverRef, onReload, files, ...fo
     // submitting would put these older answers over the ones saved elsewhere
     if (saver.conflicted) return [{ path: "", message: "These answers changed elsewhere. Reload them, then submit." }];
     const failed = () => void saver.pause(false); // still open: what they type next is saved again
-    const errors = await onSubmit(values, extra).catch((e: unknown) => {
+    const errors = await onSubmit(seen, values, extra).catch((e: unknown) => {
       failed();
       throw e;
     });

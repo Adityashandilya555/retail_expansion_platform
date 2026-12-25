@@ -6,6 +6,7 @@ qsr runs two flows no one can withdraw from: `launch` (BD with a clean-up step, 
 
 import argparse
 import asyncio
+import base64
 import copy
 import json
 import uuid
@@ -19,7 +20,7 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
-from zm_api import case_controls, connections, dropped, endings, tasks
+from zm_api import case_controls, connections, dropped, endings, kpis, tasks
 from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.operaton import OperatonClient, OperatonError
@@ -38,6 +39,7 @@ DOMAIN = "closing.test"
 USERS = {"asha": 1, "head": 2}
 WHY = {"reason": "Landlord backed out"}
 TABLES = (
+    "app.case_migrations",  # they name releases
     "app.cases",
     "app.case_counters",
     "app.imports",
@@ -62,7 +64,14 @@ def flow(key: str, stages: list[dict[str, Any]], pattern: str) -> dict[str, Any]
     }
 
 
-def workflow(*, close: bool = False, old: bool = True) -> dict[str, Any]:
+def workflow(
+    *,
+    close: bool = False,
+    old: bool = True,
+    token: bool = False,
+    undoes: bool = False,
+    pays: bool = False,
+) -> dict[str, Any]:
     launch = flow(
         "launch",
         [
@@ -75,6 +84,26 @@ def workflow(*, close: bool = False, old: bool = True) -> dict[str, Any]:
     launch["unique"] = [{"key": "site", "fields": ["site_name"], "counts": ["open"]}]
     if close:
         launch["controls"] = {"close": {"who": [{"department": "bd", "level": 2}]}}
+    if token:  # issue 524: nothing to refund for a token of 0, else its receipt is required
+        [refund] = launch["stages"][0]["cleanup"]
+        refund |= {"form": "refund", "skip_if": {"field": "token", "op": "eq", "value": 0}}
+    if undoes:  # issue 525: the refund undoes the visit, and BD goes on after it
+        bd = launch["stages"][0]
+        bd["cleanup"][0]["undoes"] = "visit"
+        bd["tasks"][0]["outcomes"] = [
+            {"id": "paid", "label": "Paid"},
+            {"id": "no", "label": "Close", "to": "@close"},
+            {"id": "later", "label": "Pay later", "to": "agree"},
+        ]
+        others = [
+            {"id": "off", "label": "Call off", "to": "@close"},
+            {"id": "back", "label": "Send back", "to": "visit"},
+        ]
+        bd["tasks"].append(step("agree") | {"outcomes": [{"id": "ok", "label": "Ok"}, *others]})
+        launch["controls"] = {"withdraw": {"who": [{"initiator": True}]}}
+    if pays:  # the visit says how much was paid: nothing to refund for 0
+        launch["stages"][0]["tasks"][0]["form"] = "pay"
+        launch["stages"][0]["cleanup"][0]["skip_if"] = {"field": "token", "op": "eq", "value": 0}
     waits = {"id": "child", "name": "Child", "start_case": {"flow": "launch", "wait": True}}
     waits["start_case"]["map"] = {"site_name": "site_name"}
     older = flow(
@@ -113,13 +142,30 @@ def workflow(*, close: bool = False, old: bool = True) -> dict[str, Any]:
             "fields": {
                 "site_name": {"type": "text", "label": "Site name", "required": True},
                 "lead": {"type": "user", "label": "Lead", "required": True},
+                "token": {"type": "currency", "label": "Token"},
+                "receipt": {
+                    "type": "document",
+                    "label": "Receipt",
+                    "required": True,
+                    "document": {"accept": ["pdf"], "max_mb": 5},
+                },
             },
             "forms": {
                 "pick": {
                     "sections": [{"key": "s", "title": "Lead", "rows": [[{"field": "lead"}]]}]
                 },
                 "start": {
-                    "sections": [{"key": "s", "title": "Site", "rows": [[{"field": "site_name"}]]}]
+                    "sections": [
+                        {
+                            "key": "s",
+                            "title": "Site",
+                            "rows": [[{"field": "site_name"}], [{"field": "token"}]],
+                        }
+                    ]
+                },
+                "pay": {"sections": [{"key": "s", "title": "Pay", "rows": [[{"field": "token"}]]}]},
+                "refund": {
+                    "sections": [{"key": "s", "title": "Refund", "rows": [[{"field": "receipt"}]]}]
                 },
             },
         }
@@ -152,15 +198,16 @@ class World:
         assert response.status_code == status, response.text
         return response.json()
 
-    def start(self, flow_key: str = "launch", name: str = "") -> str:
-        body = {"flow": flow_key, "values": {"site_name": name or uuid.uuid4().hex}}
+    def start(self, flow_key: str = "launch", name: str = "", **values: Any) -> str:
+        values = {"site_name": name or uuid.uuid4().hex, **values}
+        body = {"flow": flow_key, "values": values}
         return self.call("asha", "POST", "/app/cases", 201, json=body)["code"]
 
     def names(self, code: str) -> list[str]:
         found = self.call("asha", "GET", f"/app/tasks?scope=mine&case={code}")
         return sorted(t["name"] for t in found)
 
-    def submit(self, code: str, name: str) -> None:
+    def submit(self, code: str, name: str, outcome: str | None = None, **values: Any) -> None:
         def task() -> list[str]:
             found = self.call("asha", "GET", f"/app/tasks?scope=mine&case={code}")
             return [t["id"] for t in found if t["name"] == name]
@@ -169,7 +216,8 @@ class World:
         assert found, (code, name)
         key = {"Idempotency-Key": str(uuid.uuid4())}
         path = f"/app/tasks/{found[0]}/submit"
-        self.call("asha", "POST", path, json={"values": {}}, headers=key)
+        body = {"values": values} | ({"outcome": outcome} if outcome else {})
+        self.call("asha", "POST", path, json=body, headers=key)
 
     def detail(self, code: str) -> Any:
         return self.call("asha", "GET", f"/app/cases/{code}")
@@ -262,9 +310,9 @@ def engine_rows(code: str) -> tuple[int, int]:
         return running, op.get("history/process-instance/count", params=params).json()["count"]
 
 
-def in_legal(world: World, name: str = "") -> str:
+def in_legal(world: World, name: str = "", **values: Any) -> str:
     """A site past BD, so its clean-up (Refund) is due when it closes."""
-    code = world.start(name=name)
+    code = world.start(name=name, **values)
     world.submit(code, "Visit")
     assert eventually(lambda: world.names(code) == ["Draw", "Sign"]), world.names(code)
     return code
@@ -306,6 +354,59 @@ def test_a_closed_case_reopens_and_closes_again(world: World) -> None:
     assert world.detail(code)["status"] == "open"
     world.close(code)
     assert world.detail(code)["status"] == "closed"
+
+
+def test_a_kpi_counts_the_cases_rejected_for_a_reason_and_names_them(world: World) -> None:
+    """Issue 458: 2 sites rejected for Legal this month are 2, and the tile's list has them. One
+    reopened and closed by a person isn't rejected for it any more."""
+    doc = workflow()
+    doc["flows"][0]["stages"][0]["tasks"][0]["outcomes"] = [
+        {"id": "ok", "label": "Go on"},
+        {
+            "id": "no",
+            "label": "Reject",
+            "to": "@reject",
+            "reject_reasons": [{"id": "legal", "label": "Legal"}, {"id": "cost", "label": "Cost"}],
+        },
+    ]
+    base = {"flow": "launch", "range": "1m"}
+    doc["kpis"] = [
+        {**base, "key": "for_legal", "label": "For Legal", "type": "rejected", "reason": "legal"},
+        {**base, "key": "dropped", "label": "Rejected", "type": "rejected", "by": "reason"},
+        {**base, "key": "shut", "label": "Closed", "type": "closed", "by": "reason"},
+    ]
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+    world.call("owner", "POST", "/publish", json={})
+
+    def reject(reason: str) -> str:
+        code = world.start()
+        [task] = eventually(lambda: world.call("asha", "GET", f"/app/tasks?scope=mine&case={code}"))
+        body = {"values": {}, "outcome": "no", "comment": "No", "reason": reason}
+        key = {"Idempotency-Key": str(uuid.uuid4())}
+        world.call("asha", "POST", f"/app/tasks/{task['id']}/submit", json=body, headers=key)
+        assert eventually(lambda: world.detail(code)["status"] == "rejected")
+        return code
+
+    def figures() -> dict[str, Any]:
+        kpis._CACHE.clear()
+        return {k["key"]: k for k in world.call("asha", "GET", "/app/kpis?cases=true")}
+
+    first, second, third = reject("legal"), reject("legal"), reject("cost")
+    found = figures()
+    assert (found["for_legal"]["value"], found["for_legal"]["cases"]) == (2, [first, second])
+    assert [(g["label"], g["value"]) for g in found["dropped"]["groups"]] == [
+        ("Legal", 2),
+        ("Cost", 1),
+    ]
+    assert found["dropped"]["cases"] == [first, second, third] and found["shut"]["value"] == 0
+
+    body = {"action": "reopen", "stage": "bd", "reason": "The landlord agreed"}
+    world.call("owner", "POST", f"/cases/{first}/repair", json=body)
+    assert eventually(lambda: world.names(first)) == ["Visit"]
+    world.close(first)
+    found = figures()
+    assert found["for_legal"]["cases"] == [second]
+    assert [(g["label"], g["value"]) for g in found["shut"]["groups"]] == [("No reason", 1)]
 
 
 def test_a_close_runs_the_finished_stages_cleanup_then_ends(world: World) -> None:
@@ -362,6 +463,325 @@ def test_a_close_can_skip_the_cleanup(world: World, started: bool) -> None:
     assert detail["status"] == "closed"
     said = [e["reason"] for e in detail["events"] if e["kind"] == "closed"]
     assert said[-1].startswith(endings.SKIPPED)  # its activity says no refund was made
+
+
+def test_a_cleanup_step_is_skipped_by_its_rule_and_needs_its_document(world: World) -> None:
+    """Issue 524: no token, no refund step; with one, no submit without the receipt."""
+    world.draft(token=True)
+    world.call("owner", "POST", "/publish", json={})
+    free = in_legal(world, token=0)
+    world.close(free)
+    assert eventually(lambda: world.detail(free)["status"] == "closed")
+    assert world.names(free) == [] and engine_rows(free)[0] == 0
+    [run] = [e for e in world.detail(free)["events"] if e["kind"] == "cleanup_done"]
+    assert run["stage"] == "bd"
+
+    paid = in_legal(world, token=50000)
+    assert world.close(paid)["status"] == "closing"
+    assert eventually(lambda: world.names(paid)) == ["Refund"]
+    [task] = world.call("asha", "GET", f"/app/tasks?scope=mine&case={paid}")
+    key = {"Idempotency-Key": str(uuid.uuid4())}
+    path = f"/app/tasks/{task['id']}/submit"
+    refused = world.call("asha", "POST", path, 422, json={"values": {}}, headers=key)
+    assert "receipt" in json.dumps(refused)
+    assert world.names(paid) == ["Refund"] and world.detail(paid)["status"] == "closing"
+
+
+@pytest.fixture
+def undoing(world: World) -> World:
+    """Issue 525: BD is Visit (its refund undoes it), then Agree."""
+    world.draft(undoes=True)
+    world.call("owner", "POST", "/publish", json={})
+    return world
+
+
+def visited(world: World, outcome: str = "paid") -> str:
+    """A site whose deposit is paid, its stage still open at Agree."""
+    code = world.start()
+    world.submit(code, "Visit", outcome)
+    return code
+
+
+def refunded(world: World, code: str, status: str) -> None:
+    """The refund is the one step left of the case, and ends it."""
+    assert eventually(lambda: world.names(code) == ["Refund"]), world.names(code)
+    assert world.detail(code)["status"] in ("closing", "rejecting")
+    world.submit(code, "Refund")
+    assert eventually(lambda: engine_rows(code)[0] == 0)
+    assert world.detail(code)["status"] == status
+
+
+def cleaned(world: World, code: str) -> list[str]:
+    """The stages the case's history says were cleaned up."""
+    return [e["stage"] for e in world.detail(code)["events"] if e["kind"] == "cleanup_done"]
+
+
+@pytest.mark.parametrize("how", ["withdraw", "a button", "an owner"])
+def test_a_done_step_is_undone_though_its_stage_is_still_open(undoing: World, how: str) -> None:
+    code = visited(undoing)
+    assert eventually(lambda: undoing.names(code)) == ["Agree"]
+    if how == "withdraw":
+        undoing.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
+    elif how == "a button":
+        undoing.submit(code, "Agree", "off")
+    else:
+        found = undoing.call("owner", "GET", f"/cases/{code}/close/preview")
+        assert (found["tasks"], found["cleanup"]) == (["Agree"], ["Bd"])
+        assert undoing.close(code)["status"] == "closing"
+    refunded(undoing, code, "withdrawn" if how == "withdraw" else "closed")
+    assert cleaned(undoing, code) == ["bd"]
+
+
+@pytest.mark.parametrize(("asked", "paid"), [(0, 500), (500, 0)])
+def test_a_cleanup_reads_what_the_step_it_undoes_said(world: World, asked: int, paid: int) -> None:
+    """Greptile on #637: the visit's stage is still open, so the case had only the start's token."""
+    world.draft(undoes=True, pays=True)
+    world.call("owner", "POST", "/publish", json={})
+    code = world.start(token=asked)
+    world.submit(code, "Visit", "paid", token=paid)
+    assert eventually(lambda: world.names(code)) == ["Agree"]
+    world.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
+    if paid:
+        refunded(world, code, "withdrawn")
+    assert eventually(lambda: engine_rows(code)[0] == 0), world.names(code)
+    assert world.detail(code)["status"] == "withdrawn"
+
+
+def test_a_step_that_wasnt_done_is_not_undone(undoing: World) -> None:
+    held = undoing.start()
+    assert eventually(lambda: undoing.names(held)) == ["Visit"]
+    assert undoing.call("owner", "GET", f"/cases/{held}/close/preview")["cleanup"] == []
+    assert undoing.close(held)["status"] == "closed"
+    left = undoing.start()
+    assert eventually(lambda: undoing.names(left)) == ["Visit"]
+    undoing.call("asha", "POST", f"/app/cases/{left}/withdraw", json=WHY)
+    refused = visited(undoing, "no")  # its own button that closes the case is not its way on
+    for code in (left, refused):
+        assert eventually(lambda c=code: engine_rows(c)[0] == 0)
+        assert undoing.names(code) == []
+        assert cleaned(undoing, code) == []
+
+
+def test_a_case_that_runs_to_its_end_undoes_nothing(undoing: World) -> None:
+    code = visited(undoing)
+    undoing.submit(code, "Agree", "ok")
+    undoing.submit(code, "Sign")
+    undoing.submit(code, "Draw")
+    assert eventually(lambda: undoing.detail(code)["status"] == "completed")
+    assert engine_rows(code)[0] == 0 and undoing.names(code) == []
+
+
+def test_a_done_step_is_undone_once_after_its_stage_ended_and_ran_again(undoing: World) -> None:
+    code = visited(undoing)
+    undoing.submit(code, "Agree", "ok")
+    assert eventually(lambda: undoing.names(code) == ["Draw", "Sign"]), undoing.names(code)
+    body = {"action": "move", "stage": "bd", "reason": "Visit it again"}
+    undoing.call("owner", "POST", f"/cases/{code}/repair", json=body)
+    undoing.submit(code, "Visit", "paid")
+    assert undoing.close(code)["status"] == "closing"
+    refunded(undoing, code, "closed")
+
+    body = {"action": "reopen", "stage": "bd", "reason": "He is back"}
+    undoing.call("owner", "POST", f"/cases/{code}/repair", json=body)
+    assert eventually(lambda: undoing.names(code)) == ["Visit"]
+    # it was refunded: there is nothing to undo until it is paid again
+    assert undoing.call("owner", "GET", f"/cases/{code}/close/preview")["cleanup"] == []
+    undoing.submit(code, "Visit", "paid")
+    assert eventually(lambda: undoing.names(code)) == ["Agree"]
+    undoing.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
+    refunded(undoing, code, "withdrawn")
+
+
+@pytest.mark.parametrize("how", ["withdrawn", "closed"])
+def test_a_case_of_another_flow_is_undone_from_the_stage_it_moved_to(
+    undoing: World, how: str
+) -> None:
+    code = undoing.start("old")
+    undoing.draft(old=False, undoes=True)
+    where = {"action": "move", "to_flow": "launch", **WHY}
+    assert act(undoing, **where, to_stage="legal")["done"] == [code]
+    assert eventually(lambda: "Sign" in undoing.names(code)), undoing.names(code)
+    if how == "withdrawn":
+        undoing.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
+    else:
+        assert undoing.close(code)["status"] == "closing"
+    refunded(undoing, code, how)
+    assert cleaned(undoing, code) == ["bd"]  # its history says so, though BD never ran here
+    if how == "withdrawn":  # it can't be reopened
+        return
+    path = f"/cases/{code}/repair/preview?action=reopen&stage=legal"
+    plan = undoing.call("owner", "GET", path)
+    assert any("Bd's cleanup ran" in n for n in plan["notes"]), plan
+
+
+def go_live(world: World, name: str, undoes: bool, side: bool = False) -> None:
+    doc = workflow(undoes=True)
+    launch = doc["flows"][0]
+    launch["name"] = name
+    if not undoes:
+        del launch["stages"][0]["cleanup"][0]["undoes"]
+    if side:  # issue 507: the visit runs beside the stage, in the case's main process
+        visit, agree = launch["stages"][0]["tasks"]
+        visit["holds_stage"] = False
+        del visit["outcomes"]
+        agree["outcomes"] = [o for o in agree["outcomes"] if o.get("to") != "visit"]
+    vault_sql("qsr", "update app.drafts set workflow = %s::jsonb", json.dumps(doc))
+    world.call("owner", "POST", "/publish", json={})
+
+
+def move_up(world: World, code: str) -> None:
+    """Moves the case to the release that is live."""
+    [[old]] = vault_sql("qsr", "select release_version from app.cases where code = %s", code)
+    world.call("owner", "POST", "/migration", 201, json={"from_version": old, "codes": [code]})
+
+    def moved() -> bool:
+        world.call("owner", "GET", "/migration/moves")
+        now = vault_sql("qsr", "select release_version from app.cases where code = %s", code)
+        return bool(now[0][0] > old)
+
+    assert eventually(moved, wait=60)
+
+
+@pytest.mark.parametrize("ended", [False, True])
+@pytest.mark.parametrize("before", [False, True])
+def test_a_done_step_is_undone_once_after_a_move_to_a_release_that_undoes_it(
+    world: World, before: bool, ended: bool
+) -> None:
+    """`before`: the old release undoes it too, else its cleanup waits for the stage to end."""
+
+    go_live(world, "One", before)
+    code = visited(world)
+    if ended:
+        world.submit(code, "Agree", "ok")
+    now = ["Draw", "Sign"] if ended else ["Agree"]
+    assert eventually(lambda: world.names(code) == now), world.names(code)
+    go_live(world, "Two", True)
+    move_up(world, code)
+    world.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
+    refunded(world, code, "withdrawn")
+
+
+@pytest.mark.parametrize("moves", [False, True])
+@pytest.mark.parametrize("done", [False, True])
+def test_a_side_step_is_undone_once_it_is_done(world: World, moves: bool, done: bool) -> None:
+    go_live(world, "One", not moves, side=True)
+    code = world.start()
+    assert eventually(lambda: len(world.names(code)) == 2), world.names(code)
+    if done:
+        world.submit(code, "Visit")
+        assert eventually(lambda: world.names(code) == ["Agree"]), world.names(code)
+    if moves:
+        go_live(world, "Two", True, side=True)
+        move_up(world, code)
+    world.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
+    if done:
+        refunded(world, code, "withdrawn")
+    assert eventually(lambda: engine_rows(code)[0] == 0), world.names(code)
+    assert cleaned(world, code) == (["bd"] if done else [])
+
+
+def test_a_step_that_jumped_elsewhere_is_not_undone_after_a_move(world: World) -> None:
+    """Its button led past its normal way on, where the mark sits: nothing was paid."""
+    go_live(world, "One", False)
+    code = visited(world, "later")
+    assert eventually(lambda: world.names(code)) == ["Agree"]
+    go_live(world, "Two", True)
+    move_up(world, code)
+    world.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
+    assert eventually(lambda: engine_rows(code)[0] == 0)
+    assert world.detail(code)["status"] == "withdrawn"
+    assert cleaned(world, code) == []
+
+
+@pytest.mark.parametrize("then", ["later", None])
+def test_a_step_done_once_is_undone_though_it_was_sent_back(world: World, then: str | None) -> None:
+    """Paid, sent back, and then left by a button that leads elsewhere (`then`), or open still when
+    the case moves: it was paid, so it is refunded, once."""
+    go_live(world, "One", False)
+    code = visited(world)
+    world.submit(code, "Agree", "back")
+    assert eventually(lambda: world.names(code)) == ["Visit"]
+    if then:
+        world.submit(code, "Visit", then)
+        assert eventually(lambda: world.names(code)) == ["Agree"]
+    go_live(world, "Two", True)
+    move_up(world, code)
+    world.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
+    refunded(world, code, "withdrawn")
+    assert cleaned(world, code) == ["bd"]
+
+
+def import_in_legal(world: World) -> str:
+    """A site that comes in from a sheet in Legal: BD is done, but never ran here."""
+    admin = "update app.users set is_client_admin = %s where id = %s"
+    vault_sql("qsr", admin, True, str(world.users["head"]))
+    try:
+        sheet = base64.b64encode(b"Site ID,Site,Status\nS-1,Mall,Legal\n").decode()
+        body = {"kind": "cases", "target": "launch", "file_name": "s.csv", "content": sheet}
+        found = world.call("head", "POST", "/app/admin/imports", 201, json=body)
+        path = f"/app/admin/imports/{found['id']}"
+        mapping = {
+            "columns": {"Site": "site_name"},
+            "id_column": "Site ID",
+            "status_column": "Status",
+            "statuses": {"Legal": {"stages": ["legal"]}},
+        }
+        world.call("head", "POST", f"{path}/dry-run", json=mapping)
+        assert eventually(lambda: world.call("head", "POST", f"{path}/run")["done"])
+    finally:
+        vault_sql("qsr", admin, False, str(world.users["head"]))
+    [[code]] = vault_sql("qsr", "select code from app.cases where import_id is not null")
+    return str(code)
+
+
+@pytest.mark.parametrize("came", ["imported", "from another flow"])
+@pytest.mark.parametrize("again", [None, "open", "later"])
+def test_a_stage_done_before_the_case_came_in_is_undone_once_after_a_move(
+    world: World, came: str, again: str | None
+) -> None:
+    """BD never ran in this case's process: only its mark says it was done. `again`: a repair ran
+    it here since, and it is open as the case moves, or was left by a button that leads elsewhere;
+    what was done before the case came in stays done."""
+    go_live(world, "One", False)
+    if came == "imported":
+        code = import_in_legal(world)
+    else:
+        code = world.start("old")
+        world.draft(old=False, undoes=True)
+        where = {"action": "move", "to_flow": "launch", "to_stage": "legal", **WHY}
+        assert act(world, **where)["done"] == [code]
+    assert eventually(lambda: "Sign" in world.names(code)), world.names(code)
+    if again:
+        body = {"action": "move", "stage": "bd", "reason": "Visit it again"}
+        world.call("owner", "POST", f"/cases/{code}/repair", json=body)
+        assert eventually(lambda: "Visit" in world.names(code)), world.names(code)
+    if again == "later":
+        world.submit(code, "Visit", "later")
+        assert eventually(lambda: "Agree" in world.names(code)), world.names(code)
+    go_live(world, "Two", True)
+    move_up(world, code)
+    assert world.call("owner", "GET", f"/cases/{code}/close/preview")["cleanup"] == ["Bd"]
+    assert world.close(code)["status"] == "closing"
+    refunded(world, code, "closed")
+    assert cleaned(world, code) == ["bd"]
+
+
+def test_a_case_reopened_after_its_refund_is_not_refunded_again_by_a_move(world: World) -> None:
+    """Its new run starts with the closed run's marks, BD's too, whose work the close undid."""
+    go_live(world, "One", False)
+    code = visited(world)
+    world.submit(code, "Agree", "ok")
+    assert eventually(lambda: world.names(code) == ["Draw", "Sign"]), world.names(code)
+    assert world.close(code)["status"] == "closing"
+    refunded(world, code, "closed")
+    body = {"action": "reopen", "stage": "legal", "reason": "He is back"}
+    world.call("owner", "POST", f"/cases/{code}/repair", json=body)
+    assert eventually(lambda: "Sign" in world.names(code)), world.names(code)
+    go_live(world, "Two", True)
+    move_up(world, code)
+    assert world.call("owner", "GET", f"/cases/{code}/close/preview")["cleanup"] == []
+    assert world.close(code)["status"] == "closed"
+    assert world.names(code) == [] and engine_rows(code)[0] == 0
 
 
 async def hold_case(world: World, code: str) -> None:

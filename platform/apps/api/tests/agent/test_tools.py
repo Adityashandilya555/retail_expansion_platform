@@ -541,6 +541,16 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ["next_level", {"department": "legal", "level": 2}],
     ),
     (
+        "set_flow_policy",  # issue 506: and that it hands the step to them
+        {
+            "flow": "store_launch",
+            "escalate_to": [{"department": "legal", "level": 2}],
+            "escalate_action": "reassign",
+        },
+        lambda d: d["flows"][0]["escalate_action"],
+        "reassign",
+    ),
+    (
         "set_delegable",
         {"flow": "store_launch", "task": "bd_upload_loi", "delegable": False},
         lambda d: task(d, "bd_upload_loi")["delegable"],
@@ -844,6 +854,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "formula": "",
             "help": "",
             "unit": "",
+            "on_conflict": "refuse",
         },
         lambda d: d["fields"]["gst_no"],
         {"type": "text", "label": "GST no", "required": False},
@@ -866,6 +877,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "formula": "",
             "help": "",
             "unit": "",
+            "on_conflict": "refuse",
         },
         lambda d: d["fields"]["site_name"],
         {"type": "text", "label": "Site name (as on the lease)", "required": False},
@@ -1370,6 +1382,11 @@ KPI = {
     "stat": "mean",
     "visible_to": ["management"],
     "scope": None,
+    "field": None,
+    "by": None,
+    "where": None,
+    "reason": None,
+    "range": None,
 }
 ARGS |= {  # S3-41: test_kpi_tools_add_update_and_remove runs them
     "add_kpi": sent("add_kpi", KPI),
@@ -1938,6 +1955,7 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
         "formula": "",
         "help": "",
         "unit": "",
+        "on_conflict": "refuse",
     }
     section = ARGS["arrange_form"]["sections"][0]
     rows = [*section["rows"], [{"field": "shop_address", "span": 12}]]
@@ -2894,8 +2912,8 @@ def test_a_level_is_found_in_a_stages_a_decisions_and_an_approval_steps_rule(
     uses = tools._department_uses(held.doc, "legal", 2)
     want = {
         "approval chain of nso_comms",
-        "a rule, notice or cleanup step of stage 'design'",
-        "a rule, notice or cleanup step of stage 'nso'",
+        "a rule or notice of stage 'design'",
+        "a rule or notice of stage 'nso'",
     }
     assert want <= set(uses)
     swap = {"department": "legal", "mapping": [{"from_n": 1, "to_n": 2}, {"from_n": 2, "to_n": 1}]}
@@ -3369,6 +3387,13 @@ def test_a_block_that_draws_a_fields_section_shows_its_label_but_names_no_field(
     assert said() == ""
     del block["props"]
     assert tools._field_uses(held.doc, "address") == []
+    # issue 476: a field a step fills shows there too, unless the block keeps to other sections
+    rent = tools.FieldChanges.model_construct(key="monthly_rent", label="Rent a month")
+    assert tools.explain_field(held.doc, rent) == shows
+    block["props"] = {"sections": ["_steps"]}
+    assert (tools.explain_field(held.doc, rent), said()) == (shows, "")
+    block["props"] = {"sections": [home]}
+    assert tools.explain_field(held.doc, rent) == ""
 
 
 def test_a_block_with_a_wrong_name_is_refused_with_the_nearest(held: SimpleNamespace) -> None:
@@ -3657,6 +3682,22 @@ def test_set_flow_policy_sets_and_clears_keys(held: SimpleNamespace) -> None:
     assert first["summary"] == "Set flow store_launch's policy: correct_by, reassign, repair_by"
     assert flow()["reassign"]["by"] == [lead, cfo] and flow()["repair_by"] == [lead]
     assert flow()["correct_by"] == [cfo]
+    # issue 476: only the fields of a form, and a name no form of the flow has is refused
+    scoped = {**lead, "only": {"forms": ["legal_licensing"]}}
+    only = call(
+        held,
+        "set_flow_policy",
+        sent("set_flow_policy", {"flow": "store_launch", "correct_by": [scoped]}),
+    )
+    assert only["ok"], only
+    assert flow()["correct_by"] == [scoped]
+    wrong = {"role": "cfo", "only": {"fields": ["no_such"]}}
+    refused = call(
+        held,
+        "set_flow_policy",
+        sent("set_flow_policy", {"flow": "store_launch", "correct_by": [wrong]}),
+    )
+    assert refused["ok"] is False and "no_such" in str(refused), refused
     # a key not given stays; a key given as null goes
     second = call(
         held, "set_flow_policy", sent("set_flow_policy", {"flow": "store_launch", "reassign": None})
@@ -3999,6 +4040,7 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
         "formula": "",
         "help": "Attach the landlord's NOC **on letterhead**.",
         "unit": "",
+        "on_conflict": "refuse",
         "validate": None,
         "visible_if": None,
         "required_if": None,
@@ -4020,7 +4062,14 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
 
 def picking(pick_from: Any) -> Doc:
     """`add_field` arguments of a person field."""
-    empty = {"template_rows": [], "seed_from": "", "formula": "", "help": "", "unit": ""}
+    empty = {
+        "template_rows": [],
+        "seed_from": "",
+        "formula": "",
+        "help": "",
+        "unit": "",
+        "on_conflict": "refuse",
+    }
     rules = dict.fromkeys(("validate", "visible_if", "required_if", "lookup", "options_from"))
     named = {"key": "lead", "type": "user", "label": "Lead", "required": False, "options": []}
     return {**named, **empty, **rules, "pick_from": pick_from}
@@ -4102,6 +4151,7 @@ def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> N
         "formula": "",
         "help": "",
         "unit": "",
+        "on_conflict": "refuse",
         "validate": {"pattern": "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "15"},
         "visible_if": None,
         "required_if": None,
@@ -4259,6 +4309,9 @@ def test_the_kpi_scope_is_the_clients_and_a_kpi_can_pin_its_own(held: SimpleName
         ({"to": "nowhere"}, "unknown stage 'nowhere'"),
         ({"flow": "nope"}, "unknown flow 'nope'"),
         ({"visible_to": ["ghosts"]}, "unknown department 'ghosts'"),
+        ({"type": "sum", "from": None}, "A sum KPI needs 'field'"),
+        ({"field": "monthly_rent"}, "A duration KPI takes no 'field'"),
+        ({"type": "sum", "from": None, "field": "store_model"}, "is not a number filled"),
     ],
 )
 def test_a_kpi_that_cant_be_computed_is_refused(
@@ -4268,6 +4321,38 @@ def test_a_kpi_that_cant_be_computed_is_refused(
     assert result["ok"] is False
     assert said in json.dumps(result), result
     assert "legal_days" not in [k["key"] for k in held.doc["kpis"]]
+
+
+def test_a_kpi_adds_up_a_field_which_then_cant_be_removed(held: SimpleNamespace) -> None:
+    """Issue 457."""
+    amount = {"type": "sum", "from": None, "to": None, "stat": "median"}
+    amount |= {"field": "monthly_rent", "by": {"field": "store_model"}}
+    result = call(held, "add_kpi", sent("add_kpi", {**KPI, **amount}))
+    assert result["ok"] is True, result
+    kpi = next(k for k in held.doc["kpis"] if k["key"] == "legal_days")
+    assert (kpi["field"], kpi["by"]) == ("monthly_rent", {"field": "store_model"})
+    for key in ("monthly_rent", "store_model"):
+        gone = call(held, "remove_field", sent("remove_field", {"key": key}))
+        assert gone["ok"] is False and "KPI legal_days" in json.dumps(gone), gone
+
+
+def test_a_kpi_counts_the_cases_rejected_for_a_reason(held: SimpleNamespace) -> None:
+    """Issue 458: "Rejected for Legal this month"; the reason and the option must exist."""
+    task(held.doc, "fc_send")["approval"] = {
+        "chain": [{"approver": {"department": "legal", "level": 1}}],
+        "reject_reasons": [{"id": "legal", "label": "Legal"}],
+    }
+    kiosks = {"field": "store_model", "value": "kiosk"}
+    wanted = {**KPI, "type": "rejected", "from": None, "to": None, "stat": "median"}
+    wanted |= {"range": "1m", "where": kiosks}
+    refused_ = call(held, "add_kpi", sent("add_kpi", {**wanted, "reason": "cost"}))
+    assert refused_["ok"] is False and "not a reason a rejection gives" in json.dumps(refused_)
+    result = call(held, "add_kpi", sent("add_kpi", {**wanted, "reason": "legal", "by": "status"}))
+    assert result["ok"] is False and "no flow here has business statuses" in json.dumps(result)
+    result = call(held, "add_kpi", sent("add_kpi", {**wanted, "reason": "legal"}))
+    assert result["ok"] is True, result
+    kpi = next(k for k in held.doc["kpis"] if k["key"] == "legal_days")
+    assert (kpi["reason"], kpi["range"], kpi["where"]) == ("legal", "1m", kiosks)
 
 
 def test_remove_kpi_is_refused_while_a_tile_shows_it(held: SimpleNamespace) -> None:
@@ -5146,6 +5231,91 @@ def test_event_tools_and_a_wait_for_an_event(held: SimpleNamespace) -> None:
     assert both["ok"] is False and "exactly one" in str(both)
 
 
+def test_the_task_tools_find_a_cleanup_step(held: SimpleNamespace) -> None:
+    """Issue 524: documents, a deadline, buttons, an approval and a condition go on a clean-up step
+    by its id, and stay when `set_cleanup` sets the steps again."""
+
+    def ok(tool: str, args: Doc) -> Doc:
+        result = call(held, tool, sent(tool, args))
+        assert result["ok"], (tool, result)
+        return result
+
+    def cleanup() -> list[Doc]:
+        return stage(held.doc, "bd_loi")["cleanup"]
+
+    at = {"flow": "store_launch", "stage": "bd_loi"}
+    ok("set_cleanup", {**at, "steps": [REFUND_STEP]})
+    me = {"task_id": "refund_deposit"}
+    slot = {**SLOT, "required": True, "key": "refund_receipt", "label": "Refund receipt"}
+    ok("add_document_slot", {**me, **slot})
+    ok("set_sla", {**me, "on": "task", "sla": {"due": "P7D"}})
+    ok("set_skip_if", {**me, "condition": BIG})
+    chain = [{"department": "management", "level": 1, "mode": "one", "of": 1, "k": 1}]
+    approval = {"send_back_to": [], "reject_reasons": [], "on_reject": "reject_case"}
+    rejects = {**me, "chain": chain, **approval, "allow_reject": True}
+    no = call(held, "set_approval_chain", sent("set_approval_chain", rejects))
+    assert no["ok"] is False and "allow_reject: false" in str(no)
+    ok("set_approval_chain", {**rejects, "allow_reject": False})
+    assert call(held, "get_task", me)["data"]["form"] == "refund_deposit"
+    assert "'cleanup': [{'id': 'refund_deposit'" in str(call(held, "get_overview", {})["data"])
+    [step] = cleanup()
+    assert (step["form"], step["sla"]["due"], step["skip_if"]) == ("refund_deposit", "P7D", BIG)
+    assert step["approval"]["chain"][0]["approver"]["level"] == 1
+
+    # nor is what the tool can't say lost: the fallback of the same field's person (issue 488)
+    held.doc["fields"]["site_owner"] = {"type": "user", "label": "Site owner"}
+    named = {"from_field": "site_owner"}
+    step["performer"] = named | {"fallback": {"department": "management", "level": 1}}
+    now = {**REFUND_STEP, "form": "refund_deposit", "performer": named}
+    patch = tools.set_cleanup(held.doc, tools.CleanupIn(**at, steps=[now], draft_sha256=READ))
+    assert patch[0]["value"] == [step]
+    step["performer"] = MANAGER
+
+    ledger = {**REFUND_STEP, "id": "close_ledger", "name": "Close the ledger"}
+    ok("set_cleanup", {**at, "steps": [{**REFUND_STEP, "form": "refund_deposit"}, ledger]})
+    assert cleanup()[0] == step and cleanup()[1]["id"] == "close_ledger"
+    buttons = [
+        {"id": "ok", "label": "Closed", "to": None, "comment_required": False},
+        {"id": "again", "label": "Not yet", "to": "refund_deposit", "comment_required": True},
+    ]
+    ok("set_outcomes", {"task_id": "close_ledger", "outcomes": buttons})
+    out = {**buttons[1], "to": "@close"}
+    ends = {"task_id": "close_ledger", "outcomes": [buttons[0], out]}
+    no = call(held, "set_outcomes", sent("set_outcomes", ends))
+    assert no["ok"] is False and "can't close the case" in str(no)
+    uses = tools._department_uses(held.doc, "management")
+    assert "task refund_deposit (performer)" in uses  # it names the step now, not only its stage
+
+    # issue 525: what a step undoes is `set_cleanup`'s to say, and to take back
+    done = stage(held.doc, "bd_loi")["tasks"][0]["id"]
+    now = {**REFUND_STEP, "form": "refund_deposit"}
+    ok("set_cleanup", {**at, "steps": [{**now, "undoes": done}, ledger]})
+    assert cleanup()[0] == {**step, "undoes": done}
+    no = call(held, "set_cleanup", sent("set_cleanup", {**at, "steps": [{**now, "undoes": "x"}]}))
+    assert no["ok"] is False and "has no step 'x'" in str(no)
+    ok("set_cleanup", {**at, "steps": [now, ledger]})
+    assert cleanup()[0] == step
+
+    # `form: null` takes the form off, and only that
+    bare = tools.CleanupIn(**at, steps=[REFUND_STEP, ledger], draft_sha256=READ)
+    assert REFUND_STEP["form"] is None
+    [cleaned, _] = tools.set_cleanup(held.doc, bare)[0]["value"]
+    assert cleaned == {k: v for k, v in step.items() if k != "form"}
+
+    # moved among a stage's own steps, it would run in every case
+    before = copy.deepcopy(held.doc)
+    for into in (None, {"block": "any", "lane": 0, "branch": None, "otherwise": False}):
+        move = {"task_id": "close_ledger", "flow": "store_launch", "stage": "bd_loi"}
+        no = call(held, "move_task", sent("move_task", {**move, "before": None, "into": into}))
+        assert no["ok"] is False and "set_cleanup" in str(no)
+    assert held.doc == before
+
+    ok("remove_task", {"task_id": "close_ledger"})
+    assert [t["id"] for t in cleanup()] == ["refund_deposit"]
+    ok("remove_task", me)  # the last one: the stage has no clean-up left
+    assert "cleanup" not in stage(held.doc, "bd_loi")
+
+
 def test_set_cleanup_with_no_steps_removes_it() -> None:
     """Issue 247: empty steps drop the stage's cleanup; none there, nothing to do."""
     doc = matrix_retail()
@@ -5387,7 +5557,10 @@ def test_update_field_sets_and_clears_a_unit(held: SimpleNamespace) -> None:
     args = {**ARGS["update_field"], "key": "carpet_area", "label": "Carpet area"}
     result = call(held, "update_field", {**args, "unit": "sq_ft"})
     assert result["ok"], result
-    assert result["summary"] == "Updated field: carpet_area (unit: sq ft)"
+    assert result["summary"] == (
+        "Updated field: carpet_area (unit: sq ft)"
+        " (its new label shows in: case_fields block on page 'site')"
+    )
     assert held.doc["fields"]["carpet_area"]["unit"] == "sq_ft"
     assert call(held, "update_field", {**args, "unit": ""})["summary"] == (
         "Updated field: carpet_area"

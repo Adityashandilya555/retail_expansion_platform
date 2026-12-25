@@ -280,6 +280,38 @@ def test_repair_by_names_levels_or_roles_of_the_org(minimal: dict[str, Any]) -> 
     assert validate(_with_role(minimal)) == []
 
 
+def test_correct_by_names_who_may_correct_which_fields(minimal: dict[str, Any]) -> None:
+    """Issue 476: each entry reaches every field, or `only` those of a field, a form or a
+    department that a form of the flow holds; a name that reaches none is an error."""
+    flow = _with_role(minimal)["flows"][0]
+    minimal["org"]["departments"].append(
+        {"key": "legal", "name": "Legal", "levels": [{"n": 1, "name": "Legal"}]}
+    )
+    minimal["fields"]["unused"] = {"type": "text", "label": "Unused"}
+    flow["correct_by"] = [
+        {"role": "cfo"},
+        {"role": "cfo", "only": {"fields": ["monthly_rent"], "forms": ["site_start"]}},
+        {"department": "bd", "level": 1, "only": {"departments": ["bd"]}},
+    ]
+    assert validate(minimal) == []
+    flow["correct_by"] = [
+        {"role": "nobody"},
+        {"department": "nope", "level": 1},
+        {"role": "cfo", "only": {}},
+        {"role": "cfo", "only": {"fields": ["monthly_rent", "unused"], "forms": ["nope"]}},
+        {"role": "cfo", "only": {"departments": ["legal"]}},
+    ]
+    at = "flows[0].correct_by"
+    assert {e.path for e in validate(minimal)} == {
+        f"{at}[0]",
+        f"{at}[1].department",
+        f"{at}[2].only",
+        f"{at}[3].only.fields[1]",
+        f"{at}[3].only.forms[0]",
+        f"{at}[4].only.departments[0]",
+    }
+
+
 def test_the_step_policy_names_who_may_act_and_where(minimal: dict[str, Any]) -> None:
     """Issue 501: levels and roles that exist and may act, rules over fields, and exceptions for
     a stage or a step of the flow, each once."""
@@ -669,6 +701,14 @@ def test_next_level_past_the_top_is_an_error(minimal: dict[str, Any]) -> None:
     assert len(validate(minimal)) == 1
 
 
+def test_what_escalating_by_hand_does_needs_someone_to_escalate_to(minimal: dict[str, Any]) -> None:
+    """Issue 506: alone, the setting would do nothing, without a word."""
+    minimal["flows"][0]["escalate_action"] = "reassign"
+    assert [e.path for e in validate(minimal)] == ["flows[0].escalate_action"]
+    minimal["flows"][0]["escalate_to"] = ["next_level"]
+    assert validate(minimal) == []
+
+
 def test_escalation_targets_and_due_field_must_exist(minimal: dict[str, Any]) -> None:
     _levelled(minimal)
     t = _task(minimal)
@@ -944,6 +984,105 @@ def test_kpi_flow_stages_and_audience_are_checked(two_flows: dict[str, Any]) -> 
         "kpis[3].visible_to[0]": "unknown department 'ghosts'",
         "kpis[4].to": "a stage_duration KPI takes no 'to'",
     }
+
+
+def test_a_sum_or_an_average_reads_a_number_its_flow_fills(two_flows: dict[str, Any]) -> None:
+    """Issue 457."""
+    flow = two_flows["flows"][0]
+    form = two_flows["forms"][flow["start"]["form"]]
+    kinds = {"token": "currency", "margin": "percent", "city": "select", "spare": "number"}
+    for key, kind in kinds.items():
+        two_flows["fields"][key] = {"type": kind, "label": key.title()}
+        if key != "spare":
+            form["sections"][0]["rows"].append([{"field": key}])
+    two_flows["fields"]["city"]["options"] = [{"id": "pune", "label": "Pune"}]
+    base = {"label": "L", "type": "sum", "field": "token", "flow": flow["key"]}
+    stage = flow["stages"][0]["key"]
+    two_flows["kpis"] = [
+        {"key": "ok", **base, "by": {"field": "city"}, "per": "month"},
+        {"key": "ok2", **base, "type": "average", "field": "margin", "to": stage},
+        {"key": "ok3", **base, "by": "department"},
+        {"key": "a", **base, "field": None},
+        {"key": "b", **base, "field": "spare"},
+        {"key": "c", **base, "field": "margin"},
+        {"key": "d", **base, "by": {"field": "token"}},
+        {"key": "e", **base, "by": "status"},
+        {"key": "f", **base, "from": stage},
+        {"key": "g", "label": "L", "type": "open", "field": "token", "by": "department"},
+        {"key": "h", "label": "L", "type": "stage_duration", "by": "department"},
+    ]
+    found = {e.path: e.message for e in validate(two_flows)}
+    of = f"in '{flow['key']}'"
+    assert found == {
+        "kpis[3]": "a sum KPI needs a 'field'",
+        "kpis[4].field": f"'spare' is not a number filled {of}",
+        "kpis[5].field": "'margin' is a percent: average it, a sum means nothing",
+        "kpis[6].by.field": f"'token' is not a select field filled {of}",
+        "kpis[7].by": "no flow here has business statuses (`statuses`)",
+        "kpis[8].from": "a sum KPI takes no 'from'",
+        "kpis[9].field": "a open KPI takes no 'field'",
+        "kpis[10].by": "a stage_duration KPI takes no 'by'",
+    }
+
+
+def test_a_count_names_a_reason_and_a_value_its_flow_has(two_flows: dict[str, Any]) -> None:
+    """Issue 458."""
+    flow = two_flows["flows"][0]
+    two_flows["fields"]["city"] = {
+        "type": "select",
+        "label": "City",
+        "options": [{"id": "pune", "label": "Pune"}],
+    }
+    two_flows["forms"][flow["start"]["form"]]["sections"][0]["rows"].append([{"field": "city"}])
+    who = {"department": two_flows["org"]["departments"][0]["key"], "level": 1}
+    flow["stages"][0]["tasks"][0]["approval"] = {
+        "chain": [{"approver": who}],
+        "reject_reasons": [{"id": "legal", "label": "Legal"}],
+    }
+    pune = {"field": "city", "value": "pune"}
+    base = {"label": "L", "type": "rejected", "flow": flow["key"]}
+    two_flows["kpis"] = [
+        {"key": "ok", **base, "reason": "legal", "where": pune, "range": "1m", "per": "month"},
+        {"key": "ok2", **base, "type": "closed", "by": "reason"},
+        {"key": "ok3", **base, "type": "open", "by": {"field": "city"}, "where": pune},
+        {"key": "a", **base, "reason": "cost"},
+        {"key": "b", **base, "where": {"field": "city", "value": "goa"}},
+        {"key": "c", **base, "where": {"field": "nope", "value": "goa"}},
+        {"key": "d", **base, "type": "open", "reason": "legal"},
+        {"key": "e", **base, "type": "open", "by": "reason"},
+        {"key": "f", **base, "type": "stage_duration", "where": pune},
+        {"key": "g", **base, "to": flow["stages"][0]["key"]},
+    ]
+    of = f"in '{flow['key']}'"
+    assert {e.path: e.message for e in validate(two_flows)} == {
+        "kpis[3].reason": f"'cost' is not a reason a rejection gives {of}",
+        "kpis[4].where.value": "'goa' is not an option of 'city'",
+        "kpis[5].where.field": f"'nope' is not a select field filled {of}",
+        "kpis[6].reason": "a open KPI takes no 'reason'",
+        "kpis[7].by": "only a rejected or closed KPI is split by reason",
+        "kpis[8].where": "a stage_duration KPI takes no 'where'",
+        "kpis[9].to": "a rejected KPI takes no 'to'",
+    }
+
+
+def test_a_kpi_reads_a_field_only_a_connector_or_a_broadcast_fills(
+    two_flows: dict[str, Any],
+) -> None:
+    """Issue 457: they are saved with the case as any other."""
+    flow = two_flows["flows"][0]
+    two_flows["fields"]["quote"] = {"type": "currency", "label": "Quote"}
+    form = copy.deepcopy(two_flows["forms"][flow["start"]["form"]])
+    form["sections"] = [{**form["sections"][0], "rows": [[{"field": "quote"}]]}]
+    two_flows["forms"]["reply"] = form
+    kpi = {"key": "q", "label": "Quotes", "type": "sum", "field": "quote", "flow": flow["key"]}
+    two_flows["kpis"] = [kpi]
+    refused = f"'quote' is not a number filled in '{flow['key']}'"
+    assert refused in [e.message for e in validate(two_flows)]
+    performer = {"department": two_flows["org"]["departments"][0]["key"], "level": 1}
+    own = flow["stages"][0]["key"]
+    step = {"id": "reply_step", "name": "Reply", "performer": performer, "form": "reply"}
+    flow["broadcasts"] = [{"key": "ask", "label": "Ask", "step": step, "stages": [own]}]
+    assert refused not in [e.message for e in validate(two_flows)]
 
 
 def test_working_day_sla_and_the_calendar(minimal: dict[str, Any]) -> None:

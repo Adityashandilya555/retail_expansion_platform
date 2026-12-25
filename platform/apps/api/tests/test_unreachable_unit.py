@@ -54,6 +54,13 @@ class Engine:
         self.tasks = {t["id"]: t for t in found}
         self.read: list[str] = []
         self.calls: list[tuple[Any, ...]] = []
+        self.local: dict[tuple[str, str], Any] = {}
+
+    async def task_variable(self, task_id: str, name: str) -> Any:
+        return self.local.get((task_id, name))
+
+    async def set_task_local(self, task_id: str, values: dict[str, Any]) -> None:
+        self.local |= {(task_id, k): v for k, v in values.items()}
 
     async def all_tasks(self, query: dict[str, Any]) -> list[dict[str, Any]]:
         if "assigneeIn" in query:
@@ -291,6 +298,34 @@ def test_offer_adds_the_team_drops_the_dead_groups_and_a_leavers_hold(
         ("a1", "compliance__L1", None, "owner"),
         ("held", "compliance__L1", uuid.UUID(BOB), "owner"),
     ]
+
+
+def test_a_step_offered_to_others_meanwhile_is_left_to_them(
+    live: None, recorded: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 506: someone handed it on between the list and the case's lock."""
+    engine = world()
+
+    async def nobody(*_: Any) -> Counter[Any]:
+        return Counter()
+
+    monkeypatch.setattr(tasks, "_barred", nobody)
+    monkeypatch.setattr(tasks, "_deciders", nobody)
+    listed = u._listed
+
+    async def then_it_moves(*args: Any) -> Any:
+        found = await listed(*args)
+        engine.tasks["a1"] = engine.tasks["a1"] | {"groups": ["legal__L1"]}
+        return found
+
+    monkeypatch.setattr(u, "_listed", then_it_moves)
+    ctx = ctx_of(people_db(**{"select name from app.users": ["Cat"]}), engine)
+    given = run(u.give(ctx, ["a1"], uuid.UUID(CAT), "cover", uuid.uuid4(), "client"))
+    engine.tasks["a1"]["groups"] = ["audit__L1"]
+    offered = run(u.offer(ctx, ["a1"], "compliance", 1, uuid.uuid4(), "client"))
+    for done in (given, offered):
+        assert done.done == [] and "changed hands" in done.refused[0].reason
+    assert engine.calls == [] and recorded == []
 
 
 @pytest.mark.parametrize(

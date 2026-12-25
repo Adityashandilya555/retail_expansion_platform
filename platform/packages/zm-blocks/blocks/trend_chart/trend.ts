@@ -4,9 +4,10 @@ import type { CaseRow, KpiValue } from "../../src/cases";
 import { dateFormat } from "@zm/ui";
 
 export type Measure = { stage_done: string } | { started: true } | { kpi: string };
-/** One month: `done` up to the current month, `planned` from it on (null where not drawn). */
+/** One month: `done` up to the current month, `planned` from it on (null where not drawn, or a KPI has no figure). */
 export type TrendPoint = { month: string; done: number | null; planned: number | null };
-export type Trend = { points: TrendPoint[]; total: number; planned: number; today: string };
+/** `total`: null when a KPI has no figure in any month (an average of nothing). */
+export type Trend = { points: TrendPoint[]; total: number | null; planned: number; today: string };
 
 /** Months from `now`'s month to `at`'s: 0 this month, -1 last month, 1 next. */
 const offset = (now: Date, at: Date) => (at.getFullYear() - now.getFullYear()) * 12 + at.getMonth() - now.getMonth();
@@ -73,7 +74,7 @@ export function kpiTrend(kpi: KpiValue | undefined, months: number, now: Date): 
   }));
   return {
     points,
-    total: series.reduce((a, p) => a + p.value, 0),
+    total: series.length && series.every((p) => p.value === null) ? null : series.reduce((a, p) => a + (p.value ?? 0), 0),
     planned: 0,
     today: monthLabel(now, 0),
   };

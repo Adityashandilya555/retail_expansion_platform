@@ -63,6 +63,8 @@ from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, Unprocessab
 from zm_api.operaton import Json, OperatonError, variables
 from zm_compiler import process_key
 from zm_compiler.compile import (
+    UNDOABLE,
+    cleanup_marks,
     kept_flag,
     side_flag,
     side_node,
@@ -237,6 +239,16 @@ def _before(stages: list[Mapping[str, Any]], key: str) -> set[str]:
 
 def _start(stage: str) -> Json:
     return {"type": "startBeforeActivity", "activityId": f"call_{stage}"}
+
+
+def _undoables(stages: list[Mapping[str, Any]]) -> list[Json]:
+    """Issue 525: a case that doesn't come in by its start registers these clean-ups itself. Last:
+    each ends at once, and with nothing else running the case would end with it."""
+    return [
+        {"type": "startBeforeActivity", "activityId": f"{UNDOABLE}{s['key']}"}
+        for s in stages
+        if cleanup_marks(s)
+    ]
 
 
 def _preds(stages: list[Mapping[str, Any]], early: set[str]) -> dict[str, set[str]]:
@@ -626,7 +638,8 @@ async def plan(
         instructions += _joins(stages, early, set(starts), left, done, tree)
         # issue 247: each finished run of a stage leaves its own compensation subscription
         again = next((s for s in stages if s["key"] == stage and s.get("cleanup")), None)
-        if again is not None and stage in done:
+        # one that names the steps it undoes (issue 525) undoes each once
+        if again is not None and stage in done and not cleanup_marks(again):
             notes.append(
                 f"{again['name']} finished before: its cleanup will run twice if the case closes"
             )
@@ -855,6 +868,7 @@ async def _plan_reopen(
     found = await ctx.operaton.history_activities(case.process_instance_id)
     if not found:
         raise Conflict("The case has no history to reopen from")
+    did = await cases.without_idle_cleanups(ctx, found, stages)
     last: dict[str, Json] = {}
     for a in found:  # sorted by start: the last run of a stage wins
         last[_stage_key(str(a.get("activityId", "")))] = a
@@ -887,13 +901,13 @@ async def _plan_reopen(
         stage,
         case.process_instance_id,
         found[0]["processDefinitionId"],
-        [_start(stage), *[_start(k) for k in others], *joins],
+        [_start(stage), *[_start(k) for k in others], *joins, *_undoables(stages)],
         [{"activity_instance_id": a["id"], "stage": k, "task_ids": []} for k, a in closed.items()],
         [],
         [stage, *others],
         [  # issue 247: the close undid these stages' work, and the reopen doesn't redo it
             f"{name}'s cleanup ran when the case closed: its work stays undone"
-            for name in _cleaned(found, stages)
+            for name in _cleaned(did, stages)
         ]
         + [f"{t['name']} opens again" for t in sides],
         sides=[t["id"] for t in sides],
@@ -902,8 +916,8 @@ async def _plan_reopen(
 
 def _cleaned(found: list[Json], stages: list[Mapping[str, Any]]) -> list[str]:
     """The names of the stages whose cleanup (`cleanup-<stage>`) ran in the history `found`."""
-    ran = {str(a.get("activityId", "")).removeprefix("cleanup-") for a in found}
-    return [s["name"] for s in stages if s["key"] in ran]
+    ran = {str(a.get("activityId", "")) for a in found}
+    return [s["name"] for s in stages if f"cleanup-{s['key']}" in ran]
 
 
 async def _repaired_ids(conn: Any, case_id: UUID) -> set[str]:

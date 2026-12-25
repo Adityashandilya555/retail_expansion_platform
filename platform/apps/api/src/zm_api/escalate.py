@@ -10,11 +10,16 @@ with its assignee. The target answers by submitting the task with a note (its co
 reassign it like any step (issue 232's rules). Each escalation is recorded in
 `app.case_escalations` for the case's activity, with who raised it.
 
+That is `escalate_action` unset (`note`). `add` and `reassign` (issue 506) open nothing: they change
+who may do the step itself, as an SLA's escalation of the same name does, and are told and kept as
+an `escalated` event with who raised it (`_hand_on`).
+
 The message start's subscription exists only while the stage runs, so a step of a stage that has
 ended, of a cleanup process (issue 247) or of a release before `escalate_to` gets 409. A held case
 (issue 220) is refused before the engine is asked: a suspended instance takes no message.
 """
 
+import logging
 import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime
@@ -24,8 +29,9 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import tasks
+from zm_api import handovers, notifications, reassign, tasks
 from zm_api.context import ClientContext, ClientCtx, UserId, client_router
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_compiler import ESCALATE_MESSAGE, ESCALATION_TASK
@@ -33,8 +39,10 @@ from zm_schema import role_group
 from zm_schema.groups import REGION_SEP, level_groups
 
 routes = client_router()
+_log = logging.getLogger(__name__)
 
 LEVEL_GROUP = re.compile(r"^(?P<department>.+)__L(?P<level>[0-9]+)$")
+NOT_THEIRS = "Only who holds this step, or may reassign it, can escalate it"
 NAME_MAX = 250
 """Operaton keeps a task's name in a varchar(255)."""
 
@@ -64,17 +72,25 @@ class EscalateIn(_Model):
     """Why: the target sees it on the escalation task, and the case's activity shows it."""
 
 
+Action = Literal["note", "add", "reassign"]
+
+
 class TargetOut(_Model):
     target: Target
     label: str
     """What the person picks from, e.g. "Next level up (Legal L2)", "Legal L3", "CFO"."""
+    action: Action
+    """What escalating does to the step (issue 506): `note`, nothing, and the target answers with a
+    note; `add`, the target may do it too; `reassign`, only the target may."""
 
 
 class EscalateOut(_Model):
     id: UUID
     task_id: str | None
-    """The escalation task the target got; null if the engine didn't list it yet."""
+    """The escalation task the target got; null if the engine didn't list it yet. The step itself
+    when they may do it (`add`, `reassign`)."""
     target_label: str
+    action: Action
 
 
 class EscalationOut(_Model):
@@ -97,6 +113,12 @@ def allowed(workflow: Mapping[str, Any], flow_key: str) -> list[Any]:
     """The flow's `escalate_to`, or [] when its steps can't be escalated by hand."""
     flow = next((f for f in workflow.get("flows", []) if f["key"] == flow_key), {})
     return list(flow.get("escalate_to") or [])
+
+
+def action_of(workflow: Mapping[str, Any], flow_key: str) -> Action:
+    """What escalating a step of the flow by hand does to it."""
+    flow = next((f for f in workflow.get("flows", []) if f["key"] == flow_key), {})
+    return flow.get("escalate_action") or "note"
 
 
 def as_json(target: Target) -> Any:
@@ -201,27 +223,30 @@ async def targets(ctx: ClientContext, user_id: UUID, task_id: str) -> list[Targe
     """The targets the step may be escalated to, labelled; `next_level` only when one exists."""
     view, entries = await _step(ctx, user_id, task_id)
     workflow = view.release.workflow
+    does = action_of(workflow, view.case.flow)
     up = await _up(ctx, view, task_id) if "next_level" in entries else None
     out = []
     for e in entries:
         if e == "next_level":
             if up is not None:
                 label = f"Next level up ({level_label(workflow, *up)})"
-                out.append(TargetOut(target="next_level", label=label))
+                out.append(TargetOut(target="next_level", label=label, action=does))
         elif "role" in e:
-            out.append(TargetOut(target=RoleTarget(**e), label=role_label(workflow, e["role"])))
+            label = role_label(workflow, e["role"])
+            out.append(TargetOut(target=RoleTarget(**e), label=label, action=does))
         else:
             label = level_label(workflow, e["department"], e["level"])
-            out.append(TargetOut(target=LevelTarget(**e), label=label))
+            out.append(TargetOut(target=LevelTarget(**e), label=label, action=does))
     return out
 
 
 async def escalate(
     ctx: ClientContext, user_id: UUID, task_id: str, body: EscalateIn
 ) -> EscalateOut:
-    """Open an escalation task for the target; the step carries on. 403 when the flow allows no
-    escalation, 422 at `target` when it isn't one of the flow's, 409 when the case is on hold or
-    the step's stage takes no escalation (it ended, or its release is older)."""
+    """Open an escalation task for the target; the step carries on, or, as the flow says, goes to
+    them (`_hand_on`). 403 when the flow allows no escalation, 422 at `target` when it isn't one of
+    the flow's, 409 when the case is on hold or the step's stage takes no escalation (it ended, or
+    its release is older)."""
     view, entries = await _step(ctx, user_id, task_id)
     target = as_json(body.target)
     if target not in entries:
@@ -233,6 +258,8 @@ async def escalate(
         raise Conflict("The case is on hold")
     up = await _up(ctx, view, task_id) if target == "next_level" else None
     groups, label = resolve(view.release.workflow, target, up)
+    if (does := action_of(view.release.workflow, view.case.flow)) != "note":
+        return await _hand_on(ctx, view, groups, label, body.reason, does)
     eid = uuid4()
     name = f"Escalation: {view.item.name} on {view.case.code}"[:NAME_MAX]
     instance = view.task["processInstanceId"]
@@ -272,7 +299,130 @@ async def escalate(
                 "u": user_id,
             },
         )
-    return EscalateOut(id=eid, task_id=opened_id, target_label=label)
+    return EscalateOut(id=eid, task_id=opened_id, target_label=label, action="note")
+
+
+async def _hand_on(
+    ctx: ClientContext,
+    view: tasks.TaskView,
+    groups: list[str],
+    label: str,
+    reason: str,
+    does: Literal["add", "reassign"],
+) -> EscalateOut:
+    """Issue 506: `groups` may do the step too (`add`), or alone (`reassign`). Either way nobody
+    holds it now, as a step someone holds can be taken by no one else; with `add` whoever held it
+    may take it again. All of it, or, put back, none.
+
+    A note takes nothing from anyone. This does, so it is for who holds the step, may take it or may
+    reassign it (else 403), and never leaves it with nobody who can do it (422). A later deadline
+    doesn't undo it (`handovers.grant`)."""
+    task, me, task_id = view.task, view.me.id, view.task["id"]
+    holder = reassign._holder(task)  # its owner while a colleague helps
+    theirs = holder == str(me) or (holder is None and view.editable)
+    if not (theirs or await reassign.supervises(ctx, view)):
+        raise Forbidden(NOT_THEIRS)
+    key = task["taskDefinitionKey"]
+    barred = await tasks.barred_approvers(ctx, view)
+    barred |= set(await tasks._deciders(ctx, view.release.workflow, key, view.case))
+    if not any(
+        uid not in barred
+        and tasks.Person(uid, levels, frozenset(roles), regions).groups & set(groups)
+        for uid, (_, levels, roles, regions) in (await reassign.people(ctx)).items()
+    ):
+        none = f"Nobody at {label} can do this step now"
+        raise UnprocessableContent(none, errors=[FieldError(path="/target", message=none)])
+    eid, engine = uuid4(), ctx.operaton
+    async with handovers.handing(ctx, view.case.id, [task_id]) as conn:
+        await _still_theirs(ctx, conn, view)
+        had = await _offered(ctx, task_id)
+        want: Links = {"groupId": set(groups), "userId": set()}
+        if does == "add":
+            want = {k: had[k] | want[k] for k in had}
+            want["userId"] |= {holder} if holder else set()
+        granted = await handovers.granted(ctx, task_id)
+        try:
+            # before the links: a deadline that fires in between leaves them alone
+            theirs_too = granted if does == "add" else None
+            await handovers.grant(ctx, task_id, handovers.grant_of(groups, theirs_too))
+            await _offer(ctx, task_id, _but(want, had))  # first: never out of everyone's reach
+            await _withdraw(ctx, task_id, _but(had, want))
+            await engine.hand(task_id, None)  # last: nobody it was taken from can claim it now
+            await conn.rollback()  # nothing stays open from the engine calls
+            async with conn.begin():
+                await reassign.end_questions(conn, view.case.id, [task_id], me)
+                await handovers.cancel(conn, [task_id])
+                if holder is not None:
+                    await reassign._tell_moved(
+                        conn, view, key, task_id, me, tasks._person_uuid(holder), None
+                    )
+                await notifications.emit(
+                    conn,
+                    "escalated",
+                    view.case.id,
+                    f"escalated:by_hand:{eid}",
+                    task_id=task_id,
+                    task_key=key,
+                    actor=me,
+                    payload={
+                        "groups": groups,
+                        "label": label,
+                        "reason": reason,
+                        "action": "handover" if does == "reassign" else None,
+                    },
+                )
+        except BaseException:
+            try:
+                now_has = await _offered(ctx, task_id)
+                await _offer(ctx, task_id, _but(had, now_has))
+                await engine.restore_holder(task)
+                await _withdraw(ctx, task_id, _but(now_has, had))
+                await handovers.grant(ctx, task_id, granted)
+            except Exception:
+                _log.exception("escalate: couldn't put task %s back", task_id)
+            raise
+    return EscalateOut(id=eid, task_id=task_id, target_label=label, action=does)
+
+
+async def _still_theirs(ctx: ClientContext, held: AsyncConnection, view: tasks.TaskView) -> None:
+    """Within the case's lock: the step is as they saw it (else 409), and who isn't its holder is
+    still offered it, or may still reassign it (else 403)."""
+    await handovers.refuse_if_moved(ctx, view.task, view.offered)
+    holder = reassign._holder(view.task)
+    if holder == str(view.me.id):
+        return
+    me = await tasks.person(held, view.me.id)
+    await held.rollback()  # nothing stays open across the engine calls
+    offered = holder is None and any(g in me.groups or u == str(me.id) for g, u in view.offered)
+    if not (offered or await reassign.supervises(handovers.on(ctx, held), view, me)):
+        raise Forbidden(NOT_THEIRS)
+
+
+Links = dict[str, set[str]]
+"""The groups (`groupId`) and people (`userId`) a step is offered to."""
+
+
+async def _offered(ctx: ClientContext, task_id: str) -> Links:
+    links = await ctx.operaton.identity_links(task_id)
+    return {k: {x[k] for x in links if x.get(k)} for k in ("groupId", "userId")}
+
+
+def _but(links: Links, without: Links) -> Links:
+    return {k: v - without[k] for k, v in links.items()}
+
+
+async def _offer(ctx: ClientContext, task_id: str, links: Links) -> None:
+    for group in sorted(links["groupId"]):
+        await ctx.operaton.add_candidate_group(task_id, group)
+    for user in sorted(links["userId"]):
+        await ctx.operaton.add_candidate_user(task_id, user)
+
+
+async def _withdraw(ctx: ClientContext, task_id: str, links: Links) -> None:
+    for group in sorted(links["groupId"]):
+        await ctx.operaton.delete_candidate_group(task_id, group)
+    for user in sorted(links["userId"]):
+        await ctx.operaton.delete_candidate_user(task_id, user)
 
 
 async def escalation(ctx: ClientContext, user_id: UUID, task_id: str) -> EscalationOut:
@@ -318,9 +468,11 @@ async def get_targets(task_id: str, ctx: ClientCtx, uid: UserId) -> list[TargetO
 @routes.post("/tasks/{task_id}/escalate")
 async def post_escalate(task_id: str, body: EscalateIn, ctx: ClientCtx, uid: UserId) -> EscalateOut:
     """Escalate the open step with a reason: the target gets an "Escalation" task, and the step
-    stays open with its assignee. 403 when the flow allows no escalation, 422 at `target` for a
-    target the flow doesn't list (or `next_level` with no level above), 409 when the case is on
-    hold or the step's stage takes no escalation."""
+    stays open with its assignee; or, as the target's `action` says, they may do the step itself
+    (issue 506), which only who holds it, may take it or may reassign it may decide (403). 403 when
+    the flow allows no escalation, 422 at `target` for a target the flow doesn't list, that nobody
+    who can do the step holds, or `next_level` with no level above, 409 when the case is on hold,
+    the step changed hands meanwhile or its stage takes no escalation."""
     return await escalate(ctx, uid, task_id, body)
 
 

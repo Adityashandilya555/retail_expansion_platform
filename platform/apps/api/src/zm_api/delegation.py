@@ -37,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from zm_api import (
     approvals,
+    handovers,
     notifications,
     reassign,
     releases,
@@ -73,7 +74,9 @@ class Held:
 
 async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     """Take the open step for me: 409 "With <name>" if someone else holds it, 403 if I couldn't
-    do it, 404 if I can't see it."""
+    do it, 404 if I can't see it. An escalation that hands the step on meanwhile (issue 506) comes
+    first or after, never in between: one claim or hand-over of a case at a time, and 409 when the
+    step is offered to others than when I looked."""
     view = await tasks.open_task(ctx, user_id, task_id)
     holder = view.task.get("assignee")
     if holder == str(user_id):
@@ -83,22 +86,23 @@ async def claim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     # names takes it like its own people (issue 501)
     if not view.editable:
         raise Forbidden(view.read_only_reason or "You can't take this step")
-    try:
-        await ctx.operaton.claim(task_id, str(user_id))
-    except ApiError as e:
-        if tasks._claimed(e):
-            raise Conflict("Someone else has taken this step") from e
-        raise
-    async with ctx.db.begin() as conn:
-        await reassign.record(
-            conn,
-            view,
-            view.task["taskDefinitionKey"],
-            task_id,
-            user_id,
-            to_user=user_id,
-            kind="claim",
-        )
+    async with reassign.moving(ctx, view.case.id) as conn:
+        try:
+            await reassign.take(ctx, view, user_id)
+        except ApiError as e:
+            if tasks._claimed(e):
+                raise Conflict("Someone else has taken this step") from e
+            raise
+        async with conn.begin():
+            await reassign.record(
+                conn,
+                view,
+                view.task["taskDefinitionKey"],
+                task_id,
+                user_id,
+                to_user=user_id,
+                kind="claim",
+            )
     return Held(task_id, str(user_id), await _name(ctx, user_id))
 
 
@@ -113,18 +117,20 @@ async def unclaim(ctx: ClientContext, user_id: UUID, task_id: str) -> Held:
     group = ",".join(await reassign.groups_of(ctx, task_id)) or None
     if group is None:  # assigned from a field (#171, #217): released, nobody could take it
         raise Conflict(reassign.NO_GROUP)
-    await ctx.operaton.hand(task_id, None)  # #553: no owner or open question stays behind
-    async with ctx.db.begin() as conn:
-        await reassign.record(
-            conn,
-            view,
-            view.task["taskDefinitionKey"],
-            task_id,
-            user_id,
-            from_user=tasks._person_uuid(reassign._holder(view.task)),  # the owner while asked
-            kind="unclaim",
-            to_group=group,
-        )
+    async with handovers.handing(ctx, view.case.id, [task_id]) as conn:
+        await handovers.refuse_if_moved(ctx, view.task)
+        await ctx.operaton.hand(task_id, None)  # #553: no owner or open question stays behind
+        async with conn.begin():
+            await reassign.record(
+                conn,
+                view,
+                view.task["taskDefinitionKey"],
+                task_id,
+                user_id,
+                from_user=tasks._person_uuid(reassign._holder(view.task)),  # the owner while asked
+                kind="unclaim",
+                to_group=group,
+            )
     return Held(task_id, None, None)
 
 
@@ -267,19 +273,21 @@ async def delegate(
         raise _cannot(tasks.SELF_APPROVAL)
     if not _could_approve(link, colleague.levels, colleague.regions, colleague.roles):
         raise _cannot("This approval goes only to someone who could approve it")
-    if view.task.get("owner") not in (None, str(user_id)):  # #553: an earlier asker's; Operaton
-        await ctx.operaton.set_owner(task_id, str(user_id))  # keeps it, and resolve would go there
-    await ctx.operaton.delegate(task_id, str(to))
-    try:
-        async with ctx.db.begin() as conn:
-            why = (reason or "").strip() or None
-            await _insert(conn, view, user_id, to, user_id, "ask", why, asked or None)
-    except Exception:
-        try:  # the engine must not hold what the rows don't know
-            await ctx.operaton.resolve(task_id)
+    async with handovers.handing(ctx, view.case.id, [task_id]) as conn:
+        await handovers.refuse_if_moved(ctx, view.task)
+        if view.task.get("owner") not in (None, str(user_id)):  # #553: an earlier asker's, which
+            await ctx.operaton.set_owner(task_id, str(user_id))  # resolve would hand it back to
+        await ctx.operaton.delegate(task_id, str(to))
+        try:
+            async with conn.begin():
+                why = (reason or "").strip() or None
+                await _insert(conn, view, user_id, to, user_id, "ask", why, asked or None)
         except Exception:
-            _log.exception("delegate: couldn't take a task of case %s back", view.case.id)
-        raise
+            try:  # the engine must not hold what the rows don't know
+                await ctx.operaton.resolve(task_id)
+            except Exception:
+                _log.exception("delegate: couldn't take a task of case %s back", view.case.id)
+            raise
     return Delegated(task_id, str(to), (await _name(ctx, to)))
 
 
@@ -315,6 +323,9 @@ async def _insert(
     reason: str | None,
     fields: list[str] | None = None,
 ) -> None:
+    """The question's row, once the engine gave the step to `delegate_`: what its owner sent and
+    nobody settled yet is theirs to send again (issue 506)."""
+    await handovers.cancel(conn, [view.task["id"]])
     await conn.execute(
         text(
             "insert into app.task_delegations (case_id, operaton_task_id, task_def_key, owner,"
@@ -365,6 +376,7 @@ async def submit_as_delegate(
     outcome: str | None = None,
     comment: str | None = None,
     reason: str | None = None,
+    seen: Mapping[str, int] | None = None,
 ) -> Resolved | None:
     """The submit of a delegate: None when the task isn't delegated to `user_id` (the normal
     submit applies). A cover's is validated as any submit, and then is one. A colleague's may be
@@ -412,30 +424,46 @@ async def submit_as_delegate(
     save = text("update app.task_delegations set values = :v where id = :id").bindparams(
         bindparam("v", type_=JSONB)
     )
-    try:
-        async with ctx.db.begin() as conn:  # first: a failed resolve leaves them to send again
-            # the storage cleanup can't take their files meanwhile
-            await tasks._hold(conn, tasks._document_keys(view.form, answer))
-            # issue 478: in the draft it outlives the question, and that says what is theirs
-            theirs = await step_drafts.add_answer(conn, view, user_id, answer)
-            theirs = {k: v for k, v in theirs.items() if k in answer}  # not one nobody asked for
-            await conn.execute(save, {"v": theirs, "id": waiting.id})
-    except tasks.FileTaken:
-        raise Conflict(tasks.FILE_GONE) from None
-    await ctx.operaton.resolve(task_id)
-    async with ctx.db.begin() as conn:
-        await _resolved(conn, waiting.id)
-        await notifications.emit(  # issue 500: whoever asked hears that the answer is in
-            conn,
-            "help_answered",
-            waiting.case_id,
-            f"help_answered:{waiting.id}",
-            task_id=task_id,
-            task_key=waiting.task_def_key,
-            actor=user_id,
-            payload={"user": str(waiting.owner)},
-        )
+    # `resolve` gives the step to its owner whoever has it by then, so not once it was handed on
+    async with reassign.moving(ctx, waiting.case_id) as held:
+        db = handovers.on(ctx, held).db
+        if not await _open(db, task_id, waiting.id):
+            raise handovers.HandedOn(handovers.CHANGED)
+        await handovers.refuse_if_moved(ctx, view.task)  # a deadline doesn't wait for the lock
+        try:
+            async with db.begin() as conn:  # first: a failed resolve leaves them to send again
+                # the storage cleanup can't take their files meanwhile
+                await tasks._hold(conn, tasks._document_keys(view.form, answer))
+                # issue 478: in the draft it outlives the question, and that says what is theirs
+                theirs = await step_drafts.add_answer(conn, view, user_id, answer, seen)
+                theirs = {
+                    k: v for k, v in theirs.items() if k in answer
+                }  # not one nobody asked for
+                await conn.execute(save, {"v": theirs, "id": waiting.id})
+        except tasks.FileTaken:
+            raise Conflict(tasks.FILE_GONE) from None
+        await ctx.operaton.resolve(task_id)
+        async with db.begin() as conn:
+            await _resolved(conn, waiting.id)
+            await notifications.emit(  # issue 500: whoever asked hears that the answer is in
+                conn,
+                "help_answered",
+                waiting.case_id,
+                f"help_answered:{waiting.id}",
+                task_id=task_id,
+                task_key=waiting.task_def_key,
+                actor=user_id,
+                payload={"user": str(waiting.owner)},
+            )
     return Resolved(task_id)
+
+
+async def _open(db: Any, task_id: str, delegation_id: int) -> bool:
+    """Within `reassign.moving`: whether the question still is, which whoever hands the step on
+    closes (`reassign.end_questions`)."""
+    async with db.connect() as conn:
+        now = await pending(conn, task_id)
+    return now is not None and now.id == delegation_id
 
 
 async def _resolved(conn: AsyncConnection, delegation_id: int) -> None:
@@ -596,7 +624,8 @@ async def sweep_away(ctx: ClientContext) -> Counter[str]:
         over = (
             await conn.execute(
                 text(
-                    "select d.id, d.operaton_task_id from app.task_delegations d"
+                    "select d.id, d.case_id, d.operaton_task_id, d.delegate"
+                    " from app.task_delegations d"
                     " where d.kind = 'away' and d.resolved_at is null and not exists ("
                     " select 1 from app.away a where a.user_id = d.owner and a.cover = d.delegate"
                     " and current_date between a.starts_on and a.ends_on)"
@@ -607,13 +636,22 @@ async def sweep_away(ctx: ClientContext) -> Counter[str]:
         await _hand_to_cover(ctx, w.user_id, w.cover, w.by_user, out)
     for d in over:
         try:
-            try:
-                await ctx.operaton.resolve(d.operaton_task_id)
-            except NotFound:  # done meanwhile: nothing left to give back
-                pass
-            async with ctx.db.begin() as conn:
-                await _resolved(conn, d.id)
+            async with reassign.moving(ctx, d.case_id) as held:
+                db = handovers.on(ctx, held).db
+                if not await _open(db, d.operaton_task_id, d.id):  # handed on, or done, meanwhile
+                    out["skipped"] += 1
+                    continue
+                try:
+                    task = await ctx.operaton.get_task(d.operaton_task_id)
+                    if task.get("assignee") == str(d.delegate):  # else a deadline handed it on
+                        await ctx.operaton.resolve(d.operaton_task_id)
+                except NotFound:  # done meanwhile: nothing left to give back
+                    pass
+                async with db.begin() as conn:
+                    await _resolved(conn, d.id)
             out["returned"] += 1
+        except reassign.Busy:  # the next pass looks again
+            out["skipped"] += 1
         except Exception:
             _log.exception("away: couldn't return task %s", d.operaton_task_id)
             out["failed"] += 1
@@ -643,11 +681,15 @@ async def _hand_to_cover(
             if cover in await tasks._barred(ctx, release.workflow, task["taskDefinitionKey"], case):
                 out["skipped"] += 1
                 continue
-            await ctx.operaton.delegate(item.id, str(cover))
             view = _Row(case, task)
-            async with ctx.db.begin() as conn:
-                await _insert(conn, view, user_id, cover, by, "away", None)  # type: ignore[arg-type]
+            async with handovers.handing(ctx, case.id, [item.id]) as conn:
+                await handovers.refuse_if_moved(ctx, task)
+                await ctx.operaton.delegate(item.id, str(cover))
+                async with conn.begin():
+                    await _insert(conn, view, user_id, cover, by, "away", None)  # type: ignore[arg-type]
             out["delegated"] += 1
+        except Conflict:  # submitted, handed on, or the case is busy: the next pass looks again
+            out["skipped"] += 1
         except Exception:
             _log.exception("away: couldn't delegate task %s", item.id)
             out["failed"] += 1
@@ -666,30 +708,42 @@ class _Row:
 
 async def hand_over(ctx: ClientContext, leaver: UUID, to: UUID | None, by: UUID) -> int:
     """Each open step personally assigned to `leaver` goes back to its group (`to` None) or to
-    `to` (`kind='leave'`); returns how many moved. Called as the person is deactivated."""
+    `to` (`kind='leave'`); returns how many moved. Called as the person is deactivated. A case
+    someone else is changing doesn't hold up the others: 409 once they moved, and sent again it
+    moves what is left."""
     held = await ctx.operaton.all_tasks({"assignee": str(leaver)})
-    moved = 0
+    moved, busy = 0, None
     for item, case, _ in await tasks._items(ctx, held, None):
         task = next(t for t in held if t["id"] == item.id)
         group = None
         if to is None:
             group = ",".join(await reassign.groups_of(ctx, item.id)) or None
-            await ctx.operaton.hand(item.id, None)
-        else:
-            await ctx.operaton.hand(item.id, str(to))
-        async with ctx.db.begin() as conn:
-            await reassign.record(
-                conn,
-                _Row(case, task),  # type: ignore[arg-type]
-                task["taskDefinitionKey"],
-                item.id,
-                by,
-                from_user=leaver,
-                to_user=to,
-                kind="leave",
-                to_group=group,
-            )
+        try:
+            async with handovers.handing(ctx, case.id, [item.id]) as conn:
+                await handovers.refuse_if_moved(ctx, task)
+                await ctx.operaton.hand(item.id, str(to) if to else None)
+                if to is not None and await handovers.granted(ctx, item.id):
+                    await handovers.grant(ctx, item.id, None)
+                async with conn.begin():
+                    await reassign.record(
+                        conn,
+                        _Row(case, task),  # type: ignore[arg-type]
+                        task["taskDefinitionKey"],
+                        item.id,
+                        by,
+                        from_user=leaver,
+                        to_user=to,
+                        kind="leave",
+                        to_group=group,
+                    )
+        except reassign.Busy as e:
+            busy = e
+            continue
+        except Conflict:  # they submitted it, or it was handed on, before leaving: it stays so
+            continue
         moved += 1
+    if busy is not None:
+        raise busy
     return moved
 
 

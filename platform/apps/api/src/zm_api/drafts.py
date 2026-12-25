@@ -55,6 +55,7 @@ from zm_schema import (
     semantics,
     validate,
 )
+from zm_schema.at_once import shared_fields
 from zm_schema.errors import join
 from zm_schema.missing import MAY_BE_EMPTY, missing_values
 from zm_schema.models import Decision, FieldType, ForEachBlock, Parallel, RuleStep
@@ -663,10 +664,11 @@ async def validate_draft(ctx: ClientContext) -> list[FieldError]:
 
 
 async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
-    """Advice (issue 249: a watch no stage can set off; issue 498: combinations no row of a rule
-    table covers; S3-43: a page that doesn't look finished; #350: what the draft is missing;
-    issue 488: a value a rule or `show` reads that may be empty); none for a draft that isn't
-    valid."""
+    """Advice (issue 249: a watch no stage can set off; issue 498: combinations
+    no row of a rule table covers; S3-43: a page that doesn't look finished;
+    #350: what the draft is missing; issue 488: a value a rule or `show` reads that may be empty;
+    issue 477: two steps that may be open at once fill the same field);
+    none for a draft that isn't valid."""
     async with ctx.db.connect() as conn:
         doc = await _draft(conn)
     try:
@@ -679,6 +681,7 @@ async def draft_warnings(ctx: ClientContext) -> list[FieldError]:
         + table_warnings(wf)
         + page_warnings(wf)
         + missing_values(wf)
+        + shared_fields(wf)
         + gap_errors(wf)
     )
 

@@ -216,6 +216,23 @@ def _needs(cond: Any) -> set[str]:
     return out
 
 
+def names(cond: Any) -> set[str]:
+    """Every variable a rule reads: its fields, those `_needs` names, and who started the case."""
+    out = _needs(cond)
+    todo = [cond]
+    while todo:
+        x = todo.pop()
+        if isinstance(x, list):
+            todo += x
+        elif isinstance(x, dict):
+            todo += x.values()
+            if isinstance(x.get("field"), str):
+                out.add(x["field"])
+            if "initiator_in" in x or "initiator_at_least" in x:
+                out.add("initiator_groups")
+    return out
+
+
 def _ids(items: Any) -> set[str]:
     return {s["id"] for s in steps_in(items)}
 

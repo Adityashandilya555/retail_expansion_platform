@@ -199,8 +199,9 @@ def test_a_steps_field_shows_on_the_list_and_the_header_once_filled(world: World
     assert seen[filled]["hidden"] == seen[waiting]["hidden"] == []
     detail = world.get("dev", f"/app/cases/{filled}")
     assert detail["fields"]["ca_code"] == "CA-20"
-    shown = {f["key"] for s in detail["sections"] for f in s["fields"]}
-    assert "ca_code" not in shown  # the start form's sections stay its own
+    # issue 476: under the step that filled it; the start form's sections stay its own
+    (at,) = [s["key"] for s in detail["sections"] for f in s["fields"] if f["key"] == "ca_code"]
+    assert at.startswith("step.")
 
     # BD: hidden on both cases alike, so it doesn't tell which one has a CA code
     masked = {r["code"]: r for r in world.get("bela", "/app/cases")}
@@ -209,6 +210,7 @@ def test_a_steps_field_shows_on_the_list_and_the_header_once_filled(world: World
         assert masked[code]["hidden"] == ["ca_code"] and "ca_code" not in masked[code]["fields"]
         page = world.get("bela", f"/app/cases/{code}")
         assert page["hidden"] == ["ca_code"] and "ca_code" not in page["fields"]
+        assert "ca_code" not in json.dumps(page["sections"])
     assert "CA-20" not in json.dumps([masked[filled], world.get("bela", f"/app/cases/{filled}")])
 
 
