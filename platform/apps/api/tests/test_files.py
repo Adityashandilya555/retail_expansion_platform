@@ -29,7 +29,7 @@ from zm_api.main import create_app
 from zm_api.registry import Client
 from zm_api.storage import Storage, StorageError
 
-from .conftest import bearer, token
+from .conftest import bearer, lock_free, token
 from .test_tasks_unit import FakeRegistry, form, matrix_retail
 
 PDF = b"%PDF-1.7\n" + b"x" * 100
@@ -974,6 +974,7 @@ def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
     monkeypatch.setattr(tasks, "open_task", open_task)
     monkeypatch.setattr(missing_details, "refuse_if_missing", no_prior)  # #424: none open
     monkeypatch.setattr(tasks, "refuse_if_unsaved", no_prior)  # issue 446: none unsaved
+    lock_free(monkeypatch)
     monkeypatch.setattr(tasks, "_documents", documents)
     me = uuid.uuid4()
     ctx = SimpleNamespace(db=FakeDb())
@@ -1049,6 +1050,7 @@ def test_a_submit_whose_upload_the_cleanup_removed_after_validation_is_409(
     monkeypatch.setattr(tasks, "open_task", open_task)
     monkeypatch.setattr(missing_details, "refuse_if_missing", no_prior)  # #424: none open
     monkeypatch.setattr(tasks, "refuse_if_unsaved", no_prior)  # issue 446: none unsaved
+    lock_free(monkeypatch)
     monkeypatch.setattr(tasks, "_documents", documents)
     monkeypatch.setattr(tasks, "people_for", nobody)
     db = FakeDb(FakeResult(), FakeResult(0))  # the lock; then the upload is gone

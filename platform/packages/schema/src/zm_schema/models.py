@@ -1896,6 +1896,10 @@ class Flow(_Model):
     """Who a person may escalate an open step of this flow to, by hand (issue 248): the step
     stays open and the target gets an "Escalation" task with the reason. Unset: steps can't be
     escalated by hand (and the flow's stage processes compile without the escalation event)."""
+    escalate_action: Literal["note", "add", "reassign"] = "note"
+    """What that does to the step (issue 506). `note`: nothing, the target answers its task with a
+    note. `add`: the target may do the step too, and `reassign`: only the target may (both as an
+    SLA's escalation); whoever held it lets go of it, and no task is opened."""
     broadcasts: list[Broadcast] = []
     """Steps the console or a client admin may send to many running cases at once (issue 248)."""
     start_rules: list[StartRule] = []
@@ -2126,6 +2130,9 @@ class FieldDef(_Model):
     """lookup: may pick a case of the flow the field is used in."""
     options_from: OptionsFrom | None = None
     """select, multi_select: options from a list's active rows instead of `options` (S3-56)."""
+    on_conflict: Literal["refuse", "last_wins"] = "refuse"
+    """When someone else saved another value after a step's form was opened (issue 477): `refuse`
+    shows both and asks before replacing theirs; with `last_wins` the last submit's stands."""
     unit: Unit | None = None
     """number, computed: what the value measures, shown after it ("1,200 sq ft", "3 years"),
     issue 339. Display only: the value stays a plain number and is never converted."""

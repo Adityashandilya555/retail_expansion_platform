@@ -334,7 +334,11 @@ A timeout, an unreachable engine or a non-JSON answer gives 503, and the submiss
 **Reconciler:** the worker (`zm-worker`, or by hand with `zm-worker reconcile`) runs it every minute on every ready client. It settles submissions left `pending`/`completed` for more than 2 minutes:
 - a `completed` one gets its values written;
 - a `pending` one whose task completed is committed from Operaton's history, without completing it again;
-- a `pending` one whose task is still open, and isn't held by someone else, gets one more completion attempt; if the task is still open after that, it is `failed`.
+- a `pending` one whose task is still open gets one more completion attempt, if the step is still whose it was when it was submitted (`app.submissions.assignment`); if the task is still open after that, it is `failed`.
+
+**Handed on before it settled (#506, `zm_api/handovers.py`):** taking, submitting, retrying and handing on a step hold one lock per case. So do a correction and a missing detail; a submission holds it from the checks that read the case until its values are saved (#477), so none of them writes over a value it never saw. A correction of a field that an unsettled submission writes is a 409. A hand-over of a step the engine already completed is refused (409) and the completion stands. Otherwise the hand-over cancels the `pending` submission as it commits, and its answers, without the decision, become the step's draft for the new holder to review and submit. A retry that finds the step changed hands does the same.
+
+**Handed on, then late (#506):** a step someone escalated by hand to a level or role (`escalate_action` `add` or `reassign`) stays with them when its deadline escalates it later. The hand-over notes their groups on the engine's task (`zm_granted`), and the deadline's compiled actions keep those groups and offer the step to a named person beside them instead of assigning it. Giving the step to one person clears the note. Releases with neither action compile as before.
 
 One bad row doesn't stop the pass. The worker needs `PLATFORM_DATABASE_URL` and `SECRETS_ENCRYPTION_KEY`, like the API.
 

@@ -7,10 +7,11 @@ field, from what to what and why (migration 0023). The old rows stay: the field'
 (`field_history`) reads both. The value is parsed and validated with the case's own release's form
 definitions, through the path a submit uses (`tasks._validate`).
 
-Like `reassign`: read, then the engine, then one short write; no transaction is held across an
-engine call. A routing variable (the field, or a recomputed one, in `tasks.flow_routing_names`) is
-set on every running instance of the case before the write, and put back if anything fails. A
-branch that already ran is not re-taken: the preview says which did (Repair moves a case, #243).
+Like `reassign`, and within the case's same lock (`reassign.moving`): read, then the engine, then
+one short write; no transaction is held across an engine call. A routing variable (the field, or a
+recomputed one, in `tasks.flow_routing_names`) is set on every running instance of the case before
+the write, and put back if anything fails. A branch that already ran is not re-taken: the preview
+says which did (Repair moves a case, #243).
 
 Who may correct is the flow's `correct_by` (a level entry as `repair.may_repair`, a role entry
 the role's holders); unset, client admins only. A platform owner always may, through the console.
@@ -29,7 +30,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
-from zm_api import cases, field_history, lookups, tasks, uniques
+from zm_api import cases, field_history, handovers, lookups, reassign, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -344,39 +345,59 @@ async def correct(
     ctx: ClientContext, actor: UUID, kind: Kind, code: str, name: str, body: CorrectionIn
 ) -> CorrectionOut:
     """Correct `name` on the case: 404/403 as `_load`, 422 for a value its field refuses (the
-    error at `value`) and for one equal to the current. An engine or write failure changes
-    nothing (the variables are put back)."""
+    error at `value`) and for one equal to the current, 409 while a step writing the field is
+    still being saved. An engine or write failure changes nothing (the variables are put back)."""
+    shown = await _load(ctx, actor, kind, code, name)
+    # one change of the case at a time (issue 477): a submission under way is saved first, and one
+    # that comes meanwhile reads what this writes
+    async with reassign.moving(ctx, shown.case.id) as held:
+        out, workflow = await _correct(handovers.on(ctx, held), actor, kind, shown, name, body)
+    await _move_waits(ctx, workflow, name, code)
+    return out
+
+
+async def _correct(
+    ctx: ClientContext, actor: UUID, kind: Kind, shown: _Load, name: str, body: CorrectionIn
+) -> tuple[CorrectionOut, Mapping[str, Any]]:
+    """`correct` within `reassign.moving`, on its connection (`handovers.on`): with the case as it
+    is now, and the release's workflow. Checked and reserved, then the engine, then written; no
+    transaction is open while the engine is called."""
+    code = shown.case.code
     found = await _load(ctx, actor, kind, code, name)
-    value = await _validated(ctx, found, name, body.value)
     old = found.current.get(name)
+    if old != shown.current.get(name):
+        raise Conflict("The value changed meanwhile; reload")
+    value = await _validated(ctx, found, name, body.value)
     if name in found.current and old == value:
         raise UnprocessableContent(
             "No change", errors=[FieldError(path="/value", message="No change")]
         )
-    done = _Done()
     who = actor if kind == "client" else None
+    async with uniques.said(ctx, who, {name}, "/value"), ctx.db.begin() as conn:
+        # all that may refuse it, before the engine is touched: once a write fires an exit watch
+        # (#392) the case has ended and can't be put back, so after that the correction is recorded
+        archived = await conn.execute(
+            text("select archived_at from app.cases where id = :c for update"),
+            {"c": found.case.id},
+        )
+        if archived.scalar_one() is not None:
+            raise Conflict(tasks.ARCHIVED)
+        # the formulas read the case as it is now: an event or a connector, which don't wait for
+        # the case's lock, may have saved meanwhile
+        found.current = await uniques._current(conn, found.case.id)
+        if found.current.get(name) != old:
+            raise Conflict("The value changed meanwhile; reload")
+        written = {name: value, **_recomputed(found, name, value)}
+        await tasks.refuse_if_on_the_way(conn, found.case.id, written)
+        await uniques.claim(conn, found.case.id, written)
+    sent = tasks.routing_values(
+        _routing_names(found), written, counts=tasks.count_names(found.workflow)
+    )
+    done = _Done()
     try:
-        async with uniques.said(ctx, who, {name}, "/value"), ctx.db.begin() as conn:
-            # two corrections of one field queue here; the second sees the first's value. Checked
-            # before the engine is touched: once a write fires an exit watch (#392) the case has
-            # ended and can't be put back, so after that the correction is always recorded
-            archived = await conn.execute(
-                text("select archived_at from app.cases where id = :c for update"),
-                {"c": found.case.id},
-            )
-            if archived.scalar_one() is not None:
-                raise Conflict(tasks.ARCHIVED)
-            # the formulas read the case as it is now: a step may have been saved meanwhile
-            found.current = await uniques._current(conn, found.case.id)
-            if found.current.get(name) != old:
-                raise Conflict("The value changed meanwhile; reload")
-            written = {name: value, **_recomputed(found, name, value)}
-            sent = tasks.routing_values(
-                _routing_names(found), written, counts=tasks.count_names(found.workflow)
-            )
-            await uniques.claim(conn, found.case.id, written)
-            if sent:
-                await _send(ctx, code, sent, done)
+        if sent:
+            await _send(ctx, code, sent, done)
+        async with ctx.db.begin() as conn:
             row = (
                 await conn.execute(
                     text(
@@ -411,9 +432,18 @@ async def correct(
             await uniques.settle(conn, found.case.id)
     except BaseException:
         await _undo(ctx, done)
+        await unreserve(ctx, found.case.id)
         raise
-    await _move_waits(ctx, found.workflow, name, code)
-    return CorrectionOut(id=row, field=name, old=old, new=value)
+    return CorrectionOut(id=row, field=name, old=old, new=value), found.workflow
+
+
+async def unreserve(ctx: ClientContext, case_id: UUID) -> None:
+    """After a write that failed: the values reserved for it (`uniques.claim`) are free again."""
+    try:
+        async with ctx.db.begin() as conn:
+            await uniques.settle(conn, case_id)
+    except Exception:
+        _log.exception("correct: couldn't free the values reserved")
 
 
 def waits_on(node: Any, name: str) -> set[str]:

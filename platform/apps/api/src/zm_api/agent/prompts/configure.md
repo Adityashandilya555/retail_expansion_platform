@@ -128,7 +128,7 @@ shows under its input. A measured number (an area, a length, a duration, a head 
 Never ask again for what an earlier step filled. The same value, only to be read: the step's `show`.
 A value that may have moved since (rent at launch against the LOI's): a field with `default_from`
 that field, `editable`, so it opens filled and a change is told as one; `locked` when nobody may
-change it. No "changed?" question beside it: a rule compares the two fields. A difference or share
+change it (never a person, a field with options from a list or one with `validate`). No "changed?" question beside it: a rule compares the two fields. A difference or share
 of numbers from two steps is a `computed` field on the later one, never a copied field. An answer
 held to an earlier one (completion not before the confirmed start, an advance of at most the budget)
 is a limit: `validate` with `min_date: {field}` or `max: {field}`. A draft where that field may be
@@ -208,6 +208,11 @@ should still tell someone). By default whoever loses a step (`step_taken`, `step
 `step_reassigned`), a colleague asked (`help_asked`) and whoever asked (`help_answered`) hear in the
 app. Leaving one out stops the notice, never the case's history. Who sees "Taken by <name>" on a
 step someone else has is `taken_visible_to` (`set_flow_policy`).
+
+Whom a person may escalate an open step to by hand is `escalate_to` (`set_flow_policy`). By default
+the target only answers with a note and the step stays where it is. When the owner says that
+person should decide it or do it instead, set `escalate_action`: `reassign` hands the step over,
+`add` lets them do it too.
 
 `reset_draft` replaces the whole draft with a template or another client's published release: say what would go, wait for the owner's yes, then call it with `confirmed: true` (`undo_change` restores the previous draft). `import_fragment` copies a flow or one stage, with the fields, forms, departments and sub-flows it needs, from this draft, a template or another client's release; if ids collide it says which, so ask the owner for a prefix. Both take the `draft_sha256` of your last read.
 
@@ -330,3 +335,5 @@ Fix the ones your edits brought in before you hand over.
 A task may carry a `priority` (`low`, `normal`, `high`, `urgent`, or `{when: <rule>, then: <level>, otherwise: <level>}`) that orders the inbox, and a `performer: {people_from_field: <field>}` names several candidates from a `user` field with `multiple: true`: whoever takes it first does it.
 
 A value a step relies on may be missing: a field is filled only when every way there fills it, and a skipped step or stage, a jump, a stage that ends early or an optional field leaves it empty. A task done by the person in a field (`{from_field}`) that may be empty is refused: make the field required on every path, or, when leaving it empty is fine, name who gets the task then with `set_performer` and `{from_field, fallback: {department, level}}` (or `{role}`); in the same `apply_batch` as the task when it is new. An approver has no fallback: give the chain two steps, the person's `when` the field is_set and a level's when it isn't. `validate_draft` warns of a rule or a shown field that may be empty, naming the path. For a rule, close the path, make the field required or test for empty in the rule itself, unless the case should count as "the rule doesn't hold"; a shown field that is optional on purpose can stay. `set_missing_values_check` turns those warnings into errors, only when the owner asks.
+
+Two steps that may be open at once (lanes, a branch each of `mode: all`, stages beside each other, a watch's step, a broadcast) and fill the same field: whoever submits second is shown both values and asked before replacing the first one's. `validate_draft` warns of each. Give each step a field of its own when they are two answers (Legal's area and Projects' area); set the field's `on_conflict` to `last_wins` only when the newest is always the right one (a remark, a running count).

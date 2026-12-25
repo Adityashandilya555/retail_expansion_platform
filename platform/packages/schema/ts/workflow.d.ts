@@ -580,6 +580,12 @@ export interface Flow {
    */
   escalate_to?: ["next_level" | DeptLevel | RolePerformer, ...("next_level" | DeptLevel | RolePerformer)[]] | null;
   /**
+   * What that does to the step (issue 506). `note`: nothing, the target answers its task with a
+   * note. `add`: the target may do the step too, and `reassign`: only the target may (both as an
+   * SLA's escalation); whoever held it lets go of it, and no task is opened.
+   */
+  escalate_action?: "note" | "add" | "reassign";
+  /**
    * Steps the console or a client admin may send to many running cases at once (issue 248).
    */
   broadcasts?: Broadcast[];
@@ -2310,6 +2316,11 @@ export interface FieldDef {
    * select, multi_select: options from a list's active rows instead of `options` (S3-56).
    */
   options_from?: OptionsFrom | null;
+  /**
+   * When someone else saved another value after a step's form was opened (issue 477): `refuse`
+   * shows both and asks before replacing theirs; with `last_wins` the last submit's stands.
+   */
+  on_conflict?: "refuse" | "last_wins";
   /**
    * number, computed: what the value measures, shown after it ("1,200 sq ft", "3 years"),
    * issue 339. Display only: the value stays a plain number and is never converted.

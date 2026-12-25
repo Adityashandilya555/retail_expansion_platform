@@ -579,8 +579,11 @@ class FlowPolicy(_Edit):
     correct_by: list[LevelPerformer | RolePerformer] | None = None
     """Who may correct a submitted value; unset: client admins only."""
     escalate_to: list[Literal["next_level"] | EscalateLevel | RolePerformer] | None = None
-    """Who a person may escalate an open step to by hand, with a reason (the step stays open):
-    `next_level` (the level above the step's), a department level, or a role; unset: nobody."""
+    """Who a person may escalate an open step to by hand, with a reason: `next_level` (the level
+    above the step's), a department level, or a role; unset: nobody."""
+    escalate_action: Literal["note", "add", "reassign"] | None = None
+    """What that does. `note` (unset): the step stays with who holds it and the target answers with
+    a note; `add`: the target may do the step too; `reassign`: only the target may."""
     taken_visible_to: list[Literal["previous_holder", "group"]] | None = None
     """Who sees "Taken by <name>", read-only, on a step someone else has until it ends: whoever held
     it before, the people it is offered to; unset: both; empty: nobody."""
@@ -1507,6 +1510,9 @@ class NewField(_Edit):
     """number, computed: what a measured value is in, from list_field_types' `units` (`sq_ft`,
     `months`…), shown after the value ("1,200 sq ft"); never put a unit in the label. "" = none
     (and for any other type)."""
+    on_conflict: Literal["refuse", "last_wins"] = "refuse"
+    """When someone else saved another value while the step was open: `refuse` shows both and asks
+    before replacing theirs; `last_wins` replaces it unasked (a remark, a running count)."""
     validate_: dict[str, Any] | None = Field(default=None, alias="validate")
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
@@ -1583,6 +1589,9 @@ class FieldChanges(_Edit):
     """number, computed: what a measured value is in, from list_field_types' `units` (`sq_ft`,
     `months`…), shown after the value ("1,200 sq ft"); never put a unit in the label. "" = none
     (sending "" removes it)."""
+    on_conflict: Literal["refuse", "last_wins"]
+    """When someone else saved another value while the step was open: `refuse` (as unset) shows
+    both and asks before replacing theirs; `last_wins` replaces it unasked."""
     validate_: dict[str, Any] | None = Field(alias="validate")
     """Checks on the value, null = none: `min`, `max` (number, currency, percent), `min_length`,
     `max_length`, `pattern` with its `message` (text, e.g. `{"pattern":
@@ -2909,7 +2918,9 @@ def set_flow_policy(doc: Doc, a: FlowPolicy) -> Patch:
     patch: Patch = []
     for key in sorted(a.model_fields_set - {"flow", "draft_sha256"}):
         value = getattr(a, key)
-        if value is not None:
+        if isinstance(value, str):
+            patch.append({"op": "add", "path": f"{at}/{key}", "value": value})
+        elif value is not None:
             dumped = (
                 _step_policy(value)
                 if isinstance(value, ReassignPolicy)
@@ -4333,6 +4344,8 @@ def add_field(doc: Doc, a: NewField) -> Patch:
     ):
         if not field[empty]:
             del field[empty]
+    if a.on_conflict == "refuse":  # as unset
+        del field["on_conflict"]
     return _new_field(doc, a.key, field)
 
 
@@ -4359,6 +4372,8 @@ def update_field(doc: Doc, a: FieldChanges) -> Patch:
     values = a.model_dump(exclude={"key", "validate_", "visible_if", "required_if", *PICKS})
     for unset in ("seed_from", "formula", "help", "unit"):  # "" = none: removed, never empty
         values[unset] = values[unset] or None
+    if a.on_conflict == "refuse":  # as unset
+        values["on_conflict"] = None
     return _set(_field(doc, a.key), doc["fields"][a.key], values | _field_rules(a) | _picks_from(a))
 
 
@@ -6184,7 +6199,8 @@ TOOLS: dict[str, Tool] = {
         "Set who may repair a flow's cases (repair_by), see, take, reassign and release steps"
         " that aren't theirs (reassign: levels or roles, each maybe on a condition, with"
         " exceptions per stage or step), correct submitted values (correct_by), receive a"
-        ' step escalated by hand (escalate_to) and see "Taken by <name>" (taken_visible_to).'
+        " step escalated by hand (escalate_to; escalate_action: whether they do it instead) and"
+        ' see "Taken by <name>" (taken_visible_to).'
         " Give only the keys to change; a key given as null"
         " is removed (its default applies).",
         FlowPolicy,

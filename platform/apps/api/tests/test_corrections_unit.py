@@ -10,7 +10,16 @@ from typing import Any
 import pytest
 
 from zm_api import cases, corrections, field_history, holders, lookups, tasks, team
-from zm_api.errors import FieldError, Forbidden, FormInvalid, NotFound, UnprocessableContent
+from zm_api.errors import (
+    Conflict,
+    FieldError,
+    Forbidden,
+    FormInvalid,
+    NotFound,
+    UnprocessableContent,
+)
+
+from .conftest import lock_free
 
 CASE = tasks.Case(
     id=uuid.uuid4(),
@@ -156,6 +165,8 @@ class FakeConn:
         if "for update" in sql:
             self.db.locked = True
             return Result([None])  # not archived (#555)
+        if "from app.submissions" in sql:
+            return Result([SimpleNamespace(values=v) for v in self.db.on_the_way])
         if "insert into app.case_values" in sql:
             if self.db.fail_write:
                 raise RuntimeError("write failed")
@@ -175,6 +186,8 @@ class FakeDb:
         self.locked = False
         self.fresh: dict[str, Any] = {}
         """What was saved between this one's first read and its lock (field → value)."""
+        self.on_the_way: list[dict[str, Any]] = []
+        """What each submission that isn't saved yet writes."""
 
     @asynccontextmanager
     async def connect(self) -> Any:
@@ -241,6 +254,7 @@ def world(
     people: set[str] | None = None,
 ) -> Any:
     db = FakeDb({"rent": 120000, "double": 240000, "name": "A"}, workflow(correct_by), admin)
+    lock_free(monkeypatch)
 
     async def by_code(conn: Any, codes: Any) -> dict:
         return {"MX-0001": CASE} if found else {}
@@ -593,6 +607,23 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
                 action="handover",
                 to_name=None,
                 deadline="2 days after it was due",
+                actor=None,
+                by_name=None,
+                reason=None,
+                label=None,
+            ),
+            SimpleNamespace(  # issue 506: and what a person handed over
+                kind="escalated",
+                task_key="gone",
+                at=at,
+                to_group=None,
+                action="handover",
+                to_name=None,
+                deadline=None,
+                actor=ASHA,
+                by_name="Asha",
+                reason="Too big",
+                label="CFO",
             ),
             SimpleNamespace(  # issue 516: a deadline that only told someone
                 kind="deadline_action",
@@ -603,6 +634,10 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
                 to_name=None,
                 told="holders_manager",
                 deadline="when it was due",
+                actor=None,
+                by_name=None,
+                reason=None,
+                label=None,
             ),
         ],
         "case_broadcasts": [],
@@ -705,7 +740,9 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
     # issue 499: a line says when the later steps follow too, unless the field is hidden
     moved = [(e.to_name, e.action) for e in detail.events if e.kind == "reassigned"]
     assert moved == [("Bob", "later_steps"), ("Bob", None), (None, None)]
-    (raised,) = [e for e in detail.events if e.kind == "escalated"]
+    raised, handed = [e for e in detail.events if e.kind == "escalated"]
+    assert (handed.by, handed.by_name, handed.to_name) == (ASHA, "Asha", "CFO")
+    assert (handed.action, handed.reason) == ("handover", "Too big")
     assert (raised.at, raised.task, raised.action, raised.by) == (at, "gone", "handover", None)
     assert raised.to_name == "legal · L2"
 
@@ -729,8 +766,6 @@ def test_a_suspended_instance_gets_the_variable_too(monkeypatch: pytest.MonkeyPa
 def test_the_case_row_is_locked_and_a_value_changed_meanwhile_is_409(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from zm_api.errors import Conflict
-
     ctx = world(monkeypatch)
     run(ctx, "rent", 12000)
     assert ctx.db.locked  # the case row is locked before the value is re-read
@@ -757,6 +792,21 @@ def test_a_formula_reads_what_a_step_saved_meanwhile(monkeypatch: pytest.MonkeyP
     run(ctx, "rent", 12000)
     assert {p["f"]: p["v"] for k, p in ctx.db.writes if k == "value"}["double"] == 36000
     assert ctx.operaton.vars[("pi-1", "double")] == 36000
+
+
+def test_a_field_a_step_is_still_saving_isnt_corrected(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 477: the engine took the step, or may have; saved later, its value would replace the
+    corrected one. Also one the correction recomputes."""
+    for values in ({"rent": 99}, {"double": 5, "name": "B"}):
+        engine = Engine()
+        ctx = world(monkeypatch, engine=engine)
+        ctx.db.on_the_way.append(values)
+        with pytest.raises(Conflict, match="still being saved"):
+            run(ctx, "rent", 12000)
+        assert ctx.db.writes == [] and engine.calls == []
+    ctx = world(monkeypatch)
+    ctx.db.on_the_way.append({"name": "B"})
+    assert run(ctx, "rent", 12000).new == 12000
 
 
 def test_a_corrected_date_moves_the_wait_timers_that_read_it() -> None:

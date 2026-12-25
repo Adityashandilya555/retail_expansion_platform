@@ -47,6 +47,7 @@ def field(key: str, type: str, label: str, options: tuple[str, ...] = ()) -> tup
         "formula": "",
         "help": "",
         "unit": "",
+        "on_conflict": "refuse",
     }
     rules = dict.fromkeys(("validate", "visible_if", "required_if", "lookup", "options_from"))
     rules["pick_from"] = None

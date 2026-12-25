@@ -1097,6 +1097,8 @@ def semantic_errors(
                 join(p, "unit"),
                 f"'{key}' is a {f.type} field: only a number or computed field takes a unit",
             )
+        if f.on_conflict != "refuse" and f.type in {"computed", "info"}:  # issue 477
+            err(join(p, "on_conflict"), f"'{key}' is {f.type}: nobody saves a value of it")
         if f.type == "document" and f.document is None:
             err(join(p, "document"), "a document field needs a document rule (accept, max_mb)")
         d = f.document
@@ -2171,6 +2173,11 @@ def semantic_errors(
                     check_performer(to, join(fp, "escalate_to", ei))
                 if to in (flow.escalate_to or [])[:ei]:
                     err(join(fp, "escalate_to", ei), "listed twice")
+            if rules and flow.escalate_action != "note" and not flow.escalate_to:  # issue 506
+                err(
+                    join(fp, "escalate_action"),
+                    "nobody can escalate a step of this flow by hand: set escalate_to too",
+                )
             start_fields = check_form(flow.start.form, join(fp, "start.form"))
             status_keys = check_statuses_and_notify(flow, fp)
         else:
