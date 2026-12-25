@@ -25,12 +25,14 @@ def workflow() -> dict[str, Any]:
     doc = people_workflow()
     doc["fields"] |= {
         "amount": {"type": "currency", "label": "Amount"},
-        "signed": {"type": "date", "label": "Signed"},
+        "offered": {"type": "date", "label": "Offered"},
+        "signed": {"type": "date", "label": "Signed"}
+        | {"validate": {"min_date": {"field": "offered"}}},
         "deposit": {"type": "yes_no", "label": "Deposit paid"},
         "place": {"type": "address", "label": "Place"},
     }
     flow = doc["flows"][0]
-    rows = [[{"field": k}] for k in ("amount", "signed", "deposit", "place")]
+    rows = [[{"field": k}] for k in ("amount", "offered", "signed", "deposit", "place")]
     doc["forms"][flow["start"]["form"]]["sections"].append(
         {"key": "deal", "title": "Deal", "rows": rows}
     )
@@ -117,3 +119,30 @@ def test_a_filled_case_asks_nobody(world: World) -> None:  # noqa: F811
     now(world, code, {"asha": ["File"]})  # a No is an answer, not an empty one
     world.submit("asha", code)
     now(world, code, {"asha": ["Wrap Up"]})  # no address: no visit
+
+
+def test_a_date_asked_for_is_held_to_the_cases_own(world: World) -> None:  # noqa: F811
+    """Review of #624: the step's form has only the date asked for, so its limit was dropped."""
+    code = world.start("asha", amount=5, deposit=False, offered="2027-01-10")
+    world.submit("asha", code)
+    now(world, code, {"sup": ["Checks"]})
+    opened = world.step("sup", code)
+    assert opened["given"] == {"offered": "2027-01-10"}
+
+    def send(key: str, **values: str) -> Any:
+        return world.http.post(
+            f"/app/tasks/{opened['task']['id']}/submit",
+            json={"values": values, "outcome": None},
+            headers={**world.auth("sup"), "Idempotency-Key": key},
+        )
+
+    early = send("492-early", signed="2027-01-09")
+    assert early.status_code == 422, early.text
+    [error] = early.json()["errors"]
+    assert (error["path"], error["message"]) == ("/signed", "On or after 2027-01-10")
+    assert send("492-forged", signed="2027-01-09", offered="2020-01-01").status_code == 422
+    taken = send("492-on", signed="2027-01-10")
+    assert taken.status_code == 200, taken.text
+    now(world, code, {"asha": ["File"]})
+    found = world.get("sup", f"/app/cases/{code}/history")["entries"]
+    assert [e["new"] for e in found if e["field"] == "offered"] == ["2027-01-10"]

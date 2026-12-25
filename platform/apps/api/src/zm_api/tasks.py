@@ -70,6 +70,7 @@ from zm_schema.blocks import (
     tasks_in,
 )
 from zm_schema.conditions import MAX_ENGINE_TEXT, engine_value, rows_value, rows_vars
+from zm_schema.forms import limits_from
 from zm_schema.groups import REGION_SEP, region_group
 from zm_schema.rules import INITIATOR, person_inputs, person_var
 from zm_schema.rules import var as rule_var
@@ -860,6 +861,41 @@ async def follow(
     return {**values, **recomputed(release.workflow, release.forms, key, values, current, blank)}
 
 
+def read_elsewhere(form: Mapping[str, Any]) -> set[str]:
+    """The fields the form's formulas (issue 475) and limits (issue 480) read that it doesn't
+    have: an earlier step's."""
+    props = form["schema"].get("properties", {})
+    limits = {x for p in props.values() for x in limits_from(p.get("x-zm-validate", {})).values()}
+    return ({x for p in props.values() for x in _reads(p)} | limits) - props.keys()
+
+
+UNSEEN_LIMIT = "Not allowed: a limit comes from a value you can't see"
+
+
+async def asked_limits(ctx: ClientContext, view: "TaskView") -> dict[str, Any]:
+    """The case's values that limit the field a rule asks for (issue 492): the step's form has only
+    that field. Those hidden from the user (`view.hidden`) too: they hold, but are never told.
+    Inside a for-each, not another item's answers (issue 218)."""
+    if asked_field(view.form_key) is None or not (reads := read_elsewhere(view.form)):
+        return {}
+    items = reads & each_filled(view.release.workflow, view.form_key)
+    async with ctx.db.connect() as conn:
+        found = await latest_values(conn, view.case.id, sorted(reads - items))
+        if items:
+            rows = await conn.execute(
+                text(
+                    "select distinct on (v.field) v.field, v.value from app.case_values v"
+                    " left join app.submissions s on s.id = v.submission_id"
+                    " where v.case_id = :c and v.field = any(:f)"
+                    " and (s.item is null or s.item = cast(:i as text))"
+                    " order by v.field, v.at desc, v.id desc"
+                ),
+                {"c": view.case.id, "f": sorted(items), "i": view.item.item_key},
+            )
+            found |= {r.field: r.value for r in rows}
+    return found
+
+
 def _validate(
     form: Mapping[str, Any],
     values: Mapping[str, Any],
@@ -868,14 +904,19 @@ def _validate(
     documents: Mapping[str, list[dict[str, Any]]] | None = None,
     people: Mapping[str, Container[str]] | None = None,
     only: Container[str] | None = None,
+    given: Mapping[str, Any] | None = None,
 ) -> None:
     """422 for what the schema refuses, an empty field that assigns a later step, a `user` field
     naming someone outside `people` (field → the ids it may hold, `people_for`), and a document
     value that isn't in `documents`: each document field's confirmed uploads for this slot (#51),
     as form values `{key, sha256, name}`, so a key of another case, task or field, or one never
     confirmed, is refused. `only` (issue 554): a partial answer's fields; what is wrong with any
-    other, or with a field left empty, is for whoever submits the step."""
-    errors = submission_errors(form["schema"], dict(values))
+    other, or with a field left empty, is for whoever submits the step. `given`: the case's
+    latest values, for the limits that read them (issue 480)."""
+    # a limit may read a field this form computes, which `values` never holds
+    known = {**(given or {}), **values}
+    known = with_computed(form, known, {*form["schema"].get("properties", {}), *known})
+    errors = submission_errors(form["schema"], dict(values), given=known)
     paths = {e["path"] for e in errors}
     for field in sorted(assignees):
         empty = values.get(field) in (None, "", [])
@@ -2846,6 +2887,8 @@ async def check(
     merged = _shown(view.form, merged)
     uploads = _document_keys(view.form, merged)
     documents = await step_documents(ctx, view, user_id, uploads)
+    limits = await asked_limits(ctx, view)
+    seen = {k: v for k, v in limits.items() if k not in view.hidden}
     _validate(
         view.form,
         merged,
@@ -2856,7 +2899,15 @@ async def check(
         if flow
         else None,
         only=only,
+        given=seen,
     )
+    if seen != limits:
+        try:
+            _validate(view.form, merged, only=only, given=limits)
+        except FormInvalid as e:
+            raise FormInvalid(
+                [FieldError(path=x.path, message=UNSEEN_LIMIT) for x in e.errors or []]
+            ) from None
     outcome = merged.pop(f"{key}_outcome", None)
     comment = merged.pop(f"{key}_comment", None)
     # a rejection with reasons needs one of them (#52); nothing else takes one

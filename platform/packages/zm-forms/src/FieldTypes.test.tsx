@@ -128,3 +128,17 @@ test.each(["light", "dark"] as const)("axe passes (%s)", async (scheme) => {
   const { container } = render({}, scheme);
   await expectNoAxeViolations(container);
 });
+
+test("issue 492: a date asked for alone is held to the case's own date, which is no part of the answer", async () => {
+  const starts = { type: "string", title: "Starts", format: "date", "x-zm-type": "date", "x-zm-validate": { min_date: { field: "signed" } } };
+  const schema = { type: "object" as const, properties: { starts } };
+  const layout = [{ key: "s", title: "Dates", rows: [[{ field: "starts" }]] }];
+  const early = render({ schema, layout, values: { starts: "2026-03-09" }, given: { signed: "2026-03-10" } });
+  await early.user.click(screen.getByRole("button", { name: "Submit" }));
+  expect(await screen.findByText("On or after 2026-03-10")).toBeTruthy();
+  expect(early.onSubmit).not.toHaveBeenCalled();
+  early.unmount();
+  const on = render({ schema, layout, values: { starts: "2026-03-10" }, given: { signed: "2026-03-10" } });
+  await on.user.click(screen.getByRole("button", { name: "Submit" }));
+  await waitFor(() => expect(on.onSubmit.mock.calls[0]?.[0]).toEqual({ starts: "2026-03-10" }));
+});

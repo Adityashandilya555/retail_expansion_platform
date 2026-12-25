@@ -151,6 +151,9 @@ class TaskDetail(_Model):
     """Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
     rows the case recorded for that field, when the user may see it. Over them, on a step that came
     back, its earlier answers (issue 474), and over those the ones saved since."""
+    given: dict[str, Any] = {}
+    """On a step that asks for a field a rule needs (issue 492): the case's values that limit that
+    field, those the user may see. The form checks with them; they are no part of the answer."""
     approval: ApprovalOut | None = None
     """Only on an approval step (#52)."""
     clashes: list[ClashOut] = []
@@ -431,6 +434,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
             prefill = {k: v for k, v in (prefill | draft.values).items() if v is not None}
         if not view.editable or (draft is not None and not draft.visible):  # read-only: by name
             prefill = await returned.named(ctx, view, prefill)
+    limits = await tasks.asked_limits(ctx, view) if made_up is None else {}
     # the form key is the step id (`zm:<id>`; preview tasks carry only that)
     step = approvals.step_of(view.release.workflow, view.form_key)
     approval = None
@@ -477,6 +481,7 @@ async def get_task(task_id: str, ctx: ClientCtx, uid: Viewer) -> TaskDetail:
         show_types=tasks.field_types(view.release.workflow, fields),
         show_units=tasks.field_units(view.release.workflow, fields),
         prefill=prefill,
+        given={k: v for k, v in limits.items() if k not in hidden},
         approval=approval,
         clashes=clashes,
         delegation=_delegation_out(asked, view, prefill) if asked is not None else None,

@@ -13884,6 +13884,13 @@
           "form": {
             "$ref": "#/components/schemas/FormOut"
           },
+          "given": {
+            "additionalProperties": true,
+            "default": {},
+            "description": "On a step that asks for a field a rule needs (issue 492): the case's values that limit that\nfield, those the user may see. The form checks with them; they are no part of the answer.",
+            "title": "Given",
+            "type": "object"
+          },
           "prefill": {
             "additionalProperties": true,
             "default": {},

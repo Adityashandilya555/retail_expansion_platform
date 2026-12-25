@@ -32,6 +32,8 @@ export type ZmFormProps = {
   /** The `x-zm-show` values with their labels, keyed by field; with its field's type, a value reads as that type does
    * (a currency in the client's, issue 338), and with its unit, "1,200 sq ft" (issue 339). */
   caseData?: Record<string, { label: string; value: unknown; type?: string; unit?: string }>;
+  /** Earlier steps' values that this form's formulas (issue 475) and limits (issue 480) read: the task detail's `given`; not part of the answers. */
+  given?: Values;
   /** Gets values that passed the schema (unanswered fields left out), and a rejection's reason on an approval step;
    * resolves with the API's 422 errors, if any. */
   onSubmit: (values: Values, extra?: { reason?: string }) => Promise<FieldError[] | undefined> | Promise<void>;
@@ -277,7 +279,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
     case "date":
       return (
         <Suspense fallback={<Skeleton h={36} />}>
-          <DateField {...common} description={description} {...dateBounds(field, form.getValues())} value={value} onChange={onChange} />
+          <DateField {...common} description={description} {...dateBounds(field, derived ?? {})} value={value} onChange={onChange} />
         </Suspense>
       );
     case "textarea":
@@ -378,7 +380,7 @@ function Field({ name, field, form, required, readOnly, files, onUploading, load
 }
 
 /** A compiled form (#19): sections → rows → a 12-column grid (one column on phones), outcomes as buttons, Ajv checks before `onSubmit`. */
-export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, onSubmit, onChange, files, loadPeople, loadPicks, checkUnique, approval, submitLabel = "Submit", partial }: ZmFormProps) {
+export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabel = "Case", caseData, given, onSubmit, onChange, files, loadPeople, loadPicks, checkUnique, approval, submitLabel = "Submit", partial }: ZmFormProps) {
   const id = useId();
   const root = useRef<HTMLFormElement>(null);
   // a line items list with no value yet starts from its template rows (a seed comes in `values`, S2-12)
@@ -420,7 +422,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
   const info = schema["x-zm-info"] ?? {};
   // computed fields over the form as it stands, after those they read (S2-12). Only the fields this user's form has:
   // one reading a computed field hidden from them shows blank here, while the API stores its value (nothing hidden shows)
-  const derived = withComputed(props, form.getValues());
+  const derived = withComputed(props, { ...given, ...form.getValues() });
   // issue 221: what the form's rules hide and require as it stands (the API checks the same on submit)
   const hidden = hiddenFields(schema, form.getValues());
   const needed = requiredNow(schema, form.getValues(), hidden);
@@ -482,7 +484,7 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
       }
       for (const [k, v] of Object.entries(data)) if (v === undefined) Reflect.deleteProperty(data, k);
       setFormLevel([]);
-      let errors = formErrors(schema, data, undefined, !!partial);
+      let errors = formErrors(schema, data, undefined, !!partial, withComputed(props, { ...given, ...data }));
       if (partial) {
         // the rest is the owner's, perhaps half typed
         const own = (k: string) => !!partial.mine?.includes(k) || JSON.stringify(data[k]) !== JSON.stringify(values[k]);

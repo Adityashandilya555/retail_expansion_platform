@@ -1,7 +1,10 @@
 """What a rule answers when a field it reads is empty, and the step that asks for it first
 (issue 492): the API's side. On the engine: test_empty_values_integration.py."""
 
+import asyncio
 import json
+import uuid
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,6 +13,7 @@ from typing import Any
 import pytest
 
 from zm_api import attention, cases, migration, sandbox, tasks, words
+from zm_api.errors import FormInvalid
 from zm_api.ready import needs
 from zm_compiler import compile
 from zm_schema import migrate
@@ -189,3 +193,117 @@ def test_a_decision_key_two_stages_use_belongs_to_the_stage_that_asks() -> None:
     for activity in (asks[1], "size"):  # its gateway names no stage: its process does
         said = attention.where(doc, "capex", "zm_pilot__capex__shops", activity)
         assert said == ("Shops", "Size of one")
+
+
+# ── the limits of the field asked for (review of #624) ──
+
+
+def dated(*, each: bool = False) -> dict[str, Any]:
+    """`starts` is limited by two other dates of its form; a step's skip rule asks for it."""
+    doc = workflow()
+    late = {"field": "starts", "op": "after", "value": "2027-01-01", "if_empty": ASK}
+    who = {"department": "finance", "level": 2}
+    limits = {"min_date": {"field": "signed"}, "max_date": {"field": "expires"}}
+    doc["fields"] |= {
+        "signed": {"type": "date", "label": "Signed"},
+        "expires": {"type": "date", "label": "Expires"},
+        "starts": {"type": "date", "label": "Starts", "validate": limits},
+        "shops": {"type": "multi_select", "label": "Shops", "options": [{"id": "s", "label": "S"}]},
+    }
+    dates = [[{"field": k}] for k in ("signed", "expires", "starts")]
+    doc["forms"]["dates"] = {"sections": [{"key": "d", "title": "Dates", "rows": dates}]}
+    start = doc["forms"][doc["flows"][0]["start"]["form"]]["sections"][0]["rows"]
+    start.append([{"field": "shops"}])
+    steps = [step("dates", who) | {"form": "dates"}, step("pay", who) | {"skip_if": late}]
+    if each:  # each item signs again
+        rows = [[{"field": "signed"}]]
+        doc["forms"]["again"] = {"sections": [{"key": "a", "title": "Again", "rows": rows}]}
+        inside = [step("sign", who) | {"form": "again"}, steps.pop()]
+        steps.append({"key": "each", "for_each": "shops", "steps": inside})
+    doc["flows"][0]["stages"][0]["tasks"] = steps
+    return doc
+
+
+class Case:
+    """`dated`'s step that asks for `starts`, on a case with `values`: what its submit refuses."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, each: bool = False, **values: Any) -> None:
+        doc, key = dated(each=each), "pay__ask0_starts"
+        forms = asdict(compile(migrate(doc), "pilot"))["forms"]
+        self.view: Any = SimpleNamespace(
+            form_key=key,
+            form=forms[key],
+            release=SimpleNamespace(workflow=doc, forms=forms),
+            case=SimpleNamespace(id=uuid.uuid4(), flow="capex"),
+            task={"id": "t", "taskDefinitionKey": key},
+            item=SimpleNamespace(item_key="s" if each else None),
+            hidden=frozenset(),
+        )
+        self.sql: list[tuple[str, dict[str, Any]]] = []
+
+        @asynccontextmanager
+        async def connect() -> Any:
+            yield self
+
+        async def nothing(*_: Any) -> dict[str, Any]:
+            return {}
+
+        self.values = values
+        self.ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
+        monkeypatch.setattr(tasks, "step_documents", nothing)
+        monkeypatch.setattr(tasks, "people_for", nothing)
+
+    async def execute(self, sql: Any, params: dict[str, Any]) -> list[Any]:
+        self.sql.append((str(sql), params))
+        found = {k: v for k, v in self.values.items() if k in params["f"]}
+        return [SimpleNamespace(field=k, value=v) for k, v in found.items()]
+
+    def refuses(self, only: Any = None, **sent: Any) -> dict[str, str]:
+        try:
+            who = uuid.uuid4()
+            done = tasks.check(self.ctx, self.view, who, sent, None, None, None, only=only)
+            assert asyncio.run(done)[0] == sent  # nothing but the answer is saved
+        except FormInvalid as e:
+            return {f.path: f.message for f in e.errors}
+        return {}
+
+
+def test_a_date_asked_for_keeps_the_limits_the_case_gives_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = Case(monkeypatch, signed="2026-03-10", expires="2026-09-30")
+    assert case.refuses(starts="2026-03-09") == {"/starts": "On or after 2026-03-10"}
+    assert case.refuses(starts="2026-10-01") == {"/starts": "On or before 2026-09-30"}
+    assert case.refuses(starts="2026-03-10") == case.refuses(starts="2026-09-30") == {}
+    # a date that isn't this form's can't be sent, let alone loosen the limit
+    assert "/signed" in case.refuses(starts="2026-03-09", signed="2020-01-01")
+    # none yet: no limit, as on the form it is from
+    assert Case(monkeypatch, signed=None).refuses(starts="1999-01-01") == {}
+
+
+def test_a_limit_from_a_hidden_date_holds_without_telling_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = Case(monkeypatch, signed="2026-03-10", expires="2026-09-30")
+    case.view.hidden = frozenset({"signed"})
+    said = case.refuses(starts="2026-03-09")
+    assert said == {"/starts": tasks.UNSEEN_LIMIT} and "2026" not in said["/starts"]
+    assert case.refuses(starts="2026-10-01") == {"/starts": "On or before 2026-09-30"}
+    assert case.refuses(starts="2026-03-10") == {}
+    assert case.refuses(only={"starts"}) == {}  # a colleague left it empty: not theirs to say
+    assert asyncio.run(tasks.asked_limits(case.ctx, case.view)) == {
+        "signed": "2026-03-10",
+        "expires": "2026-09-30",
+    }
+
+
+def test_a_date_asked_for_an_item_is_held_to_that_items_dates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 218: the case's latest value may be another item's."""
+    case = Case(monkeypatch, each=True, signed="2026-03-10")
+    assert case.refuses(starts="2026-03-09") == {"/starts": "On or after 2026-03-10"}
+    (_, latest), (sql, params) = case.sql
+    assert latest["f"] == ["expires"]  # no item fills it
+    assert "s.item is null or s.item = " in sql
+    assert (params["f"], params["i"]) == (["signed"], "s")

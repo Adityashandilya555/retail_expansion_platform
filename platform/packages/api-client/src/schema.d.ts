@@ -10396,6 +10396,15 @@ export interface components {
             editable: boolean;
             form: components["schemas"]["FormOut"];
             /**
+             * Given
+             * @description On a step that asks for a field a rule needs (issue 492): the case's values that limit that
+             *     field, those the user may see. The form checks with them; they are no part of the answer.
+             * @default {}
+             */
+            given: {
+                [key: string]: unknown;
+            };
+            /**
              * Prefill
              * @description Starting values for the form (#53): a line_items field with `x-zm-seed-from` gets the
              *     rows the case recorded for that field, when the user may see it. Over them, on a step that came

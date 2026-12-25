@@ -295,6 +295,7 @@ export const sampleTask: TaskDetail = {
   show_types: { loi_file: "document" },
   show_units: {},
   prefill: {},
+  given: {},
 };
 
 // --- an API that answers from fixtures --------------------------------------------------------
