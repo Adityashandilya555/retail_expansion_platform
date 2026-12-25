@@ -33,7 +33,14 @@ from zm_api import approvals, tasks
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict
 from zm_api.operaton import Json
-from zm_compiler.compile import go_flag, milestone_flag, step_ref, trigger_marks, trigger_state
+from zm_compiler.compile import (
+    go_flag,
+    kept_flag,
+    milestone_flag,
+    step_ref,
+    trigger_marks,
+    trigger_state,
+)
 from zm_schema.blocks import is_block, sequences, steps_in, tasks_in
 from zm_schema.models import after_key, after_reopened, after_step, after_triggers, gated
 
@@ -152,7 +159,8 @@ def kept(
     values: Mapping[str, Any],
 ) -> list[str]:
     """Those of `steps` whose approval stands (`if_reopened: keep`): it was given in full, on what
-    the step sent last. `ran`: the user tasks of the stage's process so far, oldest first."""
+    the step sent last, or an earlier repair let it stand (the flag stays until the step is asked
+    again). `ran`: the user tasks of the stage's process so far, oldest first."""
     ended = {
         str(a["activityId"]): n
         for n, a in enumerate(ran)
@@ -168,7 +176,7 @@ def kept(
         if (
             last is not None
             and not at & {t["id"], *ids}
-            and ended[last] > ended[t["id"]]
+            and (ended[last] > ended[t["id"]] or values.get(kept_flag(t["id"])) == "true")
             and values.get(f"{last}_outcome") == "approve"
         ):
             out.append(t["id"])

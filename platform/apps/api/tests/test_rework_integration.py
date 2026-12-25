@@ -414,6 +414,9 @@ def test_an_approval_that_stands_is_not_asked_again(start: Any) -> None:
     assert "A1 keeps its approval" in c.do("step", "a", "a1").notes
     c.done("a1")
     c.opens("a2", "a3", "a4", "a4", "b1")
+    assert "A1 keeps its approval" in c.do("step", "a", "a1").notes  # each time
+    c.done("a1")
+    c.opens("a2", "a3", "a4", "a4", "b1")
     c.do("step", "a", "a1")
     c.do("move", "a", restart_running=True)  # the whole stage: asked again
     c.opens("a1", "a3", "a4", "a4", "b1")

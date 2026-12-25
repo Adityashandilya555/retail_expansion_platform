@@ -9,8 +9,9 @@ from typing import Any
 
 import pytest
 
-from zm_api import draft_diff, repair, rework, tasks
-from zm_api.errors import Conflict
+from zm_api import approvals, draft_diff, repair, rework, tasks
+from zm_api.errors import Conflict, UnprocessableContent
+from zm_api.operaton import OperatonError
 
 A1 = {"stage": "a", "step": "a1"}
 CASE = tasks.Case(uuid.uuid4(), "T-1", "f", 1, "main", datetime.now(UTC))
@@ -172,9 +173,94 @@ def test_the_marks_are_deleted_on_every_running_instance() -> None:
         gone.append((i, names))
 
     engine = SimpleNamespace(find_instances=find, values=values, delete_variables=delete)
-    case = asyncio.run(repair._take_back(SimpleNamespace(operaton=engine), CASE, ["zm_ok_a1"]))  # type: ignore[arg-type]
+    case: dict[str, Any] = {}
+    asyncio.run(repair._take_back(SimpleNamespace(operaton=engine), CASE, ["zm_ok_a1"], case))  # type: ignore[arg-type]
     assert sorted(gone) == [("child", ["zm_ok_a1"]), ("main", ["zm_ok_a1"])]
     assert case == {"main": {"zm_ok_a1": 1}, "child": {"zm_ok_a1": 1}}  # to put back on a refusal
+
+
+def test_marks_come_back_when_taking_them_back_fails_halfway(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Greptile on PR 638: one stage's process ends before it is read, or a delete gets no answer;
+    the others get theirs again, also when one can't."""
+    lost = OperatonError("values", 500, "NullValueException")
+
+    async def nothing(*_: Any, **__: Any) -> Any:
+        return SimpleNamespace(redo=rework.Redo([], ["zm_ok_a1"]), action="step")
+
+    async def the_case(*_: Any) -> Any:
+        return CASE
+
+    async def by_code(*_: Any) -> Any:
+        return {CASE.code: CASE}
+
+    monkeypatch.setattr(repair, "plan", nothing)
+    monkeypatch.setattr(repair, "_case_for", the_case)
+    monkeypatch.setattr(tasks, "_cases_by_code", by_code)
+    main = CASE.process_instance_id
+
+    for fails in ("read", "delete"):
+        held = {i: {"zm_ok_a1": "true"} for i in (main, "child", "gone")}
+        tries: list[str] = []
+
+        async def find(_: Any) -> list[Any]:
+            return [{"id": "child"}, {"id": "gone"}]
+
+        async def values(i: str, held: Any = held, fails: str = fails) -> Any:
+            if fails == "read" and i == "gone":
+                raise lost
+            return dict(held[i])
+
+        async def delete(i: str, names: list[str], held: Any = held, fails: str = fails) -> None:
+            for n in names:
+                del held[i][n]
+            if fails == "delete" and i == "gone":
+                raise lost
+
+        async def put(i: str, back: Any, held: Any = held, tries: Any = tries) -> None:
+            tries.append(i)
+            if i == "gone":
+                raise lost
+            held[i] |= back
+
+        engine = SimpleNamespace(
+            find_instances=find, values=values, delete_variables=delete, set_variables=put
+        )
+
+        class Db:
+            @asynccontextmanager
+            async def begin(self) -> Any:
+                yield self
+
+            async def execute(self, *_: Any) -> None: ...
+
+        body = repair.RepairIn(action="step", stage="a", step="a1", reason="Wrong rent")
+        with pytest.raises(UnprocessableContent, match="refused the repair"):
+            asyncio.run(
+                repair.repair(
+                    SimpleNamespace(db=Db(), operaton=engine),  # type: ignore[arg-type]
+                    uuid.uuid4(),
+                    "owner",
+                    CASE.code,
+                    body,
+                )
+            )
+        assert held[main] == held["child"] == {"zm_ok_a1": "true"}
+        assert tries.count("gone") == (3 if fails == "delete" else 0)
+
+
+def test_an_approval_that_was_kept_once_is_kept_again() -> None:
+    """Greptile on PR 638: the step sent again, its approval kept, ends after that approval."""
+    t = {"id": "a1", "approval": {"if_reopened": "keep", "chain": [{"approver": {
+        "department": "legal", "level": 1}}]}}  # fmt: skip
+    [appr] = approvals.step_ids(t)
+    ran = [{"activityId": k, "endTime": "x"} for k in ("a1", appr, "a1")]
+    yes = {f"{appr}_outcome": "approve"}
+    assert rework.kept([t], ran[:2], [], yes) == ["a1"]
+    assert rework.kept([t], ran, [], yes) == []
+    assert rework.kept([t], ran, [], yes | {"zm_keep_a1": "true"}) == ["a1"]
+    assert rework.kept([t], ran, [], yes | {"zm_keep_a1": "false"}) == []
 
 
 def test_the_diff_says_what_reopening_does() -> None:

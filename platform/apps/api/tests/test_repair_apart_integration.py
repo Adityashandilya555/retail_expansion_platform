@@ -97,7 +97,7 @@ def repair_move(
                 db=NoDb(), operaton=operaton, client=SimpleNamespace(slug="test")
             )
             found = await repair.plan(ctx, case, "move", "legal", branches)
-            await repair._take_back(ctx, case, found.redo.marks)  # as `repair` does, first
+            await repair._take_back(ctx, case, found.redo.marks, {})  # as `repair` does, first
             await operaton.modify(found.instance_id, found.instructions, "test issue 410")
             return found
         finally:

@@ -900,19 +900,32 @@ async def _told(ctx: ClientContext, case: tasks.Case, found: Plan, actor: UUID) 
     return out
 
 
-async def _take_back(ctx: ClientContext, case: tasks.Case, names: list[str]) -> dict[str, Json]:
+async def _take_back(
+    ctx: ClientContext, case: tasks.Case, names: list[str], had: dict[str, Json]
+) -> None:
     """Delete these variables wherever the case holds them: on its main instance, and on each
-    running stage, whose copy would come back with it as it ends. What each instance held."""
-    out: dict[str, Json] = {}
+    running stage, whose copy would come back with it as it ends. `had` gets what each instance
+    held before it loses it, so a failure halfway can be undone (`_put_back`)."""
     if not names:
-        return out
+        return
     running = await ctx.operaton.find_instances({"businessKey": case.code})
     for i in {case.process_instance_id, *(r["id"] for r in running)}:
         values = await ctx.operaton.values(i)
-        if had := {n: values[n] for n in names if n in values}:
-            await ctx.operaton.delete_variables(i, list(had))
-            out[i] = had
-    return out
+        if held := {n: values[n] for n in names if n in values}:
+            had[i] = held  # first: a call that got no answer may have deleted them
+            await ctx.operaton.delete_variables(i, list(held))
+
+
+async def _put_back(ctx: ClientContext, case: tasks.Case, had: Mapping[str, Json]) -> None:
+    """Undo `_take_back` after a repair that failed: each instance on its own, tried again, as one
+    may have ended meanwhile."""
+    for i, values in had.items():
+        for _ in range(3):
+            try:
+                await ctx.operaton.set_variables(i, values)
+                break
+            except OperatonError:
+                _log.warning("%s: marks not put back on %s", case.code, i, exc_info=True)
 
 
 async def repair(
@@ -951,16 +964,16 @@ async def repair(
             await uniques.recheck(conn, case.id)
         annotation = f"Repaired by {kind} {actor}: {body.reason}"[:500]
         now = case.process_instance_id
-        had = await _take_back(ctx, case, found.redo.marks)
+        had: dict[str, Json] = {}
         try:
+            await _take_back(ctx, case, found.redo.marks, had)
             if found.action == "reopen":
                 now = await _reopen(ctx, case, found)
                 await uniques.settle(conn, case.id, locked=True)
             else:
                 await ctx.operaton.modify(found.instance_id, found.instructions, annotation)
         except OperatonError as e:
-            for i, values in had.items():
-                await ctx.operaton.set_variables(i, values)
+            await _put_back(ctx, case, had)
             raise UnprocessableContent(
                 f"The process engine refused the repair: {e.upstream_message or e.upstream_type}"
             ) from e
