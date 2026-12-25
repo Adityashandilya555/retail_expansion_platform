@@ -11,7 +11,7 @@ import asyncio
 import importlib.util
 import json
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from functools import cache
@@ -27,7 +27,7 @@ from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-from zm_api import delegation, lookups, reassign, tasks
+from zm_api import delegation, handovers, lookups, reassign, tasks
 from zm_api.context import ClientContext, PlatformRegistry, Resolver
 from zm_api.errors import Conflict
 from zm_api.main import create_app
@@ -943,6 +943,132 @@ def test_a_completion_that_lands_after_the_hand_over_is_saved(
     assert vault_sql("pilot", status) == [("committed",)] and _notes(code) == [("Fine",)]
     drafts = "select ended_at is null from app.step_drafts where operaton_task_id = %s"
     assert vault_sql("pilot", drafts, task["id"]) == [(False,)]
+
+
+def _handed_twice(
+    world: World, monkeypatch: pytest.MonkeyPatch, store: str, *, second_sent: bool
+) -> tuple[str, str, list[tuple[str, dict]], Callable[[], dict[str, str]]]:
+    """A step submitted by bd1, handed on, submitted by `leaver` and handed on again; the engine
+    answered neither, and heard of the second only if `second_sent`. Its case and id, what was sent
+    in order, and how the two submissions stand."""
+    code = world.start("bd1", "audit", {"audit_store": store}).json()["code"]
+    task = world.task("bd1", "zm:audit_check", code)["id"]
+    sent: list[tuple[str, dict]] = []
+
+    async def queued(self: OperatonClient, task_id: str, values: dict) -> None:
+        sent.append((task_id, values))
+        raise OperatonError("complete", None, None)
+
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "complete", queued)
+        for user, notes, outcome in (("bd1", "First", "pass"), ("leaver", "Second", "fail")):
+            if user == "leaver":
+                claimed = world.http.post(f"/app/tasks/{task}/claim", headers=world.auth(user))
+                assert claimed.status_code == 200, claimed.text
+            body = {"outcome": outcome, "values": {"audit_notes": notes}}
+            assert world.submit(user, task, f"{store}-{user}", **body).status_code == 503
+            assert _hand_back(world, user, task).status_code == 200
+    if not second_sent:
+        sent.pop()
+
+    def standing() -> dict[str, str]:
+        rows = vault_sql(
+            "pilot",
+            "select \"values\" ->> 'audit_notes', status from app.submissions"
+            " where operaton_task_id = %s",
+            task,
+        )
+        return dict(rows)
+
+    assert standing() == {"First": "failed", "Second": "failed"}
+    return code, task, sent, standing
+
+
+def _land(world: World, sent: tuple[str, dict]) -> None:
+    async def lands() -> None:
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slugs["pilot"])
+            await ctx.operaton.complete(*sent)
+
+    asyncio.run(lands())
+
+
+@pytest.mark.parametrize("second_sent", [False, True])
+@pytest.mark.parametrize("lands", ["First", "Second"])
+def test_the_submission_the_engine_took_is_the_one_saved(
+    world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch, lands: str, second_sent: bool
+) -> None:
+    """Greptile on #614: two submissions of one step were cancelled, and one reaches the engine
+    after all. The task's history says it was completed; what was sent says by which."""
+    if lands == "Second" and not second_sent:
+        pytest.skip("it was never sent")
+    store = f"{lands}{second_sent}"
+    code, task, sent, standing = _handed_twice(world, monkeypatch, store, second_sent=second_sent)
+    _land(world, sent[0 if lands == "First" else 1])
+    asyncio.run(reconcile_all(older_than=0))
+    other = "Second" if lands == "First" else "First"
+    assert standing() == {lands: "committed", other: "failed"}
+    assert _notes(code) == [(lands,)]
+
+
+def test_a_live_submission_isnt_taken_for_the_earlier_one_that_landed(
+    world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """As above, the new holder's still waiting for the engine's answer."""
+    code, task, sent, standing = _handed_twice(world, monkeypatch, "Live", second_sent=True)
+    vault_sql(
+        "pilot",
+        "update app.submissions set status = 'pending', last_error = 'timeout'"
+        " where operaton_task_id = %s and idempotency_key = 'Live-leaver'",
+        task,
+    )
+    _land(world, sent[0])
+    asyncio.run(reconcile_all(older_than=0))
+    assert standing()["Second"] == "failed"
+    asyncio.run(reconcile_all(older_than=0))
+    assert standing() == {"First": "committed", "Second": "failed"}
+    assert _notes(code) == [("First",)]
+
+
+def test_a_late_completion_is_found_however_long_the_worker_was_down(
+    world: World, mx1: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Greptile on #614: it was cancelled a month ago. Looked at for as long as the step is open,
+    and never again once it ended without it."""
+    code, task, sent, standing = _handed_twice(world, monkeypatch, "Month", second_sent=False)
+    vault_sql(
+        "pilot",
+        "update app.submissions set updated_at = now() - interval '30 days'"
+        " where operaton_task_id = %s",
+        task,
+    )
+    asyncio.run(reconcile_all(older_than=0))
+    assert set(standing().values()) == {"failed"}
+    _land(world, sent[0])
+    asyncio.run(reconcile_all(older_than=0))
+    assert standing() == {"First": "committed", "Second": "failed"}
+
+    done = world.start("bd1", "audit", {"audit_store": "Done"}).json()["code"]
+    step = world.task("bd1", "zm:audit_check", done)["id"]
+    with monkeypatch.context() as m:
+        m.setattr(OperatonClient, "complete", _no_answer)
+        assert world.submit("bd1", step, "done-1", outcome="fail").status_code == 503
+    assert _hand_back(world, "bd1", step).status_code == 200
+    claimed = world.http.post(f"/app/tasks/{step}/claim", headers=world.auth("leaver"))
+    assert claimed.status_code == 200
+    assert world.submit("leaver", step, "done-2", outcome="pass").json()["status"] == "committed"
+
+    asked: list[str] = []
+    ended = handovers.ended
+
+    async def counted(ctx: ClientContext, task_id: str) -> Any:
+        asked.append(task_id)
+        return await ended(ctx, task_id)
+
+    with monkeypatch.context() as m:
+        m.setattr(handovers, "ended", counted)
+        asyncio.run(reconcile_all(older_than=0))
+    assert not {task, step} & set(asked)
 
 
 def test_a_late_submitter_never_cancels_the_new_holders_submission(

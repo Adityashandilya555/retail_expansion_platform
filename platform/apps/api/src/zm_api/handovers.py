@@ -10,7 +10,9 @@ the step on meanwhile decides what becomes of it:
   for the new holder to review; the decision isn't among them, as it is made by submitting. A
   hand-over that is put back leaves the submission as it was.
 - **It takes it later still**: a request that timed out here may be on its way for a while. The
-  engine completed the step with those answers, so they are saved after all (`landed`).
+  engine completed the step with those answers, so they are saved after all (`landed`). Each
+  completion carries its submission's id (`MARK`), as several of one step may have been cancelled.
+  A cancelled one is looked at, and keeps its unique values, until the step has ended.
 
 Handing on, taking, submitting and retrying hold the case's one lock (`reassign.moving`), so each
 sees the step as the one before left it. The engine's own timers don't hold it: a retry compares the
@@ -22,6 +24,7 @@ submission, and the engine completes a task once. A lost answer is read from the
 import copy
 from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
@@ -32,11 +35,15 @@ from zm_api import reassign, step_drafts, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, NotFound
 from zm_api.operaton import OperatonError
+from zm_api.uniques import HANDED_ON
 from zm_compiler import GRANT
 
 SUBMITTED = "This step was already submitted"
 CHANGED = "This step changed hands just now. Look at it again"
-HANDED_ON = "the step was handed on; its answers are kept as a draft"
+ENDED = f"{HANDED_ON}. It ended without this submission"
+MARK = "zm_submission"
+"""The variable a completion sets to its submission's id: one command for the engine, so the
+step's history says which submission it took."""
 
 
 class HandedOn(Conflict):
@@ -105,12 +112,27 @@ def grant_of(groups: Iterable[str], before: str | None = None) -> str:
     return f",{','.join(sorted(found))},"
 
 
-async def completed(ctx: ClientContext, task_id: str) -> bool:
-    """Whether the engine completed the task: what a lost answer would have said."""
+@dataclass(frozen=True)
+class Ended:
+    """How a task ended: completed with submission `by`, None if it was sent before completions
+    carried their submission's id; or otherwise, as when its stage was stopped."""
+
+    completed: bool
+    by: str | None = None
+
+    def took(self, submission: UUID) -> bool:
+        return self.completed and self.by in (None, str(submission))
+
+
+async def ended(ctx: ClientContext, task_id: str) -> Ended | None:
+    """What a lost answer would have said; None while the task is open."""
     history = await ctx.operaton.history_task(task_id)
-    return bool(
-        history and history[0].get("endTime") and history[0].get("deleteReason") == "completed"
-    )
+    if history and not history[0].get("endTime"):
+        return None
+    if not history or history[0].get("deleteReason") != "completed":
+        return Ended(False)
+    marks = await ctx.operaton.history_updates(history[0]["activityInstanceId"], MARK)
+    return Ended(True, marks[-1]["value"] if marks else None)
 
 
 async def _live(conn: AsyncConnection, task_ids: list[str]) -> list[Any]:
@@ -138,7 +160,8 @@ async def handing(
         waiting = [s.operaton_task_id for s in live if s.status == "pending"]
 
         async def taken() -> bool:
-            return any([await completed(ctx, t) for t in waiting])
+            found = [await ended(ctx, t) for t in waiting]
+            return any(e is not None and e.completed for e in found)
 
         if len(waiting) < len(live) or await taken():
             raise Conflict(SUBMITTED)
@@ -167,44 +190,61 @@ async def cancel(conn: AsyncConnection, task_ids: Iterable[str], only: UUID | No
         )
     ).all()
     for row in rows:
-        await uniques.release(conn, row.id)
+        await uniques.release(conn, row.id)  # what it accepted; its own values while it may land
         await step_drafts.keep(conn, row)
 
 
-LANDS_WITHIN = "interval '1 day'"
-"""How long after a hand-over a cancelled submission's request is looked for: far longer than one
-can be on its way, as the worker may be down meanwhile."""
+async def settled(conn: AsyncConnection, task_id: str, only: UUID | None = None) -> None:
+    """The engine never takes the task's cancelled submissions any more, as the task ended without
+    them (`only`: that one, as it was never sent). In the caller's transaction: nobody looks for
+    them again (`landed`) and their unique values are free."""
+    gone = await conn.execute(
+        text(
+            "update app.submissions set last_error = :ended, updated_at = now()"
+            " where operaton_task_id = :t and status = 'failed' and last_error = :why"
+            " and (cast(:only as uuid) is null or id = cast(:only as uuid)) returning id"
+        ),
+        {"ended": ENDED, "t": task_id, "why": HANDED_ON, "only": only},
+    )
+    for submission in gone.scalars().all():
+        await uniques.release(conn, submission)
 
 
 async def landed(ctx: ClientContext, conn: AsyncConnection, case_id: UUID) -> None:
     """Within `reassign.moving`: a submission cancelled as its step was handed on whose completion
-    the engine took after all is `completed` again, for the reconciler to save. Not when the step
-    has another live submission: that one completed it."""
+    the engine took after all is `completed` again, for the reconciler to save. For as long as the
+    step is open: once it ended, the others are `settled` (by `tasks.commit`, if one was taken)."""
     rows = (
         await conn.execute(
             text(
-                f"select distinct on (operaton_task_id) id, operaton_task_id {_CANCELLED}"
-                " and s.case_id = :c order by operaton_task_id, s.created_at desc"
+                f"select s.id, s.operaton_task_id {_CANCELLED}"
+                " and s.case_id = :c order by s.created_at, s.id"
             ),
             {"c": case_id, "why": HANDED_ON},
         )
     ).all()
     await conn.rollback()  # nothing stays open across the engine calls
-    for row in rows:
-        if await completed(ctx, row.operaton_task_id):
-            async with conn.begin():
-                await conn.execute(
-                    text(
-                        "update app.submissions set status = 'completed'"
-                        " where id = :id and status = 'failed'"
-                    ),
-                    {"id": row.id},
-                )
+    for task_id in dict.fromkeys(r.operaton_task_id for r in rows):
+        if (end := await ended(ctx, task_id)) is None:
+            continue
+        # one without an id is the first: it was sent before any of the others could be
+        took = next((r.id for r in rows if r.operaton_task_id == task_id and end.took(r.id)), None)
+        async with conn.begin():
+            if took is None:
+                await settled(conn, task_id)
+                continue
+            await conn.execute(
+                text(
+                    "update app.submissions set status = 'completed'"
+                    " where id = :id and status = 'failed'"
+                ),
+                {"id": took},
+            )
 
 
-_CANCELLED = (
+_CANCELLED = (  # while another one waits for the engine's answer, that comes first
     "from app.submissions s where s.status = 'failed' and s.last_error = :why"
-    f" and s.updated_at > now() - {LANDS_WITHIN} and not exists (select 1 from app.submissions o"
+    " and not exists (select 1 from app.submissions o"
     " where o.operaton_task_id = s.operaton_task_id"
     " and o.status in ('pending', 'completed', 'committed'))"
 )

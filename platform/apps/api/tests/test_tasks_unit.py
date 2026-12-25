@@ -419,6 +419,7 @@ class FakeEngine:
         """`lands`: the first try, answered late, completes the task as the retry is sent."""
         self.task, self.history, self.error = task, history, complete
         self.offered, self.lands = offered, lands
+        self.took: list[str] = []  # the submission the completion names; none named: an old one
         self.calls: list[str] = []
 
     async def get_task(self, task_id: str) -> dict:
@@ -430,6 +431,10 @@ class FakeEngine:
     async def history_task(self, task_id: str) -> list[dict]:
         self.calls.append("history_task")
         return self.history
+
+    async def history_updates(self, activity_instance_id: str, variable: str) -> list[dict]:
+        assert (activity_instance_id, variable) == ("audit:1", handovers.MARK)
+        return [{"value": s} for s in self.took]
 
     async def identity_links(self, task_id: str) -> list[dict]:
         return [{"groupId": g, "userId": None} for g in self.offered]
@@ -494,7 +499,13 @@ def settle(engine: FakeEngine, sub: tasks.Submission) -> str:
     return asyncio.run(tasks._reconcile_one(ctx, sub))  # type: ignore[arg-type]
 
 
-DONE = [{"endTime": "2026-10-22T10:00:00.000+0000", "deleteReason": "completed"}]
+DONE = [
+    {
+        "endTime": "2026-10-22T10:00:00.000+0000",
+        "deleteReason": "completed",
+        "activityInstanceId": "audit:1",
+    }
+]
 
 
 def test_reconcile_commits_a_completed_one_without_asking_operaton(ledger: list) -> None:
@@ -508,6 +519,15 @@ def test_reconcile_commits_a_pending_one_operaton_already_completed(ledger: list
     assert settle(engine, submission()) == "committed"
     # `completed` first (issue 446): until the values are written, the case's other steps wait
     assert "complete" not in engine.calls and ledger == [("status", "completed"), ("commit",)]
+
+
+def test_reconcile_commits_only_the_submission_the_completion_names(ledger: list) -> None:
+    """Greptile on #614: an earlier one, cancelled as the step was handed on, completed the task."""
+    engine, sub = FakeEngine(None, DONE), submission()
+    engine.took = [str(uuid.uuid4())]
+    assert settle(engine, sub) == "failed" and ledger == [("status", "failed")]
+    engine.took = [str(sub.id)]
+    assert settle(engine, sub) == "committed"
 
 
 def test_reconcile_fails_one_whose_task_ended_otherwise(ledger: list) -> None:
@@ -810,10 +830,15 @@ def test_a_submit_that_meets_a_hand_over_sends_nothing_and_leaves_a_draft(
     async def cancel(conn: Any, task_ids: list[str], only: Any = None) -> None:
         kept.append((task_ids, only))
 
+    async def settled(conn: Any, task_id: str, only: Any = None) -> None:
+        kept.append(([task_id], only))
+
     monkeypatch.setattr(handovers, "cancel", cancel)
+    monkeypatch.setattr(handovers, "settled", settled)
     with pytest.raises(errors.Conflict, match="saved as a draft"):
         asyncio.run(tasks.submit(ctx, uuid.UUID(int=1), "t1", {}, idempotency_key="k-506"))
-    assert engine.calls == [] and kept == [(["t1"], ctx.db.row["id"])]  # not the new holder's
+    # not the new holder's; and never sent, so nobody waits for it to land
+    assert engine.calls == [] and kept == [(["t1"], ctx.db.row["id"])] * 2
 
 
 @pytest.mark.parametrize("handed", [False, True])

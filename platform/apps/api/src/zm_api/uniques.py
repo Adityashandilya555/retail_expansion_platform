@@ -159,7 +159,12 @@ async def _current(conn: AsyncConnection, case_id: UUID | None) -> dict[str, Any
     return {r.field: r.value for r in rows}
 
 
-_WAITING = "status in ('pending', 'completed')"
+HANDED_ON = "the step was handed on; its answers are kept as a draft"
+"""Why a submission failed whose step was handed on (`handovers`), until it is known that the
+engine didn't take it after all."""
+_WAITING = (
+    f"(status in ('pending', 'completed') or (status = 'failed' and last_error = '{HANDED_ON}'))"
+)
 """A submission the engine is still taking: its values are not the case's yet, and may never be."""
 
 

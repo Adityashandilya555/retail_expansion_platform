@@ -575,6 +575,7 @@ def test_nobody_takes_a_step_in_the_middle_of_a_hand_over(
         (tasks, "commit"),
         (uniques, "claim"),
         (handovers, "catch_up"),
+        (handovers, "settled"),
         (missing_details, "refuse_if_missing"),
         (reassign, "record"),
         (delegation, "_name"),
