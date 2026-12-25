@@ -170,6 +170,7 @@ def test_an_answer_the_form_must_have_that_also_blocks_reject_is_warned() -> Non
     assert "'KYC complete', so whoever answers otherwise can't press 'Reject' either" in warning
     assert len(_held(GO, ("Redo", "first"), NO)) == 2  # sent back, and closed
     assert len(_held(GO, ("Again", "check"))) == 1
+    assert len(_held(GO, ("Reject", "@reject"))) == 1
     assert len(_held(GO, NO, section={"visible_to": ["bd"]})) == 1  # who does the step sees it
     three = [{"id": x, "label": x} for x in ("a", "b", "c")]
     for kind, must in (("select", ["a"]), ("multi_select", ["a"]), ("multi_select", ["a", "b"])):
@@ -182,6 +183,7 @@ def test_an_answer_the_form_must_have_that_also_blocks_reject_is_warned() -> Non
     [
         ([], {}),
         ([GO, ("Skip", "last")], {}),  # both go on
+        ([("Withdraw", "@close"), ("Reject", "@reject")], {}),
         ([("Withdraw", "@close"), NO], {}),  # none does: the owner means it
         ([GO, NO], {"field": {"validate": {"must_be": ["no", "yes"]}}}),  # any answer will do
         ([GO, NO], {"field": {"validate": None}}),

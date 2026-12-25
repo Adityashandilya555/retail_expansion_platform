@@ -4014,7 +4014,7 @@ def _reads(node: Any, doc: WorkflowV1) -> set[str]:
 
 
 def must_be_warnings(doc: WorkflowV1) -> list[Error]:
-    """Buttons that close the case or send it back, on a step whose form takes only certain answers
+    """Buttons that end the case or send it back, on a step whose form takes only certain answers
     (issue 479): every button submits the form, so whoever answers otherwise can't press them
     either. Advice, not an error. Only for a field that is always asked for and required, and beside
     a button that goes on: else the owner may well mean it."""
@@ -4035,7 +4035,7 @@ def must_be_warnings(doc: WorkflowV1) -> list[Error]:
         for bi, b in enumerate(unit.broadcasts if isinstance(unit, Flow) else ()):
             steps.append((b.step, join(fp, "broadcasts", bi, "step"), {b.step.id}))
         for t, tp, done in steps:
-            back = [oi for oi, o in enumerate(t.outcomes) if o.to == "@close" or o.to in done]
+            back = [oi for oi, o in enumerate(t.outcomes) if o.to in ENDS_CASE or o.to in done]
             held = [f"'{doc.fields[k].label}'" for k in _always_held(doc, t.form)]
             if not held or len(back) == len(t.outcomes):
                 continue
