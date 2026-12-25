@@ -797,6 +797,23 @@ def case_page(
                 action="handover",
                 to_name=None,
                 deadline="2 days after it was due",
+                actor=None,
+                by_name=None,
+                reason=None,
+                label=None,
+            ),
+            SimpleNamespace(  # issue 506: and what a person handed over
+                kind="escalated",
+                task_key="gone",
+                at=at,
+                to_group=None,
+                action="handover",
+                to_name=None,
+                deadline=None,
+                actor=ASHA,
+                by_name="Asha",
+                reason="Too big",
+                label="CFO",
             ),
             SimpleNamespace(  # issue 516: a deadline that only told someone
                 kind="deadline_action",
@@ -807,6 +824,10 @@ def case_page(
                 to_name=None,
                 told="holders_manager",
                 deadline="when it was due",
+                actor=None,
+                by_name=None,
+                reason=None,
+                label=None,
             ),
         ],
         "case_broadcasts": [],
@@ -920,7 +941,9 @@ def test_the_case_detail_carries_can_correct_and_the_corrected_events(
     # issue 499: a line says when the later steps follow too, unless the field is hidden
     moved = [(e.to_name, e.action) for e in detail.events if e.kind == "reassigned"]
     assert moved == [("Bob", "later_steps"), ("Bob", None), (None, None)]
-    (raised,) = [e for e in detail.events if e.kind == "escalated"]
+    raised, handed = [e for e in detail.events if e.kind == "escalated"]
+    assert (handed.by, handed.by_name, handed.to_name) == (ASHA, "Asha", "CFO")
+    assert (handed.action, handed.reason) == ("handover", "Too big")
     assert (raised.at, raised.task, raised.action, raised.by) == (at, "gone", "handover", None)
     assert raised.to_name == "legal · L2"
 

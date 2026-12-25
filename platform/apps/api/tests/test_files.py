@@ -21,7 +21,7 @@ import jwt
 import pytest
 from fastapi.testclient import TestClient
 
-from zm_api import cases, files, missing_details, secrets, tasks
+from zm_api import cases, files, handovers, missing_details, secrets, tasks
 from zm_api import storage as storage_module
 from zm_api.context import Resolver, open_context
 from zm_api.errors import Conflict, FormInvalid, NotFound, UnprocessableContent
@@ -972,6 +972,7 @@ def test_submit_takes_an_uncommitted_upload_only_from_its_uploader(
     monkeypatch.setattr(tasks, "_submission", no_prior)
     monkeypatch.setattr(tasks, "open_task", open_task)
     monkeypatch.setattr(missing_details, "refuse_if_missing", no_prior)  # #424: none open
+    monkeypatch.setattr(handovers, "catch_up", no_prior)  # issue 506: none completed late
     monkeypatch.setattr(tasks, "refuse_if_unsaved", no_prior)  # issue 446: none unsaved
     monkeypatch.setattr(tasks, "_documents", documents)
     me = uuid.uuid4()
@@ -1046,6 +1047,7 @@ def test_a_submit_whose_upload_the_cleanup_removed_after_validation_is_409(
     monkeypatch.setattr(tasks, "_submission", no_prior)
     monkeypatch.setattr(tasks, "open_task", open_task)
     monkeypatch.setattr(missing_details, "refuse_if_missing", no_prior)  # #424: none open
+    monkeypatch.setattr(handovers, "catch_up", no_prior)  # issue 506: none completed late
     monkeypatch.setattr(tasks, "refuse_if_unsaved", no_prior)  # issue 446: none unsaved
     monkeypatch.setattr(tasks, "_documents", documents)
     monkeypatch.setattr(tasks, "people_for", nobody)

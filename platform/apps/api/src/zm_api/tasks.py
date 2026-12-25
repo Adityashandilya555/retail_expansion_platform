@@ -1669,6 +1669,13 @@ class TaskView:
     """Why a task the user is a candidate for is read-only to them: separation of duties (#217)."""
     unique: tuple[Rule, ...] = ()
     """The live release's unique rules that bind the case (#481)."""
+    offered: frozenset[tuple[str | None, str | None]] = frozenset()
+    """Who the task was offered to (`offered_to`) when it was opened; empty for its holder."""
+
+
+def offered_to(links: Iterable[Mapping[str, Any]]) -> frozenset[tuple[str | None, str | None]]:
+    """Identity links as (group, person) pairs, to tell whether they changed (issue 506)."""
+    return frozenset((x.get("groupId"), x.get("userId")) for x in links)
 
 
 def may_open(
@@ -1715,6 +1722,7 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     item, case, stage = found[0]
     candidates: set[str] = set()
     candidate_users: set[str] = set()
+    links: list[Json] = []
     asking = task.get("owner") == str(user_id) and task.get("delegationState") == "PENDING"
     release: ReleaseRow | None = None
     standing = None
@@ -1767,6 +1775,7 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
         item.assignee_name,
         reason,
         tuple(rules_for(active.workflow, case.flow)) if active is not None else (),
+        offered_to(links),
     )
 
 
@@ -2013,6 +2022,8 @@ class Submission:
     attempts: int
     submitted_by: UUID
     idempotency_key: str
+    assignment: dict[str, Any] | None = None
+    """Whose the step was when it was sent (`assigned`, issue 506); None for one from before."""
 
     def engine_values(
         self, names: Iterable[str], *, encode: bool = True, counts: Collection[str] = ()
@@ -2027,7 +2038,7 @@ class Submission:
 
 _SUB_COLUMNS = (
     "id, case_id, operaton_task_id, form_key, release_version, values, outcome, comment, status,"
-    " attempts, submitted_by, idempotency_key"
+    " attempts, submitted_by, idempotency_key, assignment"
 )
 
 
@@ -2067,6 +2078,8 @@ async def _set_status(
             text(
                 "update app.submissions set status = :s, last_error = coalesce(:e, last_error),"
                 " updated_at = now() where id = :id"
+                # issue 506: one cancelled as its step was handed on stays so
+                " and status in ('pending', 'completed')"
             ),
             {"s": status, "e": error, "id": submission_id},
         )
@@ -2136,6 +2149,8 @@ async def _decided(ctx: ClientContext, conn: AsyncConnection, sub: Submission) -
 async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
     """Write a completed submission's values to the case and mark it committed. Safe to repeat:
     values are unique per (submission, field)."""
+    from zm_api import handovers  # it reads this module
+
     async with ctx.db.begin() as conn:
         sub = await _submission(conn, "id = :v for update", submission_id)
         assert sub is not None
@@ -2156,6 +2171,7 @@ async def commit(ctx: ClientContext, submission_id: UUID) -> Submission:
                 ),
                 {"t": sub.operaton_task_id},
             )
+            await handovers.settled(conn, sub.operaton_task_id)  # issue 506: it took this one
             await uniques.settle(conn, sub.case_id)  # #481: no longer waiting, so as saved
             await _decided(ctx, conn, sub)
         return await _submission(conn, "id = :v", submission_id)  # type: ignore[return-value]
@@ -2308,9 +2324,11 @@ async def submit(
         raise Forbidden(view.read_only_reason)
     if not view.editable:
         raise NotFound("No such task")
-    from zm_api import missing_details, rework, step_drafts  # they read this module
+    # they read this module
+    from zm_api import handovers, missing_details, reassign, rework, step_drafts
 
     await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow)  # #424
+    await handovers.catch_up(ctx, view.case.id)  # issue 506: its values come before these
     await refuse_if_unsaved(ctx, view.case.id, task_id)  # issue 446
     key = view.form_key
     await rework.refuse_if_paused(ctx, view.case, view.release.workflow, key)
@@ -2333,10 +2351,10 @@ async def submit(
                         text(
                             "insert into app.submissions (case_id, task_def_key, operaton_task_id,"
                             " form_key, release_version, values, outcome, comment, reason,"
-                            " submitted_by, idempotency_key, item) values (:case, :tdk, :tid, :fk,"
-                            " :rv, :vals, :o, :c, :reason, :by, :key, :item)"
+                            " submitted_by, idempotency_key, item, assignment) values (:case, :tdk,"
+                            " :tid, :fk, :rv, :vals, :o, :c, :reason, :by, :key, :item, :was)"
                             f" returning {_SUB_COLUMNS}"
-                        ).bindparams(bindparam("vals", type_=JSONB)),
+                        ).bindparams(bindparam("vals", type_=JSONB), bindparam("was", type_=JSONB)),
                         {
                             "case": view.case.id,
                             "tdk": view.task["taskDefinitionKey"],
@@ -2350,6 +2368,7 @@ async def submit(
                             "by": user_id,
                             "key": idempotency_key,
                             "item": view.item.item_key,  # issue 474: whose answers these are
+                            "was": assigned(view.task.get("assignee"), view.offered),  # issue 506
                         },
                     )
                 )
@@ -2376,37 +2395,20 @@ async def submit(
         await _set_status(ctx, sub.id, "failed", ALREADY_DECIDED)
         raise Forbidden(ALREADY_DECIDED)
 
-    claimed = False
     try:
-        if bosses:  # on the task's instance, before the step that reads them is created
-            await ctx.operaton.set_variables(view.task["processInstanceId"], bosses)
-        if view.task.get("assignee") is None:
-            await ctx.operaton.claim(task_id, str(user_id))
-            claimed = True
-        if deciders:  # an N-of-M step: its decision, on the task itself for the audit
-            await ctx.operaton.set_task_local(
-                task_id, {"zm_decided_by": str(user_id), "zm_outcome": outcome}
-            )
-        await _complete(
-            ctx,
-            task_id,
-            sub.engine_values(
-                view.release.routing_vars.get(key, []),
-                encode=encodes_lists(view.release.workflow),
-                counts=count_names(view.release.workflow),
-            ),
-        )
+        # issue 506: never in the middle of a hand-over, and none in the middle of this
+        async with reassign.moving(ctx, view.case.id) as held:
+            await _send(ctx, held, view, sub, bosses, counted=bool(deciders))
+    except reassign.Busy:
+        if not await _withdraw(ctx, sub.id):  # whoever we waited for handed the step on
+            raise Conflict(HANDED_ON) from None
+        raise
+    except handovers.HandedOn as e:
+        async with ctx.db.begin() as conn:  # unless the hand-over did
+            await handovers.cancel(conn, [task_id], only=sub.id)
+            await handovers.settled(conn, task_id, only=sub.id)  # the engine never heard of it
+        raise Conflict(HANDED_ON) from e
     except ApiError as e:
-        if claimed and refused(e):  # give the task back to its group, as it was
-            try:
-                await ctx.operaton.unclaim(task_id)
-            except ApiError:
-                # the submission's own id, not the task id from the URL (no log injection)
-                _log.warning(
-                    "couldn't unclaim the task of submission %s",
-                    sub.id,
-                    extra={"client": ctx.client.slug},
-                )
         if not refused(e):
             # no clear answer (timeout, engine error): Operaton may have completed it, so the
             # submission stays pending and the reconciler settles it from the task's history
@@ -2431,6 +2433,105 @@ async def submit(
             extra={"client": ctx.client.slug},
         )
         return replace(sub, status="completed")
+
+
+HANDED_ON = (
+    "This step was handed on before your answers went through. They are saved as a draft for"
+    " whoever has it now"
+)
+
+
+def assigned(
+    assignee: str | None, offered: Iterable[tuple[str | None, str | None]]
+) -> dict[str, Any]:
+    """Whose a step is, to tell later whether it changed hands (issue 506)."""
+    return {"assignee": assignee, "offered": sorted([g or "", u or ""] for g, u in offered)}
+
+
+async def _withdraw(ctx: ClientContext, submission_id: UUID) -> bool:
+    """Take back a submission the engine never heard of, so the same Idempotency-Key submits it
+    again. False: a hand-over cancelled it meanwhile and keeps its answers (`handovers.cancel`)."""
+    async with ctx.db.begin() as conn:
+        waiting = (
+            await conn.execute(
+                text(
+                    "update app.submissions set status = 'failed'"
+                    " where id = :id and status = 'pending' returning id"
+                ),
+                {"id": submission_id},
+            )
+        ).scalar_one_or_none()
+        if waiting is None:
+            return False
+        await uniques.release(conn, submission_id)  # reads the row: before it goes
+        await conn.execute(
+            text("delete from app.submissions where id = :id"), {"id": submission_id}
+        )
+    return True
+
+
+async def _still_pending(conn: AsyncConnection, submission_id: UUID) -> bool:
+    """Read within `reassign.moving`: a hand-over cancels what isn't settled (`handovers`)."""
+    status = (
+        await conn.execute(
+            text("select status from app.submissions where id = :id"), {"id": submission_id}
+        )
+    ).scalar_one_or_none()
+    await conn.rollback()  # nothing stays open across the engine calls
+    return status == "pending"
+
+
+async def _send(
+    ctx: ClientContext,
+    held: AsyncConnection,
+    view: TaskView,
+    sub: Submission,
+    bosses: Mapping[str, Any],
+    *,
+    counted: bool,
+) -> None:
+    """The engine's part of a submission, within `reassign.moving`: take the step if nobody holds
+    it and complete it, only while it is whose it was when they opened it (`HandedOn`). Uses no
+    other connection: whoever holds the lock never waits for the pool. `counted`: an N-of-M step."""
+    from zm_api import handovers, reassign  # they read this module
+
+    task_id, me, claimed = view.task["id"], str(sub.submitted_by), False
+    if not await _still_pending(held, sub.id):
+        raise handovers.HandedOn(HANDED_ON)
+    if view.task.get("assignee") is not None:
+        if (await ctx.operaton.get_task(task_id)).get("assignee") != me:
+            raise handovers.HandedOn(HANDED_ON)
+    try:
+        if bosses:  # on the task's instance, before the step that reads them is created
+            await ctx.operaton.set_variables(view.task["processInstanceId"], bosses)
+        if view.task.get("assignee") is None:
+            await reassign.take(ctx, view, sub.submitted_by)
+            claimed = True
+        if counted:  # an N-of-M step: its decision, on the task itself for the audit
+            await ctx.operaton.set_task_local(
+                task_id, {"zm_decided_by": me, "zm_outcome": sub.outcome}
+            )
+        await _complete(
+            ctx,
+            sub,
+            sub.engine_values(
+                view.release.routing_vars.get(view.form_key, []),
+                encode=encodes_lists(view.release.workflow),
+                counts=count_names(view.release.workflow),
+            ),
+        )
+    except ApiError as e:
+        if claimed and refused(e):  # give the task back to its group, as it was
+            try:
+                await ctx.operaton.unclaim(task_id)
+            except ApiError:
+                # the submission's own id, not the task id from the URL (no log injection)
+                _log.warning(
+                    "couldn't unclaim the task of submission %s",
+                    sub.id,
+                    extra={"client": ctx.client.slug},
+                )
+        raise
 
 
 UNSAVED = "The previous step's details are still being saved"
@@ -2491,12 +2592,16 @@ async def _clashes_to_accept(
 LOCK_RETRIES = 3
 
 
-async def _complete(ctx: ClientContext, task_id: str, values: Mapping[str, Any]) -> None:
-    """Complete the task, again when it lost an optimistic lock: parallel instances of one
-    step (issue 218) update the same counters, and the engine took none of the losing try."""
+async def _complete(ctx: ClientContext, sub: Submission, values: Mapping[str, Any]) -> None:
+    """Complete the submission's task, again when it lost an optimistic lock: parallel instances
+    of one step (issue 218) update the same counters, and the engine took none of the losing try.
+    The one call that completes a step: it says for which submission (`handovers.MARK`)."""
+    from zm_api import handovers  # it reads this module
+
+    values = {**values, handovers.MARK: str(sub.id)}
     for attempt in range(LOCK_RETRIES):
         try:
-            await ctx.operaton.complete(task_id, values)
+            await ctx.operaton.complete(sub.operaton_task_id, values)
             return
         except OperatonError as e:
             if not e.locked or attempt == LOCK_RETRIES - 1:
@@ -2658,8 +2763,8 @@ async def _engine_values(ctx: ClientContext, sub: Submission) -> dict[str, Any]:
     )
 
 
-async def _bump_attempts(ctx: ClientContext, submission_id: UUID) -> None:
-    async with ctx.db.begin() as conn:
+async def _bump_attempts(conn: AsyncConnection, submission_id: UUID) -> None:
+    async with conn.begin():
         await conn.execute(
             text(
                 "update app.submissions set attempts = attempts + 1, updated_at = now()"
@@ -2676,39 +2781,75 @@ async def _fail(ctx: ClientContext, sub: Submission, reason: str) -> str:
 
 
 async def _reconcile_one(ctx: ClientContext, sub: Submission) -> str:
-    """Settle one stuck submission. Only one live submission exists per task
-    (submissions_one_per_task), so a completed task with this one still live was completed by
-    it."""
+    """Settle one stuck submission: the task's history says whether the engine took it. One whose
+    step was handed on since is cancelled, its answers kept as a draft (issue 506)."""
+    from zm_api import handovers, reassign  # they read this module
+
     if sub.status == "completed":  # Operaton took it: only the values are missing
         return await _commit_counted(ctx, sub)
+    values = await _engine_values(ctx, sub)  # first: nothing else is read under the lock
     try:
-        task: Json | None = await ctx.operaton.get_task(sub.operaton_task_id)
+        async with reassign.moving(ctx, sub.case_id) as held:
+            done, why = await _retry(ctx, held, sub, values)
+    except reassign.Busy:
+        return "skipped"  # as it was: the next pass takes it
+    if done == "completed":
+        # `completed` until the values are written, so the case's other steps wait (issue 446)
+        await _set_status(ctx, sub.id, "completed")
+        return await _commit_counted(ctx, sub)
+    if done == "failed":
+        return await _fail(ctx, sub, why)
+    if done == "cancelled":
+        async with ctx.db.begin() as conn:
+            await handovers.cancel(conn, [sub.operaton_task_id], only=sub.id)
+    return done
+
+
+async def _retry(
+    ctx: ClientContext, held: AsyncConnection, sub: Submission, values: Mapping[str, Any]
+) -> tuple[str, str]:
+    """Find out what became of a `pending` submission, or send it once more: `(completed | failed |
+    cancelled | retried | skipped, why it failed)`. Within `reassign.moving`, so nobody hands the
+    step on between the look at whose it is and the completion."""
+    from zm_api import handovers  # it reads this module
+
+    task_id, me = sub.operaton_task_id, str(sub.submitted_by)
+    if not await _still_pending(held, sub.id):
+        return "skipped", ""  # a hand-over cancelled it meanwhile
+    try:
+        task = await ctx.operaton.get_task(task_id)
     except NotFound:
-        task = None
-    if task is None:
-        history = await ctx.operaton.history_task(sub.operaton_task_id)
-        if history and history[0].get("endTime") and history[0].get("deleteReason") == "completed":
-            # Operaton has it: write the values, don't complete again; `completed` until they
-            # are, so the case's other steps wait for them (issue 446)
-            await _set_status(ctx, sub.id, "completed")
-            return await _commit_counted(ctx, sub)
-        return await _fail(ctx, sub, "the task ended without this submission")
+        end = await handovers.ended(ctx, task_id)
+        if end is not None and end.took(sub.id):  # Operaton has it: don't complete it again
+            return "completed", ""
+        return "failed", "the task ended without this submission"
+    holder = task.get("assignee")
+    if holder is None:  # theirs to take only if nobody held it, and it is offered as it was
+        now = assigned(None, offered_to(await ctx.operaton.identity_links(task_id)))
+        if now != sub.assignment:
+            return "cancelled", ""
+    elif holder != me:
+        return "cancelled", ""
     if sub.attempts >= 1:
-        return await _fail(ctx, sub, "the task is still open after a retried completion")
-    assignee = task.get("assignee")
-    if assignee is not None and assignee != str(sub.submitted_by):
-        return await _fail(ctx, sub, "someone else holds the task now")
-    await _bump_attempts(ctx, sub.id)
+        return "failed", "the task is still open after a retried completion"
+    await _bump_attempts(held, sub.id)
     try:
-        if assignee is None:
-            await ctx.operaton.claim(sub.operaton_task_id, str(sub.submitted_by))
-        await _complete(ctx, sub.operaton_task_id, await _engine_values(ctx, sub))
+        if holder is None:
+            try:
+                await ctx.operaton.claim(task_id, me)
+            except ApiError as e:
+                if _claimed(e):
+                    return "cancelled", ""
+                raise
+        await _complete(ctx, sub, values)
     except ApiError as e:
-        if refused(e):
-            return await _fail(ctx, sub, f"retry refused: {_reason(e)}")
-        return "retried"  # no clear answer again: the next pass reads the task's history
-    await _set_status(ctx, sub.id, "completed")
-    return await _commit_counted(ctx, sub)
+        if not refused(e):
+            return "retried", ""  # no clear answer again: the next pass reads the task's history
+        end = await handovers.ended(ctx, task_id)
+        if end is not None and end.took(sub.id):  # the first try landed after all
+            return "completed", ""
+        return "failed", f"retry refused: {_reason(e)}"
+    return "completed", ""
 
 
 async def _commit_counted(ctx: ClientContext, sub: Submission) -> str:
@@ -2810,7 +2951,24 @@ async def reconcile(
 ) -> Counter[str]:
     """Finish submissions stuck in `pending`/`completed` for more than `older_than` seconds.
     Each is handled under an advisory lock, so overlapping runs skip it."""
+    from zm_api import handovers, reassign  # they read this module
+
     counts: Counter[str] = Counter()
+    async with ctx.db.connect() as conn:
+        handed = await handovers.cancelled_cases(conn)
+    for case_id in handed:  # issue 506: one the engine took after its step was handed on
+        try:
+            async with reassign.moving(ctx, case_id) as held:
+                await handovers.landed(ctx, held, case_id)
+        except reassign.Busy:
+            continue
+        except Exception:
+            _log.exception(
+                "looking for late completions of case %s failed",
+                case_id,
+                extra={"client": ctx.client.slug},
+            )
+            counts["error"] += 1
     async with ctx.db.connect() as conn:
         ids = (
             (

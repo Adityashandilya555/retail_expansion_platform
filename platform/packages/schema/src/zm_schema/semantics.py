@@ -2260,6 +2260,11 @@ def semantic_errors(
                     check_performer(to, join(fp, "escalate_to", ei))
                 if to in (flow.escalate_to or [])[:ei]:
                     err(join(fp, "escalate_to", ei), "listed twice")
+            if rules and flow.escalate_action != "note" and not flow.escalate_to:  # issue 506
+                err(
+                    join(fp, "escalate_action"),
+                    "nobody can escalate a step of this flow by hand: set escalate_to too",
+                )
             start_fields = check_form(flow.start.form, join(fp, "start.form"))
             status_keys = check_statuses_and_notify(flow, fp)
         else:

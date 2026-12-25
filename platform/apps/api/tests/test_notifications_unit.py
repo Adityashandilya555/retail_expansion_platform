@@ -124,6 +124,8 @@ class Db:
             new = p["dedupe"] not in self.events
             self.events.setdefault(p["dedupe"], {**p, "id": len(self.events) + 1})
             return SimpleNamespace(scalar_one_or_none=lambda: 1 if new else None)
+        if "set last_error" in sql:  # the step's cancelled submissions (issue 506): none
+            return SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: []))
         if "update app.submissions" in sql:
             self.committed.add(p["id"])
             return SimpleNamespace()

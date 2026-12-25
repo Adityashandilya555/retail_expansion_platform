@@ -541,6 +541,16 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ["next_level", {"department": "legal", "level": 2}],
     ),
     (
+        "set_flow_policy",  # issue 506: and that it hands the step to them
+        {
+            "flow": "store_launch",
+            "escalate_to": [{"department": "legal", "level": 2}],
+            "escalate_action": "reassign",
+        },
+        lambda d: d["flows"][0]["escalate_action"],
+        "reassign",
+    ),
+    (
         "set_delegable",
         {"flow": "store_launch", "task": "bd_upload_loi", "delegable": False},
         lambda d: task(d, "bd_upload_loi")["delegable"],

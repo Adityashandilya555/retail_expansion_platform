@@ -3099,6 +3099,16 @@
           "default": null,
           "description": "Who a person may escalate an open step of this flow to, by hand (issue 248): the step\nstays open and the target gets an \"Escalation\" task with the reason. Unset: steps can't be\nescalated by hand (and the flow's stage processes compile without the escalation event)."
         },
+        "escalate_action": {
+          "default": "note",
+          "description": "What that does to the step (issue 506). `note`: nothing, the target answers its task with a\nnote. `add`: the target may do the step too, and `reassign`: only the target may (both as an\nSLA's escalation); whoever held it lets go of it, and no task is opened.",
+          "enum": [
+            "note",
+            "add",
+            "reassign"
+          ],
+          "type": "string"
+        },
         "broadcasts": {
           "default": [],
           "description": "Steps the console or a client admin may send to many running cases at once (issue 248).",

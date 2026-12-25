@@ -881,12 +881,12 @@ test("issue 248: escalating the open DD checklist to Legal L3 sends the target a
       "GET /app/cases/MX-0001": () => state,
       "GET /app/tasks/t-dd": () => sampleTask,
       "GET /app/tasks/t-dd/escalate": () => [
-        { target: "next_level", label: "Next level up (Legal L2)" },
-        { target: { department: "legal", level: 3 }, label: "Legal L3" },
+        { target: "next_level", label: "Next level up (Legal L2)", action: "note" },
+        { target: { department: "legal", level: 3 }, label: "Legal L3", action: "note" },
       ],
       "POST /app/tasks/t-dd/escalate": async (r) => {
         sent = await r.json();
-        return { id: "e-1", task_id: "t-esc", target_label: "Legal L3" };
+        return { id: "e-1", task_id: "t-esc", target_label: "Legal L3", action: "note" };
       },
     },
   });
@@ -899,6 +899,33 @@ test("issue 248: escalating the open DD checklist to Legal L3 sends the target a
   await user.click(within(dialog).getByRole("button", { name: "Escalate" }));
   await waitFor(() => expect(sent).toEqual({ target: { department: "legal", level: 3 }, reason: "Landlord silent" }));
   expect(await screen.findByText(/Legal L3 got an escalation of Fill DD checklist/)).toBeDefined();
+});
+
+test.each([
+  ["reassign", /This hands the step over/, /Fill DD checklist is now with Business admin/],
+  ["add", /may do the step too/, /Business admin may now do Fill DD checklist too/],
+] as const)("issue 506: a flow that escalates with %s says so before and after", async (action, before, after) => {
+  const base = sampleCase();
+  const state = sampleCase({ tasks: base.tasks.map((t) => (t.id === "t-dd" ? { ...t, can_escalate: true } : t)) });
+  drawPage(tasksPage, {
+    path: `${PATH}?tab=tasks&task=t-dd`,
+    routes: {
+      "GET /app/cases/MX-0001": () => state,
+      "GET /app/tasks/t-dd": () => sampleTask,
+      "GET /app/tasks/t-dd/escalate": () => [{ target: { role: "business_admin" }, label: "Business admin", action }],
+      "POST /app/tasks/t-dd/escalate": () => ({ id: "e-1", task_id: "t-dd", target_label: "Business admin", action }),
+    },
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Escalate Fill DD checklist" }));
+  const dialog = await screen.findByRole("dialog", { name: "Escalate Fill DD checklist" });
+  expect(await within(dialog).findByText(before)).toBeDefined();
+  expect(within(dialog).queryByText(/answers with a note/)).toBeNull();
+  await user.click(await within(dialog).findByRole("combobox", { name: "Escalate to" }));
+  await user.click(await screen.findByRole("option", { name: "Business admin" }));
+  await user.type(within(dialog).getByRole("textbox", { name: /Why/ }), "Over my limit");
+  await user.click(within(dialog).getByRole("button", { name: "Escalate" }));
+  expect(await screen.findByText(after)).toBeDefined();
 });
 
 test("issue 248: a step whose flow allows no escalation shows no Escalate", async () => {
