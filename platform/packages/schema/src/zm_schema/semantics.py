@@ -45,6 +45,7 @@ from zm_schema.models import (
     BlockRef,
     Breach,
     BriefPerson,
+    ByField,
     Condition,
     Decision,
     DeptLevel,
@@ -135,6 +136,8 @@ EVENT_TYPES = {
 
 FIELD_KEY = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 NUMBER_TYPES = {"number", "currency", "percent", "computed"}
+AMOUNTS = ("sum", "average")
+"""The KPI types that read a number field (issue 457)."""
 """What a computed field's formula may read as a number (#53)."""
 # Operaton group ids, widened by our image (S1-02, platform/infra/operaton/default.yml).
 GROUP_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
@@ -3469,6 +3472,30 @@ def semantic_errors(
         check_audience(nav.visible_to, join(np_, "visible_to"))
 
     # ── kpis ──
+    def check_amount(k: Kpi, flows: list[Flow], kp: str) -> None:
+        """Issue 457: a sum or an average reads a number the KPI's flows fill, and is split by
+        something its cases have; no other type does either."""
+        if k.type not in AMOUNTS:
+            for name in ("field", "by"):
+                if getattr(k, name) is not None:
+                    err(join(kp, name), f"a {k.type} KPI takes no '{name}'")
+            return
+        filled = {s.field for e in doc.events for s in e.sets}.union(*map(flow_fills, flows))
+        where = f"in '{k.flow}'" if k.flow else "by any flow"
+        f = doc.fields.get(k.field or "")
+        if k.field is None:
+            err(kp, f"a {k.type} KPI needs a 'field'")
+        elif f is None or f.type not in NUMBER_TYPES or k.field not in filled:
+            err(join(kp, "field"), f"'{k.field}' is not a number filled {where}")
+        elif f.type == "percent" and k.type == "sum":
+            err(join(kp, "field"), f"'{k.field}' is a percent: average it, a sum means nothing")
+        if isinstance(k.by, ByField):
+            f = doc.fields.get(k.by.field)
+            if f is None or f.type != "select" or k.by.field not in filled:
+                err(join(kp, "by.field"), f"'{k.by.field}' is not a select field filled {where}")
+        elif k.by == "status" and not any(flow.statuses for flow in flows):
+            err(join(kp, "by"), "no flow here has business statuses (`statuses`)")
+
     kpi_keys: set[str] = set()
     for ki, k in enumerate(doc.kpis):
         kp = join("kpis", ki)
@@ -3492,12 +3519,13 @@ def semantic_errors(
         for name, value in (("from", k.from_), ("to", k.to)):
             if value is None:
                 continue
-            if k.type not in ("count", "duration"):
+            if k.type not in ("count", "duration", *(AMOUNTS if name == "to" else ())):
                 err(join(kp, name), f"a {k.type} KPI takes no '{name}'")
             elif value not in stage_keys_all:
                 err(join(kp, name), f"unknown stage '{value}'")
             elif in_flow is not None and value not in in_flow:
                 err(join(kp, name), f"'{value}' is not a stage of flow '{k.flow}'")
+        check_amount(k, [of_flow] if of_flow is not None else doc.flows, kp)
         check_audience(k.visible_to, join(kp, "visible_to"))
 
     # ── what a role's holders see (#510) ──

@@ -404,6 +404,7 @@ OWN_LABELS: dict[tuple[type[BaseModel], str], str] = {
     (m.Breach, "outcome"): "presses the button",
     (m.Breach, "reason"): "reason shown",
     (m.Kpi, "scope"): "whose cases it counts",
+    (m.Kpi, "by"): "split by",
     (m.FieldDef, "allow_self"): "may pick a case of its own flow",
     (m.FieldDef, "show"): "columns shown",
     (m.StageStatuses, "start"): "at the start",
@@ -851,7 +852,7 @@ class Words:
             return self.text("field", value.field)
         if isinstance(value, m.BlockRef):
             return _plain(value.block)
-        if isinstance(value, m.FieldRef):
+        if isinstance(value, m.FieldRef | m.ByField):
             return self.text("field", value.field)
         if isinstance(value, m.RuleOutput):
             return _plain(value.key)

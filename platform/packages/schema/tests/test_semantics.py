@@ -978,6 +978,64 @@ def test_kpi_flow_stages_and_audience_are_checked(two_flows: dict[str, Any]) -> 
     }
 
 
+def test_a_sum_or_an_average_reads_a_number_its_flow_fills(two_flows: dict[str, Any]) -> None:
+    """Issue 457."""
+    flow = two_flows["flows"][0]
+    form = two_flows["forms"][flow["start"]["form"]]
+    kinds = {"token": "currency", "margin": "percent", "city": "select", "spare": "number"}
+    for key, kind in kinds.items():
+        two_flows["fields"][key] = {"type": kind, "label": key.title()}
+        if key != "spare":
+            form["sections"][0]["rows"].append([{"field": key}])
+    two_flows["fields"]["city"]["options"] = [{"id": "pune", "label": "Pune"}]
+    base = {"label": "L", "type": "sum", "field": "token", "flow": flow["key"]}
+    stage = flow["stages"][0]["key"]
+    two_flows["kpis"] = [
+        {"key": "ok", **base, "by": {"field": "city"}, "per": "month"},
+        {"key": "ok2", **base, "type": "average", "field": "margin", "to": stage},
+        {"key": "ok3", **base, "by": "department"},
+        {"key": "a", **base, "field": None},
+        {"key": "b", **base, "field": "spare"},
+        {"key": "c", **base, "field": "margin"},
+        {"key": "d", **base, "by": {"field": "token"}},
+        {"key": "e", **base, "by": "status"},
+        {"key": "f", **base, "from": stage},
+        {"key": "g", "label": "L", "type": "open", "field": "token", "by": "department"},
+    ]
+    found = {e.path: e.message for e in validate(two_flows)}
+    of = f"in '{flow['key']}'"
+    assert found == {
+        "kpis[3]": "a sum KPI needs a 'field'",
+        "kpis[4].field": f"'spare' is not a number filled {of}",
+        "kpis[5].field": "'margin' is a percent: average it, a sum means nothing",
+        "kpis[6].by.field": f"'token' is not a select field filled {of}",
+        "kpis[7].by": "no flow here has business statuses (`statuses`)",
+        "kpis[8].from": "a sum KPI takes no 'from'",
+        "kpis[9].field": "a open KPI takes no 'field'",
+        "kpis[9].by": "a open KPI takes no 'by'",
+    }
+
+
+def test_a_kpi_reads_a_field_only_a_connector_or_a_broadcast_fills(
+    two_flows: dict[str, Any],
+) -> None:
+    """Issue 457: they are saved with the case as any other."""
+    flow = two_flows["flows"][0]
+    two_flows["fields"]["quote"] = {"type": "currency", "label": "Quote"}
+    form = copy.deepcopy(two_flows["forms"][flow["start"]["form"]])
+    form["sections"] = [{**form["sections"][0], "rows": [[{"field": "quote"}]]}]
+    two_flows["forms"]["reply"] = form
+    kpi = {"key": "q", "label": "Quotes", "type": "sum", "field": "quote", "flow": flow["key"]}
+    two_flows["kpis"] = [kpi]
+    refused = f"'quote' is not a number filled in '{flow['key']}'"
+    assert refused in [e.message for e in validate(two_flows)]
+    performer = {"department": two_flows["org"]["departments"][0]["key"], "level": 1}
+    own = flow["stages"][0]["key"]
+    step = {"id": "reply_step", "name": "Reply", "performer": performer, "form": "reply"}
+    flow["broadcasts"] = [{"key": "ask", "label": "Ask", "step": step, "stages": [own]}]
+    assert refused not in [e.message for e in validate(two_flows)]
+
+
 def test_working_day_sla_and_the_calendar(minimal: dict[str, Any]) -> None:
     """Issue 257: `count: working` counts days, so not weeks; the calendar's timezone, weekly
     offs and region field are checked; unset, the calendar is Asia/Kolkata with Sunday off."""

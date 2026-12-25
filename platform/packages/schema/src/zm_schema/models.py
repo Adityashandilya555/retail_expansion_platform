@@ -2273,21 +2273,33 @@ KpiScopeSetting = Literal["viewer", "client", "switchable"]
 person picks Mine (`viewer`), Department (the cases that reached their departments) or All."""
 
 
+class ByField(_Model):
+    field: str
+    """A `select` field: a figure per option."""
+
+
 class Kpi(_Model):
     """A number the client app shows (blueprint §12), computed in the client's database from
-    stage milestones: never SQL. `count`: cases reaching `to` (its first completed run) in the
-    period; `duration`: days from `from` starting to `to` completing, per case reaching `to`;
-    `open`: cases still running at the period's end; `overdue`: of those, cases longer in an
-    open stage than its `sla_days`; `stage_duration`: days a stage run takes, overall and per
-    stage."""
+    stage milestones and field values: never SQL. `count`: cases reaching `to` (its first
+    completed run) in the period; `duration`: days from `from` starting to `to` completing, per
+    case reaching `to`; `open`: cases still running at the period's end; `overdue`: of those,
+    cases longer in an open stage than its `sla_days`; `stage_duration`: days a stage run takes,
+    overall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over the
+    cases open at the period's end, or with `to` over those reaching it in the period."""
 
     key: Id
     label: Text
-    type: Literal["duration", "count", "open", "overdue", "stage_duration"]
+    type: Literal["duration", "count", "open", "overdue", "stage_duration", "sum", "average"]
     from_: str | None = Field(default=None, alias="from")
     """Stage key the measurement starts at (`duration` only)."""
     to: str | None = None
-    """Stage key the measurement ends at (`count`, `duration`)."""
+    """Stage key the measurement ends at (`count`, `duration`; optional for `sum`, `average`)."""
+    field: str | None = None
+    """The number `sum` and `average` read, a case's latest value (one without counts for
+    neither). Only people whose level sees the field get the KPI, as for `by`'s."""
+    by: Literal["department", "status"] | ByField | None = None
+    """`sum`, `average`: also a figure per department the case is in now (a case in two counts in
+    both), per business status, or per option of a select field."""
     flow: str | None = None
     """Only this flow's cases; null: every flow's."""
     per: Literal["month", "week"] | None = None
