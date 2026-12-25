@@ -17,7 +17,8 @@ a whole one. Months and weeks are those of a time zone (the client's calendar ti
 `GET /app/kpis?tz=` says otherwise): a launch at 02:00 IST on the 1st is that month's.
 Days per stage and overdue leave out the time a case was on hold with its clock paused (issue 521);
 `duration`, from one milestone to another, is the calendar's.
-A series has a point per month or week of the range, oldest first; a period without data is 0.
+A series has a point per month or week of the range, oldest first; a period without data is 0, but
+for an `average`: with nothing to average it is null, as its value and `previous` are.
 
 Over whose cases is the client's choice (`kpi_scope`, a KPI's own `scope` winning): `viewer`
 (the default) counts the cases the person's scope admits (S3-D4, `zm_api.scope`), as their case
@@ -142,7 +143,7 @@ class Facts:
 class Point:
     period: date
     """The first day of the month or week."""
-    value: float
+    value: float | None
 
 
 @dataclass(frozen=True)
@@ -165,7 +166,8 @@ class Value:
     label: str
     type: str
     unit: Unit
-    value: float
+    value: float | None
+    """Null: an `average` with nothing to average."""
     previous: float | None
     series: list[Point] = field(default_factory=list)
     stages: list[StageValue] = field(default_factory=list)
@@ -323,8 +325,11 @@ def _amounts(kpi: Mapping[str, Any], ix: _Index, lo: datetime, hi: datetime) -> 
     }
 
 
-def _total(kind: str, amounts: Collection[float]) -> float:
-    return round(sum(amounts) if kind == "sum" else mean(amounts), 2) if amounts else 0
+def _total(kind: str, amounts: Collection[float]) -> float | None:
+    """None: the average of nothing; the sum of nothing is 0."""
+    if kind == "sum":
+        return round(sum(amounts), 2)
+    return round(mean(amounts), 2) if amounts else None
 
 
 def _running(ix: _Index, t: datetime) -> set[str]:
@@ -390,11 +395,12 @@ def measure(
     sla: Mapping[str, int],
     stage: str | None = None,
     known: Collection[str] = (),
-) -> float:
+) -> float | None:
     """The KPI over [lo, hi): what happened in it (count, duration, stage_duration, a sum or an
     average with `to`), or how things stood at `hi` (open, overdue, a sum or an average). `stage`
     narrows stage_duration to one stage; without it, stage_duration counts the runs of `known`
-    stages only (a sub-flow use's own run spans its stages: it isn't one)."""
+    stages only (a sub-flow use's own run spans its stages: it isn't one). None: the average of
+    nothing."""
     kind = kpi["type"]
     if kind in AMOUNTS:
         return _total(kind, _amounts(kpi, ix, lo, hi).values())

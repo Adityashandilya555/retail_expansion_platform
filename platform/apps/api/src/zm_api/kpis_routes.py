@@ -26,7 +26,8 @@ class _Model(BaseModel):
 class KpiPoint(_Model):
     period: date
     """The first day of the month, or the Monday of the week, in the request's `tz`."""
-    value: float
+    value: float | None
+    """Null: an `average` with nothing to average then."""
 
 
 class KpiStageValue(_Model):
@@ -52,18 +53,21 @@ class KpiValue(_Model):
     """`sum` and `average`: what their field holds."""
     field_unit: str | None = None
     """The unit of a `number` or `computed` field, e.g. `sq_ft`."""
-    value: float
+    value: float | None
     """Over the range: cases (`count`), or days (`duration`, `stage_duration`, rounded to 0.1);
     for `open` and `overdue`, how many are now; `sum` and `average`, of the field over the open
-    cases, or over those that reached the KPI's `to` in the range."""
+    cases, or over those that reached the KPI's `to` in the range. Null: an `average` with nothing
+    to average (a `sum` of nothing is 0)."""
     previous: float | None
     """The same over the period before, of the same length: the months (or weeks) before the
     range, the last of them only as far as now is into the current one, so a partial month is
     compared with the same part of a month (for `open` and `overdue`: at that point). Null unless
-    the KPI compares (`compare: previous_period`)."""
+    the KPI compares (`compare: previous_period`), and for an `average` with nothing to average
+    then."""
     series: list[KpiPoint]
-    """One point per month or week of the range, oldest first, 0 where nothing happened; empty
-    unless the KPI has `per`. The last point is the current, partial, month or week."""
+    """One point per month or week of the range, oldest first, 0 where nothing happened (an
+    `average`: null); empty unless the KPI has `per`. The last point is the current, partial,
+    month or week."""
     stages: list[KpiStageValue] = []
     """`stage_duration`: the value per stage, in flow order."""
     groups: list[KpiGroupValue] = []

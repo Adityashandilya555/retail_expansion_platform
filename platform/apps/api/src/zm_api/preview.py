@@ -40,6 +40,7 @@ from zm_api import (
     cases,
     holders,
     kpis,
+    notifications,
     preview_mock,
     publish,
     reassign,
@@ -483,6 +484,9 @@ def _seen(view: View) -> list[_Seen]:
             flow=case.flow,
             title=cases.title(view.workflow, flow, shown) or case.code,
             status=case.status,
+            status_key=case.status_key,
+            status_label=case.status_key
+            and notifications.status_label(view.workflow, case.flow, case.status_key),
             stages=case.stages,
             fields=shown,
             open_tasks=len(case.open),
@@ -526,9 +530,15 @@ def _not_yet(view: View, flow: Mapping[str, Any], case: preview_mock.MockCase) -
     return ahead - saved
 
 
-def list_cases(view: View, flow: str | None, status: str | None) -> list[cases.CaseRow]:
+def list_cases(
+    view: View, flow: str | None, status: str | None, status_key: str | None = None
+) -> list[cases.CaseRow]:
     return [
-        s.row for s in _seen(view) if flow in (None, s.row.flow) and status in (None, s.row.status)
+        s.row
+        for s in _seen(view)
+        if flow in (None, s.row.flow)
+        and status in (None, s.row.status)
+        and status_key in (None, s.row.status_key)
     ]
 
 
