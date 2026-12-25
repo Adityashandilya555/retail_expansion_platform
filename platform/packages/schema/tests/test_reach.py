@@ -334,6 +334,25 @@ def test_an_answer_a_field_doesnt_accept_is_no_way_through() -> None:
         assert ids(d, "skip") == ["skip:t:done"], field
 
 
+def test_a_repeated_answer_counts_once() -> None:
+    """Greptile on #611: Yes given twice still asks for a Yes on every item."""
+    boxes = {"type": "checklist", "label": "C", "required": True}
+    boxes["options"] = [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}]
+    has_a = {"field": "ok", "op": "contains", "value": "a"}
+    both = ["skip:t:skipped", "skip:t:done"]
+    for when, must, found in (
+        (has_a, ["yes"], ["skip:t:skipped"]),
+        (has_a, ["yes", "yes"], ["skip:t:skipped"]),
+        ({"field": "ok", "op": "is_empty"}, ["yes", "yes"], ["skip:t:done"]),
+        (has_a, ["yes", "no"], both),
+        (has_a, ["no", "yes", "yes"], both),
+    ):
+        d = doc(stage("s", task("t", skip_if=when), task("z")))
+        d["fields"]["ok"] = {**boxes, "validate": {"must_be": must}}
+        d["forms"]["start"]["sections"][0]["rows"].append([{"field": "ok"}])
+        assert ids(d, "skip") == found, (when, must)
+
+
 def test_a_checklist_nobody_may_tick_never_holds_an_item() -> None:
     """Issue 479: only a `yes` ticks an item, so with `no` and `na` alone none ever is, and the
     checklist reads as empty."""

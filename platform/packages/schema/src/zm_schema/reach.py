@@ -1086,7 +1086,8 @@ def _literals(tests: Iterable[FieldCondition], key: str | None) -> list[Any]:
 
 def _all_ticked(f: FieldDef) -> bool:
     """A checklist whose every item must be answered yes (issue 479)."""
-    return f.type == "checklist" and f.validate_ is not None and f.validate_.must_be == ["yes"]
+    must = f.validate_.must_be if f.validate_ else None
+    return f.type == "checklist" and set(must or ()) == {"yes"}
 
 
 def _samples(

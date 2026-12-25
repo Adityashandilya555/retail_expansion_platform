@@ -167,6 +167,19 @@ def test_accepted_answers_fixture() -> None:
     check(FORM_FIXTURES / "accepted_answers.schema.json", blob.encode())
 
 
+def test_an_answer_named_twice_is_said_once() -> None:
+    """Greptile on #611: a repeated `must_be` answer means the same as one."""
+    wf = accepted_answers()
+    for name, must in (("readiness", ["yes"]), ("licences", ["fssai", "trade"])):
+        wf["fields"][name]["validate"]["must_be"] = must * 2
+    fields = compile(doc(wf), "t").forms["start:store_launch"].schema["properties"]
+    said = {k: fields[k]["x-zm-validate"]["message"] for k in ("readiness", "licences")}
+    assert said == {
+        "readiness": "Every item must be Yes",
+        "licences": "Must include FSSAI, Trade",
+    }
+
+
 def test_drafts_without_stage_rules_compile_as_before() -> None:
     """#216: a draft with no `run_if` and no `on_reject` compiles byte-identically to the
     compiler before them: every template's and the every-construct fixture's BPMN, by hash."""

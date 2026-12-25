@@ -213,7 +213,7 @@ def _must_say(f: FieldDef, must: list[str]) -> str:
     """What an answer `must_be` doesn't take is told when the field has no message of its own."""
     own = f.type in {"select", "multi_select"}
     names = {o.id: o.label for o in f.options or []} if own else ANSWERS
-    said = [names.get(m, m) for m in must]
+    said = [names.get(m, m) for m in dict.fromkeys(must)]
     if f.type == "multi_select":
         return f"Must include {', '.join(said)}"
     return f"{'Every item must' if f.type == 'checklist' else 'Must'} be {' or '.join(said)}"
