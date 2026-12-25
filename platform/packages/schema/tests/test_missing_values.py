@@ -195,6 +195,15 @@ def test_a_button_that_rejects_the_case_leads_to_no_step() -> None:
     assert errors(build([first, step("pick", "owner"), step("visit", performer=OWNER)])) == []
 
 
+def test_a_route_that_ends_the_case_or_the_stage() -> None:
+    """Issue 495: none runs in a case it ends; a later stage still does."""
+    for to, wrong in (("@reject", 0), ("@close", 0), ("@end", 1)):
+        first = step("ask", route=[{"when": SKIP, "to": to, "label": "Big"}])
+        found = errors(build([first, step("pick", "owner")], [step("visit", performer=OWNER)]))
+        assert len(found) == wrong, to
+        assert all("ends early at step 'ask'" in m for m in found)
+
+
 def test_a_route_that_jumps_past_the_step() -> None:
     first = step("ask", route=[{"when": SKIP, "to": "visit", "label": "Big"}])
     [m] = errors(build([first, step("pick", "owner"), step("visit", performer=OWNER)]))

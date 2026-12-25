@@ -312,8 +312,11 @@ def recheck(rule: Rule, f: Facts) -> Recheck | None:
             taken = r["label"]
             break
         if taken is None:
-            if not (f.since(set(seq[at + 1 :]), k, after) or passed):
+            later = f.since(set(seq[at + 1 :]), k, after)
+            if not (later or passed):
                 return None  # it hasn't moved on yet
+            if not later and any(r["to"] == "@end" for r in routes):
+                return None  # issue 495: a route may have ended the stage, which leaves no record
             taken = otherwise
         holds = [f.holds(r["when"]) for r in routes]
         if None in holds:
