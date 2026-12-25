@@ -277,7 +277,8 @@ def go_flag(stage_key: str) -> str:
 
 def kept_flag(task_id: str) -> str:
     """The variable of a stage's process by which a repair lets a step's approval stand
-    (issue 550)."""
+    (issue 550): `true` until the step is sent, `kept` once it went on so, `false` when it is to
+    be asked."""
     return f"zm_keep_{task_id}"
 
 
@@ -1374,7 +1375,7 @@ class _Compiler:
         if t.approval is not None and t.approval.if_reopened == "keep":
             # issue 550: a repair that reopens the step sets the flag when it was approved
             asked, after = after, p.node(f"{tid}__kept", "xor", "Approved before?")
-            again = ("take", set_var(kept_flag(tid), "false"))
+            again = ("take", set_var(kept_flag(tid), "kept"))
             kept = f"${{{_is(kept_flag(tid), 'true')}}}"
             p.flow(after, done, kept, "Approval kept", listeners=[again])
             p.flow(after, asked, name="Ask", default=True)
@@ -1419,6 +1420,11 @@ class _Compiler:
             who = {key: f"${{empty {var} ? {nobody} : {var}}}"}
             give = f"${{empty {var} ? task.addCandidateGroup('{group}') : null}}"
             listeners, own = {"task_listeners": [("create", give)]}, [group]
+        if t.approval is not None and t.approval.if_reopened == "keep":
+            # sent back to it, not reopened: what was kept is asked again
+            flag = kept_flag(tid)
+            reset = f"execution.setVariable('{flag}', 'false')"
+            listeners["listeners"] = [("start", f"${{{_is(flag, 'kept')} ? {reset} : null}}")]
         next_group = None
         if isinstance(perf, LevelPerformer):
             next_group = group_id(perf.department, perf.level + 1)

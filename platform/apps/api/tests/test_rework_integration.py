@@ -425,6 +425,23 @@ def test_an_approval_that_stands_is_not_asked_again(start: Any) -> None:
     c.finish()
 
 
+def test_a_kept_approval_is_asked_again_when_a_later_step_sends_back(start: Any) -> None:
+    d = doc(keep=True)
+    a2 = d["flows"][0]["stages"][0]["tasks"][0]["lanes"][0][1]
+    a2["outcomes"] = [{"id": "ok", "label": "OK"}, {"id": "redo", "label": "Redo", "to": "a1"}]
+    c = start(d)
+    c.done("a1", A1_OK)
+    c.do("step", "a", "a1")
+    c.done("a1")
+    c.opens("a2", "a3", "a4", "a4", "b1")
+    c.done(("a2", {"a2_outcome": "redo"}))
+    c.opens("a1", "a3", "a4", "a4", "b1")
+    c.done("a1")
+    c.opens("a1__appr_legal_L1", "a3", "a4", "a4", "b1")
+    c.done(A1_OK)
+    assert "A1 keeps its approval" in c.do("step", "a", "a1").notes
+
+
 @pytest.mark.parametrize("how", ["pause", "restart"])
 def test_moving_a_whole_stage_back_follows_the_setting_too(start: Any, how: str) -> None:
     c = start(doc(how))

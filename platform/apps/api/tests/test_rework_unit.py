@@ -259,7 +259,7 @@ def test_an_approval_that_was_kept_once_is_kept_again() -> None:
     yes = {f"{appr}_outcome": "approve"}
     assert rework.kept([t], ran[:2], [], yes) == ["a1"]
     assert rework.kept([t], ran, [], yes) == []
-    assert rework.kept([t], ran, [], yes | {"zm_keep_a1": "true"}) == ["a1"]
+    assert rework.kept([t], ran, [], yes | {"zm_keep_a1": "kept"}) == ["a1"]
     assert rework.kept([t], ran, [], yes | {"zm_keep_a1": "false"}) == []
 
 

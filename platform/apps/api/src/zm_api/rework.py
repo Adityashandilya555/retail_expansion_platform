@@ -159,8 +159,8 @@ def kept(
     values: Mapping[str, Any],
 ) -> list[str]:
     """Those of `steps` whose approval stands (`if_reopened: keep`): it was given in full, on what
-    the step sent last, or an earlier repair let it stand (the flag stays until the step is asked
-    again). `ran`: the user tasks of the stage's process so far, oldest first."""
+    the step sent last, or an earlier repair let it stand for that (`kept_flag`).
+    `ran`: the user tasks of the stage's process so far, oldest first."""
     ended = {
         str(a["activityId"]): n
         for n, a in enumerate(ran)
@@ -176,7 +176,7 @@ def kept(
         if (
             last is not None
             and not at & {t["id"], *ids}
-            and (ended[last] > ended[t["id"]] or values.get(kept_flag(t["id"])) == "true")
+            and (ended[last] > ended[t["id"]] or values.get(kept_flag(t["id"])) == "kept")
             and values.get(f"{last}_outcome") == "approve"
         ):
             out.append(t["id"])
