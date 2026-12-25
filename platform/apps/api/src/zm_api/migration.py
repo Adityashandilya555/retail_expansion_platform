@@ -58,6 +58,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from zm_api import (
     cases,
     corrections,
+    imports,
     missing_details,
     org_moves,
     recheck,
@@ -673,13 +674,38 @@ def _undoable(workflow: Mapping[str, Any], flow_key: str) -> dict[str, dict[str,
     }
 
 
+async def _entered_done(
+    operaton: OperatonClient, code: str, main: str, stages: Collection[str], calls: list[Json]
+) -> set[str]:
+    """Which of `stages` were done already as the case entered the flow (an import, or a move from
+    another flow): the first the run says of them is `done`, before it ran them, if it ever did.
+    None in a case reopened after it closed: its run starts with the closed run's marks, and the
+    close undid that work. `calls`: the run's stage calls."""
+    runs = await operaton.history_instances(code)
+    if any(r["id"] == main and r.get("restartedProcessInstanceId") for r in runs):
+        return set()
+    first: dict[str, Json] = {}
+    for u in await operaton.history_detail(main):  # oldest first
+        first.setdefault(str(u.get("variableName")), u)
+    out = set()
+    for k in stages:
+        said = first.get(f"m_{k}", {})
+        if said.get("value") != "done":
+            continue
+        at = time_of(said["time"])
+        if all(a["activityId"] != f"call_{k}" or time_of(a["startTime"]) > at for a in calls):
+            out.add(k)
+    return out
+
+
 async def keep_undoable(
     operaton: OperatonClient, old: ReleaseRow, new: ReleaseRow, flow_key: str, code: str, main: str
 ) -> list[str]:
     """Issue 525: a case moved to a release whose cleanup names the steps it undoes gets what a
     case started there has: the marks of what this run of it did already (as the engine, which
-    forgets a finished stage's cleanup in a reopen), and the cleanup registered, which the
-    process's start does. Returns the stages registered; a second call finds nothing to do."""
+    forgets a finished stage's cleanup in a reopen) or came in with as done, and the cleanup
+    registered, which the process's start does. Returns the stages registered; a second call finds
+    nothing to do."""
     was, now = _undoable(old.workflow, flow_key), _undoable(new.workflow, flow_key)
     asked = {
         k: new_marks
@@ -692,13 +718,13 @@ async def keep_undoable(
     key = new.process_keys.get(flow_key, "")
     done = await ever_done(operaton, code, key, main, set(of.values()), old.workflow)
     held = {mark: "true" for mark, step in of.items() if step in done}
-    ended = {
-        a.get("activityId")
-        for a in await operaton.history_activities(main)
-        if a.get("endTime") and not a.get("canceled")
-    }
+    calls = await operaton.history_activities(main)
+    ended = {a.get("activityId") for a in calls if a.get("endTime") and not a.get("canceled")}
     for k, marks in asked.items():
         held |= {m: "true" for m, step in marks.items() if step is None and f"call_{k}" in ended}
+    entered = await _entered_done(operaton, code, main, asked, calls)
+    given = imports.done_marks(new.workflow, flow_key, entered)
+    held |= {m: given[m] for k in entered for m in asked[k]}
     if held:
         await operaton.set_variables(main, held)
     # a stage that finished with a cleanup brought it along

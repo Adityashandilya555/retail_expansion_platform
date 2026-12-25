@@ -6,6 +6,7 @@ qsr runs two flows no one can withdraw from: `launch` (BD with a clean-up step, 
 
 import argparse
 import asyncio
+import base64
 import copy
 import json
 import uuid
@@ -607,6 +608,79 @@ def test_a_step_done_once_is_undone_though_it_was_sent_back(world: World, then: 
     world.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
     refunded(world, code, "withdrawn")
     assert cleaned(world, code) == ["bd"]
+
+
+def import_in_legal(world: World) -> str:
+    """A site that comes in from a sheet in Legal: BD is done, but never ran here."""
+    admin = "update app.users set is_client_admin = %s where id = %s"
+    vault_sql("qsr", admin, True, str(world.users["head"]))
+    try:
+        sheet = base64.b64encode(b"Site ID,Site,Status\nS-1,Mall,Legal\n").decode()
+        body = {"kind": "cases", "target": "launch", "file_name": "s.csv", "content": sheet}
+        found = world.call("head", "POST", "/app/admin/imports", 201, json=body)
+        path = f"/app/admin/imports/{found['id']}"
+        mapping = {
+            "columns": {"Site": "site_name"},
+            "id_column": "Site ID",
+            "status_column": "Status",
+            "statuses": {"Legal": {"stages": ["legal"]}},
+        }
+        world.call("head", "POST", f"{path}/dry-run", json=mapping)
+        assert eventually(lambda: world.call("head", "POST", f"{path}/run")["done"])
+    finally:
+        vault_sql("qsr", admin, False, str(world.users["head"]))
+    [[code]] = vault_sql("qsr", "select code from app.cases where import_id is not null")
+    return str(code)
+
+
+@pytest.mark.parametrize("came", ["imported", "from another flow"])
+@pytest.mark.parametrize("again", [None, "open", "later"])
+def test_a_stage_done_before_the_case_came_in_is_undone_once_after_a_move(
+    world: World, came: str, again: str | None
+) -> None:
+    """BD never ran in this case's process: only its mark says it was done. `again`: a repair ran
+    it here since, and it is open as the case moves, or was left by a button that leads elsewhere;
+    what was done before the case came in stays done."""
+    go_live(world, "One", False)
+    if came == "imported":
+        code = import_in_legal(world)
+    else:
+        code = world.start("old")
+        world.draft(old=False, undoes=True)
+        where = {"action": "move", "to_flow": "launch", "to_stage": "legal", **WHY}
+        assert act(world, **where)["done"] == [code]
+    assert eventually(lambda: "Sign" in world.names(code)), world.names(code)
+    if again:
+        body = {"action": "move", "stage": "bd", "reason": "Visit it again"}
+        world.call("owner", "POST", f"/cases/{code}/repair", json=body)
+        assert eventually(lambda: "Visit" in world.names(code)), world.names(code)
+    if again == "later":
+        world.submit(code, "Visit", "later")
+        assert eventually(lambda: "Agree" in world.names(code)), world.names(code)
+    go_live(world, "Two", True)
+    move_up(world, code)
+    assert world.call("owner", "GET", f"/cases/{code}/close/preview")["cleanup"] == ["Bd"]
+    assert world.close(code)["status"] == "closing"
+    refunded(world, code, "closed")
+    assert cleaned(world, code) == ["bd"]
+
+
+def test_a_case_reopened_after_its_refund_is_not_refunded_again_by_a_move(world: World) -> None:
+    """Its new run starts with the closed run's marks, BD's too, whose work the close undid."""
+    go_live(world, "One", False)
+    code = visited(world)
+    world.submit(code, "Agree", "ok")
+    assert eventually(lambda: world.names(code) == ["Draw", "Sign"]), world.names(code)
+    assert world.close(code)["status"] == "closing"
+    refunded(world, code, "closed")
+    body = {"action": "reopen", "stage": "legal", "reason": "He is back"}
+    world.call("owner", "POST", f"/cases/{code}/repair", json=body)
+    assert eventually(lambda: "Sign" in world.names(code)), world.names(code)
+    go_live(world, "Two", True)
+    move_up(world, code)
+    assert world.call("owner", "GET", f"/cases/{code}/close/preview")["cleanup"] == []
+    assert world.close(code)["status"] == "closed"
+    assert world.names(code) == [] and engine_rows(code)[0] == 0
 
 
 async def hold_case(world: World, code: str) -> None:

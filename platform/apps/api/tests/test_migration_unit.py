@@ -15,6 +15,7 @@ import pytest
 
 from zm_api import migration, publish, tasks, versioning
 from zm_api.errors import UnprocessableContent
+from zm_api.operaton import Json
 from zm_api.releases import ReleaseRow
 
 from .test_draft import live
@@ -899,6 +900,89 @@ def test_any_item_of_a_for_each_is_enough() -> None:
     said = f"{CHAIN}_outcome"
     assert was_done({}, acts, [(5, said, "approve"), (6, said, "reject")])
     assert was_done({}, acts, [(5, said, "reject"), (6, said, "reject")]) is False
+
+
+class Entered:
+    """A case in Legal: `said` the updates of `m_bd` on its main instance, `calls` its stage runs,
+    `visits` what its BD run did, and `sets` and `starts` what the move told the engine."""
+
+    def __init__(self, said: list[tuple[int, str]], calls: list[Json], visits: list[Json]) -> None:
+        self.said, self.calls, self.visits = said, calls, visits
+        self.sets: dict[str, Any] = {}
+        self.starts: list[str] = []
+        self.again: str | None = None
+
+    async def history_instances(self, code: str) -> list[Json]:
+        main = {"id": "main", "processDefinitionKey": "zm_c__f", "rootProcessInstanceId": "main"}
+        bd = {"id": "bd", "processDefinitionKey": "zm_c__f__bd", "rootProcessInstanceId": "main"}
+        return [main | {"restartedProcessInstanceId": self.again}, *([bd] if self.visits else [])]
+
+    async def history_activities(self, instance: str, kind: str = "callActivity") -> list[Json]:
+        if instance == "bd":
+            return self.visits if kind == "userTask" else []
+        return {"callActivity": self.calls, "task": [{"activityId": x} for x in self.starts]}[kind]
+
+    async def history_detail(self, instance: str) -> list[Json]:
+        if instance == "main":  # the engine can't be asked for one variable's
+            other = {"time": clock(0), "variableName": "stage", "value": "Legal"}
+            said = [{"time": clock(m), "variableName": "m_bd", "value": v} for m, v in self.said]
+            return [other, *said]
+        return [{"time": clock(9), "variableName": "visit_outcome", "value": "no"}]
+
+    async def set_variables(self, instance: str, values: dict[str, Any]) -> None:
+        self.sets |= values
+
+    async def modify(self, instance: str, starts: list[Json], note: str) -> None:
+        self.starts += [x["activityId"] for x in starts]
+
+
+MARKS = {"zm_did_visit": "true", "zm_did__bd": "true"}
+AGAIN = [ran("call_bd", 8, 10)]
+
+
+@pytest.mark.parametrize(
+    ("said", "calls", "visits", "marks"),
+    [
+        # an import, or a move from another flow, came in with BD done
+        ([(1, "done")], [ran("call_legal", 1, None)], [], MARKS),
+        ([(1, "skipped")], [], [], {}),
+        ([], [], [], {}),  # not reached
+        # BD ran here, and its visit went elsewhere: only the stage is done
+        ([(8, "in progress"), (10, "done")], AGAIN, [ran("visit", 8, 9)], {"zm_did__bd": "true"}),
+        # one that started and ended in the same moment ran here too
+        ([(8, "done"), (8, "in progress")], [ran("call_bd", 8, 8)], [], {"zm_did__bd": "true"}),
+        # came in as done, and a repair ran it again: what was done before stays done
+        ([(1, "done"), (8, "in progress")], [ran("call_bd", 8, None)], [ran("visit", 8, 9)], MARKS),
+    ],
+)
+def test_a_stage_the_case_came_in_with_as_done_can_be_undone_after_a_move(
+    said: list[tuple[int, str]], calls: list[Json], visits: list[Json], marks: dict[str, str]
+) -> None:
+    """Issue 525: its history is only the mark it started with."""
+
+    def release(**clean: str) -> Any:
+        undo = [{"id": "refund", **clean}, {"id": "tell"}]
+        bd = {"key": "bd", "tasks": [{"id": "visit", "outcomes": BUTTONS}], "cleanup": undo}
+        stages = [bd, {"key": "legal", "after": ["bd"], "tasks": []}]
+        doc = {"schema_version": 9, "org": {}, "fields": {}, "flows": [{"key": "f"}]}
+        doc["flows"][0]["stages"] = stages  # type: ignore[index]
+        return SimpleNamespace(workflow=doc, process_keys={"f": "zm_c__f"}, version=2)
+
+    async def move(engine: Entered) -> list[str]:
+        old, new = release(), release(undoes="visit")
+        return await migration.keep_undoable(engine, old, new, "f", "T-1", "main")  # type: ignore[arg-type]
+
+    engine = Entered(said, calls, visits)
+    asyncio.run(move(engine))
+    assert engine.sets == marks
+    before = engine.sets.copy(), engine.starts.copy()
+    asyncio.run(move(engine))  # a retried pass
+    assert (engine.sets, engine.starts) == before
+    # reopened after it closed: its marks are the closed run's, whose clean-up undid the work
+    closed = Entered(said, [c for c in calls if not c["endTime"]], [])
+    closed.again = "closed"
+    asyncio.run(move(closed))
+    assert closed.sets == {}
 
 
 # --- issue 546: what a stage does when its trigger failed -------------------------------------
