@@ -661,6 +661,15 @@ test("issue 558: an urgent site is marked beside its status, whatever the column
   expect(location()).toBe("/app/sites?priority=urgent");
 });
 
+test("the priority filter offers the levels of the sites a picked tile shows, not the tab's (Greptile on 618)", async () => {
+  const rated = mixed.map((c) => ({ ...c, priority: ["MX-0004", "MX-0005"].includes(c.code) ? "urgent" : "normal" }));
+  drawPage(sitesPage(SITES), { path: "/app/sites?kpi=done", routes: { "GET /app/cases": () => rated } });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-0004");
+  await choose("Priority", "Urgent");
+  expect(codes(table)).toEqual(["MX-0004", "MX-0005"]);
+});
+
 test.each([
   [["code", "title"], 0],
   [["stage", "title"], 1],

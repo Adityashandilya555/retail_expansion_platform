@@ -211,7 +211,7 @@ export function CaseTable({ props, ui }: BlockProps) {
         (!holder || (holder === NOT_TAKEN ? h.state === "not_taken" : h.user_id === holder)),
     );
   const level = rated ? params.get("priority") : null;
-  const levels = LEVELS.filter((l) => l === level || inTab.some((c) => c.priority === l));
+  const levels = LEVELS.filter((l) => l === level || inView.some((c) => c.priority === l));
   const byName = (options: Map<string, string>) =>
     [...options].sort((a, b) => a[1].localeCompare(b[1])).map(([value, text]) => ({ value, label: text }));
   const pick = (param: string) => (value: string | null) =>
