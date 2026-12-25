@@ -21,6 +21,7 @@ import time
 from collections import Counter
 from collections.abc import Coroutine
 from contextlib import AsyncExitStack
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -370,6 +371,11 @@ unreachable."""
 CLIENT_LIMIT = PROBE_WORST + CLOSE_TIMEOUT
 """Hard cap on one client's whole entry, closing included: past it the client shows as
 unreachable, so one that stalls can't hold the lock."""
+CLEANUP_LIMIT = 300.0
+"""While a client's last check is still cleaning up behind the answer, it gets no new one and shows
+as unreachable, so a silent vault can't collect one more connection per refresh. After this many
+seconds it is checked again: a clean-up the network never ends mustn't keep a client that is back
+red for good."""
 REGISTRY_TIMEOUT = 3.0
 """Seconds the platform registry gets to list the clients; past it the request fails (503)."""
 OVERVIEW_TTL = 30.0
@@ -401,12 +407,15 @@ def _ms(start: float) -> float:
     return round((time.perf_counter() - start) * 1000, 1)
 
 
-_left: set[asyncio.Task[Any]] = set()
-"""Work that runs on behind the answer (`_behind`), held so it isn't garbage-collected."""
+_checked: ContextVar[UUID | None] = ContextVar("checked", default=None)
+"""The client a check's tasks are for; a task started by one inherits it."""
+_left: dict[asyncio.Task[Any], tuple[UUID | None, float]] = {}
+"""Work that runs on behind the answer (`_behind`), held so it isn't garbage-collected: its client
+and when it started."""
 
 
 def _cleaned_up(task: asyncio.Task[Any]) -> None:
-    _left.discard(task)
+    _left.pop(task, None)
     if not task.cancelled():
         task.exception()  # read, or asyncio logs it as never retrieved
 
@@ -414,7 +423,7 @@ def _cleaned_up(task: asyncio.Task[Any]) -> None:
 def _behind[T](work: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
     """`work` as a task of its own, which nobody has to wait for."""
     task = asyncio.create_task(work)
-    _left.add(task)
+    _left[task] = _checked.get(), clock()
     task.add_done_callback(_cleaned_up)
     return task
 
@@ -432,6 +441,11 @@ async def _within[T](seconds: float, work: Coroutine[Any, Any, T]) -> T:
         return task.result()
     finally:
         task.cancel()  # nothing happens to one that is done
+
+
+def _still_cleaning(client: UUID) -> bool:
+    now = clock()
+    return any(c == client and now - at < CLEANUP_LIMIT for c, at in _left.values())
 
 
 @dataclass
@@ -589,7 +603,14 @@ async def _overview(row: Client) -> ClientOverview:
 
 
 async def _bounded(row: Client) -> ClientOverview:
-    """`_overview` within CLIENT_LIMIT; past it, or when its close stalls, unreachable."""
+    """`_overview` within CLIENT_LIMIT; past it, when its close stalls, or while its last check is
+    still cleaning up, unreachable."""
+    if row.status == "ready" and _still_cleaning(row.id):
+        _log.warning(
+            "dashboard: not checked, its last check is still closing", extra={"client": row.slug}
+        )
+        return _unreachable(row)
+    _checked.set(row.id)
     try:
         return await _within(CLIENT_LIMIT, _overview(row))
     except TimeoutError:

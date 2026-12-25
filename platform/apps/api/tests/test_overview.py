@@ -503,6 +503,55 @@ def test_a_vault_that_goes_silent_and_wont_close_doesnt_hold_the_answer_up(
     assert found["users"] is None and found["cases_in_progress"] is None
 
 
+def test_a_client_still_cleaning_up_after_its_last_check_gets_no_new_one(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0advia on #609: a vault that stays silent collected one more task and connection with every
+    refresh. It shows as unreachable until the clean-up ends, or has gone on for too long."""
+    monkeypatch.setattr(clients, "PROBE_TIMEOUT", 0.05)
+    pilot, back = world.vaults["pilot-local"], asyncio.Event()
+    real = pilot.connect
+
+    @asynccontextmanager
+    async def silent() -> AsyncIterator[Db]:
+        pilot.queries += 1
+        try:
+            await asyncio.sleep(30)
+            yield pilot
+        finally:
+            await back.wait()
+
+    monkeypatch.setattr(pilot, "connect", silent)
+    ready = [world.rows["pilot-local"], world.rows["qsr-local"]]
+
+    async def refresh() -> list[bool]:
+        world.now[0] += clients.OVERVIEW_TTL
+        found = await asyncio.gather(*map(clients._bounded, ready))
+        return [c.health.db.up for c in found if c.health]
+
+    async def run() -> None:
+        assert await refresh() == [False, True]
+        held = len(clients._left)
+        assert held and pilot.queries == 1
+        for _ in range(3):
+            assert await refresh() == [False, True]
+        assert (len(clients._left), pilot.queries) == (held, 1)
+        world.now[0] += clients.CLEANUP_LIMIT  # it may never end: checked again
+        assert await refresh() == [False, True]
+        assert pilot.queries == 2
+
+        monkeypatch.setattr(pilot, "connect", real)
+        assert await refresh() == [False, True]  # back, but the last check isn't over yet
+        assert pilot.queries == 2
+        back.set()
+        await asyncio.wait({*clients._left})
+        await asyncio.sleep(0)
+        assert not clients._left
+        assert await refresh() == [True, True]
+
+    asyncio.run(run())
+
+
 def test_a_request_cut_short_at_any_point_closes_its_connection() -> None:
     """Issue 561: also between the probe's end and the first read, when neither holds it."""
     held: set[object] = set()
