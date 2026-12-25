@@ -150,7 +150,8 @@ def test_an_observer_sees_every_site_and_has_no_action(world: World) -> None:
     assert {west, east} <= listed(world, "obs")
     case = world.get("obs", f"/app/cases/{east}")
     assert not any(t.get("can_act") for t in case["tasks"])
-    assert not any(case[k] for k in ("can_repair", "can_correct", "can_withdraw", "can_hold"))
+    assert not any(case[k] for k in ("can_repair", "can_withdraw", "can_hold"))
+    assert not any(f["can_correct"] for s in case["sections"] for f in s["fields"])
     held = world.http.post(f"/app/cases/{east}/hold", json={}, headers=world.auth("obs"))
     assert held.status_code in (403, 404, 409), held.text
 

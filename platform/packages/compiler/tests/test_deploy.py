@@ -2999,7 +2999,7 @@ def test_a_stage_that_can_start_early_still_follows_its_failed_trigger(rest, dep
     business_key, main_id = _start_multi(rest, release)
     complete(rest, business_key, "bd_task")
     if early:
-        # sent while a stage is still starting, the engine retries that start a minute later
+        # both opened first: one the message collides with is tried again a minute later
         _keys(rest, business_key, ["kyc_check", "site_survey"])
         name = start_message(release.process_keys["store_launch"], "finance")
         sent = rest.post("/message", json={"messageName": name, "businessKey": business_key})

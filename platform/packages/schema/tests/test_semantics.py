@@ -280,6 +280,38 @@ def test_repair_by_names_levels_or_roles_of_the_org(minimal: dict[str, Any]) -> 
     assert validate(_with_role(minimal)) == []
 
 
+def test_correct_by_names_who_may_correct_which_fields(minimal: dict[str, Any]) -> None:
+    """Issue 476: each entry reaches every field, or `only` those of a field, a form or a
+    department that a form of the flow holds; a name that reaches none is an error."""
+    flow = _with_role(minimal)["flows"][0]
+    minimal["org"]["departments"].append(
+        {"key": "legal", "name": "Legal", "levels": [{"n": 1, "name": "Legal"}]}
+    )
+    minimal["fields"]["unused"] = {"type": "text", "label": "Unused"}
+    flow["correct_by"] = [
+        {"role": "cfo"},
+        {"role": "cfo", "only": {"fields": ["monthly_rent"], "forms": ["site_start"]}},
+        {"department": "bd", "level": 1, "only": {"departments": ["bd"]}},
+    ]
+    assert validate(minimal) == []
+    flow["correct_by"] = [
+        {"role": "nobody"},
+        {"department": "nope", "level": 1},
+        {"role": "cfo", "only": {}},
+        {"role": "cfo", "only": {"fields": ["monthly_rent", "unused"], "forms": ["nope"]}},
+        {"role": "cfo", "only": {"departments": ["legal"]}},
+    ]
+    at = "flows[0].correct_by"
+    assert {e.path for e in validate(minimal)} == {
+        f"{at}[0]",
+        f"{at}[1].department",
+        f"{at}[2].only",
+        f"{at}[3].only.fields[1]",
+        f"{at}[3].only.forms[0]",
+        f"{at}[4].only.departments[0]",
+    }
+
+
 def test_the_step_policy_names_who_may_act_and_where(minimal: dict[str, Any]) -> None:
     """Issue 501: levels and roles that exist and may act, rules over fields, and exceptions for
     a stage or a step of the flow, each once."""

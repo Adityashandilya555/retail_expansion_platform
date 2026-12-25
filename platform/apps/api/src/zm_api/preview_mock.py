@@ -799,7 +799,7 @@ def _case(
     )
 
 
-def _facts(found: list[MockCase]) -> kpis.Facts:
+def _facts(workflow: Mapping[str, Any], found: list[MockCase]) -> kpis.Facts:
     """The cases' stage history as `kpis.compute` reads a client's (S3-41)."""
     spans: list[kpis.CaseSpan] = []
     runs: list[kpis.Run] = []
@@ -808,6 +808,7 @@ def _facts(found: list[MockCase]) -> kpis.Facts:
         ends = [s.ended_at for s in c.stages if s.ended_at]
         ended = None if c.status == "open" or not ends else max(ends)
         how = None if c.status == "open" else c.status
+        label = c.status_key and notifications.status_label(workflow, c.flow, c.status_key)
         spans.append(
             kpis.CaseSpan(
                 c.code,
@@ -815,6 +816,7 @@ def _facts(found: list[MockCase]) -> kpis.Facts:
                 c.created_at,
                 ended,
                 status=c.status_key,
+                status_label=label,
                 end_state=how,
                 ended_in=next((s.key for s in c.stages if s.state == "closed"), None),
             )
@@ -844,7 +846,7 @@ def _make(
         c.code = tasks.case_code(patterns[c.flow], seqs[key])
         c.open = [replace(t, id=f"{t.step['id']}~{c.code}") for t in c.open]
     found.sort(key=lambda c: c.created_at, reverse=True)  # newest first, as the case list
-    return Dataset(group, found, _facts(found), now)
+    return Dataset(group, found, _facts(workflow, found), now)
 
 
 _MADE: OrderedDict[tuple, Dataset] = OrderedDict()

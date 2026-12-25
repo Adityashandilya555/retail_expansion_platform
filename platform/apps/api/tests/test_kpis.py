@@ -289,8 +289,9 @@ def tokens() -> Facts:
     had 9 L; j is open with none."""
     model = {"g": "btc_cafe", "h": "btc_cafe", "i": "kiosk"}
     cases = [
-        replace(c, status={"g": "scouting", "h": "signed", "i": "signed"}.get(c.case))
+        replace(c, status=label and label.lower(), status_label=label)
         for c in facts().cases
+        for label in [{"g": "Scouting", "h": "Signed", "i": "Signed"}.get(c.case)]
     ]
     runs = [
         *(r for r in facts().runs if r.case not in "ghij"),
@@ -376,7 +377,10 @@ def test_two_flows_with_the_same_keys_keep_their_own_departments_and_statuses() 
     found = tokens()
     found = replace(
         found,
-        cases=[replace(c, flow="vendors") if c.case == "i" else c for c in found.cases],
+        cases=[
+            replace(c, flow="vendors", status_label="Contract signed") if c.case == "i" else c
+            for c in found.cases
+        ],
         runs=[replace(r, flow="vendors") if r.case == "i" else r for r in found.runs],
     )
 
@@ -386,6 +390,20 @@ def test_two_flows_with_the_same_keys_keep_their_own_departments_and_statuses() 
 
     assert groups("department") == {"Business development": 3, "Legal": 2, "Management": 3}
     assert groups("status") == {"Scouting": 1, "Signed": 2, "Contract signed": 3}
+
+
+def test_a_case_keeps_the_status_label_it_got_after_a_release_renames_or_drops_it() -> None:
+    """Greptile on #632: grouped as the case list shows them, not by the live release's labels."""
+    wf = with_token(by="status")
+    wf["flows"][0]["statuses"] = [{"key": "signed", "label": "LOI signed"}]  # no "scouting" now
+    found = tokens()
+    renamed = [replace(c, status_label="LOI signed") if c.case == "i" else c for c in found.cases]
+    [out] = kpis.compute(wf, [kpi("token_outstanding", wf)], replace(found, cases=renamed), NOW)
+    assert [(g.label, g.value / LAKH) for g in out.groups] == [
+        ("LOI signed", 3),
+        ("Signed", 2),
+        ("Scouting", 1),
+    ]
 
 
 def test_the_cases_of_no_group_come_last() -> None:

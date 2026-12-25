@@ -366,6 +366,7 @@ LABELS: dict[str, str] = {
     "top_level_to": "at the top level to",
     "to": "to",
     "type": "type",
+    "undoes": "undoes the step",
     "unique": "unique rules",
     "unit": "unit",
     "until": "until",
@@ -484,8 +485,10 @@ QUOTED = {"name", "label", "title", "ask", "answer", "help", "message", "short",
 # Which things a setting names: its value is looked up there, so a person reads a name, not a key.
 REFS: dict[str, tuple[str, ...]] = {
     "department": ("department",),
+    "departments": ("department",),
     "role": ("role",),
     "form": ("form",),
+    "forms": ("form",),
     "after": ("stage", "shared stages"),
     "stage": ("stage",),
     "stages": ("stage",),
@@ -493,6 +496,7 @@ REFS: dict[str, tuple[str, ...]] = {
     "task": ("step",),
     "while_pending": ("step",),
     "send_back_to": ("step",),
+    "undoes": ("step",),
     "to": ("step", "stage", "field"),
     "from": ("stage", "field"),
     "flow": ("flow",),
@@ -800,9 +804,18 @@ class Words:
             level = who_words({**raw, "level": value.level, "or_above": value.or_above}, {}, {})
             region = raw.get("region_from")
             return level + (f" in the region in {region}" if region else "")
-        if isinstance(value, m.PolicyLevel | m.PolicyRole):  # issue 501: that level or above
+        policy = m.PolicyLevel | m.PolicyRole | m.CorrectLevel | m.CorrectRole
+        if isinstance(value, policy):  # issue 501: that level or above
             who = who_words({**raw, "or_above": True} if "department" in raw else raw, {}, {})
-            return who + (f" (if {rule_words(raw['when'], {})})" if value.when else "")
+            if isinstance(value, m.PolicyLevel | m.PolicyRole):
+                return who + (f" (if {rule_words(raw['when'], {})})" if value.when else "")
+            only = raw.get("only", {})  # issue 476
+            what = [
+                *only.get("fields", ()),
+                *(f"the form “{f}”" for f in only.get("forms", ())),
+                *(f"what {d} fills in" for d in only.get("departments", ())),
+            ]
+            return who + (f" (only {', '.join(what)})" if what else "")
         if isinstance(value, m.StepRef):
             chose = f" ({_plain(value.outcome)})" if value.outcome else ""
             late = " (or once that stage ends)" if value.needs == "ended" else ""

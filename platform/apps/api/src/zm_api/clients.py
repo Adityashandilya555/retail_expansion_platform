@@ -19,7 +19,9 @@ import secrets
 import string
 import time
 from collections import Counter
-from contextlib import AsyncExitStack, suppress
+from collections.abc import Coroutine
+from contextlib import AsyncExitStack
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Annotated, Any, Literal
@@ -363,9 +365,17 @@ running cases per flow. Too slow or failing, they show as null while the dots st
 PROBE_WORST = PROBE_TIMEOUT + 2 * QUERY_TIMEOUT
 """Longest a client's probe can take: vault `select 1` then its reads (the engine's /health runs
 beside them), then the engine's counts."""
-CLIENT_LIMIT = PROBE_WORST + 1
-"""Hard cap on one client's whole entry, closing its vault engine and Operaton client included:
-past it the client shows as unreachable, so a vault that stalls on close can't hold the lock."""
+CLOSE_TIMEOUT = 1.0
+"""Seconds closing a client's vault engine and Operaton client gets; past it the client shows as
+unreachable."""
+CLIENT_LIMIT = PROBE_WORST + CLOSE_TIMEOUT
+"""Hard cap on one client's whole entry, closing included: past it the client shows as
+unreachable, so one that stalls can't hold the lock."""
+CLEANUP_LIMIT = 300.0
+"""While a client's last check is still cleaning up behind the answer, it gets no new one and shows
+as unreachable, so a silent vault can't collect one more connection per refresh. After this many
+seconds it is checked again: a clean-up the network never ends mustn't keep a client that is back
+red for good."""
 REGISTRY_TIMEOUT = 3.0
 """Seconds the platform registry gets to list the clients; past it the request fails (503)."""
 OVERVIEW_TTL = 30.0
@@ -397,6 +407,47 @@ def _ms(start: float) -> float:
     return round((time.perf_counter() - start) * 1000, 1)
 
 
+_checked: ContextVar[UUID | None] = ContextVar("checked", default=None)
+"""The client a check's tasks are for; a task started by one inherits it."""
+_left: dict[asyncio.Task[Any], tuple[UUID | None, float]] = {}
+"""Work that runs on behind the answer (`_behind`), held so it isn't garbage-collected: its client
+and when it started."""
+
+
+def _cleaned_up(task: asyncio.Task[Any]) -> None:
+    _left.pop(task, None)
+    if not task.cancelled():
+        task.exception()  # read, or asyncio logs it as never retrieved
+
+
+def _behind[T](work: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
+    """`work` as a task of its own, which nobody has to wait for."""
+    task = asyncio.create_task(work)
+    _left[task] = _checked.get(), clock()
+    task.add_done_callback(_cleaned_up)
+    return task
+
+
+async def _within[T](seconds: float, work: Coroutine[Any, Any, T]) -> T:
+    """`work`'s result, or TimeoutError after `seconds`. `asyncio.timeout` fires once and then
+    waits, without a limit, for what it cancelled to clean up: closing the connection of a vault
+    that went silent held the whole list up (issue 561). Here the clean-up runs on behind the
+    answer."""
+    task = _behind(work)
+    try:
+        await asyncio.wait({task}, timeout=seconds)
+        if not task.done():
+            raise TimeoutError
+        return task.result()
+    finally:
+        task.cancel()  # nothing happens to one that is done
+
+
+def _still_cleaning(client: UUID) -> bool:
+    now = clock()
+    return any(c == client and now - at < CLEANUP_LIMIT for c, at in _left.values())
+
+
 @dataclass
 class _Vault:
     probe: Probe = field(default_factory=lambda: _DOWN)
@@ -411,25 +462,42 @@ class _Vault:
 async def _vault(ctx: ClientContext) -> _Vault:
     """`select 1` within PROBE_TIMEOUT, then the user counts and the active release within
     QUERY_TIMEOUT: when only those fail, the vault is still up."""
-    out, start = _Vault(), time.perf_counter()
+    out, start, stack = _Vault(), time.perf_counter(), AsyncExitStack()
+    between = False  # the probe is done and the reads haven't begun: neither closes `stack`
+
+    async def probe() -> AsyncConnection:
+        nonlocal between
+        try:
+            conn = await stack.enter_async_context(ctx.db.connect())
+            await conn.execute(text("select 1"))
+        except BaseException:
+            await stack.aclose()
+            raise
+        between = True
+        return conn
+
+    async def reads(conn: AsyncConnection) -> _Vault:
+        nonlocal between
+        between = False
+        async with stack:
+            users = UserCounts(**(await conn.execute(_USERS)).mappings().one())
+            active = await releases.active_release(conn)
+            archived = {r.code: r.flow_key for r in await conn.execute(_PAUSED)}
+        flows = active.process_keys if active else {}
+        return _Vault(out.probe, users, active, flows, archived)
+
     try:
-        async with AsyncExitStack() as stack:
-            async with asyncio.timeout(PROBE_TIMEOUT):
-                conn = await stack.enter_async_context(ctx.db.connect())
-                await conn.execute(text("select 1"))
-            out.probe = Probe(up=True, ms=_ms(start))
-            async with asyncio.timeout(QUERY_TIMEOUT):
-                users = UserCounts(**(await conn.execute(_USERS)).mappings().one())
-                active = await releases.active_release(conn)
-                rows = await conn.execute(_PAUSED)
-                out.archived = {r.code: r.flow_key for r in rows}
-            out.users, out.active = users, active
-            out.flows = active.process_keys if active else {}
+        conn = await _within(PROBE_TIMEOUT, probe())
+        out.probe = Probe(up=True, ms=_ms(start))
+        out = await _within(QUERY_TIMEOUT, reads(conn))
     except Exception:  # down, too slow, or anything else: only this client is affected
         what = "reads" if out.probe.up else "probe"
         _log.warning(
             f"dashboard: vault {what} failed", extra={"client": ctx.client.slug}, exc_info=True
         )
+    finally:
+        if between:  # cancelled just then
+            _behind(stack.aclose())
     return out
 
 
@@ -517,8 +585,12 @@ async def _overview(row: Client) -> ClientOverview:
                 else ([], 0)
             )
     finally:
-        with suppress(Exception):  # closing is best effort; the answer stands
-            await ctx.aclose()
+        try:
+            await _within(CLOSE_TIMEOUT, ctx.aclose())
+        except TimeoutError:  # stalled: `_bounded` shows the client as unreachable
+            raise
+        except Exception:  # closing is best effort; the answer stands
+            _log.warning("dashboard: close failed", extra={"client": row.slug}, exc_info=True)
     out.health = Health(operaton=operaton, db=vault.probe)
     out.users = vault.users
     if vault.active:
@@ -531,10 +603,16 @@ async def _overview(row: Client) -> ClientOverview:
 
 
 async def _bounded(row: Client) -> ClientOverview:
-    """`_overview` within CLIENT_LIMIT; past it (e.g. a vault stalling on close) unreachable."""
+    """`_overview` within CLIENT_LIMIT; past it, when its close stalls, or while its last check is
+    still cleaning up, unreachable."""
+    if row.status == "ready" and _still_cleaning(row.id):
+        _log.warning(
+            "dashboard: not checked, its last check is still closing", extra={"client": row.slug}
+        )
+        return _unreachable(row)
+    _checked.set(row.id)
     try:
-        async with asyncio.timeout(CLIENT_LIMIT):
-            return await _overview(row)
+        return await _within(CLIENT_LIMIT, _overview(row))
     except TimeoutError:
         _log.warning("dashboard: probe exceeded its limit", extra={"client": row.slug})
         return _unreachable(row)
