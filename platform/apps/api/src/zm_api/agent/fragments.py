@@ -279,6 +279,8 @@ class _Needs:
                 self.field(key)
             for r in [t.get("skip_if"), *(r["when"] for r in t.get("route", []))]:
                 self.rule(r)
+            if isinstance(to := (t.get("approval") or {}).get("if_all_barred"), dict):  # issue 503
+                self.performer(to)
             for step in (t.get("approval") or {}).get("chain", []):
                 approver = policy.approver(step)  # #217: a step is {approver, when}
                 self.performer(approver)  # a level, a role (issue 509) or a field

@@ -11,7 +11,7 @@ import pytest
 
 from zm_schema import WorkflowV1, validate
 from zm_schema.forms import _bound, limits_from, misfits, pattern_problem, submission_errors
-from zm_schema.semantics import limit_warnings
+from zm_schema.semantics import limit_warnings, must_be_warnings
 
 WF = json.loads(
     (Path(__file__).parents[2] / "compiler" / "tests" / "fixtures" / "form_rules.json").read_text()
@@ -152,6 +152,119 @@ def test_a_limit_from_an_earlier_step(minimal: dict[str, Any]) -> None:
     assert refused({"ends": "2026-01-05", "cost": 101}, budget=None) == []  # nothing to compare
     # what is on this form now counts, not what the case had
     assert refused({"cost": 90, "budget": 80}, budget=100) == ["At most 80"]
+
+
+YES = {"validate": {"must_be": ["yes"]}, "required": True}
+TABLE = {"type": "line_items", "label": "Budget"}
+
+
+@pytest.mark.parametrize(
+    ("field", "error"),
+    [
+        (YES | {"validate": {"must_be": ["maybe"]}}, "must_be[0]: 'maybe' is not one of its"),
+        (YES | {"required": False}, "must_be: make the field `required` (or give it a"),
+        (YES | {"validate": {"message": "No"}}, "message: a message is for a pattern or a must_be"),
+        (YES | {"validate": {"min_rows": 2}}, "min_rows: a yes_no field takes no min_rows"),
+        (YES | {"type": "text"}, "must_be: a text field takes no must_be"),
+        (
+            YES | {"type": "select", "options_from": {"list": "cities", "label": "name"}},
+            "must_be: its options come from a list, which can change",
+        ),
+        (
+            TABLE | {"validate": {"columns": {"amount": {"min_length": 1}}}},
+            "columns.amount.min_length: a number field takes no min_length",
+        ),
+        (
+            TABLE | {"validate": {"columns": {"amount": {"min": 5, "max": 1}}}},
+            "columns.amount.min: min is more than max",
+        ),
+        (
+            TABLE | {"validate": {"columns": {"label": {"pattern": "(a+)+"}}}},
+            "columns.label.pattern: not RE2-safe",
+        ),
+        (TABLE | {"validate": {"columns": {"vendor": {"min": 1}}}}, "vendor"),
+        (
+            TABLE | {"validate": {"columns": {"amount": {"max": {"field": "turnover"}}}}},
+            "columns.amount.max: a column's limit is a plain value",
+        ),
+    ],
+)
+def test_the_validator_refuses_a_check_that_cant_hold(field: dict[str, Any], error: str) -> None:
+    """Issue 479: accepted answers, and a table's rows."""
+    found = errors(lambda d: d["fields"]["msme_registered"].update(field))
+    assert any(error in e for e in found), found
+
+
+@pytest.mark.parametrize("when", [{}, {"required_if": {"field": "gstin", "op": "is_set"}}])
+def test_a_field_takes_only_certain_answers_once_it_is_required(when: dict[str, Any]) -> None:
+    field = YES | ({"required": False} | when if when else {})
+    assert errors(lambda d: d["fields"]["msme_registered"].update(field)) == []
+
+
+def _held(
+    *buttons: tuple[str, str | None],
+    field: dict[str, Any] | None = None,
+    section: dict[str, Any] | None = None,
+) -> list[str]:
+    """The advice on a step whose form asks for `kyc` (Yes only, unless `field` changes it) and
+    whose buttons, (label, where to), are `buttons`."""
+    doc = copy.deepcopy(WF)
+    doc["fields"]["kyc"] = {"type": "yes_no", "label": "KYC complete", **YES, **(field or {})}
+    form = {"key": "k", "title": "K", "rows": [[{"field": "kyc"}]], **(section or {})}
+    other = {"key": "o", "title": "O", "rows": [[{"field": "gstin"}]]}
+    doc["forms"]["check"] = {"sections": [form, other]}
+    stage = doc["flows"][0]["stages"][0]
+    who = stage["tasks"][0]["performer"]
+    outcomes = [
+        {"id": label.lower(), "label": label, **({"to": to} if to else {})} for label, to in buttons
+    ]
+    stage["tasks"] = [
+        {"id": "first", "name": "First", "performer": who},
+        {"id": "check", "name": "C", "performer": who, "form": "check", "outcomes": outcomes},
+        {"id": "last", "name": "Last", "performer": who},
+    ]
+    doc["flows"][0]["broadcasts"] = []
+    wf = WorkflowV1.model_validate(doc)
+    return [f"{w.path}: {w.message}" for w in must_be_warnings(wf)]
+
+
+GO, NO = ("Approve", None), ("Reject", "@close")
+
+
+def test_an_answer_the_form_must_have_that_also_blocks_reject_is_warned() -> None:
+    """0advia on #611: whoever answers No to `KYC complete` can't press Reject either."""
+    [warning] = _held(GO, NO)
+    assert warning.startswith("flows[0].stages[0].tasks[1].outcomes[1]: step 'check': its form")
+    assert "'KYC complete', so whoever answers otherwise can't press 'Reject' either" in warning
+    assert len(_held(GO, ("Redo", "first"), NO)) == 2  # sent back, and closed
+    assert len(_held(GO, ("Again", "check"))) == 1
+    assert len(_held(GO, ("Reject", "@reject"))) == 1
+    assert len(_held(GO, NO, section={"visible_to": ["bd"]})) == 1  # who does the step sees it
+    three = [{"id": x, "label": x} for x in ("a", "b", "c")]
+    for kind, must in (("select", ["a"]), ("multi_select", ["a"]), ("multi_select", ["a", "b"])):
+        field = {"type": kind, "options": three, "validate": {"must_be": must}}
+        assert len(_held(GO, NO, field=field)) == 1, (kind, must)
+
+
+@pytest.mark.parametrize(
+    ("buttons", "change"),
+    [
+        ([], {}),
+        ([GO, ("Skip", "last")], {}),  # both go on
+        ([("Withdraw", "@close"), ("Reject", "@reject")], {}),
+        ([("Withdraw", "@close"), NO], {}),  # none does: the owner means it
+        ([GO, NO], {"field": {"validate": {"must_be": ["no", "yes"]}}}),  # any answer will do
+        ([GO, NO], {"field": {"validate": None}}),
+        # not always asked for, so there may be a way to press Reject
+        ([GO, NO], {"field": {"visible_if": {"field": "gstin", "op": "is_set"}}}),
+        ([GO, NO], {"field": {"required": False, "required_if": {"field": "gstin", "op": "is_set"}}}),  # noqa: E501
+        ([GO, NO], {"section": {"visible_if": {"field": "gstin", "op": "is_set"}}}),
+    ],
+)  # fmt: skip
+def test_a_step_whose_reject_isnt_blocked_for_sure_has_no_warning(
+    buttons: list[Any], change: dict[str, Any]
+) -> None:
+    assert _held(*buttons, **change) == []
 
 
 def _with_reviewer(d: dict[str, Any], **rule: Any) -> None:

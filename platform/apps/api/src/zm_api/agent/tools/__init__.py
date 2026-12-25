@@ -414,6 +414,10 @@ class NewKpi(_Edit):
     and the 3 before; null: the last 12 months. Say it in the label ("… this month")."""
     flow: str | None = None
     """Only this flow's cases; null: every flow's."""
+    status: str | None = None
+    """open and overdue only: just the cases whose business status is this one."""
+    status_of: str | None = None
+    """Whose `status`: a department's key; null: the case's main status."""
     per: Literal["month", "week"] | None = None
     """A series, one point per month or week (a trend chart); null: the number only."""
     compare: Literal["previous_period"] | None = None
@@ -892,7 +896,13 @@ class HoldsStage(_Edit):
 class Statuses(_Edit):
     flow: str
     statuses: list[StatusDef]
-    """The flow's business statuses, replacing any it has; empty = none."""
+    """The flow's business statuses, replacing any it has, the lowest rank first; empty = none."""
+    status_from: Literal["last_change", "highest_rank", "per_department"] | None = None
+    """What a case shows when several departments set one; null: as it is now (a new flow:
+    highest_rank). highest_rank: the furthest down the
+    list; a lower one set later doesn't replace it. last_change: the last one set (when a case may
+    go back, e.g. to "Changes requested"). per_department: each department's last one, side by
+    side."""
 
 
 class StatusTarget(_Args):
@@ -1212,8 +1222,9 @@ class StepIn(_Edit):
     """Flow key, from get_overview."""
     stage: str
     step: dict[str, Any]
-    """The step: a start-case step is {id, name, start_case: {flow, map, wait}}, `map` being the
-    child's start-form field <- a field of this case filled before the step; a connector's is
+    """The step: a start-case step is {id, name, start_case: {flow, map, wait, limit}}, `map` being
+    the child's start-form field <- a field of this case filled before the step, `limit` the most
+    cases of that flow in one chain (needed where flows open each other); a connector's is
     {id, name, integration: {connector, connection, inputs, outputs, on_error}}, as
     list_connectors describes; the draft's validation checks it."""
     before: str | None = None
@@ -1488,6 +1499,12 @@ class ApprovalChain(_Edit):
     this stage, as rejected: later stages decide with their run_if, so a vendor rejected at KYC
     doesn't stop the site work) or a task id of the same stage (sends it back there to rework).
     Needs allow_reject unless `reject_case` or `close_case`."""
+    if_all_barred: dict[str, Any] | Literal["allow_with_reason", "wait"] | None = None
+    """Nobody approves work they submitted, nor two steps of one chain. When that leaves nobody
+    (the level's only person did the work): `{"department", "level"}` or `{"role": <org role key>}`
+    gets the step too, `allow_with_reason` lets whoever did the work approve with a written reason.
+    `wait`, as a task without one: it waits until a client admin gives it to someone. Null keeps
+    what the task has."""
     if_reopened: Literal["re_approve", "keep"] | None = None
     """When a repair reopens the task after it was approved: `re_approve` (the default) asks the
     approvers again, `keep` lets the approval stand. Null keeps what the task has."""
@@ -1594,7 +1611,13 @@ class NewField(_Edit):
     "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "Enter a 15-character GSTIN"}`),
     `min_date`, `max_date` (date: `"today"` or an offset like `"-P7D"`). `min`, `max` and the dates
     also take `{"field": <field>}`, the value of another number (a computed one too) or date field
-    of the form, or of a step before it when every way there fills it."""
+    of the form, or of a step before it when every way there fills it. `must_be`: the only answers
+    accepted, on a field that is required (yes_no `["yes"]`, select: option ids, checklist
+    `["yes"]`: every item ticked, multi_select: the options that must be ticked), with its own
+    `message`; it holds for every decision button, Reject too. line_items: `min_rows` (an optional
+    table may still be left empty: make it `required` too when there must be some), and `columns`
+    with checks on each row, e.g. `{"columns": {"amount": {"min": 0}, "label": {"min_length":
+    1}}}`."""
     visible_if: dict[str, Any] | None = None
     """Shown only when this rule holds over fields of the same form, as a task's skip_if, e.g.
     `{"field": "msme_registered", "op": "is_true"}`; hidden, it is never required and its value
@@ -1673,7 +1696,13 @@ class FieldChanges(_Edit):
     "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "Enter a 15-character GSTIN"}`),
     `min_date`, `max_date` (date: `"today"` or an offset like `"-P7D"`). `min`, `max` and the dates
     also take `{"field": <field>}`, the value of another number (a computed one too) or date field
-    of the form, or of a step before it when every way there fills it."""
+    of the form, or of a step before it when every way there fills it. `must_be`: the only answers
+    accepted, on a field that is required (yes_no `["yes"]`, select: option ids, checklist
+    `["yes"]`: every item ticked, multi_select: the options that must be ticked), with its own
+    `message`; it holds for every decision button, Reject too. line_items: `min_rows` (an optional
+    table may still be left empty: make it `required` too when there must be some), and `columns`
+    with checks on each row, e.g. `{"columns": {"amount": {"min": 0}, "label": {"min_length":
+    1}}}`."""
     visible_if: dict[str, Any] | None
     """Shown only when this rule holds over fields of the same form, as a task's skip_if, e.g.
     `{"field": "msme_registered", "op": "is_true"}`; hidden, it is never required and its value
@@ -1808,7 +1837,13 @@ class StageChanges(_Edit):
     department: str | None = None
     """The department that owns the stage; null keeps it. Every task keeps its performer."""
     sla_days: int | None = None
-    """Days a case may spend in the stage; null keeps it."""
+    """Days a case may spend in the stage before it shows as overdue; 0 removes the target, null
+    keeps it. Leave room for the deadlines of its steps: `validate_draft` warns when the longest way
+    through them takes longer. It counts a step repeated one item at a time once per option of its
+    list, but only once when the list has no fixed options: allow for the items yourself."""
+    sla_count: Literal["calendar", "working"] | None = None
+    """What `sla_days` counts, as `count` of a step's SLA: `calendar` (default, every day) or
+    `working` (the client's working days, `set_calendar`); null keeps it."""
     short: str | None = None
     """A short name (at most 12 characters, e.g. "LOI") the case cards' stage strip shows;
     null keeps it, "" removes it."""
@@ -2439,7 +2474,10 @@ def _department_uses(doc: Doc, key: str, n: int | None = None) -> list[str]:
         approval = t.get("approval", {})
         for part, phrase in (
             (t["performer"], f"task {t['id']} (performer)"),
-            (approval.get("chain"), f"approval chain of {t['id']}"),
+            (
+                [approval.get("chain"), approval.get("if_all_barred")],
+                f"approval chain of {t['id']}",
+            ),
             ([t.get("sla"), approval.get("sla")], f"escalation of {t['id']}"),
             (t.get("skip_if"), f"skip rule of {t['id']}"),
             (t.get("route"), f"route of {t['id']}"),
@@ -2880,10 +2918,13 @@ def set_flow_start(doc: Doc, a: FlowStart) -> Patch:
 def set_statuses(doc: Doc, a: Statuses) -> Patch:
     """#231: the flow's statuses; a `sets_status` or rule naming one that goes is left for
     validation to name."""
-    at = _ptr("flows", _flow(doc, a.flow))
-    return _set(
-        at, doc["flows"][_flow(doc, a.flow)], {"statuses": [s.model_dump() for s in a.statuses]}
-    )
+    i = _flow(doc, a.flow)
+    at, flow = _ptr("flows", i), doc["flows"][i]
+    patch = _set(at, flow, {"statuses": [s.model_dump() for s in a.statuses]})
+    if a.status_from is not None:
+        shown = None if a.status_from == "highest_rank" else a.status_from
+        patch += _member(at, flow, "status_from", shown)
+    return patch
 
 
 def _flow_task(doc: Doc, flow: str, task_id: str) -> tuple[str, Doc]:
@@ -3708,7 +3749,8 @@ def update_stage(doc: Doc, a: StageChanges) -> Patch:
     at = _stage(doc, a.flow, a.stage)
     if a.department is not None:
         _department(doc, a.department)
-    values = {"name": a.name, "department": a.department, "sla_days": a.sla_days}
+    values = {"name": a.name, "department": a.department, "sla_days": a.sla_days or None}
+    values |= {"sla_count": a.sla_count}
     values |= {"short": a.short or None, "icon": a.icon or None}
     if a.run_if:
         values["run_if"] = _rule(a.run_if)
@@ -3717,6 +3759,7 @@ def update_stage(doc: Doc, a: StageChanges) -> Patch:
     ]
     stage = JsonPointer(at).resolve(doc)
     cleared = {"run_if": a.run_if == {}, "short": a.short == "", "icon": a.icon == ""}
+    cleared |= {"sla_days": a.sla_days == 0}
     patch += [
         {"op": "remove", "path": f"{at}/{k}"} for k, on in cleared.items() if on and k in stage
     ]
@@ -4149,7 +4192,8 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
     at, task = _task(doc, a.task_id)
     if a.chain:
         old = task.get("approval") or {}
-        value = a.model_dump(exclude={"task_id", "send_back_to", "reject_reasons", "on_reject"})
+        rest = {"task_id", "send_back_to", "reject_reasons", "on_reject", "if_all_barred"}
+        value = a.model_dump(exclude=rest)
         value["chain"] = [_chain_step(c) for c in a.chain]
         chain = old.get("chain") or []
         for new, was in _same_steps(chain, value["chain"]).items():
@@ -4168,6 +4212,9 @@ def set_approval_chain(doc: Doc, a: ApprovalChain) -> Patch:
             value["sla"] = sla  # replacing the chain keeps its SLA (#219)
         if sets := task.get("approval", {}).get("sets_status"):
             value["sets_status"] = sets  # and the statuses it sets (#231)
+        barred = a.if_all_barred or old.get("if_all_barred")
+        if barred and barred != "wait":  # issue 503: replacing the chain keeps it
+            value["if_all_barred"] = barred
         if a.reject_reasons:
             value["reject_reasons"] = _reasons(a.reject_reasons)
         # written always, as `allow_self`: left out, it means `close_case` before schema v8
@@ -6306,7 +6353,7 @@ TOOLS: dict[str, Tool] = {
     ),
     "add_step": Tool(
         "Add a step that is not a task to a stage: one that opens a case of another flow"
-        " (`start_case`: flow, map, wait), or one that looks the case up in a rule table"
+        " (`start_case`: flow, map, wait, limit), or one that looks the case up in a rule table"
         " ({id, name, rule: <key>}, set_rule_table), or one a connector runs (`integration`: see"
         " list_connectors). With wait the stage waits until that case ends.",
         StepIn,
@@ -6470,7 +6517,8 @@ TOOLS: dict[str, Tool] = {
     ),
     "set_statuses": Tool(
         "Set a flow's business statuses (key and label, e.g. Vendor requested changes), replacing"
-        " any it has. The case header and table show the latest one a step or stage set.",
+        " any it has, and which one the case header and table show when several departments work"
+        " at once (`status_from`).",
         Statuses,
         edit=set_statuses,
         summary=lambda a: f"Statuses of {a.flow}: {', '.join(s.key for s in a.statuses) or 'none'}",
@@ -6650,7 +6698,8 @@ TOOLS: dict[str, Tool] = {
         " approval steps if it has any; when no rule holds the next step follows. On a task with"
         " decision buttons each route names the button it follows (`outcome`): once that is chosen"
         " its rules decide, and when none holds the button's own `to`. Steps that run only in"
-        " some cases are a decision (add_decision).",
+        " some cases are a decision (add_decision). A route back reads what a step on the way"
+        " round fills again, or the case would be sent back every time.",
         Routes,
         edit=set_routes,
         summary=lambda a: (

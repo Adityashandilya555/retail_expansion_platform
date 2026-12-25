@@ -19,7 +19,15 @@ import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Collection, Container, Iterable, Iterator, Mapping
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Collection,
+    Container,
+    Iterable,
+    Iterator,
+    Mapping,
+)
 from dataclasses import dataclass, replace
 from dataclasses import field as dc_field
 from datetime import UTC, datetime
@@ -1400,6 +1408,7 @@ async def start_case(
     start_key: str | None = None,
     *,
     check_starter: bool = True,
+    record: Callable[[AsyncConnection, UUID], Awaitable[None]] | None = None,
 ) -> tuple[Case, bool]:
     """Start a case of `flow_key` on the active release, as its initiator. `check_starter=False`
     skips the starter-group check: a linked start (#223), where the parent flow's step is the
@@ -1407,16 +1416,19 @@ async def start_case(
     request's Idempotency-Key, #184), a repeat by the same user with the same values returns the
     case the first one started (other values: 409); the bool says whether this call started it.
     Requests with one key run one at a time: a retry sent while the first is still running (a
-    server slower than the browser's wait) waits for it, so it never starts a second process."""
+    server slower than the browser's wait) waits for it, so it never starts a second process.
+    `record` writes what else says of a new case, with its id, in the transaction that saves it."""
     if start_key is None:
-        return await _start_case(ctx, user_id, flow_key, values, None, check_starter)
+        return await _start_case(ctx, user_id, flow_key, values, None, check_starter, record=record)
     async with ctx.db.begin() as conn:
         # held until the first request's case is committed (its own transaction, below)
         await conn.execute(
             text("select pg_advisory_xact_lock(hashtext(:k))"),
             {"k": f"zm_start:{user_id}:{start_key}"},
         )
-        return await _start_case(ctx, user_id, flow_key, values, start_key, check_starter, conn)
+        return await _start_case(
+            ctx, user_id, flow_key, values, start_key, check_starter, conn, record
+        )
 
 
 async def _start_case(
@@ -1427,6 +1439,7 @@ async def _start_case(
     start_key: str | None,
     check_starter: bool = True,
     held: AsyncConnection | None = None,
+    record: Callable[[AsyncConnection, UUID], Awaitable[None]] | None = None,
 ) -> tuple[Case, bool]:
     async with ctx.db.connect() as conn:
         # before validation: the first request claimed the form's uploads, so a retry's values
@@ -1531,6 +1544,8 @@ async def _start_case(
                 await _insert_values(conn, row["id"], values, release.version, None)
                 await uniques.settle(conn, row["id"], locked=True)
                 await _claim(conn, row["id"], uploads, user_id)
+                if record is not None:
+                    await record(conn, row["id"])
         except (SQLAlchemyError, OSError, FileTaken) as e:
             try:  # don't leave a running case nobody can see
                 await ctx.operaton.delete_process_instance(instance["id"])
@@ -1875,6 +1890,9 @@ class TaskView:
     """The live release's unique rules that bind the case (#481)."""
     offered: frozenset[tuple[str | None, str | None]] = frozenset()
     """Who the task was offered to (`offered_to`) when it was opened; empty for its holder."""
+    own_work: bool = False
+    """Issue 503: an approval of their own work, theirs to decide with a reason (the form asks for
+    it) because nobody else can."""
 
 
 def offered_to(links: Iterable[Mapping[str, Any]]) -> frozenset[tuple[str | None, str | None]]:
@@ -1956,15 +1974,17 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
     key = _form_key(task)
     if key not in release.forms:
         raise NotFound("This task has no form in its release")
-    reason, tdk = None, task["taskDefinitionKey"]
-    if editable and user_id in await _barred(ctx, release.workflow, tdk, case):
-        editable, reason = False, SELF_APPROVAL  # they may read it, not claim or submit it
-    elif editable and user_id in await _deciders(ctx, release.workflow, tdk, case):
-        editable, reason = False, ALREADY_DECIDED  # issue 218: one instance of a step each
+    from zm_api import barred  # it reads this module
+
+    # they may read it, not claim or submit it: separation of duties, or one instance of a step each
+    reason, own_work = await barred.refusal(ctx, user_id, release.workflow, task, case, editable)
+    editable = editable and reason is None
     # the active release's rules hide a field from readers; whoever must do the step still fills
     # what its own release asks of them, or it could be submitted without a required value
     form = visible_form(release.forms[key], me.levels, () if editable else newly)
     form = binding(form, release.workflow.get("fields", {}), case.started_version)
+    if own_work:
+        form = barred.with_reason(form, key)
     hidden = frozenset(newly | hidden_fields(release.workflow, me.levels))  # as `hidden_now`
     return TaskView(
         item,
@@ -1980,6 +2000,7 @@ async def open_task(ctx: ClientContext, user_id: UUID, task_id: str) -> TaskView
         reason,
         tuple(rules_for(active.workflow, case.flow)) if active is not None else (),
         offered_to(links),
+        own_work,
     )
 
 
@@ -2557,19 +2578,29 @@ async def decisions(ctx: ClientContext, case_id: UUID) -> list[dict[str, Any]]:
 
 async def decisions_in(conn: AsyncConnection, case_id: UUID) -> list[dict[str, Any]]:
     """`decisions` in the caller's transaction, each with its submission `id` and `status`."""
+    return (await decisions_of(conn, [case_id]))[case_id]
+
+
+async def decisions_of(
+    conn: AsyncConnection, cases: Iterable[UUID]
+) -> dict[UUID, list[dict[str, Any]]]:
+    """`decisions_in` of several cases, each there even with none."""
+    found: dict[UUID, list[dict[str, Any]]] = {c: [] for c in cases}
     rows = await conn.execute(
         text(
-            "select s.id, s.task_def_key, s.outcome, s.submitted_by, u.name, s.created_at,"
-            " s.status"
+            "select s.case_id, s.id, s.task_def_key, s.outcome, s.submitted_by, u.name,"
+            " s.created_at, s.status"
             " from app.submissions s left join app.users u on u.id = s.submitted_by"
             # a submission the engine took but not committed yet still starts a round, so a
             # resubmission awaiting the reconciler never shows the old round's decisions
-            " where s.case_id = :c and s.status in ('pending', 'completed', 'committed')"
+            " where s.case_id = any(:c) and s.status in ('pending', 'completed', 'committed')"
             " order by s.created_at, s.id"
         ),
-        {"c": case_id},
+        {"c": sorted(found)},
     )
-    return [dict(r) for r in rows.mappings()]
+    for r in rows.mappings():
+        found[r["case_id"]].append({k: v for k, v in r.items() if k != "case_id"})
+    return found
 
 
 SELF_APPROVAL = "You submitted this or approved an earlier step; someone else must approve"
@@ -2585,12 +2616,18 @@ async def barred_approvers(ctx: ClientContext, view: "TaskView") -> set[UUID]:
 
 
 async def _barred(
-    ctx: ClientContext, workflow: Mapping[str, Any], key: str, case: "Case"
+    ctx: ClientContext,
+    workflow: Mapping[str, Any],
+    key: str,
+    case: "Case",
+    seen: list[dict[str, Any]] | None = None,
 ) -> set[UUID]:
+    """`seen`: the case's `decisions`, when the caller read them."""
     step = approvals.step_of(workflow, key)
     if step is None or policy.allows_self(step.approval, workflow.get("schema_version")):
         return set()
-    seen = await decisions(ctx, case.id)
+    if seen is None:
+        seen = await decisions(ctx, case.id)
     starts = [i for i, d in enumerate(seen) if d["task_def_key"] == step.task["id"]]
     this_round = seen[starts[-1] + 1 :] if starts else seen
     barred = {seen[i]["submitted_by"] for i in starts} | {
@@ -2606,7 +2643,11 @@ ALREADY_DECIDED = "You already decided this step; someone else must decide the o
 
 
 async def _deciders(
-    ctx: ClientContext, workflow: Mapping[str, Any], key: str, case: "Case"
+    ctx: ClientContext,
+    workflow: Mapping[str, Any],
+    key: str,
+    case: "Case",
+    seen: list[dict[str, Any]] | None = None,
 ) -> Counter[UUID]:
     """Issue 218: of an N-of-M approval step, how many of its instances each person decided this
     round (since its task was last submitted): one person may decide one. Empty for any other
@@ -2614,7 +2655,9 @@ async def _deciders(
     step = approvals.step_of(workflow, key)
     if step is None or policy.mode(step.approval["chain"][step.ids.index(key)]) == "one":
         return Counter()
-    this_round = approvals.this_round(step, await decisions(ctx, case.id))
+    if seen is None:
+        seen = await decisions(ctx, case.id)
+    this_round = approvals.this_round(step, seen)
     return Counter(d["submitted_by"] for d in this_round if d["task_def_key"] == key)
 
 
@@ -2651,8 +2694,9 @@ async def _fallen_back_to(
 
 
 async def refuse_self_approval(ctx: ClientContext, view: "TaskView", user_id: UUID) -> None:
-    """403 when `user_id` is barred from the step."""
-    if user_id in await barred_approvers(ctx, view):
+    """403 when `user_id` is barred from the step, unless it was opened as theirs to decide with a
+    reason (issue 503)."""
+    if not view.own_work and user_id in await barred_approvers(ctx, view):
         raise Forbidden(SELF_APPROVAL)
 
 

@@ -327,7 +327,8 @@ Everyone = dict[UUID, tuple[tasks.Candidate, dict[str, int], set[str], dict[str,
 
 
 async def people(ctx: ClientContext) -> Everyone:
-    """Every active person with their levels, roles and regions (issue 256), by name."""
+    """Every active person with their levels, roles (those of whoever they cover today too, as
+    `tasks.person`) and regions (issue 256), by name."""
     async with ctx.db.connect() as conn:
         rows = (
             await conn.execute(
@@ -335,7 +336,9 @@ async def people(ctx: ClientContext) -> Everyone:
                     "select u.id, u.name, u.email, m.department, m.level, m.region, h.role"
                     " from app.users u"
                     " left join app.memberships m on m.user_id = u.id"
-                    " left join app.role_holders h on h.user_id = u.id"
+                    " left join app.role_holders h on h.user_id = u.id or h.user_id in"
+                    " (select user_id from app.away where cover = u.id"
+                    " and current_date between starts_on and ends_on)"
                     " where u.status = 'active' and not u.is_system order by u.name, u.email"
                 )
             )

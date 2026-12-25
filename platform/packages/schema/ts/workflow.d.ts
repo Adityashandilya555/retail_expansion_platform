@@ -554,9 +554,17 @@ export interface Flow {
    */
   schedule?: Schedule | null;
   /**
-   * The business statuses a case of this flow passes through, set by `sets_status` (#231).
+   * The business statuses a case of this flow passes through, set by `sets_status` (#231), the
+   * lowest rank first.
    */
   statuses?: StatusDef[];
+  /**
+   * Which status a case shows when several departments set one (issue 465). `highest_rank`: the
+   * one furthest down `statuses`; a lower one set later doesn't replace it, until a repair moves or
+   * reopens the case. `last_change`: the last one set. `per_department`: the last one of each
+   * department, side by side; its main status is the highest rank.
+   */
+  status_from?: "last_change" | "highest_rank" | "per_department";
   /**
    * Withdraw, hold and close a running case (issue 220, issue 526). Unset: none of them.
    */
@@ -756,6 +764,11 @@ export interface Stage {
    * Days a case may spend in this stage; longer shows it as overdue (S2-29).
    */
   sla_days?: number | null;
+  /**
+   * Issue 520: what `sla_days` counts, as a step's `sla.count`: every day, or the client's
+   * working days (`org.calendar`, holidays skipped).
+   */
+  sla_count?: "calendar" | "working";
   /**
    * The stage runs only when this holds (#216); else it is skipped (result `skipped`) and its
    * successors go on, unless `if_not_met` says to wait or to reject the case. It reads what the
@@ -1045,6 +1058,12 @@ export interface Approval {
    * Whoever submitted the task may approve it too (#217); off: separation of duties.
    */
   allow_self?: boolean;
+  /**
+   * Issue 503: when everyone who could take an approval step did the work themselves or decided
+   * another step of it: a role or a level gets the step too, or `allow_with_reason` lets whoever did
+   * the work decide with a written reason. Null: it waits for a client admin.
+   */
+  if_all_barred?: "allow_with_reason" | RoleApprover | DeptLevel | null;
   /**
    * Where Send back goes: a task of the stage (default: the approved task itself), or several
    * (#52, S3-D6), each a choice the approver makes (outcome `send_back__<task>`).
@@ -1450,6 +1469,12 @@ export interface StartCase {
    * True: the stage waits until the opened case ends, then routes on `<step>_result`.
    */
   wait?: boolean;
+  /**
+   * At most this many cases of `flow` in one chain of cases that open each other (issue 487);
+   * needed where flows do. Past it the step opens none and the case goes on; with `wait` its result
+   * is `withdrawn`.
+   */
+  limit?: number | null;
 }
 /**
  * The steps once per item of a list (issue 218); the stage goes on once each item's steps
@@ -2552,7 +2577,67 @@ export interface FieldValidate {
   min_date?: string | FieldRef | null;
   max_date?: string | FieldRef | null;
   /**
-   * What a value that fails `pattern` is told, e.g. "Enter a 15-character GSTIN".
+   * What a value that fails `pattern` (or `must_be`) is told, e.g. "Enter a 15-character
+   * GSTIN".
+   */
+  message?: string | null;
+  /**
+   * The answers it accepts (issue 479); the field is required, now or by a rule. yes_no: `yes`
+   * or `no`. select: option ids. checklist: what every item is answered, of `yes`, `no`, `na`
+   * (`["yes"]`: all ticked). multi_select: the options that must be ticked. On a step with decision
+   * buttons it holds for every button, one that rejects included.
+   */
+  must_be?: [string, ...string[]] | null;
+  /**
+   * line_items: the fewest rows, once it has any: an optional table may still be left empty, so
+   * make the field `required` too when there must be some.
+   */
+  min_rows?: number | null;
+  /**
+   * line_items: checks on each row's label and amount.
+   */
+  columns?: ColumnChecks | null;
+}
+/**
+ * A table's checks on each of its rows (issue 479), by column.
+ */
+export interface ColumnChecks {
+  /**
+   * A text: `min_length`, `max_length`, `pattern` with its `message`.
+   */
+  label?: ValueChecks | null;
+  /**
+   * A number: `min`, `max`.
+   */
+  amount?: ValueChecks | null;
+}
+/**
+ * Checks on one value: a field's, or a table column's in each row.
+ */
+export interface ValueChecks {
+  /**
+   * number, currency, percent: the least value.
+   */
+  min?: number | FieldRef | null;
+  max?: number | FieldRef | null;
+  /**
+   * text, textarea: the fewest characters.
+   */
+  min_length?: number | null;
+  max_length?: number | null;
+  /**
+   * text: a regular expression the whole value matches, e.g. `[0-9]{2}[A-Z]{5}[0-9]{4}`; no
+   * look-arounds, back-references or nested repeats (RE2-safe).
+   */
+  pattern?: string | null;
+  /**
+   * date: the earliest day.
+   */
+  min_date?: string | FieldRef | null;
+  max_date?: string | FieldRef | null;
+  /**
+   * What a value that fails `pattern` (or `must_be`) is told, e.g. "Enter a 15-character
+   * GSTIN".
    */
   message?: string | null;
 }
@@ -2964,6 +3049,14 @@ export interface Kpi {
    * Only this flow's cases; null: every flow's.
    */
   flow?: string | null;
+  /**
+   * `open` and `overdue` only: just the cases whose business status is this one (issue 465).
+   */
+  status?: string | null;
+  /**
+   * Whose `status`: a department's key; null: the case's main status.
+   */
+  status_of?: string | null;
   /**
    * A series of one point per month or week over the range; null: the value only.
    */

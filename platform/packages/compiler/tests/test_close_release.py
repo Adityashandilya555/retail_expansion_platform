@@ -35,3 +35,15 @@ def test_a_change_to_who_may_delete_alone_is_a_new_release() -> None:
     ruled = compile(doc(raw), "t")
     assert ruled.digest() != plain.digest() and ruled.bpmn == plain.bpmn
     assert "junk" not in plain.canonical()
+
+
+def test_a_change_to_who_approves_when_all_are_barred_alone_is_a_new_release() -> None:
+    """Issue 503, for the same reason."""
+    raw = copy.deepcopy(TWO_STAGE)
+    step = raw["flows"][0]["stages"][0]["tasks"][0]
+    step["approval"] = {"chain": [{"approver": {"department": "legal", "level": 1}}]}
+    plain = compile(doc(raw), "t")
+    step["approval"]["if_all_barred"] = "allow_with_reason"
+    ruled = compile(doc(raw), "t")
+    assert ruled.digest() != plain.digest() and ruled.bpmn == plain.bpmn
+    assert "if_all_barred" not in plain.canonical()

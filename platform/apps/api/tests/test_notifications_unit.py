@@ -3,10 +3,11 @@ client's database (it answers the few statements the code issues); the rules are
 
 import asyncio
 import copy
+import functools
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -88,12 +89,18 @@ class Db:
 
     def __init__(self) -> None:
         self.case: dict[str, Any] = {"status_key": None, "status_label": None, "status_at": None}
+        self.statuses: list[SimpleNamespace] = []  # app.case_statuses
+        self.repairs: list[datetime] = []
         self.events: dict[str, dict[str, Any]] = {}
         self.committed: set[uuid.UUID] = set()
         self.task_key = "lc_signature"
         self.workflow = WORKFLOW
         self.notifications: list[dict[str, Any]] = []
         self.sql: list[str] = []
+
+    def main(self) -> list[SimpleNamespace]:
+        """The case's main statuses, oldest first."""
+        return sorted((s for s in self.statuses if s.d is None), key=lambda s: (s.at, s.id))
 
     def connect(self) -> "Db":
         return self
@@ -118,11 +125,25 @@ class Db:
             )
             return SimpleNamespace(one_or_none=lambda: row)
         if "update app.cases set status_key" in sql:
-            old = self.case["status_at"]
-            ok = old is None or old <= p["at"]
-            if ok:
-                self.case.update(status_key=p["k"], status_label=p["l"], status_at=p["at"])
-            return SimpleNamespace(rowcount=int(ok))
+            self.case.update(status_key=p["k"], status_label=p["l"], status_at=p["at"])
+            return None
+        if "insert into app.case_statuses" in sql:
+            new_id = max((s.id for s in self.statuses), default=0) + 1
+            self.statuses.append(SimpleNamespace(id=new_id, d=p["d"], key=p["k"], at=p["at"]))
+            return None
+        if "delete from app.case_statuses" in sql:
+            self.statuses = [s for s in self.statuses if s.id not in p["ids"]]
+            return None
+        if "select id, key, at from app.case_statuses" in sql:
+            return iter(self.main())
+        if "select key, at from app.case_statuses" in sql:
+            own = [s for s in self.statuses if s.d == p["d"]]
+            last = max(own, key=lambda s: (s.at, s.id), default=None)
+            return SimpleNamespace(one_or_none=lambda: last)
+        if "from app.case_repairs" in sql:
+            return iter(SimpleNamespace(at=at) for at in self.repairs)
+        if "for no key update" in sql:
+            return None
         if "insert into app.events" in sql:
             new = p["dedupe"] not in self.events
             self.events.setdefault(p["dedupe"], {**p, "id": len(self.events) + 1})
@@ -302,15 +323,14 @@ def test_commit_twice_emits_once(monkeypatch: pytest.MonkeyPatch) -> None:
     assert asyncio.run(again()) is False
 
 
-def test_an_older_status_never_overwrites_a_newer_one() -> None:
+def test_an_older_status_never_overwrites_a_newer_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(WORKFLOW["flows"][0], "status_from", "last_change")
     db = Db()
     new, old = datetime(2026, 12, 5, 10, tzinfo=UTC), datetime(2026, 12, 5, 9, tzinfo=UTC)
+    given = functools.partial(notifications.set_case_status, cast(Any, db), CASE_ID, WORKFLOW, "f")
 
     async def go() -> list[bool]:
-        return [
-            await notifications.set_case_status(db, CASE_ID, "a", "A", new),  # type: ignore[arg-type]
-            await notifications.set_case_status(db, CASE_ID, "b", "B", old),  # type: ignore[arg-type]
-        ]
+        return [await given("a", "A", new, None), await given("b", "B", old, None)]
 
     assert asyncio.run(go()) == [True, False]
     assert db.case["status_key"] == "a"
@@ -409,3 +429,119 @@ def test_case_list_filters_by_status(monkeypatch: pytest.MonkeyPatch) -> None:
         asyncio.run(cases_mod.list_cases(ctx, RAJ, None, None, "vendor_changes"))  # type: ignore[arg-type]
     sql, params = seen[0]
     assert "status_key = :sk" in sql and params["sk"] == "vendor_changes"
+
+
+@pytest.mark.parametrize(
+    ("status_from", "main"),
+    [("highest_rank", "signed"), ("per_department", "signed"), ("last_change", "vendor_changes")],
+)
+def test_a_lower_status_set_later_shows_only_as_the_last_change(
+    monkeypatch: pytest.MonkeyPatch, status_from: str, main: str
+) -> None:
+    """Issue 465: `statuses` is the rank, and each department's own status is always its last."""
+    monkeypatch.setitem(WORKFLOW["flows"][0], "status_from", status_from)
+    db = Db()
+    commit_with(monkeypatch, db, "lc_signature", "sign")
+    later = commit_with(monkeypatch, db, "lc_signature", "changes")
+    assert db.case["status_key"] == main
+    assert (db.statuses[-1].d, db.statuses[-1].key) == ("bd", "vendor_changes")
+    # the notice goes when what the case shows changed
+    said = f"status_changed:vendor_changes:{later}" in db.events
+    assert said is (status_from != "highest_rank")
+    db.repairs.append(datetime.now(UTC))  # moved back or reopened
+    commit_with(monkeypatch, db, "lc_signature", "changes")
+    assert db.case["status_key"] == "vendor_changes"
+
+
+DAY = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def given(
+    db: Db, flow: dict[str, Any], *sets: tuple[str, int], department: str = "bd"
+) -> list[bool]:
+    """Each status set on its day of 2026, in the order they are read: whether it shows."""
+    doc = copy.deepcopy(WORKFLOW)
+    doc["flows"][0].update(flow)
+
+    async def go() -> list[bool]:
+        return [
+            await notifications.set_case_status(
+                cast(Any, db), CASE_ID, doc, "f", key, key, DAY + timedelta(days=day), department
+            )
+            for key, day in sets
+        ]
+
+    return asyncio.run(go())
+
+
+RANKED: dict[str, Any] = {"status_from": "highest_rank"}
+
+
+def days(db: Db) -> list[tuple[str, int]]:
+    return [(s.key, (s.at - DAY).days) for s in db.main()]
+
+
+def test_a_status_read_late_from_before_a_repair_doesnt_come_back() -> None:
+    db = Db()
+    db.repairs.append(DAY + timedelta(days=10))
+    assert given(db, RANKED, ("vendor_changes", 11), ("approved", 9)) == [True, False]
+    assert db.case["status_key"] == "vendor_changes"
+    assert given(db, RANKED, ("signed", 12)) == [True]  # nor does it hold a later one back
+    assert days(db) == [("approved", 9), ("vendor_changes", 11), ("signed", 12)]
+
+
+def test_a_status_read_late_counts_from_when_it_was_set() -> None:
+    """Approved on day 30 is read after a lower one of day 31, which it outranks: a KPI of day 30
+    counts it, and one of day 31 too."""
+    db = Db()
+    assert given(db, RANKED, ("signed", 31), ("approved", 30)) == [True, True]
+    assert (db.case["status_key"], db.case["status_at"]) == ("approved", DAY + timedelta(days=30))
+    assert days(db) == [("approved", 30)]
+    # a lower one read late was still what the case showed until then
+    assert given(db, RANKED, ("vendor_changes", 20)) == [False]
+    assert db.case["status_key"] == "approved"
+    assert days(db) == [("vendor_changes", 20), ("approved", 30)]
+    last = Db()
+    changed = given(last, {"status_from": "last_change"}, ("signed", 31), ("approved", 30))
+    assert changed == [True, False] and last.case["status_key"] == "signed"
+    assert days(last) == [("approved", 30), ("signed", 31)]
+
+
+SIDE_BY_SIDE: dict[str, Any] = {"status_from": "per_department"}
+
+
+def test_side_by_side_only_a_department_s_new_status_is_a_change() -> None:
+    """Issue 465: read late, a status its department has since replaced is history, not news."""
+    db = Db()
+    sets = [("signed", 2), ("vendor_changes", 1), ("signed", 3), ("vendor_changes", 4)]
+    assert given(db, SIDE_BY_SIDE, *sets) == [True, False, False, True]
+    own = [(s.key, (s.at - DAY).days) for s in db.statuses if s.d == "bd"]
+    assert own == sets  # each is kept
+    # set at the same moment, the one read last shows
+    assert given(db, SIDE_BY_SIDE, ("signed", 4)) == [True]
+
+
+def test_side_by_side_departments_dont_hide_each_other_s_changes() -> None:
+    db = Db()
+    assert given(db, SIDE_BY_SIDE, ("approved", 5)) == [True]
+    # lower than bd's and set before it, but legal's first
+    assert given(db, SIDE_BY_SIDE, ("signed", 3), department="legal") == [True]
+    # a late one the case's main status becomes is still not what legal shows
+    late = Db()
+    assert given(late, SIDE_BY_SIDE, ("signed", 5)) == [True]
+    assert given(late, SIDE_BY_SIDE, ("approved", 4)) == [False]
+    assert late.case["status_key"] == "approved"
+
+
+def test_a_status_is_the_department_doing_the_work() -> None:
+    raw = copy.deepcopy(RAW)
+    raw["org"]["departments"].append(
+        {"key": "legal", "name": "Legal", "levels": [{"n": 1, "name": "Exec"}]}
+    )
+    sign, review = raw["flows"][0]["stages"][0]["tasks"]
+    sign["performer"] = {"department": "legal", "level": 1}
+    review["performer"] = {"initiator": True}
+    doc = WorkflowV1.model_validate(raw).model_dump(mode="json")
+    whose = functools.partial(notifications.department_of, doc, "f")
+    assert whose("lc_signature") == "legal"
+    assert whose("review") == whose(APPR_2) == "bd"  # no department does it: its stage's

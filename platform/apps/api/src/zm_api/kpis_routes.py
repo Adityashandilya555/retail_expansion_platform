@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from fastapi import Query
 from pydantic import BaseModel, ConfigDict
 
-from zm_api import cases, kpis, preview, releases, scope, tasks
+from zm_api import cases, kpis, preview, releases, scope, tasks, workdays
 from zm_api.context import ClientContext, ClientCtx, Preview, Viewer, client_router
 from zm_api.errors import FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_schema.locale import timezone_of
@@ -287,15 +287,20 @@ async def get_kpis(
     if not shown:
         return []
 
+    region = workdays.calendar_of(wf).region_field
+
     fields = sorted(kpis.reads(wf.get("kpis", [])))
     decisions = any(k["type"] in kpis.ENDINGS for k in wf.get("kpis", []))
 
     async def load() -> kpis.Facts:
         async with ctx.db.connect() as conn:
-            return await kpis.load_facts(conn, fields, decisions)
+            return await kpis.load_facts(conn, fields, decisions, region)
 
     # the client's facts, unscoped, are all that is kept: each user's cut is made here
-    read = " ".join([ctx.client.slug, *fields, *(["+decisions"] if decisions else [])])
+    read = " ".join(
+        [ctx.client.slug, *fields, *(["+decisions"] if decisions else [])]
+        + ([f"+region:{region}"] if region else [])
+    )
     every = (await kpis.facts(read, load)).kept(wf)
     if kpis.reads(shown):
         every = await _as_seen(ctx, every, release.version, me.levels)

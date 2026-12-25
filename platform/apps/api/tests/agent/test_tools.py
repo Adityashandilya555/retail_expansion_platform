@@ -114,6 +114,7 @@ def lane_ids(block: Doc) -> list[list[str]]:
 
 
 SIGNOFF = "nso_signoff_lanes"
+NO_NOC = {"not": {"field": "lic_fire_noc", "op": "is_true"}}
 BIG = {"field": "site_name", "op": "is_set"}
 DECISION = {
     "key": "big",
@@ -488,6 +489,12 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ("NSO - Ready to open", "nso", 5),
     ),
     (
+        "update_stage",  # issue 520
+        {"flow": "store_launch", "stage": "nso", "sla_days": 5, "sla_count": "working"},
+        lambda d: (stage(d, "nso")["sla_days"], stage(d, "nso")["sla_count"]),
+        (5, "working"),
+    ),
+    (
         "add_task",
         {
             "flow": "store_launch",
@@ -746,10 +753,10 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         "set_routes",
         {
             "task_id": "legal_licensing",
-            "routes": [{"when": BIG, "to": "legal_agreement", "label": "Redo the agreement"}],
+            "routes": [{"when": NO_NOC, "to": "legal_agreement", "label": "Redo the agreement"}],
         },
         lambda d: task(d, "legal_licensing")["route"],
-        [{"when": BIG, "to": "legal_agreement", "label": "Redo the agreement"}],
+        [{"when": NO_NOC, "to": "legal_agreement", "label": "Redo the agreement"}],
     ),
     (
         "set_outcomes",
@@ -1389,6 +1396,8 @@ KPI = {
     "where": None,
     "reason": None,
     "range": None,
+    "status": None,
+    "status_of": None,
 }
 ARGS |= {  # S3-41: test_kpi_tools_add_update_and_remove runs them
     "add_kpi": sent("add_kpi", KPI),
@@ -2216,6 +2225,25 @@ def test_an_empty_approval_chain_removes_the_approval(held: SimpleNamespace) -> 
     assert call(held, "set_approval_chain", none)["ok"]
     assert "approval" not in task(held.doc, "fc_send")
     assert call(held, "set_approval_chain", none)["summary"] == "Nothing changed"
+
+
+def test_an_approval_everyone_is_barred_from_gets_a_fallback(held: SimpleNamespace) -> None:
+    """Issue 503: replacing the chain keeps it, as its deadline; `wait` takes it away."""
+    chain = ARGS["set_approval_chain"]
+    for to in ({"department": "bd", "level": 1}, "allow_with_reason"):
+        assert call(held, "set_approval_chain", {**chain, "if_all_barred": to})["ok"]
+        assert task(held.doc, "fc_send")["approval"]["if_all_barred"] == to
+    two = {
+        **chain,
+        "chain": [*chain["chain"], {**chain["chain"][0], "department": "management", "level": 1}],
+    }
+    assert call(held, "set_approval_chain", two)["ok"]  # one approver more, nothing said of it
+    assert len(task(held.doc, "fc_send")["approval"]["chain"]) == len(two["chain"])
+    assert task(held.doc, "fc_send")["approval"]["if_all_barred"] == "allow_with_reason"
+    assert call(held, "set_approval_chain", {**chain, "if_all_barred": "wait"})["ok"]
+    assert "if_all_barred" not in task(held.doc, "fc_send")["approval"]
+    refused = call(held, "set_approval_chain", {**chain, "if_all_barred": {"role": "nope"}})
+    assert not refused["ok"] and "is not in org.roles" in json.dumps(refused)
 
 
 def test_set_approval_chain_keeps_allow_self(held: SimpleNamespace) -> None:
@@ -4513,6 +4541,11 @@ def test_set_statuses_and_sets_status_and_notifications(held: SimpleNamespace) -
     )
     assert first["ok"], first
     assert first["summary"] == "Statuses of store_launch: in_design, vendor_changes"
+    # issue 465: which one shows; the default is not written, and one not given stays
+    given = {"flow": "store_launch", "statuses": flow()["statuses"]}
+    for sent_, kept in (("per_department",) * 2, (None, "per_department"), ("highest_rank", None)):
+        call(held, "set_statuses", sent("set_statuses", {**given, "status_from": sent_}))
+        assert flow().get("status_from") == kept
 
     def sets(target: Doc, key: str | None) -> Doc:
         return call(
@@ -4950,6 +4983,24 @@ def test_validate_draft_warns_of_a_watch_no_stage_can_set_off(held: SimpleNamesp
     [warning] = [w for w in result["warnings"] if w not in before]
     assert "doesn't fill 'city'" in warning["message"]
     assert warning["path"].endswith("watch[0].when")
+
+
+def test_validate_draft_warns_of_an_answer_that_also_blocks_reject(held: SimpleNamespace) -> None:
+    """Issue 479: the step's form takes only Yes, and each of its buttons submits the form."""
+    before = call(held, "validate_draft", {})["warnings"]
+    held.doc["fields"]["papers_ready"] = {
+        "type": "yes_no", "label": "Papers ready", "required": True,
+        "validate": {"must_be": ["yes"]},
+    }  # fmt: skip
+    form = {"key": "r", "title": "Ready", "rows": [[{"field": "papers_ready"}]]}
+    held.doc["forms"]["ready"] = {"sections": [form]}
+    task = held.doc["flows"][0]["stages"][0]["tasks"][0]
+    task["form"] = "ready"
+    result = call(held, "validate_draft", {})
+    assert result["ok"], result
+    found = [w["message"] for w in result["warnings"] if w not in before]
+    blocked = [m for m in found if "can't press" in m]
+    assert ["'Reject'" in blocked[0], "'Archive'" in blocked[1], len(blocked)] == [True, True, 2]
 
 
 def _named(performer: Doc) -> Doc:

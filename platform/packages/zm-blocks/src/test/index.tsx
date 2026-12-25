@@ -121,6 +121,7 @@ export const sampleUi: AppUi = {
       unique_fields: [],
       start_form: null,
       statuses: [],
+      status_from: "highest_rank",
       document_fields: [
         { key: "loi_file", label: "Signed LOI", type: "document" },
         { key: "dd_report", label: "DD report", type: "document" },
@@ -191,6 +192,7 @@ function row(code: string, site: string, city: string, states: StageOut["state"]
     on_hold: false,
     hidden: [],
     holders: [],
+    statuses: [],
     created_at: AT,
     release_version: 1,
     ...over,
@@ -202,6 +204,15 @@ export const sampleCases: CaseRow[] = [
   row("MX-0002", "Koramangala", "Bengaluru", ["open"]),
   row("MX-0003", "Bandra West", "Mumbai", ["done", "done", "open"]),
 ];
+
+/** `cases` with a target of 5 days on Legal, as the API answers when each is overdue (issue 520). */
+export const legalIn5Days = (cases: CaseRow[]): CaseRow[] =>
+  cases.map((c) => ({
+    ...c,
+    stages: c.stages.map((s) =>
+      s.key === "legal" && s.state === "open" ? { ...s, due_at: new Date(Date.parse(AT) + 5 * 86_400_000 + s.paused_seconds * 1000).toISOString() } : s,
+    ),
+  }));
 
 /** MX-0001 as Legal L1 sees it: at Legal, with the DD checklist to fill. Design waits for that and the signed LOI. */
 export function sampleCase(over: Partial<CaseDetail> = {}): CaseDetail {

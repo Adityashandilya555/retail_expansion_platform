@@ -1009,7 +1009,8 @@ export interface paths {
         /**
          * List Cases
          * @description Every case of the client (newest first, up to 500) with its stage states. `status` is the
-         *     lifecycle; `status_key` a business status of the flow (S3-33). Under a preview token (#42):
+         *     lifecycle; `status_key` a business status of the flow (S3-33): the case's main one, or with
+         *     `status_of` that department's (`*`: any department's, issue 465). Under a preview token (#42):
          *     mock cases of the draft (S3-42).
          */
         get: operations["list_cases_app_cases_get"];
@@ -5354,9 +5355,16 @@ export interface components {
             status_key?: string | null;
             /**
              * Status Label
-             * @description The business status the flow's `sets_status` last set (S3-33); null before any.
+             * @description The main business status, as the flow's `status_from` picks it (S3-33, issue 465); null
+             *     before any.
              */
             status_label?: string | null;
+            /**
+             * Statuses
+             * @description The last status each department's own work gave the case (issue 465).
+             * @default []
+             */
+            statuses: components["schemas"]["DepartmentStatusOut"][];
             /** Tasks */
             tasks: components["schemas"]["OpenTaskOut"][];
             /**
@@ -5498,9 +5506,16 @@ export interface components {
             status_key?: string | null;
             /**
              * Status Label
-             * @description The business status the flow's `sets_status` last set (S3-33); null before any.
+             * @description The main business status, as the flow's `status_from` picks it (S3-33, issue 465); null
+             *     before any.
              */
             status_label?: string | null;
+            /**
+             * Statuses
+             * @description The last status each department's own work gave the case (issue 465).
+             * @default []
+             */
+            statuses: components["schemas"]["DepartmentStatusOut"][];
             /**
              * Title
              * @description The case's first text start field (e.g. the site's name), else its code.
@@ -6463,6 +6478,20 @@ export interface components {
             /** Key */
             key: string;
             /** Name */
+            name: string;
+        };
+        /** DepartmentStatusOut */
+        DepartmentStatusOut: {
+            /** Department */
+            department: string;
+            /** Key */
+            key: string;
+            /** Label */
+            label: string;
+            /**
+             * Name
+             * @description The department's name.
+             */
             name: string;
         };
         /** DeptLevel */
@@ -10140,6 +10169,12 @@ export interface components {
         StageOut: {
             /** Department */
             department: string;
+            /**
+             * Due At
+             * @description When an open stage is overdue (issue 520): its `sla_days` after it started, on the client's
+             *     working days if it counts those, later by the time the case stood still. Null without one.
+             */
+            due_at?: string | null;
             /** Ended At */
             ended_at: string | null;
             /** Key */
@@ -10902,6 +10937,12 @@ export interface components {
             start_fields: components["schemas"]["UiField"][];
             start_form: components["schemas"]["FormOut"] | null;
             /**
+             * Status From
+             * @default highest_rank
+             * @enum {string}
+             */
+            status_from: "last_change" | "highest_rank" | "per_department";
+            /**
              * Statuses
              * @default []
              */
@@ -11056,14 +11097,17 @@ export interface components {
             department?: string | null;
             /**
              * Key
-             * @description `group:<groups>`, `candidate:<people>`, `assignee:<person>` or `none`.
+             * @description `group:<groups>`, `candidate:<people>`, `assignee:<person>`, `barred:<groups or person>` or
+             *     `none`.
              */
             key: string;
             /**
              * Kind
+             * @description `barred` (issue 503): an approval everyone who could take it did the work of, or has decided
+             *     part of.
              * @enum {string}
              */
-            kind: "group" | "candidate" | "assignee" | "none";
+            kind: "group" | "candidate" | "assignee" | "barred" | "none";
             /**
              * Label
              * @description In words: "Audit · L1", "Role: Store manager", "Asha, who has left".
@@ -13214,6 +13258,7 @@ export interface operations {
                 flow?: string | null;
                 status?: ("open" | "closing" | "completed" | "rejected" | "closed" | "withdrawn") | null;
                 status_key?: string | null;
+                status_of?: string | null;
             };
             header?: never;
             path?: never;
