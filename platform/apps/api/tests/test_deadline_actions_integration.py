@@ -4,6 +4,8 @@ history says: `pytest -m integration` after scripts/dev-up.sh.
 One step (Check) beside another department's (Draw): the holder and their manager are told as it
 falls due, it goes to L3 two days late, and the site is rejected thirty days late. The worker's
 passes run with a later clock; the engine's timers are made due at once.
+
+Issue 506, too: steps handed on by hand (Handed) before a deadline that reassigns them.
 """
 
 import argparse
@@ -12,6 +14,7 @@ import json
 import time
 import uuid
 from collections.abc import Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -20,6 +23,9 @@ from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
 
+from zm_api import escalate, reassign
+from zm_api.context import ClientContext
+from zm_api.errors import Conflict
 from zm_api.main import create_app
 from zm_api.publish import publish
 from zm_api.releases import cache_clear
@@ -33,7 +39,16 @@ from .test_tasks import Stack, env_vars
 
 pytestmark = pytest.mark.integration
 
-PEOPLE = {"asha": 1, "meera": 2, "ravi": 3}
+PEOPLE = {"asha": 1, "bina": 1, "meera": 2, "ravi": 3}
+FIXERS = {"noor": "fixer", "omar": "auditor"}  # each only holds a role
+LATE: dict[str, tuple[Any, str]] = {
+    "To Starter": ("initiator", "asha"),
+    "To Boss": ({"from_field": "boss"}, "ravi"),
+    "To Level": ({"department": "bd", "level": 2}, "meera"),
+    "To Fixer": ({"role": "fixer"}, "noor"),
+    "Not Handed": ("initiator", "asha"),
+}
+"""Handed's steps: whom each one's deadline gives it to, and someone that is."""
 WHY = "No reply in 30 days"
 
 
@@ -77,16 +92,46 @@ def workflow() -> dict[str, Any]:
         },
     }
     fast = flow("fast", [{"key": "look", "tasks": [quick, step("look_again")]}], "DQ-{seq:4}")
+    late = [
+        step(name.lower().replace(" ", "_"))
+        | {
+            "sla": {
+                "escalate": [{"after": "P2D", "from": "created", "to": to, "action": "reassign"}]
+            }
+        }
+        for name, (to, _) in LATE.items()
+    ]
+    handed = flow(
+        "handed",
+        [{"key": "all", "tasks": [{"key": "each", "lanes": [[t] for t in late]}]}],
+        "DH-{seq:4}",
+    )
+    handed["start"]["form"] = "handed"
+    handed["escalate_to"] = [{"role": "fixer"}, {"role": "auditor"}]
+    handed["escalate_action"] = "reassign"
     levels = [{"n": n, "name": f"L{n}"} for n in (1, 2, 3)]
     field = {"type": "text", "label": "Site name", "required": True}
     section = {"key": "s", "title": "Site", "rows": [[{"field": "site_name"}]]}
     return with_flow_pages(
         {
             "schema_version": 8,
-            "org": {"departments": [{"key": "bd", "name": "BD", "levels": levels}]},
-            "flows": [launch, fast],
-            "fields": {"site_name": field},
-            "forms": {"start": {"sections": [section]}},
+            "org": {
+                "departments": [{"key": "bd", "name": "BD", "levels": levels}],
+                "roles": [{"key": r, "name": r.title()} for r in FIXERS.values()],
+            },
+            "flows": [launch, fast, handed],
+            "fields": {
+                "site_name": field,
+                "boss": {"type": "user", "label": "Boss", "required": True},
+            },
+            "forms": {
+                "start": {"sections": [section]},
+                "handed": {
+                    "sections": [
+                        section | {"rows": [[{"field": "site_name"}], [{"field": "boss"}]]}
+                    ]
+                },
+            },
         }
     )
 
@@ -121,6 +166,9 @@ def world() -> Iterator[World]:
                 people = [
                     {"email": f"{u}@{DOMAIN}", "name": u.title(), "department": "bd", "level": n}
                     for u, n in PEOPLE.items()
+                ] + [
+                    {"email": f"{u}@{DOMAIN}", "name": u.title(), "memberships": [], "role": r}
+                    for u, r in FIXERS.items()
                 ]
                 seeded = await seed_users(ctx, people)
             return client_id, slug, {s.email.split("@")[0]: s.id for s in seeded}
@@ -275,5 +323,128 @@ def test_a_notice_due_as_the_step_ends_is_not_lost(world: World) -> None:
     assert sorted(told(world, closed)) == [
         ("asha", "email", did),
         ("asha", "in_app", f"Deadline missed: Glance ({closed})"),
+        ("bina", "in_app", f"Deadline missed: Glance ({closed})"),
     ]
-    assert told(world, again) == [("asha", "in_app", f"Deadline missed: Glance ({again})")]
+    missed = f"Deadline missed: Glance ({again})"
+    assert sorted(told(world, again)) == [("asha", "in_app", missed), ("bina", "in_app", missed)]
+
+
+def fire(task_id: str) -> None:
+    """Run every timer of the step's process, as its deadlines would. Those that leave a step with
+    no holder go first: the engine promises no order among timers of one moment, and a person
+    assigned before that would lose the step again."""
+    with engine_client("qsr") as op:
+        instance = op.get(f"task/{task_id}").json()["processInstanceId"]
+        jobs = vault_sql(
+            "qsr",
+            "select id_ from operaton.act_ru_job where process_instance_id_ = %s"
+            " order by handler_cfg_ !~ '_esc[0-9]+$', handler_cfg_",
+            instance,
+        )
+        assert jobs
+        for (job,) in jobs:
+            ran = op.post(f"job/{job}/execute")
+            assert ran.status_code == 204, ran.text
+
+
+def handed_steps(w: World) -> tuple[str, dict[str, str]]:
+    """A site of the flow whose steps can be handed on: its code, and its steps by name."""
+    values = {"site_name": uuid.uuid4().hex, "boss": str(w.users["ravi"])}
+    body = {"flow": "handed", "values": values}
+    code: str = w.call("asha", "POST", "/app/cases", 201, json=body)["code"]
+
+    def steps() -> dict[str, str]:
+        found = w.call("asha", "GET", f"/app/tasks?scope=mine&case={code}")
+        return {t["name"]: t["id"] for t in found} if len(found) == len(LATE) else {}
+
+    return code, eventually(steps)
+
+
+def test_a_deadline_leaves_a_step_to_whom_it_was_handed_by_hand(world: World) -> None:
+    """Issue 506: Noor was given four steps by hand before their deadlines reassign them, to a
+    person, a level and her own role. She and whoever each deadline names can still do it. One
+    nobody handed on goes to its deadline's person alone, as ever."""
+    _, steps = handed_steps(world)
+    why = {"target": {"role": "fixer"}, "reason": "Hers"}
+    for name, task_id in steps.items():
+        if name != "Not Handed":
+            world.call("asha", "POST", f"/app/tasks/{task_id}/escalate", json=why)
+    fire(steps["To Boss"])
+    with engine_client("qsr") as op:
+        held = {n: op.get(f"task/{t}").json()["assignee"] for n, t in steps.items()}
+    assert held == dict.fromkeys(LATE) | {"Not Handed": str(world.users["asha"])}
+    for name, task_id in steps.items():
+        url = f"/app/tasks/{task_id}"
+        assert world.call(LATE[name][1], "GET", url)["editable"], name
+        if name == "Not Handed":
+            assert not world.call("bina", "GET", url, 404).get("editable")
+            continue
+        world.call("bina", "GET", url, 404)  # it was hers before: no longer
+        assert world.call("noor", "GET", url)["editable"], name
+        key = {"Idempotency-Key": str(uuid.uuid4())}
+        sent = world.call("noor", "POST", f"{url}/submit", json={"values": {}}, headers=key)
+        assert sent["status"] == "committed", name
+
+
+def test_a_reassignment_after_a_hand_over_replaces_it(world: World) -> None:
+    """Issue 506: handed to Noor's role, then given to Noor by a supervisor: the deadline takes it
+    from her for its own person, who holds it. Her role is offered it still, for when he puts it
+    back: a deadline only takes away the groups the flow itself names."""
+    _, steps = handed_steps(world)
+    task_id = steps["To Boss"]
+    why = {"target": {"role": "fixer"}, "reason": "Hers"}
+    world.call("asha", "POST", f"/app/tasks/{task_id}/escalate", json=why)
+    body = {"user_id": str(world.users["noor"]), "reason": "Noor herself"}
+    world.call("ravi", "POST", f"/app/tasks/{task_id}/assignee", json=body)
+    fire(task_id)
+    with engine_client("qsr") as op:
+        assert op.get(f"task/{task_id}").json()["assignee"] == str(world.users["ravi"])
+        links = op.get(f"task/{task_id}/identity-links", params={"type": "candidate"}).json()
+        assert [(x["userId"], x["groupId"]) for x in links] == [(None, "role__fixer")]
+
+
+def test_two_hand_overs_at_once_the_second_changes_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 506: Asha and Bina both have the step open, which nobody holds, and hand it on to
+    different roles. The one that comes second lost the step to the first: 409."""
+    _, steps = handed_steps(world)
+    task_id, moving = steps["To Level"], reassign.moving
+
+    async def race() -> list[Any]:
+        both, here = asyncio.Event(), []
+
+        def together(ctx: ClientContext, case_id: uuid.UUID) -> Any:
+            here.append(case_id)
+            if len(here) == 2:
+                both.set()
+
+            @asynccontextmanager
+            async def later() -> Any:
+                await asyncio.wait_for(both.wait(), 20)  # each has looked at the step by now
+                async with moving(ctx, case_id) as conn:
+                    yield conn
+
+            return later()
+
+        monkeypatch.setattr(reassign, "moving", together)
+        async with Stack() as stack:
+            ctx = await stack.ctx(world.slug)
+            calls = [
+                escalate.escalate(
+                    ctx,
+                    world.users[who],
+                    task_id,
+                    escalate.EscalateIn(target=escalate.RoleTarget(role=role), reason="Not mine"),
+                )
+                for who, role in (("asha", "fixer"), ("bina", "auditor"))
+            ]
+            return await asyncio.gather(*calls, return_exceptions=True)
+
+    done = asyncio.run(race())
+    (won,) = [d for d in done if isinstance(d, escalate.EscalateOut)]
+    (lost,) = [d for d in done if isinstance(d, Conflict)]
+    assert "changed hands" in str(lost)
+    with engine_client("qsr") as op:
+        links = op.get(f"task/{task_id}/identity-links").json()
+    assert [x["groupId"] for x in links] == [f"role__{won.target_label.lower()}"]

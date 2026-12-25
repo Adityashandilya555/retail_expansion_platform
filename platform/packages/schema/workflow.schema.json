@@ -2616,6 +2616,15 @@
           "default": null,
           "description": "select, multi_select: options from a list's active rows instead of `options` (S3-56)."
         },
+        "on_conflict": {
+          "default": "refuse",
+          "description": "When someone else saved another value after a step's form was opened (issue 477): `refuse`\nshows both and asks before replacing theirs; with `last_wins` the last submit's stands.",
+          "enum": [
+            "refuse",
+            "last_wins"
+          ],
+          "type": "string"
+        },
         "unit": {
           "anyOf": [
             {
@@ -3098,6 +3107,16 @@
           ],
           "default": null,
           "description": "Who a person may escalate an open step of this flow to, by hand (issue 248): the step\nstays open and the target gets an \"Escalation\" task with the reason. Unset: steps can't be\nescalated by hand (and the flow's stage processes compile without the escalation event)."
+        },
+        "escalate_action": {
+          "default": "note",
+          "description": "What that does to the step (issue 506). `note`: nothing, the target answers its task with a\nnote. `add`: the target may do the step too, and `reassign`: only the target may (both as an\nSLA's escalation); whoever held it lets go of it, and no task is opened.",
+          "enum": [
+            "note",
+            "add",
+            "reassign"
+          ],
+          "type": "string"
         },
         "broadcasts": {
           "default": [],
@@ -3707,7 +3726,7 @@
     },
     "Kpi": {
       "additionalProperties": false,
-      "description": "A number the client app shows (blueprint \u00a712), computed in the client's database from\nstage milestones and field values: never SQL. `count`: cases reaching `to` (its first\ncompleted run) in the period; `duration`: days from `from` starting to `to` completing, per\ncase reaching `to`; `open`: cases still running at the period's end; `overdue`: of those,\ncases longer in an open stage than its `sla_days`; `stage_duration`: days a stage run takes,\noverall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over the\ncases open at the period's end, or with `to` over those reaching it in the period.",
+      "description": "A number the client app shows (blueprint \u00a712), computed in the client's database from\nstage milestones and field values: never SQL. `count`: cases reaching `to` (its first\ncompleted run) in the period; `duration`: days from `from` starting to `to` completing, per\ncase reaching `to`; `open`: cases still running at the period's end; `overdue`: of those,\ncases longer in an open stage than its `sla_days`; `rejected`, `closed` (issue 458): cases that\nended that way in the period, a withdrawn one being closed; `stage_duration`: days a stage run\ntakes, overall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over\nthe cases open at the period's end, or with `to` over those reaching it in the period.",
       "properties": {
         "key": {
           "pattern": "^[A-Za-z][A-Za-z0-9_]{0,63}$",
@@ -3724,6 +3743,8 @@
             "count",
             "open",
             "overdue",
+            "rejected",
+            "closed",
             "stage_duration",
             "sum",
             "average"
@@ -3771,7 +3792,8 @@
             {
               "enum": [
                 "department",
-                "status"
+                "status",
+                "reason"
               ],
               "type": "string"
             },
@@ -3783,7 +3805,44 @@
             }
           ],
           "default": null,
-          "description": "`sum`, `average`: also a figure per department the case is in now (a case in two counts in\nboth), per business status, or per option of a select field."
+          "description": "Every type but the durations: also a figure per department the case is in now (a case in two\ncounts in both; for `rejected` and `closed`, the one that decided it), per business status, per\noption of a select field, or per reason picked (`rejected` and `closed`)."
+        },
+        "where": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/KpiWhere"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Every type but the durations: only the cases holding this option (issue 458). As for\n`field`, only people whose level sees it get the KPI."
+        },
+        "reason": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "`rejected`, `closed`: only the cases ended with this reason, the id of one of the\n`reject_reasons` of the flow."
+        },
+        "range": {
+          "anyOf": [
+            {
+              "pattern": "^[1-9][0-9]?[mw]$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The period of its number: `1m` is this month, `3m` this month and the 2 before, `4w` this\nweek and the 3 before; null: the one the page asks for (12 months). A series still covers the\npage's."
         },
         "flow": {
           "anyOf": [
@@ -3874,6 +3933,25 @@
         "type"
       ],
       "title": "Kpi",
+      "type": "object"
+    },
+    "KpiWhere": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "description": "A `select` field.",
+          "type": "string"
+        },
+        "value": {
+          "description": "The option a case must hold.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "field",
+        "value"
+      ],
+      "title": "KpiWhere",
       "type": "object"
     },
     "LegacyRule": {

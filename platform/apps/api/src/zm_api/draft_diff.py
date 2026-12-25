@@ -196,6 +196,7 @@ LABELS: dict[str, str] = {
     "end": "at the end",
     "end_stage": "ends the stage",
     "escalate": "escalation",
+    "escalate_action": "what escalating a step by hand does",
     "escalate_to": "who a step may be escalated to",
     "event": "event",
     "events": "outside events",
@@ -277,6 +278,7 @@ LABELS: dict[str, str] = {
     "on": "when",
     "on_breach": "when overdue",
     "on_clash": "on a clash",
+    "on_conflict": "when someone else changed it meanwhile",
     "on_error": "when refused",
     "on_reject": "a reject",
     "on_return": "opens with, when it comes back",
@@ -407,6 +409,9 @@ OWN_LABELS: dict[tuple[type[BaseModel], str], str] = {
     (m.Breach, "reason"): "reason shown",
     (m.Kpi, "scope"): "whose cases it counts",
     (m.Kpi, "by"): "split by",
+    (m.Kpi, "where"): "only cases where",
+    (m.Kpi, "reason"): "only those rejected for",
+    (m.Kpi, "range"): "period",
     (m.FieldDef, "allow_self"): "may pick a case of its own flow",
     (m.FieldDef, "show"): "columns shown",
     (m.StageStatuses, "start"): "at the start",
@@ -430,6 +435,7 @@ OWN_GROUPS: dict[tuple[type[BaseModel], str], GroupKey] = {
     (m.Flow, "reassign"): "people",
     (m.Flow, "correct_by"): "people",
     (m.Flow, "controls"): "people",
+    (m.Flow, "escalate_action"): "people",
     (m.Flow, "escalate_to"): "people",
     (m.Flow, "taken_visible_to"): "people",
     (m.Flow, "schedule"): "deadlines",
@@ -856,6 +862,8 @@ class Words:
             return _plain(value.block)
         if isinstance(value, m.FieldRef | m.ByField):
             return self.text("field", value.field)
+        if isinstance(value, m.KpiWhere):
+            return f"{self.text('field', value.field)} is {value.value}"
         if isinstance(value, m.RuleOutput):
             return _plain(value.key)
         if isinstance(value, BaseModel):

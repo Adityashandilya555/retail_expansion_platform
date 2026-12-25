@@ -895,6 +895,14 @@ def test_next_level_past_the_top_is_an_error(minimal: dict[str, Any]) -> None:
     assert len(validate(minimal)) == 1
 
 
+def test_what_escalating_by_hand_does_needs_someone_to_escalate_to(minimal: dict[str, Any]) -> None:
+    """Issue 506: alone, the setting would do nothing, without a word."""
+    minimal["flows"][0]["escalate_action"] = "reassign"
+    assert [e.path for e in validate(minimal)] == ["flows[0].escalate_action"]
+    minimal["flows"][0]["escalate_to"] = ["next_level"]
+    assert validate(minimal) == []
+
+
 def test_escalation_targets_and_due_field_must_exist(minimal: dict[str, Any]) -> None:
     _levelled(minimal)
     t = _task(minimal)
@@ -1195,6 +1203,7 @@ def test_a_sum_or_an_average_reads_a_number_its_flow_fills(two_flows: dict[str, 
         {"key": "e", **base, "by": "status"},
         {"key": "f", **base, "from": stage},
         {"key": "g", "label": "L", "type": "open", "field": "token", "by": "department"},
+        {"key": "h", "label": "L", "type": "stage_duration", "by": "department"},
     ]
     found = {e.path: e.message for e in validate(two_flows)}
     of = f"in '{flow['key']}'"
@@ -1206,7 +1215,47 @@ def test_a_sum_or_an_average_reads_a_number_its_flow_fills(two_flows: dict[str, 
         "kpis[7].by": "no flow here has business statuses (`statuses`)",
         "kpis[8].from": "a sum KPI takes no 'from'",
         "kpis[9].field": "a open KPI takes no 'field'",
-        "kpis[9].by": "a open KPI takes no 'by'",
+        "kpis[10].by": "a stage_duration KPI takes no 'by'",
+    }
+
+
+def test_a_count_names_a_reason_and_a_value_its_flow_has(two_flows: dict[str, Any]) -> None:
+    """Issue 458."""
+    flow = two_flows["flows"][0]
+    two_flows["fields"]["city"] = {
+        "type": "select",
+        "label": "City",
+        "options": [{"id": "pune", "label": "Pune"}],
+    }
+    two_flows["forms"][flow["start"]["form"]]["sections"][0]["rows"].append([{"field": "city"}])
+    who = {"department": two_flows["org"]["departments"][0]["key"], "level": 1}
+    flow["stages"][0]["tasks"][0]["approval"] = {
+        "chain": [{"approver": who}],
+        "reject_reasons": [{"id": "legal", "label": "Legal"}],
+    }
+    pune = {"field": "city", "value": "pune"}
+    base = {"label": "L", "type": "rejected", "flow": flow["key"]}
+    two_flows["kpis"] = [
+        {"key": "ok", **base, "reason": "legal", "where": pune, "range": "1m", "per": "month"},
+        {"key": "ok2", **base, "type": "closed", "by": "reason"},
+        {"key": "ok3", **base, "type": "open", "by": {"field": "city"}, "where": pune},
+        {"key": "a", **base, "reason": "cost"},
+        {"key": "b", **base, "where": {"field": "city", "value": "goa"}},
+        {"key": "c", **base, "where": {"field": "nope", "value": "goa"}},
+        {"key": "d", **base, "type": "open", "reason": "legal"},
+        {"key": "e", **base, "type": "open", "by": "reason"},
+        {"key": "f", **base, "type": "stage_duration", "where": pune},
+        {"key": "g", **base, "to": flow["stages"][0]["key"]},
+    ]
+    of = f"in '{flow['key']}'"
+    assert {e.path: e.message for e in validate(two_flows)} == {
+        "kpis[3].reason": f"'cost' is not a reason a rejection gives {of}",
+        "kpis[4].where.value": "'goa' is not an option of 'city'",
+        "kpis[5].where.field": f"'nope' is not a select field filled {of}",
+        "kpis[6].reason": "a open KPI takes no 'reason'",
+        "kpis[7].by": "only a rejected or closed KPI is split by reason",
+        "kpis[8].where": "a stage_duration KPI takes no 'where'",
+        "kpis[9].to": "a rejected KPI takes no 'to'",
     }
 
 

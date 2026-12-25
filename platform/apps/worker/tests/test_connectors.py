@@ -4,6 +4,7 @@ half (the error boundary, the incident, Retry) is in test_connectors_integration
 import asyncio
 import json
 import uuid
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -11,7 +12,7 @@ import httpx
 import pytest
 import respx
 
-from zm_api import connections, hooks, outbound
+from zm_api import connections, hooks, outbound, reassign
 from zm_schema.models import Locale
 from zm_worker import connectors, external_tasks, invites
 
@@ -67,6 +68,7 @@ class World:
         self.files: dict[str, bytes] = {}
         self.rows: list[dict[str, Any]] = []
         self.engine_down = False
+        self.busy = False  # someone else is changing the case
         self.connection: dict[str, Any] | None = {
             "url": "https://erp.example.com/vendors?x=1",
             "kind": "hmac",
@@ -143,6 +145,14 @@ class World:
             assert (host, port) == ("erp.example.com", 443)
             return IP
 
+        @asynccontextmanager
+        async def moving(ctx: Any, case_id: Any) -> Any:
+            assert case_id == case.id
+            if self.busy:
+                raise reassign.Busy
+            yield None
+
+        monkeypatch.setattr(reassign, "moving", moving)
         monkeypatch.setattr(connectors, "load", load)
         monkeypatch.setattr(connections, "save_run", save_run)
         monkeypatch.setattr(connections, "load", found)
@@ -685,6 +695,21 @@ def test_money_and_numbers_read_in_the_client_s_locale() -> None:
     money = {"type": "currency", "label": "Rent"}
     assert connectors.shown(money, 150000, {}, uae) == "AED 150,000"
     assert connectors.shown(money, 150000, {}) == "₹1,50,000"
+
+
+@respx.mock
+def test_an_answer_for_a_case_being_changed_is_another_try_not_an_incident(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 477: nothing is saved past the change under way. The ERP knows the call by its id."""
+    world = World(monkeypatch, POST)
+    route = erp(json={"vendor": {"code": 90210}})
+    world.busy = True
+    assert world.run() == "retry" and world.saved == []
+    assert world.calls == [("failure", str(reassign.Busy()), 2, 60_000)]
+    world.busy = False
+    assert world.run() == "ran" and len(world.saved) == 1
+    assert {c.request.headers["x-zm-delivery"] for c in route.calls} == {"t1"}
 
 
 @respx.mock

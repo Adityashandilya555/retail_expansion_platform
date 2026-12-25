@@ -1952,6 +1952,10 @@ class Flow(_Model):
     """Who a person may escalate an open step of this flow to, by hand (issue 248): the step
     stays open and the target gets an "Escalation" task with the reason. Unset: steps can't be
     escalated by hand (and the flow's stage processes compile without the escalation event)."""
+    escalate_action: Literal["note", "add", "reassign"] = "note"
+    """What that does to the step (issue 506). `note`: nothing, the target answers its task with a
+    note. `add`: the target may do the step too, and `reassign`: only the target may (both as an
+    SLA's escalation); whoever held it lets go of it, and no task is opened."""
     broadcasts: list[Broadcast] = []
     """Steps the console or a client admin may send to many running cases at once (issue 248)."""
     start_rules: list[StartRule] = []
@@ -2164,6 +2168,9 @@ class FieldDef(_Model):
     """lookup: may pick a case of the flow the field is used in."""
     options_from: OptionsFrom | None = None
     """select, multi_select: options from a list's active rows instead of `options` (S3-56)."""
+    on_conflict: Literal["refuse", "last_wins"] = "refuse"
+    """When someone else saved another value after a step's form was opened (issue 477): `refuse`
+    shows both and asks before replacing theirs; with `last_wins` the last submit's stands."""
     unit: Unit | None = None
     """number, computed: what the value measures, shown after it ("1,200 sq ft", "3 years"),
     issue 339. Display only: the value stays a plain number and is never converted."""
@@ -2282,18 +2289,36 @@ class ByField(_Model):
     """A `select` field: a figure per option."""
 
 
+class KpiWhere(_Model):
+    field: str
+    """A `select` field."""
+    value: str
+    """The option a case must hold."""
+
+
 class Kpi(_Model):
     """A number the client app shows (blueprint §12), computed in the client's database from
     stage milestones and field values: never SQL. `count`: cases reaching `to` (its first
     completed run) in the period; `duration`: days from `from` starting to `to` completing, per
     case reaching `to`; `open`: cases still running at the period's end; `overdue`: of those,
-    cases longer in an open stage than its `sla_days`; `stage_duration`: days a stage run takes,
-    overall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over the
-    cases open at the period's end, or with `to` over those reaching it in the period."""
+    cases longer in an open stage than its `sla_days`; `rejected`, `closed` (issue 458): cases that
+    ended that way in the period, a withdrawn one being closed; `stage_duration`: days a stage run
+    takes, overall and per stage; `sum`, `average` (issue 457): `field` added up or averaged over
+    the cases open at the period's end, or with `to` over those reaching it in the period."""
 
     key: Id
     label: Text
-    type: Literal["duration", "count", "open", "overdue", "stage_duration", "sum", "average"]
+    type: Literal[
+        "duration",
+        "count",
+        "open",
+        "overdue",
+        "rejected",
+        "closed",
+        "stage_duration",
+        "sum",
+        "average",
+    ]
     from_: str | None = Field(default=None, alias="from")
     """Stage key the measurement starts at (`duration` only)."""
     to: str | None = None
@@ -2301,9 +2326,20 @@ class Kpi(_Model):
     field: str | None = None
     """The number `sum` and `average` read, a case's latest value (one without counts for
     neither). Only people whose level sees the field get the KPI, as for `by`'s."""
-    by: Literal["department", "status"] | ByField | None = None
-    """`sum`, `average`: also a figure per department the case is in now (a case in two counts in
-    both), per business status, or per option of a select field."""
+    by: Literal["department", "status", "reason"] | ByField | None = None
+    """Every type but the durations: also a figure per department the case is in now (a case in two
+    counts in both; for `rejected` and `closed`, the one that decided it), per business status, per
+    option of a select field, or per reason picked (`rejected` and `closed`)."""
+    where: KpiWhere | None = None
+    """Every type but the durations: only the cases holding this option (issue 458). As for
+    `field`, only people whose level sees it get the KPI."""
+    reason: str | None = None
+    """`rejected`, `closed`: only the cases ended with this reason, the id of one of the
+    `reject_reasons` of the flow."""
+    range: Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]?[mw]$")] | None = None
+    """The period of its number: `1m` is this month, `3m` this month and the 2 before, `4w` this
+    week and the 3 before; null: the one the page asks for (12 months). A series still covers the
+    page's."""
     flow: str | None = None
     """Only this flow's cases; null: every flow's."""
     per: Literal["month", "week"] | None = None

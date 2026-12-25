@@ -77,6 +77,7 @@ from zm_schema.models import (
     Integration,
     IntegrationStep,
     Kpi,
+    KpiWhere,
     LegacyRule,
     LevelPerformer,
     ListSource,
@@ -151,6 +152,8 @@ FIELD_KEY = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
 NUMBER_TYPES = {"number", "currency", "percent", "computed"}
 AMOUNTS = ("sum", "average")
 """The KPI types that read a number field (issue 457)."""
+ENDINGS = ("rejected", "closed")
+"""The KPI types that count cases ended early (issue 458)."""
 """What a computed field's formula may read as a number (#53)."""
 # Operaton group ids, widened by our image (S1-02, platform/infra/operaton/default.yml).
 GROUP_ID = re.compile(r"^[a-zA-Z0-9_-]+$")
@@ -1153,6 +1156,8 @@ def semantic_errors(
                 join(p, "unit"),
                 f"'{key}' is a {f.type} field: only a number or computed field takes a unit",
             )
+        if f.on_conflict != "refuse" and f.type in {"computed", "info"}:  # issue 477
+            err(join(p, "on_conflict"), f"'{key}' is {f.type}: nobody saves a value of it")
         if f.type == "document" and f.document is None:
             err(join(p, "document"), "a document field needs a document rule (accept, max_mb)")
         d = f.document
@@ -2296,6 +2301,11 @@ def semantic_errors(
                     check_performer(to, join(fp, "escalate_to", ei))
                 if to in (flow.escalate_to or [])[:ei]:
                     err(join(fp, "escalate_to", ei), "listed twice")
+            if rules and flow.escalate_action != "note" and not flow.escalate_to:  # issue 506
+                err(
+                    join(fp, "escalate_action"),
+                    "nobody can escalate a step of this flow by hand: set escalate_to too",
+                )
             start_fields = check_form(flow.start.form, join(fp, "start.form"))
             status_keys = check_statuses_and_notify(flow, fp)
         else:
@@ -3527,29 +3537,51 @@ def semantic_errors(
         check_audience(nav.visible_to, join(np_, "visible_to"))
 
     # ── kpis ──
-    def check_amount(k: Kpi, flows: list[Flow], kp: str) -> None:
-        """Issue 457: a sum or an average reads a number the KPI's flows fill, and is split by
-        something its cases have; no other type does either."""
-        if k.type not in AMOUNTS:
-            for name in ("field", "by"):
-                if getattr(k, name) is not None:
-                    err(join(kp, name), f"a {k.type} KPI takes no '{name}'")
-            return
+    def check_cases(k: Kpi, flows: list[Flow], kp: str) -> None:
+        """Issues 457 and 458: a sum or an average reads a number the KPI's flows fill, and a
+        figure over cases is narrowed and split by something those cases have."""
+        lone = {"field": AMOUNTS, "reason": ENDINGS}
+        for name in ("field", "by", "where", "reason"):
+            takes = k.type in lone.get(name, (*AMOUNTS, *ENDINGS, "count", "open", "overdue"))
+            if getattr(k, name) is not None and not takes:
+                err(join(kp, name), f"a {k.type} KPI takes no '{name}'")
+                return
         filled = {s.field for e in doc.events for s in e.sets}.union(*map(flow_fills, flows))
         where = f"in '{k.flow}'" if k.flow else "by any flow"
         f = doc.fields.get(k.field or "")
-        if k.field is None:
+        if k.type in AMOUNTS and k.field is None:
             err(kp, f"a {k.type} KPI needs a 'field'")
-        elif f is None or f.type not in NUMBER_TYPES or k.field not in filled:
+        elif k.field and (f is None or f.type not in NUMBER_TYPES or k.field not in filled):
             err(join(kp, "field"), f"'{k.field}' is not a number filled {where}")
-        elif f.type == "percent" and k.type == "sum":
+        elif f is not None and f.type == "percent" and k.type == "sum":
             err(join(kp, "field"), f"'{k.field}' is a percent: average it, a sum means nothing")
-        if isinstance(k.by, ByField):
-            f = doc.fields.get(k.by.field)
-            if f is None or f.type != "select" or k.by.field not in filled:
-                err(join(kp, "by.field"), f"'{k.by.field}' is not a select field filled {where}")
-        elif k.by == "status" and not any(flow.statuses for flow in flows):
+        for name, pick in (("by", k.by), ("where", k.where)):
+            if not isinstance(pick, ByField | KpiWhere):
+                continue
+            f = doc.fields.get(pick.field)
+            if f is None or f.type != "select" or pick.field not in filled:
+                msg = f"'{pick.field}' is not a select field filled {where}"
+                err(join(kp, name, "field"), msg)
+            elif isinstance(pick, KpiWhere) and f.options is not None:
+                if pick.value not in {o.id for o in f.options}:
+                    msg = f"'{pick.value}' is not an option of '{pick.field}'"
+                    err(join(kp, name, "value"), msg)
+        if k.by == "status" and not any(flow.statuses for flow in flows):
             err(join(kp, "by"), "no flow here has business statuses (`statuses`)")
+        elif k.by == "reason" and k.type not in ENDINGS:
+            err(join(kp, "by"), "only a rejected or closed KPI is split by reason")
+        if k.reason is not None and k.reason not in {
+            r.id
+            for flow in flows
+            for s in flat_stage_models(doc, flow)
+            for t, _, _ in stage_tasks(s, "")
+            for reasons in (
+                t.approval.reject_reasons if t.approval else [],
+                *(o.reject_reasons for o in t.outcomes),
+            )
+            for r in reasons
+        }:
+            err(join(kp, "reason"), f"'{k.reason}' is not a reason a rejection gives {where}")
 
     kpi_keys: set[str] = set()
     for ki, k in enumerate(doc.kpis):
@@ -3580,7 +3612,7 @@ def semantic_errors(
                 err(join(kp, name), f"unknown stage '{value}'")
             elif in_flow is not None and value not in in_flow:
                 err(join(kp, name), f"'{value}' is not a stage of flow '{k.flow}'")
-        check_amount(k, [of_flow] if of_flow is not None else doc.flows, kp)
+        check_cases(k, [of_flow] if of_flow is not None else doc.flows, kp)
         check_audience(k.visible_to, join(kp, "visible_to"))
 
     # ── what a role's holders see (#510) ──

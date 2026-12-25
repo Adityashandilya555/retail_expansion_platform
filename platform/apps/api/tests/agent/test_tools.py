@@ -542,6 +542,16 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
         ["next_level", {"department": "legal", "level": 2}],
     ),
     (
+        "set_flow_policy",  # issue 506: and that it hands the step to them
+        {
+            "flow": "store_launch",
+            "escalate_to": [{"department": "legal", "level": 2}],
+            "escalate_action": "reassign",
+        },
+        lambda d: d["flows"][0]["escalate_action"],
+        "reassign",
+    ),
+    (
         "set_delegable",
         {"flow": "store_launch", "task": "bd_upload_loi", "delegable": False},
         lambda d: task(d, "bd_upload_loi")["delegable"],
@@ -845,6 +855,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "formula": "",
             "help": "",
             "unit": "",
+            "on_conflict": "refuse",
         },
         lambda d: d["fields"]["gst_no"],
         {"type": "text", "label": "GST no", "required": False},
@@ -867,6 +878,7 @@ EDITS: list[tuple[str, Doc, Callable[[Doc], Any], Any]] = [
             "formula": "",
             "help": "",
             "unit": "",
+            "on_conflict": "refuse",
         },
         lambda d: d["fields"]["site_name"],
         {"type": "text", "label": "Site name (as on the lease)", "required": False},
@@ -1373,6 +1385,9 @@ KPI = {
     "scope": None,
     "field": None,
     "by": None,
+    "where": None,
+    "reason": None,
+    "range": None,
 }
 ARGS |= {  # S3-41: test_kpi_tools_add_update_and_remove runs them
     "add_kpi": sent("add_kpi", KPI),
@@ -1941,6 +1956,7 @@ def test_a_required_field_the_app_cant_fill_is_refused_on_a_form_and_an_optional
         "formula": "",
         "help": "",
         "unit": "",
+        "on_conflict": "refuse",
     }
     section = ARGS["arrange_form"]["sections"][0]
     rows = [*section["rows"], [{"field": "shop_address", "span": 12}]]
@@ -4025,6 +4041,7 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
         "formula": "",
         "help": "Attach the landlord's NOC **on letterhead**.",
         "unit": "",
+        "on_conflict": "refuse",
         "validate": None,
         "visible_if": None,
         "required_if": None,
@@ -4046,7 +4063,14 @@ def test_help_reaches_the_draft_and_an_empty_one_removes_it(held: SimpleNamespac
 
 def picking(pick_from: Any) -> Doc:
     """`add_field` arguments of a person field."""
-    empty = {"template_rows": [], "seed_from": "", "formula": "", "help": "", "unit": ""}
+    empty = {
+        "template_rows": [],
+        "seed_from": "",
+        "formula": "",
+        "help": "",
+        "unit": "",
+        "on_conflict": "refuse",
+    }
     rules = dict.fromkeys(("validate", "visible_if", "required_if", "lookup", "options_from"))
     named = {"key": "lead", "type": "user", "label": "Lead", "required": False, "options": []}
     return {**named, **empty, **rules, "pick_from": pick_from}
@@ -4128,6 +4152,7 @@ def test_field_rules_and_file_counts_reach_the_draft(held: SimpleNamespace) -> N
         "formula": "",
         "help": "",
         "unit": "",
+        "on_conflict": "refuse",
         "validate": {"pattern": "[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]", "message": "15"},
         "visible_if": None,
         "required_if": None,
@@ -4310,6 +4335,25 @@ def test_a_kpi_adds_up_a_field_which_then_cant_be_removed(held: SimpleNamespace)
     for key in ("monthly_rent", "store_model"):
         gone = call(held, "remove_field", sent("remove_field", {"key": key}))
         assert gone["ok"] is False and "KPI legal_days" in json.dumps(gone), gone
+
+
+def test_a_kpi_counts_the_cases_rejected_for_a_reason(held: SimpleNamespace) -> None:
+    """Issue 458: "Rejected for Legal this month"; the reason and the option must exist."""
+    task(held.doc, "fc_send")["approval"] = {
+        "chain": [{"approver": {"department": "legal", "level": 1}}],
+        "reject_reasons": [{"id": "legal", "label": "Legal"}],
+    }
+    kiosks = {"field": "store_model", "value": "kiosk"}
+    wanted = {**KPI, "type": "rejected", "from": None, "to": None, "stat": "median"}
+    wanted |= {"range": "1m", "where": kiosks}
+    refused_ = call(held, "add_kpi", sent("add_kpi", {**wanted, "reason": "cost"}))
+    assert refused_["ok"] is False and "not a reason a rejection gives" in json.dumps(refused_)
+    result = call(held, "add_kpi", sent("add_kpi", {**wanted, "reason": "legal", "by": "status"}))
+    assert result["ok"] is False and "no flow here has business statuses" in json.dumps(result)
+    result = call(held, "add_kpi", sent("add_kpi", {**wanted, "reason": "legal"}))
+    assert result["ok"] is True, result
+    kpi = next(k for k in held.doc["kpis"] if k["key"] == "legal_days")
+    assert (kpi["reason"], kpi["range"], kpi["where"]) == ("legal", "1m", kiosks)
 
 
 def test_remove_kpi_is_refused_while_a_tile_shows_it(held: SimpleNamespace) -> None:
