@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from zm_schema import WorkflowV1, validate
-from zm_schema.models import Stage, after_keys, after_words
+from zm_schema.models import Stage, after_keys, after_words, gated
 from zm_schema.reach import ancestors_ended
 
 DRAFT: dict[str, Any] = {
@@ -426,3 +426,24 @@ def test_a_step_may_be_needed_beside_a_choice_of_whole_stages() -> None:
     for after in ([{"any": ["legal", STEP]}], ["legal", {"any": [STEP, "design"]}]):
         fit["after"] = after
         assert any("'legal' is in `after` already" in e for e in errors(doc)), after
+
+
+def test_what_a_repair_does_to_work_started_on_the_step() -> None:
+    """Issue 550: `if_reopened` on a trigger; not where a repair can't move back."""
+    doc = draft()
+    for how in ("keep_going", "pause", "restart"):
+        fitout(doc)["after"] = [STEP | {"if_reopened": how}]
+        assert errors(doc) == [], how
+    assert after_words(STEP | {"if_reopened": "pause"}) == "legal's sign_loi (pause if reopened)"
+    # a plain trigger with it waits at a gate of its own
+    assert gated({"key": "x", "after": [{"stage": "legal", "if_reopened": "restart"}]})
+    assert not gated({"key": "x", "after": [{"stage": "legal"}]})
+    fitout(doc)["after"] = [STEP | {"if_reopened": "stop"}]
+    assert errors(doc)
+    doc = draft()
+    stages = doc["flows"][0]["stages"]
+    inner = copy.deepcopy(stages[1:])
+    inner[0]["after"], inner[1]["after"] = [], [{"stage": "legal", "if_reopened": "pause"}]
+    doc["subflows"] = {"ops": {"name": "Ops", "stages": inner}}
+    doc["flows"][0]["stages"] = [stages[0], {"use": "ops", "key": "ops_use", "after": ["bd"]}]
+    assert any("leave `if_reopened` out" in e for e in errors(doc))

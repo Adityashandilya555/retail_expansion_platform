@@ -1,6 +1,7 @@
-"""Repair a case (#243): move it to a stage, skip a stage, or reopen a closed (or rejected) one.
+"""Repair a case (#243): move it to a stage, skip a stage, or reopen a closed (or rejected) one;
+or reopen one step of a running stage (issue 550).
 
-All three act on the case's main process instance, as the service account, through Operaton's
+The first three act on the case's main process instance, as the service account, through Operaton's
 process instance modification (`POST /process-instance/{id}/modification`) and restart
 (`POST /process-definition/{id}/restart`), on the release the case runs. Neither skips listeners
 or IO mappings. The stages are `call_<stage>` call activities of the main process:
@@ -15,8 +16,14 @@ or IO mappings. The stages are `call_<stage>` call activities of the main proces
   would end the stage and the case goes on), and its call activity never restarted (that would
   leave two of its process); the other stages keep running;
 - **skip** cancels a running stage and continues after it;
+- **step** reopens one step inside its stage's own process, and leaves its neighbours as they are
+  (`rework.plan_step`);
 - **reopen** restarts a closed case's main process (a new instance with the same business key
   and last variables) at the stage, with the parallel branches the close cancelled.
+
+What a moved stage or a reopened step had started elsewhere follows its trigger's `if_reopened`
+(`rework.redo`): the marks it waited on are taken back first, wherever the case holds them, and put
+back if the engine refuses the repair.
 
 A move or skip is one modification: refused, it changes nothing. A reopen starts a new instance,
 so the old one is kept in `app.case_instances` and `app.cases.process_instance_id` follows. The
@@ -33,7 +40,7 @@ owner always may, through the console.
 
 import logging
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Annotated, Any, Literal
 from uuid import UUID
 
@@ -41,24 +48,34 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import bindparam, text
 from sqlalchemy.dialects.postgresql import JSONB
 
-from zm_api import cases, tasks, uniques
+from zm_api import cases, holders, hooks, notifications, rework, step_gates, tasks, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import Conflict, FieldError, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonError, variables
 from zm_compiler import process_key
-from zm_compiler.compile import subflow_process_key
-from zm_schema.models import after_keys, after_step, after_triggers, gated
+from zm_compiler.compile import (
+    kept_flag,
+    step_gate,
+    step_go_flag,
+    subflow_process_key,
+    unruled_node,
+)
+from zm_schema import flat_stages
+from zm_schema.blocks import tasks_in, waiting_steps
+from zm_schema.models import after_keys, gated
 
 _log = logging.getLogger(__name__)
 
-Action = Literal["move", "skip", "reopen"]
+Action = Literal["move", "skip", "reopen", "step"]
 Kind = Literal["client", "owner"]
 
 
 class RepairIn(BaseModel):
     action: Action
     stage: str
-    """The stage to move to, skip or reopen at."""
+    """The stage to move to, skip or reopen at; step: the stage the step is in."""
+    step: str | None = None
+    """step: the task to reopen."""
     branches: list[str] | None = None
     """move: cancel only these running stages; none: every running one before or after the
     target (one beside it keeps running)."""
@@ -87,13 +104,25 @@ class RepairPreviewOut(BaseModel):
     starts: list[str]
     """The stages that would start."""
     notes: list[str] = []
-    """What the repair means for the stages' cleanup (issue 247), and the stages that waited for
-    a step of the stage moved back to and have started, which it doesn't stop (issue 410)."""
+    """What else the repair means: for the stages' cleanup (issue 247), and for each stage that
+    relied on what comes again (issue 550): it keeps going, is paused, starts again or waits."""
+    told: list[str] = []
+    """Who is told of it (issue 550), one line per open step."""
 
 
 class RepairStageOut(BaseModel):
     key: str
     name: str
+
+
+class RepairStepOut(BaseModel):
+    model_config = ConfigDict(use_attribute_docstrings=True)
+
+    step: str
+    name: str
+    stage: str
+    """The stage it is in, by key: `stage` of the repair."""
+    stage_name: str
 
 
 # --- who may repair (pure) ---------------------------------------------------------------------
@@ -145,7 +174,16 @@ class Plan:
     cancels: list[CancelOut]
     starts: list[str]
     notes: list[str] = field(default_factory=list)
-    """What the repair means for the stages' cleanup (issue 247)."""
+    """What the repair means for the stages' cleanup (issue 247) and the work that started on what
+    comes again (issue 550)."""
+    step: str | None = None
+    redo: rework.Redo = field(default_factory=lambda: rework.Redo([], []))
+    restarts: list[Json] = field(default_factory=list)
+    """Instructions on the main instance, when `instance_id` is a stage's own process."""
+    tell: list[tuple[Json, rework.Effect]] = field(default_factory=list)
+    """The open tasks of the stages it affects."""
+    effects: dict[str, Any] = field(default_factory=dict)
+    """What is recorded (`app.case_repairs.effects`)."""
 
 
 def _stage_key(activity_id: str) -> str:
@@ -188,25 +226,59 @@ def _start(stage: str) -> Json:
     return {"type": "startBeforeActivity", "activityId": f"call_{stage}"}
 
 
+def _preds(stages: list[Mapping[str, Any]], early: set[str]) -> dict[str, set[str]]:
+    """The stages whose end leads to each, as compiled: a gated stage (#409, #546) or one a start
+    rule may start early (#394) waits from the case's start, so none leads to it."""
+    return {
+        s["key"]: (set() if s["key"] in early or gated(s) else set(after_keys(s.get("after", []))))
+        for s in stages
+    }
+
+
+def _onward(stages: list[Mapping[str, Any]], early: set[str], keys: set[str]) -> set[str]:
+    """`keys` and every stage the case goes on to from them."""
+    preds, found = _preds(stages, early), set(keys)
+    while more := {k for k, p in preds.items() if p & found} - found:
+        found |= more
+    return found
+
+
+def _gate_nodes(stage: str) -> set[str]:
+    """Where a stage that hasn't started can wait: at its gate, or past it for its `run_if`."""
+    return {f"after_{stage}", f"early_{stage}", unruled_node(stage)}
+
+
 def _joins(
-    stages: list[Mapping[str, Any]], starts: set[str], standing: set[str], done: set[str]
+    stages: list[Mapping[str, Any]],
+    early: set[str],
+    starts: set[str],
+    standing: set[str],
+    done: set[str],
+    tree: Mapping[str, Any],
 ) -> list[Json]:
     """The tokens a parallel join needs. `join_<k>` fires once it holds a token per incoming
-    branch; a branch that is done and neither restarted (`starts`) nor still running (`standing`)
-    won't send another, so each such branch gets one `startBeforeActivity join_<k>` (one token per
-    instruction), for every join a started stage feeds."""
+    branch. A branch that runs on (`standing`), starts (`starts`) or comes after one of those sends
+    its own: one it left there before (`tree`) would count twice, so it is taken away. A branch that
+    is done and won't run again sends none, so it gets one `startBeforeActivity join_<k>` (one token
+    per instruction) unless its token is there still. At the end (`join_end`) an old token would
+    keep the case open for ever (issue 550)."""
+    preds = _preds(stages, early)
+    there: dict[str, list[str]] = {}
+    for a in tree.get("childActivityInstances", []):
+        there.setdefault(str(a.get("activityId")), []).append(str(a["id"]))
+    at_gate = {k for k in preds if _gate_nodes(k) & there.keys()}
+    coming = _onward(stages, early, starts | standing | at_gate)
+    moved = _onward(stages, early, starts)
+    last = {k for k in preds if not any(k in p for p in preds.values())}
     out: list[Json] = []
-    for s in stages:
-        if gated(s):
-            continue  # #409: it waits at a state-based gate of its own, with no join
-        before = after_keys(s.get("after", []))
-        if len(before) < 2 or s["key"] in starts or not starts & set(before):
+    for k, before in [*preds.items(), ("end", last)]:
+        if len(before) < 2 or k in starts or not moved & before:
             continue
-        out += [
-            {"type": "startBeforeActivity", "activityId": f"join_{s['key']}"}
-            for p in before
-            if p in done and p not in starts and p not in standing
-        ]
+        have, stay = there.get(f"join_{k}", []), before - coming
+        out += [_cancel(i, set()) for i in have[: max(0, len(have) - len(stay))]]
+        if k != "end":
+            missing = len(stay & done) - len(have)
+            out += [{"type": "startBeforeActivity", "activityId": f"join_{k}"}] * missing
     return out
 
 
@@ -222,10 +294,7 @@ def _apart(stages: list[Mapping[str, Any]], early: set[str], stage: str) -> set[
     """The stages the case won't reach again once it runs from `stage`: neither before it nor
     after it as compiled. A gated stage (#409, #546) or one a start rule may start early (#394)
     starts from the case's start, so no stage leads to it."""
-    preds = {
-        s["key"]: (set() if s["key"] in early or gated(s) else set(after_keys(s.get("after", []))))
-        for s in stages
-    }
+    preds = _preds(stages, early)
 
     def reach(k: str, step: Any) -> set[str]:
         found: set[str] = set()
@@ -242,19 +311,151 @@ def _apart(stages: list[Mapping[str, Any]], early: set[str], stage: str) -> set[
     return set(preds) - before - after - {stage}
 
 
-def _milestone_notes(stages: list[Mapping[str, Any]], stage: str, started: set[str]) -> list[str]:
-    """#410: a milestone's mark (#409) is never unset, so moving back to its stage, or before it,
-    doesn't stop a stage that waited for it and has started (`started`: running on, or done)."""
-    names = {s["key"]: s.get("name", s["key"]) for s in stages}
-    return [
-        f"{s['name']} has already started; moving {names[ms]} back won't stop it"
-        for s in stages
-        if s["key"] in started
-        for ms in dict.fromkeys(
-            a["stage"] for a in after_triggers(s.get("after", [])) if after_step(a)
-        )
-        if stage == ms or stage in _before(stages, ms)
+def _early(flow: Mapping[str, Any]) -> set[str]:
+    """The stages a start rule may start early (#394)."""
+    opens = (r.get("opens", {}) for r in flow.get("start_rules", []))
+    return {o["stage"] for o in opens if "stage" in o}
+
+
+async def _redo(
+    ctx: ClientContext,
+    case: tasks.Case,
+    workflow: Mapping[str, Any],
+    steps: Mapping[str, set[str]],
+    whole: set[str],
+    running: set[str],
+    done: set[str],
+) -> rework.Redo:
+    """`rework.redo` by the marks the case has now. `whole` runs again from its start, so an
+    approval an earlier repair let stand is asked for again there."""
+    stages = _entries(workflow, case.flow)
+    found = rework.Redo([], [])
+    if any(gated(s) or waiting_steps(s) for s in stages):
+        held = await ctx.operaton.values(case.process_instance_id)
+        version = workflow.get("schema_version")
+        found = rework.redo(stages, version, held, steps, whole, running, done)
+        found = await _redo_steps(ctx, case, workflow, found, held, steps, whole, running, done)
+    again = whole | {e.stage for e in found.effects if e.how == "restart"}
+    flags = [step_go_flag(t["id"]) for s in stages if s["key"] in again for t in waiting_steps(s)]
+    flags += [
+        kept_flag(t["id"])
+        for s in flat_stages(workflow, _raw(workflow, case.flow))
+        if (s["via"] or s["key"]) in again
+        for t in tasks_in(s["tasks"])
+        if (t.get("approval") or {}).get("if_reopened") == "keep"
     ]
+    return rework.Redo(found.effects, [*found.marks, *flags])
+
+
+async def _redo_steps(
+    ctx: ClientContext,
+    case: tasks.Case,
+    workflow: Mapping[str, Any],
+    found: rework.Redo,
+    held: Mapping[str, Any],
+    steps: Mapping[str, set[str]],
+    whole: set[str],
+    running: set[str],
+    done: set[str],
+) -> rework.Redo:
+    """`found` with what becomes of the steps whose own trigger (issue 548) is no longer met: one
+    still at its gate waits again, one past it keeps going."""
+    again = whole | {e.stage for e in found.effects if e.how == "restart"}
+    effects = list(found.effects)
+    for s in _entries(workflow, case.flow):
+        k = s["key"]
+        if k in again or k not in running | done | steps.keys():
+            continue
+        lost = rework.lost_steps(s, workflow, case.flow, held, found.marks, steps.get(k, set()))
+        if not lost:
+            continue
+        passed, live = {t["id"] for t, _ in lost}, set[str]()
+        mine = await _processes(ctx, case, workflow, s)
+        if not mine and k not in done:  # it is about to start
+            passed = set()
+        for i in mine:
+            events = await ctx.operaton.history_activities(i, "intermediateConditional")
+            last = {a["activityId"]: a for a in events}
+            passed = {t for t in passed if _finished(last.get(step_gate(t), {}))}
+            found_tasks = await ctx.operaton.all_tasks({"processInstanceId": i})
+            live |= {t["taskDefinitionKey"] for t in found_tasks}
+        for t, e in lost:
+            how = "waits" if t["id"] not in passed else "keep_going" if live & e.tasks else "done"
+            effects.append(replace(e, how=how))
+    return replace(found, effects=effects)
+
+
+def _again(
+    redo: rework.Redo,
+    stages: list[Mapping[str, Any]],
+    early: set[str],
+    running: list[tuple[str, str]],
+    tree: Mapping[str, Any],
+) -> tuple[list[tuple[str, str]], list[Json]]:
+    """The stage runs `redo` starts again (their triggers say `restart`), and how: each back at its
+    own gate, where it waits until they are met again. One past its gate, whose `run_if` it waits
+    for (issue 483), goes back there too."""
+    keys = {e.stage for e in redo.effects if e.how == "restart"}
+    cut = [r for r in running if r[1] in keys]
+    waiting = _waiting(tree)
+    nodes = {
+        unruled_node(e.stage): e.stage for e in redo.effects if e.how == "waits" and not e.tasks
+    }
+    past = [
+        (str(a["id"]), nodes[a["activityId"]])
+        for a in tree.get("childActivityInstances", [])
+        if a.get("activityId") in nodes
+    ]
+    return cut, [
+        *[
+            {"type": "startBeforeActivity", "activityId": _entry(stages, early, k)}
+            for k in dict.fromkeys(k for _, k in [*cut, *past])
+        ],
+        *[_cancel(i, waiting) for i, _ in [*cut, *past]],
+    ]
+
+
+def _by_stage(workflow: Mapping[str, Any], open_tasks: list[Json]) -> dict[str, list[Json]]:
+    """The open tasks by the main process's stage; a step in a sub-flow by its use."""
+    out: dict[str, list[Json]] = {}
+    for t in open_tasks:
+        found = tasks.stage_of(workflow, t["taskDefinitionKey"]) or {}
+        out.setdefault(found.get("via") or found.get("key") or "", []).append(t)
+    return out
+
+
+def _cancelled(
+    cut: list[tuple[str, str]], by_stage: Mapping[str, list[Json]]
+) -> tuple[list[dict[str, Any]], list[CancelOut]]:
+    return [
+        {"activity_instance_id": i, "stage": k, "task_ids": [t["id"] for t in by_stage.get(k, [])]}
+        for i, k in cut
+    ], [
+        CancelOut(task_id=t["id"], name=t["name"], stage=k)
+        for k in dict.fromkeys(k for _, k in cut)
+        for t in by_stage.get(k, [])
+    ]
+
+
+def _what(
+    redo: rework.Redo, by_stage: Mapping[str, list[Json]], started: Iterable[str], **more: Any
+) -> dict[str, Any]:
+    """The `Plan` fields that say what becomes of the work started on what comes again."""
+    paused = [{"stage": e.stage, "after": e.after} for e in redo.effects if e.how == "pause"]
+    restarted = [e.stage for e in redo.effects if e.how == "restart"]
+    record = {"paused": paused, "started": [*started, *restarted], **more}
+    return {
+        "redo": redo,
+        "tell": [
+            (t, e)
+            for e in redo.effects
+            for t in by_stage.get(e.stage, [])
+            if not e.tasks or t["taskDefinitionKey"] in e.tasks
+            # one started again has a new task: only whoever had taken the old one lost it
+            if e.how in ("keep_going", "pause") or (e.how == "restart" and t.get("assignee"))
+        ],
+        "effects": {k: v for k, v in record.items() if v},
+    }
 
 
 async def _done(ctx: ClientContext, case: tasks.Case) -> set[str]:
@@ -276,6 +477,7 @@ async def plan(
     stage: str,
     branches: list[str] | None = None,
     *,
+    step: str | None = None,
     restart_running: bool = False,
 ) -> Plan:
     """What the repair would do, from the engine's state now; changes nothing. 422 for a stage the
@@ -287,6 +489,13 @@ async def plan(
     flow = tasks._flow(workflow, case.flow)
     if flow is None:
         raise NotFound("No such case")
+    if (action == "step") != (step is not None):
+        raise UnprocessableContent(
+            "Reopening a step needs the step",
+            errors=[FieldError(path="/step", message="Name the step to reopen, and only then")],
+        )
+    if step is not None:
+        return await _plan_step(ctx, case, workflow, flow, stage, step)
     inside = {s["key"]: s["via"] for s in flow["stages"] if s.get("via")}
     if stage in inside:  # the engine runs a sub-flow as one call activity of the main process
         use = inside[stage]
@@ -306,7 +515,10 @@ async def plan(
     on = {k for _, k in running}
     open_tasks = await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
     if action == "move" and stage in on and restart_running:
-        return await _plan_restart(ctx, case, stage, branches, on, open_tasks, workflow)
+        return await _plan_restart(ctx, case, stage, branches, tree, open_tasks, workflow, flow)
+    by_stage = _by_stage(workflow, open_tasks)
+    notes: list[str] = []
+    redo, started = rework.Redo([], []), list[str]()
     if action == "skip":
         if stage not in on:
             raise Conflict("That stage isn't running, so it can't be skipped")
@@ -338,73 +550,162 @@ async def plan(
             raise Conflict("That stage is the only one running: nothing would change")
         # a stage apart from the target would be cut for good, stranding the end join: by
         # default it keeps running, and cancelled by name it starts again at its entry (#410)
-        early = {
-            r["opens"]["stage"]
-            for r in flow.get("start_rules", [])
-            if "stage" in r.get("opens", {})
-        }
+        early = _early(flow)
         apart = _apart(stages, early, stage)
         cut = [r for r in running if (r[1] not in apart if branches is None else r[1] in branches)]
         if stage in on and stage not in {k for _, k in cut}:
             raise Conflict("That stage is running and isn't among the ones to cancel")
         again = [k for k in dict.fromkeys(k for _, k in cut) if k in apart]
         starts = [stage, *again]
+        done, left = await _done(ctx, case), on - {k for _, k in cut}
+        started = sorted(_onward(stages, early, set(starts)) - left)
+        redo = await _redo(ctx, case, workflow, {}, set(started), left, done - left)
+        more, restarts = _again(redo, stages, early, running, tree)
+        cut, left = [*cut, *more], left - {k for _, k in more}
         instructions = [  # start first: above
             _start(stage),
             *[
                 {"type": "startBeforeActivity", "activityId": _entry(stages, early, k)}
                 for k in again
             ],
-            *[_cancel(i, waiting) for i, _ in cut],
+            *[_cancel(i, waiting) for i, k in cut if (i, k) not in more],
+            *restarts,
             # its gate would start it a second time once its triggers are met (#409, #546)
             *[
                 _cancel(str(a["id"]), waiting)
                 for a in tree.get("childActivityInstances", [])
-                if a.get("activityId") in (f"after_{stage}", f"early_{stage}")
+                if a.get("activityId") in _gate_nodes(stage)
             ],
         ]
-    cut_stages = {k for _, k in cut}
-    notes: list[str] = []
-    if action == "move":  # a skip continues through the join itself, as the stage finishing does
-        done = await _done(ctx, case)
-        instructions += _joins(stages, set(starts), on - cut_stages, done)
+        # a skip continues through the join itself, as the stage finishing does
+        instructions += _joins(stages, early, set(starts), left, done, tree)
         # issue 247: each finished run of a stage leaves its own compensation subscription
         again = next((s for s in stages if s["key"] == stage and s.get("cleanup")), None)
         if again is not None and stage in done:
             notes.append(
                 f"{again['name']} finished before: its cleanup will run twice if the case closes"
             )
-        notes += _milestone_notes(stages, stage, (on - cut_stages) | done)
+        notes += [e.words for e in redo.effects]
         names = {s["key"]: s.get("name", s["key"]) for s in stages}
         notes += [f"{names[k]} starts again from its beginning" for k in starts[1:]]
-    by_stage: dict[str, list[Json]] = {}
-    for t in open_tasks:
-        found_in = tasks.stage_of(workflow, t["taskDefinitionKey"]) or {}
-        k = found_in.get("via") or found_in.get("key")  # a step in a sub-flow: its use is cut
-        if k in cut_stages:
-            by_stage.setdefault(k, []).append(t)
+    cancelled, cancels = _cancelled(cut, by_stage)
     return Plan(
         action,
         stage,
         case.process_instance_id,
         None,
         instructions,
-        [
-            {
-                "activity_instance_id": i,
-                "stage": k,
-                "task_ids": [t["id"] for t in by_stage.get(k, [])],
-            }
-            for i, k in cut
-        ],
-        [
-            CancelOut(task_id=t["id"], name=t["name"], stage=k)
-            for k, ts in by_stage.items()
-            for t in ts
-        ],
+        cancelled,
+        cancels,
         starts,
         notes,
+        **_what(redo, by_stage, started),
     )
+
+
+async def _plan_step(
+    ctx: ClientContext,
+    case: tasks.Case,
+    workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
+    stage: str,
+    step: str,
+) -> Plan:
+    """Issue 550: one step of a running stage opens again, in one modification of the stage's own
+    process; the steps beside it stay as they are."""
+    found = next((s for s in flow["stages"] if s["key"] == stage), None)
+    if found is None or not any(t["id"] == step for t in tasks_in(tasks.stage_steps(found))):
+        raise UnprocessableContent(
+            "No such step", errors=[FieldError(path="/step", message="Not a step of this stage")]
+        )
+    if await cases.status_of(ctx, case) != "open":
+        raise Conflict("Only an open case can have a step reopened")
+    async with ctx.db.connect() as conn:
+        if await hooks._held(conn, case.id):
+            raise Conflict("The case is on hold: resume it before you reopen a step")
+    key = found.get("via") or stage
+    tree = await ctx.operaton.activity_instances(case.process_instance_id)
+    running = _running(tree)
+    name = found.get("name", stage)
+    mine = await _processes(ctx, case, workflow, found)
+    if key not in {k for _, k in running} or not mine:
+        raise Conflict(
+            f"{name} isn't running, so a step of it can't be reopened on its own: move the case"
+            " back to it instead"
+        )
+    if len(mine) > 1:
+        raise Conflict(f"{name} is running more than once: move the case back to it instead")
+    plan = rework.plan_step(found, step, await ctx.operaton.activity_instances(mine[0]))
+    ran = await ctx.operaton.history_activities(mine[0], "userTask")
+    if not any(a["activityId"] == step and _finished(a) for a in ran):
+        raise Conflict("That step wasn't done yet, so there is nothing to reopen")
+    task = next(t for t in tasks_in(found["tasks"]) if t["id"] == step)
+    every = [task, *plan.again]
+    open_tasks = await ctx.operaton.all_tasks({"processInstanceBusinessKey": case.code})
+    here = [t for t in open_tasks if t["processInstanceId"] == mine[0]]
+    live = {t["taskDefinitionKey"] for t in here}
+    stands = rework.kept(every, ran, live, await ctx.operaton.values(mine[0]))
+    keeps = [t["id"] for t in every if (t.get("approval") or {}).get("if_reopened") == "keep"]
+    if keeps:
+        plan.instructions[0]["variables"] = variables(
+            {kept_flag(k): "true" if k in stands else "false" for k in keeps}
+        )
+    again = {t["id"] for t in every}
+    done = await _done(ctx, case)
+    on = {k for _, k in running} - {key}
+    redo = await _redo(
+        ctx, case, workflow, {} if found.get("via") else {stage: again}, set(), on, done - on
+    )
+    entries = _entries(workflow, case.flow)
+    if not found.get("via"):
+        raw = next(s for s in entries if s["key"] == stage)
+        redo = replace(redo, marks=[*redo.marks, *rework.lanes_open_again(raw, step)])
+    cut, restarts = _again(redo, entries, _early(flow), running, tree)
+    by_stage = _by_stage(workflow, open_tasks)
+    cancelled, cancels = _cancelled(cut, by_stage)
+    names = [t["name"] for t in plan.again]
+    return Plan(
+        "step",
+        stage,
+        mine[0],
+        None,
+        plan.instructions,
+        cancelled,
+        [
+            *[
+                CancelOut(task_id=t["id"], name=t["name"], stage=stage)
+                for t in here
+                if t["taskDefinitionKey"] in plan.cancelled
+            ],
+            *cancels,
+        ],
+        [],
+        [
+            f"{task['name']} opens again in {name}; the steps beside it stay as they are",
+            *([f"These come again after it: {', '.join(names)}"] if names else []),
+            *[f"{t['name']} keeps its approval" for t in every if t["id"] in stands],
+            *[e.words for e in redo.effects],
+        ],
+        step=step,
+        restarts=restarts,
+        **_what(redo, by_stage, [], steps=sorted(again)),
+    )
+
+
+def _finished(a: Mapping[str, Any]) -> bool:
+    return bool(a.get("endTime")) and not a.get("canceled")
+
+
+async def _processes(
+    ctx: ClientContext, case: tasks.Case, workflow: Mapping[str, Any], stage: Mapping[str, Any]
+) -> list[str]:
+    """The running process instances of a stage, one of a sub-flow's too."""
+    key = process_key(ctx.client.slug, case.flow)
+    if use := stage.get("via"):
+        entry = next(s for s in _entries(workflow, case.flow) if s["key"] == use)
+        key = subflow_process_key(ctx.client.slug, entry["use"])
+    found = await ctx.operaton.find_instances({"businessKey": case.code})
+    return [i["id"] for i in found if i.get("definitionKey") == f"{key}__{stage['key']}"]
 
 
 async def _plan_restart(
@@ -412,9 +713,10 @@ async def _plan_restart(
     case: tasks.Case,
     stage: str,
     branches: list[str] | None,
-    on: set[str],
+    main: Mapping[str, Any],
     open_tasks: list[Json],
     workflow: Mapping[str, Any],
+    flow: Mapping[str, Any],
 ) -> Plan:
     """#367: a move to a stage that runs is one modification of the stage's own process: start
     before its start event, cancel what runs in it. The case's other stages keep running."""
@@ -434,16 +736,16 @@ async def _plan_restart(
     tree = await ctx.operaton.activity_instances(child["id"])
     waiting = _waiting({"childTransitionInstances": tree.get("childTransitionInstances", [])})
     now = [*tree.get("childActivityInstances", []), *tree.get("childTransitionInstances", [])]
-    mine = []
-    for t in open_tasks:
-        found_in = tasks.stage_of(workflow, t["taskDefinitionKey"]) or {}
-        if (found_in.get("via") or found_in.get("key")) == stage:  # as `plan` reads them
-            mine.append(t)
-    notes = ["The other running stages keep running"] if on - {stage} else []
-    # issue 410: as a move back to a milestone's stage says it
+    by_stage = _by_stage(workflow, open_tasks)
+    running = _running(main)
+    others = {k for _, k in running} - {stage}
     stages = _entries(workflow, case.flow)
-    if any(after_step(a) for s in stages for a in after_triggers(s.get("after", []))):
-        notes += _milestone_notes(stages, stage, (on - {stage}) | await _done(ctx, case))
+    done = await _done(ctx, case) if any(map(gated, stages)) else set[str]()
+    redo = await _redo(ctx, case, workflow, {}, {stage}, others, done - others)
+    cut, restarts = _again(redo, stages, _early(flow), running, main)
+    cancelled, cancels = _cancelled(cut, by_stage)
+    notes = ["The other running stages keep running"] if others - {k for _, k in cut} else []
+    notes += [e.words for e in redo.effects]
     return Plan(
         "move",
         stage,
@@ -453,17 +755,29 @@ async def _plan_restart(
             {"type": "startBeforeActivity", "activityId": "start"},  # first: it keeps it alive
             *[_cancel(str(a["id"]), waiting) for a in now],
         ],
-        [],
-        [CancelOut(task_id=t["id"], name=t["name"], stage=stage) for t in mine],
+        cancelled,
+        [
+            *[
+                CancelOut(task_id=t["id"], name=t["name"], stage=stage)
+                for t in by_stage.get(stage, [])
+            ],
+            *cancels,
+        ],
         [stage],
         notes,
+        restarts=restarts,
+        **_what(redo, by_stage, [stage]),
     )
+
+
+def _raw(workflow: Mapping[str, Any], flow_key: str) -> dict[str, Any]:
+    return next(f for f in workflow["flows"] if f["key"] == flow_key)
 
 
 def _entries(workflow: Mapping[str, Any], flow_key: str) -> list[dict[str, Any]]:
     """The flow's stages as its main process runs them: each sub-flow use is one stage, named
     for its sub-flow (a repair can't reach inside it)."""
-    flow = next(f for f in workflow["flows"] if f["key"] == flow_key)
+    flow = _raw(workflow, flow_key)
     subflows = workflow.get("subflows", {})
     return [
         {**e, "name": subflows.get(e["use"], {}).get("name", e["key"])} if "use" in e else e
@@ -492,7 +806,7 @@ async def _plan_reopen(
     # parallel branches resume with it: neither before the stage nor after it
     apart = set(closed) - {stage} - _before(stages, stage) - cases._after(stages, stage)
     others = [s["key"] for s in stages if s["key"] in apart]
-    joins = _joins(stages, {stage, *others}, set(), await _done(ctx, case))
+    joins = _joins(stages, set(), {stage, *others}, set(), await _done(ctx, case), {})
     if await ctx.operaton.find_instances(
         {"businessKey": case.code, "processDefinitionId": found[0]["processDefinitionId"]}
     ):
@@ -560,6 +874,40 @@ async def stages(ctx: ClientContext, code: str) -> list[RepairStageOut]:
     return [RepairStageOut(key=s["key"], name=s["name"]) for s in _entries(workflow, case.flow)]
 
 
+async def steps(ctx: ClientContext, actor: UUID, kind: Kind, code: str) -> list[RepairStepOut]:
+    """The steps of the case that can be reopened now (issue 550), for someone who may repair it:
+    done, in a stage that runs, and not in a for-each. Empty when the case isn't open."""
+    case = await _case_for(ctx, actor, kind, code)
+    tasks.refuse_archived(case)
+    async with ctx.db.connect() as conn:
+        workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
+        held = await hooks._held(conn, case.id)
+    flow = tasks._flow(workflow, case.flow)
+    if flow is None or held or await cases.status_of(ctx, case) != "open":
+        return []
+    out = []
+    for stage in flow["stages"]:
+        mine = await _processes(ctx, case, workflow, stage)
+        if len(mine) != 1:
+            continue
+        tree = await ctx.operaton.activity_instances(mine[0])
+        ran = await ctx.operaton.history_activities(mine[0], "userTask")
+        done = {a["activityId"] for a in ran if _finished(a)}
+        for t in tasks_in(stage["tasks"]):
+            if t["id"] not in done:
+                continue
+            try:
+                rework.plan_step(stage, t["id"], tree)
+            except Conflict:
+                continue
+            out.append(
+                RepairStepOut(
+                    step=t["id"], name=t["name"], stage=stage["key"], stage_name=stage["name"]
+                )
+            )
+    return out
+
+
 async def preview(
     ctx: ClientContext,
     actor: UUID,
@@ -568,12 +916,69 @@ async def preview(
     action: Action,
     stage: str,
     branches: list[str] | None = None,
+    step: str | None = None,
 ) -> RepairPreviewOut:
-    """The confirmation screen: what would be cancelled and started. Changes nothing."""
+    """The confirmation screen: what would be cancelled and started, what becomes of the work that
+    started on it, and who is told. Changes nothing."""
     case = await _case_for(ctx, actor, kind, code)
     tasks.refuse_archived(case)
-    found = await plan(ctx, case, action, stage, branches)
-    return RepairPreviewOut(cancels=found.cancels, starts=found.starts, notes=found.notes)
+    found = await plan(ctx, case, action, stage, branches, step=step)
+    return RepairPreviewOut(
+        cancels=found.cancels,
+        starts=found.starts,
+        notes=found.notes,
+        told=await _told(ctx, case, found, actor),
+    )
+
+
+async def _told(ctx: ClientContext, case: tasks.Case, found: Plan, actor: UUID) -> list[str]:
+    """Whom the repair tells: each affected step and who has it. Not by name where the holder
+    follows from a field that some may not see (issue 500)."""
+    if not found.tell:
+        return []
+    holding = {u for t, _ in found.tell if (u := tasks._person_uuid(t.get("assignee")))}
+    async with ctx.db.connect() as conn:
+        workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
+        names = await tasks.names_of(conn, holding)
+    flow, unseen = tasks._flow(workflow, case.flow) or {}, tasks.hidden_fields(workflow, {})
+    out = []
+    for t, _ in found.tell:
+        if t.get("assignee") == str(actor):
+            continue
+        who = "whoever can take it"
+        if t.get("assignee"):
+            secret = holders.is_secret(workflow, flow, t["taskDefinitionKey"], unseen)
+            who = "its holder" if secret else names.get(t["assignee"], "its holder")
+        out.append(f"{t['name']}: {who}")
+    return out
+
+
+async def _take_back(
+    ctx: ClientContext, case: tasks.Case, names: list[str], had: dict[str, Json]
+) -> None:
+    """Delete these variables wherever the case holds them: on its main instance, and on each
+    running stage, whose copy would come back with it as it ends. `had` gets what each instance
+    held before it loses it, so a failure halfway can be undone (`_put_back`)."""
+    if not names:
+        return
+    running = await ctx.operaton.find_instances({"businessKey": case.code})
+    for i in {case.process_instance_id, *(r["id"] for r in running)}:
+        values = await ctx.operaton.values(i)
+        if held := {n: values[n] for n in names if n in values}:
+            had[i] = held  # first: a call that got no answer may have deleted them
+            await ctx.operaton.delete_variables(i, list(held))
+
+
+async def _put_back(ctx: ClientContext, case: tasks.Case, had: Mapping[str, Json]) -> None:
+    """Undo `_take_back` after a repair that failed: each instance on its own, tried again, as one
+    may have ended meanwhile."""
+    for i, values in had.items():
+        for _ in range(3):
+            try:
+                await ctx.operaton.set_variables(i, values)
+                break
+            except OperatonError:
+                _log.warning("%s: marks not put back on %s", case.code, i, exc_info=True)
 
 
 async def repair(
@@ -600,25 +1005,85 @@ async def repair(
             raise NotFound("No such case")
         tasks.refuse_archived(case)
         found = await plan(
-            ctx, case, body.action, body.stage, body.branches, restart_running=restart_running
+            ctx,
+            case,
+            body.action,
+            body.stage,
+            body.branches,
+            step=body.step,
+            restart_running=restart_running,
         )
         if found.action == "reopen":  # #481: another case may have taken its values meanwhile
             await uniques.recheck(conn, case.id)
         annotation = f"Repaired by {kind} {actor}: {body.reason}"[:500]
         now = case.process_instance_id
+        had: dict[str, Json] = {}
         try:
+            await _take_back(ctx, case, found.redo.marks, had)
             if found.action == "reopen":
                 now = await _reopen(ctx, case, found)
                 await uniques.settle(conn, case.id, locked=True)
             else:
                 await ctx.operaton.modify(found.instance_id, found.instructions, annotation)
         except OperatonError as e:
+            await _put_back(ctx, case, had)
             raise UnprocessableContent(
                 f"The process engine refused the repair: {e.upstream_message or e.upstream_type}"
             ) from e
+        if found.restarts and not await _restart(ctx, case, found.restarts, annotation):
+            found = _paused_instead(found)
         row = await _record(conn, case, found, body, actor, kind)
+    await _wake(ctx, case, now)
     # #231: notify
     return RepairOut(id=row, case_code=case.code, process_instance_id=now)
+
+
+async def _wake(ctx: ClientContext, case: tasks.Case, main: str) -> None:
+    """Issue 548: a stage skipped marks it on the case's main process, which a step waiting in
+    another stage's process doesn't see by itself."""
+    async with ctx.db.connect() as conn:
+        workflow = (await tasks._workflows(conn, [case.release_version]))[case.release_version]
+    key = process_key(ctx.client.slug, case.flow)
+    try:
+        await step_gates.wake(ctx.operaton, workflow, case.flow, key, main)
+    except (OperatonError, NotFound):  # the repair is done and recorded: the next mark wakes them
+        _log.exception("%s: its waiting steps weren't woken after a repair", case.code)
+
+
+async def _restart(
+    ctx: ClientContext, case: tasks.Case, instructions: list[Json], annotation: str
+) -> bool:
+    """Start the dependent stages again, on the main instance. The repair itself, on another
+    instance, is done by now: a failure is tried again, never raised."""
+    for _ in range(3):
+        try:
+            await ctx.operaton.modify(case.process_instance_id, instructions, annotation)
+            return True
+        except OperatonError:
+            _log.warning("a stage of %s didn't start again", case.code, exc_info=True)
+    return False
+
+
+def _paused_instead(found: Plan) -> Plan:
+    """The engine didn't start the dependent stages again: they are paused, so that none goes on
+    with what was reopened."""
+
+    def pause(e: rework.Effect) -> rework.Effect:
+        return replace(e, how="pause") if e.how == "restart" else e
+
+    lost = [e for e in found.redo.effects if e.how in ("restart", "waits") and not e.tasks]
+    paused = [{"stage": e.stage, "after": e.after} for e in lost]
+    started = [k for k in found.effects.get("started", []) if k not in {e.stage for e in lost}]
+    return replace(
+        found,
+        cancelled=[],
+        tell=[(t, pause(e)) for t, e in found.tell],
+        effects={
+            **found.effects,
+            "paused": [*found.effects.get("paused", []), *paused],
+            "started": started,
+        },
+    )
 
 
 async def _reopen(ctx: ClientContext, case: tasks.Case, found: Plan) -> str:
@@ -678,13 +1143,15 @@ async def _seed(ctx: ClientContext, case: tasks.Case, root: str) -> None:
 async def _record(
     conn: Any, case: tasks.Case, found: Plan, body: RepairIn, actor: UUID, kind: Kind
 ) -> int:
-    """The repair's row, once the engine took it (a reopen's relink is already done)."""
-    return (
+    """The repair's row, once the engine took it (a reopen's relink is already done), and the
+    notice to whoever has work that started on what was reopened (issue 550)."""
+    row = (
         await conn.execute(
             text(
                 "insert into app.case_repairs (case_id, action, stage, reason, by_user,"
-                " by_kind, cancelled) values (:c, :a, :s, :r, :u, :k, :x) returning id"
-            ).bindparams(bindparam("x", type_=JSONB)),
+                " by_kind, cancelled, step, effects)"
+                " values (:c, :a, :s, :r, :u, :k, :x, :step, :e) returning id"
+            ).bindparams(bindparam("x", type_=JSONB), bindparam("e", type_=JSONB)),
             {
                 "c": case.id,
                 "a": found.action,
@@ -693,9 +1160,30 @@ async def _record(
                 "u": actor,
                 "k": kind,
                 "x": found.cancelled,
+                "step": found.step,
+                "e": found.effects,
             },
         )
     ).scalar_one()
+    for t, effect in found.tell:
+        await notifications.emit(
+            conn,
+            notifications.STEP_REOPENED,
+            case.id,
+            f"{notifications.STEP_REOPENED}:{row}:{t['id']}",
+            task_id=t["id"],
+            task_key=t["taskDefinitionKey"],
+            stage=effect.stage,
+            actor=actor if kind == "client" else None,
+            payload={
+                "user": t.get("assignee"),
+                "name": t["name"],
+                "of": effect.of,
+                "how": effect.how,
+                "reason": body.reason,
+            },
+        )
+    return row
 
 
 def repaired_states(

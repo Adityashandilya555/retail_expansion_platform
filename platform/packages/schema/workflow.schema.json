@@ -205,6 +205,15 @@
           "default": "reject_case",
           "description": "What a reject does (#216): `reject_case` (issue 552; the default since v8, `close_case`\nbefore) ends the whole case as rejected; `close_case` ends it as closed, a neutral stop;\n`end_stage` ends this stage with the result `rejected` (later stages decide with `run_if`);\n`{to: <task>}` sends it back to a task of the stage."
         },
+        "if_reopened": {
+          "default": "re_approve",
+          "description": "What happens to an approval already given when a repair reopens the step, or an earlier one\nit follows (issue 550): `re_approve` asks for it again; `keep` lets it stand. A repair of the\nwhole stage always asks again.",
+          "enum": [
+            "re_approve",
+            "keep"
+          ],
+          "type": "string"
+        },
         "sla": {
           "anyOf": [
             {
@@ -1117,6 +1126,22 @@
           ],
           "default": null,
           "description": "With regions set: a `select` field whose option ids are the region keys; a regional\nholiday then moves only the deadlines of cases in that region. None: company-wide only."
+        },
+        "day_end": {
+          "default": "23:59",
+          "description": "Issue 515: when a deadline read from a date field ends on its day, in `timezone`, e.g.\n\"18:00\".",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "type": "string"
+        },
+        "date_on_day_off": {
+          "default": "next",
+          "description": "Issue 515: with `count: working`, where a deadline's date that is a day off goes: the working\nday after it, the one before, or nowhere.",
+          "enum": [
+            "next",
+            "previous",
+            "keep"
+          ],
+          "type": "string"
         }
       },
       "title": "Calendar",
@@ -1567,7 +1592,7 @@
       "additionalProperties": false,
       "properties": {
         "field": {
-          "description": "A `date` field: the task is due on that date.",
+          "description": "A `date` field: the task is due on that date, when the day ends (`Calendar.day_end`).",
           "type": "string"
         }
       },
@@ -6002,6 +6027,23 @@
             "ended"
           ],
           "type": "string"
+        },
+        "if_reopened": {
+          "anyOf": [
+            {
+              "enum": [
+                "keep_going",
+                "pause",
+                "restart"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What a repair back to that stage does to this one, once started (issue 550). Null: this\nstage is cancelled and runs again after it; one with a gate of its own (it waits for a step or\nan `any`, or has `if_not_met`) keeps going, as `keep_going`."
         }
       },
       "required": [
@@ -6350,6 +6392,23 @@
             "ended"
           ],
           "type": "string"
+        },
+        "if_reopened": {
+          "anyOf": [
+            {
+              "enum": [
+                "keep_going",
+                "pause",
+                "restart"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What reopening that step does to this stage, once started (issue 550); null: `keep_going`."
         }
       },
       "required": [
@@ -6697,6 +6756,47 @@
           ],
           "default": null,
           "description": "A key of the flow's `statuses`: the case shows it once the task completes (#231)."
+        },
+        "after": {
+          "default": [],
+          "description": "What this step waits for once the case gets to it (issue 548), as a stage's `after`: steps\nor whole stages of the flow, its own stage's other steps too. The step before it in its lane\nstill comes first: steps that wait only for their own triggers go in lanes of their own. Not in\na for-each or a sub-flow, nor on a watch's, a cleanup or a broadcast step.",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/StageRef"
+              },
+              {
+                "$ref": "#/$defs/StepRef"
+              },
+              {
+                "$ref": "#/$defs/AnyTrigger"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "if_not_met": {
+          "anyOf": [
+            {
+              "enum": [
+                "skip",
+                "start",
+                "wait"
+              ],
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/NotMetReject"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "What happens when a trigger in `after` can no longer be met, as a stage's: `skip` this step,\n`start` it anyway, `wait` for someone to start it, or reject the case."
         }
       },
       "required": [
