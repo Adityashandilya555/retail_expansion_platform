@@ -5,7 +5,7 @@ Pure and deterministic: no network, no clock, and the same document gives byte-i
 """
 
 import re
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -114,6 +114,10 @@ ENDS_CASE = ("reject_case", "close_case")
 """The `on_reject`s that end the whole case, so set no stage result."""
 
 
+ENDINGS = ("@reject", "@close")
+"""The `to`s of a button or a route that end the whole case."""
+
+
 def send_back_outcome(task_id: str) -> str:
     """The outcome of sending an approval back to one of several targets (#52)."""
     return f"send_back__{task_id}"
@@ -161,6 +165,31 @@ def milestone_flag(ref: StepRef) -> str:
     keeps what the mark of a release before v9 says, the first item's."""
     mark = "zm_ms" if ref.needs == "ended" else "zm_ok"
     return f"{mark}_{ref.step}" + (f"__{ref.outcome}" if ref.outcome else "")
+
+
+UNDOABLE = "undoable-"
+"""Before a stage's key (issue 525): the activity that registers its cleanup with the case."""
+
+
+def undo_marks(stage: str, undoes: Iterable[str | None]) -> list[str]:
+    """What says whether each cleanup step of `stage` has something to undo (issue 525): a variable
+    of the case's main instance, set when the step it `undoes` is done, or, for one that names
+    none, when the stage has finished. The cleanup takes the marks, so nothing is undone twice.
+    Empty when no step names one: the stage's cleanup then runs whole, for each finished run."""
+    steps = list(undoes)
+    if not any(steps):
+        return []
+    return [f"zm_did_{s}" if s else f"zm_did__{stage}" for s in steps]  # no id starts with "_"
+
+
+def cleanup_marks(stage: Mapping[str, Any]) -> list[str]:
+    """`undo_marks` of a stored release's stage."""
+    return undo_marks(stage["key"], (c.get("undoes") for c in stage.get("cleanup") or []))
+
+
+def _marks(stage: Stage) -> list[str]:
+    """`undo_marks` of a stage."""
+    return undo_marks(stage.key, (c.undoes for c in stage.cleanup))
 
 
 def step_ref(entry: Mapping[str, Any], version: Any) -> StepRef:
@@ -234,6 +263,10 @@ def trigger_settled(entry: Trigger | AnyTrigger, marks: Marks = GATE) -> str:
     if not isinstance(entry, StepRef):
         return f"({ended})"
     return f"({marks.has(milestone_flag(entry), 'true')} || {ended})"
+
+
+def _set(variable: str, value: str) -> str:
+    return f"execution.setVariable('{variable}', '{value}')"
 
 
 def _is(variable: str, value: str) -> str:
@@ -375,6 +408,12 @@ def step_unmet(step_id: str) -> str:
     return f"{step_id}{STEP_UNMET}"
 
 
+def route_end(step_id: str, route: int) -> str:
+    """The event a case passes when a step's route ends it (issue 495): nobody chose that, so the
+    engine's history is what tells which route did, and so why."""
+    return f"{step_id}__ends_{route}"
+
+
 def over_flag(block: str, lane: int) -> str:
     """The variable a lane sets as it ends, for a step beside it that waits for one of its steps
     (issue 548), on the stage's own instance."""
@@ -438,6 +477,16 @@ ROOT_TURN = _turn(f"{ROOT}.", "execution.getRootProcessInstanceId(), ")
 """`_turn` from a stage's process."""
 
 
+def give(name: str) -> str:
+    """A stage's process gives the case its value of a variable."""
+    root = "execution.getRootProcessInstanceId()"
+    return f"${{{ROOT}.setVariable({root}, '{name}', execution.getVariable('{name}'))}}"
+
+
+SIDES_DONE = "zm_sides_done"
+"""Where a case whose stages are over waits for its `move_to_case` side steps (issue 507)."""
+
+
 def withdraw_message(process_key: str) -> str:
     """The message that withdraws a case of the process (issue 220): one name per process key, as
     the engine wants a message start event's name unique and expression-free."""
@@ -448,6 +497,23 @@ def start_message(process_key: str, stage_key: str) -> str:
     """The message that starts a stage early (#394), before the stages in its `after` have
     ended: one name per process and stage; the API correlates it by the case code."""
     return f"zm_early__{process_key}__{stage_key}"
+
+
+def side_node(step_id: str) -> str:
+    """Issue 507: a side step's event subprocess in the case's main process."""
+    return f"zm_side__{step_id}"
+
+
+def side_open(step_id: str) -> str:
+    """In the main process: whether the side step is open."""
+    return f"execution.getVariable('{side_flag(step_id)}') == execution.getProcessInstanceId()"
+
+
+def side_flag(step_id: str) -> str:
+    """The main instance's variable with where a side step is: the instance's id while it is open
+    (a reopened case is a new instance that carries the old values, and nothing is open in it),
+    `done`, or `close` once its stage has ended and it closes with it."""
+    return f"zm_side_{step_id}"
 
 
 def event_message(event_key: str) -> str:
@@ -504,6 +570,12 @@ class _Compiler:
         self.milestones: dict[str, list[StepRef]] = {}
         """#409: the milestones other stages wait for among this stage's steps, by step id; those
         steps wait for too (issue 548)."""
+        self.undone: set[str] = set()
+        """Issue 525: the steps of this stage that a cleanup step undoes."""
+        self.finished: list[tuple[str, str]] = []
+        """Issue 525: what this stage's ends set, for the cleanup steps that need it finished."""
+        self.due: dict[str, str] = {}
+        """Issue 525: the condition a cleanup step opens on, by its id."""
         self.wakes: dict[str, list[str]] = {}
         """Issue 548: the processes of the stages whose steps wait for each of them, by step id."""
         self.lanes_read: set[tuple[str, int]] = set()
@@ -513,6 +585,8 @@ class _Compiler:
         self.cleans = False
         """Issue 247: the flow being compiled has a stage with cleanup, so its closes and its
         withdraw first undo the finished stages. Off otherwise: byte-identical output."""
+        self.main_proc: Proc | None = None
+        """The main process of the flow being compiled, which holds its side steps (issue 507)."""
         self.for_each_fields = {
             item.for_each
             for st in every
@@ -746,7 +820,7 @@ class _Compiler:
                 ]
             elif isinstance(p, RolePerformer) and role_group(p.role) not in starters:
                 starters.append(role_group(p.role))
-        p = Proc(key, flow.name, starters=starters or None)
+        p = self.main_proc = Proc(key, flow.name, starters=starters or None)
         self.cleans = any(isinstance(s, Stage) and s.cleanup for s in flow.stages)
         p.node(
             "start",
@@ -762,9 +836,24 @@ class _Compiler:
         )
         early = {r.opens.stage for r in flow.start_rules if isinstance(r.opens, OpensStage)}
         last = self.wire(p, key, flow.stages, early=early)
+        sides = [t for s in flow.stages for t in side_steps(s)]
+        if held := [t for t in sides if t.at_stage_end == "move_to_case"]:
+            over = " && ".join(f"!({side_open(t.id)})" for t in held)
+            p.node(
+                SIDES_DONE, "until", "Side steps done", condition=f"${{{over}}}",
+                listeners=[("start", _turn())],
+            )  # fmt: skip
+            p.flow(last, SIDES_DONE)
+            last = SIDES_DONE
+        if sides and self.escalates(flow):  # its message goes to the process the step is in
+            self.escalation(p)
         p.flow(
             last,
-            End("Completed", sets=[("stage", "Completed"), ("case_status", "completed")]),
+            End(
+                "Completed",
+                terminate=bool(sides),  # issue 507: a side step nobody did ends with the case
+                sets=[("stage", "Completed"), ("case_status", "completed")],
+            ),
             hint="completed",
         )
         if flow.controls is not None and flow.controls.withdraw is not None:
@@ -847,8 +936,9 @@ class _Compiler:
 
         roots = [k for k in preds if not preds[k]]
         sinks = [k for k in preds if not succs[k]]
+        undoable = [s for s in stages if isinstance(s, Stage) and _marks(s)]
         first = "start"
-        if len(roots) > 1:
+        if len(roots) + len(undoable) > 1:
             first = p.node("split_start", "par")
             p.flow("start", first)
         for k in roots:
@@ -883,6 +973,12 @@ class _Compiler:
             else:
                 p.flow(later, go)
             p.flow(go, inn(k))
+        for s in undoable:  # issue 525
+            # The engine registers a cleanup with the case as the activity it hangs on ends, which
+            # a stage the close cuts short never does. It hangs on this one instead, done at the
+            # start: a branch of its own that leads nowhere, so the API can add it to a case.
+            p.flow(first, p.node(f"{UNDOABLE}{s.key}", "pass", f"{s.name} can be undone"))
+            self.cleanup_handler(p, key, s, f"{UNDOABLE}{s.key}")
         for s in stages:
             k = s.key
             if len(preds[k]) > 1:
@@ -934,14 +1030,22 @@ class _Compiler:
                         ("start", set_var(f"m_{k}", "in progress")),
                         ("end", set_var(f"m_{k}", "done")),
                         *turn,
+                        *[
+                            (
+                                "end",
+                                f"${{{side_open(t.id)} ? {_set(side_flag(t.id), 'close')} : null}}",
+                            )
+                            for t in side_steps(s)
+                            if t.at_stage_end == "close"
+                        ],
                     ],
                 )
                 for how in self.endings(s):
                     code = how.upper()
                     p.node(f"{how}_{k}", "boundary", how.title(), host=f"call_{k}", error=code)
                     self.close(p, f"{how}_{k}", s, how, rethrow=in_sub)
-                if s.cleanup:
-                    self.cleanup_handler(p, key, s)
+                if s.cleanup and not _marks(s):
+                    self.cleanup_handler(p, key, s, f"call_{k}")
             if k in unruled:
                 assert isinstance(s, Stage) and s.run_if is not None
                 c = self.cond(s.run_if)
@@ -1011,7 +1115,7 @@ class _Compiler:
         """How a step of `stage` can end the case. A catch for a reject only where one can
         happen, so a draft that rejects no case compiles as before issue 552."""
         rejects = any(
-            any(o.to == "@reject" for o in t.outcomes)
+            any(x.to == "@reject" for x in [*t.outcomes, *t.route])
             or (t.approval and t.approval.allow_reject and t.approval.on_reject == "reject_case")
             or any(b.do == "reject_case" for _, b in breaches(t))  # issue 516
             or (t.after and isinstance(t.if_not_met, NotMetReject))  # issue 548
@@ -1045,10 +1149,11 @@ class _Compiler:
         p.flow(f"{sub}-cleanup", replace(self.closed(stage, how), terminate=False), hint=sub)
         p.scope = outer
 
-    def cleanup_handler(self, p: Proc, key: str, stage: Stage) -> None:
-        """Issue 247: the stage's call activity gets a compensation boundary, whose handler calls
-        the stage's cleanup process. The engine starts a compensation handler in the closing
-        step's transaction, ignoring asyncBefore: the cleanup process's start is async instead."""
+    def cleanup_handler(self, p: Proc, key: str, stage: Stage, host: str) -> None:
+        """Issue 247: `host`, the stage's call activity, gets a compensation boundary, whose
+        handler calls the stage's cleanup process. The engine starts a compensation handler in the
+        closing step's transaction, ignoring asyncBefore: the cleanup process's start is async
+        instead."""
         k = stage.key
         handler = p.node(
             f"cleanup-{k}",
@@ -1057,21 +1162,36 @@ class _Compiler:
             called=cleanup_process_key(key, k),
             for_compensation=True,
         )
-        p.node(f"undo-{k}", "boundary", "Clean up", host=f"call_{k}", handler=handler)
+        p.node(f"undo-{k}", "boundary", "Clean up", host=host, handler=handler)
 
     def cleanup(self, flow: Flow, stage: Stage) -> Proc:
         """A stage's cleanup steps, in order, as a process of their own (issue 247)."""
         key = cleanup_process_key(process_key(self.slug, flow.key), stage.key)
         p = Proc(key, f"Clean up {stage.name}", startable=False)
         self.stage_key, self.milestones, self.wakes, self.lanes_read = stage.key, {}, {}, set()
-        self.here = None
+        self.here, self.undone = None, set()
+        marks = _marks(stage)
+        self.due = {c.id: _is(m, "true") for c, m in zip(stage.cleanup, marks, strict=False)}
         ways = {t.id: self.entry(t) for t in stage.cleanup}
+        # issue 525: it takes the marks from the case as it starts, and gives none back
+        root = "execution.getRootProcessInstanceId()"
+        take = [
+            ("start", f"${{{x}}}")
+            for m in dict.fromkeys(marks)
+            for x in (
+                f"execution.setVariable('{m}', {ROOT}.getVariable({root}, '{m}'))",
+                f"{ROOT}.removeVariable({root}, '{m}')",
+            )
+        ]
+        p.drops = sorted({m for s in flow.stages if isinstance(s, Stage) for m in _marks(s)})
         # a job of its own (issue 261): a failing start is retried, then an incident, never a
         # rollback of the reject or withdraw that closed the case
-        p.node("start", "start", "Start", async_before=True)
+        more = {"listeners": take} if take else {}
+        p.node("start", "start", "Start", async_before=True, **more)
         p.flow("start", self.entry(stage.cleanup[0]))
         p.node("done", "end", "Done")
         self.seq(p, stage.cleanup, "done", self.rule_fields(flow), ways)
+        self.due = {}
         return p
 
     @staticmethod
@@ -1135,12 +1255,16 @@ class _Compiler:
         ways = {t.id: self.entry(t) for t in _tasks(stage)}
         p.node("start", "start", "Start")
         p.flow("start", self.entry(stage.tasks[0]))
+        self.undone = {c.undoes for c in stage.cleanup if c.undoes}
+        self.finished = [(m, "true") for m in _marks(stage) if m == f"zm_did__{stage.key}"][:1]
         done = [("start", set_var(f"{stage.key}_result", "completed"))] if self.results else []
+        done += [("start", set_var(*x)) for x in self.finished]
         p.node("done", "end", "Done", **({"listeners": done} if done else {}))
         self.seq(p, stage.tasks, "done", rule_fields, ways)
-        for step in self.milestones:
+        for step in dict.fromkeys([*self.milestones, *sorted(self.undone)]):
             waiters = self.wakes.get(step)
-            if waiters == [p.pid] and step not in outside:  # issue 548: only steps of this stage
+            # issue 548: only steps of this stage; a cleanup (issue 525) may run before it ends
+            if waiters == [p.pid] and step not in outside | self.undone:
                 continue
             if f"{step}__ms" in p.nodes:
                 p.nodes[f"{step}__ms"]["listeners"][:0] = self.handover(stage, step)
@@ -1271,10 +1395,7 @@ class _Compiler:
             self.task(p, step, end, rule_fields, ways)
         p.scope = outer
 
-    @staticmethod
-    def entry(
-        item: StageItem,
-    ) -> str:
+    def entry(self, item: StageItem) -> str:
         """Where the flow enters a step or block (#215)."""
         if isinstance(item, Parallel | Decision | ForEachBlock):
             return item.key
@@ -1282,7 +1403,7 @@ class _Compiler:
             return item.id
         if item.after:
             return step_gate(item.id)
-        return f"{item.id}_skip" if item.skip_if is not None else item.id
+        return f"{item.id}_skip" if item.skip_if is not None or item.id in self.due else item.id
 
     def step_wait(self, p: Proc, t: Task, nxt: str) -> None:
         """Issue 548: the gate in front of a step with a trigger of its own, in its stage's
@@ -1578,6 +1699,9 @@ class _Compiler:
         rule_fields: list[str],
         ways: Mapping[str, str],
     ) -> None:
+        if not t.holds_stage:
+            self.side_step(p, t, nxt, rule_fields)
+            return
         tid = t.id
         approval_ids = self.approval_ids(t)
         done = self.milestone(p, t, nxt)
@@ -1603,8 +1727,9 @@ class _Compiler:
 
         if t.after:
             self.step_wait(p, t, nxt)
-        if t.skip_if is not None:
-            c = self.cond(t.skip_if)
+        if t.skip_if is not None or tid in self.due:
+            why = [f"!({self.due[tid]})"] if tid in self.due else []
+            c = " || ".join([*why, *([self.cond(t.skip_if)] if t.skip_if is not None else [])])
             p.node(tid + "_skip", "xor", "Skip?")
             p.flow(tid + "_skip", tid, f"${{!({c})}}")
             p.flow(tid + "_skip", nxt, f"${{{c}}}", "Skip")
@@ -1695,11 +1820,57 @@ class _Compiler:
         if approval_ids:
             self.approvals(p, t, approval_ids, done)
 
+    def side_step(self, p: Proc, t: Task, nxt: str, rule_fields: list[str]) -> None:
+        """Issue 507: a step its stage doesn't wait for. The stage's process ends with everything in
+        it, so the step runs in the case's main process, in a non-interrupting event subprocess.
+        In its place the stage has an event that hands over what it holds and raises the step's
+        flag, which opens it, and goes on. Not while it is open: a stage that runs again (a repair,
+        a send-back) doesn't open it twice."""
+        assert self.here is not None and self.main_proc is not None
+        flag, main = side_flag(t.id), self.main_proc
+        root = "execution.getRootProcessInstanceId()"
+        open_ = f"{ROOT}.setVariable({root}, '{flag}', {root})"
+        is_open = f"{ROOT}.getVariable({root}, '{flag}') == {root}"
+        p.node(
+            t.id,
+            "throw",
+            f"{t.name} opens",
+            listeners=[
+                *self.handover(self.here, t.id),
+                ("start", f"${{{is_open} ? null : {open_}}}"),
+            ],
+        )
+        p.flow(t.id, nxt)
+        if t.skip_if is not None:
+            c = self.cond(t.skip_if)
+            p.node(f"{t.id}_skip", "xor", "Skip?")
+            p.flow(f"{t.id}_skip", t.id, f"${{!({c})}}")
+            p.flow(f"{t.id}_skip", nxt, f"${{{c}}}", "Skip")
+        sid = main.node(side_node(t.id), "watch", t.name)
+        outer, main.scope = main.scope, sid
+        start = main.node(
+            f"{sid}-start", "start", "Opened", variable=flag, condition=f"${{{side_open(t.id)}}}"
+        )
+        done = [("start", set_var(flag, "done")), ("start", _turn())]
+        end = main.node(f"{sid}-done", "end", "Done", listeners=done)
+        main.flow(start, t.id)
+        own = t.model_copy(update={"holds_stage": True, "skip_if": None})
+        self.task(main, own, end, rule_fields, {t.id: t.id})
+        if t.at_stage_end == "close":
+            main.scope = main.node(f"{sid}-close", "watch", "Its stage ended")
+            start = main.node(
+                f"{sid}-closing", "start", "Its stage ended", variable=flag,
+                condition=f"${{{_is(flag, 'close')}}}", interrupting=True,
+            )  # fmt: skip
+            main.flow(start, End("Closed with its stage"), hint=f"{sid}-closed")
+        main.scope = outer
+
     def handover(self, stage: Stage, step: str) -> list[tuple[str, str]]:
         """Issue 483: a stage gives the case its variables only when it ends. A step another stage
         waits for gives it those its stage's steps set up to then, before the mark that opens the
-        waiting stage's gate, so that stage's rules and assignees read them. Not what a for-each
-        fills: each item has its own."""
+        waiting stage's gate, so that stage's rules and assignees read them. So does one a cleanup
+        step undoes (issue 525): the case may close with the stage open. Not what a for-each fills:
+        each item has its own."""
         items = list(stage_items(stage.tasks, "", Place(("",))))
         each = {
             x.id
@@ -1708,22 +1879,21 @@ class _Compiler:
             for x, _, _ in stage_items(b.steps, "", Place(()))
             if not isinstance(x, Parallel | Decision | ForEachBlock)
         }
-        at, place = next((p, w) for x, p, w in items if isinstance(x, Task) and x.id == step)
+        # a watch's side step (issue 507) isn't among them: all of the stage's may have come before
+        found = next(((p, w) for x, p, w in items if isinstance(x, Task) and x.id == step), None)
         names: list[str] = []
         for x, path, there in items:
             if isinstance(x, Parallel | Decision | ForEachBlock) or x.id in each:
                 continue
-            if x.id == step or comes_after(at, place, path, there):
+            if isinstance(x, Task) and not x.holds_stage:
+                continue
+            if found is None or x.id == step or comes_after(*found, path, there):
                 names += self.routing.get(x.id, [])
                 if isinstance(x, RuleStep):
                     names += self.outputs(x)
                 elif isinstance(x, WaitStep):
                     names += self.event_values(x.wait.event)
-        root = "execution.getRootProcessInstanceId()"
-        return [
-            ("start", f"${{{ROOT}.setVariable({root}, '{n}', execution.getVariable('{n}'))}}")
-            for n in dict.fromkeys(names)
-        ]
+        return [("start", give(n)) for n in dict.fromkeys(names)]
 
     def outputs(self, step: RuleStep) -> list[str]:
         """The variables a rule step sets."""
@@ -1736,13 +1906,14 @@ class _Compiler:
         return [s.field for s in sets if s.field in read]
 
     def milestone(self, p: Proc, t: Task, nxt: str) -> str:
-        """#409: a step another stage waits for goes on through a none throw event whose start
-        listener marks it on the case's main instance; that wakes the waiting stage's gate in
-        the same transaction. Only the step's normal way on passes it (after its approval chain
-        passed); a skip, a reject, an outcome sent elsewhere or a cancel (whose `end` listeners
-        fire too) doesn't. The mark is never unset. Returns where the step goes on to."""
-        refs = self.milestones.get(t.id)
-        if not refs:
+        """#409: a step another stage waits for (or a cleanup step undoes, issue 525) goes on
+        through a none throw event whose start listener marks it on the case's main instance; that
+        wakes the waiting stage's gate in the same transaction. Only the step's normal way on
+        passes it (after its approval chain passed); a skip, a reject, an outcome sent elsewhere or
+        a cancel (whose `end` listeners fire too) doesn't. A milestone's mark is never unset.
+        Returns where the step goes on to."""
+        refs = self.milestones.get(t.id, [])
+        if not refs and t.id not in self.undone:
             return nxt
         root = "execution.getRootProcessInstanceId()"
         listeners = []
@@ -1765,9 +1936,13 @@ class _Compiler:
                 if outcome is not None:
                     step = f"{t.id}_outcome == '{outcome}' ? ({step}) : null"
                 listeners.append(("start", f"${{{step}}}"))
-        listeners.append(("start", ROOT_TURN))
+        if refs:
+            listeners.append(("start", ROOT_TURN))
         for w in self.wakes.get(t.id, []):  # issue 548: the steps that wait, here or elsewhere
             listeners.append(("start", set_var(WAKE, "true") if w == p.pid else wake(w)))
+        if t.id in self.undone:  # issue 525
+            [mark] = undo_marks("", [t.id])
+            listeners.append(("start", f"${{{ROOT}.setVariable({root}, '{mark}', 'true')}}"))
         ms = p.node(f"{t.id}__ms", "throw", f"{t.name} done", listeners=listeners)
         p.flow(ms, nxt)
         return ms
@@ -1778,13 +1953,20 @@ class _Compiler:
         tid, outs, routes = t.id, t.outcomes, t.route
         p.node(tid + "_gw", "xor")
         p.flow(tid, tid + "_gw")
+
+        def way(i: int, to: str) -> str | End:
+            if to not in ENDINGS:
+                return target(to)
+            p.flow(p.node(route_end(tid, i), "throw", routes[i].label), target(to))
+            return route_end(tid, i)
+
         for o in outs:
             # issue 496: the button's routes first, in order; the engine takes the first way that
             # holds, so the button's own is what is left
             for i, r in enumerate(routes):
                 if r.outcome == o.id:
                     c = f"${{{tid}_outcome == '{o.id}' && ({self.cond(r.when)})}}"
-                    p.flow(tid + "_gw", target(r.to), c, r.label, hint=f"{tid}_r{i}")
+                    p.flow(tid + "_gw", way(i, r.to), c, r.label, hint=f"{tid}_r{i}")
             p.flow(
                 tid + "_gw",
                 target(o.to),
@@ -1795,7 +1977,7 @@ class _Compiler:
         if routes and not outs:
             conds = [self.cond(r.when) for r in routes]
             for i, (r, c) in enumerate(zip(routes, conds, strict=True)):
-                p.flow(tid + "_gw", target(r.to), f"${{{c}}}", r.label, hint=f"{tid}_r{i}")
+                p.flow(tid + "_gw", way(i, r.to), f"${{{c}}}", r.label, hint=f"{tid}_r{i}")
             p.flow(tid + "_gw", after, name="Otherwise", default=True)
 
     @staticmethod
@@ -1894,7 +2076,8 @@ class _Compiler:
         if isinstance(on_reject, RejectTo):
             return on_reject.to
         if on_reject == "end_stage":
-            return End("Rejected", terminate=True, sets=[(f"{self.stage_key}_result", "rejected")])
+            result = (f"{self.stage_key}_result", "rejected")
+            return End("Rejected", terminate=True, sets=[result, *self.finished])
         return REJECTED if on_reject == "reject_case" else CLOSED
 
     def approvals(self, p: Proc, t: Task, ids: list[str], nxt: str) -> None:
@@ -2119,9 +2302,14 @@ def _waiting(entry: Stage | SubflowUse) -> list[Task]:
     return [t for t in _tasks(entry) if t.after] if isinstance(entry, Stage) else []
 
 
+def side_steps(entry: Stage | SubflowUse) -> list[Task]:
+    """The steps a stage doesn't wait for (issue 507)."""
+    return [t for t in _tasks(entry) if not t.holds_stage] if isinstance(entry, Stage) else []
+
+
 def _gates(stages: Iterable[Stage | SubflowUse]) -> bool:
     """Whether anything in a flow waits at a gate, so its case counts `GATE_TURN`."""
-    return any(gated(s) or _waiting(s) for s in stages)
+    return any(gated(s) or _waiting(s) or side_steps(s) for s in stages)
 
 
 def concurrent(
@@ -2222,6 +2410,21 @@ def _drop_stale(
         for s in f.stages:
             if isinstance(s, Stage):
                 take_over(f, s)
+        # issue 507: a side step fills the case itself while any stage may run, so no stage gives
+        # back its copy of that; what a stage's own steps fill of it goes to the case at once
+        sides = [t for s in f.stages for t in side_steps(s)]
+        if sides:
+            fills = {n for t in sides for i in (t.id, *c.approval_ids(t)) for n in c.routing[i]}
+            flags = {side_flag(t.id) for t in sides} | {GATE_TURN}
+            for s in f.stages:
+                own_proc = (
+                    staged[(f.key, s.key)]
+                    if isinstance(s, Stage)
+                    else procs[subflow_process_key(slug, s.use)]
+                )
+                own_proc.drops = sorted({*own_proc.drops, *flags, *fills})
+                for unit, stage in _stages_in(wf, f.key, s):
+                    _share(c, staged[(unit, stage.key)], stage, fills)
 
     def marks(k: str) -> set[str]:
         return {f"m_{k}", f"{k}_result"}
@@ -2251,6 +2454,59 @@ def _drop_stale(
                 proc = procs.get(subflow_process_key(slug, use.use))
                 if proc is not None:
                     proc.drops = sorted(set(proc.drops) | (stale - names(unit, k)))
+
+
+def _stages_in(wf: WorkflowV1, unit: str, entry: Stage | SubflowUse) -> Iterator[tuple[str, Stage]]:
+    """The stage, or every one a sub-flow's use runs, each with the unit it is in."""
+    if isinstance(entry, Stage):
+        yield unit, entry
+        return
+    for s in wf.subflows[entry.use].stages:
+        yield from _stages_in(wf, f"sub:{entry.use}", s)
+
+
+def _share(c: "_Compiler", proc: Proc, stage: Stage, fills: set[str]) -> None:
+    """Issue 507: a stage's step that fills what a side step fills too. The last to be done wins:
+    it takes the case's value as it opens, and gives the case its own as it is done if that changed
+    meanwhile (a submit may leave the field out, or as it was), so `handover` has none left to give.
+    shortcut: a for-each's items share what they took, as they share the field itself."""
+    root = "execution.getRootProcessInstanceId()"
+    events = {
+        x.id: c.event_values(x.wait.event)
+        for x, _, _ in stage_items(stage.tasks, "", Place(()))
+        if isinstance(x, WaitStep)
+    }
+    given = {("start", give(n)) for n in fills}
+    for nid, node in proc.nodes.items():
+        if "listeners" in node:
+            node["listeners"] = [x for x in node["listeners"] if x not in given]
+        shared = sorted(fills & {*c.routing.get(nid, []), *events.get(nid, [])})
+        if not shared or node["kind"] == "throw":  # a side step's own event only opens it
+            continue
+        gives: list[str] = []
+        for n in shared:
+            case, mine = f"{ROOT}.getVariable({root}, '{n}')", f"execution.getVariable('{n}')"
+            was = was_flag(f"{nid}__{n}")
+            node.setdefault("listeners", []).extend(
+                [
+                    # not one it has already, which would open a watch's step again
+                    (
+                        "start",
+                        f"${{{case} != {mine} ? execution.setVariable('{n}', {case}) : null}}",
+                    ),
+                    ("start", f"${{execution.setVariable('{was}', {mine})}}"),
+                ]
+            )
+            changed = f"{mine} != execution.getVariable('{was}')"
+            gives.append(f"${{{changed} ? {give(n)[2:-1]} : null}}")
+            proc.drops = sorted({*proc.drops, was})
+        if node["kind"] == "task":  # not an `end` listener: that is told of a cancel too
+            node.setdefault("task_listeners", []).extend(("complete", x) for x in gives)
+            continue
+        done = f"{nid}__event" if node["kind"] == "evgw" else nid
+        for flow in proc.flows:
+            if flow["src"] == done:
+                flow["listeners"] = [*flow["listeners"], *(("take", x) for x in gives)]
 
 
 def _unit_stages(wf: WorkflowV1, unit: str) -> Sequence[Stage | SubflowUse]:
@@ -2288,7 +2544,9 @@ def compile(wf: WorkflowV1, client_slug: str, *, rules: bool = True) -> Release:
         before = set(c.routing)
         proc = c.stage(unit, stage)
         at = (unit.key if isinstance(unit, Flow) else f"sub:{unit}", stage.key)
-        owns[at], staged[at] = set(c.routing) - before, proc
+        # these fill the case, not the stage
+        sides = {i for t in side_steps(stage) for i in (t.id, *c.approval_ids(t))}
+        owns[at], staged[at] = set(c.routing) - before - sides, proc
         return proc
 
     for flow in wf.flows:

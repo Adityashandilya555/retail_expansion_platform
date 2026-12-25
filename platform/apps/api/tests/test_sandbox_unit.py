@@ -196,6 +196,9 @@ def test_explain_reads_run_if_and_on_reject() -> None:
     assert "BD L1 (2 of 3, each a different person)" in sandbox.explain(wf, "f")
     approval["chain"] = [{"approver": who, "mode": "at_least", "of": 3}]
     assert "(? of 3, each a different person) (its count is missing)" in sandbox.explain(wf, "f")
+    flow["stages"][1]["tasks"][0] |= {"holds_stage": False, "at_stage_end": "move_to_case"}
+    beside = "doesn't hold the stage: the case completes only once it is done"  # issue 507
+    assert beside in sandbox.explain(wf, "f")
 
 
 def test_explain_reads_a_stages_cleanup() -> None:
@@ -211,6 +214,8 @@ def test_explain_reads_a_stages_cleanup() -> None:
         "  If the case closes or is withdrawn after this stage, first clean up:\n"
         "    - Refund deposit: BD L1"
     ) in text
+    refund["undoes"] = "sign"  # issue 525
+    assert "      only once 'Sign' was done, even before the stage ends" in sandbox.explain(wf, "f")
 
 
 class FakeEngine:
@@ -702,6 +707,10 @@ def test_explain_names_the_steps_and_reads_the_documents_version() -> None:
     assert "  [Fine] otherwise goes to Sign off" in lines
     bare = {"id": "check", "name": "Check the site", "performer": who, "route": task["route"]}
     assert "  if Check the site chose ok: goes to Sign off" in sandbox._items(
+        [bare], fields, names, "", steps, 4
+    )
+    bare["route"] = [bare["route"][0] | {"to": "@reject"}]  # issue 495
+    assert "  if Check the site chose ok: rejects the case" in sandbox._items(
         [bare], fields, names, "", steps, 4
     )
     assert lines[-1].endswith("; not by whoever submitted it")

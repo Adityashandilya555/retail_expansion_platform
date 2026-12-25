@@ -6,10 +6,11 @@ process. The API ends the main process instance itself, one of two ways:
 - **no clean-up to run** (no finished stage has any, or the person skipped it): `case_status` is
   set to `closed`, then the instance is deleted, which cancels its stages and tasks and keeps the
   history;
-- **clean-up to run**: one process instance modification cancels everything that runs and starts
-  the clean-up of each finished stage (its compensation handler, `cleanup-<stage>`), as a compiled
-  close does (#247). The case reads `closing` while those steps are open, and the engine ends the
-  instance with the last of them.
+- **clean-up to run**: one process instance modification cancels everything that runs and starts the
+  clean-up of each finished stage (its compensation handler, `cleanup-<stage>`), and of each whose
+  steps to undo were done, finished or not (issue 525), as a compiled close does (#247). The case
+  reads `closing` while those steps are open, and the engine ends the instance with the last of
+  them.
 
 `closed` alone, with no stage, is only ever written here (a reject writes `closed:<stage>`), which
 is how a retry after half of a close knows what is left to do. A repair can reopen the case.
@@ -39,7 +40,7 @@ from zm_api.context import ClientContext, OwnerCtx, owner_router
 from zm_api.drafts import OwnedClient
 from zm_api.errors import ApiError, Conflict, Forbidden, NotFound, UnprocessableContent
 from zm_api.operaton import Json, OperatonError, variables
-from zm_compiler.compile import child_done_message
+from zm_compiler.compile import child_done_message, cleanup_marks
 
 _log = logging.getLogger(__name__)
 
@@ -75,8 +76,9 @@ class ClosePreviewOut(BaseModel):
     tasks: list[str]
     """The open steps that go."""
     cleanup: list[str]
-    """The finished stages whose clean-up steps would run first; one that finished more than once
-    says how often (`BD (2 times)`), as its steps run for each."""
+    """The stages whose clean-up steps would run first: finished, or with a step done that one of
+    them undoes. One that finished more than once says how often (`BD (2 times)`), as its steps run
+    for each."""
     cleaning: bool
     """Clean-up steps run already: only skipping them ends the case now."""
     linked: int
@@ -194,7 +196,8 @@ async def _to_clean(
 ) -> list[dict[str, Any]]:
     """The finished stages of this run that have clean-up steps, in flow order: what a compiled
     close would undo. One that a repair ran again is there once for each time it finished, as the
-    engine's own compensation counts it: what each run did is undone."""
+    engine's own compensation counts it: what each run did is undone. One whose clean-up names the
+    steps it undoes (issue 525) is there once, when any of them was done."""
     stages = _with_cleanup(workflow, case.flow)
     if not stages:
         return []
@@ -203,7 +206,12 @@ async def _to_clean(
         for a in await ctx.operaton.history_activities(case.process_instance_id)
         if a.get("endTime") and not a.get("canceled")
     )
-    return [s for s in stages for _ in range(runs[f"call_{s['key']}"])]
+    marks = {s["key"]: cleanup_marks(s) for s in stages}
+    names = sorted({m for found in marks.values() for m in found})
+    held = await ctx.operaton.history_variables([case.process_instance_id], names)
+    done = {v.get("name") for v in held if v.get("value") == "true"}
+    times = {k: any(m in done for m in found) for k, found in marks.items() if found}
+    return [s for s in stages for _ in range(times.get(s["key"], runs[f"call_{s['key']}"]))]
 
 
 # --- close ---------------------------------------------------------------------------------------
@@ -290,7 +298,14 @@ async def end_case(
         if clean:
             if case.archived_at is not None:  # there is work on it again: back on people's lists
                 await _unarchive(conn, case, by, by_kind)
-            await _clean_up(ctx, case, [s["key"] for s in clean], tree)
+            keys = [s["key"] for s in clean]
+            # a step one of these undoes may be done meanwhile: each opens only what there is
+            keys += [
+                s["key"]
+                for s in _with_cleanup(workflow, case.flow)
+                if cleanup_marks(s) and s["key"] not in keys
+            ]
+            await _clean_up(ctx, case, keys, tree)
         elif skip_cleanup or not _with_cleanup(workflow, case.flow):
             await _stop(ctx, case, status)
         else:

@@ -138,6 +138,11 @@ class FieldOut(_Model):
     unit: str | None = None
     """A number or computed field's unit in that release ("1,200 sq ft", issue 339): a computed
     field has no property to carry it."""
+    can_correct: bool = False
+    """The user may correct this value: `POST /app/cases/{code}/fields/{field}/correct`."""
+    named_only: bool | None = None
+    """Set when the field is on no form and the user is no client admin: show it only in a block
+    whose `sections` names `_other`."""
 
 
 class SectionOut(_Model):
@@ -297,8 +302,6 @@ class CaseDetail(CaseRow):
     can_repair: bool = False
     """The user may repair the case: move it to a stage, skip one, reopen it. `POST
     /app/cases/{code}/repair`."""
-    can_correct: bool = False
-    """The user may correct a submitted value: `POST /app/cases/{code}/fields/{field}/correct`."""
     can_withdraw: bool = False
     """The user may withdraw the open case: `POST /app/cases/{code}/withdraw` (issue 220)."""
     withdraw_reason_required: bool = False
@@ -325,7 +328,10 @@ class CaseDetail(CaseRow):
     sections: list[SectionOut]
     """The start form of the newer of the active release and the case's own, as the user sees
     it, filled with the case's values; a removed field shows while the case has a value for it.
-    A value whose field that form no longer places comes last, in the section `_other`."""
+    Then what each step filled in, in a section `step.<task id>` (issue 476), a field on two forms
+    once. A value whose field none of them places comes last, in the section `_other`: one that is
+    on no form at all (a connector or an event wrote it) only for a client admin, or when the case
+    page has a `case_fields` block that names `_other`."""
     tasks: list[OpenTaskOut]
     open_steps: list[OpenStepOut] = []
     """Every open step of the case, oldest first, with who holds it and its deadline: for anyone
@@ -379,7 +385,7 @@ async def list_cases(
     mock cases of the draft (S3-42)."""
     if isinstance(uid, Preview):
         view = await preview.open_view(ctx, uid)
-        return [CaseRow(**_row(r)) for r in preview.list_cases(view, flow, status)]
+        return [CaseRow(**_row(r)) for r in preview.list_cases(view, flow, status, status_key)]
     found, truncated = await cases.list_cases(ctx, uid, flow, status, status_key)
     if truncated:
         response.headers["X-Truncated"] = "true"
@@ -401,7 +407,6 @@ async def get_case(code: str, ctx: ClientCtx, uid: Viewer) -> CaseDetail:
         started_automatically=(
             None if detail.started_automatically is None else detail.started_automatically.__dict__
         ),
-        can_correct=detail.can_correct,
         can_withdraw=detail.can_withdraw,
         withdraw_reason_required=detail.withdraw_reason_required,
         can_close=detail.can_close,
@@ -574,7 +579,8 @@ async def get_history(
     code: str, ctx: ClientCtx, uid: Viewer, field: str | None = None
 ) -> FieldHistoryOut:
     """Who changed `field`, from what and when; without `field`, every field the user can see,
-    merged by time. 404 out of the user's scope, 403 for a field hidden from them."""
+    merged by time. 404 out of the user's scope, 403 for a field hidden from them, or on no form
+    where the case page doesn't show it to them (`sections`)."""
     if isinstance(uid, Preview):
         return FieldHistoryOut(entries=[])
     found = await field_history.history(ctx, uid, code, field)

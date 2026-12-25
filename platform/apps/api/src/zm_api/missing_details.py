@@ -669,7 +669,10 @@ async def refuse_if_missing(
     if not rows or flow is None:
         return
     reads = {
-        s["key"]: corrections._rule_names([s.get("run_if"), s["tasks"]]) for s in flow["stages"]
+        s["key"]: corrections._rule_names(
+            [s.get("run_if"), s["tasks"]], workflow.get("rules") or {}
+        )
+        for s in flow["stages"]
     }
     every = set().union(*reads.values())
     if not any(_read_by(f, every) for r in rows for f in r.fields):

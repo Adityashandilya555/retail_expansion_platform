@@ -71,6 +71,7 @@ test("Num and formatNum: mono figures, Indian grouping, rupees, empty values", (
 test("S3-40: compact figures for cards (lakh and crore), with the full value in the title", () => {
   expect(formatNum(12345678, { currency: true, compact: true })).toBe("₹1.2Cr");
   expect(formatNum(1250000, { currency: true, compact: true })).toBe("₹12.5L");
+  expect(formatNum(600000, { currency: true, compact: true })).toBe("₹6L"); // "₹6.0L" by an older Intl's default
   expect(formatNum(30, { compact: true })).toBe("30");
   renderWithZm(<Num value={12345678} currency compact />);
   const el = screen.getByText("₹1.2Cr");
