@@ -21,10 +21,10 @@ const Archived = lazy(() => import("../../src/onDemand").then((m) => ({ default:
 /** `props` as manifest.json allows them (the renderer has already validated them). */
 type Props = { title_field?: string; fields?: string[] };
 
-type Action = "move" | "skip" | "reopen";
-const ACTIONS: Record<Action, string> = { move: "Move to stage", skip: "Skip stage", reopen: "Reopen" };
+type Action = "move" | "skip" | "step" | "reopen";
+const ACTIONS: Record<Action, string> = { move: "Move to stage", skip: "Skip stage", step: "Reopen a step", reopen: "Reopen" };
 
-/** repair a case (move it to a stage, skip a running stage, reopen a closed or rejected case) behind a confirmation
+/** repair a case (move it to a stage, skip a running stage, reopen one step (issue 550), reopen a closed or rejected case) behind a confirmation
  * that lists what will be cancelled and asks for a reason; offered when the API says `can_repair`. */
 function Repair({ c }: { c: CaseDetail }) {
   const api = useBlocksApi();
@@ -33,15 +33,28 @@ function Repair({ c }: { c: CaseDetail }) {
   const [stage, setStage] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [refused, setRefused] = useState<string | undefined>();
+  const steps = useQuery({
+    queryKey: ["app", "case", c.code, "repair", "steps"],
+    enabled: action === "step",
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await api.GET("/app/cases/{code}/repair/steps", { params: { path: { code: c.code } } });
+      if (!data) throw new Error(error?.detail ?? "Couldn't read this case's steps.");
+      return data;
+    },
+  });
+  // a step is sent with its stage; `stage` holds what was picked, a step's key or a stage's
+  const target = action === "step" ? { stage: steps.data?.find((s) => s.step === stage)?.stage ?? "", step: stage } : { stage: stage ?? "" };
+  const none = action === "step" && steps.data?.length === 0 ? "No step can be reopened on its own now. Move the case to a stage instead." : undefined;
   // skip needs a running stage; move and reopen take any
-  const stages = c.stages.filter((s) => action !== "skip" || s.state === "open").map((s) => ({ value: s.key, label: s.name }));
+  const stages = action === "step" ? (steps.data ?? []).map((s) => ({ value: s.step, label: `${s.name} (${s.stage_name})` })) : c.stages.filter((s) => action !== "skip" || s.state === "open").map((s) => ({ value: s.key, label: s.name }));
   const preview = useQuery({
     queryKey: ["app", "case", c.code, "repair", action, stage],
     enabled: action !== null && stage !== null,
     retry: false,
     queryFn: async () => {
       if (!action || !stage) throw new Error("nothing picked");
-      const { data, error } = await api.GET("/app/cases/{code}/repair/preview", { params: { path: { code: c.code }, query: { action, stage } } });
+      const { data, error } = await api.GET("/app/cases/{code}/repair/preview", { params: { path: { code: c.code }, query: { action, ...target } } });
       if (!data) throw new Error(error?.detail ?? "Couldn't check this repair.");
       return data;
     },
@@ -56,7 +69,7 @@ function Repair({ c }: { c: CaseDetail }) {
     setSending(true);
     setRefused(undefined);
     try {
-      const { data, error } = await api.POST("/app/cases/{code}/repair", { params: { path: { code: c.code } }, body: { action, stage, reason } });
+      const { data, error } = await api.POST("/app/cases/{code}/repair", { params: { path: { code: c.code } }, body: { action, ...target, reason } });
       if (!data) {
         const message = error?.detail ?? "Couldn't repair this case.";
         setRefused(message);
@@ -85,6 +98,7 @@ function Repair({ c }: { c: CaseDetail }) {
         <Menu.Dropdown>
           {c.status === "open" && <Menu.Item onClick={() => pick("move")}>{ACTIONS.move}</Menu.Item>}
           {c.status === "open" && <Menu.Item onClick={() => pick("skip")}>{ACTIONS.skip}</Menu.Item>}
+          {c.status === "open" && !c.on_hold && <Menu.Item onClick={() => pick("step")}>{ACTIONS.step}</Menu.Item>}
           {(c.status === "closed" || c.status === "rejected") && <Menu.Item onClick={() => pick("reopen")}>{ACTIONS.reopen}</Menu.Item>}
         </Menu.Dropdown>
       </Menu>
@@ -93,11 +107,12 @@ function Repair({ c }: { c: CaseDetail }) {
         onClose={close}
         title={action ? `${ACTIONS[action]}: ${c.code}` : "Repair"}
         stages={stages}
+        picks={action === "step" ? "Step" : "Stage"}
         stage={stage}
         onStage={setStage}
         preview={preview.data}
         previewLoading={preview.isFetching}
-        error={refused ?? (preview.isError ? preview.error.message : undefined)}
+        error={refused ?? none ?? (steps.isError ? steps.error.message : preview.isError ? preview.error.message : undefined)}
         busy={sending}
         onConfirm={(reason) => void send(reason)}
       />
@@ -368,7 +383,7 @@ export function CaseHeader({ props, ui, page }: BlockProps) {
             <Title order={1} size="h2">{title_field && named !== undefined && named !== null && named !== "" ? startFieldText(flow, title_field, named) : c.title}</Title>
             {rejected && (
               <Text size="sm">
-                {rejectedText(rejected)}
+                {rejectedText(rejected, c.stages)}
                 {rejected.by_name && ` (${rejected.by_name})`}
               </Text>
             )}

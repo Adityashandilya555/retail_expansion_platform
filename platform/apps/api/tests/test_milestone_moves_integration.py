@@ -33,15 +33,19 @@ AUTH = (
 LEGAL1 = {"department": "legal", "level": 1, "or_above": True}
 LEVELS = [{"n": 1, "name": "Exec"}, {"n": 2, "name": "Sup"}]
 ME = {"initiator": True}
+NO_LOI = {"reason": "No LOI"}
 
 
-def draft(milestone: bool, design: bool = True) -> dict[str, Any]:
+def draft(milestone: bool | str, design: bool = True, if_not_met: Any = None) -> dict[str, Any]:
     """BD, then Legal (Sign LOI: signed or hold, then Register) and Design beside it; Fit-out
     after Design and Legal (v1), or Design and Legal's Sign LOI signed (v2); without `design`,
-    after Legal's Sign LOI alone."""
-    legal: Any = (
-        {"stage": "legal", "step": "sign_loi", "outcome": "signed"} if milestone else "legal"
-    )
+    after Legal's Sign LOI alone. Legal's end starts it too, unless `if_not_met` says what a
+    failed trigger does (issue 546). `milestone`: another step to wait for."""
+    signed = {"stage": "legal", "step": "sign_loi", "outcome": "signed"}
+    needs = {} if if_not_met else {"needs": "ended"}
+    legal: Any = signed | needs if milestone else "legal"
+    if isinstance(milestone, str):
+        legal = {"stage": "legal", "step": milestone, "needs": "ended"}
     sign = {
         "id": "sign_loi",
         "name": "Sign LOI",
@@ -50,7 +54,7 @@ def draft(milestone: bool, design: bool = True) -> dict[str, Any]:
     }
     rows = [[{"field": "site_name"}]]
     return copy.deepcopy({
-        "schema_version": 8,
+        "schema_version": 9,
         "org": {"departments": [
             {"key": "bd", "name": "BD", "levels": LEVELS},
             {"key": "legal", "name": "Legal", "levels": LEVELS},
@@ -73,6 +77,7 @@ def draft(milestone: bool, design: bool = True) -> dict[str, Any]:
                  "tasks": [{"id": "design_task", "name": "Design", "performer": ME}]},
                 {"key": "fitout", "name": "Fit-out", "department": "legal",
                  "after": ["design", legal] if design else [legal],
+                 **({"if_not_met": if_not_met} if if_not_met else {}),
                  "tasks": [{"id": "build", "name": "Build", "performer": LEGAL1}]},
             ],
         }],
@@ -104,6 +109,13 @@ def lone(rest: httpx.Client) -> Iterator[SimpleNamespace]:
     yield from releases(rest, draft(False), draft(True, design=False))
 
 
+@pytest.fixture
+def strict(rest: httpx.Client) -> Iterator[SimpleNamespace]:
+    """v1's Fit-out waits for Legal's Register; v2's for the signed LOI, and v2 rejects the case
+    when Legal ends without it (issue 546)."""
+    yield from releases(rest, draft("register"), draft(True, if_not_met=NO_LOI))
+
+
 def releases(rest: httpx.Client, *drafts: dict[str, Any]) -> Iterator[SimpleNamespace]:
     slug = f"t{uuid.uuid4().hex[:6]}"
     made: list[str] = []
@@ -125,7 +137,7 @@ def releases(rest: httpx.Client, *drafts: dict[str, Any]) -> Iterator[SimpleName
                 process_keys=release.process_keys,
             )
         )
-    yield SimpleNamespace(rest=rest, old=rows[0], new=rows[1])
+    yield SimpleNamespace(rest=rest, old=rows[0], new=rows[-1])
     for d in made:
         rest.delete(f"/deployment/{d}", params={"cascade": "true"})
 
@@ -264,3 +276,50 @@ def test_a_case_whose_milestone_passed_before_the_move_starts_the_gated_stage_at
     assert open_gates(lone, key, main) == ["fitout"]
     found = eventually(lambda: open_keys(lone.rest, key), lambda k: "build" in k)
     assert found == ["build", "design_task", "register"]
+
+
+def test_a_case_moved_after_its_loi_was_signed_isnt_rejected_when_legal_has_ended(
+    strict: SimpleNamespace,
+) -> None:
+    """Issue 546: v1 didn't mark Sign LOI, so the move does; else Legal's end would read as a
+    failure."""
+    key, main = start(strict, ("sign_loi", {"sign_loi_outcome": "signed"}), ("register", {}))
+    eventually(lambda: open_keys(strict.rest, key), lambda k: k == ["design_task"])
+    move(strict, key)
+    assert open_gates(strict, key, main) == []  # it waits at the gate already
+    complete(strict.rest, key, "design_task")
+    assert eventually(lambda: open_keys(strict.rest, key), lambda k: k == ["build"]) == ["build"]
+
+
+def test_a_case_moved_after_its_loi_failed_does_what_the_new_release_says(
+    strict: SimpleNamespace,
+) -> None:
+    key, main = start(strict, ("sign_loi", {"sign_loi_outcome": "hold"}), ("register", {}))
+    eventually(lambda: open_keys(strict.rest, key), lambda k: k == ["design_task"])
+    move(strict, key)
+    assert open_gates(strict, key, main) == []  # it waits at the gate already
+    assert eventually(lambda: open_keys(strict.rest, key), lambda k: not k) == []
+    params = {"processInstanceId": main, "variableName": "case_status"}
+    [status] = strict.rest.get("/history/variable-instance", params=params).json()
+    assert status["value"] == "rejected:fitout"
+
+
+@pytest.mark.parametrize("if_not_met", [None, "wait"])
+def test_a_case_waiting_at_a_gate_follows_what_the_new_release_changed_in_it(
+    rest: httpx.Client, if_not_met: str | None
+) -> None:
+    """Issue 546: the step both releases wait for failed. v1 waits for its end (and Design), or
+    for someone; v2 rejects the case, without anything else happening to it."""
+    made = releases(rest, draft(True, if_not_met=if_not_met), draft(True, if_not_met=NO_LOI))
+    w = next(made)
+    try:
+        key, main = start(w, ("sign_loi", {"sign_loi_outcome": "hold"}), ("register", {}))
+        assert eventually(lambda: open_keys(rest, key), lambda k: k == ["design_task"])
+        move(w, key)
+        assert open_gates(w, key, main) == []  # it waits at the gate already
+        assert eventually(lambda: open_keys(rest, key), lambda k: not k) == []
+        params = {"processInstanceId": main, "variableName": "case_status"}
+        [status] = rest.get("/history/variable-instance", params=params).json()
+        assert status["value"] == "rejected:fitout"
+    finally:
+        next(made, None)

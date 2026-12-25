@@ -8,7 +8,7 @@ const LEVELS: Level[] = ["flows", "stages", "steps"];
 /** Every kind of step and block the schema has, in one flow, with a shared sub-flow. */
 const by = { department: "ops", level: 1 };
 const every = {
-  schema_version: 8,
+  schema_version: 9,
   org: { departments: [{ key: "ops", name: "Operations", levels: [{ n: 1, name: "Executive" }, { n: 2, name: "Head" }] }], roles: [{ key: "cfo", name: "CFO" }] },
   fields: { rent: { type: "currency", label: "Rent" }, deed: { type: "document", label: "Deed" }, items: { type: "line_items", label: "Items" }, ends: { type: "date", label: "Lease ends" } },
   forms: { start: { sections: [{ key: "a", title: "A", rows: [[{ field: "rent" }]] }] }, deal: { sections: [{ key: "a", title: "A", rows: [[{ field: "rent" }, { field: "deed" }]] }] } },
@@ -181,7 +181,7 @@ describe("period", () => {
 
 it("reads a milestone as its stage and names the step it waits for (issue 409)", () => {
   const doc = {
-    schema_version: 8,
+    schema_version: 9,
     org: { departments: [{ key: "ops", name: "Operations", levels: [{ n: 1, name: "Executive" }] }] },
     flows: [
       {
@@ -191,7 +191,7 @@ it("reads a milestone as its stage and names the step it waits for (issue 409)",
         start: { performers: [by], form: "" },
         stages: [
           { key: "legal", name: "Legal", department: "ops", tasks: [{ id: "sign", name: "Sign LOI", performer: by }, { id: "reg", name: "Register", performer: by }] },
-          { key: "fit", name: "Fit-out", department: "ops", after: [{ stage: "legal", step: "sign" }], tasks: [{ id: "build", name: "Build", performer: by }] },
+          { key: "fit", name: "Fit-out", department: "ops", after: [{ stage: "legal", step: "sign" }, { stage: "legal", step: "reg", needs: "success" }], if_not_met: { reason: "Not cleared" }, tasks: [{ id: "build", name: "Build", performer: by }] },
         ],
       },
     ],
@@ -202,6 +202,82 @@ it("reads a milestone as its stage and names the step it waits for (issue 409)",
   const [legal, fit] = flow.stages;
   if (!legal || !fit) throw new Error("no stages");
   expect(fit.after).toEqual(["legal"]);
-  expect(describeStage(wf, flow, fit).find(([k]) => k === "Starts after")?.[1]).toBe("Legal (Sign LOI)");
+  expect(describeStage(wf, flow, fit).find(([k]) => k === "Starts after")?.[1]).toBe("Legal (Sign LOI, Register)");
+  // issue 549: a line for each step waited for, apart from each other
+  const lines = layout(wf, "stages", new Set(), new Map()).links.filter((l) => l.to.endsWith("/fit"));
+  expect(lines.map((l) => [l.label, l.shift])).toEqual([["Sign LOI", -17], ["Register", 17]]);
+  // issue 546: what the stage does when a step it waits for can't succeed any more
+  expect(describeStage(wf, flow, fit).find(([k]) => k === "If that can't happen")?.[1]).toBe("The case is rejected: Not cleared");
   expect(describeStage(wf, flow, legal).find(([k]) => k === "Starts after")?.[1]).toBe("The start form");
+});
+
+it("issue 547: a stage says how many of its triggers are enough, and a change of that is a change", () => {
+  const stage = (key: string, name: string, after: unknown[] = []) => ({ key, name, department: "ops", after, tasks: [{ id: `${key}_do`, name: `Do ${name}`, performer: by }] });
+  const draft = (after: unknown[]) =>
+    read({
+      schema_version: 9,
+      org: { departments: [{ key: "ops", name: "Operations", levels: [{ n: 1, name: "Executive" }] }] },
+      flows: [{ key: "site", name: "Sites", case_label: "Site", start: { performers: [by], form: "" }, stages: [stage("legal", "Legal"), stage("design", "Design"), stage("tax", "Tax"), stage("fit", "Fit-out", after)] }],
+    });
+  const starts = (after: unknown[]) => {
+    const wf = draft(after);
+    const flow = wf.flows[0];
+    const fit = flow?.stages[3];
+    if (!flow || !fit) throw new Error("no stage");
+    return [fit.after, describeStage(wf, flow, fit).find(([k]) => k === "Starts after")?.[1]];
+  };
+  expect(starts(["legal", { any: ["tax", "design"] }])).toEqual([["legal", "tax", "design"], "Legal, any of (Tax, Design)"]);
+  expect(starts([{ any: [{ stage: "legal", step: "legal_do" }, "tax", "design"], at_least: 2 }])[1]).toBe("at least 2 of (Legal (Do Legal), Tax, Design)");
+  const marks = diff(draft(["legal", "design"]), draft([{ any: ["legal", "design"] }]));
+  expect(marks.get("site/fit")).toBe("changed");
+});
+
+it("issue 548: a step says what it waits for itself, and a change of that is a change", () => {
+  const draft = (more: object) =>
+    read({
+      schema_version: 9,
+      org: { departments: [{ key: "ops", name: "Operations", levels: [{ n: 1, name: "Executive" }] }] },
+      flows: [
+        {
+          key: "site",
+          name: "Sites",
+          case_label: "Site",
+          start: { performers: [by], form: "" },
+          stages: [
+            { key: "legal", name: "Legal", department: "ops", tasks: [{ id: "loi", name: "Sign LOI", performer: by }] },
+            { key: "fit", name: "Fit-out", department: "ops", tasks: [{ key: "all", lanes: [[{ id: "draw", name: "Draw", performer: by }], [{ id: "build", name: "Build", performer: by, ...more }]] }] },
+          ],
+        },
+      ],
+    });
+  const said = (more: object) => {
+    const wf = draft(more);
+    const flow = wf.flows[0];
+    const build = flow && steps(flow.stages[1]?.tasks ?? []).find((t) => t.id === "build");
+    if (!flow || !build) throw new Error("no step");
+    return describeStep(wf, flow, build).slice(0, 2);
+  };
+  const after = [{ stage: "legal", step: "loi" }, { any: [{ stage: "fit", step: "draw" }, "legal"] }];
+  expect(said({ after, if_not_met: "skip" })).toEqual([
+    ["Starts after", "Legal (Sign LOI), any of (Fit-out (Draw), Legal)"],
+    ["If that can't happen", "It is skipped"],
+  ]);
+  expect(said({})[0]?.[0]).toBe("Done by");
+  expect(diff(draft({}), draft({ after })).get("site/fit/build")).toBe("changed");
+});
+
+it("issue 547: a sub-flow among several triggers is one choice, however many stages it ends with", () => {
+  const stage = (key: string, name: string, after: unknown[] = []) => ({ key, name, department: "ops", after, tasks: [] });
+  const wf = read({
+    schema_version: 9,
+    org: { departments: [{ key: "ops", name: "Operations", levels: [{ n: 1, name: "Executive" }] }] },
+    subflows: { kyc: { name: "KYC", stages: [stage("x", "Identity"), stage("y", "Address")] } },
+    flows: [{ key: "site", name: "Sites", case_label: "Site", start: { performers: [by], form: "" }, stages: [stage("a", "Legal"), { key: "vendor", use: "kyc" }, stage("fit", "Fit-out", [{ any: ["vendor", "a"] }])] }],
+  });
+  const flow = wf.flows[0];
+  const fit = flow?.stages.at(-1);
+  if (!flow || !fit) throw new Error("no stage");
+  expect(fit.after).toEqual(["x", "y", "a"]);
+  expect(describeStage(wf, flow, fit).find(([k]) => k === "Starts after")?.[1]).toBe("any of (Identity and Address, Legal)");
+  expect(layout(wf, "stages", new Set(), new Map()).links.map((l) => l.label).filter((l) => l?.includes("any of"))).toEqual(["any of 2", "any of 2", "any of 2"]);
 });

@@ -15,14 +15,16 @@ does today, so a yes changes nothing."""
 
 import hashlib
 import re
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from zm_schema.models import (
+    AnyTrigger,
     Approval,
     Flow,
     IntegrationStep,
+    NotMetReject,
     RejectTo,
     RuleStep,
     Stage,
@@ -32,8 +34,11 @@ from zm_schema.models import (
     TimeoutTo,
     WaitStep,
     WorkflowV1,
+    after_key,
+    after_triggers,
 )
 from zm_schema.reach import CLOSE, END, Guard, Node, _Graph, _Sets, _walk
+from zm_schema.semantics import breaches
 from zm_schema.subflows import flat_stage_models
 
 Doc = Mapping[str, Any]
@@ -170,7 +175,10 @@ QUESTIONS: tuple[Question, ...] = (
     Question(
         "deadlines_late",
         "deadlines",
-        "When a step is late, who is reminded, who takes over and after how long?",
+        "When a step is late, who is reminded, who takes over and after how long? Does an approver"
+        " of a chain have a time of their own? Where the level above takes over: who does when the"
+        " step is with a department's highest level already (a role, a level, or the manager of"
+        " whoever has it)?",
         "Only the person who has it sees it is late.",
     ),
     Question(
@@ -352,6 +360,8 @@ class _Way:
     every: bool
     maybe: bool = False
     """A `mode: all` branch: only when its rule holds."""
+    least: int = 0
+    """Issue 547: this many of `parts` are enough; 0: as `every` says."""
 
     def steps(self) -> Iterator[_Before]:
         for part in self.parts:
@@ -405,15 +415,22 @@ class _Around:
 
     def _opens(self, stage: Stage) -> _Way | None:
         """What starts a stage; None when it starts with the case."""
+        parts = self._triggers(stage.after)
+        return _Way(tuple(parts), every=True) if parts else None
+
+    def _triggers(self, after: Iterable[Any]) -> list[_Before | _Way | None]:
         parts: list[_Before | _Way | None] = []
-        for entry in stage.after:
-            if isinstance(entry, StepRef):
+        for entry in after:
+            if isinstance(entry, AnyTrigger):
+                some = self._triggers(entry.any)
+                parts.append(_Way(tuple(some), every=False, least=entry.at_least))
+            elif isinstance(entry, StepRef):
                 source = self.graphs[entry.stage].steps[entry.step]
                 label = next((o.label for o in _buttons(source) if o.id == entry.outcome), None)
                 parts.append(_Before(source, self.stages[entry.stage], alone=True, outcome=label))
-            elif (way := self._way(self.stages[entry], END, None, set())) is not None:
+            elif (way := self._way(self.stages[after_key(entry)], END, None, set())) is not None:
                 parts.append(way)
-        return _Way(tuple(parts), every=True) if parts else None
+        return parts
 
     def questions(self) -> Iterator[Question]:
         for stage in self.stages.values():
@@ -426,13 +443,20 @@ class _Around:
         # a button may lead back to it from a later step, which isn't what starts it
         order = [x.id for x in _walk(stage.tasks)]
         way = self._way(stage, ("in", step.id), set(order[: order.index(step.id)]), set())
+        own = self._triggers(step.after) if isinstance(step, Task) else []
+        if own:  # issue 548: once the case gets to it, for what it waits for itself
+            way = _Way((*([way] if way and any(way.steps()) else []), *own), every=True)
+        waits = {b.step.id for p in own for b in ([p] if isinstance(p, _Before) else p.steps())}
         found = list({b.step.id: b for b in way.steps()}.values()) if way else []
         ask = f"{name} ({self.departments.get(stage.department, stage.department)}):"
         if way and found:
             one = _any([f"'{b.step.name}'" for b in found])
             ask += f" what starts it, and what happens to {name} if {one} is skipped or rejected?"
             says = [f"It starts when {_when(way)}."]
-            says += [f"If '{b.step.name}' is {self._unmet(b, stage, name)}." for b in found]
+            for b in found:
+                mine = isinstance(step, Task) and b.step.id in waits
+                then = self._own_unmet(b, stage, step) if mine else self._unmet(b, stage, name)
+                says.append(f"If '{b.step.name}' is {then}.")
         else:
             ask += " what starts it?"
             says = ["It starts with the case."]
@@ -510,6 +534,44 @@ class _Around:
         normal = (CLOSE, onward) if task.approval is None else (CLOSE,)
         return [(f"'{label}'", node) for label, node in found if node not in normal]
 
+    def _own_unmet(self, b: _Before, stage: Stage, step: Task) -> str:
+        """`_unmet` for a trigger of the step's own (issue 548)."""
+        name = f"'{step.name}'"
+        match step.if_not_met:
+            case "skip":
+                fails = f"{name} is skipped"
+            case "wait" | None:
+                fails = f"{name} doesn't start by itself: someone has to start it"
+            case NotMetReject():
+                fails = f'the case is rejected ("{step.if_not_met.reason}")'
+            case _:
+                fails = f"{name} starts anyway"
+        entry = next(
+            (a for a in after_triggers(step.after)
+             if (a.step == b.step.id if isinstance(a, StepRef) else after_key(a) == b.stage.key)),
+            None,
+        )  # fmt: skip
+        if entry is not None and getattr(entry, "needs", "success") == "ended":
+            fails = f"{name} starts anyway"
+        late = fails if b.stage is stage else f"once '{b.stage.name}' ends {fails}"
+        if any(isinstance(a, AnyTrigger) for a in step.after):
+            late = f"the others can still start {name}, and once too few are left {fails}"
+        more = "".join(f"; {c} and {name} never starts" for c in _closing(b.step)
+                       if isinstance(b.step, Task))  # fmt: skip
+        if b.outcome:
+            more = f"; answered otherwise, {late}{more}"
+        approval = b.step.approval if isinstance(b.step, Task) else None
+        if approval is None or not approval.allow_reject:
+            return f"skipped, {late}{more}"
+        if approval.on_reject in ("reject_case", "close_case"):
+            ends = "is rejected" if approval.on_reject == "reject_case" else "closes"
+            said = f"the case {ends} and {name} never starts"
+        elif isinstance(approval.on_reject, RejectTo):
+            said = f"it goes back to be redone and {name} waits"
+        else:
+            said = f"the stage ends without {name}" if b.stage is stage else late
+        return f"skipped, {late}; if it is rejected, {said}{more}"
+
     def _unmet(self, b: _Before, stage: Stage, name: str) -> str:
         """What the draft does today when `b` doesn't go its normal way."""
         starts = f"{name} starts anyway"
@@ -517,21 +579,43 @@ class _Around:
             starts += f" once '{b.stage.name}' ends"
         if b.stage is not stage and stage.run_if is not None:
             starts += f", if the rule of '{stage.name}' holds"
+        # issue 546: what the waiting stage's `if_not_met` does, once the trigger can't be met
+        late = f"{name} waits until '{b.stage.name}' ends"
+        fails = starts
+        among, entry = next(
+            ((e, a) for e in stage.after for a in after_triggers([e])
+             if after_key(a) == b.stage.key and isinstance(a, StepRef) == b.alone
+             and (not isinstance(a, StepRef) or a.step == b.step.id)),
+            (None, None),
+        )  # fmt: skip
+        if b.stage is not stage and (isinstance(entry, str) or (entry and entry.needs != "ended")):
+            match stage.if_not_met:
+                case "skip":
+                    fails = f"'{stage.name}' is skipped"
+                case "wait" | None:
+                    fails = f"{name} doesn't start by itself: someone has to start it"
+                case NotMetReject():
+                    fails = f'the case is rejected ("{stage.if_not_met.reason}")'
+            if isinstance(among, AnyTrigger):  # issue 547
+                fails = f"the others can still start {name}, and once too few are left {fails}"
+            if fails != starts:
+                late = f"once '{b.stage.name}' ends {fails}"
+        if b.alone:  # a step skipped in a stage waited for as a whole is done with
+            starts = fails if fails == starts else late
         if not isinstance(b.step, Task):
             return f"skipped, {starts}; {self._by_itself(b.stage, b.step)[1]}"
         approval = b.step.approval
         more = "".join(f"; {c} and {name} never starts" for c in _closing(b.step))
         leaving = [] if b.outcome else self._leaving(b.stage, b.step)
         if b.alone and leaving:
-            more += f"; answered {_any([w for w, _ in leaving])}, {name} waits until"
-            more += f" '{b.stage.name}' ends"
+            more += f"; answered {_any([w for w, _ in leaving])}, {late}"
         elif b.stage is stage:
             for button, node in leaving:
                 lands = self._lands(stage, node)
                 if lands != f"goes to {name}":  # that starts it
                     more += f"; {button} {lands}" + (f" without {name}" if node == END else "")
         if b.outcome:
-            more = f"; answered otherwise, {name} waits until '{b.stage.name}' ends{more}"
+            more = f"; answered otherwise, {late}{more}"
         if approval is None or not approval.allow_reject:
             return f"skipped, {starts}{more or '; nobody can reject it'}"
         if approval.on_reject in ("reject_case", "close_case"):
@@ -542,7 +626,7 @@ class _Around:
         elif b.stage is stage:
             said = f"the stage ends without {name}"
         else:
-            said = starts
+            said = starts if b.alone else fails
         return f"skipped, {starts}; if it is rejected, {said}{more}"
 
 
@@ -566,8 +650,11 @@ def _when(way: _Way) -> str:
         else:
             one = _when(part)
             alone = len(way.parts) == 1 or (len(_leaves(part)) == 1 and not part.maybe)
-            words.append(one if alone or part.every == way.every else f"({one})")
+            plain = alone or (part.every == way.every and part.least < 2 and way.least < 2)
+            words.append(one if plain else f"({one})")
     said = (_all if way.every else _any)(words)
+    if way.least > 1:
+        said = f"at least {way.least} of these hold: {', '.join(words)}"
     return f"{said}, if the case needs it" if way.maybe else said
 
 
@@ -588,6 +675,7 @@ _LATE = {
     "approve": "counts as approved",
     "reject": "counts as rejected",
     "send_back": "goes back to be redone",
+    "end_stage": "ends its stage and the case goes on",
 }
 
 
@@ -604,13 +692,18 @@ def _fails(task: Task, leaving: Sequence[str]) -> str:
         else:
             said.append("Rejected, it ends its stage and the case goes on.")
     said += [f"{c[0].upper()}{c[1:]}." for c in _closing(task)]
+    late = task.sla.on_breach if task.sla else None
+    if late is not None and late.do in ("send_back", "end_stage"):
+        said.append(f"Not done in time, it {_LATE[late.do]}.")
     past = " without the approval" if approval is not None else ""
     said += [f"{b}{past}." for b in leaving]
     if not said:
         said.append("It can't fail: the case waits until it is done.")
-    late = approval.sla.on_breach if approval is not None and approval.sla else None
-    if late is not None and late.do in _LATE:
-        said.append(f"Not approved in time, it {_LATE[late.do]}.")
+    for where, late in breaches(task):
+        if where != "sla.on_breach" and late.do in _LATE:
+            own = re.search(r"chain\[(\d+)\]", where)  # issue 519: one approval's own deadline
+            which = f" by approval {int(own[1]) + 1}" if own else ""
+            said.append(f"Not approved in time{which}, it {_LATE[late.do]}.")
     return " ".join(said)
 
 
@@ -623,12 +716,14 @@ def _closing(task: Task) -> list[str]:
     deadlines. A route goes to a step."""
     does = {"@reject": "rejects the case", "@close": "closes the case"}
     ways = [f"'{o.label}' {does[o.to]}" for o in task.outcomes if o.to in does]
-    if task.sla and task.sla.on_breach:  # a task's can only close the case
-        ways.append("missing its deadline closes the case")
-    late = task.approval.sla.on_breach if task.approval and task.approval.sla else None
-    if late is not None and late.do == "close_case":
-        ways.append("an approval that comes too late closes the case")
-    return ways
+    ends = {"reject_case": "rejects the case", "close_case": "closes the case"}
+    for where, late in breaches(task):
+        by = {o.id: o.to for o in task.outcomes}.get(late.outcome or "")  # the button it takes
+        if (does_it := ends.get(late.do) or does.get(by or "")) is not None:
+            mine = where == "sla.on_breach"
+            ways.append(f"{'missing its deadline' if mine else 'an approval that comes too late'}"
+                        f" {does_it}")  # fmt: skip
+    return list(dict.fromkeys(ways))
 
 
 def _all(words: list[str]) -> str:

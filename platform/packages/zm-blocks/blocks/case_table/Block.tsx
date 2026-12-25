@@ -250,8 +250,13 @@ export function CaseTable({ props, ui }: BlockProps) {
 
   /** Whole days in the stage the case is overdue in, else in its current stage. */
   const daysIn = (c: CaseRow): number | null => {
-    const stage = ageStage(c, flow);
-    return stage?.started_at ? daysSince(stage.started_at, stage.paused_seconds) : null;
+    const s = ageStage(c, flow);
+    return s?.started_at ? daysSince(s.started_at, s.paused_seconds) : null;
+  };
+  /** "+ 10 paused" under the days: what they leave out (issue 521). */
+  const onHold = (c: CaseRow) => {
+    const days = Math.floor((ageStage(c, flow)?.paused_seconds ?? 0) / 86_400);
+    return days > 0 && <Text size="xs" c="dimmed">{`+ ${days} paused`}</Text>;
   };
   const order = (c: CaseRow) => flow.stages.findIndex((s) => s.key === currentStage(c)?.key);
   // issue 558: a case is marked whatever the columns: in its own, else beside the status, the code, the title or the first
@@ -283,7 +288,7 @@ export function CaseTable({ props, ui }: BlockProps) {
       sortValue: (c) => (c.priority ? LEVELS.indexOf(c.priority) : LEVELS.length), // the most urgent first
     },
     status_label: { key: "status_label", header: "Business status", render: (c) => c.status_label ?? "—", sortValue: (c) => c.status_label ?? "" },
-    age: { key: "age", header: "Days in stage", align: "right", render: (c) => <Num value={daysIn(c)} />, sortValue: (c) => daysIn(c) ?? -1 },
+    age: { key: "age", header: "Days in stage", align: "right", render: (c) => <><Num value={daysIn(c)} />{onHold(c)}</>, sortValue: (c) => daysIn(c) ?? -1 },
     open_tasks: { key: "open_tasks", header: "Open tasks", align: "right", render: (c) => <Num value={c.open_tasks} />, sortValue: (c) => c.open_tasks },
     my_tasks: { key: "my_tasks", header: "My tasks", align: "right", render: (c) => <Num value={c.my_tasks} />, sortValue: (c) => c.my_tasks },
     holders: {

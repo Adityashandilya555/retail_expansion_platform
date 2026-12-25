@@ -119,7 +119,7 @@ test("issue 555: the days a site was archived while it ran are not in its days i
   drawPage(sitesPage({ columns: ["code", "age", "status"], stages: ["legal"] }), { routes: { "GET /app/cases": () => away }, ui: legalSla5 });
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("MX-0001");
-  expect(cells(table)).toEqual([["MX-0001", "2", "Open"]]);
+  expect(cells(table)).toEqual([["MX-0001", "2+ 10 paused", "Open"]]);
   vi.useRealTimers();
 });
 
@@ -138,6 +138,19 @@ test("parallel stages: a late second open stage is overdue, named in the pill, a
   const table = await screen.findByRole("table", { name: "Sites" });
   await within(table).findByText("MX-0001");
   expect(cells(table)).toEqual([["MX-0001", expect.stringMatching(/^BD qualification/), "6", "Overdue in Legal"]]);
+  vi.useRealTimers();
+});
+
+test("issue 521: a stage's time on hold is no day in it, and shows beside them", async () => {
+  vi.useFakeTimers({ now: new Date("2026-10-26T09:00:01Z"), toFake: ["Date"] });
+  const [first] = sampleCases;
+  if (!first) throw new Error("the fixtures have three sites");
+  // Legal (sla_days 5) has run for 6 days, 4 of them on hold
+  const held = { ...first, stages: first.stages.map((s) => (s.state === "open" ? { ...s, paused_seconds: 4 * 86_400 } : s)) };
+  drawPage(sitesPage({ columns: ["code", "age", "status"] }), { routes: { "GET /app/cases": () => [held] }, ui: legalSla5 });
+  const table = await screen.findByRole("table", { name: "Sites" });
+  await within(table).findByText("MX-0001");
+  expect(cells(table)).toEqual([["MX-0001", "2+ 4 paused", "Open"]]);
   vi.useRealTimers();
 });
 

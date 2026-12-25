@@ -333,6 +333,7 @@ def test_a_closing_watch_interrupts_and_ends_as_a_close_case_reject() -> None:
 
 def test_an_ending_watch_ends_the_stage_rejected() -> None:
     data = exit_watch({"end_stage": True})
+    data["flows"][0]["stages"][1]["after"] = [{"stage": "bd", "needs": "ended"}]
     assert errors(data) == []
     xml = compile(doc(data), "t").bpmn[BD].decode()
     body = re.search(r'<bpmn:subProcess id="watch__bud_high".*?</bpmn:subProcess>', xml, re.S)

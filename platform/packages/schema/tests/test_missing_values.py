@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 
 from zm_schema import WorkflowV1, validate
-from zm_schema.missing import missing_values
+from zm_schema.missing import Placed, missing_values
 from zm_schema.semantics import roles_used
 
 Doc = dict[str, Any]
@@ -33,10 +33,10 @@ def build(*stages: Any, start: str = "size", **changed: Any) -> Doc:
     whole = []
     for i, st in enumerate(stages):
         base = {"key": f"s{i}", "name": f"S{i}", "department": "bd"}
-        base |= {"after": [f"s{i - 1}"]} if i else {}
+        base |= {"after": [{"stage": f"s{i - 1}", "needs": "ended"}]} if i else {}
         whole.append(base | (st if isinstance(st, dict) else {"tasks": st}))
     return {
-        "schema_version": 8,
+        "schema_version": 9,
         "org": {
             "departments": [
                 {
@@ -477,3 +477,270 @@ def test_a_field_required_by_the_rule_that_reads_it() -> None:
 def test_a_count_of_no_rows_is_zero() -> None:
     rule = {"count": "rows", "op": "gt", "value": 2}
     quiet([step("list", "rows"), step("a", skip_if=rule)], rows={"type": "line_items"})
+
+
+# ── a deadline that ends a step (issue 516) ──
+
+
+def late(do: str, **more: Any) -> Doc:
+    return {"sla": {"due": "P1D", "on_breach": {"after": "P9D", "do": do, **more}}}
+
+
+def test_a_step_its_deadline_answers_leaves_its_form_empty() -> None:
+    buttons = {"outcomes": [{"id": "ok", "label": "OK"}, {"id": "no", "label": "No"}]}
+    pick, visit = step("pick", "owner", **buttons), step("visit", performer=OWNER)
+    assert errors(build([pick, visit])) == []
+    [message] = errors(build([pick | late("outcome", outcome="no"), visit]))
+    assert "step 'pick' passes its deadline" in message
+    # filled before it, or the case goes no further: nothing to say
+    twice = [step("first", "owner"), pick | late("outcome", outcome="no"), visit]
+    assert errors(build(twice)) == errors(build([pick | late("reject_case"), visit])) == []
+
+
+def test_a_stage_its_deadline_ends_leaves_the_rest_empty() -> None:
+    pick, visit = step("pick", "owner"), step("visit", performer=OWNER)
+    [message] = errors(build([pick | late("end_stage")], [visit]))
+    assert "step 'pick' passes its deadline" in message
+    chain = {"approval": {**approved({"department": "bd", "level": 2}), **late("end_stage")}}
+    other = step("other", "amount", **chain)
+    [message] = errors(build([other, pick], [visit]))
+    assert "the approval of step 'other' passes its deadline" in message
+
+
+def test_a_step_sent_back_late_is_asked_again() -> None:
+    first, pick = step("first"), step("pick", "owner") | late("send_back", to="first")
+    assert errors(build([first, pick, step("visit", performer=OWNER)])) == []
+    [message] = errors(build([first, step("visit", performer=OWNER), pick]))
+    assert "no earlier step fills it" in message
+
+
+# ── a case placed past an allocation (issue 530) ──
+
+
+def placed(doc: Doc, done: set[str], **values: Any) -> dict[str, list[str]]:
+    assert validate(doc) == []
+    return Placed(WorkflowV1.model_validate(doc), "site").without_holder(done, values)
+
+
+def test_a_case_past_its_allocation_names_each_step_nobody_would_have() -> None:
+    doc = build(
+        [step("allot", "owner")],
+        [step("visit", performer=OWNER)],
+        [step("audit", performer=OWNER), step("file")],
+    )
+    assert placed(doc, {"s0"}) == {"owner": ["Visit", "Audit"]}
+    assert placed(doc, {"s0", "s1"}, owner="") == {"owner": ["Audit"]}
+    assert placed(doc, {"s0"}, owner="u-1") == {}
+    assert placed(doc, set()) == {}  # its own allocation is still to come
+    assert placed(doc, {"s0", "s1", "s2"}) == {}
+
+
+def test_a_fallback_or_a_later_allocation_holds_the_step() -> None:
+    fallback = {**OWNER, "fallback": {"role": "cfo"}}
+    doc = build(
+        [step("allot", "owner")],
+        [step("visit", performer=fallback)],
+        [step("again", "owner"), step("audit", performer=OWNER)],
+    )
+    assert placed(doc, {"s0"}) == {}
+
+
+def test_a_later_step_that_asks_again_after_the_reader_is_too_late() -> None:
+    doc = build(
+        [step("allot", "owner")], [step("visit", performer=OWNER)], [step("again", "owner")]
+    )
+    assert placed(doc, {"s0"}) == {"owner": ["Visit"]}
+
+
+def test_the_values_a_case_came_with_decide_what_it_skips() -> None:
+    doc = build([step("allot", "owner")], [step("visit", performer=OWNER, skip_if=SKIP)])
+    assert placed(doc, {"s0"}, size=9) == {}
+    assert placed(doc, {"s0"}, size=2) == {"owner": ["Visit"]}
+    assert placed(doc, {"s0"}) == {"owner": ["Visit"]}  # an empty size skips nothing
+
+
+def test_an_empty_field_of_any_type_doesnt_count_as_filled() -> None:
+    known = {"field": "size", "op": "is_set"}
+    doc = build([step("allot", "owner")], [step("visit", performer=OWNER, skip_if=known)])
+    assert placed(doc, {"s0"}) == {"owner": ["Visit"]}
+    assert placed(doc, {"s0"}, size=0) == {}
+
+
+def test_a_total_of_an_empty_field_doesnt_count_as_filled() -> None:
+    known = {"field": "total", "op": "is_set"}
+    last = [step("sum", "total"), step("visit", performer=OWNER, skip_if=known)]
+    total = {"type": "computed", "label": "Total", "formula": "size * 2"}
+    hidden = {"hidden": True}
+    doc = build([step("allot", "owner")], last, start="amount", size=hidden, total=total)
+    doc["forms"]["total"]["sections"][0]["rows"].append([{"field": "size"}])
+    assert placed(doc, {"s0"}) == {"owner": ["Visit"]}
+    assert placed(doc, {"s0"}, size=3) == {}
+
+
+def test_rows_alike_to_every_rule_are_looked_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    doc = build([step("allot", "owner")], [step("visit", performer=OWNER, skip_if=SKIP)])
+    many = Placed(WorkflowV1.model_validate(doc), "site")
+    looked, look = [], many._look
+    monkeypatch.setattr(many, "_look", lambda *a: looked.append(a) or look(*a))
+    found = [many.without_holder({"s0"}, {"size": n / 100}) for n in range(1, 1001)]
+    assert len(looked) == 2 and [bool(f) for f in found] == [n <= 500 for n in range(1, 1001)]
+
+
+def test_an_approver_named_by_a_field_counts_as_a_holder() -> None:
+    chain = [{"approver": OWNER, "when": {"field": "owner", "op": "is_set"}}]
+    sure = [{"approver": OWNER}]
+    for links, found in ((chain, {}), (sure, {"owner": ["Visit"]})):
+        doc = build([step("allot", "owner")], [step("visit", "note", approval={"chain": links})])
+        assert placed(doc, {"s0"}) == found
+
+
+@pytest.mark.parametrize(
+    "entry, unmet, warned",
+    [
+        ({"stage": "s0", "step": "pick"}, "skip", 0),
+        ({"stage": "s0", "step": "pick"}, "start", 1),
+        ({"stage": "s0", "step": "pick"}, "wait", 1),  # someone may start it without
+        ({"stage": "s0", "step": "pick", "needs": "ended"}, None, 1),
+        ("s0", {"reason": "No owner"}, 0),
+        ("s0", "start", 1),
+        ({"stage": "s0", "needs": "ended"}, None, 1),
+    ],
+)
+def test_what_a_stage_can_read_once_its_trigger_is_met(entry: Any, unmet: Any, warned: int) -> None:
+    """Issues 546 and 483: a whole stage that completed, or a step that went on, handed over what
+    it filled."""
+    chain = {"chain": [{"approver": {"department": "bd", "level": 2}}], "on_reject": "end_stage"}
+    pick = (
+        [step("pick", "owner", skip_if=SKIP)]
+        if isinstance(entry, dict) and "step" in entry
+        else [step("check", approval=chain), step("pick", "owner")]
+    )
+    last = {"tasks": [step("last", performer=OWNER)], "after": [entry]}
+    doc = build(pick, last | ({"if_not_met": unmet} if unmet else {}))
+    assert len(errors(doc)) == warned
+
+
+def after_step(name: str, **more: Any) -> Doc:
+    return {"after": [{"stage": "s0", "step": name, **more}], "if_not_met": "skip"}
+
+
+def test_a_trigger_its_deadline_may_answer_leaves_its_form_empty() -> None:
+    """Issue 483: such a step goes on without its form, unless another button is waited for."""
+    buttons = {"outcomes": [{"id": "ok", "label": "OK"}, {"id": "no", "label": "No"}]}
+    pick = step("pick", "owner", **buttons) | late("outcome", outcome="no")
+    visit = {"tasks": [step("visit", performer=OWNER)]}
+    [message] = errors(build([pick, step("beside")], visit | after_step("pick")))
+    assert "step 'pick' passes its deadline" in message
+    assert errors(build([pick, step("beside")], visit | after_step("pick", outcome="ok"))) == []
+
+
+def test_a_later_step_may_empty_what_the_trigger_filled() -> None:
+    """Issue 483: the trigger's stage goes on, and may write the field again."""
+    visit = {"tasks": [step("visit", performer=OWNER)]} | after_step("pick")
+    assert errors(build([step("pick", "owner"), step("again", "owner")], visit)) == []
+    doc = build([step("pick", "owner"), step("again")], visit)
+    doc["fields"]["owner"]["required"] = False
+    assert "optional in step 'pick'" in errors(doc)[0]
+
+
+def test_a_field_shown_as_not_filled_yet_isnt_warned_of() -> None:
+    first = [step("check", "amount", skip_if=SKIP)]
+    show = step("see", show=["amount"])
+    assert len(warnings(build(first, [show]))) == 1
+    assert warnings(build(first, [show | {"show_unfilled": ["amount"]}])) == []
+
+
+def test_a_stage_skipped_for_an_unmet_trigger_filled_nothing() -> None:
+    """Issue 546: what the skipped stage would have filled may be missing after it."""
+    first = [step("check", skip_if=SKIP)]
+    mid = {"tasks": [step("pick", "owner")], "after": [{"stage": "s0", "step": "check"}],
+           "if_not_met": "skip"}  # fmt: skip
+    ended = {"tasks": [step("last", performer=OWNER)], "after": [{"stage": "s1", "needs": "ended"}]}
+    met = ended | {"after": ["s1"], "if_not_met": "skip"}
+    assert len(errors(build(first, mid, ended))) == 1
+    assert errors(build(first, mid, met)) == []
+
+
+@pytest.mark.parametrize(
+    ("fill", "at_least", "warned"),
+    [
+        (("s1",), 1, 1),  # s2 alone may have started it
+        (("s1", "s2"), 1, 1),
+        (("s1", "s2", "s3"), 1, 0),
+        (("s1", "s2"), 2, 0),  # any two of the three hold one that filled it
+        (("s1",), 2, 1),
+        (("s1",), 3, 0),
+    ],
+)
+def test_after_some_of_several_only_what_every_way_in_filled_is_there(
+    fill: tuple[str, ...], at_least: int, warned: int
+) -> None:
+    """Issue 547."""
+    some = [
+        {"tasks": [step(f"p{i}", "owner" if f"s{i}" in fill else "note")], "after": ["s0"]}
+        for i in (1, 2, 3)
+    ]
+    last = {"tasks": [step("last", performer=OWNER)],
+            "after": [{"any": ["s1", "s2", "s3"], "at_least": at_least}]}  # fmt: skip
+    assert len(errors(build([step("first")], *some, last))) == warned
+
+
+@pytest.mark.parametrize("unmet", ["skip", "start", "wait"])
+@pytest.mark.parametrize(
+    ("at_least", "skipped", "warned"),
+    [
+        (3, None, 0),  # none can fail: all three are always waited for
+        (3, "s2", 1),  # s2 skipped answers it before s1 filled it
+        (3, "s1", 1),
+        (2, "s2", 1),  # met by s2 and s3
+    ],
+)
+def test_only_a_trigger_that_can_fail_starts_a_stage_without_the_others(
+    unmet: str, at_least: int, skipped: str | None, warned: int
+) -> None:
+    """Issue 547. `skip` starts it on success only."""
+    some = [
+        {"tasks": [step(f"p{i}", "owner" if i == 1 else "note")], "after": ["s0"]}
+        | ({"run_if": SKIP} if skipped == f"s{i}" else {})
+        for i in (1, 2, 3)
+    ]
+    last = {"tasks": [step("last", performer=OWNER)], "if_not_met": unmet,
+            "after": [{"any": ["s1", "s2", "s3"], "at_least": at_least}]}  # fmt: skip
+    if unmet == "skip" and at_least == 3:
+        warned = 0
+    assert len(errors(build([step("first")], *some, last))) == warned
+
+
+@pytest.mark.parametrize(("unmet", "warned"), [("skip", 0), ("start", 1), ("wait", 1)])
+def test_a_stage_that_starts_without_its_step_doesnt_have_what_it_fills(
+    unmet: str, warned: int
+) -> None:
+    """Issues 483 and 547: only a trigger that is met hands over what its step filled."""
+    after = {"stage": "s0", "step": "allot"}
+    for entry in (after, {"any": [after]}):
+        last = {"tasks": [step("last", performer=OWNER)], "after": [entry], "if_not_met": unmet}
+        doc = build([step("allot", "owner", skip_if=SKIP), step("rest")], last)
+        assert len(errors(doc)) == warned, entry
+
+
+def test_a_button_in_a_choice_hands_over_what_its_step_filled() -> None:
+    """Issues 483 and 547."""
+    yes = [{"id": "yes", "label": "Yes"}, {"id": "no", "label": "No"}]
+    after = [{"any": [{"stage": "s0", "step": "allot", "outcome": "yes"}]}]
+    last = {"tasks": [step("last", performer=OWNER)], "after": after, "if_not_met": "skip"}
+    assert errors(build([step("allot", "owner", outcomes=yes)], last)) == []
+
+
+@pytest.mark.parametrize(("at_least", "nobody"), [(1, True), (2, True), (3, False)])
+def test_a_stage_behind_a_placed_case_counts_as_one_of_several(at_least: int, nobody: bool) -> None:
+    """Issues 530 and 547: s1 is over without an owner. At least 1: enough. 2: s3 may be the other,
+    which fills none. 3: s2 has to be."""
+    fills = (1, 2, 3) if at_least == 1 else (1, 2)
+    some = [
+        {"tasks": [step(f"p{i}", "owner" if i in fills else "note")], "after": ["s0"]}
+        for i in (1, 2, 3)
+    ]
+    last = {"tasks": [step("last", performer=OWNER)],
+            "after": [{"any": ["s1", "s2", "s3"], "at_least": at_least}]}  # fmt: skip
+    found = placed(build([step("first")], *some, last), {"s0", "s1"})
+    assert found == ({"owner": ["Last"]} if nobody else {})

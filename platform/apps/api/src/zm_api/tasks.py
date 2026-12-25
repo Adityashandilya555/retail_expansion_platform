@@ -31,7 +31,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from zm_api import approvals, lookups, releases, takeover, uniques
+from zm_api import approvals, lookups, pauses, releases, takeover, uniques
 from zm_api.context import ClientContext
 from zm_api.errors import (
     ApiError,
@@ -472,6 +472,23 @@ async def case_regions(
     return out
 
 
+async def active_people(conn: AsyncConnection, *, rehearsal: bool = False) -> list[Active]:
+    """Who a `user` field may pick from, by name. `rehearsal`: only the test people."""
+    rows = await conn.execute(
+        text(
+            "select u.id, u.name, u.email,"
+            " array_remove(array_agg(m.department || ':' || m.level"
+            " || coalesce(':' || m.region, '')), null) as departments,"
+            " array(select h.role from app.role_holders h where h.user_id = u.id) as roles"
+            " from app.users u left join app.memberships m on m.user_id = u.id"
+            " where u.status = 'active' and not u.is_system and (u.rehearsal or not :rehearsal)"
+            " group by u.id order by u.name, u.email"
+        ),
+        {"rehearsal": rehearsal},
+    )
+    return [Active(r.id, r.name, str(r.email), r.departments, r.roles) for r in rows]
+
+
 async def people_for(
     ctx: ClientContext,
     flow: Mapping[str, Any],
@@ -487,18 +504,7 @@ async def people_for(
         return {}
     regions = await case_regions(ctx, form, values, case_id)
     async with ctx.db.connect() as conn:
-        rows = await conn.execute(
-            text(
-                "select u.id, u.name, u.email,"
-                " array_remove(array_agg(m.department || ':' || m.level"
-                " || coalesce(':' || m.region, '')), null) as departments,"
-                " array(select h.role from app.role_holders h where h.user_id = u.id) as roles"
-                " from app.users u left join app.memberships m on m.user_id = u.id"
-                " where u.status = 'active' and not u.is_system"
-                " group by u.id order by u.name, u.email"
-            )
-        )
-        people = [Active(r.id, r.name, str(r.email), r.departments, r.roles) for r in rows]
+        people = await active_people(conn)
     props = form["schema"].get("properties", {})
     rules = {k: props[k]["x-zm-pick-from"] for k in fields if "x-zm-pick-from" in props[k]}
     return pickable(flow, fields, people, rules, regions)
@@ -1382,7 +1388,8 @@ class TaskItem:
     assignee: str | None
     form_key: str | None
     due: datetime | None = None
-    """When the task is due (its SLA, #219); None without one."""
+    """When the task is due (its SLA, #219); None without one. A held case's moves on with the
+    hold (issue 521), as the resume will move it."""
     assignee_name: str | None = None
     """Who holds it, by name: "With <name>" for anyone else (#232)."""
     priority: int = 50
@@ -1422,7 +1429,7 @@ async def _items(
     get it from their call activity). Tasks of no case of ours are left out, and those of an
     archived case (issue 555) unless `archived`. A task inside a
     for-each block costs one engine call each and one query (`_for_each_items`)."""
-    from zm_api import case_priority  # it reads this module
+    from zm_api import case_controls, case_priority  # they read this module
 
     instances = await ctx.operaton.process_instances(
         sorted({t["processInstanceId"] for t in tasks if t.get("processInstanceId")})
@@ -1435,6 +1442,15 @@ async def _items(
             conn, {u for t in tasks if (u := _person_uuid(t.get("assignee"))) is not None}
         )
         levels = await case_priority.levels(conn, cases.values(), workflows)
+        held = {business.get(t.get("processInstanceId")) for t in tasks if t.get("suspended")}
+        ids = [c.id for c in cases.values() if c.code in held]
+        on_hold = await pauses.holds(conn, ids) if ids else {}
+    slas = {
+        cases[code].release_version: case_controls.task_slas(
+            workflows.get(cases[code].release_version) or {}
+        )
+        for code in on_hold
+    }
     own = {v: case_priority.own_steps(wf) for v, wf in workflows.items()} if levels else {}
     out = []
     in_blocks: dict[str, str] = {}
@@ -1447,6 +1463,15 @@ async def _items(
             continue
         workflow = workflows.get(case.release_version)
         stage = stage_of(workflow, t["taskDefinitionKey"]) if workflow else None
+        due, hold = time_or_none(t.get("due")), on_hold.get(case.code)
+        # shortcut: a working-day one moves by calendar time until the resume sets it exactly
+        if (
+            due is not None
+            and hold is not None
+            and not case_controls.dated(slas[case.release_version].get(t["taskDefinitionKey"], {}))
+        ):
+            was = (hold.dues or {}).get(t["id"])  # a resume that failed part-way moved some
+            due = time_of(was) + hold.held if was else due + hold.held - hold.moved
         item = TaskItem(
             id=t["id"],
             name=t.get("name") or t["taskDefinitionKey"],
@@ -1456,7 +1481,7 @@ async def _items(
             created=time_of(t["created"]),
             assignee=t.get("assignee"),
             form_key=t.get("formKey"),
-            due=time_or_none(t.get("due")),
+            due=due,
             assignee_name=holders.get(t["assignee"]) if t.get("assignee") else None,
             priority=case_priority.for_step(
                 levels.get(case.id),
@@ -2291,11 +2316,12 @@ async def submit(
         raise Forbidden(view.read_only_reason)
     if not view.editable:
         raise NotFound("No such task")
-    from zm_api import missing_details, step_drafts  # they read this module
+    from zm_api import missing_details, rework, step_drafts  # they read this module
 
     await missing_details.refuse_if_missing(ctx, view.case, view.release.workflow)  # #424
     await refuse_if_unsaved(ctx, view.case.id, task_id)  # issue 446
     key = view.form_key
+    await rework.refuse_if_paused(ctx, view.case, view.release.workflow, key)
     merged, outcome, comment, uploads = await check(
         ctx, view, user_id, values, outcome, comment, reason
     )

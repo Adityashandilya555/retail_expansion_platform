@@ -3,11 +3,13 @@
 1. **Poll.** Events the API can't emit come from Operaton's history over REST: tasks started
    (`task_assigned`), stage start and end (`call_<stage>` activities; they also apply
    `Stage.sets_status`), the main process's completed end event (`case_completed`), a main
-   instance ended externally (`case_withdrawn`), a stage's reject caught there (`case_rejected`),
-   escalations (`escalated`), follow-ups now due (`follow_up_due`), steps an SLA took from their
-   holder (`step_reassigned`, issue 500) and watches that fired (`watch_fired`, issue 249: to whom
-   the watch's `notify` names). Each source has a watermark in `app.event_cursors`; a pass re-reads
-   a 2-minute overlap and relies on the outbox's unique `dedupe`.
+   instance ended externally (`case_withdrawn`), a stage's reject or close caught there
+   (`case_rejected`, `case_closed`), escalations (`escalated`), what a missed deadline did
+   (`deadline_action`, issue 516; it also sets the status it names), follow-ups now due
+   (`follow_up_due`), steps an SLA took from their holder (`step_reassigned`, issue 500) and
+   watches that fired (`watch_fired`, issue 249: to whom the watch's `notify` names). Each source
+   has a watermark in `app.event_cursors`; a pass re-reads a 2-minute overlap and relies on the
+   outbox's unique `dedupe`.
 2. **Fan out.** Every unprocessed `app.events` row becomes `app.notifications` rows, by the case's
    release (`Flow.notify`; unset: the defaults), unique by (event, user, channel).
 3. **Mail.** Unsent email rows are claimed the way reminders are (`sent_at` set, put back with the
@@ -48,11 +50,14 @@ from zm_api import (
 from zm_api.context import ClientContext
 from zm_api.errors import ApiError, NotFound
 from zm_api.operaton import OperatonError, time_of
+from zm_api.words import deadline_words
+from zm_compiler.compile import STEP_UNMET, UNMET
 from zm_schema import approvals as policy
 from zm_schema import flat_stages, group_id, role_group
+from zm_schema.blocks import tasks_in
 from zm_schema.models import Escalation, Sla
 from zm_schema.semantics import sla_offset, watch_of_start
-from zm_worker import invites, reminders
+from zm_worker import invites, reminders, working_days
 
 log = logging.getLogger("zm_worker.notify")
 
@@ -67,7 +72,9 @@ SOURCES = (
     "case_completed",
     "case_withdrawn",
     "case_rejected",
+    "case_closed",
     "escalated",
+    "deadline_action",
     "step_reassigned",
     "watch_fired",
 )
@@ -247,10 +254,27 @@ def _watch(flow: Mapping[str, Any], workflow: Mapping[str, Any], key: str) -> di
     return next((w for w in every if w["key"] == key), {})
 
 
+async def _caught(ctx: ClientContext, since: datetime) -> list[dict[str, Any]]:
+    """The main processes' `rejected_<stage>` and `closed_<stage>` boundaries that fired: the case
+    is rejected (issue 552) or closed (issue 516)."""
+    found = await ctx.operaton.history_activities_after(
+        finished_after=since, activity_type="boundaryError"
+    )
+    return [
+        a
+        for a in found
+        if a["processInstanceId"] == a["rootProcessInstanceId"]  # a sub-flow throws it on
+        and not a.get("canceled")
+        and a["activityId"].startswith(("rejected_", "closed_"))
+    ]
+
+
 async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
     """The main process's `completed_end` event finished; its withdraw event's end (issue 220);
-    a main instance deleted from outside; a stage's `rejected_<stage>` boundary, which fires as the
-    case is rejected (issue 552), before any cleanup."""
+    a main instance deleted from outside; a stage's `rejected_<stage>` or `closed_<stage>` boundary,
+    which fires as the case is rejected (issue 552) or closed (issue 516), before any cleanup, or
+    the `unmet_<stage>` event before it, when a stage's failed trigger rejects it (issue 546), or
+    the `<step>__unmet` of a step's own (issue 548)."""
     since = await _since(ctx, "case_completed", now)
     done = await ctx.operaton.history_activities_after(
         finished_after=since, activity_type="noneEndEvent", activity_id="completed_end"
@@ -260,43 +284,89 @@ async def _case_ends(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
     pulled = await ctx.operaton.history_activities_after(
         finished_after=withdrawn_since, activity_type="noneEndEvent", activity_id="withdraw_end"
     )
-    caught = await ctx.operaton.history_activities_after(
-        finished_after=await _since(ctx, "case_rejected", now), activity_type="boundaryError"
-    )
-    rejected = [
+    rejected_since = await _since(ctx, "case_rejected", now)
+    caught = await _caught(ctx, rejected_since)
+    rejected = [a for a in caught if a["activityId"].startswith("rejected_")]
+    closed = [a for a in caught if a["activityId"].startswith("closed_")]
+    unmet = [
         a
-        for a in caught
-        if a["activityId"].startswith("rejected_")
-        and a["processInstanceId"] == a["rootProcessInstanceId"]  # a sub-flow throws it on
+        for a in await ctx.operaton.history_activities_after(
+            finished_after=rejected_since, activity_type="intermediateNoneThrowEvent"
+        )
+        if (a["activityId"].startswith(UNMET) or a["activityId"].endswith(STEP_UNMET))
         and not a.get("canceled")
     ]
     cases = await _cases(
         ctx,
-        {a["rootProcessInstanceId"] for a in [*done, *pulled, *rejected]} | {i["id"] for i in gone},
+        {a["rootProcessInstanceId"] for a in [*done, *pulled, *rejected, *unmet, *closed]}
+        | {i["id"] for i in gone},
     )
     async with ctx.db.begin() as conn:
         for kind, rows, root, end in (
             ("case_completed", done, "rootProcessInstanceId", "endTime"),
             ("case_withdrawn", gone, "id", "endTime"),
             ("case_withdrawn", pulled, "rootProcessInstanceId", "endTime"),
+            # before `rejected`: a sub-flow's passes a `rejected_` boundary too, with no reason
+            ("case_rejected", unmet, "rootProcessInstanceId", "endTime"),
             ("case_rejected", rejected, "rootProcessInstanceId", "endTime"),
+            ("case_closed", closed, "rootProcessInstanceId", "endTime"),
         ):
             for row in rows:
                 case = cases.get(row[root])
                 if case is None or (root == "id" and row["id"] != row[root]):
                     continue
-                if await notifications.emit(
+                at = time_of(row[end]) if row.get(end) else None
+                stage, how = None, {}
+                if rows is unmet:
+                    stage, how = _if_not_met(case, row["activityId"])
+                elif rows is rejected or rows is closed:
+                    stage = row["activityId"].split("_", 1)[1]
+                if not await notifications.emit(
                     conn,
                     kind,
                     case["id"],
                     f"{kind}:{case['id']}:{row[root]}",  # a reopened case ends again
-                    stage=row["activityId"].removeprefix("rejected_")
-                    if kind == "case_rejected"
-                    else None,
-                    payload={"reason": row.get("deleteReason")},
-                    at=time_of(row[end]) if row.get(end) else None,
+                    stage=stage,
+                    payload={"reason": how.get("reason") or row.get("deleteReason")},
+                    at=at,
                 ):
+                    continue
+                out["events"] += 1
+                key = how.get("sets_status")
+                label = key and notifications.status_label(case["workflow"], case["flow_key"], key)
+                if (
+                    key
+                    and label
+                    and at
+                    and await notifications.set_case_status(conn, case["id"], key, label, at)
+                ):
+                    await notifications.emit(
+                        conn,
+                        f"status_changed:{key}",
+                        case["id"],
+                        f"status_changed:{key}:{kind}:{row['id']}",
+                        stage=stage,
+                        at=at,
+                    )
                     out["events"] += 1
+
+
+def _if_not_met(case: Mapping[str, Any], event: str) -> tuple[str | None, Mapping[str, Any]]:
+    """The stage whose `if_not_met` rejected a case at `event` (issue 546), or a step of it whose
+    own did (issue 548), with its reason and status, or {}."""
+    workflow = case["workflow"] or {}
+    if event.endswith(STEP_UNMET):
+        step = event.removesuffix(STEP_UNMET)
+        held = tasks.stage_of(workflow, step) or {}
+        own = next((t for t in tasks_in(held.get("tasks")) if t["id"] == step), {})
+        found = own.get("if_not_met")
+        return held.get("key"), found if isinstance(found, dict) else {}
+    stage = event.removeprefix(UNMET)
+    flow = tasks._flow(workflow, case["flow_key"]) or {}
+    raw = next((f for f in workflow.get("flows", []) if f["key"] == case["flow_key"]), {})
+    entries = [*raw.get("stages", []), *flow.get("stages", [])]  # a sub-flow's use, its stages
+    found = next((s for s in entries if s["key"] == stage), {}).get("if_not_met")
+    return stage, found if isinstance(found, dict) else {}
 
 
 async def _target_users(
@@ -336,25 +406,25 @@ async def _field_users(ctx: ClientContext, case_id: UUID, field: str) -> list[st
 
 
 def _sla(workflow: Mapping[str, Any], flow_key: str, task_key: str) -> tuple[dict, Any, int]:
-    """The task definition, its SLA (an approval step's is the approval's) and the step's index
+    """The task definition, its SLA (an approval step's own or the approval's) and the step's index
     in the chain (-1: the task itself)."""
     step = approvals.step_of(workflow, task_key)
     if step is not None:
-        return step.task, (step.approval.get("sla") or None), step.ids.index(task_key)
+        i = step.ids.index(task_key)
+        return step.task, policy.task_sla(workflow, step.task, i) or None, i
     flow = tasks._flow(workflow, flow_key)
     found = next((t for t in tasks._flow_tasks(flow or {"stages": []}) if t["id"] == task_key), {})
-    return found, found.get("sla"), -1
+    return found, policy.task_sla(workflow, found) or None, -1
 
 
 async def _fired(
     conn: AsyncConnection, sla: Any, fits: list[dict[str, Any]], entry: Mapping[str, Any]
-) -> str:
-    """The action of the escalation behind a link of the engine's log, of those (`fits`) with its
+) -> dict[str, Any]:
+    """The escalation behind a link of the engine's log, of those (`fits`) with its
     target. The log doesn't name the timer: they fire in turn, so as many came before it as the
     outbox has for that target."""
-    actions = {e.get("action", "add") for e in fits}
-    if len(actions) == 1:
-        return actions.pop()
+    if len(fits) == 1:
+        return fits[0]
     whole = Sla.model_validate(sla)
     timed = [(sla_offset(whole, Escalation.model_validate(e)), e) for e in fits]
     if len({dated for (dated, _), _ in timed}) == 1:  # else no order is certain: as listed
@@ -369,11 +439,12 @@ async def _fired(
             {"t": entry["taskId"], "g": entry.get("groupId"), "u": entry.get("userId")},
         )
     ).scalar_one()
-    return timed[min(before, len(timed) - 1)][1].get("action", "add")
+    return timed[min(before, len(timed) - 1)][1]
 
 
 async def _escalated(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
-    entries = await ctx.operaton.identity_link_log_after(await _since(ctx, "escalated", now))
+    since = await _since(ctx, "escalated", now)
+    entries = await ctx.operaton.identity_link_log_after(since)
     entries = [e for e in entries if e.get("assignerId") is None and e.get("taskId")]
     histories: dict[str, dict[str, Any] | None] = {}
     for e in entries:
@@ -383,6 +454,7 @@ async def _escalated(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
     cases = await _cases(
         ctx, {h["rootProcessInstanceId"] for h in histories.values() if h is not None}
     )
+    lost: list[dict[str, Any]] | None = None  # the holders cleared since: read for a handover
     async with ctx.db.begin() as conn:
         for e in entries:
             task = histories[e["taskId"]]
@@ -396,12 +468,17 @@ async def _escalated(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
             )
             fits: list[dict[str, Any]] = []  # the escalations to this target
             for esc in (sla or {}).get("escalate", []):
+                if esc.get("action") == "notify":  # the worker's own (issue 516)
+                    continue
                 g, u = await _target_users(ctx, case, esc["to"], task_def, link)
                 if e.get("groupId") in g or e.get("userId") in u:
                     fits.append(esc)
             if not fits:
                 continue
-            action = await _fired(conn, sla, fits, e)
+            fired = await _fired(conn, sla, fits, e)
+            action = fired.get("action", "add")
+            at, name = time_of(e["time"]), task.get("name")
+            deadline = deadline_words(sla, fired, case["workflow"].get("schema_version", 1))
             if await notifications.emit(
                 conn,
                 "escalated",
@@ -412,12 +489,123 @@ async def _escalated(ctx: ClientContext, now: datetime, out: Counter[str]) -> No
                 payload={
                     "group": e.get("groupId"),
                     "user": e.get("userId"),
-                    "name": task.get("name"),
+                    "name": name,
                     # issue 463: the case's activity says the step was handed over, not only raised
                     "action": "handover" if action == "reassign" else None,
+                    "deadline": deadline,
                 },
-                at=time_of(e["time"]),
+                at=at,
             ):
+                out["events"] += 1
+                holder = task.get("assignee")
+                if action == "reassign":  # whoever held it till then, not who took it since
+                    if lost is None:
+                        lost = await ctx.operaton.identity_link_log_after(since, "delete")
+                    holder = next((x["userId"] for x in lost if _cleared(x, e["taskId"], at)), None)
+                await notifications.emit(
+                    conn,
+                    "deadline_action",
+                    case["id"],
+                    f"deadline_action:{e['taskId']}:esc{sla['escalate'].index(fired)}",
+                    task_id=e["taskId"],
+                    task_key=task["taskDefinitionKey"],
+                    payload={"do": action, "name": name, "holder": holder, "deadline": deadline},
+                    at=at,
+                )
+
+
+def _cleared(link: Mapping[str, Any], task_id: str, at: datetime) -> bool:
+    """A holder an SLA's timer took off the step just then."""
+    return bool(
+        link.get("assignerId") is None
+        and link.get("type") == "assignee"
+        and link.get("taskId") == task_id
+        and link.get("userId")
+        and abs(time_of(link["time"]) - at) <= SAME_MOVE
+    )
+
+
+def _done(task: Mapping[str, Any]) -> bool:
+    """A person completed it (`TaskEntity.DELETE_REASON_COMPLETED`)."""
+    return task.get("deleteReason") == "completed"
+
+
+async def _breached(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
+    """Issue 516: a step its deadline ended: its `<step>_breach` timer boundary fired. The status is
+    the breach's own, else the one the button it pressed sets. What people were still to be told
+    before that goes out first (`reminders.missed`)."""
+    since = await _since(ctx, "deadline_action", now)
+    found = await ctx.operaton.history_activities_after(
+        finished_after=since, activity_type="boundaryTimer"
+    )
+    found = [a for a in found if a["activityId"].endswith("_breach") and not a.get("canceled")]
+    known = await _cases(ctx, {a["rootProcessInstanceId"] for a in found})
+    # read after the timers: a case one of them ended is among these
+    ends = await _caught(ctx, since) if found else []
+    cals = working_days.Calendars(ctx)
+    for a in found:
+        case = known.get(a["rootProcessInstanceId"])
+        if case is None or not case["workflow"]:
+            continue
+        workflow, flow, key = case["workflow"], case["flow_key"], a["activityId"][: -len("_breach")]
+        sla = _sla(workflow, flow, key)[1] or {}
+        if not (breach := sla.get("on_breach")):
+            continue
+        at, do, outcome = time_of(a["endTime"]), breach["do"], breach.get("outcome")
+        pressed = notifications.effects(workflow, flow, key, outcome if do == "outcome" else None)
+        # shortcut: of a for-each's items late in the same moment, the closest one's holder; the
+        # history has no link from the boundary to its task
+        held = await ctx.operaton.history_tasks_of(a["processInstanceId"], key)
+        held = [t for t in held if t.get("endTime")]
+        held.sort(key=lambda t: abs(time_of(t["endTime"]) - at))
+        stage = tasks.stage_of(workflow, key)
+        where: dict[str, Any] = {
+            "task_key": key,
+            "stage": stage["key"] if stage else None,
+            "at": at,
+        }
+        # the engine knows: a button's routes are tried before its own `@close` or `@reject`
+        ended = any(
+            x["rootProcessInstanceId"] == a["rootProcessInstanceId"]
+            and abs(time_of(x["endTime"]) - at) <= FIRST_ACTIVITY
+            for x in ends
+        )
+        async with ctx.db.begin() as conn:
+            for t in held:  # an N-of-M step's, or several items', end together
+                if abs(time_of(t["endTime"]) - at) <= FIRST_ACTIVITY and not _done(t):
+                    out["events"] += await reminders.missed(ctx, cals, conn, case["id"], t)
+            if not await notifications.emit(
+                conn,
+                "deadline_action",
+                case["id"],
+                f"deadline_action:{a['id']}",
+                task_id=held[0]["id"] if held else None,
+                payload={
+                    "do": do,
+                    "outcome": outcome,
+                    "reason": breach.get("reason"),
+                    "name": held[0].get("name") if held else None,
+                    "holder": held[0].get("assignee") if held else None,
+                    "deadline": deadline_words(sla, breach, workflow.get("schema_version", 1)),
+                    # the initiator hears of it by default; not of a `close_case`, which published
+                    # releases have
+                    "ended": do == "reject_case" or (do == "outcome" and ended),
+                },
+                **where,
+            ):
+                continue
+            out["events"] += 1
+            status = breach.get("sets_status") or (pressed.status if do == "outcome" else None)
+            label = notifications.status_label(workflow, flow, status) if status else None
+            if (
+                status
+                and label
+                and await notifications.set_case_status(conn, case["id"], status, label, at)
+            ):
+                dedupe = f"status_changed:{status}:deadline_action:{a['id']}"
+                await notifications.emit(
+                    conn, f"status_changed:{status}", case["id"], dedupe, **where
+                )
                 out["events"] += 1
 
 
@@ -537,8 +725,11 @@ async def poll(ctx: ClientContext, now: datetime, out: Counter[str]) -> None:
         ("task_assigned",): lambda: _task_assigned(ctx, now, out),
         ("stage_started",): lambda: _stages(ctx, now, out, end=False),
         ("stage_completed",): lambda: _stages(ctx, now, out, end=True),
-        ("case_completed", "case_withdrawn", "case_rejected"): lambda: _case_ends(ctx, now, out),
+        ("case_completed", "case_withdrawn", "case_rejected", "case_closed"): lambda: _case_ends(
+            ctx, now, out
+        ),
         ("escalated",): lambda: _escalated(ctx, now, out),
+        ("deadline_action",): lambda: _breached(ctx, now, out),
         ("step_reassigned",): lambda: _handed_over(ctx, now, out),
         ("follow_up_due",): lambda: _follow_ups(ctx, now, out),
         ("watch_fired",): lambda: _watches(ctx, now, out),
@@ -609,6 +800,11 @@ def title(
     if kind.startswith("status_changed:"):
         label = notifications.status_label(workflow, case["flow_key"], kind.split(":", 1)[1])
         return f"{code} is now {label or kind.split(':', 1)[1]}"
+    if kind == "deadline_action":
+        return _late_words(workflow, case, event)
+    if kind == notifications.STEP_REOPENED:
+        did, why = event["payload"], REOPENED[event["payload"]["how"]]
+        return f"{did['of']} was reopened: {did['reason']}. {name} ({code}) {why}"
     stage = (_stage({**case, "workflow": workflow}, event["stage"] or "") or {}).get("name", "")
     return {
         "task_assigned": f"New task: {name} ({code})",
@@ -622,6 +818,8 @@ def title(
         if (event["payload"] or {}).get("closed")
         else f"{code} was withdrawn",
         "case_rejected": f"{code} was rejected in {stage}",
+        "case_closed": f"{code} was closed" + (f" in {stage}" if stage else ""),
+        "overdue": f"Overdue: {name} ({code})",
         "due_soon": f"{(event['payload'] or {}).get('head', 'Due soon')}: {name} ({code})",
         "escalated": f"Escalated to you: {name} ({code})",
         "mentioned": f"You were mentioned on {code}",
@@ -633,6 +831,42 @@ def title(
         + ", ".join((event["payload"] or {}).get("fields") or [])
         + f" ({code})",
     }.get(kind, f"{code}: {kind}")
+
+
+REOPENED = {
+    "keep_going": "goes on: check whether this changes it",
+    "pause": "is paused until it is done again",
+    "restart": "starts again, with its earlier answers, once it is done again",
+}
+"""What a reopened step means for one that started on it (issue 550), by `rework.How`."""
+
+
+LATE = {
+    "add": "others may do it too",
+    "reassign": "it was handed over",
+    "approve": "approved automatically",
+    "reject": "rejected automatically",
+    "send_back": "sent back automatically",
+    "end_stage": "its stage ended",
+    "reject_case": "the case was rejected",
+    "close_case": "the case was closed",
+}
+
+
+def _late_words(
+    workflow: Mapping[str, Any], case: Mapping[str, Any], event: Mapping[str, Any]
+) -> str:
+    """What a missed deadline did (issue 516)."""
+    payload = event["payload"] or {}
+    step, do = f"{_name(workflow, case, event)} ({case['code']})", payload.get("do", "")
+    if do == "notify":
+        return f"{'Deadline missed' if payload.get('ended_since') else 'Still open'}: {step}"
+    did = LATE.get(do)
+    if do == "outcome":
+        label = approvals.outcome_label(workflow, event["task_key"] or "", payload.get("outcome"))
+        did = f"answered “{label}” automatically"
+    why = f": {payload['reason']}" if payload.get("reason") else ""
+    return f"Deadline missed, {did}: {step}{why}"
 
 
 MOVES = {
@@ -666,6 +900,9 @@ async def _performer(ctx: ClientContext, event: Mapping[str, Any]) -> list[tuple
             await add({"user": payload["user"]})
         elif payload.get("group") and (target := reminders.group_target(payload["group"])):
             await add(target)
+    elif event["kind"] == "deadline_action" and "users" not in payload:  # whoever held it
+        await add({"user": payload.get("holder")})
+        return list(found.items())
     elif named := payload.get("users") or [payload.get("user") or payload.get("assignee")]:
         for user in filter(None, named):
             await add({"user": user})
@@ -686,6 +923,16 @@ async def _recipients(
         return await _performer(ctx, event)
     if to == "initiator":
         return await reminders.recipients_for(ctx, {"user": str(case["created_by"])})
+    if to == "holders_manager":  # issue 516
+        async with ctx.db.connect() as conn:
+            holder = (event["payload"] or {}).get("holder")
+            boss = await reminders.manager_of(conn, holder) if holder else None
+        return await reminders.recipients_for(ctx, {"user": boss}) if boss else []
+    if to == "next_level":  # a deadline that only tells
+        task_def, _, link = _sla(case["workflow"], case["flow_key"], event["task_key"] or "")
+        groups, _ = await _target_users(ctx, case, to, task_def, link)
+        targets = [t for g in groups if (t := reminders.group_target(g))]
+        return [p for t in targets for p in await reminders.recipients_for(ctx, t)]
     if isinstance(to, dict) and "from_field" in to:
         out: list[tuple[str, str]] = []
         for user in await _field_users(ctx, case["id"], to["from_field"]):
@@ -706,6 +953,8 @@ async def _wanted(
         pairs = [({"user": payload["user"]}, "in_app"), ({"user": payload["user"]}, "email")]
     elif kind == reassign.HELP_CANCELLED:  # #553: the colleague whose question was withdrawn
         pairs = [({"user": payload["user"]}, "in_app")]
+    elif kind == notifications.STEP_REOPENED:  # issue 550: whoever has the step it touches
+        pairs = [("performer", "in_app")]
     elif kind == unreachable.KIND:  # #423: the client admins, whatever the flow's rules
         pairs = [({"client_admins": True}, "in_app"), ({"client_admins": True}, "email")]
     elif kind == missing_details.OPENED:  # #424: the people it is asked of
@@ -716,9 +965,13 @@ async def _wanted(
     elif kind == "watch_fired":  # whom the watch names, not the flow's rules (issue 249)
         then = _watch(flow, case["workflow"], payload.get("watch", "")).get("then") or {}
         pairs = [(n["to"], n["channel"]) for n in then.get("notify") or []]
+    elif kind == "deadline_action" and payload.get("do") == "notify":  # whom the deadline names
+        pairs = [(payload["to"], payload["channel"])]
     else:
         rules = DEFAULTS if flow.get("notify") is None else flow["notify"]
         pairs = [(r["to"], r["channel"]) for r in rules if r["on"] == kind]
+        if flow.get("notify") is None and payload.get("ended"):  # issue 516
+            pairs.append(("initiator", "email"))
     out: dict[tuple[str, str], str] = {}
     actor = str(event["actor"]) if event["actor"] else None
     for to, channel in pairs:
@@ -730,6 +983,9 @@ async def _wanted(
         for uid, email in people:
             if uid != actor:
                 out.setdefault((uid, channel), email)
+    if kind == "case_withdrawn" and payload.get("closed") and out:  # issue 516
+        for told in await _wanted(ctx, {**event, "kind": "case_closed"}, case, flow):
+            out.pop(told, None)  # `case_closed` tells them there: one notice for one act
     if kind in notifications.STEP_MOVED and out:  # issue 500: one notice for one act
         rules = DEFAULTS if flow.get("notify") is None else flow["notify"]
         for uid, channel, on in await _has_it(ctx, payload):
@@ -768,7 +1024,8 @@ async def _link_for(
     """`_link`, but their inbox for someone who lost the case with the step (issue 500): a level
     that sees only its own cases would open a 404. The inbox says who has it."""
     link = _link(event, case)
-    if event["kind"] not in notifications.STEP_MOVED:
+    moved = event["kind"] == "deadline_action" and event["payload"].get("do") == "reassign"
+    if event["kind"] not in notifications.STEP_MOVED and not moved:
         return link
     try:
         async with ctx.db.connect() as conn:
