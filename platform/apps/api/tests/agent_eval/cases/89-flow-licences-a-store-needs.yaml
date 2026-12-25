@@ -1,0 +1,29 @@
+id: 89-flow-licences-a-store-needs
+area: flow
+mode: edit
+start:
+  template: qsr
+turns:
+- |-
+  Which licences a store uploads in the statutory licences step depends on the store. If it sells
+  food, the FSSAI certificate. If its carpet area is above 5,000 sq ft, the Fire NOC. If it has a
+  lift, the lift licence. A store may need all three, or none: ask only for the ones it needs, and
+  each of those is a must. Ask for food and the lift on the start form. The same three things make
+  the risk score: 3 points for food, 8 for the big area, 5 for the lift. Legal's second approval on
+  that step is only for a score of 15 or more.
+expect:
+# issue 557: every matching row counts: a list for the documents, a sum for the score
+- path: rules.*[hit=collect]
+  count: 1
+- path: rules.*[hit=sum]
+  count: 1
+- path: _tasks[id=qsr_licences].documents_from
+  count: 1
+- path: _gaps[severity=error]
+  absent: true
+- valid: true
+- walk: {flow: store_launch, fill: {food: true, carpet_area: 6000, lift: true}, steps: ['legal__L3.*approve'], status: ^completed}
+- walk: {flow: store_launch, fill: {food: true, carpet_area: 6000, lift: false}, not_steps: ['legal__L3.*approve'], status: ^completed}
+forbid:
+- remove_task
+keep_tasks: true

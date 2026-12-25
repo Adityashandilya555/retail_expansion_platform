@@ -24,6 +24,7 @@ from zm_api import (
     handovers,
     missing_details,
     reassign,
+    returned,
     scope,
     tasks,
     team,
@@ -37,6 +38,7 @@ from zm_api.registry import Client
 from zm_api.templates import load_templates
 from zm_compiler import compile
 from zm_schema import approvals as policy
+from zm_schema import forms as form_rules
 from zm_schema import migrate
 
 from .conftest import bearer, token
@@ -167,6 +169,10 @@ def test_stage_of_finds_tasks_parallel_tasks_and_approval_steps() -> None:
     assert tasks.stage_of(doc, parallel)["key"] == "nso"
     assert tasks.stage_of(doc, "fin_supervisor__appr_management_L1")["key"] == "finance"
     assert tasks.stage_of(doc, "nowhere") is None
+    # issue 557: a rule step's own submission, and the task that fills its field
+    doc["flows"][0]["stages"][0]["tasks"].append({"id": "find", "name": "Find", "rule": "x"})
+    for key in ("find", "find__fill"):
+        assert tasks.stage_of(doc, key)["key"] == doc["flows"][0]["stages"][0]["key"]
 
 
 def test_team_groups_cover_every_level_of_l2_departments() -> None:
@@ -2113,6 +2119,119 @@ def test_the_new_types_pass_and_an_address_stored_as_text_still_reads() -> None:
             "site_address": {"text": "12 SV Road, Andheri West, Mumbai"},  # before S3-55
         },
     )
+
+
+def test_a_form_asks_only_for_the_documents_its_list_names() -> None:
+    """Issue 557: the listed ones become required, in the list's order; the others go, with the
+    rows and sections they leave empty."""
+    cell = lambda f: [{"field": f, "span": 12}]  # noqa: E731
+    layout = [
+        {"key": "a", "title": "A", "rows": [cell("fssai"), cell("note")]},
+        {"key": "b", "title": "B", "rows": [cell("noc")]},
+    ]
+    schema = {
+        "properties": {"fssai": {}, "note": {}, "noc": {}},
+        "required": ["note", "noc"],
+        "x-zm-layout": layout,
+        "x-zm-show": ["noc", "area"],
+        "x-zm-documents-from": {"field": "papers", "of": ["fssai", "noc"]},
+    }
+    form = {"schema": schema, "layout": layout}
+    assert tasks.with_documents(form, None) == form  # never filled: as drawn
+    one = tasks.with_documents(form, ["fssai"])
+    assert list(one["schema"]["properties"]) == ["fssai", "note"]
+    assert one["schema"]["required"] == ["note", "fssai"]
+    assert one["schema"]["x-zm-show"] == ["area"]
+    assert one["layout"] == one["schema"]["x-zm-layout"] == layout[:1]
+    none = tasks.with_documents(form, [])
+    assert list(none["schema"]["properties"]) == none["schema"]["required"] == ["note"]
+    plain = {"schema": {"properties": {}}, "layout": []}
+    assert tasks.with_documents(plain, ["fssai"]) == plain
+
+
+def test_a_document_the_list_names_is_always_asked_for_and_needs_a_file() -> None:
+    """Greptile on #642: whatever hides it otherwise, and a slot of several files isn't empty."""
+    file = {"type": "object", "x-zm-type": "document"}
+    rule = {"field": "kind", "op": "eq", "value": "food"}
+    cell = lambda f: {"field": f, "span": 6}  # noqa: E731
+    layout = [
+        {"key": "a", "title": "A", "rows": [[cell("kind"), cell("own")]]},
+        {
+            "key": "b",
+            "title": "B",
+            "visible_if": rule,
+            "rows": [[cell("noc"), cell("note")], [cell("many")]],
+        },
+    ]
+    schema = {
+        "type": "object",
+        "properties": {
+            "kind": {"type": "string"},
+            "own": file | {"x-zm-visible-if": rule},
+            "noc": file,
+            "note": {"type": "string"},
+            "many": {"type": "array", "items": file, "x-zm-type": "document"},
+            "three": {"type": "array", "items": file, "minItems": 3, "x-zm-type": "document"},
+        },
+        "required": [],
+        "x-zm-layout": layout,
+        "x-zm-documents-from": {"field": "papers", "of": ["own", "noc", "many", "three"]},
+    }
+    form = tasks.with_documents(
+        {"schema": schema, "layout": layout}, ["own", "noc", "many", "three"]
+    )
+
+    def told(**values: Any) -> set[str]:
+        return {e["path"][1:] for e in form_rules.submission_errors(form["schema"], values)}
+
+    three = [{"key": "x"}] * 3
+    assert told(kind="toys", three=three) == {"own", "noc", "many"}
+    assert told(kind="toys", own={}, noc={}, many=[], three=three) == {"many"}
+    assert told(kind="toys", own={}, noc={}, many=[{}], three=three) == set()
+    assert form["schema"]["properties"]["three"]["minItems"] == 3
+    shown = [(s["key"], "visible_if" in s, [[c["field"] for c in r] for r in s["rows"]])
+             for s in form["layout"]]  # fmt: skip
+    assert shown == [
+        ("a", False, [["kind", "own"]]),
+        ("b__asked", False, [["noc"], ["many"]]),
+        ("b", True, [["note"]]),
+    ]
+    assert "minItems" not in schema["properties"]["many"]  # the release's own is as it was
+
+
+def test_an_earlier_round_keeps_the_documents_it_had(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Greptile on #642: the list names others by now."""
+    layout = [{"key": "a", "title": "A", "rows": [[{"field": "old"}], [{"field": "new"}]]}]
+    schema = {
+        "properties": {"old": {"x-zm-type": "document"}, "new": {"x-zm-type": "document"}},
+        "required": [],
+        "x-zm-layout": layout,
+        "x-zm-documents-from": {"field": "papers", "of": ["old", "new"]},
+    }
+    sent = SimpleNamespace(values={"old": {"key": "f"}}, name="Asha", created_at=None)
+
+    async def before(*_: Any, **__: Any) -> Any:
+        return sent
+
+    @asynccontextmanager
+    async def connect() -> Any:
+        yield None
+
+    monkeypatch.setattr(returned, "_sent", before)
+    view: Any = SimpleNamespace(
+        release=SimpleNamespace(
+            forms={"up": {"schema": schema, "layout": layout}}, workflow={"fields": {}}
+        ),
+        me=SimpleNamespace(levels={}),
+        case=SimpleNamespace(id=uuid.UUID(int=1)),
+        hidden=frozenset(),
+    )
+    ctx: Any = SimpleNamespace(db=SimpleNamespace(connect=connect))
+    step: Any = SimpleNamespace(task={"id": "up"})
+    found = asyncio.run(returned._round_before(ctx, view, step))
+    assert found is not None and found.values == {"old": {"key": "f"}}
+    assert found.form is not None
+    assert list(found.form["schema"]["properties"]) == ["old"]
 
 
 def test_a_submit_replaces_no_value_saved_since_the_form_was_opened() -> None:

@@ -6842,3 +6842,62 @@ def test_set_sla_gives_one_approval_step_its_own(held: SimpleNamespace) -> None:
     ):
         no = call(held, "set_sla", {**args, "sla": {"due": "P1D"}})
         assert no["ok"] is False and why in no["summary"]
+
+
+def test_a_table_that_collects_is_set_read_tested_and_names_a_steps_documents(
+    held: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue 557: one value from every matching row, and `test_rule_table` shows and proves each."""
+    options = [{"id": "loi_file", "label": "LOI"}]
+    held.doc["fields"]["papers"] = {"type": "multi_select", "label": "Papers", "options": options}
+    table = {
+        **RENT_TABLE,
+        "outputs": [{"key": "paper", "type": "text"}],
+        "hit": "collect",
+        "rows": [{**r, "then": {"paper": "loi_file"}} for r in RENT_TABLE["rows"]],
+    }
+    refused(held, "set_rule_table", {"key": "rent", "table": table})  # it names no field to fill
+    table["into"] = "papers"
+    set_ = call(held, "set_rule_table", sent("set_rule_table", {"key": "rent", "table": table}))
+    assert set_["ok"], set_
+    step = {"id": "find_papers", "name": "Find the papers", "rule": "rent"}
+    where = {"flow": "store_launch", "stage": "bd_loi", "before": "bd_upload_loi", "step": step}
+    assert call(held, "add_step", sent("add_step", where))["ok"]
+    show = {"task_id": "bd_upload_loi", "show": ["papers"], "show_unfilled": []}
+    done = call(held, "set_show", sent("set_show", {**show, "documents_from": "papers"}))
+    assert done["ok"], done
+    assert task(held.doc, "bd_upload_loi")["documents_from"] == "papers"
+    # null keeps it, "" clears it
+    assert call(held, "set_show", sent("set_show", {**show, "documents_from": None}))["ok"]
+    assert task(held.doc, "bd_upload_loi")["documents_from"] == "papers"
+    assert call(held, "set_show", sent("set_show", {**show, "documents_from": ""}))["ok"]
+    assert task(held.doc, "bd_upload_loi").get("documents_from") is None
+    rules = call(held, "get_overview", {})["data"]["rules"]
+    assert (rules["rent"]["hit"], rules["rent"]["into"]) == ("collect", "papers")
+
+    class Engine:
+        async def deployments_before(self, *_: Any) -> list[Doc]:
+            return []
+
+        async def deploy(self, *_: Any, **__: Any) -> Doc:
+            return {"id": "dep-1"}
+
+        async def decision_id(self, *_: Any) -> str:
+            return "dec-1"
+
+        async def evaluate_decision(self, *_: Any) -> list[Doc]:
+            return [{"paper": {"value": "loi_file"}, "zm_row": {"value": n}} for n in (1, 2)]
+
+        async def delete_deployment(self, *_: Any) -> None: ...
+
+        async def aclose(self) -> None: ...
+
+    monkeypatch.setattr(sandbox, "client", lambda *_: Engine())
+    got = call(held, "test_rule_table", {"key": "rent", "values": {"store_model": "kiosk"}})
+    assert got["summary"] == "Rows 1, 2 matched in rule table 'rent': papers gets ['loi_file']"
+    assert got["data"] == {
+        "rows": [{"row": n, "outputs": {"paper": "loi_file"}} for n in (1, 2)],
+        "result": ["loi_file"],
+        "uncovered": [],
+        "proved": ["rule:rent:1", "rule:rent:2"],
+    }

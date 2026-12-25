@@ -1126,6 +1126,10 @@ class Task(_Model):
     """Those of `show` that may not be filled yet when this step opens, e.g. by a step of a stage
     still running beside (issue 483): each reads "Not filled yet" until it is. Without this,
     `show` takes only fields filled before."""
+    documents_from: str | None = None
+    """A multi_select filled before this step that says which documents it asks for (issue 557):
+    each of its options is the key of a document field on this step's form. A picked one is
+    required here, the others aren't on the form."""
     outcomes: list[Outcome] = []
     approval: Approval | None = None
     skip_if: Rule | None = None
@@ -1342,12 +1346,21 @@ class RuleTable(_Model):
     """Field keys, filled before every `rule` step of the table, or `initiator`: whoever started
     the case."""
     outputs: list[RuleOutput] = Field(min_length=1)
-    hit: Literal["first", "unique"] = "first"
-    """`first`: the first row that matches wins. `unique`: rows may not overlap."""
+    hit: Literal["first", "unique", "collect", "sum", "highest", "lowest", "count"] = "first"
+    """`first`: the first row that matches wins. `unique`: rows may not overlap. The others take
+    every row that matches (issue 557) and put one value in the field `into`: `collect` the list of
+    what they give, in row order, each once; `sum`, `highest` or `lowest` of their numbers; `count`
+    how many matched. With no match that is an empty list, 0, or nothing for `highest` and
+    `lowest`. A row whose every cell is `any` always counts."""
+    into: str | None = None
+    """The field the result fills, for every `hit` but `first` and `unique`: a multi_select whose
+    options are what the rows give (`collect`), a number (`count`), or a number, currency or
+    percent. Rules, approvals, forms and for-each blocks read that field, not an output."""
     rows: list[RuleRow] = Field(min_length=1)
     ask: LevelPerformer | None = None
     """Who is asked when no row matches (issue 498): the case stops at the rule step until one of
-    them gives the outputs. Null: it goes on with none, and every condition on them is false."""
+    them gives the outputs, or the value of `into`. Null: it goes on with none, and every condition
+    on them is false."""
 
 
 class RuleStep(_Model):

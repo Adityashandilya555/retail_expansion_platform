@@ -129,6 +129,35 @@ async def save_run(
         return await tasks.step_routing(conn, case, step_id, values)
 
 
+async def save_rule(
+    ctx: ClientContext,
+    case: tasks.Case,
+    step_id: str,
+    task_id: str,
+    field: str,
+    value: Any,
+    by: UUID,
+) -> dict[str, Any]:
+    """Put what a rule table collected in the case's field (issue 557), once per external task, and
+    return what the engine gets, with the computed fields that follow it (issue 475); `Away`, and
+    within `reassign.moving`, as a connector's run."""
+    async with uniques.said(ctx, None, {field: value}), ctx.db.begin() as conn:
+        await _hold(conn, case)
+        values = await tasks.follow(conn, case, step_id, {field: value})
+        saved = await tasks.save_step(
+            conn,
+            case,
+            key=step_id,
+            source=task_id,
+            form_key=f"rule:{step_id}",
+            values=values,
+            by=by,
+        )
+        if saved is None and (earlier := await run_of(conn, task_id)):
+            values = earlier.values
+        return await tasks.step_routing(conn, case, step_id, values)
+
+
 # --- the owner console ---------------------------------------------------------------------------
 
 

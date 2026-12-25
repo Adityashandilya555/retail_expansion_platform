@@ -214,6 +214,8 @@ async def _round_before(
         return None
     unseen = {*view.hidden, f"{base}_outcome", f"{base}_comment"}
     form = tasks.visible_form(form, view.me.levels, unseen)
+    if asks := form["schema"].get("x-zm-documents-from"):  # issue 557: that round's, not now's
+        form = tasks.with_documents(form, [k for k in asks["of"] if sent.values.get(k)])
     # its `show` panel would read as the values of that round
     schema = {k: v for k, v in form["schema"].items() if k != "x-zm-show"}
     props = schema.get("properties", {})

@@ -6,9 +6,11 @@ import copy
 import os
 import uuid
 from collections import Counter
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import psycopg
 import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -568,6 +570,72 @@ def test_a_slow_system_holds_up_neither_the_pass_nor_the_other_clients(
     monkeypatch.setattr(ext, "run_client", run_client)
     asyncio.run(ext.run_all())
     assert order == ["quiet", "slow"]
+
+
+class FillEngine(Engine):
+    down = False
+
+    async def complete_external(self, task_id: str, worker: str, values: dict[str, Any]) -> None:
+        if self.down:
+            raise httpx.ConnectError("down")
+        await super().complete_external(task_id, worker, values)
+
+
+def test_what_a_rule_table_collected_goes_in_its_field(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Issue 557: the rows the engine found give the value; a lost answer is tried again, and a case
+    that isn't there is an incident."""
+    then = [{"when": [], "then": {"points": n}} for n in (3, 8, 5)]
+    step = {"id": "score_it", "name": "Score", "rule": "risk"}
+    workflow = {
+        "flows": [{"key": "f", "stages": [{"key": "s", "tasks": [step]}]}],
+        "rules": {"risk": {"hit": "sum", "into": "score", "rows": then}},
+    }
+    saved: list[tuple[Any, ...]] = []
+    cases: dict[str, Any] = {"MX-1": SimpleNamespace(id=uuid.uuid4())}
+    by = uuid.uuid4()
+
+    async def release(ctx: Any, definition: str) -> Any:
+        return SimpleNamespace(workflow=workflow)
+
+    async def by_code(conn: Any, codes: list[str]) -> dict[str, Any]:
+        return {c: cases[c] for c in codes if c in cases}
+
+    async def system(conn: Any) -> uuid.UUID:
+        return by
+
+    async def save(ctx: Any, case: Any, *args: Any) -> dict[str, Any]:
+        saved.append(args)
+        return {"score": args[3]}
+
+    monkeypatch.setattr(ext.releases, "release_for_task", release)
+    monkeypatch.setattr(ext.tasks, "_cases_by_code", by_code)
+    monkeypatch.setattr(ext.hooks, "_system_user", system)
+    held: list[Any] = []
+
+    @asynccontextmanager
+    async def moving(ctx: Any, case_id: Any) -> Any:
+        held.append(case_id)
+        yield None
+
+    monkeypatch.setattr(ext.connections, "save_rule", save)
+    monkeypatch.setattr(ext.reassign, "moving", moving)
+    engine = FillEngine()
+    task = {
+        "id": "x1",
+        "activityId": "score_it__fill",
+        "processDefinitionId": "p",
+        "businessKey": "MX-1",
+        "retries": None,
+        "variables": {"zm_found__score_it": {"value": "[1, 2, 3]"}},
+    }
+    run = lambda **more: asyncio.run(ext.handle_rule_result(_ctx(Db(), engine), {**task, **more}))  # noqa: E731
+    assert run() == "filled"
+    assert saved == [("score_it", "x1", "score", 16, by)]
+    assert held == [cases["MX-1"].id]  # one change of the case at a time (issue 477)
+    assert engine.completed == [("x1", {"score": 16})]
+    engine.down = True
+    assert run() == "retry"
+    assert run(businessKey="MX-9") == "refused"
 
 
 @pytest.mark.integration

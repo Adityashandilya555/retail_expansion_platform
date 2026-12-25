@@ -656,6 +656,8 @@ def open_task(view: View, task_id: str) -> tuple[tasks.TaskView, dict]:
         if step not in view.release.forms:
             raise NotFound("This task has no form in its release")
         form = tasks.visible_form(view.release.forms[step], view.levels)
+        if asks := form["schema"].get("x-zm-documents-from"):  # issue 557
+            form = tasks.with_documents(form, s.case.values.get(asks["field"]))
         case = tasks.Case(
             id=uuid5(NAMESPACE_URL, f"zm-preview:{s.row.code}"),
             code=s.row.code,

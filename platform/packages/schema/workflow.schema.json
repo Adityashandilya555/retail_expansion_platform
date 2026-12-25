@@ -1312,6 +1312,18 @@
           },
           "type": "array"
         },
+        "documents_from": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A multi_select filled before this step that says which documents it asks for (issue 557):\neach of its options is the key of a document field on this step's form. A picked one is\nrequired here, the others aren't on the form."
+        },
         "outcomes": {
           "default": [],
           "items": {
@@ -6109,12 +6121,29 @@
         },
         "hit": {
           "default": "first",
-          "description": "`first`: the first row that matches wins. `unique`: rows may not overlap.",
+          "description": "`first`: the first row that matches wins. `unique`: rows may not overlap. The others take\nevery row that matches (issue 557) and put one value in the field `into`: `collect` the list of\nwhat they give, in row order, each once; `sum`, `highest` or `lowest` of their numbers; `count`\nhow many matched. With no match that is an empty list, 0, or nothing for `highest` and\n`lowest`. A row whose every cell is `any` always counts.",
           "enum": [
             "first",
-            "unique"
+            "unique",
+            "collect",
+            "sum",
+            "highest",
+            "lowest",
+            "count"
           ],
           "type": "string"
+        },
+        "into": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The field the result fills, for every `hit` but `first` and `unique`: a multi_select whose\noptions are what the rows give (`collect`), a number (`count`), or a number, currency or\npercent. Rules, approvals, forms and for-each blocks read that field, not an output."
         },
         "rows": {
           "items": {
@@ -6133,7 +6162,7 @@
             }
           ],
           "default": null,
-          "description": "Who is asked when no row matches (issue 498): the case stops at the rule step until one of\nthem gives the outputs. Null: it goes on with none, and every condition on them is false."
+          "description": "Who is asked when no row matches (issue 498): the case stops at the rule step until one of\nthem gives the outputs, or the value of `into`. Null: it goes on with none, and every condition\non them is false."
         }
       },
       "required": [
@@ -7393,6 +7422,18 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "documents_from": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "A multi_select filled before this step that says which documents it asks for (issue 557):\neach of its options is the key of a document field on this step's form. A picked one is\nrequired here, the others aren't on the form."
         },
         "outcomes": {
           "default": [],

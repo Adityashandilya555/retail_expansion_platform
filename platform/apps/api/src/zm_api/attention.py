@@ -114,8 +114,8 @@ def where(
         key = activity.removeprefix("call_")
         return names.get(key, key), None
     # a step's own elements: its approval steps, a wait's event, timeout and follow-up, who
-    # a rule step asks, the timer that closes the case when it's late (a step may itself be called
-    # `data_breach`)
+    # a rule step asks, what fills its field, the timer that closes the case when it's late (a
+    # step may itself be called `data_breach`)
     owner = re.split(r"__(?:appr_|event$|timeout$|remind$)", tasks.step_id(activity))[0]
     # its own stage first: another may have a decision with the same key (issue 492)
     near = sorted(stages, key=lambda s: not process_key.endswith(f"__{s['key']}"))

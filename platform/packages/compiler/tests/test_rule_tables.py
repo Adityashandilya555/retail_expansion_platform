@@ -9,6 +9,7 @@ import pytest
 
 from zm_compiler import compile
 from zm_compiler.bpmn import CompileError
+from zm_compiler.compile import RULE_TOPIC
 from zm_compiler.conditions import juel
 from zm_compiler.dmn import feel, unary_test
 from zm_schema import migrate
@@ -204,3 +205,79 @@ def test_who_is_asked_sees_the_people_the_table_read_and_their_groups() -> None:
         *("region", "category", "amount"),
         *("initiator", "initiator_groups", "owner", "owner_groups"),
     ]
+
+
+def collecting_doc(hit: str = "collect", **more: Any) -> dict[str, Any]:
+    """A table that fills `papers` (or `score`) before a step that asks for those documents and a
+    step for each of them (issue 557)."""
+    d = rule_doc()
+    names = ("fssai", "fire")
+    pdf = {"accept": ["pdf"], "max_mb": 5}
+    d["fields"] |= {n: {"type": "document", "label": n, "document": pdf} for n in names}
+    options = [{"id": n, "label": n} for n in names]
+    d["fields"] |= {
+        "papers": {"type": "multi_select", "label": "Papers", "options": options},
+        "score": {"type": "number", "label": "Score"},
+    }
+    rows = [[{"field": n}] for n in names]
+    d["forms"]["licences"] = {"sections": [{"key": "l", "title": "Licences", "rows": rows}]}
+    collect = hit == "collect"
+    d["rules"]["found"] = {
+        "name": "Found",
+        "inputs": ["region"],
+        "outputs": [{"key": "x", "type": "text" if collect else "number"}],
+        "hit": hit,
+        "into": "papers" if collect else "score",
+        "rows": [
+            {"when": [{"op": "eq", "value": "north"}], "then": {"x": x}}
+            for x in (names if collect else (3, 8))
+        ],
+        **more,
+    }
+    finance = {"department": "finance", "level": 1}
+    find = {"id": "find", "name": "Find", "rule": "found"}
+    own = {"id": "own", "name": "Own", "performer": finance}
+    if collect:
+        own |= {"form": "licences", "documents_from": "papers"}
+        each = {"key": "each", "for_each": "papers", "steps": [
+            {"id": "chase", "name": "Chase", "performer": finance}]}  # fmt: skip
+        steps = [find, own, each]
+    else:
+        steps = [find, own | {"skip_if": {"field": "score", "op": "lt", "value": 15}}]
+    d["flows"][0]["stages"][0]["tasks"][:0] = steps
+    return d
+
+
+@pytest.mark.parametrize("hit", ["collect", "sum", "highest", "lowest", "count"])
+def test_a_collecting_table_lists_its_rows_and_the_worker_fills_the_field(hit: str) -> None:
+    r = compile(migrate(collecting_doc(hit)), "pilot")
+    assert b'hitPolicy="RULE ORDER"' in r.bpmn["zm_pilot__rule__found.dmn"]
+    root = ET.fromstring(r.bpmn["zm_pilot__capex__approval.bpmn"])
+    task = next(t for t in root.iter(f"{BPMN}businessRuleTask") if t.get("id") == "find")
+    (param,) = task.iter(f"{OPERATON}outputParameter")
+    assert (param.get("name"), param.text) == (
+        "zm_found__find",
+        "${decisionResult.collectEntries('zm_row').toString()}",
+    )
+    fill = next(t for t in root.iter(f"{BPMN}serviceTask") if t.get("id") == "find__fill")
+    assert fill.get(f"{OPERATON}topic") == RULE_TOPIC
+    # a for-each counts the list's items; a rule reads the score
+    assert r.routing_vars["find"] == (["papers_count"] if hit == "collect" else ["score"])
+
+
+def test_a_collecting_table_that_asks_takes_the_field_itself() -> None:
+    d = collecting_doc(ask={"department": "finance", "level": 2})
+    r = compile(migrate(d), "pilot")
+    xml = r.bpmn["zm_pilot__capex__approval.bpmn"].decode()
+    assert "${zm_found__find == '[]'}" in xml
+    form = r.forms["find__ask"].schema
+    assert list(form["properties"]) == form["required"] == ["papers"]
+    assert r.routing_vars["find__ask"] == r.routing_vars["find"] == ["papers_count"]
+
+
+def test_a_steps_documents_come_with_the_field_that_names_them() -> None:
+    r = compile(migrate(collecting_doc()), "pilot")
+    assert r.forms["own"].schema["x-zm-documents-from"] == {
+        "field": "papers",
+        "of": ["fssai", "fire"],
+    }

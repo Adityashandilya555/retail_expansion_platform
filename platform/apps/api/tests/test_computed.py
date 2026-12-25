@@ -2,10 +2,14 @@
 
 import asyncio
 import uuid
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
-from zm_api import corrections, imports, tasks
+import pytest
+
+from zm_api import connections, corrections, imports, tasks
 
 FORM = {
     "schema": {
@@ -415,3 +419,47 @@ def test_a_field_opens_with_the_other_fields_latest_value() -> None:
     marked = tasks.with_locked(START, {"agreed": "T"})["schema"]["properties"]
     assert marked["agreed"]["readOnly"] is True and "readOnly" not in marked["launch_rent"]
     assert "readOnly" not in START["schema"]["properties"]["agreed"]
+
+
+def test_what_a_rule_table_fills_again_takes_the_formulas_over_it_along(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Issue 557 beside 475: a case sent back runs the table again, after a later step recorded a
+    result that reads its field."""
+    kept: list[Any] = []
+
+    async def follow(conn: Any, case: Any, key: str, values: Any) -> Any:
+        return {**values, "fee": values["risk"] * 100}
+
+    async def save_step(conn: Any, case: Any, **more: Any) -> Any:
+        kept.append(more["values"])
+        return None if len(kept) > 1 else "s1"
+
+    async def run_of(conn: Any, task_id: str) -> Any:
+        return connections.Run(kept[0], None, None)
+
+    async def routing(conn: Any, case: Any, key: str, values: Any) -> Any:
+        return values
+
+    async def hold(conn: Any, case: Any) -> None:
+        return None
+
+    monkeypatch.setattr(tasks, "follow", follow)
+    monkeypatch.setattr(tasks, "save_step", save_step)
+    monkeypatch.setattr(tasks, "step_routing", routing)
+    monkeypatch.setattr(connections, "_hold", hold)
+    monkeypatch.setattr(connections, "run_of", run_of)
+
+    @asynccontextmanager
+    async def begin(*_: Any) -> Any:
+        yield None
+
+    monkeypatch.setattr(connections.uniques, "said", begin)
+    ctx: Any = SimpleNamespace(db=SimpleNamespace(begin=begin))
+    case: Any = SimpleNamespace(id=uuid4())
+
+    def run(risk: int) -> Any:
+        return asyncio.run(connections.save_rule(ctx, case, "score", "x1", "risk", risk, uuid4()))
+
+    assert run(16) == kept[0] == {"risk": 16, "fee": 1600}
+    assert run(5) == {"risk": 16, "fee": 1600}  # tried again: what the first try saved

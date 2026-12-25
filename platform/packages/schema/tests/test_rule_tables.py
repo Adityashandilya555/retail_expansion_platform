@@ -10,9 +10,10 @@ import pytest
 
 from zm_schema import migrate, validate
 from zm_schema.conditions import evaluate
+from zm_schema.missing import missing_values
 from zm_schema.models import RuleOutputRule, RuleTable, WorkflowV1
 from zm_schema.paths import _hits
-from zm_schema.rules import gaps, places, table_problems, uses
+from zm_schema.rules import collected, gaps, places, table_problems, uses
 from zm_schema.semantics import table_warnings
 
 from .conftest import load_valid
@@ -482,3 +483,167 @@ def test_a_steps_id_cant_be_one_an_asking_rule_step_adds(doc: dict[str, Any], ta
         m.endswith(f"'{taken}' is reserved for rule step 'pick_approver': pick another id")
         for m in messages(doc)
     )
+
+
+# ── tables that collect every matching row (issue 557) ──
+
+
+def licences(doc: dict[str, Any], hit: str = "collect", **more: Any) -> dict[str, Any]:
+    """`doc` with a table over the start form's region and amount that fills `papers`, then a
+    step that asks for those documents."""
+    pdf = {"accept": ["pdf"], "max_mb": 5}
+    names = ("fssai", "fire", "lift")
+    doc["fields"] |= {n: {"type": "document", "label": n, "document": pdf} for n in names}
+    doc["fields"] |= {
+        "papers": {
+            "type": "multi_select",
+            "label": "Papers",
+            "options": [{"id": n, "label": n} for n in names],
+        },
+        "score": {"type": "number", "label": "Score"},
+    }
+    rows = [[{"field": n}] for n in names]
+    doc["forms"]["licences"] = {"sections": [{"key": "l", "title": "Licences", "rows": rows}]}
+    whens = [[c(), c()], [c("eq", "north"), c()], [c(), c("gt", 5000)]]
+    if hit == "collect":
+        out, into, given = {"key": "paper", "type": "text"}, "papers", names
+    else:
+        out, into, given = {"key": "points", "type": "number"}, "score", (3, 8, 5)
+    doc["rules"]["found"] = {
+        "name": "Found",
+        "inputs": ["region", "amount"],
+        "outputs": [out],
+        "hit": hit,
+        "into": into,
+        "rows": [{"when": w, "then": {out["key"]: x}} for w, x in zip(whens, given, strict=True)],
+        **more,
+    }
+    finance = {"department": "finance", "level": 1}
+    steps = [{"id": "find", "name": "Find", "rule": "found"}]
+    if hit == "collect":
+        steps.append({"id": "licences", "name": "Licences", "performer": finance,
+                      "form": "licences", "documents_from": "papers"})  # fmt: skip
+    doc["flows"][0]["stages"][0]["tasks"][:0] = steps
+    return doc
+
+
+@pytest.mark.parametrize("hit", ["collect", "sum", "highest", "lowest", "count"])
+def test_a_collecting_table_fills_a_field_later_steps_read(doc: dict[str, Any], hit: str) -> None:
+    assert messages(licences(doc, hit)) == []
+    into = "papers" if hit == "collect" else "score"
+    stage(doc)[-2]["show"] = [into]  # filled by the rule step, so it can be shown
+    assert messages(doc) == []
+
+
+def test_what_the_matched_rows_give() -> None:
+    def give(hit: str, *values: Any) -> Any:
+        table = {"hit": hit, "rows": [{"then": {"x": v}} for v in values]}
+        return collected(table, range(1, len(values) + 1))
+
+    assert give("collect", "b", "a", "b") == ["b", "a"]  # row order, each once
+    assert give("sum", 3, 8, 5) == 16
+    assert give("sum", 0.1, 0.2) == 0.3
+    assert (give("highest", 3, 8, 5), give("lowest", 3, 8, 5), give("count", 3, 8)) == (8, 3, 2)
+    assert [give(h) for h in ("collect", "sum", "count", "highest", "lowest")] == [
+        [], 0, 0, None, None,
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("hit", "change", "said"),
+    [
+        ("collect", {"into": None}, "into: hit collect needs `into`"),
+        ("collect", {"into": "nope"}, "into: unknown field 'nope'"),
+        ("sum", {"into": "papers"}, "into: hit sum fills a number or currency or percent field"),
+        ("sum", {"into": "amount"}, "into: 'amount' is an input of this table too"),
+        ("sum", {"hit": "first"}, "into: hit first gives its outputs"),
+        ("sum", {"hit": "collect", "into": "papers"}, "outputs[0].type: hit collect needs a text"),
+        (
+            "collect",
+            {"hit": "highest", "into": "score"},
+            "outputs[0].type: hit highest needs a num",
+        ),
+    ],
+)
+def test_a_collecting_table_names_a_field_its_result_fits(
+    doc: dict[str, Any], hit: str, change: dict[str, Any], said: str
+) -> None:
+    licences(doc, hit)["rules"]["found"] |= change
+    assert any(m.startswith(f"rules.found.{said}") for m in messages(doc)), messages(doc)
+
+
+def test_a_collecting_table_has_one_output_and_gives_the_fields_options(
+    doc: dict[str, Any],
+) -> None:
+    found = licences(doc)["rules"]["found"]
+    found["rows"][1]["then"]["paper"] = "noc"
+    assert messages(doc) == ["rules.found.rows[1].then.paper: 'noc' is not an option of 'papers'"]
+    found["rows"][1]["then"]["paper"] = "fire"
+    found["outputs"].append({"key": "more", "type": "text"})
+    for row in found["rows"]:
+        row["then"]["more"] = "x"
+    assert messages(doc) == [
+        "rules.found.outputs: hit collect takes one output: use a table for each"
+    ]
+
+
+def test_readers_take_the_field_not_the_output_and_each_item_cant_fill_it(
+    doc: dict[str, Any],
+) -> None:
+    licences(doc)
+    doc["fields"]["regions"] = doc["fields"]["papers"]
+    doc["forms"][doc["flows"][0]["start"]["form"]]["sections"][0]["rows"] += [
+        [{"field": "regions"}]
+    ]
+    steps = stage(doc)
+    steps[1]["skip_if"] = {"rule": "found", "output": "paper", "is": "fire"}
+    steps[1]["approval"] = {"chain": [{"approver": {"rule": "found", "output": "paper"}}]}
+    again = {"id": "again", "name": "Again", "rule": "found"}
+    steps.append({"key": "each", "for_each": "regions", "steps": [again]})
+    found = "\n".join(messages(doc))
+    assert "skip_if.rule: 'found' puts its result in the field 'papers': test that field" in found
+    assert "'found' gives a list, not one approver" in found
+    assert "a rule table that fills a field can't run inside a for-each" in found
+
+
+def test_only_what_has_no_result_without_a_match_warns_of_gaps(doc: dict[str, Any]) -> None:
+    """Issue 498's warnings: an empty list, 0 and a count of 0 are answers."""
+    for hit, warns in (("collect", 0), ("sum", 0), ("count", 0), ("highest", 1), ("lowest", 1)):
+        d = licences(copy.deepcopy(doc), hit)
+        d["rules"]["found"]["rows"].pop(0)  # the row that always matches
+        found = [w for w in table_warnings(migrate(d)) if "found" in w.path]
+        assert bool(found) == bool(warns), (hit, found)
+    # rows that overlap are the point: none is a problem
+    assert table_warnings(migrate(licences(doc, "sum"))) == []
+
+
+def test_documents_from_names_documents_of_the_steps_own_form(doc: dict[str, Any]) -> None:
+    at = "flows[0].stages[0].tasks[1].documents_from"
+    licences(doc)["forms"]["licences"]["sections"][0]["rows"].pop()
+    assert messages(doc) == [
+        f"{at}: option 'lift' of 'papers' is not a document field on this form"
+    ]
+    stage(doc)[1]["documents_from"] = "region"
+    assert messages(doc) == [f"{at}: 'region' is not a multi_select field with its own options"]
+
+
+def test_a_document_the_list_may_not_name_may_be_missing_later(doc: dict[str, Any]) -> None:
+    """Issue 488's check: a later step that shows it is told, one that runs only for it isn't."""
+    licences(doc)["rules"]["found"]["rows"].pop(0)
+    last = {"id": "last", "name": "Last", "performer": {"department": "finance", "level": 1}}
+    stage(doc).append(last | {"show": ["fire", "papers"]})
+    found = [e for e in missing_values(migrate(doc)) if "show" in e.path]
+    assert [e.path.rsplit(".", 1)[1] for e in found] == ["show[0]"]
+    assert "'papers' doesn't name it" in found[0].message
+    stage(doc)[-1]["skip_if"] = {"not": {"field": "papers", "op": "contains", "value": "fire"}}
+    assert [e for e in missing_values(migrate(doc)) if "show" in e.path] == []
+
+
+def test_the_highest_of_nothing_may_be_missing(doc: dict[str, Any]) -> None:
+    licences(doc, "highest")["rules"]["found"]["rows"].pop(0)
+    last = {"id": "last", "name": "Last", "performer": {"department": "finance", "level": 1}}
+    stage(doc).append(last | {"show": ["score"]})
+    (found,) = [e for e in missing_values(migrate(doc)) if "show" in e.path]
+    assert "no row of rule table 'found' may match" in found.message
+    doc["rules"]["found"]["hit"] = "sum"
+    assert [e for e in missing_values(migrate(doc)) if "show" in e.path] == []
