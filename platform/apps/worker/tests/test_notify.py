@@ -607,6 +607,16 @@ def test_task_assigned_dedupes_across_overlapping_watermarks() -> None:
     assert db.cursors["task_assigned"] == NOW + timedelta(minutes=1)
 
 
+def test_an_approval_that_fell_back_tells_only_the_fallbacks_people() -> None:
+    """Issue 503: a second `task_assigned` names the group it went to, not the step's candidates."""
+    db, engine = Db(), Engine()
+    engine.tasks = [hist_task(assignee=BEN)]
+    seed(db, "task_assigned", task_id="t1", payload={"group": "role__cfo", "name": "Check"})
+    cycle(db, engine)
+    told = [(n["event"], n["user"], n["channel"]) for n in db.notifications]
+    assert (1, CFO, "in_app") in told and [u for e, u, _ in told if e == 1] == [CFO]
+
+
 def test_a_task_outside_any_process_is_skipped() -> None:
     db = Db()
     engine = Engine()

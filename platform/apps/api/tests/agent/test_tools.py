@@ -2210,6 +2210,25 @@ def test_an_empty_approval_chain_removes_the_approval(held: SimpleNamespace) -> 
     assert call(held, "set_approval_chain", none)["summary"] == "Nothing changed"
 
 
+def test_an_approval_everyone_is_barred_from_gets_a_fallback(held: SimpleNamespace) -> None:
+    """Issue 503: replacing the chain keeps it, as its deadline; `wait` takes it away."""
+    chain = ARGS["set_approval_chain"]
+    for to in ({"department": "bd", "level": 1}, "allow_with_reason"):
+        assert call(held, "set_approval_chain", {**chain, "if_all_barred": to})["ok"]
+        assert task(held.doc, "fc_send")["approval"]["if_all_barred"] == to
+    two = {
+        **chain,
+        "chain": [*chain["chain"], {**chain["chain"][0], "department": "management", "level": 1}],
+    }
+    assert call(held, "set_approval_chain", two)["ok"]  # one approver more, nothing said of it
+    assert len(task(held.doc, "fc_send")["approval"]["chain"]) == len(two["chain"])
+    assert task(held.doc, "fc_send")["approval"]["if_all_barred"] == "allow_with_reason"
+    assert call(held, "set_approval_chain", {**chain, "if_all_barred": "wait"})["ok"]
+    assert "if_all_barred" not in task(held.doc, "fc_send")["approval"]
+    refused = call(held, "set_approval_chain", {**chain, "if_all_barred": {"role": "nope"}})
+    assert not refused["ok"] and "is not in org.roles" in json.dumps(refused)
+
+
 def test_set_approval_chain_keeps_allow_self(held: SimpleNamespace) -> None:
     t = task(held.doc, "fc_send")
     t["approval"] = {"chain": [{"approver": {"department": "bd", "level": 1}}], "allow_self": True}

@@ -52,6 +52,8 @@ def submission_errors(
                 out.setdefault(_pointer([*at, p]), "Not a field of this form")
         elif e.validator in ("minLength", "minItems") and e.validator_value == 1:
             out.setdefault(_pointer(at), "Required")
+        elif e.validator == "pattern" and e.validator_value == r"\S":  # only spaces
+            out.setdefault(_pointer(at), "Required")
         elif e.validator == "pattern" and at[-1:] == ["pin"]:  # an address's postal code (S3-55)
             # a form compiled before countries (S3-55's) has neither: an Indian PIN code
             title = e.schema.get("title")

@@ -47,6 +47,8 @@ class Release:
     """Flow key → its archive and restore settings (#555), for the flows that have any: the same."""
     junk: dict[str, Any] = field(default_factory=dict)
     """Flow key → who may move a case to Junk and delete it for good (#556): the same."""
+    if_all_barred: dict[str, Any] = field(default_factory=dict)
+    """Task id → who approves it when everyone who could is barred (issue 503): the same."""
 
     def canonical(self) -> dict[str, Any]:
         return {
@@ -61,6 +63,7 @@ class Release:
             **({"close": self.close} if self.close else {}),
             **({"archive": self.archive} if self.archive else {}),
             **({"junk": self.junk} if self.junk else {}),
+            **({"if_all_barred": self.if_all_barred} if self.if_all_barred else {}),
         }
 
     def digest(self) -> str:

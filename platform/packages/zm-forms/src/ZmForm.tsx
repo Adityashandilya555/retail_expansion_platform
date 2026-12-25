@@ -584,8 +584,9 @@ export function ZmForm({ schema, layout, values = {}, readOnly = false, caseLabe
 
         {commentKey && props[commentKey] && !laidOut.has(commentKey) && (
           <Box data-zm-field={commentKey}>
-            <Field name={commentKey} field={props[commentKey]} form={form} required={false} readOnly={readOnly} />
-            {needsComment.length > 0 && !readOnly && (
+            {/* issue 503: required whatever the decision, as the reason for approving one's own work */}
+            <Field name={commentKey} field={props[commentKey]} form={form} required={required.has(commentKey)} readOnly={readOnly} />
+            {needsComment.length > 0 && !readOnly && !required.has(commentKey) && (
               <Text size="xs" c="dimmed" mt={4}>
                 Required to {needsComment.join(" or ")}
               </Text>

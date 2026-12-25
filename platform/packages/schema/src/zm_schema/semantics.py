@@ -718,9 +718,10 @@ def roles_used(wf: WorkflowV1) -> dict[str, list[str]]:
             who = getattr(t.performer, "fallback", None) or t.performer
             if isinstance(who, RolePerformer):
                 out.setdefault(who.role, []).append(f"task {t.id}")
-            for step in t.approval.chain if t.approval else []:
-                if isinstance(step.approver, RoleApprover):
-                    uses = out.setdefault(step.approver.role, [])
+            named = [s.approver for s in t.approval.chain] if t.approval else []
+            for who in [*named, t.approval and t.approval.if_all_barred]:
+                if isinstance(who, RoleApprover):
+                    uses = out.setdefault(who.role, [])
                     if f"approval of {t.id}" not in uses:
                         uses.append(f"approval of {t.id}")
     for key, f in wf.fields.items():
@@ -2588,6 +2589,10 @@ def semantic_errors(
                     elif to in sides and to != t.id:
                         err(path, f"'{to}' {NO_WAY_TO}")
                 if t.approval:
+                    # issue 503
+                    check_approver(
+                        t.approval.if_all_barred, join(tp, "approval.if_all_barred"), flow
+                    )
                     for ci, step in enumerate(t.approval.chain):
                         at = join(tp, "approval.chain", ci, "approver")
                         check_approver(step.approver, at, flow)

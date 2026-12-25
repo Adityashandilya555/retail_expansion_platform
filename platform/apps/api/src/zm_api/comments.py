@@ -180,7 +180,15 @@ async def _directory(ctx: ClientContext, case: tasks.Case) -> Directory:
                 if r.region:
                     regions[r.department] = r.region
         held: dict[UUID, list[tuple[str, str | None]]] = {}
-        for r in await conn.execute(text("select user_id, role, region from app.role_holders")):
+        # with those of whoever they cover today, as `scope.holdings`
+        by_role = await conn.execute(
+            text(
+                "select user_id, role, region from app.role_holders union all"
+                " select a.cover, h.role, h.region from app.role_holders h join app.away a"
+                " on a.user_id = h.user_id and current_date between a.starts_on and a.ends_on"
+            )
+        )
+        for r in by_role:
             held.setdefault(r.user_id, []).append((r.role, r.region))
         roles = {i: scope.holdings_of(rows) for i, rows in held.items()}
         took_part = await conn.execute(
