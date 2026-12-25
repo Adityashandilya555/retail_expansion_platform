@@ -65,7 +65,12 @@ def flow(key: str, stages: list[dict[str, Any]], pattern: str) -> dict[str, Any]
 
 
 def workflow(
-    *, close: bool = False, old: bool = True, token: bool = False, undoes: bool = False
+    *,
+    close: bool = False,
+    old: bool = True,
+    token: bool = False,
+    undoes: bool = False,
+    pays: bool = False,
 ) -> dict[str, Any]:
     launch = flow(
         "launch",
@@ -96,6 +101,9 @@ def workflow(
         ]
         bd["tasks"].append(step("agree") | {"outcomes": [{"id": "ok", "label": "Ok"}, *others]})
         launch["controls"] = {"withdraw": {"who": [{"initiator": True}]}}
+    if pays:  # the visit says how much was paid: nothing to refund for 0
+        launch["stages"][0]["tasks"][0]["form"] = "pay"
+        launch["stages"][0]["cleanup"][0]["skip_if"] = {"field": "token", "op": "eq", "value": 0}
     waits = {"id": "child", "name": "Child", "start_case": {"flow": "launch", "wait": True}}
     waits["start_case"]["map"] = {"site_name": "site_name"}
     older = flow(
@@ -155,6 +163,7 @@ def workflow(
                         }
                     ]
                 },
+                "pay": {"sections": [{"key": "s", "title": "Pay", "rows": [[{"field": "token"}]]}]},
                 "refund": {
                     "sections": [{"key": "s", "title": "Refund", "rows": [[{"field": "receipt"}]]}]
                 },
@@ -198,7 +207,7 @@ class World:
         found = self.call("asha", "GET", f"/app/tasks?scope=mine&case={code}")
         return sorted(t["name"] for t in found)
 
-    def submit(self, code: str, name: str, outcome: str | None = None) -> None:
+    def submit(self, code: str, name: str, outcome: str | None = None, **values: Any) -> None:
         def task() -> list[str]:
             found = self.call("asha", "GET", f"/app/tasks?scope=mine&case={code}")
             return [t["id"] for t in found if t["name"] == name]
@@ -207,7 +216,7 @@ class World:
         assert found, (code, name)
         key = {"Idempotency-Key": str(uuid.uuid4())}
         path = f"/app/tasks/{found[0]}/submit"
-        body = {"values": {}} | ({"outcome": outcome} if outcome else {})
+        body = {"values": values} | ({"outcome": outcome} if outcome else {})
         self.call("asha", "POST", path, json=body, headers=key)
 
     def detail(self, code: str) -> Any:
@@ -468,6 +477,21 @@ def test_a_done_step_is_undone_though_its_stage_is_still_open(undoing: World, ho
         assert undoing.close(code)["status"] == "closing"
     refunded(undoing, code, "withdrawn" if how == "withdraw" else "closed")
     assert cleaned(undoing, code) == ["bd"]
+
+
+@pytest.mark.parametrize(("asked", "paid"), [(0, 500), (500, 0)])
+def test_a_cleanup_reads_what_the_step_it_undoes_said(world: World, asked: int, paid: int) -> None:
+    """Greptile on #637: the visit's stage is still open, so the case had only the start's token."""
+    world.draft(undoes=True, pays=True)
+    world.call("owner", "POST", "/publish", json={})
+    code = world.start(token=asked)
+    world.submit(code, "Visit", "paid", token=paid)
+    assert eventually(lambda: world.names(code)) == ["Agree"]
+    world.call("asha", "POST", f"/app/cases/{code}/withdraw", json=WHY)
+    if paid:
+        refunded(world, code, "withdrawn")
+    assert eventually(lambda: engine_rows(code)[0] == 0), world.names(code)
+    assert world.detail(code)["status"] == "withdrawn"
 
 
 def test_a_step_that_wasnt_done_is_not_undone(undoing: World) -> None:

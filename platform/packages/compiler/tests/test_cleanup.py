@@ -176,6 +176,25 @@ def test_a_cleanup_step_that_names_what_it_undoes_doesnt_wait_for_its_stage() ->
     assert legal.count("zm_did") == 1
 
 
+def test_a_step_a_cleanup_undoes_gives_the_case_what_its_stage_filled_by_then() -> None:
+    """Greptile on #637: the case may close with the stage open, whose values die with it."""
+    data = undoing()
+    data["fields"]["paid"] = {"type": "number", "label": "Paid"}
+    data["forms"]["pay"] = {
+        "sections": [{"key": "p", "title": "Pay", "rows": [[{"field": "paid"}]]}]
+    }
+    bd = data["flows"][0]["stages"][0]
+    bd["tasks"][0]["form"] = "pay"
+    bd["cleanup"][0]["skip_if"] = {"field": "paid", "op": "eq", "value": 0}
+    assert validate(data) == []
+    stage = ET.fromstring(compile(doc(data), "t").bpmn["zm_t__store_launch__bd.bpmn"])
+    mark = stage.find(".//bpmn:intermediateThrowEvent[@id='bd_task__ms']", NS)
+    assert mark is not None
+    said = [e.get("expression") or "" for e in mark.iter(f"{OP}executionListener")]
+    [gives] = [i for i, x in enumerate(said) if "'paid'" in x]
+    assert gives < next(i for i, x in enumerate(said) if "zm_did_bd_task" in x)
+
+
 def test_an_approved_step_is_done_once_its_approval_passed() -> None:
     chain = [{"approver": {"department": "legal", "level": 1}}]
     data = undoing(approval={"chain": chain, "on_reject": "close_case"}, outcomes=[])

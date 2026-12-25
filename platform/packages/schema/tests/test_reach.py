@@ -206,6 +206,10 @@ def test_a_cleanup_step_reads_only_what_was_filled_once_the_step_it_undoes_was_d
     undo["undoes"] = "t"
     assert told("first") == []
     assert any("later" in m for m in told("later"))
+    # issue 507: nor does a side step wait for the ones after it
+    d["flows"][0]["stages"][0]["tasks"][0]["holds_stage"] = False
+    assert told("first") == []
+    assert any("later" in m for m in told("later"))
 
 
 def lanes(*steps: Any) -> dict[str, Any]:

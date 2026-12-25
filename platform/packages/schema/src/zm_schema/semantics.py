@@ -2809,6 +2809,7 @@ def semantic_errors(
                     before, decided = before | told_f, decided | told_d
                     mine = check_task(item, ip, before, decided)
                     if not item.holds_stage:  # issue 507: the steps after it don't wait for it
+                        passed[item.id] = before | mine, decided | {item.id}
                         continue
                     before |= mine
                     decided.add(item.id)

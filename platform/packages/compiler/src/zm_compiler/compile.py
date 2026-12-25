@@ -1261,9 +1261,10 @@ class _Compiler:
         done += [("start", set_var(*x)) for x in self.finished]
         p.node("done", "end", "Done", **({"listeners": done} if done else {}))
         self.seq(p, stage.tasks, "done", rule_fields, ways)
-        for step in self.milestones:
+        for step in dict.fromkeys([*self.milestones, *sorted(self.undone)]):
             waiters = self.wakes.get(step)
-            if waiters == [p.pid] and step not in outside:  # issue 548: only steps of this stage
+            # issue 548: only steps of this stage; a cleanup (issue 525) may run before it ends
+            if waiters == [p.pid] and step not in outside | self.undone:
                 continue
             if f"{step}__ms" in p.nodes:
                 p.nodes[f"{step}__ms"]["listeners"][:0] = self.handover(stage, step)
@@ -1867,8 +1868,9 @@ class _Compiler:
     def handover(self, stage: Stage, step: str) -> list[tuple[str, str]]:
         """Issue 483: a stage gives the case its variables only when it ends. A step another stage
         waits for gives it those its stage's steps set up to then, before the mark that opens the
-        waiting stage's gate, so that stage's rules and assignees read them. Not what a for-each
-        fills: each item has its own."""
+        waiting stage's gate, so that stage's rules and assignees read them. So does one a cleanup
+        step undoes (issue 525): the case may close with the stage open. Not what a for-each fills:
+        each item has its own."""
         items = list(stage_items(stage.tasks, "", Place(("",))))
         each = {
             x.id
