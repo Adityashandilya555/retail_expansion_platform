@@ -526,11 +526,12 @@ class _Around:
         return f"goes to '{self.graphs[stage.key].steps[node[1]].name}'"
 
     def _leaving(self, stage: Stage, task: Task) -> list[tuple[str, Node]]:
-        """The buttons of `task` that leave its normal way without closing the case, each with
-        where it goes. They pass its approval by."""
+        """The buttons of `task` that leave its normal way without closing the case, and its routes
+        that end the stage (issue 495), each with where it goes. They pass its approval by."""
         graph = self.graphs[stage.key]
         onward = graph.edges["ms", task.id][0][0]
         found = [(o.label, graph._to(o.to)) for o in task.outcomes if o.to is not None]
+        found += [(r.label, END) for r in task.route if r.to == "@end"]
         normal = (CLOSE, onward) if task.approval is None else (CLOSE,)
         return [(f"'{label}'", node) for label, node in found if node not in normal]
 
@@ -712,10 +713,10 @@ def _buttons(step: Any) -> list[Any]:
 
 
 def _closing(task: Task) -> list[str]:
-    """What ends the case at `task` besides its approval's reject, and how: its buttons and its
-    deadlines. A route goes to a step."""
+    """What ends the case at `task` besides its approval's reject, and how: its buttons, its routes
+    (issue 495) and its deadlines."""
     does = {"@reject": "rejects the case", "@close": "closes the case"}
-    ways = [f"'{o.label}' {does[o.to]}" for o in task.outcomes if o.to in does]
+    ways = [f"'{o.label}' {does[o.to]}" for o in [*task.outcomes, *task.route] if o.to in does]
     ends = {"reject_case": "rejects the case", "close_case": "closes the case"}
     for where, late in breaches(task):
         by = {o.id: o.to for o in task.outcomes}.get(late.outcome or "")  # the button it takes

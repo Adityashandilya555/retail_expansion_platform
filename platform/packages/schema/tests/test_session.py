@@ -127,6 +127,17 @@ def test_a_reject_of_the_whole_case_is_told_as_one() -> None:
     assert "'Failed' rejects the case and 'B' never starts" in found["step_b"].default
 
 
+def test_a_route_to_an_ending_is_told() -> None:
+    """Issue 495: as a button's; one to a step isn't a failure."""
+    said = {"@reject": "rejects the case", "@close": "closes the case", "@end": "ends the stage"}
+    for to, does in said.items():
+        low = {"when": {"initiator_at_least": {"department": "admin", "level": 1}}, "to": to}
+        low["label"] = "Low"
+        found = asked(one_stage(task("a", "A", route=[low]), task("b", "B")))
+        assert f"'Low' {does}." in found["step_a"].default
+        assert f"'Low' {does}" in found["step_b"].default
+
+
 def test_a_deadline_that_closes_the_case_is_told() -> None:
     late = {"due": "P2D", "on_breach": {"after": "P1D", "do": "close_case"}}
     dear = [{"id": "dear", "label": "Too dear", "to": "@close"}, {"id": "ok", "label": "OK"}]

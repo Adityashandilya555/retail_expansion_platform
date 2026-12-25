@@ -989,6 +989,17 @@ export interface Task {
    * `start` it anyway, `wait` for someone to start it, or reject the case.
    */
   if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
+  /**
+   * False: a side step (issue 507). The case goes on past it as it opens, and its stage ends
+   * without it.
+   */
+  holds_stage?: boolean;
+  /**
+   * What happens to a side step still open when its stage ends: it may still be done until the
+   * case ends (`stay_open`), it is closed (`close`), or the case waits for it before it completes
+   * (`move_to_case`).
+   */
+  at_stage_end?: "stay_open" | "close" | "move_to_case";
 }
 export interface Outcome {
   id: string;
@@ -1307,7 +1318,14 @@ export interface Route {
     | StageRule
     | RuleOutputRule
     | LegacyRule;
+  /**
+   * A task id in the same stage, or an ending as a button's (issue 495): `@reject`, `@close` or
+   * `@end`.
+   */
   to: string;
+  /**
+   * With `@reject` it is why the case was rejected, as its people read it: nobody is asked.
+   */
   label: string;
   /**
    * The decision button this route follows (issue 496): once it is chosen, its routes are tried
@@ -1315,6 +1333,11 @@ export interface Route {
    * `outcomes`, not allowed on one without.
    */
   outcome?: string | null;
+  /**
+   * With `@reject` or `@close`: a key of the flow's `statuses` the case then shows (wins over the
+   * button's and the task's).
+   */
+  sets_status?: string | null;
 }
 export interface PriorityRule {
   when:
@@ -1601,7 +1624,8 @@ export interface Watch {
  */
 export interface WatchThen {
   /**
-   * A step that opens at once beside the stage's own (its stage waits for it too). A stage's
+   * A step that opens at once beside the stage's own (its stage waits for it too, unless
+   * its `holds_stage` is false). A stage's
    * watch only; its outcomes and routes stay within it (no `to` a task, no `@end`).
    */
   add_step?: Task | null;
@@ -2032,6 +2056,17 @@ export interface Task1 {
    * `start` it anyway, `wait` for someone to start it, or reject the case.
    */
   if_not_met?: ("skip" | "start" | "wait") | NotMetReject | null;
+  /**
+   * False: a side step (issue 507). The case goes on past it as it opens, and its stage ends
+   * without it.
+   */
+  holds_stage?: boolean;
+  /**
+   * What happens to a side step still open when its stage ends: it may still be done until the
+   * case ends (`stay_open`), it is closed (`close`), or the case waits for it before it completes
+   * (`move_to_case`).
+   */
+  at_stage_end?: "stay_open" | "close" | "move_to_case";
 }
 /**
  * Who may start work out of the normal order on one case, and when (#394): an on-demand
