@@ -43,6 +43,12 @@ export function KpiStrip({ props, ui, page }: BlockProps) {
   const asked = kpiTileOf(picked);
   const shown = tiles.some((t) => isKpi(t) && t.kpi === asked?.kpi) ? asked : null; // this strip's, not another's
   const [view, setView] = useState<KpiView | undefined>(shown?.view); // a link's own
+  const [seen, setSeen] = useState(picked);
+  if (picked !== seen) {
+    // a link followed while the page stays open: the table lists what it says, so the strip counts that
+    setSeen(picked);
+    if (shown) setView(shown.view);
+  }
   const { metrics, kpis, failed } = useMetrics(ui, page, flow, tiles, view);
   if (failed) return <Failed message="Couldn't load the figures." onRetry={failed.retry} />;
   const pick = (key: string) =>

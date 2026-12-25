@@ -370,7 +370,7 @@ def _cases(
     ix: _Index,
     lo: datetime,
     hi: datetime,
-    sla: Mapping[str, Mapping[str, Any]],
+    sla: Mapping[tuple[str, str], Mapping[str, Any]],
 ) -> dict[str, float]:
     """The cases a KPI of `CASES` counts over [lo, hi), each with what it counts for: those that
     reached `to` or ended (`rejected`, `closed`) in it, else those open, or overdue, at `hi`; of
@@ -398,10 +398,10 @@ def _cases(
             r.case
             for r in ix.runs
             if r.case in found
-            and r.stage in sla
+            and (r.flow, r.stage) in sla
             and r.end_state != "skipped"
             and (r.ended_at is None or r.ended_at >= hi)
-            and ix.late(r, sla[r.stage], hi)
+            and ix.late(r, sla[r.flow, r.stage], hi)
         }
     if where := kpi.get("where"):
         found = {c for c in found if ix.filled(c, where["field"], hi) == where["value"]}
@@ -488,7 +488,7 @@ def measure(
     ix: _Index,
     lo: datetime,
     hi: datetime,
-    sla: Mapping[str, Mapping[str, Any]],
+    sla: Mapping[tuple[str, str], Mapping[str, Any]],
     stage: str | None = None,
     known: Collection[str] = (),
 ) -> float | None:
@@ -554,7 +554,12 @@ def compute(
         start = w.start
         stages = stage_list(workflow, k.get("flow"))
         known = {s["key"] for s in stages}
-        sla = {s["key"]: s for s in stages if s.get("sla_days")}
+        sla = {  # by flow too: each has its own target for a stage of the same key
+            (f["key"], s["key"]): s
+            for f in tasks.flat_flows(workflow)
+            for s in f["stages"]
+            if s.get("sla_days")
+        }
         ix = _Index.of(facts, k.get("flow"), reads([k]), workdays.calendar_of(workflow))
         value = measure(k, ix, start, now, sla, known=known)
         previous = (

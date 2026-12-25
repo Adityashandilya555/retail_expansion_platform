@@ -15,7 +15,7 @@ import math
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
-from graphlib import TopologicalSorter
+from graphlib import CycleError, TopologicalSorter
 from typing import Any
 
 from zm_schema.conditions import LIST, NUMBER, TEXT, evaluate, fields_of, leaves
@@ -57,6 +57,7 @@ from zm_schema.models import (
     Trigger,
     WaitStep,
     WorkflowV1,
+    after_any,
     after_key,
     after_triggers,
 )
@@ -195,6 +196,8 @@ def tight_targets(wf: WorkflowV1) -> list[Error]:
             return duration_seconds(it.wait.after) / DAY
         if not isinstance(it, Task) or n[0] not in ("do", "appr"):
             return 0
+        if not it.holds_stage:  # issue 507: the stage goes on, and ends, without it
+            return 0
         if n[0] == "do" or it.approval is None:
             return length(it.sla)
         return sum(length(it.approval.sla_of(x)) for x in it.approval.chain)
@@ -211,6 +214,7 @@ def tight_targets(wf: WorkflowV1) -> list[Error]:
             one = 7 / week if s.sla_count == "working" else 1
             longest = (
                 _longest(
+                    s,
                     graph,
                     lambda n, g=graph, by=times: takes(g, n) * (by.get(n[1], 1) if n[1:] else 1),
                 )
@@ -260,8 +264,10 @@ def _repeats(wf: WorkflowV1, items: Iterable[Any], by: int = 1) -> tuple[dict[st
     return times, list(dict.fromkeys(unknown))
 
 
-def _longest(graph: _Graph, takes: Callable[[Node], float]) -> float:
-    """The longest way through a stage, each step once: no way back to an earlier one is followed.
+def _longest(stage: Stage, graph: _Graph, takes: Callable[[Node], float]) -> float:
+    """The longest way through a stage, each step once: no way back to an earlier one is followed. A
+    step with triggers of its own (issue 548) starts once those in the stage are met; what it waits
+    for elsewhere takes no time here.
     shortcut: rules aren't read, so two steps no case does both of count as both."""
     place = {step: i for i, step in enumerate(graph.steps)}
 
@@ -275,9 +281,29 @@ def _longest(graph: _Graph, takes: Callable[[Node], float]) -> float:
         for b, _ in graph.edges.get(a, []):
             if not back(a, b):
                 before.setdefault(b, set()).add(a)
+    waits: dict[Node, list[tuple[list[Node | None], int]]] = {}
+    for t in graph.steps.values():
+        for a in t.after if isinstance(t, Task) else []:
+            triggers, need = after_any(a) or ([a], 1)
+            ends: list[Node | None] = [
+                ("ms", x.step) if isinstance(x, StepRef) and x.stage == stage.key else None
+                for x in triggers
+            ]
+            waits.setdefault(_entry(t), []).append((ends, need))
+    order = {n: {*found} for n, found in before.items()}
+    for n, entries in waits.items():
+        order.setdefault(n, set()).update(e for ends, _ in entries for e in ends if e is not None)
     best: dict[Node, float] = {}
-    for n in TopologicalSorter(before).static_order():
-        best[n] = takes(n) + max((best[p] for p in before.get(n, ())), default=0)
+    try:
+        nodes = [*TopologicalSorter(order).static_order()]
+    except CycleError:  # steps that wait for each other: an error of its own
+        nodes, waits = [*TopologicalSorter(before).static_order()], {}
+    for n in nodes:
+        met = [  # of an `any` (issue 547), once enough of them are
+            sorted(best.get(e, 0) if e is not None else 0 for e in ends)[need - 1]
+            for ends, need in waits.get(n, [])
+        ]
+        best[n] = takes(n) + max([*met, *(best[p] for p in before.get(n, ()))], default=0)
     return max(best.values(), default=0)
 
 

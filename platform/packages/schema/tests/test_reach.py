@@ -600,6 +600,32 @@ def test_only_the_longest_way_through_a_stage_counts_and_no_way_back() -> None:
     assert tight(doc(jump | {"sla_days": 6})) == []
 
 
+def test_steps_in_lanes_that_wait_for_each_other_take_their_time_one_after_the_other() -> None:
+    """Greptile on #635: b waits for a (issue 548), whatever lane it is in."""
+
+    def lanes(after: list[Any]) -> list[tuple[str, str]]:
+        steps = [task("a", sla=due("P3D")), task("b", sla=due("P4D"), after=after)]
+        both = {"key": "both", "lanes": [[steps[0]], [steps[1]], [task("c", sla=due("P2D"))]]}
+        return tight(doc(stage("s", both, sla_days=5, sla_count="working")))
+
+    a, c = ({"stage": "s", "step": x} for x in "ac")
+    assert [m.split(",")[0] for _, m in lanes([a])] == ["7 working days"]
+    assert lanes([]) == []
+    # the first of the two is enough, or both are needed
+    assert [m.split(",")[0] for _, m in lanes([{"any": [a, c]}])] == ["6 working days"]
+    assert [m.split(",")[0] for _, m in lanes([{"any": [a, c], "at_least": 2}])] == [
+        "7 working days"
+    ]
+
+
+def test_a_step_the_stage_doesnt_wait_for_takes_none_of_its_time() -> None:
+    """Greptile on #635 (issue 507)."""
+    side = task("side", sla=due("P10D"), holds_stage=False)
+    d = stage("s", side, task("a", sla=due("P1D")), sla_days=5, sla_count="working")
+    assert tight(doc(d)) == []
+    assert tight(doc(d | {"sla_days": 1})) == []
+
+
 def test_a_step_repeated_one_item_at_a_time_counts_for_each_option_of_its_list() -> None:
     """0advia's case on #635: 3 options, 2 working days each, a 5-day target."""
     options = [{"id": x, "label": x} for x in "abc"]

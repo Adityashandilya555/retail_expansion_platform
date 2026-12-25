@@ -173,6 +173,27 @@ def test_a_target_in_working_days_skips_the_days_off_and_the_holidays_of_the_cas
     assert overdue(wf, replace(monday_off, regions={"k": "ka"}), began + 2.5 * DAY) == 0
 
 
+def test_overdue_over_all_flows_counts_each_by_its_own_flows_target() -> None:
+    """Greptile on #635: two flows with a stage of the same key count its days differently."""
+    wf = matrix_retail()
+    [flow] = [f for f in wf["flows"] if f["key"] == "store_launch"]
+    [stage] = [s for s in flow["stages"] if s["key"] == "bd_loi"]
+    stage["sla_days"] = 2
+    other = copy.deepcopy(flow) | {"key": "other"}
+    [theirs] = [s for s in other["stages"] if s["key"] == "bd_loi"]
+    theirs["sla_count"] = "working"
+    began = at(2026, 12, 5)  # a Saturday: two working days end on Tuesday
+    found = Facts(
+        [CaseSpan(f, f, began, None) for f in ("store_launch", "other")],
+        [Run(f, f, "bd_loi", began, None, None) for f in ("store_launch", "other")],
+    )
+    every = {k: v for k, v in kpi("overdue_sites", wf).items() if k != "flow"}
+    for flows in ([flow, other], [other, flow]):
+        both = wf | {"flows": flows}
+        [value] = kpis.compute(both, [every], found, began + 2.5 * DAY)
+        assert value.cases == {"store_launch"}
+
+
 def overdue(wf: dict[str, Any], found: Facts, now: datetime) -> float:
     return kpis.compute(wf, [kpi("overdue_sites", wf)], found, now)[0].value
 

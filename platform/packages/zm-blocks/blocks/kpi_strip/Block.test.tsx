@@ -4,7 +4,7 @@ import { expectNoAxeViolations } from "@zm/ui/test";
 import { afterEach, expect, test, vi } from "vitest";
 import type { UiPage } from "../../src";
 import { legalIn5Days, problem, sampleCases } from "../../src/test";
-import { drawPage, location } from "../../src/test/render";
+import { drawPage, follow, location } from "../../src/test/render";
 
 /** Legal's page: the strip over a case table (`stages` scopes the table, a picked tile too). */
 const legalPage = (tiles: unknown[], table: Record<string, unknown> = {}): UiPage => ({
@@ -287,6 +287,29 @@ test("issue 458: the list says how many counted cases it doesn't show, and follo
   await userEvent.setup().click(screen.getByText("Mine"));
   expect(location()).toBe("/app/legal?kpi=kpi.for_legal.mine");
   await waitFor(() => expect(calls.map((c) => `${query(c).get("scope")} ${query(c).get("cases")}`)).toContain("mine true"));
+});
+
+test("a link followed on the open page switches the strip to whose cases it says, as the list does (Greptile on #635)", async () => {
+  const wide = { ...REJECTED, scopes: ["mine", "department", "client"], others: 0 };
+  const views = { mine: 1, department: 2, client: 7 };
+  const calls = drawPage(legalPage(REJECTED_TILES), {
+    path: "/app/legal?kpi=kpi.for_legal.client",
+    routes: {
+      ...rejectedRoutes(wide),
+      "GET /app/kpis": (r: Request) => {
+        const scope = (query(r).get("scope") ?? "mine") as keyof typeof views;
+        return [{ ...wide, scope, value: views[scope], departments: ["Legal"] }];
+      },
+    },
+  });
+  await shows("7", /^Rejected for Legal/);
+  follow("/app/legal?kpi=kpi.for_legal.mine");
+  await shows("1", /^Rejected for Legal/);
+  expect(tile(/^Rejected for Legal/).getAttribute("aria-pressed")).toBe("true");
+  expect(calls.map((c) => query(c).get("scope"))).toContain("mine");
+  follow("/app/legal"); // nothing picked: it stays at the view it shows
+  await waitFor(() => expect(tile(/^Rejected for Legal/).getAttribute("aria-pressed")).toBe("false"));
+  expect(tile(/^Rejected for Legal/).textContent).toContain("1");
 });
 
 test("issue 458: with two strips on a page, switching one leaves the other's picked KPI as it is", async () => {
